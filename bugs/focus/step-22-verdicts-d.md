@@ -9,7 +9,7 @@
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | path.mojo imports 'std.sys.info', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 14 census) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status rounds 10/14 | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
 | 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | argv returns a frame address, and the returned-frame convention needs a caller to reserve a block ... argv is this image's ENTRY (both archs, round 11; advanced PAST Span construction) | ADVANCED (round 11 locus (ii), 2026-12-15): `Span[StaticString, ImmStaticOrigin]` now BINDS -- opaque tokens (row 37) + `instantiate` completion for Span's deduced `mut` prefix and defaulted `address_space` (measured: EVERY Span[...] construction demand failed exact-arity before, MutOrigin included) + `Self._PointerType` expansion in the inlined `__init__`. The standalone file build now stops at the returned-frame convention for `argv` (multiword Span return from this image's entry; as an imported library that wall is unmeasured). Classification (round 4, 25fc064bc) stands, gap clause narrowed -- see Status round 11 | 25fc064bc |
-| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208). Round 12 (locus iii) measured both forwarding shapes (imported bracketed: refused at the call site; same-module: refused inside the forwarder at the forwarded bracket) and pinned them as refusal-holds with the closing sequence (admit a bracketed demand whose function-valued element names a declared concrete function) | d37f7d208 |
+| 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208). Round 17 (locus iii-3): declared-function provenance admission LANDED -- concrete bracketed demands publish forwarded clones in the consumer (both pin shapes build and run both archs). Standalone file unchanged (forwarded placeholder, no concrete caller in-file; classification intact) | d37f7d208 |
 
 T=5 M=1 S=0 C=2
 
@@ -1216,3 +1216,40 @@ row 38's `stat` is a generic-forwarder shape (generic `getsize`
 calling generic `stat`, no concrete caller in-file) and is measured
 again at lane close.  Formal-path files only; stdlib sweep not owed
 for this locus.
+
+## 2026-12-15 (round 17): locus (iii-3) landed -- function-valued bracketed demands publish forwarded clones in the consumer (pin builds and runs both shapes/archs); row 41 standalone unchanged
+
+**Landed: declared-function provenance admission.**
+`formal/monomorph.py`: `function_valued_definitions` (top-level FN
+templates declaring a function-valued comptime parameter),
+`function_valued_demands` (bracketed calls whose function-valued
+element -- read positionally, the parser's presentation of
+`cb=sink` -- names a function DECLARED in or imported into the
+consumer; other elements are type spellings or value literals;
+admission is `instantiate` itself under that provenance), and
+`rewrite_function_valued_uses` (the demand reader's own per-site
+recomputation, the existential pattern).  A forwarded placeholder
+element (`cb=cb` inside a generic forwarder) states no demand -- its
+element is the enclosing template's parameter, not a declared
+function.  `formal/imports.py`:
+`_function_valued_clone_fixpoint` grows the scope with clone bodies
+(the concrete outer clone's `inner[cb=sink, compact=True](v)` states
+the inner demand only with the original consumer in scope, where
+`sink` is declared), attributed first-owner; clones publish in the
+CONSUMER on both paths (appended statements executable-side including
+the same-module shape attributed to the file itself; extra sources
+library-side).  Bounded slice: FN templates, bare-identifier
+function-valued elements, positional element alignment.
+
+**Tests (round 17, memslot gb8).** The round-12 pin FLIPPED to
+build-and-run both architectures: imported `outer[cb=sink](1)`
+prints `7`, same-module forwarding prints `7` (CPython-checked).
+Neighbours PASS:
+`test_the_bracket_workaround_is_qualified_to_types`,
+`test_no_sqrt_or_count_leading_zeros_name_exception` (value
+specializations of FN templates are NOT admitted by this reader --
+only a declared-function element earns the demand).  Live
+spot-check (arm64): row 41 standalone refuses at the SAME forwarded
+placeholder bracket with round 3's classification intact -- no
+concrete caller in-file, so no demand; the row's remaining shape is
+a concrete `_serialize` instantiation in a consumer (tensor.mojo).

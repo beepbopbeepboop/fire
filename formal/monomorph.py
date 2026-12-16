@@ -4219,6 +4219,211 @@ def trait_bound_instantiate_all(module_src: str, wanted: dict,
     return instantiate_all(module_src, wanted, bare_inferred=bare_inferred)
 
 
+# ── function-valued bracket demands (step-22-d locus iii-3) ──────────────
+#
+# A bracketed call whose element for a FUNCTION-valued comptime
+# parameter names a declared concrete function (`outer[cb=sink](v)`,
+# row 41's `_serialize_elements[serialize_fn=…]` shape in `tensor.mojo`)
+# states a boundary demand like any other: `instantiate` substitutes
+# the callable's spelling through the clone (`cb(v)` -> `sink(v)`), and
+# the clone publishes in the CONSUMER's image (the callable lives
+# there -- `sink` is the consumer's own generic, and a clone compiled
+# in the defining library would call a name it does not declare).
+# Admission is provenance by DECLARATION, never by name list: the
+# element is an identifier a function DECLARED in the consumer (or
+# imported into it) bears, read off the consumer's own declarations --
+# a value-parameter placeholder (`cb` forwarded inside a forwarder)
+# states no demand, exactly as the existential reader refuses a
+# generic-parameter witness.
+#
+# Bounded slice: top-level FUNCTION templates; bracket elements read
+# POSITIONALLY (the parser presents `cb=sink` as its element node, the
+# keyword name already dropped -- the same presentation the backends'
+# specialization reader aligns by); the function-valued element is a
+# bare identifier; other elements are type spellings or literals for
+# value parameters, read by `type_arg_text`/literal spelling.  A
+# same-module forwarder's forwarded bracket (`inner[cb=cb, …]` inside
+# `outer[cb]`) states no demand (its element is the enclosing
+# template's own parameter, not a declared function): the demand it
+# needs is stated by the CONCRETE outer clone's body once published,
+# which the fixpoint walks with the original consumer in scope.
+
+
+def _declared_function_names(src: str) -> frozenset:
+    """Every function name `src` itself declares or imports a name for --
+    the carrier set a function-valued bracket element may name."""
+    from formal.build import parse_module
+    out = set()
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — unparsable declares nothing
+        return frozenset()
+    for st in stmts or []:
+        if isinstance(st, F.FunctionDef):
+            out.add(st.name)
+        elif type(st).__name__ == "FromImportStmt":
+            # Entries are `(orig, alias_or_None)`; the name the consumer
+            # text can write is the alias when one is spelled.
+            for _orig, _alias in (getattr(st, "names", None) or ()):
+                local = _alias if isinstance(_alias, str) and _alias \
+                    else _orig
+                if isinstance(local, str) and local:
+                    out.add(local)
+    return frozenset(out)
+
+
+def _function_valued_defs_of(src: str) -> tuple:
+    """`((name, comptime_param_names, fnval_indices), …)` for the
+    top-level function templates of `src` declaring a FUNCTION-valued
+    comptime parameter (annotation spelling `def[…]`)."""
+    from formal.build import parse_module
+    out = []
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — unparsable declares nothing
+        return ()
+    for st in stmts or []:
+        if not isinstance(st, F.FunctionDef):
+            continue
+        cps = list(getattr(st, "comptime_params", None) or ())
+        if not cps:
+            continue
+        anns = getattr(st, "comptime_param_annotations", None) or {}
+        fnval = tuple(i for i, p in enumerate(cps)
+                      if isinstance(anns.get(p), str)
+                      and anns[p].strip().startswith("def"))
+        if fnval:
+            out.append((st.name, tuple(cps), fnval))
+    return tuple(out)
+
+
+def function_valued_definitions(src: str) -> dict:
+    """`{name: (comptime_params, fnval_indices)}` — the public
+    projection of `_function_valued_defs_of`."""
+    return {name: (cps, fnval)
+            for name, cps, fnval in _derived_from_source(
+                "function_valued_defs", src,
+                lambda: _function_valued_defs_of(src))}
+
+
+def _fnval_element_text(expr, is_fnval: bool, fnames):
+    """One bracket element's demand spelling, or None when it states no
+    demand: a function-valued position takes only a bare identifier
+    naming a consumer-declared function; a value position takes a
+    literal spelling; a type position takes `type_arg_text` with the
+    declared functions as its bound-value set (a function name in a
+    type position is a value, not a type -- `type_arg_text`'s rule)."""
+    if is_fnval:
+        if isinstance(expr, F.IdentExpr) and expr.name in fnames:
+            return expr.name
+        return None
+    if isinstance(expr, F.BoolLiteral):
+        return "True" if expr.value else "False"
+    if isinstance(expr, F.IntLiteral):
+        return str(expr.value)
+    if isinstance(expr, F.FloatLiteral):
+        return repr(expr.value)
+    if isinstance(expr, F.StringLiteral):
+        return repr(expr.value)
+    return type_arg_text(expr, values=set(fnames)) or None
+
+
+def _fnval_call_args(node, defn, fnames):
+    """The full bracket-args tuple for one bracketed `node` under a
+    function-valued definition, or None: elements align positionally
+    with the template's comptime parameters (the parser's presentation),
+    every element reads, and at least one FUNCTION-VALUED position is
+    supplied by a declared concrete function."""
+    _cps, fnval = defn
+    func = getattr(node, "func", None)
+    if not isinstance(func, F.SubscriptExpr):
+        return None
+    index = func.index
+    elements = (list(getattr(index, "elements", None) or [])
+                if isinstance(index, F.TupleExpr) else [index])
+    if not elements or len(elements) > len(_cps):
+        return None
+    args = []
+    supplied_fnval = False
+    for i, el in enumerate(elements):
+        text = _fnval_element_text(el, i in fnval, fnames)
+        if text is None:
+            return None
+        if i in fnval:
+            supplied_fnval = True
+        args.append(text)
+    return tuple(args) if supplied_fnval else None
+
+
+def function_valued_demands(consumer_src: str, module_src: str) -> dict:
+    """`{name: [(arg, …)]}` — the function-valued bracket demands
+    `consumer_src` states on `module_src`'s templates.
+
+    Admission is `instantiate` itself under declared-function
+    provenance (`bare_inferred=True` -- the only provenance under which
+    a FUNCTION template's value literal publishes; the reader states a
+    demand only when a function-valued element names a declared
+    concrete function, so the provenance is earned by that declaration,
+    never by the template's name)."""
+    defs = function_valued_definitions(module_src)
+    if not defs:
+        return {}
+    from formal import model as M
+    fnames = _declared_function_names(consumer_src)
+    out: dict = {}
+    for node in M.iter_nodes(_consumer_statements(consumer_src)):
+        if not isinstance(node, F.CallExpr):
+            continue
+        func = getattr(node, "func", None)
+        if not isinstance(func, F.SubscriptExpr):
+            continue
+        base = getattr(func.obj, "name", None)
+        if not isinstance(func.obj, F.IdentExpr) or base not in defs:
+            continue
+        args = _fnval_call_args(node, defs[base], fnames)
+        if args is None:
+            continue
+        try:
+            instantiate(module_src, base, args, bare_inferred=True)
+        except Exception:  # noqa: BLE001 — admission refusing is no demand
+            continue
+        got = out.setdefault(base, [])
+        if args not in got:
+            got.append(args)
+    return out
+
+
+def rewrite_function_valued_uses(stmts, defs: dict, demap: dict,
+                                 fnames) -> int:
+    """Rewrite bracketed function-valued calls to their mangled clones,
+    in place; returns the rewrite count.  The demap key is recomputed
+    at each call site by the same `_fnval_call_args` the demand reader
+    used, so a rewritten call names exactly the clone the demand
+    published, and a forwarded placeholder element (no declared
+    function) is left exactly as it was."""
+    from formal import model as M
+    count = 0
+    for node in M.iter_nodes(stmts):
+        if not isinstance(node, F.CallExpr):
+            continue
+        func = getattr(node, "func", None)
+        if not isinstance(func, F.SubscriptExpr) \
+                or not isinstance(func.obj, F.IdentExpr):
+            continue
+        base = func.obj.name
+        if base not in defs:
+            continue
+        args = _fnval_call_args(node, defs[base], fnames)
+        if args is None:
+            continue
+        mangled = (demap or {}).get((base, args))
+        if mangled is None:
+            continue
+        node.func = F.IdentExpr(name=mangled)
+        count += 1
+    return count
+
+
 def rewrite_existential_uses(stmts, consumer_src: str, defs: dict,
                              demap: dict, known_structs=()) -> int:
     """Rewrite bare calls to existential definitions to their per-witness
