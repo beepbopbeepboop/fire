@@ -3415,9 +3415,22 @@ def _ret_void(gen) -> None:
 
 
 def _void_call(gen, fname: str, arg_pairs: list) -> tuple:
-    """Emit a void call, return ('int', zero_temp)."""
+    """Emit a void call and answer its value: Python's `None`.
+
+    A C-void callee is, in Python, a function/method that returns `None`
+    (implicitly or by mutating its receiver), so the value handed back is
+    the marked refs-none word (`emit_methods._mutator_none_value`: an
+    `int64_t` 0 marked refs-none, so a same-type store carries the mark,
+    `_lbt_boxed_none_compare` keeps the word compare, and print/str spell
+    it `None` through `mojo_word_str_or_none`). The old bare `int` 0 was
+    unmarked, so every void call used as a value -- a dict/set mutator,
+    a logging shim method, a user void method, an `is_void(ret_type)`
+    call -- printed `0` and folded `x is None` to False where CPython
+    answers `None`/True. Callers that discard the result (every
+    statement-position use) are unaffected: the marked temp is simply
+    unused."""
     gen._emit_call('void', '', fname, arg_pairs)
-    return 'int', gen._new_val('int', '0')
+    return gmp._mutator_none_value(gen)
 
 
 def _emit_label(gen, label: str, freq_hint: str = ''):

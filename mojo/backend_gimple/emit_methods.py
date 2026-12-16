@@ -997,7 +997,11 @@ def _auto_invoke_bound_method_value(gen, bm_val: str) -> tuple[str, str]:
             gen._word_mark_tagged(raw_t)
         return 'int64_t', raw_t
     if gimple_ctypes.TypeLattice.is_void(ret_type):
-        return 'int', gen._new_val('int', '0')
+        # The call already ran through the word helper above; a void
+        # callee's Python value is `None`, answered with the marked
+        # refs-none convention (`_mutator_none_value`), not a bare int 0
+        # that prints `0` and folds `is None` to False.
+        return _mutator_none_value(gen)
     return ret_type, gen._cast(ret_type, raw_t)
 
 
@@ -1424,7 +1428,7 @@ def _lower_maybe_bound_call(gen, fname_raw: str,
             gen._word_mark_tagged(raw_t)
         return ret_type, raw_t
     if gimple_ctypes.TypeLattice.is_void(ret_type):
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     t = gen._cast(ret_type, raw_t)
     return ret_type, t
 
@@ -1470,7 +1474,7 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
         if gimple_ctypes.TypeLattice.is_int_word(ret_type):
             return ret_type, raw_t
         if gimple_ctypes.TypeLattice.is_void(ret_type):
-            return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
         t = gen._cast(ret_type, raw_t)
         return ret_type, t
     # A `double`-returning bound method must go through the `dN` twin
@@ -1487,7 +1491,7 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
     if gimple_ctypes.TypeLattice.is_int_word(ret_type):
         return ret_type, raw_t
     if gimple_ctypes.TypeLattice.is_void(ret_type):
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     t = gen._cast(ret_type, raw_t)
     return ret_type, t
 
@@ -3294,6 +3298,9 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
 
     One arm of `_lower_method_call`, which tests the condition and calls this."""
     _h = gen._to_int64(ot, ov)
+    # Every mutating arm below returns Python's `None`: the marked
+    # refs-none convention (`_mutator_none_value`), not a bare int 0 that
+    # prints `0` (same convention as the dict/set mutator arms).
     if method in ('addHandler', 'removeHandler'):
         if node.args:
             _at, _av = gen.lower_expr(node.args[0])
@@ -3302,14 +3309,14 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
                 [_h, gen._to_int64(_at, _av)])
         for _a in node.args[1:]:
             gen.lower_expr(_a)
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     if method == 'setLevel':
         _lvl = '30'
         if node.args:
             _lt, _lv = gen.lower_expr(node.args[0])
             _lvl = gen._to_int64(_lt, _lv)
         gen._rt_void('mojo_logging_set_level', [_h, _lvl])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     if method == 'getEffectiveLevel':
         return 'int64_t', gen._rt_call('int64_t', 'mojo_logging_get_level', [_h])
     if method == 'isEnabledFor' and node.args:
@@ -3331,7 +3338,7 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
             # comment: the message argument alone is printed).
             gen.lower_expr(_a)
         gen._rt_void('mojo_logging_emit', [_h, _level, _msg])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     if method == 'log' and len(node.args) >= 2:
         _lt, _lv = gen.lower_expr(node.args[0])
         _lvl = gen._to_int64(_lt, _lv)
@@ -3341,7 +3348,7 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
         for _a in node.args[2:]:
             gen.lower_expr(_a)
         gen._rt_void('mojo_logging_emit', [_h, _lvl, _mv])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     return None
 
 
@@ -3374,8 +3381,14 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
         t = gen._rt_call('int64_t', 'int_write', [ov_cast, data_val_cast])
         return 'int64_t', t
     if method == 'close':
-        # Stub: mojo_close is defined by stdlib and may not be visible here
-        return gen._stub_result('int', '0', f'{ot}.close() — stubbed')
+        # Stub: mojo_close is defined by stdlib and may not be visible here,
+        # so the handle is not actually closed (a pre-existing gap; the
+        # process exit flushes it). The VALUE is still Python's `None`:
+        # answer the marked refs-none convention, keeping the stubbed-
+        # operation note `_stub_result` would have emitted, instead of a
+        # bare int 0 that prints `0`.
+        gimple_ctypes._debug_note('stubbed operation', f'{ot}.close() — stubbed')
+        return _mutator_none_value(gen)
     return None
 
 
@@ -3421,7 +3434,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
     if (gimple_ctypes.TypeLattice.is_set(other_type) or gimple_ctypes.TypeLattice.is_list(other_type)):
         sp = gen._coerce_to_type('int64_t', 'MojoSet *', ip)
         _emit_set_update_loop(sp)
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
 
     bb_set = gen._new_bb(); bb_not_set = gen._new_bb(); bb_after = gen._new_bb()
     iss = gen._call_expr('int', 'mojo_is_registered_set', [('int64_t', ip)])
@@ -3452,7 +3465,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
         gen._rt_void('mojo_dict_update_any',
                      [dp, gen._to_int64(other_type, other_val)])
     gen._emit_label(bb_after)
-    return 'int', gen._new_val('int', '0')
+    return _mutator_none_value(gen)
 
 
 def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str]:
@@ -3476,7 +3489,12 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
         gen._copy(ip, f"{ov_local}")
     else:
         gen._cast_into(ip, 'int64_t', ov_local)
-    result = gen._new_temp('int')
+    result = gen._new_temp('int64_t')
+    # `remove`/`clear` answer Python's `None` on every arm: the join temp
+    # carries the marked refs-none convention (an `int64_t` 0, so the
+    # branch stores are same-type and the mark survives the join), instead
+    # of a bare int 0 that printed `0`.
+    gen._word_mark_refs_none(result)
     if method == 'clear':
         bb_dict = gen._new_bb(); bb_not_dict = gen._new_bb()
         bb_set = gen._new_bb(); bb_not_set = gen._new_bb()
@@ -3501,10 +3519,10 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
         gen._rt_void('mojo_list_clear', [lp])
         build.assign(gen, f'{result}', f'0')
         gen._emit_label(bb_after)
-        return 'int', result
+        return 'int64_t', result
     # method == 'remove'
     if not node.args:
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     at, av = gen.lower_expr(node.args[0])
     bb_set = gen._new_bb(); bb_not_set = gen._new_bb(); bb_after = gen._new_bb()
     iss = gen._call_expr('int', 'mojo_is_registered_set', [('int64_t', ip)])
@@ -3528,7 +3546,7 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
         gen._emit_call('void', '', 'mojo_list_remove_int', [('MojoList *', lp), (at, av)])
     build.assign(gen, f'{result}', f'0')
     gen._emit_label(bb_after)
-    return 'int', result
+    return 'int64_t', result
 
 
 def _lmc_word_pop(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[str, str]:
@@ -5035,14 +5053,19 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                     _lg_lvl = gen._to_int64(_lg_kt, _lg_kv2)
             if _lg_lvl is not None:
                 gen._rt_void('mojo_logging_set_level', ['1', _lg_lvl])
-            return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
         if method_name in ('addLevelName', 'disable', 'captureWarnings',
                            'shutdown', 'setLoggerClass'):
             for _lg_a in node.args:
                 gen.lower_expr(_lg_a)
             for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
                 gen.lower_expr(_lg_kv)
-            return 'int', gen._new_val('int', '0')
+            # `captureWarnings` answers the PREVIOUS setting (a bool), not
+            # None; its previous-value answer stays stubbed at 0, every
+            # other name here genuinely returns None.
+            if method_name == 'captureWarnings':
+                return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
         _lg_lvl = _LOGGING_MODULE_LEVELS.get(method_name)
         if _lg_lvl is not None:
             # `logging.warning("...")` and friends: the same emit through the
@@ -5063,7 +5086,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             for _lg_a in node.args[_lg_off + 1:]:
                 gen.lower_expr(_lg_a)
             gen._rt_void('mojo_logging_emit', ['1', _lg_lvl_v, _lg_msg])
-            return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
 
     # os.getcwd() -> char* (runtime helper int_getcwd, a real getcwd(3)
     # call). This call shape had NO lowering case anywhere in this file
@@ -9941,7 +9964,7 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
             _kw_val)
         if _kw_vt:
             gen._join_dict_store(ov, _kw_val, _kw_vt)
-    return 'int', gen._new_val('int', '0')
+    return _mutator_none_value(gen)
 
 
 def _gmm_dict_items_arm(gen, ov: str) -> tuple:
@@ -10015,7 +10038,7 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
     if method == 'clear':
         gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"clear"'])
         gen._rt_void('mojo_dict_clear', [ov])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     if method == 'setdefault' and args:
         return _ldm_setdefault(gen, ov, args)
     if method == 'popitem':
@@ -10036,7 +10059,7 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         gen._rt_void('mojo_raise_type_error',
                      ['"\'frozendict\' object does not support item assignment"'])
         gen._emit_label(_bb_after)
-        return 'int64_t', gen._new_val('int64_t', '0')
+        return _mutator_none_value(gen)
     if method == '__delitem__':
         _dict = gen._cast('MojoDict *', f"{ov}")
         _isnull = gen._bool_not('MojoDict *', f"{_dict}")
@@ -10052,7 +10075,7 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         gen._rt_void('mojo_raise_type_error',
                      ['"\'frozendict\' object does not support item deletion"'])
         gen._emit_label(_bb_after)
-        return 'int64_t', gen._new_val('int64_t', '0')
+        return _mutator_none_value(gen)
     if method == '__or__' and args:
         ot2, ov2 = gen.lower_expr(args[0])
         if not gimple_ctypes.TypeLattice.is_dict(ot2):
@@ -10908,7 +10931,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     if method == 'add' and args:
         if is_none_needle(gen, args[0]):
             # None is its own slot domain (tag 3), so it contributes a kind
@@ -10925,7 +10948,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
                 and ginf.emit_set_add_struct(gen, ov, at, av)):
             if ov not in gen._elem_types:
                 _elem_put(gen, ov, at)
-            return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
         # Record the set's element type on the RECEIVER the same way a
         # `{...}` literal does (`_lower_set_literal`) — `s = set()` then
         # `s.add(x)` in a loop never went through that literal path, so
@@ -10966,7 +10989,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         at, av = gen.lower_expr(args[0])
         if (gimple_ctypes.TypeLattice.ends_in_star(at)
                 and ginf.emit_set_probe_struct(gen, 'discard', ov, at, av)):
-            return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_set_discard_str', [('MojoSet *', ov), (at, av)])
@@ -10988,7 +11011,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         at, av = gen.lower_expr(args[0])
         if (gimple_ctypes.TypeLattice.ends_in_star(at)
                 and ginf.emit_set_probe_struct(gen, 'remove', ov, at, av)):
-            return 'int', gen._new_val('int', '0')
+            return _mutator_none_value(gen)
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_set_remove_str', [('MojoSet *', ov), (at, av)])
@@ -11032,9 +11055,50 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             gen._rt_void('mojo_set_free', [_acc])
             _acc = _next
         return 'MojoSet *', _acc
+    # The in-place `*_update` mutators (measured separately from the None
+    # spelling: with no arm they fell to the stub below, Python's None
+    # answered as a bare int 0 AND the mutation never happened --
+    # `{"x","y","z"}.intersection_update({"y","z","w"})` left the receiver
+    # at length 3, the same gap `ownership_destruct.py` routes around).
+    # Each folds its arguments through the runtime's `*_iter` helpers into
+    # a FRESH result set, then replaces the receiver's contents in place
+    # (clear + merge + free the result: `_set_add_entry` copies every
+    # entry, so the clear cannot free payload the result still names).
+    # `symmetric_difference_update` takes exactly one iterable and has no
+    # runtime helper: (a - b) | (b - a) from the difference/union pair.
+    if method in ('intersection_update', 'difference_update') and args:
+        _cn = ('mojo_set_intersection_iter' if method == 'intersection_update'
+               else 'mojo_set_difference_iter')
+        _acc = ov
+        _acc_owned = False
+        for _ai in range(len(args)):
+            _next = gen._call_expr('MojoSet *', _cn, [
+                ('MojoSet *', _acc),
+                ('int64_t', gen._to_int64(*gen.lower_expr(args[_ai])))])
+            if _acc_owned:
+                gen._rt_void('mojo_set_free', [_acc])
+            _acc = _next
+            _acc_owned = True
+        gen._rt_void('mojo_set_clear', [ov])
+        gen._rt_void('mojo_set_update', [ov, _acc])
+        gen._rt_void('mojo_set_free', [_acc])
+        return _mutator_none_value(gen)
+    if method == 'symmetric_difference_update' and args:
+        _other_w = gen._to_int64(*gen.lower_expr(args[0]))
+        _b = gen._call_expr('MojoSet *', 'mojo_set_from_iterable', [('int64_t', _other_w)])
+        _d1 = gen._call_expr('MojoSet *', 'mojo_set_difference', [('MojoSet *', ov), ('MojoSet *', _b)])
+        _d2 = gen._call_expr('MojoSet *', 'mojo_set_difference', [('MojoSet *', _b), ('MojoSet *', ov)])
+        _acc = gen._call_expr('MojoSet *', 'mojo_set_union', [('MojoSet *', _d1), ('MojoSet *', _d2)])
+        gen._rt_void('mojo_set_free', [_d1])
+        gen._rt_void('mojo_set_free', [_d2])
+        gen._rt_void('mojo_set_free', [_b])
+        gen._rt_void('mojo_set_clear', [ov])
+        gen._rt_void('mojo_set_update', [ov, _acc])
+        gen._rt_void('mojo_set_free', [_acc])
+        return _mutator_none_value(gen)
     if method == 'clear':
         gen._rt_void('mojo_set_clear', [ov])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     return 'int', gen._new_val('int', '0')
 
 
@@ -11445,7 +11509,7 @@ def _lower_file_method(gen, ov: str, method: str, args: list) -> tuple:
             return 'int64_t', gen._rt_call('int64_t', 'mojo_write', [ov, data_val, '-1'])
     if method == 'close':
         gen._rt_void('mojo_close', [ov])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     return 'int', gen._new_val('int', '0')
 
 
@@ -12319,7 +12383,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
     if method == 'update' and arg_pairs:
         pv = _coerce_to_bytes(gen, *arg_pairs[0])
         gen._emit_call('void', '', 'mojo_bytearray_extend', [('MojoBytes *', ov), ('MojoBytes *', pv)])
-        return 'int', gen._new_val('int', '0')
+        return _mutator_none_value(gen)
     if method == 'hexdigest':
         return 'char *', gen._call_expr('char *', 'mojo_bytes_hash_hexdigest', [('MojoBytes *', ov)])
     if method == 'hex':
@@ -12593,30 +12657,43 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
         return 'MojoBytes *', ov
 
     # ── bytearray mutation (bytearray shares the MojoBytes * C type) ──────
+    # Every mutator answers Python's `None` (`_mutator_none_value`). These
+    # arms used to return `('void', ov)` -- the RECEIVER as a void value --
+    # so a mutator used as a value either declared a void temp (GCC:
+    # "variable or field '_tN' declared void") or printed the receiver's
+    # pointer instead of `None`.
     if method == 'append' and arg_pairs:
         v = gen._to_int64(*arg_pairs[0])
         gen._rt_void('mojo_bytearray_append', [ov, f"{v}"])
-        return 'void', ov
+        return _mutator_none_value(gen)
     if method == 'extend' and arg_pairs:
         other = _coerce_to_bytes(gen, *arg_pairs[0])
         gen._rt_void('mojo_bytearray_extend', [ov, f"{other}"])
-        return 'void', ov
+        return _mutator_none_value(gen)
     if method == 'insert' and arg_pairs:
         i = gen._to_int64(*arg_pairs[0])
         v = gen._to_int64(*arg_pairs[1])
         gen._rt_void('mojo_bytearray_insert', [ov, f"{i}", f"{v}"])
-        return 'void', ov
+        return _mutator_none_value(gen)
     if method == 'remove' and arg_pairs:
         v = gen._to_int64(*arg_pairs[0])
         gen._rt_void('mojo_bytearray_remove', [ov, f"{v}"])
-        return 'void', ov
+        return _mutator_none_value(gen)
+    if method == 'reverse':
+        # No arm meant the stub below answered 0 and never reversed. The
+        # runtime's reversed-bytes copy spliced over the receiver's whole
+        # length is the in-place reverse (the `clear` arm's splice form).
+        _rev = gen._call_expr('MojoBytes *', 'mojo_bytes_reverse', [('MojoBytes *', ov)])
+        gen._rt_void('mojo_bytearray_splice', [ov, '0', f"mojo_bytes_len ({ov})", _rev])
+        gen._rt_void('mojo_bytes_free', [_rev])
+        return _mutator_none_value(gen)
     if method == 'pop':
         i = gen._to_int64(*arg_pairs[0]) if arg_pairs else 'MOJO_SLICE_STOP_OMITTED'
         return 'int64_t', gen._call_expr('int64_t', 'mojo_bytearray_pop',
                                          [('MojoBytes *', ov), ('int64_t', i)])
     if method == 'clear':
         gen._rt_void('mojo_bytearray_splice', [ov, '0', f"mojo_bytes_len ({ov})", 'mojo_bytearray_new ()'])
-        return 'void', ov
+        return _mutator_none_value(gen)
     if method == 'copy':
         return 'MojoBytes *', gen._call_expr('MojoBytes *', 'mojo_bytearray_copy',
                                              [('MojoBytes *', ov)])

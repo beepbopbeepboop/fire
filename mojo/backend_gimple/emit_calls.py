@@ -15402,7 +15402,7 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     _fn = gen._cast('int64_t', f"{fp_void}")
     raw_t = gen._rt_call('int64_t', 'mojo_dyn_call', [_fn, _a, f"{_k}"])
     if gimple_ctypes.TypeLattice.is_void(ret_type):
-        return 'int', gen._new_val('int', '0')
+        return gmp._mutator_none_value(gen)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
         gen._word_mark_dyn(raw_t)
     return 'int64_t', raw_t
@@ -15614,9 +15614,10 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         call_args = [fp_void] + widened[:8]
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         # `void` still has to be CALLED, so it goes through the int64_t
-        # helper and discards the result.
+        # helper and discards the result; the VALUE is Python's `None`
+        # (the marked refs-none convention), not a bare int 0.
         gen._rt_void(helper, call_args)
-        return 'int', gen._new_val('int', '0')
+        return gmp._mutator_none_value(gen)
     if gimple_ctypes.TypeLattice.is_double(ret_type):
         # A `double`-returning callee cannot be called through the `int64_t`
         # helper at all — the value comes back in an SSE register the `int64_t`

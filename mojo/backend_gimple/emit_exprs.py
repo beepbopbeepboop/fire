@@ -252,13 +252,16 @@ def lower_expr(gen, node) -> tuple[str, str]:
             gen._word_mark_maybe_none(_rv)
         # A call to a function this compile knows is VOID, used as a VALUE
         # (`print(do_nothing())`, `x = obj.push(v)`, a dict/list element),
-        # is Python's None. The lowerer emitted the call and answered the
-        # placeholder `int` 0; replace it with the shared None box and mark it
-        # a tagged word, so print/is-None/truthiness dispatch by kind. A bare
-        # statement call does not come through here (`_gen_stmt_ExprStmt` uses
-        # `_lower_call` directly), so a value-discarding call allocates
-        # nothing.
-        if gimple_ctypes.TypeLattice.is_c_int(_rt) \
+        # is Python's None. The lowerer emitted the call and answered a
+        # placeholder 0 (the int word, now the marked int64 refs-none word
+        # `_void_call` hands back); replace it with the shared None box and
+        # mark it a tagged word, so print/is-None/truthiness dispatch by
+        # kind. A bare statement call does not come through here
+        # (`_gen_stmt_ExprStmt` uses `_lower_call` directly), so a
+        # value-discarding call allocates nothing. The int-word test (not
+        # exactly `int`) is what admits the marked int64 spelling the
+        # placeholder now wears.
+        if gimple_ctypes.TypeLattice.is_int_word(_rt) \
                 and ginf.call_is_void(gen, node):
             _nv = gen._call_expr('int64_t', 'mojo_box_none', [])
             gen._word_mark_boxed(_nv)
@@ -13239,9 +13242,9 @@ def _lower_external_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         pass  # signature should be fine from headers
     if gimple_ctypes.TypeLattice.is_void(ret_ct):
         gen._emit_call('', '', cname, arg_pairs)
-        t = gen._new_temp('int')
-        build.assign(gen, f'{t}', f'0', f'  /* void external_call result */')
-        return 'int', t
+        # A void external call used as a value is Python's `None`: the
+        # marked refs-none convention, not a bare int 0 temp.
+        return gmp._mutator_none_value(gen)
     t = gen._call_expr(ret_ct, cname, arg_pairs)
     if gimple_ctypes.TypeLattice.is_voidp(ret_ct) and cname in ('dlopen', 'dlsym'):
         # The dynamic-linker handle functions return void* but Mojo models the

@@ -19227,6 +19227,12 @@ main()
     _run_isolated(test_mutator_value_is_none_word_convention,
                   'mutator_value_is_none_word_convention')
 
+    # The same convention beyond the list family: dict/set/bytearray/logging
+    # mutators, void callees, and explicit-`return None` slots answer None
+    # (and the set `*_update` / bytearray `reverse` mutations happen).
+    _run_isolated(test_mutator_none_convention_beyond_list,
+                  'mutator_none_convention_beyond_list')
+
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.
     if isinstance(_isolate(lambda: 1 / 0), ZeroDivisionError) and _isolate(lambda: None) is None:
@@ -22196,6 +22202,157 @@ def test_mutator_value_is_none_word_convention():
             return
         c_file = os.path.join(td, 'mutnone.c')
         exe = os.path.join(td, 'mutnone.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
+def test_mutator_none_convention_beyond_list():
+    """None-returning mutators outside the list family answer `None`.
+
+    The list family's marked convention (`_mutator_none_value`) is the
+    spelling of Python's `None` for a mutator used as a value; dict, set,
+    bytearray, logging-shim and file mutators answered a bare unmarked
+    int 0 (printing `0`, and for bytearray declaring a `void` temp GCC
+    rejects), and a void callee's value took the same unmarked arms
+    (`_void_call`, the `is_void(ret_type)` arms). Measured pre-fix on this
+    source: dict/set prints `0`, bytearray prints the receiver address
+    and fails GCC, set `*_update` never mutated, `x = c.bump()` answered
+    `x is None` False, and `b = explicit(6)` printed `0` (its all-None
+    return slot was unrecorded). Every arm now routes through the marked
+    convention (or the void-call box), the return-slot vocabulary covers
+    the extra families, and the set `*_update` / bytearray `reverse`
+    mutations exist. Single-TU linked run vs CPython, exact stdout."""
+    global _PASS, _FAIL
+    name = "mutator_none_convention_beyond_list"
+    src = (
+        'import logging\n'
+        '\n'
+        'def upd_none(items):\n'
+        '    d = {}\n'
+        '    return d.update(items)\n'
+        '\n'
+        'def add_none(s, v):\n'
+        '    return s.add(v)\n'
+        '\n'
+        'def remove_none(items, v):\n'
+        '    return items.remove(v)\n'
+        '\n'
+        'def nothing(x):\n'
+        '    print(x)\n'
+        '\n'
+        'def explicit(x):\n'
+        '    print(x)\n'
+        '    return None\n'
+        '\n'
+        'class Counter:\n'
+        '    def __init__(self):\n'
+        '        self.v = 0\n'
+        '    def bump(self):\n'
+        '        self.v += 1\n'
+        '\n'
+        'def bump_none(c):\n'
+        '    return c.bump()\n'
+        '\n'
+        'def main():\n'
+        '    r = upd_none({"a": 1})\n'
+        '    print(r is None)\n'
+        '    print(r)\n'
+        '    d = {"a": 1}\n'
+        '    print(d.update({"b": 2}))\n'
+        '    print(d.clear())\n'
+        '    s = {1, 2}\n'
+        '    print(s.add(3))\n'
+        '    print(s.update({4}))\n'
+        '    print(s.discard(4))\n'
+        '    print(s.remove(3))\n'
+        '    a = add_none(s, 5)\n'
+        '    print(a is None)\n'
+        '    print(a)\n'
+        '    print(s.intersection_update({2, 3, 5}))\n'
+        '    print(len(s))\n'
+        '    print(s.difference_update({2}))\n'
+        '    print(sorted(s))\n'
+        '    print(s.symmetric_difference_update({3, 9}))\n'
+        '    print(sorted(s))\n'
+        '    print(s.clear())\n'
+        '    items = [1, 2, 3]\n'
+        '    print(items.remove(2))\n'
+        '    print(remove_none(items, 3))\n'
+        '    print(items)\n'
+        '    ba = bytearray(b"ab")\n'
+        '    print(ba.append(99))\n'
+        '    print(ba.extend(b"c"))\n'
+        '    print(ba.insert(0, 65))\n'
+        '    print(ba.remove(99))\n'
+        '    print(ba.reverse())\n'
+        '    print(bytes(ba))\n'
+        '    print(ba.clear())\n'
+        '    print(len(ba))\n'
+        '    h = logging.StreamHandler()\n'
+        '    print(h.setLevel(logging.INFO))\n'
+        '    log = logging.getLogger("mutnone")\n'
+        '    print(log.setLevel(logging.INFO))\n'
+        '    print(log.addHandler(h))\n'
+        '    print(h.close())\n'
+        '    c = Counter()\n'
+        '    x = c.bump()\n'
+        '    print(x is None)\n'
+        '    print(x)\n'
+        '    w = bump_none(c)\n'
+        '    print(w is None)\n'
+        '    print(w)\n'
+        '    print(nothing(7))\n'
+        '    n = nothing(8)\n'
+        '    print(n)\n'
+        '    b = explicit(9)\n'
+        '    print(b is None)\n'
+        '    print(b)\n'
+        '    f = open("mutnone_out.txt", "w")\n'
+        '    print(f.close())\n'
+        '    print(f.close() is None)\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'mutnone2.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'mutnone2.c')
+        exe = os.path.join(td, 'mutnone2.exe')
         with open(c_file, 'w') as fh:
             fh.write(c_src)
         cc = subprocess.run(
