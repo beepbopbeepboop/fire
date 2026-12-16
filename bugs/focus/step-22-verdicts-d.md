@@ -8,7 +8,7 @@
 | 37 | ../new-modular/Mojo/stdlib/std/origin/__init__.mojo | T | (both archs, round 11) BUILDS rc=0 -- was: the module-level comptime binding 'ImmStaticOrigin' is initialized from an MLIR attribute template | RESOLVED for this file (round 11 locus (ii), 2026-12-15): the row-37 decision is OPAQUE origin tokens (not MLIR-attribute lowering) -- `ImmStaticOrigin`/`OriginSet` admitted as tokens with no word, reads refuse (pinned); parametric templates exempt since round 7. `origin/__init__.mojo` builds on both architectures, which also unblocks row 40's alias |  |
 | 38 | ../new-modular/Mojo/stdlib/std/os/path/path.mojo | M | path.mojo imports 'std.sys.info', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 14 census) | ADVANCED (round 10, 2026-12-15): the round-9 `...pathlike` import stop is fixed -- `_reexport_defining_module` now composes a relative consumer spelling by FILE PATH (`..pathlike`), and the chain builds past both `PathLike` and round 1's `getpwnam` re-export (`std.pwd` followed to its defining module) to the row's ORIGINAL construct: generic `stat[PathLike]` (`os/fstat.mojo:179`) called bare from generic `getsize[PathLike: stdPathLike]` (`path.mojo:398`) as `stat(path.__fspath__())` -- argument type is a trait-method return, and the caller itself is generic with no concrete instantiation in the file (nested-instantiation programme, locus iii). See Status rounds 10/14 | f62e67127 |
 | 39 | ../new-modular/Mojo/stdlib/std/random/_rng.mojo | C | _rng.mojo imports 'std.os.os', which cannot be built either: Slice.write_to: `FormatStruct` is called ... (both archs, round 10; advanced PAST `isnan`) | ADVANCED (round 10, 2026-12-15): `isnan(range)` in `_RandomState.random_float64` now binds -- chunk c's provenance admission (`bf325383b`) plus this lane's (i-b): the bare walks read a struct METHOD as its own scope (`_scoped_node_walks`; the method's `Float64` params settle `range`, measured reader-empty before) and `SIMDLength` is admitted as a value annotation for the real `isnan` width (formal-local supplement in `instantiate`'s kind check). The file's next wall is locus (iii)'s: `std.os.os` -> `Slice.write_to`'s `FormatStruct(writer: Some[Writer], ...)` existential. Field-type inference (400ce6db0) and alias message (round 1) stand -- see Status rounds 2/6/10 | 400ce6db0 |
-| 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | argv returns a frame address, and the returned-frame convention needs a caller to reserve a block ... argv is this image's ENTRY (both archs, round 11; advanced PAST Span construction) | ADVANCED (round 11 locus (ii), 2026-12-15): `Span[StaticString, ImmStaticOrigin]` now BINDS -- opaque tokens (row 37) + `instantiate` completion for Span's deduced `mut` prefix and defaulted `address_space` (measured: EVERY Span[...] construction demand failed exact-arity before, MutOrigin included) + `Self._PointerType` expansion in the inlined `__init__`. The standalone file build now stops at the returned-frame convention for `argv` (multiword Span return from this image's entry; as an imported library that wall is unmeasured). Classification (round 4, 25fc064bc) stands, gap clause narrowed -- see Status round 11 | 25fc064bc |
+| 40 | ../new-modular/Mojo/stdlib/std/sys/arg.mojo | C | argv returns a frame address, and the returned-frame convention needs a caller to reserve a block ... argv is this image's ENTRY (both archs, round 11; advanced PAST Span construction) | ADVANCED (round 11 locus (ii), 2026-12-15): `Span[StaticString, ImmStaticOrigin]` now BINDS -- opaque tokens (row 37) + `instantiate` completion for Span's deduced `mut` prefix and defaulted `address_space` (measured: EVERY Span[...] construction demand failed exact-arity before, MutOrigin included) + `Self._PointerType` expansion in the inlined `__init__`. The standalone file build now stops at the returned-frame convention for `argv` (multiword Span return from this image's entry). Round 18 MEASURED as a library import: the entry-frame wall does not fire (bind audit instead); `Pointer.unsafe_dangling()` lowered to the fresh word (both backends, pinned), leaving exactly one provider decision -- `KGEN_CompilerRT_GetArgV` on the formal link line. Classification (round 4, 25fc064bc) stands, gap clause narrowed -- see Status rounds 11/18 | 25fc064bc |
 | 41 | ../new-modular/Mojo/stdlib/std/utils/_serialize.mojo | T | _serialize_elements[serialize_fn, True] is a compile-time explicit-parameter list on a generic, not  | `_serialize_elements[serialize_fn, True]`: `serialize_fn` is a comptime FUNCTION-valued parameter; no runtime word. Classification fixed (round 3, d37f7d208). Round 17 (locus iii-3): declared-function provenance admission LANDED -- concrete bracketed demands publish forwarded clones in the consumer (both pin shapes build and run both archs). Standalone file unchanged (forwarded placeholder, no concrete caller in-file; classification intact) | d37f7d208 |
 
 T=5 M=1 S=0 C=2
@@ -1253,3 +1253,43 @@ spot-check (arm64): row 41 standalone refuses at the SAME forwarded
 placeholder bracket with round 3's classification intact -- no
 concrete caller in-file, so no demand; the row's remaining shape is
 a concrete `_serialize` instantiation in a consumer (tensor.mojo).
+
+## 2026-12-15 (round 18): row 40 measured as a library import -- entry-frame wall does not fire; `Pointer.unsafe_dangling()` lowered (pin PASS both archs); row stands only on the KGEN provider
+
+**Measurement first (both architectures).** A consumer calling
+`argv()` imported from `std.sys.arg` builds the arg library to the
+BIND AUDIT, not to the entry-frame return wall: the audit named
+exactly 2 symbols nothing provides -- `KGEN_CompilerRT_GetArgV` and
+`unsafe_dangling`.  So the standalone-entry frame wall is an artifact
+of entry position, not of the function: library-side, `argv`'s
+frame return follows the returned-frame convention like any other
+frame-returning export.  The remaining walls are a provider
+(`KGEN_CompilerRT_GetArgV` is the Mojo compiler-rt entry point; this
+link line has no provider for it, and fabricating one would invent
+argv's answer) and a lowering (`unsafe_dangling`).
+
+**Landed: the lowering.** `Pointer.unsafe_dangling()` is a
+`@staticmethod` whose contract is a dangling but well-aligned word,
+never dereferenced and never a sentinel
+(`std/memory/pointer.mojo:1222`) -- underspecified by design, so the
+fresh-word convention's 0 is a legitimate materialization (a
+dereference faults at 0, loudly). `model.unsafe_dangling_is_call`
+(shared predicate, beside `debug_assert_is_call`) + both backends'
+`_emit_call` intercepts emit the word instead of a BL against a
+symbol nothing defines.  Narrow: member callee named
+`unsafe_dangling` rooted at the type name `Pointer`, no arguments.
+This is Span.__init__'s inlined default store shape -- every
+`Span[...]` default construction in any image was emitting that
+dangling call.
+
+**Tests (round 18, memslot gb8).** NEW pin
+`test_pointer_unsafe_dangling_materializes_as_the_fresh_word`:
+the library-import consumer above refuses ONLY at the KGEN bind
+(`KGEN_CompilerRT_GetArgV` present, `unsafe_dangling` and
+`frame address` absent), both architectures -- PASS.  Neighbour
+PASS: `test_self_comptime_alias_expands_in_an_init_right_hand_side`.
+The same-module `Self._Ptr` Holder shape still refuses at the
+class-constant read walk (locus ii's recorded remainder, measured
+again this round in three shapes) -- not this locus.  Row 40's
+remainder is now exactly one provider decision:
+`KGEN_CompilerRT_GetArgV` on the formal link line.

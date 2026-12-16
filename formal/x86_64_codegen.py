@@ -14869,6 +14869,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not is_extern_call and M.debug_assert_is_call(e):
             self._emit_debug_assert(e)
             return
+        if not is_extern_call and M.unsafe_dangling_is_call(e):
+            # The x86-64 twin of arm64's: `Pointer.unsafe_dangling()` is
+            # the well-aligned dangling word 0 by contract
+            # (`model.unsafe_dangling_is_call`), not a call.
+            self.asm.emit(encode_mov_r64_imm32(Reg.RAX, 0))
+            return
         if is_extern_call:
             symbol, ext_return, why = M.external_call_spec(e.func)
             if why is not None:

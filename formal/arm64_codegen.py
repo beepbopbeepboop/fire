@@ -13717,6 +13717,14 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not is_extern_call and M.debug_assert_is_call(e):
             self._emit_debug_assert(e)
             return
+        if not is_extern_call and M.unsafe_dangling_is_call(e):
+            # `Pointer.unsafe_dangling()` -- a dangling but well-aligned
+            # word by contract (`model.unsafe_dangling_is_call`): the
+            # fresh word 0, materialized here rather than emitted as a
+            # BL against a symbol nothing defines (step-22 row 40:
+            # Span.__init__'s inlined default store).
+            self._emit_mov_imm("X0", 0)
+            return
         if is_extern_call:
             symbol, ext_return, why = M.external_call_spec(e.func)
             if why is not None:

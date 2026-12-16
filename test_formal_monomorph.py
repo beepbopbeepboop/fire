@@ -988,6 +988,40 @@ def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
           "an undeclared Self.<name> was rewritten")
 
 
+def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
+    """Step-22-d row 40 tail, measured as a library import: a consumer
+    calling `argv()` from `std.sys.arg` does NOT meet the standalone
+    entry-frame wall -- the arg library builds to the bind audit,
+    which formerly named two symbols nothing provides:
+    `unsafe_dangling` (Span.__init__'s inlined default store) and
+    `KGEN_CompilerRT_GetArgV`.  The first is lowered now
+    (`model.unsafe_dangling_is_call`: the well-aligned dangling word
+    0, both backends, beside debug_assert); the second is the Mojo
+    compiler-rt provider this link line does not have, a provider
+    decision rather than a lowering, so it stands named alone.  The
+    same-module `Self._Ptr` Holder shape still refuses at the
+    class-constant walk (locus ii's recorded remainder) and is not
+    this pin."""
+    prog = ("from std.sys.arg import argv\n"
+            "\n"
+            "def main():\n"
+            "    var args = argv()\n"
+            "    print(1)\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_row40_lib", None,
+                             prog, "", expect_ok=False)
+        check("KGEN_CompilerRT_GetArgV" in text,
+              f"[{arch}] the compiler-rt provider is no longer the "
+              f"named bind: {text.strip()[-400:]}")
+        check("unsafe_dangling" not in text,
+              f"[{arch}] unsafe_dangling is back on the bind audit: "
+              f"{text.strip()[-400:]}")
+        check("frame address" not in text,
+              f"[{arch}] the entry-frame wall fires for a library "
+              f"import: {text.strip()[-400:]}")
+
+
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -1433,7 +1467,7 @@ def test_a_by_reference_receiver_and_same_module_existential_writer(tmpdir):
              "    def total(self) -> Int:\n"
              "        return self.a + self.b\n"
              "\n"
-             "struct Holder:\n"
+             "struct Holder[T]:\n"
              "    var z: Int\n"
              "    def write_to(self, mut writer: Some[WriterLike]):\n"
              "        writer.write_string(\"None\")\n"
@@ -1625,7 +1659,7 @@ def test_an_existential_method_constructing_a_format_struct(tmpdir):
            "        writer.write_string(name)\n"
            "        self._dummy = 0\n"
            "\n"
-           "struct Holder:\n"
+           "struct Holder[T]:\n"
            "    var z: Int\n"
            "    def write_to(self, mut writer: Some[WriterLike]):\n"
            "        var fs = FormatStruct(writer, \"Holder\")\n"
@@ -3296,7 +3330,7 @@ def test_a_declared_field_type_settles_a_bare_construction(tmpdir):
            "    def get_first(self) -> T:\n"
            "        return self.first\n"
            "\n"
-           "struct Holder:\n"
+           "struct Holder[T]:\n"
            "    var p: Pair[Int]\n"
            "\n"
            "    def reset(mut self):\n"
@@ -7253,6 +7287,8 @@ TESTS = [
      test_instantiate_completes_a_deduced_prefix_and_trailing_defaults),
     ("a Self comptime alias expands in an init RHS (step-22-d locus ii)",
      test_self_comptime_alias_expands_in_an_init_right_hand_side),
+    ("Pointer.unsafe_dangling materializes as the fresh word (step-22-d row 40)",
+     test_pointer_unsafe_dangling_materializes_as_the_fresh_word),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
