@@ -4277,3 +4277,153 @@ runs `make bootstrap` past `bootstrap-stage2-dumps` +
 doc in the same commit, fix the then-live citers above, and
 run `python3 tools/dangling_doc_refs.py --ratchet` to
 zero-NEW.
+
+## Status 2026-12-15 (a20n619): emit_loops x13 fix `dc2381982` LANDED on master (via parent interim `abf8ed030`); pin PASS 20/20, sole gb30 build rc0 peak 19.0 GB and trivial ladder rc0, but binary `fire_compiler.py` dump rc1 with no `.ci` and probe corpus still 10/18 identical (fixed5 RED families verbatim: 7 rc0-DIFFERENT BinOp-left-drop class + q4 rc139 tsolve); criterion-2 gate clause still disabled; doc stays (partial)
+
+Resume lane `a20n619-codegen-selfhost-stage2-attrib`, branch
+`work/a20n619-codegen-selfhost-stage2-attrib`, base HEAD
+`c0b473824494066b17179827f4a2a7169b5cede6` (= `master` at claim).
+Master had moved to
+`83d96eed46eb100f115c86b7975a09d25dc3aa8e` by the post-build
+re-check (unrelated gate/doc landings; the `disabled=` line for
+criterion 2 is unchanged in substance, see the gate clause below).
+No production code is changed in this lane (bugs/focus only).
+
+Ancestry, re-verified with `git merge-base --is-ancestor <h> HEAD`
+and against `master` FIRST this round (and again after the build):
+`dc2381982` ("codegen: pin `_gen_for_list` return -> int
+(emit_loops x13 self-host build wall)") YES on both HEAD and
+current master — it landed on master via the parent interim
+`abf8ed030` ("land: a20n542 interim emit_loops ->int pin (gb30
+links rc0 in-lane; lane continues)", same touch set
+`gimple_codegen.py` + `mojo/backend_gimple/emit_loops.py`); also
+`1bc63a1c6` (`_fwg_children`) and `f08fd5e7d` (`_mojo_dup`, landed
+`a7e7ae49a`) remain ancestors. `dc2381982` is the sole
+`emit_loops.py` commit in `b44d5772e..master` (count 1, vs count 0
+in every prior round), and the sole gb30 build below links rc0 —
+so the emit_loops x13 wall is CLEARED at the gcc/link stage at
+this base (contrast a20n499's x13 char* diagnostics). Do not
+duplicate the fix here.
+
+Pin (Done-when criterion 1), exact command
+`python3 tools/memslot.py --gb 8 --label x -- python3
+test_codegen_module_alias_function_value.py` (run as
+`--label a20n619-pin`): **PASS, 20 shapes**, peak 0.3 GB, exit 0.
+20/20 is the green expectation and it is met.
+
+Sole gb30 fleet-form build from this tree (base `c0b473824`,
+doc-only delta; no nested memcap, no sibling/CAS binary as proof,
+no `--no-cache`):
+`python3 tools/memslot.py --gb 30 --minutes 240 --label
+a20n619-build -- python3 tools/selfhost_probe.py build
+<abs-worktree>/build/selfhost-a20n619`
+(log `build/selfhost-a20n619-build.log` in this worktree).
+**BUILD_RC=0, peak 19.0 GB, `mojo_selfhost` produced** (21 MB).
+Closing-sequence step (c) is met at this base as a build; the
+binary half (step (d)) is measured RED below. No cas.py bug is
+proven or claimed (build reached real gcc/link; no `--no-cache`
+used).
+
+Binary half, measured on that sole binary:
+
+- Trivial ladder: `print(1)` `--dump-full` (memslot gb8, scratch
+  cwd): **rc=0**, peak 0.0 GB, `t.ci` 31,332 bytes — contrast
+  a20n489, where the trivial program died with
+  `AttributeError: _fwg_children`.
+- Binary dump: `mojo_selfhost --dump <tree>/fire_compiler.py`
+  (memslot gb8, scratch cwd): **rc=1, peak 0.1 GB**,
+  `compile_to_gimple failed: ` (blank message) then
+  `traceback.print_exc: module 'traceback' is not compiled into
+  this binary` / `Unhandled exception: NotImplementedError:
+  traceback.print_exc...`. **No `fire_compiler.ci` produced**
+  (only `fire_compiler.ast` 2,191,211 bytes and
+  `fire_compiler.tok` 3,248,471 bytes); 0 `KeyError` lines
+  literally, but the exit-0 / non-empty-`.ci` clause is unmet.
+- Probe corpus: `python3 tools/memslot.py --gb 8 --label
+  a20n619-probe -- python3 tools/selfhost_probe.py probe
+  <abs-out> corpus` (log `build/selfhost-a20n619-probe.log`):
+  **PROBE_RC=1, 10 identical / 8 DIFFERENT** (peak 0.2 GB).
+  Identical verbatim: `m3 m6 m7 o1 o2 o3 o4 q2 q3 q5`.
+  DIFFERENT verbatim: `m1 rc=0 (35 diff lines)`, `m2 rc=0 (89)`,
+  `m4 rc=0 (80)`, `m5 rc=0 (31)`, `q1 rc=0 (9)`, `t5 rc=0 (15)`,
+  `tc rc=0 (103)` — the rc0 BinOp LEFT-operand-drop class per
+  the owner doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md`
+  (its fixed5 Status: same 7 rc0-DIFFERENT with the same diff-line
+  counts, "binary drops the BinaryOp LEFT operand in returns");
+  and `q4 rc=139 (1469 diff lines)` with
+  `BACKTRACE signal=11 ... mojo_tsolve_solve__Solver_run + 1320`
+  (the tsolve q4 segfault family). This is the fixed5 RED set
+  unchanged: the landed emit_loops pin unblocked the build but
+  did not move any probe verdict. Done-when criterion 1's
+  binary half needs `identical` probes — **unmet at 10/18**.
+
+Reference half re-measured fresh this round (memslot gb8,
+scratch cwd outside the worktree): `python3 <tree>/fire.py
+--dump <tree>/fire_compiler.py` -> exit 0, peak 0.3 GB,
+`fire_compiler.ci` **10,536,133 bytes** (non-empty; same size
+as a20n598/a20n604/a20n609/a20n614's fresh measures),
+`fire_compiler.ast` 2,191,171 bytes, `fire_compiler.tok`
+3,248,471 bytes, 0 `KeyError` lines. Locus 3's reference half
+stays CLEAN at `c0b473824`.
+
+Gate clause (criterion 2), state-checked read-only (nothing
+outside bugs/focus edited): `bootstrap-stage2-dumps` is still
+`disabled='bugs/gate-bootstrap-stage2-dumps.md'` in
+`tools/suite.py` (fanout registration at `:3602`, disabled at
+`:3612` — on moved master `83d96eed4` the same registration is at
+`:3611`, disabled at `:3621`, checked via
+`git show master:tools/suite.py`), and that doc (bugs/ root)
+still records its 2026-12-13 blockers (`fire.py`:
+`compile_to_gimple failed: object is not subscriptable` at
+`:100`; `myinterpreter.py`: `compile_to_gimple failed: object
+is not an iterator` at `:109-110`). Criterion 2 is therefore
+still externally gated; no verdict is claimed for it here, and
+no gate/bootstrap was run.
+
+Citers re-verified live (this doc stays, so none are edited):
+`bugs/hard/README.md:32`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
+`bugs/focus/GATE_recover_land_remainder.md:312,390`,
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306`.
+Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
+--ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
+bare across 46 files, all at or below baseline); re-run after
+this edit.
+
+Verdict this round: **partial** (step (a)'s emit_loops half
+closed by ancestry — `dc2381982` on master via `abf8ed030` —
+pin green 20/20, sole gb30 build rc0 peak 19.0 GB, trivial
+ladder rc0, reference dump clean and fresh; binary locus
+blocked by the remaining compiled-output families: the rc0
+BinOp-left-drop class (7 corpus probes) and the tsolve q4
+segfault, which keep the probe corpus at the fixed5 10/18, plus
+the blank-message binary `fire_compiler.py` dump rc1 with no
+`.ci`; gate clause still disabled). This doc is NOT deleted:
+Done-when criterion 2 (full bootstrap chain past
+`bootstrap-stage2-dumps` + `bootstrap-verify` byte-identical)
+is unmet and criterion 1's binary half (binary dump + `identical`
+probes) is measured RED from this base. No production code
+changed, so no stdlib/`test_gimple` delta is owed or claimed.
+
+Exact closing sequence, updated: (a) the remaining compiled-output
+families land on master under their owner doc
+(`bugs/focus/GIR_selfhost_compiled_output_diverges.md`) —
+concretely the BinOp LEFT-operand-drop rc0 class and the tsolve
+q4 segfault (and the subscriptable/unpack remainders that doc
+names) with a successor probe verdict recorded on a master tree;
+the emit_loops x13 half of the old step (a) is DONE
+(`dc2381982`); re-verify ancestry against the then-base first,
+do not duplicate fixes here; (b) re-run the pin (exact Done-when
+command, gb8) — must stay 20/20 (trivial ladder already rc0 this
+round); (c) sole gb30 fleet-form build, absolute out dir
+(`tools/memslot.py --gb 30 --minutes 240 -- python3
+tools/selfhost_probe.py build <ABS-out>`) — redo it after (a);
+do not reuse this round's binary as proof; (d) binary `--dump
+fire_compiler.py` exit 0 + no `KeyError` + non-empty `.ci`,
+plus `selfhost_probe.py probe` `identical` verdicts (all corpus
+shapes, not 10/18); (e) gate owner clears
+`bugs/gate-bootstrap-stage2-dumps.md` and runs `make bootstrap`
+past `bootstrap-stage2-dumps` + `bootstrap-verify` byte-identical;
+(f) only then delete this doc in the same commit, fix the
+then-live citers above, and run
+`python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
