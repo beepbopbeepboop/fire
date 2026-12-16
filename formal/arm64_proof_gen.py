@@ -18471,6 +18471,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # entered.  Copied like the memo: a sibling branch's visit
         # is not this path's.
         ctx["visit_suffix"] = dict(ctx.get("visit_suffix") or {})
+        # Every visit's suffix per block on THIS path, in visit order
+        # (round 31, locus 2): `visit_suffix` above is overwritten by a
+        # repeat entry, so a later prior-fact emission asking for block
+        # 11's fact read only the `_r…` suffix — the PLAIN visit's fact
+        # (`hprior_11_n` over `s_11`) was never emitted, yet the
+        # continuation blocks' facts (`hprior_14_n`, whose entry state
+        # is `{s_11 with pc := …}`) reduce to exactly it and their
+        # proofs stalled at `⊢ s_11.x19 = n` (measured: maxRecDepth at
+        # the `assumption` in the nested `hprior_18_n`).  The prior
+        # loop below maps each flow occurrence to its own visit's
+        # suffix through this list.  Copied like the dict above.
+        ctx["visit_suffixes"] = {k: list(v) for k, v in
+                                  (ctx.get("visit_suffixes") or {}).items()}
         # The `simp` arguments that discharge a narrow typed parameter's
         # truncation: each proved lemma NAME plus the hypothesis that supplies
         # its side condition, read once here rather than rebuilt per site.
@@ -18511,6 +18524,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _vk = f"_r{_ret_to:x}"
             _visit_seen.add(bi)
         ctx["visit_suffix"][bi] = _vk
+        ctx.setdefault("visit_suffixes", {}).setdefault(bi, []).append(_vk)
         IND = "  " * (depth + 1)
         path = path | {(bi, _ret_to)}
         fuel_next = (_fuel_minus(fuel_n, m_run) if isinstance(fuel_n, str)
@@ -19440,7 +19454,27 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 and _rli[1] in _var_regs
                                 and _rli[1] not in _vars):
                             _ctr = (_rli[1], _rli[2])
-                        for _pb in _prior_blocks:
+                        # Occurrence -> that visit's suffix (round 31,
+                        # locus 2): `visit_suffix` holds only the LAST
+                        # visit per block, so the plain visit's fact
+                        # was lost on a repeat entry (see the
+                        # `visit_suffixes` recording at `emit_block`
+                        # entry).  Each flow occurrence maps to its
+                        # own visit here, in flow order, so a plain
+                        # prior emits before the continuation blocks
+                        # that reduce to it.
+                        _occ = {}
+                        _prior_visits = []
+                        for _pb0 in _prior_blocks:
+                            _k0 = _occ.get(_pb0, 0)
+                            _occ[_pb0] = _k0 + 1
+                            _sufs = (ctx.get("visit_suffixes")
+                                     or {}).get(_pb0) or []
+                            _prior_visits.append(
+                                (_pb0, _sufs[_k0] if _k0 < len(_sufs)
+                                 else (ctx.get("visit_suffix")
+                                       or {}).get(_pb0, "")))
+                        for _pb, _pvs in _prior_visits:
                             _pb_defs = list(run_info[_pb][4])
                             # ONE fact per (block, register, value) per PATH, and
                             # the name does not carry `bi`. The statement depends
@@ -19454,18 +19488,20 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             # cannot collide with it (which the old name allowed
                             # only because `bi` differed).
                             _memo = ctx["hprior_memo"]
-                            # Round 30, locus 2: the fact is stated over
-                            # THIS visit's `s_<pb>` local — on a repeat
-                            # entry that is `s_<pb>_r<ret>` (its suffix
-                            # recorded in `visit_suffix` when the block
-                            # was entered), so the name, the memo key
-                            # and the `hsid` rewrite all carry it.  The
+                            # Round 30, locus 2, occurrence-keyed
+                            # (round 31): the fact is stated over THIS
+                            # occurrence's `s_<pb>` local — on a repeat
+                            # entry that is `s_<pb>_r<ret>`, on the
+                            # first entry the plain `s_<pb>` — so the
+                            # name, the memo key and the `hsid` rewrite
+                            # all carry that visit's suffix.  The
                             # plain name on a repeat entry cited the
                             # FIRST entry's local (out of scope / the
                             # wrong state), which is the recorded
-                            # "fails Lean rather than stating falsely".
-                            _pvs = (ctx.get("visit_suffix") or {}).get(
-                                _pb, "")
+                            # "fails Lean rather than stating falsely";
+                            # reading only the last visit's suffix
+                            # (the pre-r31 behaviour) lost the plain
+                            # fact the continuation blocks reduce to.
                             # `_hpriors` is appended AFTER the fact's own
                             # `simp only`, never before: a `have`'s own name is
                             # not in scope inside its proof, and `simp only`
@@ -19488,7 +19524,36 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 # caller's argument register with no fact
                                 # in scope to close it.
                                 _punfold = list(_pb_defs)
-                                if blocks[_pb]["start"] in _intra_target_starts:
+                                # A block whose run LOADS the tracked
+                                # register (round 31, locus 2: an
+                                # epilogue restore `ldr x19, [sp, …]`)
+                                # leaves a `mem_read_u64 s_<pred>.mem …`
+                                # goal the block's own defs cannot
+                                # resolve — the slot's value was
+                                # written blocks earlier.  Same
+                                # treatment as the intra-image entry
+                                # above: unfold the whole predecessor
+                                # chain to the initial state, where
+                                # the `simp (disch := decide)` mem
+                                # lemmas resolve the write.
+                                _loads_v = False
+                                for _lpc in run_info[_pb][7]:
+                                    _lw = words.get(_lpc)
+                                    if _lw is None:
+                                        continue
+                                    _lidx = _step_branch_index(_lw)
+                                    if _lidx in (18, 62) \
+                                            and (_lw & 0x1f) == _entry_regs[_v]:
+                                        _loads_v = True
+                                        break
+                                    if _lidx in (22, 32) \
+                                            and _entry_regs[_v] in (
+                                                _lw & 0x1f,
+                                                (_lw >> 10) & 0x1f):
+                                        _loads_v = True
+                                        break
+                                if blocks[_pb]["start"] in _intra_target_starts \
+                                        or _loads_v:
                                     _punfold = (list(reversed(ctx["flow_hsid"]))
                                                 + list(ctx["flow_defs"])
                                                 + _pb_defs)

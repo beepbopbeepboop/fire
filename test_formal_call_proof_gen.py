@@ -3218,17 +3218,31 @@ class TestGeneratorSource(unittest.TestCase):
         the PLAIN `hprior_<pb>_n`/`s_<pb>` names — the first entry's
         locals (recorded r29).
 
-        Measured boundary (this round, gb16): the generated file is
-        still Lean-REJECTED, now at proof SIZE, not naming — three
-        errors: `maximum recursion depth has been reached` in a
-        `hprior_18_n` simp unfold inside `main_returns_on_other_arm`,
-        and `(kernel) excessive memory consumption` checking
-        `main_returns_on_other_arm` and `main_call_or_return`.  The
-        keying is correct (the suffixed facts are stated and cited
-        under their visit's names); closing the kernel-size failure
-        is the walk's proof-term-size programme, recorded in the
-        bug doc.  This test therefore pins generation + keying and
-        deliberately makes NO Lean claim for this shape."""
+        Measured boundary (round 30, gb16): the generated file was
+        Lean-REJECTED at proof SIZE, not naming — `maximum recursion
+        depth` in a `hprior_18_n` unfold inside
+        `main_returns_on_other_arm`, and `(kernel) excessive memory
+        consumption` on `main_returns_on_other_arm` /
+        `main_call_or_return`.
+
+        Round 31 re-measure (a20n548, gb16): two generator fixes —
+        prior facts are occurrence-keyed (`visit_suffixes` lists
+        every visit per block on the path, so the PLAIN
+        `hprior_11_n` is emitted at the first entry's flow position
+        and the continuation facts that reduce to it
+        (`hprior_14_n`/`hprior_18_n`) close), and a prior block whose
+        run LOADS the tracked register (b18's epilogue restore)
+        unfolds the whole predecessor chain like an intra-image
+        entry block.  The file now elaborates CLEAN at `-M 8192`
+        (1 standard walk-terminal sorry, peak 7.4 GB tree); at the
+        default `-M 6144` ceiling the two kernel errors remain —
+        cumulative environment memory over the ceiling, the proof
+        SIZE programme (factoring the nested continuation), not a
+        correctness defect.  This test therefore pins generation +
+        keying + the plain-fact emission and deliberately makes NO
+        Lean claim at the default ceiling for this shape (its
+        suite job is `tiny`; a lean check here would peak over it).
+        The raised-ceiling verdict is recorded in the bug doc."""
         src = ('def f(n: Int) -> Int:\n'
                '    if n > 0:\n'
                '        printf("%d", n)\n'
@@ -3244,6 +3258,25 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertRegex(text, r"\(s_\d+_r[0-9a-f]+\)\.x\d+ = n")
             self.assertRegex(text, r"rw \[hsid_\d+_r[0-9a-f]+\]")
             self.assertIn("theorem main_call_or_return", text)
+            # Round 31: the PLAIN first-visit facts emit at their
+            # flow positions in the nested block (occurrence-keyed
+            # suffixes) — `hprior_11_n` over `s_11` before the
+            # continuation facts that reduce to it, and the repeat
+            # entry's fact last (its caller-chain predecessor
+            # `hprior_3_n` precedes it).
+            _nested = text.split("theorem main_returns_on_other_arm",
+                                 1)[1]
+            for _fact in ("have hprior_11_n : (s_11).x19 = n",
+                          "have hprior_14_n : (s_14).x19 = n",
+                          "have hprior_18_n : (s_18).x19 = n"):
+                self.assertIn(_fact, _nested)
+            self.assertLess(_nested.index("have hprior_11_n"),
+                            _nested.index("have hprior_14_n"))
+            self.assertLess(_nested.index("have hprior_18_n"),
+                            _nested.index("have hprior_3_n"))
+            self.assertLess(
+                _nested.index("have hprior_3_n"),
+                _nested.index("have hprior_9_r"))
 
     def test_range_loop_in_a_followed_callee_refuses_by_name(self):
         """Round 30, locus 2 boundary: a `for`-range loop in a callee

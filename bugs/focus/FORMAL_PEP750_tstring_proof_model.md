@@ -3448,6 +3448,54 @@ archs, no `hHeap` in the signature, param full file Lean-checked
 it (one gb16 run, peak 4.1 GB); library rebuilt clean (gb16,
 peak 2.4 GB).
 
+Locus (2) twice-entered conditional callee: naming+unfold fixes
+landed, kernel ceiling measured (a20n548 r31): (i) occurrence-keyed
+priors — `emit_block` now records `visit_suffixes` (every visit's
+suffix per block on the path, path-copied like `visit_suffix`),
+and the prior-fact loop maps each `flow_blocks` occurrence to ITS
+visit's suffix (memo already keyed by suffix): the plain
+`hprior_11_n` now emits at the first entry's flow position in the
+nested block, before `hprior_14_n`/`hprior_18_n` that reduce to
+it (previously `visit_suffix[11]` was overwritten by the repeat
+entry, so only `hprior_11_r…_n` emitted and the continuation
+facts stalled at `⊢ s_11.x19 = n` — the r30 maxRecDepth site,
+now diagnosed: `hprior_18_n`'s goal is a frame LOAD,
+`mem_read_u64 s_14.mem (s_14.sp + 131072) = n`, b18's epilogue
+restore).  (ii) load-writing priors unfold the predecessor
+chain: a prior block whose run loads the tracked register
+(LDR/LDR-reg/LDP destinations, `_step_branch_index` 18/62/22/32)
+gets the intra-image-entry `_punfold` treatment, resolving the
+slot against the initial state's writes.  Measured fresh (gb16):
+the file now elaborates CLEAN at `-M 8192` (1 standard
+walk-terminal sorry; peak 7.4 GB tree) — maxRecDepth and
+unsolved-goals gone; at the default `-M 6144` ceiling the two
+`(kernel) excessive memory consumption` errors remain
+(`main_returns_on_other_arm`, `main_call_or_return`) —
+cumulative environment memory over the ceiling (the same
+signature `bigbody_proof`'s ceiling entry records), i.e. proof
+SIZE, not correctness: factoring the nested continuation into
+shared lemmas is the remaining programme.  A reduced-chain
+`hcond` closer (own defs + priors only, `_block_cond_inputs`
+closed) was attempted and measured insufficient — the closer's
+spill reads resolve against the whole path chain, and with the
+reduced chain `bv_decide` reports spurious counterexamples at
+all three `hcond_11*` sites; reverted.  The dup-cond test pins
+generation + keying + plain-fact emission/order and makes no
+default-ceiling Lean claim (its suite job is `tiny`).  (iii)
+Range loop in a followed callee: recorded bounded, unchanged —
+contract discovery calls `_range_loop_pattern(fn)`/
+`_gen_range_loop(…, fn, _var_regs, …)` on the ENTRY fn only, and
+`_emit_range_back_edge_tail` is entry-shaped (blocks `0..bi` in
+index order, `s_0` prologue, x19/x21/x20 latch chain), so a
+callee loop model needs callee-fn discovery plus a
+flow-order-generalized tail; discovery alone would generate a
+file Lean rejects.  Single-entry refusal verbatim
+("unsupported cbz taken continuation"), pinned by the existing
+test.  Tests: dup-cond + range-callee pins PASS;
+`TestCallProofs` + `TestX86TemplateTie` 23 delta-zero;
+readback layers + `TestSameImageCallLean` PASS (one gb16 run,
+peak 5.0 GB).
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
