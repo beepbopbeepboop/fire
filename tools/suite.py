@@ -5295,8 +5295,7 @@ test('foreign-callable-lambda-default', [PY, 'test_foreign_callable_lambda_defau
 test('implicit-string-concat', [PY, 'test_implicit_string_concat.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('import-missing-module-diagnostic', [PY, 'test_import_missing_module_diagnostic.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)',
-     disabled='bugs/gate-import-missing-module-diagnostic.md')
+     desc='registered by the estate audit (every test file runs)')
 test('lexer-double-slash-operator', [PY, 'test_lexer_double_slash_operator.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('linked-list-link-symbols', [PY, 'test_linked_list_link_symbols.py'], mem='tiny',
