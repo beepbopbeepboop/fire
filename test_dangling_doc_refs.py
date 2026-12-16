@@ -730,5 +730,48 @@ class WrappedPrefixedCitationsAreWalked(unittest.TestCase):
                       'instead of left untouched, line breaks included')
 
 
+class LeanCitationsAreWalked(unittest.TestCase):
+    """The dangling walk must scan `.lean` files, in both citation classes.
+
+    The walk's suffixes used to stop at `.mojo`. A `.lean` file's comment
+    prose cites bug docs the same way a `.mojo` file's does, so a deleted
+    doc left dangling citations in `lib/` (23 prefixed and one bare,
+    measured 2026-12-15) with nothing red; the parked-path guard scanned
+    `.lean` but answered only the stale-parked-path question. The planted
+    corpus is built stem-and-suffix at runtime because this test file is
+    itself scanned by the walk.
+    """
+
+    def _plant(self, root, rel, lines):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def test_prefixed_and_bare_citations_in_lean_are_reported(self):
+        prefixed = 'PLANTED_lean' + '_deleted' + '.md'
+        bare = 'PLANTED_bare' + '_deleted' + '.md'
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs'))
+            self._plant(td, 'lib/planted.lean',
+                        ['-- see bugs/' + prefixed,
+                         '-- see ' + bare])
+            # Force the filesystem fallback, as the planted-corpus tests
+            # above do: the temp root is not the tracked tree, so
+            # `git ls-files` there must not decide what gets scanned.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                               128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _by_doc, by_file = d.find()
+                _bare_doc, bare_file = d.bare_find()
+        self.assertIn((prefixed, 1), by_file.get('lib/planted.lean', []),
+                      'a prefixed citation in a .lean file was invisible to '
+                      'the walk')
+        self.assertIn((bare, 2), bare_file.get('lib/planted.lean', []),
+                      'a bare citation in a .lean file was invisible to the '
+                      'walk')
+
+
 if __name__ == '__main__':
     unittest.main()

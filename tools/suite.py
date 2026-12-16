@@ -2614,16 +2614,16 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # enabled, their markers removed in the same commit; the round is pinned in
 # test_gate_doc_refs_b11f1eed_gains_are_retargeted.
 #
-# The key covers `**/*.md`, `**/*.py` and `**/*.mojo` because the walk's
-# subject is every `.md`, `.py` and `.mojo` in the tree — `fire_compiler.py`
-# alone is 24 of the citations, and a key that cannot see a change there
-# serves the last green run. Same promise `suite-self-test` makes with
-# `**/test_*.py`.
+# The key covers `**/*.md`, `**/*.py`, `**/*.mojo` and `**/*.lean` because
+# the walk's subject is every `.md`, `.py`, `.mojo` and `.lean` in the tree
+# — `fire_compiler.py` alone is 24 of the citations, and a key that cannot
+# see a change there serves the last green run. Same promise
+# `suite-self-test` makes with `**/test_*.py`.
 test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      mem='tiny',
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
-     extraglob=['**/*.md', '**/*.py', '**/*.mojo'],
+     extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
      desc='no file cites a deleted bug doc more than it used to')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
@@ -2684,7 +2684,7 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
-     extraglob=['**/*.md', '**/*.py', '**/*.mojo'],
+     extraglob=['**/*.md', '**/*.py', '**/*.mojo', '**/*.lean'],
      desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
      disabled='bugs/gate-doc-refs-ratchet-regress.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
