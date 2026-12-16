@@ -2465,3 +2465,120 @@ historical filename mentions in
 round, and no `tools/suite.py` registration names this
 doc). This doc must not be deleted on reference-path
 results alone.
+
+## Status — 2026-12-15 (a20n630: n542 ancestry-checked FIRST and walls stand on master `6d90ae1df` — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n630-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n630-gir-selfhost-worklist-part7-pa`, HEAD
+`a50529b72` (master `6d90ae1df` at round start and at the
+pre-decision re-check immediately before the build
+decision). Verdict: **partial** (ancestry + fresh
+reference evidence; the gb30 binary clause was NOT taken
+because the remaining walls stand — see the explicit skip
+justification below). No production code changed.
+
+Walls, ancestry-checked FIRST (`git merge-base
+--is-ancestor`, read-only git only — sibling a20n542 tree
+and processes never touched, not read as proof, not waited
+on; checked at round start and again at the pre-decision
+re-check, master unmoved at `6d90ae1df` at both):
+
+- emit_loops x13 CLEARED (standing from a20n620):
+  `dc2381982` is an ancestor of master (via `abf8ed030`),
+  and a20n619/a20n620 measured sole gb30 builds rc0 linked
+  from master trees.
+- Successor lane a20n542 (`work/a20n542-gir-selfhost-
+  compiled-output-d`, owner of the compiled-output doc
+  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  follow-ons beyond `dc2381982`: `git rev-list --count
+  dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
+  = 0 and its tip IS `dc2381982` exactly (0 unique commits
+  vs master: `master..work/a20n542-...` = 0), and that
+  compiled-output doc has 0 commits in
+  `dc2381982..master`. The `_eci` presence fix is NOT
+  on that tip or on master: at HEAD
+  `mojo/middle/comptime.py:2237` still reads
+  `v = bindings.get(node.name)` (the uncommitted-in-
+  sibling fix briefed in earlier rounds has produced no
+  commit), and DBG53 instrumentation has 0 hits in
+  `mojo/`. The relevant-file diff `c0b473824..master`
+  (a20n620's base) over `mojo/middle/comptime.py`,
+  `mojo/middle/coro.py`, `mojo/tsolve/` and
+  `mojo/backend_gimple/emit_loops.py` is EMPTY (0 commits);
+  the only backend diffs in that range since the a20n627
+  round are the same subjects widened — `emit_calls.py` /
+  `emit_exprs.py` via `01d71809d` (the gate-arms verbatim
+  AST-identical extraction, landed as `de091df8f`) and
+  `emit_methods.py` / `module_gen.py` via the gate
+  pydiff-ratchet mutator-none change (`ca4b6eb12` et al.) —
+  neither touches the `_slit` print-separator core, the
+  `coro_refuse` misfire, BinOp-left-drop/`_eci`, tsolve q4
+  or the subscriptable/unpack subjects (diff grep for
+  `_slit|coro_refuse|refuse_multi|_eci` empty) — not an
+  n542 follow-on and not a successor verdict.
+- Remaining families therefore STAND as measured RED by
+  a20n619/a20n620 on master-tree gb30 binaries, all in
+  a20n542's compiled-output scope and none cleared by any
+  commit above: BinOp-left-drop rc0 diffs (a20n619 corpus
+  10/18, m1/m2/m4/m5/q1/t5/tc) and q4 tsolve rc139;
+  refuse-multi-slot coro misfire (funcs/26 rc1,
+  `coro_refuse_multi_slot_target_over_nontuple_generator`
+  2679 diff lines, plus generator shapes); print-separator /
+  `_slit` rc0 family (funcs/41 32 lines, funcs/43 87);
+  subscriptable/unpack remainders.
+
+Per the brief, no gb30 build was burned — justified
+explicitly: with 0 n542 follow-ons beyond `dc2381982` and
+every remaining family standing RED on the last measured
+master-tree binary (a20n620, whose base `c0b473824` differs
+from this master only by the arms extraction and
+mutator-none changes above in the relevant backend files,
+and by doc/ledger commits elsewhere), a sole gb30 build
+from this tree would only re-measure a20n620's RED probes,
+not test any new fix. No `--no-cache` used anywhere this
+round. No shape is claimed `identical` on a binary from
+this base, and ancestry alone is not a binary verdict for
+this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n630-*`, run in this
+worktree at `a50529b72`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.3 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production
+code touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence: unchanged from the a20n627
+sequence above (itself from a20n620) — (1) the successor
+owner lane (a20n542) lands fixes on master for the rc0
+print-separator/`_slit` family, the rc1 coro-refuse
+misfire, BinOp-left-drop (`_eci` presence fix committed,
+not `bindings.get`), q4 tsolve and the
+subscriptable/unpack remainders (emit_loops `dc2381982`
+already cleared); then (2) re-run the reference half
+unchanged; (3) one sole gb30 fleet-form build, absolute
+out dir, no nested memcap/sibling/CAS binary, no
+`--no-cache`: `python3 tools/memslot.py --gb 30
+--minutes 240 -- python3 tools/selfhost_probe.py build
+<abs-out>`; (4) probes per Acceptance, each `identical`
+from that same binary — funcs/26+funcs/41 pair, funcs/43,
+and the extended shapes; (5) only on all-`identical`:
+`git rm` this doc in the same commit and ratchet to
+zero-NEW.
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside this doc itself and the
+historical filename mentions in
+`GIR_selfhost_worklist-part4.md:2968,3326` found this
+round, and no `tools/suite.py` registration names this
+doc). This doc must not be deleted on reference-path
+results alone.
