@@ -11858,7 +11858,14 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                 nested_ptr = gen._coerce_to_type('int64_t', 'MojoList *', raw_n)
                 nested_names = _split_top_level_comma(vn[1:-1].strip())
                 for j, nn in enumerate(nested_names):
-                    _emit_slot_assign(nested_ptr, nn, j, 'int64_t', False)
+                    # The INNER tuple's per-slot kinds row is a runtime fact
+                    # (the outer list's record can be absent/dropped or its
+                    # static storage): box its non-str slots unconditionally,
+                    # exactly as the zip/enumerate nested arms do. Passing
+                    # False here left a depth-2 slot on the plain
+                    # `mojo_list_get_int_fast_lenient` arm, where `a is None`
+                    # compared the integer 0 with the None word.
+                    _emit_slot_assign(nested_ptr, nn, j, 'int64_t', True)
                 return
             cv = gen._cname(vn)
             suf = gimple_ctypes.TypeLattice.list_suffix(se)

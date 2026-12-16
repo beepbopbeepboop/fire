@@ -4048,7 +4048,14 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 nested_ptr = gen._coerce_to_type(rt, 'MojoList *', nested_raw)
                 nested_names = gen._split_top_level_comma(vn[1:-1].strip())
                 for j, nn in enumerate(nested_names):
-                    _emit_target_assign(nested_ptr, nn, j, pair_elem, False)
+                    # The INNER tuple's per-slot kinds row is a runtime fact
+                    # (the outer list's record can be absent/dropped or its
+                    # static storage): box its non-str slots unconditionally,
+                    # exactly as the zip/enumerate nested arms do. Passing the
+                    # outer flag here left a depth-2 slot on the plain
+                    # `mojo_list_get_int_fast_lenient` arm, where `a is None`
+                    # compared the integer 0 with the None word.
+                    _emit_target_assign(nested_ptr, nn, j, pair_elem, True)
                 return
             gen._declare_var(vn, slot_elem)
             cvn = gen._cname(vn)
