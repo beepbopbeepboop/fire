@@ -3674,6 +3674,38 @@ the factoring assertions (no step_ok survives, sr subset, path0
 cert blocks ≤ 12); conditional-halt + crossed-trap neighbours
 PASS (full files Lean-checked, gb16).
 
+Locus (3) followed-callee range loops, attempted boundedly and
+NOT landed (a20n622 r32): switching bottom-tested discovery to
+the callee fn (pattern + `var_register_map(callee)`) when the
+entry fn has none makes GENERATION succeed on both arities
+(arm64, 462 KB once / 734 KB twice, gb8), but Lean REJECTS the
+file at the first contract helper: `main_loop_model` unknown
+identifier (the contract cites the ENTRY walk's loop model;
+only `f_loop_model` exists — model naming is the first of three
+generalizations missing).  The other two, measured by reading
+the contract generator: the exit predicate `Pf` states the
+saved-x30 slot equals the ENTRY walk's `exit_pc`, false for a
+callee loop (the slot holds the caller's return address —
+per-visit `ret_to`, different on a second entry), and
+`_emit_range_back_edge_tail`'s latch chain is entry-shaped
+(`s_0` prologue over blocks `0..bi`).  A closable followed-callee
+loop contract therefore needs, in order: model-name
+parameterization (`{callee}_loop_model`/`_loop_go_unfold`/
+`_loop_go_zero` in `_gen_range_loop`'s obligation statements and
+proofs), a per-visit exit predicate over the call site's
+return address (two contracts for a twice-entered callee), and
+a flow-order-generalized back-edge tail.  Experiment reverted
+after measurement (tree clean of it); the refusal pin stands
+verbatim ("unsupported cbz taken continuation", single and
+twice-entered, pinned in the range-callee test, green in the
+neighbourhood run above).
+
+Locus (4) `f"{t}"` measured only (a20n622 r32, scope not
+expanded per the lane brief): re-measured in the census on both
+archs at the emitter — refuses with the identical general
+f-string word (census entry above).  No f-string code changed.
+ELF remains its own doc, untouched.
+
 ## PARKED 2026-12-13 (owner directive) — cold-resume state record
 
 This doc was moved `bugs/hard/` → `bugs/xhard/` at park time; all
