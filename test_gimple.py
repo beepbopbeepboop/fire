@@ -19221,6 +19221,12 @@ main()
     _run_isolated(test_virtual_dispatch_helper_planned_once_serves_every_call_site,
                   'virtual_dispatch_helper_planned_once_serves_every_call_site')
 
+    # A mutator's value is the bare-0 None word, marked refs-none at the
+    # lowering and at the return-slot call site (params/39_sorted_copy_vs_
+    # inplace): `r is None` keeps the word compare, print spells it None.
+    _run_isolated(test_mutator_value_is_none_word_convention,
+                  'mutator_value_is_none_word_convention')
+
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.
     if isinstance(_isolate(lambda: 1 / 0), ZeroDivisionError) and _isolate(lambda: None) is None:
@@ -22134,6 +22140,87 @@ def test_datetime_date_today_and_ctor():
         must_contain=['mojo_date_today', 'mojo_date_new'],
         must_not_contain=['ct param or undeclared: date',
                           'class value datetime.date — UNRESOLVED'])
+
+
+def test_mutator_value_is_none_word_convention():
+    """A mutator's value (Python's `None`) answers `is None` True.
+
+    The list mutators answer the bare int 0 -- the compiled convention for a
+    mutator's value ("shared with append/extend/reverse", the `sort` arm's
+    own comment). Unmarked, `_lbt_boxed_none_compare`'s plain-int fold (the
+    integer-0-element fix) read the unmarked word as a plain integer and
+    folded `r is None` to a constant False where CPython answers True
+    (`tools/pydiff_corpus/params/39_sorted_copy_vs_inplace.py`, line 4 of
+    its output). The convention temp is now MARKED refs-none (`_mutator_none_
+    value`), so the fold excludes it and the word compare answers; and a
+    function whose return arm is a mutator call (`return items.sort()`)
+    records its return slot as a rule-1 word (`_MUTATOR_NONE_METHODS`), so
+    the CALL SITE marks the result too -- the mark has to cross the function
+    boundary, where the inline `y = x.sort()` case gets it by carry. Both
+    spellings are pinned here: the function-boundary `r` and the inline `y`.
+    Single-TU linked run vs CPython."""
+    global _PASS, _FAIL
+    name = "mutator_value_is_none_word_convention"
+    src = (
+        'def sort_and_return(items):\n'
+        '    return items.sort()\n'
+        '\n'
+        '\n'
+        'def main():\n'
+        '    r = sort_and_return([2, 1])\n'
+        '    print(r is None)\n'
+        '    x = [3, 1, 2]\n'
+        '    y = x.sort()\n'
+        '    print(y is None)\n'
+        '    print(x)\n'
+        '    print([1].append(2) is None)\n'
+        '    print([1].reverse() is None)\n'
+        '\n'
+        '\n'
+        'main()\n')
+    problems = []
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'mutnone.py')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        py = run_captured([sys.executable, entry], cwd=td)
+        if py.returncode != 0:
+            print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
+            _FAIL += 1
+            return
+        try:
+            c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
+        except Exception as e:
+            print(f"FAIL  {name}: compile_to_gimple raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        c_file = os.path.join(td, 'mutnone.c')
+        exe = os.path.join(td, 'mutnone.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        cc = subprocess.run(
+            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
+             c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+             '-lm'],
+            cwd=td, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            print(f"FAIL  {name}: gcc failed: {cc.stderr[:1500]}")
+            _FAIL += 1
+            return
+        run = run_captured([exe], cwd=td)
+    if run.returncode != 0:
+        problems.append(f'compiled run exited {run.returncode}: '
+                        + run.stderr[-800:])
+    elif run.stdout != py.stdout:
+        problems.append(f'compiled stdout {run.stdout!r} != CPython '
+                        f'{py.stdout!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
 
 
 def test_public_module_alias_is_canonicalised_at_parse_time():
