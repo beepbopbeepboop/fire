@@ -1830,6 +1830,45 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
+def test_dylib_generic_instances_is_registered_to_run():
+    """`dylib-generic-instances` passes (32/0 on test_dylib_generic_instances.py),
+    so it must not carry `disabled=`.
+
+    The job went red twice for one cause — the dylib's dedup passes counting
+    weak definitions as clashes, so every monomorphization object after the
+    first was rewritten into a `global_*.local.o` copy and the caller's
+    generic-instance object left the x86_64 link line (case 2d). The first
+    re-enable (`b08331bf9`) landed against a master that had solved the
+    underlying compile another way; the gate ledger re-filed the doc WITH the
+    marker on 2026-12-15 (`849225986`, while `2f5b172ec1`'s regression was
+    still open), and the lane that fixed that regression at its root
+    (`4af495bae`, strong-only clash sets plus the `_localize_symbols` keep
+    list) deleted its own doc and left this one behind. So the job was green
+    and the gate still spent no time on it — the same shape
+    `test_formal_sys_is_registered_to_run` pins. This one asserts the row the
+    gate reads: registered, in `check`, running its own test, with neither
+    marker.
+    """
+    name = 'dylib-generic-instances'
+    spec = suite.REGISTRY.get(name)
+    check('dylib-generic-instances: the job is registered', spec is not None,
+          f'{name} is not in tools/suite.py, so no gate job runs '
+          f'test_dylib_generic_instances.py')
+    if spec is None:
+        return
+    cmd = [str(c) for c in (getattr(spec, 'cmd', None) or [])]
+    check('dylib-generic-instances: it runs its own test file',
+          'test_dylib_generic_instances.py' in cmd, f'cmd={cmd}')
+    check('dylib-generic-instances: it is in the check bucket',
+          name in suite.expand_bucket('check'),
+          f'buckets holding it: '
+          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
+    check('dylib-generic-instances: no expect=/disabled= marker on a green job',
+          not getattr(spec, 'expect', '') and not suite.is_disabled(spec),
+          f"expect={getattr(spec, 'expect', '')!r} "
+          f"disabled={getattr(spec, 'disabled', '')!r}")
+
+
 def test_the_seq2_nested_merge_witness_is_registered():
     """`TestTheNestedMergeWalkTypechecks` is the kernel witness that the seq2
     nested-merge walk typechecks, dead stack-floor guard included. It was
@@ -8197,6 +8236,7 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
+               test_dylib_generic_instances_is_registered_to_run,
                test_the_seq2_nested_merge_witness_is_registered):
         fn()
     print()
