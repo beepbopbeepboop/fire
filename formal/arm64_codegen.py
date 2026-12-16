@@ -12982,18 +12982,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         # site and `C()` was a fresh zero word — measured, both machines, wrong
         # answer, no refusal. See `model.one_word_construction`, which is where
         # the rule lives now.
-        effects, value, refusal = M.one_word_construction(
+        value, refusal = M.one_word_construction(
             st, e, self._structs, self._frame_candidates, self._return_types,
             self._spread_mappings)
         if refusal is not None:
             raise CodegenError(refusal)
-        # An effectful `__init__`'s statements before its final store run
-        # here, in body order, ahead of the value they precede
-        # (`model.one_word_construction` decides which those are and
-        # refuses the ones after it).  Their results are discarded; the
-        # value evaluation below re-materializes X0 either way.
-        for effect in effects:
-            self._emit_expr(effect)
         if value is None:
             self._emit_fresh_one_word(name, st, e)
             return
@@ -13084,21 +13077,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         # …and then the constructor's own stores, for the one shape that has
         # them.  Empty for `S()`, which is why this is the same code as the
         # default constructor's rather than a fourth copy of it.
-        if shape == M.CONSTRUCTION_INIT_STEPS:
-            # The steps shape: stores and effectful statements interleaved
-            # in the constructor body's own order, each effect evaluated
-            # (result discarded) at its position.  A store re-materializes
-            # the block base per store (`_emit_block_store`), so an effect
-            # clobbering X0 between stores changes nothing after it.
-            for step in plan[1]:
-                if step[0] == "effect":
-                    self._emit_expr(step[1])
-                else:
-                    self._emit_block_store(site[1], step[2], step[3])
-        else:
-            for _field, slot, value in (plan[1] if shape ==
-                                        M.CONSTRUCTION_INIT else ()):
-                self._emit_block_store(site[1], slot, value)
+        for _field, slot, value in (plan[1] if shape ==
+                                    M.CONSTRUCTION_INIT else ()):
+            self._emit_block_store(site[1], slot, value)
         self._emit_frame_nested_addresses(site)
         # …and once more at the end, because the address is the RESULT and
         # every store above left something else in X0. An address materialized
@@ -13716,14 +13697,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # same question about the same call. One predicate, two arms.
         if not is_extern_call and M.debug_assert_is_call(e):
             self._emit_debug_assert(e)
-            return
-        if not is_extern_call and M.unsafe_dangling_is_call(e):
-            # `Pointer.unsafe_dangling()` -- a dangling but well-aligned
-            # word by contract (`model.unsafe_dangling_is_call`): the
-            # fresh word 0, materialized here rather than emitted as a
-            # BL against a symbol nothing defines (step-22 row 40:
-            # Span.__init__'s inlined default store).
-            self._emit_mov_imm("X0", 0)
             return
         if is_extern_call:
             symbol, ext_return, why = M.external_call_spec(e.func)
