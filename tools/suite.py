@@ -5580,8 +5580,7 @@ test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
 test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny',
      extra=['test_linked_list_pop_values.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList pop/maybe_pop return the popped values',
-     disabled='bugs/gate-linked-list-pop-values.md')
+     desc='link-mode LinkedList pop/maybe_pop return the popped values')
 # check_bounds at indexed-access call sites: the generic @inline helper is
 # never elaborated into an importing TU, so indexed pops/inserts printed
 # the weak stub's "unavailable in compiled mode" text and checked nothing.
