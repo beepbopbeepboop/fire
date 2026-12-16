@@ -3204,3 +3204,126 @@ and `GIR_selfhost_worklist-part4.md:2968,3326` found this
 round, and no `tools/suite.py` registration names this
 doc). This doc must not be deleted on reference-path
 results alone.
+
+## Status — 2026-12-15 (a20n674: n542 ancestry-checked FIRST and walls stand on master `47871d587` — fresh gb8 reference half PASS, NO gb30 burned, doc stays)
+
+Lane `a20n674-gir-selfhost-worklist-part7-pa`, branch
+`work/a20n674-gir-selfhost-worklist-part7-pa`, HEAD
+`47871d587` (== master at round start and at the
+pre-decision re-check immediately before the build
+decision). Verdict: **partial** (ancestry + fresh
+reference evidence; the gb30 binary clause was NOT taken
+because the successor has not landed and the remaining
+walls stand — see the explicit skip justification below).
+No production code changed.
+
+Walls, ancestry-checked FIRST (`git merge-base
+--is-ancestor`, read-only git only — sibling a20n542 tree
+and processes never touched, not read as proof, not waited
+on; checked at round start and again at the pre-decision
+re-check, master unmoved at `47871d587` at both):
+
+- Successor lane a20n542 (`work/a20n542-gir-selfhost-
+  compiled-output-d`) tip is exactly `1d3fba2a5`
+  ("compiled-binary: erased-None decline tests at three
+  loci (BinOp fold, refuse pass, tsolve mul_of)":
+  `mojo/middle/comptime.py`, `mojo/middle/coro.py`,
+  `mojo/tsolve/solve.py` only, +46/-8; verified identical
+  on its build6 per the brief). It is NOT an ancestor of
+  master (`git merge-base --is-ancestor 1d3fba2a5 master`
+  fails at both checks), there are NO commits beyond it
+  on that branch (`1d3fba2a5..work/a20n542-...` = 0, so
+  no successor and no committed subscript `_aapi`
+  truthiness fix from its build7 round), and it is the
+  branch's sole unique commit vs master
+  (`master..work/a20n542-...` = 1, master ahead by 399).
+  The parent lands it only when n542's build7 round
+  completes — not landed here, not claimed here.
+- emit_loops x13 CLEARED (standing from a20n620):
+  `dc2381982` is an ancestor of master (via `abf8ed030`)
+  and of HEAD. Master's later `emit_loops.py` touches in
+  `dc2381982..master` are `3a4250f47` (merge) and
+  `b78cb6562` (proven-int is-None fold, an ancestor of
+  master) — the unrelated fold discriminated in earlier
+  rounds (0 loci hits), not a remaining-family fix.
+- Remaining walls therefore STAND on master, in the exact
+  pre-fix shapes (verified at HEAD == master above at
+  both checks): `_eci` presence at
+  `mojo/middle/comptime.py:2237` still
+  `v = bindings.get(node.name)`; coro refuse at
+  `mojo/middle/coro.py:1736,1744` still
+  `if callee is not None:`; tsolve at
+  `mojo/tsolve/solve.py:352,356` still
+  `if rep is not None:`; subscriptable/unpack incl.
+  `mojo/backend_gimple/module_gen.py:8594-8595` still
+  `_aapi = _async_value_api(self, c_name)` /
+  `if _aapi is not None:`; print-separator/`_slit` rc0
+  family (funcs/41, funcs/43 per a20n620) with 0 `_slit`
+  hits in the `dc2381982..master` diff over
+  `emit_calls.py`/`emit_exprs.py`/`module_gen.py`. The
+  three erased-None loci fixed sibling-only by
+  `1d3fba2a5` (BinOp fold q1/t5, refuse pass x104,
+  tsolve q4) are absent from master by ancestry, so the
+  a20n619/a20n620 RED families (BinOp-left-drop rc0
+  corpus 10/18 + q4 rc139; coro refuse-multi-slot rc1
+  funcs/26; print-sep/`_slit` rc0 funcs/41/43;
+  subscriptable/unpack) stand unaddressed on master.
+- `_mojo_dup` CLEARED, as briefed: fix `f08fd5e7d` is an
+  ancestor of master (standing from earlier rounds).
+- `_fwg_children` fix LANDED, as briefed: locus1 `1bc63a1c6`
+  is an ancestor of master (standing from earlier rounds).
+
+Per the brief, no gb30 build was burned — justified
+explicitly, re-checked immediately before the decision
+(master unmoved, `1d3fba2a5` still not an ancestor, 0
+successors beyond it): with the successor unlanded and
+the subscript/print-separator loci uncleared, a sole
+gb30 fleet-form build from this tree would only
+re-measure a20n620's RED probes on an rc0-linked binary
+lacking the unlanded fixes, and cannot yield the
+Acceptance `identical` probes (funcs/26,41,42,43 +
+extended shapes). No `--no-cache` used anywhere this
+round. No shape is claimed `identical` on a binary from
+this base, and ancestry alone is not a binary verdict
+for this base.
+
+Fresh reference half this round (each `tools/memslot.py
+--gb 8 --minutes 60`, `--label a20n674-*`, run in this
+worktree at `47871d587`):
+`test_gir_selfhost_worklist_part7_part1.py` 14/14 PASS,
+exit 0, peak 0.4 GB; `test_gir_selfhost_worklist_part7_part1_part2.py`
+structural checks PASS (defaults-dict build unpacks pairs
+keyed by the plain name from `ggc._pdefs_for`, lookup by
+`_as_str`; funcs/43 registered and matching CPython under
+the reference), exit 1 only at the by-design unset
+`SELFHOST_OUT` probe line, peak 0.3 GB; `tools/pydiff.py`
+over funcs/26, funcs/41, funcs/42, funcs/43, params/30,
+params/31: `6 programs: OK 6`, exit 0, peak 1.3 GB.
+Ratchet before this edit: `python3
+tools/dangling_doc_refs.py --ratchet` rc=0 (539
+`bugs/`-prefixed across 130 files, 90 bare across 46 files,
+all at or below baseline); re-run after. No production
+code touched; no stdlib/`test_gimple` delta owed.
+
+Exact closing sequence: unchanged from the a20n661
+sequence above, with step (1) sharpened by this round's
+ancestry — (1) the successor `1d3fba2a5` or a successor
+(incl. its build7 subscript `_aapi` truthiness fix) LANDS
+on master AND the subscript/print-separator loci are
+cleared there (emit_loops `dc2381982` already cleared);
+then (2) re-run the reference half unchanged; (3) one
+sole gb30 fleet-form build, absolute out dir, no nested
+memcap/sibling/CAS binary, no `--no-cache`:
+`python3 tools/memslot.py --gb 30 --minutes 240 --
+python3 tools/selfhost_probe.py build <abs-out>`; (4)
+probes per Acceptance, each `identical` from that same
+binary — funcs/26+funcs/41 pair, funcs/43, and the
+extended shapes; (5) only on all-`identical`: `git rm`
+this doc in the same commit and ratchet to zero-NEW.
+Disposition: doc STAYS, citers untouched (no live citation
+of this doc's path outside this doc itself and historical
+filename mentions in `GIR_selfhost_worklist-part2.md:4812`
+and `GIR_selfhost_worklist-part4.md:2968,3326` found this
+round, and no `tools/suite.py` registration names this
+doc). This doc must not be deleted on reference-path
+results alone.
