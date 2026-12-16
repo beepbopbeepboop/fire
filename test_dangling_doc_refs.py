@@ -551,5 +551,76 @@ class UnmergedPathIsCandidateOnce(unittest.TestCase):
         self.assertIn('tools/a.py', got)
 
 
+class MojoCitationsAreWalked(unittest.TestCase):
+    """The dangling walk must scan `.mojo` files, and must not mistake the
+    wrapped tail of a `bugs/` path for a bare citation.
+
+    The walk's suffixes used to be `.md` and `.py` only. A `.mojo` file's
+    comment prose cites bug docs the same way those do, so a deleted doc left
+    a dangling citation there with nothing red; the parked-path guard caught
+    only stale parked paths, and only for files it happened to scan.  The
+    planted corpus is built stem-and-suffix at runtime because this test file
+    is itself scanned by the walk.
+    """
+
+    def _plant(self, root, rel, lines):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def test_prefixed_and_bare_citations_in_mojo_are_reported(self):
+        prefixed = 'PLANTED_mojo' + '_deleted' + '.md'
+        bare = 'PLANTED_bare' + '_deleted' + '.md'
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs'))
+            self._plant(td, 'formal/planted.mojo',
+                        ['# see bugs/' + prefixed,
+                         '# see ' + bare])
+            # Force the filesystem fallback, as the planted-corpus tests
+            # above do: the temp root is not the tracked tree, so
+            # `git ls-files` there must not decide what gets scanned.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                               128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _by_doc, by_file = d.find()
+                _bare_doc, bare_file = d.bare_find()
+        self.assertIn((prefixed, 1), by_file.get('formal/planted.mojo', []),
+                      'a prefixed citation in a .mojo file was invisible to '
+                      'the walk')
+        self.assertIn((bare, 2), bare_file.get('formal/planted.mojo', []),
+                      'a bare citation in a .mojo file was invisible to the '
+                      'walk')
+
+    def test_wrapped_tail_of_a_prefixed_path_is_not_a_bare_citation(self):
+        # The complete path is live; its first line is written only up to the
+        # underscore before the wrapped basename tail.  The tail must not be
+        # reported as a bare citation of a doc named just by that tail.
+        present = 'PLANTED_present_same_' + 'Im' + 'age.md'
+        control = 'PLANTED_control' + '_missing' + '.md'
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs'))
+            self._plant(td, 'bugs/' + present, ['# a live doc'])
+            self._plant(td, 'planted.py',
+                        ['# see `bugs/' + 'PLANTED_present_same_',
+                         '# ' + 'Im' + 'age.md`, which is live'])
+            self._plant(td, 'control.py', ['# see ' + control])
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                               128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _by_doc, by_file = d.find()
+                _bare_doc, bare_file = d.bare_find()
+        self.assertNotIn('planted.py', bare_file,
+                         'the wrapped tail of a prefixed path was counted as '
+                         'a bare citation')
+        self.assertNotIn('planted.py', by_file,
+                         'a live wrapped citation was reported as dangling')
+        self.assertIn((control, 1), bare_file.get('control.py', []),
+                      'an unwrapped bare citation on a normal line must '
+                      'still be reported')
+
+
 if __name__ == '__main__':
     unittest.main()

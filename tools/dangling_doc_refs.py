@@ -11,7 +11,7 @@ first instance found (commit c1494d989)
 was a test file's module docstring, which is documentation a reader trusts
 sending them to a file that is not there.
 
-The walk is over `.md` and `.py`, and it reuses `checked_run.is_derived_dir`
+The walk is over `.md`, `.py` and `.mojo`, and it reuses `checked_run.is_derived_dir`
 rather than keeping a second list of "not part of the repo", for the reason
 that function's docstring gives: two lists are two answers to "what is a file
 in this repo", and they eventually disagree.
@@ -95,7 +95,22 @@ import checked_run  # noqa: E402  — after the sys.path line that finds it
 # that merely mentions the directory.
 REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+:-]*'
                  r'\.md)')
-SUFFIXES = ('.md', '.py')
+# `.mojo` joined `.md`/`.py` on 2026-12-15: a formal example's comment prose
+# cites a bug doc as readily as a Python comment does, and the walk's
+# "dangling citations can only shrink" claim was false for a file class it
+# never read. The parked-path guard already scanned `.mojo` through
+# `candidates(suffixes=...)`; the default suffix set is now the same answer.
+SUFFIXES = ('.md', '.py', '.mojo')
+
+# A line ending mid-way through a `bugs/` path, with the basename tail on the
+# next line. `find` sees no complete path on either line; the BARE walk could
+# otherwise take a wrapped tail for a standalone citation when it starts with
+# enough uppercase characters to match `BARE_REF`. A bare match right after a
+# comment leader is skipped when the previous physical line ends inside a
+# `bugs/` path.
+_PARTIAL_REF_TAIL = re.compile(
+    r'(?<![\w./-])bugs/[A-Za-z0-9_./+:-]*$')
+_CONT_PREFIX = re.compile(r'^[ \t]*(?:(?:#|//|--|\*|>)[ \t]*)?[`\'"]?')
 
 # A BARE citation: a bug-doc stem with no `bugs/` in front of it. This is the
 # second spelling of the same reference and the ratchet above could not see it,
@@ -153,13 +168,12 @@ def existing_docs(root=None):
 
 
 def candidates(suffixes=SUFFIXES):
-    """Every `.md`/`.py` in the repo that could cite a doc, as root-relative
-    paths, with the derived directories dropped.
+    """Every citation-bearing tracked file (`.md`, `.py`, `.mojo`) in the
+    repo, as root-relative paths, with the derived directories dropped.
 
     `suffixes` widens the tracked set for a caller whose question includes
-    files the dangling walk does not scan (the parked-path guard's `.mojo`
-    and `.lean` citers, `stale_parked_citations`); the default keeps every
-    existing caller's corpus identical.
+    files the dangling walk does not scan (the parked-path guard's `.lean`
+    citers, `stale_parked_citations`); the default is the walk's corpus.
 
     TRACKED files, which is `git ls-files` rather than a directory walk, and the
     reason is portability of the ratchet below. This tree is worked in from
@@ -258,6 +272,12 @@ def all_markdown_basenames(root=None):
     return out
 
 
+def _ends_mid_path(line):
+    """True when `line` ends inside a `bugs/` path rather than at its `.md`."""
+    m = _PARTIAL_REF_TAIL.search(line.rstrip())
+    return bool(m) and not m.group(0).endswith('.md')
+
+
 def bare_find(skip=()):
     """(by_doc, by_file) for every BARE reference to a doc that is nowhere.
 
@@ -303,10 +323,15 @@ def bare_find(skip=()):
         except OSError:
             continue
         beside = os.path.basename(rel)
-        for lineno, line in enumerate(text.splitlines(), 1):
+        lines = text.splitlines()
+        for lineno, line in enumerate(lines, 1):
             if deleted_convention.search(line):
                 continue
-            for stem in BARE_REF.findall(line):
+            wrapped = lineno > 1 and _ends_mid_path(lines[lineno - 2])
+            for m in BARE_REF.finditer(line):
+                if wrapped and _CONT_PREFIX.fullmatch(line[:m.start()]):
+                    continue        # the wrapped tail of a prefixed path
+                stem = m.group(1)
                 name = stem + '.md'
                 if name in bug_names or name in md_names or os.path.exists(
                         os.path.join(ROOT, os.path.dirname(rel), name)):
@@ -540,15 +565,14 @@ PARKED_CITER_PREFIX = 'bugs/xhard/'
 # it gets its own regex rather than a substring test over `REF`'s matches.
 PARKED_REF = re.compile(r'bugs/xhard/([A-Za-z0-9_][A-Za-z0-9_./+:-]*\.md)')
 
-# `SUFFIXES` plus the compiled-source comment languages. The dangling walk's
-# `.md`/`.py` set is what `--ratchet` bounds, and widening IT would re-ceiling
-# the corpus; this guard's question ("did a citer survive a resume?") is
-# asked of every file that carries prose pointers, which includes the
-# docstring/comment prose of `.mojo` and `.lean` sources. Measured
-# 2026-12-14: the one live stale parked-path citation in the tracked tree
-# sat in a formal hostmod `.mojo`, invisible to `find()` for exactly this
-# reason.
-PARKED_GUARD_SUFFIXES = SUFFIXES + ('.mojo', '.lean')
+# `SUFFIXES` plus `.lean`: every file class that carries docstring/comment
+# prose pointers. The dangling walk now covers `.md`/`.py`/`.mojo`; this
+# guard's question ("did a citer survive a resume?") is asked of every file
+# that carries prose pointers, including `.lean` sources the dangling walk does
+# not scan. Measured 2026-12-14: the one live stale parked-path citation in the
+# tracked tree sat in a formal hostmod `.mojo`, which the dangling walk did not
+# read at that time.
+PARKED_GUARD_SUFFIXES = SUFFIXES + ('.lean',)
 
 
 def stale_parked_citations(root=None, citers=None, have=None,
