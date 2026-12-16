@@ -47,6 +47,7 @@ import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
+import mojo.middle.itcursor as itcursor
 from mojo.middle.boundnames import bound_name_set
 
 def _type_of(gen, name: str) -> str:
@@ -3464,6 +3465,147 @@ def _gvc_tbl_value_ctype(tbl: dict, name: str) -> str:
     if name not in tbl:
         return ''
     return _gvc_value_ctype(tbl[name])
+
+
+def _list_iter_next_value_ctype(gen, arg) -> str:
+    """The value ctype `next(<arg>)` produces when `<arg>` is a LIST-iterator
+    cursor, or '' when the element type is not statically known.
+
+    The list-cursor twin of `_generator_value_ctype_for_next`. `it =
+    iter(<list>)` lowers to the container plus a companion cursor
+    (`emit_stmts._try_bind_iter_cursor`), and `next(it)` reads one element
+    and declares the result `itcursor.element_ctype(rec)` -- the
+    `itcursor.slot_ctype` of the list's element type
+    (`emit_calls._lower_next_iter_cursor`). The type estimator had no row
+    for that shape, so it answered the scalar box `int64_t` and the
+    element's kind was lost at the one consumer that reads the ESTIMATE
+    rather than the lowered value: the enclosing function's inferred
+    return type. Measured: `def g(): it = iter([False, True]); return
+    next(it)` declared `int64_t g(void)` and the `_Bool` element was
+    widened to 0/1 through the return slot, so the caller printed `0` for
+    `False` (the direct `x = next(it)` assignment was already correct via
+    `_bool_valued`, and a `-> Bool` annotation bypasses the estimate
+    entirely).
+
+    Two argument shapes resolve, both gated on the same facts the cursor
+    binding itself gates on (`_try_bind_iter_cursor`): a bare name bound
+    by `name = iter(<expr>)` anywhere in this function's OWN body, and
+    the direct `next(iter(<expr>))` call form. `<expr>`'s element type
+    comes from the list literal's own inference (`_infer_list_elem_type`
+    -- the same function the lowered literal records) or, for a name bound
+    to a list local, the element-type table the container pre-pass seeds.
+    The answer is mapped through `itcursor.slot_ctype`, the lowering's own
+    element-to-value mapping, so the two cannot disagree.
+
+    '' means "not statically answerable" -- a parameter's list, a call
+    result, a shadowed `iter`, a binding whose element type no table
+    recorded, or two bindings that disagree -- and the caller keeps
+    today's answer. Like the generator helper, this only ever adds
+    certainty."""
+    if gen._locally_binds_name('iter'):
+        return ''
+    if isinstance(arg, gimple_ctypes.IdentExpr):
+        _nm = _as_str(arg.name)
+        if not _nm:
+            return ''
+        # A module-global name is not a cursor local: the binding gate in
+        # `_try_bind_iter_cursor` refuses it, and `next(<global>)` goes
+        # through the word/struct-protocol paths instead (the
+        # module-global-read shape is its own separate bug).
+        _gvt: dict = _as_dict(getattr(gen, '_global_var_types', None) or {})
+        if _nm in _gvt:
+            return ''
+        _answers: list = []
+        for _n in gimple_exprtypes._walk_own_body(
+                getattr(gen, '_cur_func_body', None) or []):
+            _src = _iter_call_bound_source(_n, _nm)
+            if _src is None:
+                continue
+            _e = _list_source_elem_ctype(gen, _src)
+            if not _e:
+                # A binding this pass cannot resolve the element type of:
+                # no certainty about the cursor, so no answer (today's
+                # behaviour), rather than a guess from a DIFFERENT binding.
+                return ''
+            _answers.append(_e)
+        if not _answers:
+            return ''
+        # Every binding must agree: a rebind to a differently-typed list
+        # (`it = iter([False, True])` then `it = iter(xs)`) leaves the
+        # answer unknowable here, and the lowering's own rebind gate makes
+        # "which binding the cursor follows" a different question again.
+        _first = _answers[0]
+        for _a in _answers:
+            if _a != _first:
+                return ''
+        return itcursor.slot_ctype(_first)
+    if (isinstance(arg, gimple_ctypes.CallExpr)
+            and isinstance(arg.func, gimple_ctypes.IdentExpr)
+            and _as_str(arg.func.name) == 'iter'
+            and len(arg.args or []) == 1
+            and not getattr(arg, 'kwargs', None)):
+        _e = _list_source_elem_ctype(gen, arg.args[0])
+        if not _e:
+            return ''
+        return itcursor.slot_ctype(_e)
+    return ''
+
+
+def _iter_call_bound_source(node, name: str):
+    """The `<expr>` of a `name = iter(<expr>)` binding statement, or None
+    when `node` is not one.
+
+    Mirrors `_try_bind_iter_cursor`'s shape gate (a bare-IdentExpr target,
+    a one-argument no-kwargs `iter` call) so the inference side and the
+    lowering side cannot disagree about what counts as a cursor binding.
+    A `var` declaration counts the same as an assignment: both bind the
+    name to the cursor. Member targets (`self._iter = iter(...)`) are not
+    this shape -- they bind a struct field, not a function local."""
+    if isinstance(node, gimple_ctypes.AssignStmt):
+        if not isinstance(node.target, gimple_ctypes.IdentExpr):
+            return None
+        if _as_str(node.target.name) != name:
+            return None
+        val = node.value
+    elif isinstance(node, gimple_ctypes.VarDecl):
+        if _as_str(getattr(node, 'name', '')) != name:
+            return None
+        val = getattr(node, 'value', None)
+    else:
+        return None
+    if (isinstance(val, gimple_ctypes.CallExpr)
+            and isinstance(val.func, gimple_ctypes.IdentExpr)
+            and _as_str(val.func.name) == 'iter'
+            and len(val.args or []) == 1
+            and not getattr(val, 'kwargs', None)):
+        return val.args[0]
+    return None
+
+
+def _list_source_elem_ctype(gen, expr) -> str:
+    """The element C type of the list `iter(<expr>)` views, '' when unknown.
+
+    A list/tuple literal answers from its own element inference -- the same
+    `_infer_list_elem_type` the lowered literal records through `_elem_put`,
+    so the two agree by construction. A bare name answers from the
+    element-type table: the `_scan_container_elems` pre-pass seeds it
+    (keyed by the Python name) before return-type inference runs, and the
+    lowering's `_elem_put` seeds it during emission (keyed by the C name),
+    so both keys are tried. Anything else -- a call result, a parameter, a
+    comprehension -- is not statically answerable here."""
+    if isinstance(expr, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+        return _as_str(gen._infer_list_elem_type(expr.elements))
+    if isinstance(expr, gimple_ctypes.IdentExpr):
+        _nm = _as_str(expr.name)
+        _et: dict = _as_dict(getattr(gen, '_elem_types', None) or {})
+        if _nm in _et:
+            return _elem_name(_et[_nm])
+        _cnames: dict = _as_dict(getattr(gen, '_c_names', None) or {})
+        if _nm in _cnames:
+            _cn = _as_str(_cnames[_nm])
+            if _cn in _et:
+                return _elem_name(_et[_cn])
+    return ''
 
 
 def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
