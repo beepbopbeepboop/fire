@@ -29,16 +29,29 @@ class ReclassBusySet(unittest.TestCase):
         self.ctl = os.path.join(self.tmp, "ctl")
         os.makedirs(os.path.join(self.main, "bugs"))
         os.makedirs(self.ctl)
+        # apply_moves finds a doc's path through bug_docs, which only reports docs MASTER has
+        # (swarm.master_docs): the fixture tree must be a real repo on master, or every doc
+        # correctly looks "gone or fixed" and nothing moves.
+        self.g("init", "-q", "-b", "master")
+        self.g("config", "user.email", "t@t")
+        self.g("config", "user.name", "t")
         self.saved_hash, self.saved_fd = S._CODE_HASH, S._LOCK_FD
 
     def tearDown(self):
         S._CODE_HASH, S._LOCK_FD = self.saved_hash, self.saved_fd
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def g(self, *a):
+        return subprocess.run(["git", *a], cwd=self.main, capture_output=True, text=True)
+
     def write_doc(self, rel, body="# doc\n"):
         path = os.path.join(self.main, "bugs", rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, "w").write(body)
+        # committed where it is meant to be seen (see setUp): a fixture doc that is only on
+        # disk is not a doc the reclass pass may move.
+        self.g("add", "--", os.path.relpath(path, self.main))
+        self.g("commit", "-qm", "doc: " + rel)
         return path
 
     def fake_git(self, main):

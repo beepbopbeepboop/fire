@@ -104,3 +104,33 @@ master — the pin `test_regress_land_fix_rescue_codegen_prelude_sort.py` passes
 family are absent from master by the DROP decisions in `90fa3a8a0` / `2e17ceaa3`.
 The staged first doc is for branch `work/fix-rescue-codegen-prelude-sort-is-not-resolved`
 (= `c1694baaa`, assessed obsolete/DROP in `692ba36a4` and again in `90fa3a8a0`).
+
+## Done when
+
+`python3 tools/test_orch_phantom_land_doc.py` passes. It pins all three expectations above:
+a filing that fails during a merge leaves no staged or untracked doc in MAIN (the merge state
+itself untouched, the branch tip archived first); a merge that clears while the bounded retry
+waits lets the commit through; and `feed()` / `feed_view()` / `bug_docs()` / `replan_unserved()`
+consider only docs master has — an untracked or staged phantom is never queued. The doc is
+deleted in the commit where that test passes, per the fixed-bug convention.
+
+## Status
+
+- 2026-12-17 (worker `bug-orch-phantom-land-doc-from-failed-co`): fixed at the root cause.
+  `integrate.commit_doc` records whether the path was tracked before the call, waits a merge in
+  progress inside the existing bounded retry loop ("cannot do a partial commit during a merge" /
+  MERGE_HEAD), and on ANY failure unstages the path (`git reset -q -- <rel>`) and removes the doc
+  when the call is what put it there — a failed filing leaves the main checkout as it was (a
+  tracked doc keeps its appended Status entry as an unstaged edit; a brand-new LAND doc is removed;
+  MERGE_HEAD and the conflict are untouched). `swarm.master_docs()` (master's bugs/ tree, via
+  `git ls-tree -r --name-only master -- bugs`) now filters `feed()` / `feed_view()` (new shared
+  `feed_docs()`), `bug_docs()` and `replan_unserved()`'s class globs: a doc that exists only in the
+  working tree or index is never queued, because every worker starts from a master commit where it
+  does not exist. An unreadable master queues nothing and says so (the worktree fallback IS the
+  bug). Fixtures that predate "MAIN is a git repo on master" were updated with the change
+  (`test_swarm_feed.test_apply_moves`, `test_swarm_reclass_busy_set.ReclassBusySet`,
+  `test_swarm_replan.TerminalReplan`). Verified: the new test fails on the pre-fix tree (all six
+  of its functions catch the phantom) and passes after; `test_land_doc`, `test_land_doc_summary`,
+  `test_swarm_feed`, `test_swarm_rescue`, `test_swarm_replan`, `test_swarm_reclass_busy_set`,
+  `test_gate_doc`, `test_orch_fixes`, `test_chain_cap`, `test_integrate_probe_loop` and
+  `test_orch_drop_decision` all pass.
