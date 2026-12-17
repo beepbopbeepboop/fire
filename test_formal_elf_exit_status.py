@@ -34,6 +34,13 @@ What is asserted, per backend (`x86_64`, `arm64`), per program:
   no such syscall: the ELF tail is a property of the ELF build, reached
   through the same `_make_codegen(arch, fmt, ...)` seam `compile_formal`
   uses, and the Mach-O contract is unchanged.
+* and the stack the stub issues its `call`s on, per container: RSP mod 16
+  is tracked through the emitted instructions, every `call` in the stub
+  must be at a 16-byte boundary (SysV), and the frame must be balanced at
+  the terminator. The two entries differ by exactly one return address —
+  dyld CALLS a Mach-O entry point, ld.so JUMPS to an ELF one — so a single
+  frame layout put `call main` at 8 mod 16 on the ELF side and the floor
+  read at 8 mod 16 on the Mach-O side before this case existed.
 
 The decode is limited to the exit tail, `main`'s materialisation/call,
 and `helper`'s materialisation. Whole images are never compared byte
@@ -80,7 +87,17 @@ X86_EXIT_GROUP = 231
 ARM64_EXIT_GROUP = 94
 
 # x86-64 register numbers (`formal/x86_64.py::Reg`).
-RAX, RBX, RDI = 0, 3, 7
+RAX, RBX, RDI, RSP = 0, 3, 7, 4
+
+# RSP mod 16 at the startup stub's first instruction, per container. The
+# SysV x86-64 ABI fixes this from the other side: at a `call` RSP is
+# 16-byte aligned, so a CALLEE's entry residue is 8 (the call pushed its
+# return address). A Linux process entry is JUMPED to by ld.so (ultimately
+# the kernel) with the stack the kernel built and no return address, so the
+# platform ABI's process-entry alignment is 0 and `argc` is at `[rsp]`.
+# dyld CALLS a Mach-O entry point as a function, so that stub starts with
+# the return address on the stack: residue 8.
+ENTRY_RSP_RESIDUE = {"elf": 0, "macho": 8}
 
 
 def check(ok, what, detail=''):
@@ -244,6 +261,83 @@ def x86_check_macho_stub(code, info):
           "[literal x86_64 macho] no syscall is emitted on the Mach-O path")
 
 
+def x86_stub_rsp(code, info, entry_residue):
+    """`(calls, end_residue, unknown)` for the startup stub, in RSP mod 16.
+
+    Walks the stub's instruction stream — the entry to `main`, the same span
+    the exit-tail case reads — applying the stack effect of every shape the
+    stub can emit: `push`/`pop` move RSP by one word, an immediate SUB/ADD on
+    RSP moves it by that much, and a `call` is an EVENT rather than a move
+    (the callee's `ret` restores RSP before the next instruction, so the walk
+    continues from the pre-call value). A WRITE to RSP the walker does not
+    model is returned in `unknown` instead of being assumed harmless, so a
+    new stub shape fails the case rather than passing it by accident.
+    """
+    main_off = info["labels"]["main"] - info["base_addr"]
+    insns = DEC.decode_all(code, 0, main_off)
+    rsp = entry_residue
+    calls = []
+    unknown = []
+    for ins in insns:
+        form = ins.form
+        if form.startswith("push"):
+            rsp = (rsp - 8) % 16
+        elif form.startswith("pop"):
+            rsp = (rsp + 8) % 16
+        elif form.startswith("call"):
+            calls.append((ins, rsp))
+        elif getattr(ins, "rm", None) == RSP:
+            if form in ("alu_ri8:add", "alu_ri32:add"):
+                rsp = (rsp + ins.imm) % 16
+            elif form in ("alu_ri8:sub", "alu_ri32:sub"):
+                rsp = (rsp - ins.imm) % 16
+            else:
+                unknown.append((ins.offset, form))
+        # A READ of RSP (`mov rbp, rsp`) moves nothing.
+    return calls, rsp, unknown
+
+
+def x86_check_stub_stack(code, info, fmt, program):
+    """The stub's calls are issued with the stack the ABI requires.
+
+    `call` instruction ⇒ RSP 16-byte aligned. That is the whole of the frame
+    discipline, and it is per CONTAINER because the entries differ by exactly
+    one return address: the ELF process entry arrives at residue 0 and the
+    stub must lay down the 8-byte slot dyld's call would have, while the
+    Mach-O `ret` must still find the return address dyld pushed on top. Both
+    arms therefore run their body (the floor read and `call main`) at 0 and
+    leave the terminator (`syscall`/`ret`) on the stack its container started
+    it on.
+    """
+    try:
+        calls, end, unknown = x86_stub_rsp(code, info, ENTRY_RSP_RESIDUE[fmt])
+    except DEC.DecodeError as e:
+        check(False, f"[{program} x86_64 {fmt}] the startup stub decodes",
+              str(e))
+        return False
+    main_off = info["labels"]["main"] - info["base_addr"]
+    to_main = [ins for ins, _res in calls
+               if ins.form == "call_rel32"
+               and ins.offset + ins.length + ins.imm == main_off]
+    ok = check(not unknown,
+               f"[{program} x86_64 {fmt}] the stack walker models every RSP "
+               f"write in the startup stub", repr(unknown))
+    ok &= check(len(to_main) == 1,
+                f"[{program} x86_64 {fmt}] the stub calls main exactly once",
+                repr([i.form for i, _r in calls]))
+    ok &= check(all(res == 0 for _ins, res in calls),
+                f"[{program} x86_64 {fmt}] every call the stub issues has RSP "
+                f"16-byte aligned, per the SysV ABI — the stack the entry "
+                f"arrived on must be given back before the entry function is "
+                f"called", repr([(hex(i.offset), r) for i, r in calls]))
+    ok &= check(end == ENTRY_RSP_RESIDUE[fmt],
+                f"[{program} x86_64 {fmt}] the stub leaves RSP exactly at the "
+                f"entry's own residue — its frame is balanced, so the exit "
+                f"tail runs on the stack the process started with",
+                f"end residue {end}, entry {ENTRY_RSP_RESIDUE[fmt]}")
+    return ok
+
+
 # ── arm64 ─────────────────────────────────────────────────────────────────
 
 def arm64_words(code, start, end):
@@ -391,6 +485,22 @@ def test_x86_macho_unchanged():
     x86_check_macho_stub(code, info)
 
 
+def test_x86_stub_stack_discipline():
+    """The ELF stub calls `main` on the stack the ABI guarantees.
+
+    One case per container, because the two entries differ in exactly the
+    fact this asks about: ld.so JUMPS to an ELF process entry (residue 0,
+    no return address), dyld CALLS a Mach-O one (residue 8, return address
+    pushed). The arm64 twin needs no such case: its save is a 16-byte
+    `stp sp, pre`, which keeps SP aligned on both containers by
+    construction; x86-64's `push rbp` is 8 and happens to match dyld's call.
+    """
+    code, info = compile_program(COMPUTED_PROGRAM, "x86_64", fmt="elf")
+    x86_check_stub_stack(code, info, "elf", "computed")
+    code, info = compile_program(LITERAL_PROGRAM, "x86_64", fmt="macho")
+    x86_check_stub_stack(code, info, "macho", "literal")
+
+
 def test_arm64_literal():
     code, info = compile_program(LITERAL_PROGRAM, "arm64")
     arm64_check_tail(code, info, "literal")
@@ -410,6 +520,7 @@ def test_arm64_macho_unchanged():
 
 def main():
     for case in (test_x86_literal, test_x86_computed, test_x86_macho_unchanged,
+                 test_x86_stub_stack_discipline,
                  test_arm64_literal, test_arm64_computed,
                  test_arm64_macho_unchanged):
         try:

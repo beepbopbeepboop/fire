@@ -3289,8 +3289,10 @@ _OVERLOAD_SUFFIX_RE = re.compile(r'_[0-9a-f]{6}$')
 
 def classify_export_entries(entries: list, defined: set) -> tuple:
     """Split export entries into (kept, misresolved, undefined) against
-    `defined`, the arch-prefixed C symbols the object set really defines (as
-    `_defined_symbols` returns them).
+    `defined`, the C symbols the object set really defines (as
+    `_defined_symbols` returns them: `nm` on Darwin prefixes a C name with
+    one underscore and on an ELF host reports it bare, so the expected
+    spelling follows the host's own `nm` convention).
 
     This is the ONE three-way check behind the export table's `nm` cross-check.
     It used to be copy-pasted three times (build()'s all_exports,
