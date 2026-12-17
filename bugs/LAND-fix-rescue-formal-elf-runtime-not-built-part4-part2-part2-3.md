@@ -33,3 +33,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-17 11:24:23: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-15, first unlanded commit 2026-12-14; 8 commit(s) ahead of master, 1690 behind it; task started 2026-12-17 11:24:00)
   Branch: work/fix-rescue-formal-elf-runtime-not-built-part4-part2-part2-3
+- 2026-12-17 12:15:34: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-15, first unlanded commit 2026-12-14; 18 commit(s) ahead of master, 1866 behind it; task started 2026-12-17 12:15:21)
+  Branch: work/fix-rescue-formal-elf-runtime-not-built-part4-part2-part2-3
