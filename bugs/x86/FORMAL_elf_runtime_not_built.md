@@ -77,13 +77,11 @@ Named by: `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3)
 tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
 `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
 and manifest pins, and the `test_formal_elf_runtime_run.py` harness) have landed.
-The three leaf remainders, each its own doc with its own Done-when:
+The two remaining leaf remainders (leaf 1 is done, deleted in the pass commit):
 
-1. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` — the bind
-   test run on Linux (expects `5/5`).
-2. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` — the literal
+1. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` — the literal
    case of the run harness executed on Linux.
-3. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` — the
+2. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` — the
    computed case (`scale`, expected 11) of the same harness executed on Linux.
    Its oracle is the Python twin printing its value, not `fire.py run` (measured
    reason recorded in the harness and that doc).

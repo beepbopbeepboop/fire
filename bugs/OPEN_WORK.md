@@ -52,7 +52,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/x86/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2.md` | **unclaimed** | FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only) |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | **unclaimed** | FORMAL ELF: fix a wrong exit value from the computed-case image in return handling (Linux x86_64 runner) |
@@ -97,11 +96,10 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
 
-### `unclassified` — 2 documents, 1 claimed
+### `unclassified` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
 | `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part1.md` | **unclaimed** | FORMAL ELF: the computed-value case runs on Linux and exits with the oracle's value (Linux x86_64 runner) |
 
 ---

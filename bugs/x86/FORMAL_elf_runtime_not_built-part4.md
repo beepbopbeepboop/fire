@@ -129,11 +129,8 @@ It must exit 0 on a Linux host.
   1. Bind (any Linux host with working `gcc`/`g++`; the test asks for
      the host's normalized arch, so it is arch-agnostic):
      `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
-     must exit 0 printing `5/5 checks passed`. Then delete leaf
-     `bugs/x86/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md`
-     and each parent as it empties (`...-part4-part1-part3`,
-     `...-part4-part1`) in that commit, with
-     `python3 tools/dangling_doc_refs.py --ratchet` clean (zero new).
+     must exit 0 printing `5/5 checks passed`. (Done — the leaf and its
+     parent `...-part4-part1-part3` were deleted in the pass commit.)
   2. Execution (prefer an x86_64 Linux host; umbrella arm64 caveat:
      the arm64 entry-returns-to-kernel draft is unmerged at
      `2229b73b5` with a competing draft at `2c4363577` — dedupe, do
