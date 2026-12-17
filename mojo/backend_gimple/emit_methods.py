@@ -3511,7 +3511,7 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
         gen._emit_label(bb_dict)
         dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
         gen._rt_void('mojo_dict_clear', [dp])
-        gen._cast_into(result, 'int64_t', '0')
+        build.assign(gen, f'{result}', f'0')
         gen._goto(bb_after)
         gen._emit_label(bb_not_dict)
         iss = gen._call_expr('int', 'mojo_is_registered_set', [('int64_t', ip)])
@@ -3519,12 +3519,12 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
         gen._emit_label(bb_set)
         sp = gen._coerce_to_type('int64_t', 'MojoSet *', ip)
         gen._rt_void('mojo_set_clear', [sp])
-        gen._cast_into(result, 'int64_t', '0')
+        build.assign(gen, f'{result}', f'0')
         gen._goto(bb_after)
         gen._emit_label(bb_not_set)
         lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
         gen._rt_void('mojo_list_clear', [lp])
-        gen._cast_into(result, 'int64_t', '0')
+        build.assign(gen, f'{result}', f'0')
         gen._emit_label(bb_after)
         return 'int64_t', result
     # method == 'remove'
@@ -3541,7 +3541,7 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
     else:
         av64 = gen._to_int64(at, av)
         gen._emit_call('void', '', 'mojo_set_discard_int', [('MojoSet *', sp), ('int64_t', av64)])
-    gen._cast_into(result, 'int64_t', '0')
+    build.assign(gen, f'{result}', f'0')
     gen._goto(bb_after)
     gen._emit_label(bb_not_set)
     lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
@@ -3551,7 +3551,7 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
         gen._emit_call('void', '', 'mojo_list_remove_double', [('MojoList *', lp), ('double', av)])
     else:
         gen._emit_call('void', '', 'mojo_list_remove_int', [('MojoList *', lp), (at, av)])
-    gen._cast_into(result, 'int64_t', '0')
+    build.assign(gen, f'{result}', f'0')
     gen._emit_label(bb_after)
     return 'int64_t', result
 

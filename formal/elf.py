@@ -78,7 +78,6 @@ DT_STRTAB = 5
 DT_SYMTAB = 6
 DT_RELA = 7
 DT_RELASZ = 8
-DT_RELAENT = 9
 DT_STRSZ = 10
 DT_SONAME = 14
 DT_RPATH = 15
@@ -569,7 +568,7 @@ def _dynamic_tags(needed: list[str], soname: str = None,
     # sized from even for a caller that hands `_dynamic_for` a layout built
     # elsewhere: the tag count and the `.dynstr` must name the same strings.
     tags += [DT_RUNPATH] * len(_norm_runpaths(runpaths))
-    tags += [DT_SYMTAB, DT_STRTAB, DT_STRSZ, DT_RELA, DT_RELASZ, DT_RELAENT]
+    tags += [DT_SYMTAB, DT_STRTAB, DT_STRSZ, DT_RELA, DT_RELASZ]
     if soname:
         tags += [DT_HASH, DT_SONAME]
     if has_init_array:
@@ -590,7 +589,6 @@ def _dynamic_for(lay: dict, str_offsets: dict, vaddr: int, needed: list[str],
               DT_STRSZ: lay["dynstr_size"],
               DT_RELA: vaddr + lay["rela_off"],
               DT_RELASZ: lay["rela_size"],
-              DT_RELAENT: 24,
               DT_HASH: vaddr + lay["hash_off"],
               DT_SONAME: str_offsets[soname] if soname else 0,
               DT_INIT_ARRAY: vaddr + lay["init_array_off"],
