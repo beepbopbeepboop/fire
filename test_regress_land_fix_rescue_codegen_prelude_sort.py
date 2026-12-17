@@ -83,6 +83,41 @@ sorted by its own LAND doc, with decision DROP:
   refs/archive/, so the DROP loses nothing.
 
 Item 1 therefore extends to the second LAND doc stem: BOTH stay deleted.
+
+Third round (2026-12-17): the FIRST stem was re-filed on master by the
+integrator (3034463d9, "the doc is the work") after the first land worker
+exited without a verdict — that worker had found the doc a phantom of a
+failed controller commit during a merge: it existed only as a staged file
+in the controller's MAIN checkout, and swarm.feed globbed the working tree
+as a bug (bugs/ORCH_phantom_land_doc_from_failed_commit_during_merge.md).
+This round re-assessed the branch the stem names (tip c1694baaa — the same
+commit the first round's pin records as superseded by master's parallel
+implementation) against master, and decided DROP, deleting the doc again:
+
+* its test 1 (the bare enum-member default, `.GENERIC`) PASSES on master —
+  master's `_default_type_arg` carries the same dot-member fix and cites
+  the same span.mojo example;
+* its tests 2-4 fail on master only in API shape, not behaviour: master
+  materializes generic-struct mentions MORE broadly than the branch's
+  instance-TU-scoped hook (the failing assertion is the branch's narrower
+  scope), seeds instance generic-struct paths through
+  `_register_generic_structs_named`/`_materialize_return_struct_mentions`
+  instead of the branch's `_generic_struct_paths_with_module`, and has no
+  `allow_overloaded` kwarg because its Span path needs none;
+* master's end-to-end subjects PASS on master (re-measured here in link
+  mode, peak 0.3 GB): test_prelude_sort_scalar_fill_runs_the_real_sort
+  (stdout '5\\n'), test_prelude_sort_scalar_fill_reorders (int8, both
+  signs), test_prelude_sort_scalar_float_reorders (float32/float64);
+* the branch conflicts with master in all five code files it touches and
+  modify/deletes the bug doc master deleted with the fix — re-landing it
+  would resurrect a deleted doc and turn item 2 red; its own commit
+  message records "sort stays unregistered", the gap master closed via
+  90c9a1bc7 + 820f02255 + 7b096d2b7.
+
+The doc is deleted again by the DROP commit and item 1's end state is
+restored; the ORCH doc's quoted citations of both deleted stems were
+rewritten to the bare-stem + "(deleted)" form, so the dangling-docs
+ratchet is green again.
 """
 import os
 import sys

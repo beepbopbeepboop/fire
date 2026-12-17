@@ -7,9 +7,11 @@ compiler. Found 2026-12-17 by worker `bug-land-fix-rescue-codegen-prelude-sort-2
 
 ## What happened
 
-The task told this worker:
+The task told this worker (doc paths below are spelled bare-stem +
+"(deleted)" per the dangling-docs convention — both docs named here have
+since been deleted from master):
 
-> Fix the bug in `bugs/LAND-fix-rescue-codegen-prelude-sort-is-not-resolved.md`
+> Fix the bug in `LAND-fix-rescue-codegen-prelude-sort-is-not-resolved (deleted)`
 > at its ROOT CAUSE.
 
 That file does not exist in the worker's worktree. `git rev-parse HEAD master`
@@ -21,8 +23,8 @@ It does exist, **staged but uncommitted**, in the controller's main checkout
 (`/Users/mrs/net/chatgpt/claude/mojo-reference`):
 
     $ git -C /Users/mrs/net/chatgpt/claude/mojo-reference --no-optional-locks status --short
-    A  bugs/LAND-fix-rescue-codegen-prelude-sort-is-not-resolved.md
-    A  bugs/LAND-fix-rescue-gate-check-silentnoop-lean-timeout-2.md
+    A  LAND-fix-rescue-codegen-prelude-sort-is-not-resolved (deleted)
+    A  LAND-fix-rescue-gate-check-silentnoop-lean-timeout-2 (deleted)
     UU mojo/backend_gimple/module_gen.py
 
 and `.git/MERGE_HEAD` is present. The main checkout is mid-merge with one
@@ -38,7 +40,7 @@ tried to file it from `swarm.py`'s `land`:
         commit_doc(p, "land: %s cannot land (%s); the doc is the work\n\nFiled by the integrator." ...)
       File ".../tools/integrate.py", line 740, in commit_doc
         raise RuntimeError("could not commit %s: %s" % (rel, last[:300]))
-    RuntimeError: could not commit bugs/LAND-fix-rescue-codegen-prelude-sort-is-not-resolved.md: fatal: cannot do a partial commit during a merge.
+    RuntimeError: could not commit LAND-fix-rescue-codegen-prelude-sort-is-not-resolved (deleted): fatal: cannot do a partial commit during a merge.
 
 `land_doc` writes the doc into `C.MAIN` and then calls `commit_doc`, which does
 `git add -- <rel>` and then `git commit -q --only -m <msg> -- <rel>`. While
