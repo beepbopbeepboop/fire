@@ -140,6 +140,25 @@ here. The three end-to-end subjects were re-measured on this tree the
 same day in link mode (peak 0.3 GB): 3/3 PASS. Item 1 now pins three
 stems, and the doc this round sorted is deleted by the commit that
 records it.
+
+Fifth round (2026-12-17): the doc parked under bugs/mid/ (464f60785,
+left alone by the fourth round as the family's own queue) was pulled
+from the queue and assigned to worker
+bug-mid-land-fix-rescue-codegen-prelude (claim
+bug:LAND-fix-rescue-codegen-prelude-sort-is-not-resolved). Re-assessed
+against master e7536071c: the branch it names is unchanged (tip
+c1694baaa, 2026-11-20, still saved at refs/archive/), its supersession
+is recorded above, and the fixed end state was re-measured on this tree
+the same day in link mode (3/3 PASS, peak 0.3 GB):
+test_prelude_sort_scalar_fill_runs_the_real_sort prints '5\\n', plus
+scalar_fill_reorders and scalar_float_reorders. Decision: DROP — there
+is nothing left for the branch to contribute. The doc's Done-when asks
+for a recorded decision plus the doc's deletion; the decision was
+recorded twice already (6eba0d12a, adapted onto master at df6ec5317)
+and this commit delivers the deletion that branch's merge never
+reached. Item 1 now walks the WHOLE bugs/ tree, so a re-park under any
+queue tier (mid/, hard/, focus/) turns it red, not just a resurrection
+at the top level.
 """
 import os
 import sys
@@ -163,13 +182,23 @@ _BUG_DOC = os.path.join(
 
 
 def test_land_doc_is_deleted():
+    found = []
     for _stem in _LAND_STEMS:
-        doc = os.path.join(HERE, 'bugs', _stem + '.md')
-        assert not os.path.exists(doc), (
-            'the LAND doc exists — the decision for '
-            f'work/{_stem} is undone. Its branch landed or was dropped '
-            'in a recorded commit; a resurrected LAND doc means the '
-            'decision is pending again')
+        # Walk the WHOLE bugs/ tree, not just its top level: the first
+        # stem's doc was parked under bugs/mid/ (464f60785) after the
+        # third round's DROP branch never merged, and a queue re-park is
+        # the same signal as a top-level resurrection — the decision is
+        # pending again.
+        for root, _dirs, files in os.walk(os.path.join(HERE, 'bugs')):
+            if _stem + '.md' in files:
+                found.append(os.path.relpath(
+                    os.path.join(root, _stem + '.md'), HERE))
+    assert not found, (
+        'the LAND doc(s) exist (' + ', '.join(found) + ') — the decision '
+        'for their branch(es) is undone. Each branch landed or was '
+        'dropped in a recorded commit; a resurrected LAND doc in ANY '
+        'tier of bugs/ (top level, mid/, hard/, focus/) means the '
+        'decision is pending again')
 
 
 def test_original_bug_doc_is_present_with_its_blockers():
