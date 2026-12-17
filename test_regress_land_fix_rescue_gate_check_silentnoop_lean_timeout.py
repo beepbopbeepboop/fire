@@ -28,6 +28,17 @@ baseline hunk is a stale Nov-2 snapshot (a 54-line file against
 master's 187-line evolved baseline) that landing would regress.
 Decision: DROP again; the new pin is fact 7 below.
 
+Re-assessed a third time 2026-12-17, when the integrator re-filed the
+LAND doc for the -3 branch (work/fix-rescue-gate-check-silentnoop-
+lean-timeout-3, tip e60dc2bae — the SAME three commits the -2 DROP
+covered; the doc landed at bugs/mid/ this time). Re-verified against
+current master (4023a8b20): `git cherry master <branch>` is still +,
+-, - with the same readings, and the parser fix's regression test was
+run live both ways: with the EOF append removed the string-default
+test fails under its 5 s alarm, with it (master's state) the whole
+test_new_syntax_parsing.py file passes. Decision: DROP again; the new
+pin is fact 8 below.
+
    * add99e5a9, "Fix silentnoop Lean timeout bounds docstring" (align the
      formal/lean.py docstring's LIBRARY bounds with the code, and delete
      the original GATE doc for the silentnoop job). `git cherry master
@@ -98,7 +109,12 @@ was wrong in a way worth re-deciding:
    lean-timeout-2's, filed 2026-12-16) stays deleted too — the -2
    branch carries the same three commits the Dec-10 DROP covered and
    was re-filed 2026-12-16, so it was dropped for the same reasons;
-   its existence means "the decision is pending".
+   its existence means "the decision is pending";
+8. the -3 branch's LAND doc (work/fix-rescue-gate-check-silentnoop-
+   lean-timeout-3's, filed 2026-12-17 at bugs/mid/) stays deleted
+   too — the -3 branch carries the same three commits the -2 DROP
+   covered and was re-filed 2026-12-17, so it was dropped for the
+   same reasons; its existence means "the decision is pending".
 
 Named for the per-bug pin family (test_regress_land_*), so it runs by
 `python3 test_regress_land_fix_rescue_gate_check_silentnoop_lean_timeout.py`
@@ -138,6 +154,18 @@ def test_land_doc_2_is_deleted():
         'the -2 LAND doc exists — the DROP decision for '
         'work/fix-rescue-gate-check-silentnoop-lean-timeout-2 (tip '
         'e60dc2bae, the same three commits the Dec-10 DROP covered) is '
+        'undone; all three are on master, patch-equivalent or '
+        'superseded (see the docstring), and belong to the drop commit, '
+        'not the tree')
+
+
+def test_land_doc_3_is_deleted():
+    doc = os.path.join(HERE, 'bugs', 'mid', 'LAND-fix-rescue-gate-check-'
+                       'silentnoop-lean-timeout-3' + '.md')  # deliberate: pins that this doc stays deleted
+    assert not os.path.exists(doc), (
+        'the -3 LAND doc exists — the DROP decision for '
+        'work/fix-rescue-gate-check-silentnoop-lean-timeout-3 (tip '
+        'e60dc2bae, the same three commits the -2 DROP covered) is '
         'undone; all three are on master, patch-equivalent or '
         'superseded (see the docstring), and belong to the drop commit, '
         'not the tree')
@@ -238,6 +266,7 @@ def test_memcap_wall_clock_limit_is_on_master():
 if __name__ == '__main__':
     tests = (test_land_doc_is_deleted,
              test_land_doc_2_is_deleted,
+             test_land_doc_3_is_deleted,
              test_original_gate_doc_is_not_resurrected,
              test_lean_library_bounds_docstring_matches_code,
              test_parser_bracket_default_sub_stream_terminates_with_eof,
