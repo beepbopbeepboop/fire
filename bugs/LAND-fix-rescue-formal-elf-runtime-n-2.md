@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-fix-rescue-formal-elf-runtime-n-2` (task `bug-land-fix-rescue-formal-elf-runtime-n-2`; its tip is also saved as `refs/archive/work/bug-land-fix-rescue-formal-elf-runtime-n-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-17, first unlanded commit 2026-12-14; 9 commit(s) ahead of master, 7 behind it; task started 2026-12-17 11:29:03
-**Original work:** Fix the bug in bugs/LAND-fix-rescue-formal-elf-runtime-not-built-part4-part2-part2-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc
+**Original work:** Fix the bug in bugs/mid/LAND-fix-rescue-formal-elf-runtime-not-built-part4-part2-part2-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc
 **Original claims:** bug:LAND-fix-rescue-formal-elf-runtime-not-built-part4-part2-part2-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
