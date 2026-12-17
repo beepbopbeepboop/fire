@@ -135,7 +135,7 @@ def _gnu_hash(name):
     return h
 
 
-def build_gnu_hash_only_elf(tmpdir, name, symbols, hashed=True):
+def build_gnu_hash_only_elf(tmpdir, name, symbols, hashed=True, code=b""):
     """A gnu-hash-only ELF shared object exporting `symbols`, built from
     one of this tree's own SysV-hashed images by rewriting its hash table
     in place.
@@ -149,13 +149,17 @@ def build_gnu_hash_only_elf(tmpdir, name, symbols, hashed=True):
     `build_elf`'s fixture is exactly the hash-style question a Linux host
     linker answers differently. With `hashed=False` the table's
     `symoffset` is the total symbol count and its one bucket is zero --
-    the shape carrying no hashed symbols at all.
+    the shape carrying no hashed symbols at all. `code` is placed where
+    `build_elf_dylib` puts it (the first export's entry, `DYLIB_BASE`), for
+    a consumer that EXECUTES the fixture (`test_formal_elf_runtime_run.py`'s
+    gnu-hash-only fake runtime); the default empty code keeps every other
+    caller's bytes exactly as they were.
     """
     old_buckets = elf._HASH_BUCKETS
     elf._HASH_BUCKETS = 6
     try:
         blob = bytearray(elf.build_elf_dylib(
-            b"",
+            code,
             exports=[{"symbol": s, "entry": elf.DYLIB_BASE + 16 * i}
                      for i, s in enumerate(symbols)],
             soname=name))

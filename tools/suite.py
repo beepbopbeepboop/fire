@@ -4697,9 +4697,10 @@ test('formal-elf-runtime-bind', [PY, 'test_formal_elf_runtime_bind.py'],
 test('formal-elf-runtime-run', [PY, 'test_formal_elf_runtime_run.py'],
      cache=True, mem='tiny',
      extra=['test_formal_elf_runtime_run.py', 'test_formal_elf_runtime_bind.py',
+            'test_formal_runtime_manifest_elf.py',
             'formal/elf.py', 'formal/build.py', 'formal/x86_64_decode.py',
             'target_arch.py'] + FORMAL_BUILD_INPUTS,
-     desc='ELF runtime execution harness, table-driven (literal + computed scale cases): DT_NEEDED/DT_RUNPATH/PT_INTERP read back from the produced image plus the stub exit_group tail; execution half Linux-only (SKIPs on darwin)')
+     desc='ELF runtime execution harness, table-driven (literal + computed scale cases): DT_NEEDED/DT_RUNPATH/PT_INTERP read back from the produced image plus the stub exit_group tail; the loader contract (DT_NEEDED search, SysV/GNU hash resolution, GOT fills, initializers, .rela.plt) executes host-independently on every host; emulated execution runs under Unicorn (SKIPs with no checks when absent); the real-loader execution half is Linux-only (SKIPs on darwin)')
 
 # ── the two the estate check caught on master, 2026-10-02 ──────────────────
 # The same check, the same hole, one landing later: `formal/model.py`'s CFG
