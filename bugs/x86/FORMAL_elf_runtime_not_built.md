@@ -70,24 +70,17 @@ Named by: `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3)
   with the computed-value case), `cf71ff758` (elf.py docstring), `182972f06`
   (harness stub-exit pin aligned to the `exit_group` tail).
 
-### Still open: the part4 descendant chain (8 docs survive, all Linux-only leaves)
+### Still open: the part4 descendant chain (2 docs survive, both Linux-only leaves)
 
-`bugs/x86/FORMAL_elf_runtime_not_built-part4.md` and its descendants listed in
-`bugs/OPEN_WORK.md` are still present; their host-independent halves (in-tree
-tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
+`bugs/x86/FORMAL_elf_runtime_not_built-part4-part1.md` and its host-independent
+halves (in-tree tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
 `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
-and manifest pins, and the `test_formal_elf_runtime_run.py` harness) have landed.
-The two remaining leaf remainders (leaf 1 is done, deleted in the pass commit):
-
-1. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` — the literal
-   case of the run harness executed on Linux.
-2. `bugs/x86/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` — the
-   computed case (`scale`, expected 11) of the same harness executed on Linux.
-   Its oracle is the Python twin printing its value, not `fire.py run` (measured
-   reason recorded in the harness and that doc).
+and manifest pins) have landed. The part4-part2 chain (literal and computed leaves,
+plus contingencies) has been discharged on Linux; the leaves and their parent
+docs were deleted in the pass commit.
 
 This umbrella doc therefore cannot be deleted yet: it is deleted in the same
-commit that deletes the last surviving descendant, not before.
+commit that deletes the last surviving descendant (part4-part1), not before.
 
 ### Measured this round (darwin/arm64; execution halves SKIP, never counted as pass)
 
@@ -114,16 +107,11 @@ touched, so no stdlib compile was owed.
    parent part4-part1-part3 doc if its other children are already gone — they
    are: the dylink-command and selection-pin docs no longer exist) in that
    commit, with `python3 tools/dangling_doc_refs.py --ratchet` clean.
-2. Same host:
-   `python3 tools/memslot.py --gb 8 --label formal-elf-run -- python3 test_formal_elf_runtime_run.py`
-   must exit 0 with its printed `N/N checks passed` including the execution
-   checks (literal case exits 5, computed case exits 11, loader does not fail,
-   `DT_NEEDED`/`DT_RUNPATH`/`PT_INTERP` read back from the file). Then delete
-   leaves 2 and 3 above, and each intermediate parent doc as it empties
-   (part2-part2, part2, part1, part4), same commit, ratchet clean,
-   `python3 tools/formal_doc_index.py --write` if any deleted doc is indexed.
-3. Only when no descendant survives: delete this umbrella doc in that commit
-   and re-run the ratchet to zero new citations. Do not regen
+2. The part4-part2 chain (literal and computed leaves, plus contingencies) has
+   been discharged on Linux; the leaves and their parent docs were deleted in
+   the pass commit.
+3. Only when no descendant survives (part4-part1): delete this umbrella doc in
+   that commit and re-run the ratchet to zero new citations. Do not regen
    `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
 4. If a run fails, fix the stage it names, never the audit or the oracle:
    A — runtime build: `runtime_library` (`formal/build.py:22371`) ->
