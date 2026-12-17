@@ -70,17 +70,18 @@ Named by: `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3)
   with the computed-value case), `cf71ff758` (elf.py docstring), `182972f06`
   (harness stub-exit pin aligned to the `exit_group` tail).
 
-### Still open: the part4 descendant chain (1 doc survives, Linux-only leaf)
+### Still open: no part4 descendants survive
 
-The part4-part1 chain (host-independent tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
-`test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
-and manifest pins, and the `test_formal_elf_runtime_bind.py` harness) has landed on Linux
-and passed; the leaf and its parent docs were deleted in the pass commit.
+All part4 descendant docs have been deleted:
+- The part4-part1 chain (host-independent tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
+  `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
+  and manifest pins, and the `test_formal_elf_runtime_bind.py` harness) landed on Linux
+  and passed; the leaf and its parent docs were deleted in the pass commit.
+- The part4-part2 chain (literal and computed leaves, plus contingencies) has been
+  discharged on Linux; the leaves and their parent docs were deleted in the pass commit.
 
-The part4-part2 chain (literal and computed leaves, plus contingencies) has been discharged on Linux; the leaves and their parent docs were deleted in the pass commit.
-
-This umbrella doc therefore cannot be deleted yet: it is deleted in the same
-commit that deletes the last surviving descendant (part4-part1), not before.
+This umbrella doc can now be deleted in the same commit that deletes the last
+surviving part4 descendant doc (all are gone, so this doc can be deleted).
 
 ### Measured this round (darwin/arm64; execution halves SKIP, never counted as pass)
 
@@ -99,17 +100,18 @@ touched, so no stdlib compile was owed.
 
 ### Exact remaining steps (Linux runner, in order)
 
-1. The part4-part1 chain (host-independent tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
-   `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
-   and manifest pins, and the `test_formal_elf_runtime_bind.py` harness) has
-   landed on Linux and passed; the leaf and its parent docs were deleted in the
-   pass commit.
-2. The part4-part2 chain (literal and computed leaves, plus contingencies) has
-   been discharged on Linux; the leaves and their parent docs were deleted in
-   the pass commit.
-3. Only when no descendant survives: delete this umbrella doc in
-   that commit and re-run the ratchet to zero new citations. Do not regen
-   `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
+All part4 descendants have been discharged on Linux:
+- The part4-part1 chain (host-independent tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
+  `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
+  and manifest pins, and the `test_formal_elf_runtime_bind.py` harness) has
+  landed on Linux and passed; the leaf and its parent docs were deleted in the
+  pass commit.
+- The part4-part2 chain (literal and computed leaves, plus contingencies) has
+  been discharged on Linux; the leaves and their parent docs were deleted in
+  the pass commit.
+
+This umbrella doc can now be deleted in the same commit that removes the last
+surviving part4 descendant (all are gone, so this doc can be deleted).
 4. If a run fails, fix the stage it names, never the audit or the oracle:
    A — runtime build: `runtime_library` (`formal/build.py:22371`) ->
    `runtime_dylib` (`build_stdlib_dylib.py:2685`), `_dylink` (`:2619`).
