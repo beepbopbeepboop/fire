@@ -9,7 +9,7 @@ it into parts filed at classes that DO have capacity, and the original is marked
 
 Run: python3 tools/test_swarm_replan.py
 """
-import json, os, shutil, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import control as C
@@ -168,12 +168,26 @@ class TerminalReplan(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, "bugs", "hard"))
         open(os.path.join(self.tmp, "bugs", "hard", "X.md"), "w").write("# X\n")
         self.q = tempfile.mkdtemp()
+        # replan_unserved only queues docs MASTER has (swarm.master_docs reads master's bugs/
+        # tree): the fixture must be a real repo with the doc committed on master.
+        for a in (["init", "-q", "-b", "master"], ["config", "user.email", "t@t"],
+                  ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "init"]):
+            subprocess.run(["git", *a], cwd=self.tmp, capture_output=True, text=True, check=True)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
         shutil.rmtree(self.q, ignore_errors=True)
 
     def run_replan(self, reg):
+        real_run = subprocess.run
+
+        def smart_run(cmd, *a, **k):
+            # master_docs's `git ls-tree` must reach the real fixture repo; only the
+            # control.py enqueue is faked.
+            if any("enqueue" in str(part) for part in cmd):
+                return mock.Mock(returncode=0)
+            return real_run(cmd, *a, **k)
+
         with mock.patch.object(C, "MAIN", self.tmp), \
              mock.patch.object(S, "unserved_classes", return_value={"hard": ["opus"]}), \
              mock.patch.object(C, "load_pool", return_value={"slots": [], "skip": []}), \
@@ -184,24 +198,28 @@ class TerminalReplan(unittest.TestCase):
              mock.patch.object(S, "split_reason", return_value=None), \
              mock.patch.object(S, "claim_held", return_value=False), \
              mock.patch.object(S, "skip_hits", return_value=False), \
-             mock.patch.object(S.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+             mock.patch.object(S.subprocess, "run", side_effect=smart_run) as run:
             made = S.replan_unserved()
         return made, run
+
+    def enqueued(self, run):
+        """Whether the faked control.py enqueue ran (master_docs's ls-tree is not the enqueue)."""
+        return any(any("enqueue" in str(part) for part in c[0]) for c in run.call_args_list)
 
     def test_an_abandoned_replan_with_no_commits_is_requeued(self):
         made, run = self.run_replan({"fix-replan-x": {"state": "abandoned", "_ahead": 0}})
         self.assertEqual(made, 1)
-        self.assertTrue(run.called)
+        self.assertTrue(self.enqueued(run))
 
     def test_an_abandoned_replan_with_commits_is_left_to_land(self):
         made, run = self.run_replan({"fix-replan-x": {"state": "abandoned", "_ahead": 6}})
         self.assertEqual(made, 0)
-        self.assertFalse(run.called)
+        self.assertFalse(self.enqueued(run))
 
     def test_a_live_replan_is_not_requeued(self):
         made, run = self.run_replan({"fix-replan-x": {"state": "running"}})
         self.assertEqual(made, 0)
-        self.assertFalse(run.called)
+        self.assertFalse(self.enqueued(run))
 
 class QueuedClass(unittest.TestCase):
     def test_a_doc_task_follows_its_doc(self):

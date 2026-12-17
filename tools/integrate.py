@@ -710,7 +710,12 @@ def commit_doc(path, message):
     only an untracked file in MAIN is invisible to it and blocks the ledger merge (2026-11-13: "would be overwritten by
     merge", every job's marker held on verify-ledger). `commit --only -- <path>` takes that one path and leaves the rest
     of MAIN's index and working tree exactly as they were. Nothing is committed when the doc is already tracked and
-    unchanged."""
+    unchanged. A merge in progress (MERGE_HEAD) refuses the path-limited commit ("cannot do a partial commit during a
+    merge"): the retry below waits for it to clear, bounded like the lock retry, and a filing that still cannot commit
+    leaves MAIN exactly as it was — the path unstaged, a doc this call put there removed — because a doc left staged or
+    untracked in MAIN is a phantom bug doc: the feed's globs read the working tree, but every worker starts from a
+    master commit that does not have the doc, so feeding it spawns a worker with nothing to fix and nothing to `git rm`
+    (2026-12-17: two LAND docs staged by exactly this failed filing were fed as real bugs, twice)."""
     top = C.git("rev-parse", "--show-toplevel", cwd=C.MAIN, check=False)
     if not top or os.path.realpath(top) != os.path.realpath(C.MAIN):
         # MAIN must be its own repository root. Otherwise `git add` would stage into an ENCLOSING repo (a scratch
@@ -718,12 +723,20 @@ def commit_doc(path, message):
         sys.exit("gate doc %s: MAIN %s is not a git repository root (toplevel %r); refusing to commit into another repo"
                  % (path, C.MAIN, top))
     rel = os.path.relpath(path, C.MAIN)
+    # Was the path tracked BEFORE this call? A failed filing must leave MAIN as it was: the path unstaged, and a doc
+    # that was not tracked removed from disk too — `git reset` of a staged-new path drops the index entry but leaves
+    # the file untracked, which is the same phantom (and still "would be overwritten by merge" fodder). A doc that
+    # WAS tracked keeps its uncommitted edits (whatever appended them is not this call's to destroy); only the
+    # brand-new doc this call was filing is removed.
+    was_tracked = bool(C.git("ls-files", "--error-unmatch", "--", rel, cwd=C.MAIN, check=False))
     C.git("add", "--", rel, cwd=C.MAIN)
     if not C.git("diff", "--cached", "--name-only", "--", rel, cwd=C.MAIN):
         return
     # A concurrent git process (the integrator's probe merge, a worker's commit) can hold .git/MERGE_RR.lock or
     # index.lock for a moment: retry. C.git would sys.exit on the failure, and a SystemExit out of here ended the
     # swarm process silently (2026-11-14 13:43 and 2026-11-15 10:31, both "Unable to create .../MERGE_RR.lock").
+    # A merge in progress gets the same bounded wait: one that is about to finish clears MERGE_HEAD and the next
+    # attempt goes through; a stuck one (a conflict nobody resolved) exhausts the attempts and fails clean below.
     last = ""
     for attempt in range(6):
         r = subprocess.run(["git", "commit", "-q", "--only", "-m", message, "--", rel],
@@ -734,9 +747,18 @@ def commit_doc(path, message):
         if "nothing to commit" in (r.stdout + r.stderr):
             return                        # the doc's content is already on master: the record exists, nothing to add
 
-        if "lock" not in last:
+        if "lock" not in last and "during a merge" not in last and "MERGE_HEAD" not in last:
             break
         time.sleep(2 + 2 * attempt)
+    # The failed filing undoes what this call did, so MAIN keeps no trace of it: unstage the path (verified to
+    # exit 0 DURING a merge — the "needs merge" warnings are for the unmerged paths reset is not asked about),
+    # then remove the doc when this call is what put it on disk.
+    C.git("reset", "-q", "--", rel, cwd=C.MAIN, check=False)
+    if not was_tracked and os.path.exists(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
     raise RuntimeError("could not commit %s: %s" % (rel, last[:300]))
 
 

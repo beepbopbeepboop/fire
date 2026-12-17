@@ -97,7 +97,8 @@ def test_apply_moves(tmp):
     os.makedirs(ctl)
     def g(*a):
         return sp.run(["git", *a], cwd=repo, capture_output=True, text=True).stdout
-    g("init", "-q"); g("config", "user.email", "t@t"); g("config", "user.name", "t")
+    g("init", "-q"); g("symbolic-ref", "HEAD", "refs/heads/master")   # bug_docs only sees docs MASTER has
+    g("config", "user.email", "t@t"); g("config", "user.name", "t")
     open(os.path.join(repo, "bugs", "CODEGEN_x.md"), "w").write("# x\n")
     open(os.path.join(repo, "NOTE.md"), "w").write("see bugs/CODEGEN_x.md for detail\n")
     open(os.path.join(repo, "other.txt"), "w").write("unrelated\n")

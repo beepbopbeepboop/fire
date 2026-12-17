@@ -223,6 +223,55 @@ def test_linux_runtime_units_end_with_the_portable_context_switch():
           'Linux/arm64: no runtime unit carries a -arch flag', str(flags))
 
 
+def test_runtime_export_classification_matches_the_host_nm_prefix():
+    """The runtime dylib's reflection table is kept on Linux as well as Darwin.
+
+    `classify_export_entries` cross-checks every header-declared entry
+    against what `nm` says the objects define, and the spelling of a C
+    symbol in that report is a container fact: Darwin's `nm` prefixes a C
+    name with one underscore, GNU/ELF's reports it bare. A classifier that
+    always expected `'_' + sym` dropped EVERY `mojo_*` entry on a Linux
+    host (measured: `runtime_export_entries` kept none of the runtime's
+    header surface, so the Linux runtime dylib shipped an empty
+    `__mojo_reflect` table while Darwin kept its full one). The entries
+    here come from the real header parser, and the simulated Linux and
+    Darwin `defined` sets use each host's own `nm` spelling."""
+    entries = [e for e in bsd.reflect.collect_runtime_exports_h(
+                   os.path.join(bsd.RUNTIME, 'fire_runtime.h'))
+               if e['name'] == 'mojo_strlen']
+    check(len(entries) == 1,
+          'the runtime header parser yields the mojo_strlen export', str(entries))
+    with _on('Linux'):
+        kept, misresolved, undefined = bsd.classify_export_entries(
+            entries, {'mojo_strlen'})
+        check([e['name'] for e in kept] == ['mojo_strlen'],
+              'Linux: a bare C name in the nm-defined set keeps the '
+              'mojo_strlen export',
+              f'kept={[e["name"] for e in kept]}, '
+              f'misresolved={misresolved}, undefined={undefined}')
+        check(not misresolved and not undefined,
+              'Linux: the bare-name match is neither misresolved nor '
+              'undefined', f'{misresolved!r}, {undefined!r}')
+        kept, misresolved, undefined = bsd.classify_export_entries(
+            entries, set())
+        check(not kept and undefined == ['mojo_strlen'],
+              'Linux: a name nm does not report stays undefined (the '
+              'control that the bare-name match is a real check)',
+              f'kept={kept!r}, undefined={undefined!r}')
+    with _on('Darwin'):
+        kept, misresolved, undefined = bsd.classify_export_entries(
+            entries, {'_mojo_strlen'})
+        check([e['name'] for e in kept] == ['mojo_strlen'],
+              'Darwin: the Mach-O nm spelling (one leading underscore) '
+              'still keeps the mojo_strlen export',
+              f'kept={[e["name"] for e in kept]}, '
+              f'misresolved={misresolved}, undefined={undefined}')
+        check(not misresolved and not undefined,
+              'Darwin: the underscore-prefixed match is neither '
+              'misresolved nor undefined',
+              f'{misresolved!r}, {undefined!r}')
+
+
 def main():
     test_linux_command_shape()
     test_force_undefined_follows_the_linker()
@@ -232,6 +281,7 @@ def main():
     test_darwin_command_shape_stays_distinct()
     test_arch_flags_follow_the_host_container()
     test_linux_runtime_units_end_with_the_portable_context_switch()
+    test_runtime_export_classification_matches_the_host_nm_prefix()
     passed = sum(1 for ok, _what in RESULTS if ok)
     total = len(RESULTS)
     print(f"{passed}/{total} checks passed", flush=True)

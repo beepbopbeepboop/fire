@@ -1554,6 +1554,16 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         # [1, 8]]`. Mirrors the _dict_nested_val_types copy just above.
         if name in gen._nested_elem_types:
             gen._nested_elem_types[t] = gen._nested_elem_types[name]
+    # ...and a SET global's recorded element kinds (`note_set_elem_kind` /
+    # `set_may_contain_none`). A module-scope set is stored as a boxed word
+    # and every later read mints a FRESH temp, so `for x in s` asks
+    # `set_may_contain_none` about this temp, not about `s`; without the
+    # row copy the tag-3 slot was read through `mojo_set_iter_val_int` as
+    # the int 0. Share the row object (not a copy) like `carry_value_info`
+    # does for a bound local, so a later `.add(None)` through this read
+    # temp updates the global's record too.
+    if name in gen._set_elem_kinds:
+        gen._set_elem_kinds[t] = gen._set_elem_kinds[name]
     # The CALLABLE side tables, same hop and same reason as the three just
     # above — see `ginf.carry_callable_ret_types`'s docstring for why a
     # module-level callable lost what it returns. Reading a global mints a

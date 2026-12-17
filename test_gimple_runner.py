@@ -17365,6 +17365,7 @@ def main():
                   test_none_member_of_a_set_is_not_the_int_zero,
                   test_none_set_member_survives_discard_algebra_and_growth,
                   test_none_set_iteration_keeps_the_none_member,
+                  test_module_scope_set_iteration_keeps_the_none_member,
                   test_none_member_of_a_dict_is_not_the_int_zero,
                   test_none_argument_is_none_in_the_callee,
                   test_none_representation_stage5c_rules,
@@ -19449,6 +19450,68 @@ def main():
         if x is None:
             cnt += 1
     print(cnt)
+
+main()
+""")
+
+
+def test_module_scope_set_iteration_keeps_the_none_member():
+    """A set bound to a MODULE-SCOPE name and iterated at module scope must
+    yield its None member as None, not as the int 0 its tag-3 slot spells
+    through the int accessor: the global read minted a fresh temp with no
+    `_set_elem_kinds` row, so `set_may_contain_none` said False for `s =
+    {None}` and its `.add(None)` / alias shapes. Expected output is CPython's
+    on the same source (the oracle). Output is order-insensitive counts for
+    the multi-element set, since set iteration order is hash-dependent."""
+    test_gimple_matches_cpython("gimple_module_scope_set_iteration_keeps_none_member", """\
+s_lit = {None}
+for x in s_lit:
+    print(x)
+
+s_cmp = {None}
+for x in s_cmp:
+    print(x == None, x is None)
+
+s_add = {1}
+s_add.add(None)
+n_none = 0
+n_one = 0
+for x in s_add:
+    if x is None:
+        n_none += 1
+    elif x == 1:
+        n_one += 1
+print(n_none, n_one)
+
+s_empty = set()
+s_empty.add(None)
+for x in s_empty:
+    print(x)
+
+s_alias = {None}
+t_alias = s_alias
+for x in t_alias:
+    print(x)
+
+# Controls: the shapes already correct must stay so.
+for x in {None}:
+    print(x)
+print(0 in {None, 1}, None in {None, 1})
+d = {None: 1}
+for k in d:
+    print(k)
+l = [None]
+for x in l:
+    print(x)
+for x in {"a"}:
+    print(x)
+for x in {b"a"}:
+    print(x)
+
+def main():
+    s = {None}
+    for x in s:
+        print(x)
 
 main()
 """)
