@@ -83,6 +83,63 @@ sorted by its own LAND doc, with decision DROP:
   refs/archive/, so the DROP loses nothing.
 
 Item 1 therefore extends to the second LAND doc stem: BOTH stay deleted.
+
+Third round (2026-12-17): the FIRST stem was re-filed on master by the
+integrator (3034463d9, "the doc is the work") after the first land worker
+exited without a verdict — that worker had found the doc a phantom of a
+failed controller commit during a merge: it existed only as a staged file
+in the controller's MAIN checkout, and swarm.feed globbed the working tree
+as a bug (the ORCH phantom-LAND-doc doc — fixed at its root cause on
+master, ffa72a001, and the doc deleted with the fix, 29324abda). This
+round re-assessed the branch the stem names (tip c1694baaa — the same
+commit the first round's pin records as superseded by master's parallel
+implementation) against master, and decided DROP:
+
+* its test 1 (the bare enum-member default, `.GENERIC`) PASSES on master —
+  master's `_default_type_arg` carries the same dot-member fix and cites
+  the same span.mojo example;
+* its tests 2-4 fail on master only in API shape, not behaviour: master
+  materializes generic-struct mentions MORE broadly than the branch's
+  instance-TU-scoped hook (the failing assertion is the branch's narrower
+  scope), seeds instance generic-struct paths through
+  `_register_generic_structs_named`/`_materialize_return_struct_mentions`
+  instead of the branch's `_generic_struct_paths_with_module`, and has no
+  `allow_overloaded` kwarg because its Span path needs none;
+* master's end-to-end subjects PASS on master (re-measured here in link
+  mode, peak 0.3 GB): test_prelude_sort_scalar_fill_runs_the_real_sort
+  (stdout '5\\n'), test_prelude_sort_scalar_fill_reorders (int8, both
+  signs), test_prelude_sort_scalar_float_reorders (float32/float64);
+* the branch conflicts with master in all five code files it touches and
+  modify/deletes the bug doc master deleted with the fix — re-landing it
+  would resurrect a deleted doc and turn item 2 red; its own commit
+  message records "sort stays unregistered", the gap master closed via
+  90c9a1bc7 + 820f02255 + 7b096d2b7.
+
+The DROP commit (6eba0d12a, on branch
+work/bug-land-fix-rescue-codegen-prelude-sort-2) deleted the top-level doc
+in its own tree, but the branch never landed as-is: master moved the same
+hour — 464f60785 parked the doc under bugs/mid/ instead of deleting it
+(the family's own queue, where it stays), and the ORCH doc whose citations
+the commit rewrote was deleted at its root cause — so the round's record
+lands here, adapted, in the fourth round below.
+
+Fourth round (2026-12-17): the branch carrying that DROP could not merge
+on its own — master had moved under it in the same hour — and the land
+worker that hit the conflicts filed the third-generation LAND doc
+(LAND-fix-rescue-codegen-prelude-sort-2, the stem joined to _LAND_STEMS
+below). Sorted against current master, decision ADAPT: this round lands
+the third-round record (above, with the ORCH citation rewritten — that
+doc is deleted on master — and the end-state sentences corrected to what
+master actually did); left out are the branch's deletion of the top-level
+doc (master's park under bugs/mid/, 464f60785 after the branch's DROP
+commit, is the newer decision on it, and the doc is the family's own
+queue, left alone) and the branch's rewrite of citations inside the ORCH
+doc (moot once that doc is deleted at its root cause). The merge kept
+master's side for both doc paths and took the branch's docstring, adapted
+here. The three end-to-end subjects were re-measured on this tree the
+same day in link mode (peak 0.3 GB): 3/3 PASS. Item 1 now pins three
+stems, and the doc this round sorted is deleted by the commit that
+records it.
 """
 import os
 import sys
@@ -92,11 +149,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Split so this file does not itself cite the deleted docs by their full
 # filenames (the dangling-doc ratchet walks the bugs/-prefixed spelling,
 # and hyphenated stems count there); the parts are the LAND docs' names
-# without their extension. Both stems: the first branch's doc (LAND
-# decision, 2e17ceaa3) and the second branch's (DROP decision, above).
+# without their extension. Three stems: the first branch's doc (LAND
+# decision, 2e17ceaa3), the second branch's (DROP decision, above), and
+# the third-generation doc the fourth round sorted (ADAPT decision,
+# above).
 _LAND_STEMS = (
     'LAND-fix-rescue-codegen-prelude-sort-is-not-resolved',
     'LAND-fix-rescue-codegen-prelude-sort-is-not-resolved-2',
+    'LAND-fix-rescue-codegen-prelude-sort-2',
 )
 _BUG_DOC = os.path.join(
     HERE, 'bugs', 'CODEGEN_prelude_sort_is_not_resolved' + '.md')
