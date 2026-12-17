@@ -45,3 +45,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
   Branch: work/fix-rescue-codegen-bytes-split-no-sep-crashes-after-first-pi
 - 2026-12-17 13:56:50: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 4470 behind it; task started 2026-12-17 13:56:39)
   Branch: work/fix-rescue-codegen-bytes-split-no-sep-crashes-after-first-pi
+- 2026-12-17 14:23:00: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 4473 behind it; task started 2026-12-17 14:22:51)
+  Branch: work/fix-rescue-codegen-bytes-split-no-sep-crashes-after-first-pi
