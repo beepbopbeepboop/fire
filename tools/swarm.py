@@ -269,10 +269,35 @@ def skip_hits(base, skips):
     return [x for x in skips if base.startswith(x) or x in base]
 
 
+def master_docs():
+    """The bugs/ paths MASTER has (relative to C.MAIN: a top-level doc, a "mid/" or "hard/" one,
+    a parked record), as a set.
+
+    The feeder's contract: a worker is cut FROM master, so a doc that exists only in MAIN's working tree or
+    index — staged by a commit_doc whose filing failed, left by a reclass that died, hand-written — is
+    invisible to any worker it queues: the worker starts from a master commit, finds no doc, and has
+    nothing to fix and nothing to `git rm` (2026-12-17: two LAND docs staged on top of a conflicted merge
+    were fed as real bugs, one worker each, both with empty trees — the ORCH phantom-LAND-doc bug). An
+    unreadable master yields the empty set: queue nothing and say so, rather than fall back to the
+    worktree view — that fallback IS the bug."""
+    r = subprocess.run(["git", "ls-tree", "-r", "--name-only", "master", "--", "bugs"],
+                       cwd=C.MAIN, capture_output=True, text=True)
+    if r.returncode:
+        log("master docs: cannot read master's bugs/ tree (%s); no doc is queueable until it can be read"
+            % ((r.stderr or r.stdout).strip()[:200]))
+        return set()
+    return set(r.stdout.split())
+
+
 def bug_docs(base):
-    """Every bugs/ doc (rel path without .md) whose base name is `base`."""
+    """Every bugs/ doc (rel path without .md) whose base name is `base` AND that exists on master (see
+    master_docs): every caller asks "is this claim's doc real" — the survey's "the doc IS on master", a
+    reclass's move target, a continuation's doc path — and a worktree-only file is not a doc any worker
+    cut from master can see."""
+    on_master = master_docs()
     return [os.path.relpath(p, os.path.join(C.MAIN, "bugs"))[:-3]
-            for p in glob.glob(os.path.join(C.MAIN, "bugs", "**", base + ".md"), recursive=True)]
+            for p in glob.glob(os.path.join(C.MAIN, "bugs", "**", base + ".md"), recursive=True)
+            if os.path.relpath(p, C.MAIN) in on_master]
 
 
 def last_attempt(base):
@@ -331,11 +356,22 @@ def enqueue_doc(doc, base, cls, name, start=None):
     return subprocess.run(cmd, capture_output=True, text=True, cwd=C.MAIN).returncode == 0
 
 
+def feed_docs(pool):
+    """Every doc path the feeder considers this pass: the pool's `feed` globs over MAIN's working tree,
+    intersected with the bugs/ tree master has (master_docs). The intersection is the phantom-doc fix: a
+    doc that is only staged or untracked in MAIN is not queueable, because every worker starts from a
+    master commit where the doc does not exist."""
+    on_master = master_docs()
+    return sorted(set(p for g in pool["feed"] for p in glob.glob(os.path.join(C.MAIN, g))
+                      if os.path.relpath(p, C.MAIN) in on_master))
+
+
 def feed():
     """Keep every pool slot supplied: enqueue queued tasks until the total running + queued reaches the pool's total
     slot count (plus one buffer), drawn from the pool's `feed` globs (skipping the pool's `skip` prefixes, and any doc
-    a live task or external claim holds). A doc's class decides which slots may run it (pick_slot), not whether it may
-    be queued: we do not limit by class, only by each slot's own count."""
+    a live task or external claim holds). Only docs MASTER has are considered (feed_docs). A doc's class decides which
+    slots may run it (pick_slot), not whether it may be queued: we do not limit by class, only by each slot's own
+    count."""
     pool = C.load_pool()
     skips = pool.get("skip", [])
     st = load_state()
@@ -344,7 +380,7 @@ def feed():
     # free slots, not total queued: queued tasks whose slots are full or whose class has no
     # slot must not block a free slot from getting work.
     need_total = sum(max(0, sl["count"] - busy_slot.get(sl["name"], 0)) for sl in pool["slots"])
-    paths = sorted(set(p for g in pool["feed"] for p in glob.glob(os.path.join(C.MAIN, g))))
+    paths = feed_docs(pool)
     for p in paths:
         if need_total <= 0:
             log("feed: no free slot anywhere in the pool; %d doc(s) not considered this pass" % len(paths))
@@ -612,11 +648,12 @@ def why(doc):
 
 def feed_view():
     """Every doc the feed considers, with the reason it waits or 'eligible', grouped by reason. Computed now, from the
-    same block_reason the feed uses; nothing is logged for it."""
+    same block_reason the feed uses; nothing is logged for it. The same master intersection as the feed (feed_docs):
+    a worktree-only file is not a doc the feed would queue, so it is not in the view either."""
     pool = C.load_pool()
     st, busy, held = load_state(), C.running_by_slot(), held_claims()
     groups = {}
-    for p in sorted(set(x for g in pool["feed"] for x in glob.glob(os.path.join(C.MAIN, g)))):
+    for p in feed_docs(pool):
         doc = _doc_rel(os.path.relpath(p, os.path.join(C.MAIN, "bugs")))
         reason = block_reason(doc, st, pool, busy, held) or "eligible"
         groups.setdefault(reason.split(" (")[0].split(":")[0], []).append(doc)
@@ -810,9 +847,14 @@ def replan_unserved():
         return 0
     servable = [c for c in C.CLASSES if c not in unserved]
     drop_queued_unserved(unserved)
+    # The glob below reads MAIN's working tree, but a replan worker starts from master: a doc that is
+    # only staged or untracked there is invisible to it (master_docs — the phantom-LAND-doc bug).
+    on_master = master_docs()
     made = 0
     for cls, slots in sorted(unserved.items()):
         for path in sorted(glob.glob(os.path.join(C.MAIN, "bugs", cls, "*.md"))):
+            if os.path.relpath(path, C.MAIN) not in on_master:
+                continue                  # not on master: no worker can see it, so there is nothing to replan
             base = os.path.basename(path)[:-3]
             if skip_hits(base, pool.get("skip", [])):
                 continue                  # an index or README is not a bug doc: nothing to split (2026-11-10: a
