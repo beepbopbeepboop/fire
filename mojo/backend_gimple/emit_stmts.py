@@ -1540,6 +1540,17 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:
         gen._actual_types[tname] = gen._actual_types[v]
+    # ...and a SET value's element kinds (`note_set_elem_kind`): the literal
+    # temp `s = {None}` carries the 'n' row, and without carrying it onto
+    # the global's NAME the read-back temp minted for `for x in s` has no
+    # row and `set_may_contain_none` answers False (module-scope None set
+    # iterated as the int 0). Share the row object, the same aliasing
+    # `carry_value_info` uses for a bound local; a store whose value has no
+    # set row replaces the global's old value, so clear the stale row.
+    if v in gen._set_elem_kinds:
+        gen._set_elem_kinds[tname] = gen._set_elem_kinds[v]
+    else:
+        gen._set_elem_kinds.pop(tname, None)
     # ...and a TUPLE value's per-slot record. A module-level `t = ({...}, 3)`
     # is lowered as a tuple temp `v`, and the global's field is then a boxed
     # word; without this carry the name has no slot kinds, so `a, b = t`,
