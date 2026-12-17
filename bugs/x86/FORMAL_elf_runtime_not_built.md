@@ -70,14 +70,14 @@ Named by: `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3)
   with the computed-value case), `cf71ff758` (elf.py docstring), `182972f06`
   (harness stub-exit pin aligned to the `exit_group` tail).
 
-### Still open: the part4 descendant chain (2 docs survive, both Linux-only leaves)
+### Still open: the part4 descendant chain (1 doc survives, Linux-only leaf)
 
-`bugs/x86/FORMAL_elf_runtime_not_built-part4-part1.md` and its host-independent
-halves (in-tree tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
+The part4-part1 chain (host-independent tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
 `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
-and manifest pins) have landed. The part4-part2 chain (literal and computed leaves,
-plus contingencies) has been discharged on Linux; the leaves and their parent
-docs were deleted in the pass commit.
+and manifest pins, and the `test_formal_elf_runtime_bind.py` harness) has landed on Linux
+and passed; the leaf and its parent docs were deleted in the pass commit.
+
+The part4-part2 chain (literal and computed leaves, plus contingencies) has been discharged on Linux; the leaves and their parent docs were deleted in the pass commit.
 
 This umbrella doc therefore cannot be deleted yet: it is deleted in the same
 commit that deletes the last surviving descendant (part4-part1), not before.
@@ -99,18 +99,15 @@ touched, so no stdlib compile was owed.
 
 ### Exact remaining steps (Linux runner, in order)
 
-1. On any Linux host with a working `gcc`/`g++` (`runtime_dylib` probes via
-   `toolchain_for`, `build_stdlib_dylib.py:269`; prefer x86_64 — see the arm64
-   caveat below):
-   `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
-   must exit 0 printing `5/5 checks passed`. Then delete leaf 1 above (and its
-   parent part4-part1-part3 doc if its other children are already gone — they
-   are: the dylink-command and selection-pin docs no longer exist) in that
-   commit, with `python3 tools/dangling_doc_refs.py --ratchet` clean.
+1. The part4-part1 chain (host-independent tests `test_formal_elf_runtime_bind_wiring.py`, `test_formal_elf_dylink_command.py`,
+   `test_formal_runtime_elf_select_1.py`/`_2.py`/`_3.py`, the roundtrip, exit-status
+   and manifest pins, and the `test_formal_elf_runtime_bind.py` harness) has
+   landed on Linux and passed; the leaf and its parent docs were deleted in the
+   pass commit.
 2. The part4-part2 chain (literal and computed leaves, plus contingencies) has
    been discharged on Linux; the leaves and their parent docs were deleted in
    the pass commit.
-3. Only when no descendant survives (part4-part1): delete this umbrella doc in
+3. Only when no descendant survives: delete this umbrella doc in
    that commit and re-run the ratchet to zero new citations. Do not regen
    `bugs/OPEN_WORK.md` by hand; the landing index regenerates it.
 4. If a run fails, fix the stage it names, never the audit or the oracle:
