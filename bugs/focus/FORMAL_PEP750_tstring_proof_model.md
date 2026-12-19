@@ -503,7 +503,7 @@ split (see the SPLIT line at the top):
 Deliberately NOT parted, and still open here: `print(t)` repr walk; arm64 and
 x86_64 reads of `.conversion` and `.format_spec` (refused by name, honest);
 the x86_64 mirror of part 3 and part 4's member reads. ELF runtime build is filed
-on its own at `bugs/x86/FORMAL_elf_runtime_not_built.md`, not as a part, because
+on its own (ELF runtime library missing for `mojo_*` calls, fixed 2026-12-17), not as a part, because
 it is a container program. The arm64 with-field full file was blocked by the straight-line two-call refusal,
 which commit 4bc6a8084 lifted (see the Not done paragraph above).
 
@@ -594,7 +594,7 @@ the next round does not re-derive them):
   guesswork", `_template_chain_sites`); widening them is the same breadth
   question, not a part.
 - The ELF runtime container stays filed on its own at
-  bugs/x86/FORMAL_elf_runtime_not_built.md, not as a part (container
+  (ELF runtime library missing for `mojo_*` calls, fixed 2026-12-17), not as a part (container
   program), as the sixth round decided.
 
 ### 2026-12-12 (eighth round): `.conversion` reads as text on both architectures; the None-sensitive questions refuse by name

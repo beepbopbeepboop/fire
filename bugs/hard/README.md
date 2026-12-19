@@ -12,7 +12,7 @@ deleted in the same commit, as for any bug.
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | see doc | workers |
 | `gate-ab-native.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built.md` | see doc | workers |
+| `FORMAL ELF runtime not built` (ELF runtime library missing for `mojo_*` calls) | fixed 2026-12-17 | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |

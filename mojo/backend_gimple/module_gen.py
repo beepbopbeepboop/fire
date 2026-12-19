@@ -16644,19 +16644,43 @@ def _gmh_guarded_stub(name, decl):
     elsewhere in the codegen (see emit_methods.py:_auto_stub_for_unresolved_method).
     """
     guard = _stub_guard_name(name)
-    # Extract return type from decl
-    # decl format: "return_type name (...)" or "return_type name (param, ...)"
-    # Check if return type is void
-    is_void = decl.lstrip().startswith('void ')
+    # The decl may contain preprocessor directives (e.g., #ifndef ... #endif)
+    # that must be emitted OUTSIDE the function body. Split the decl into
+    # leading preprocessor directives, the actual function declaration,
+    # and trailing preprocessor directives.
+    lines = decl.split('\n')
+    pp_prefix_lines = []
+    pp_suffix_lines = []
+    decl_lines = []
+    in_prefix = True
+    for line in lines:
+        stripped = line.lstrip()
+        if in_prefix and (stripped.startswith('#') or not stripped):
+            pp_prefix_lines.append(line)
+        elif stripped.startswith('#'):
+            pp_suffix_lines.append(line)
+        else:
+            decl_lines.append(line)
+    pp_prefix = '\n'.join(pp_prefix_lines) + '\n' if pp_prefix_lines else ''
+    pp_suffix = '\n' + '\n'.join(pp_suffix_lines) if pp_suffix_lines else ''
+    decl_body = '\n'.join(decl_lines).strip()
+    
+    # Extract return type from decl_body
+    is_void = decl_body.lstrip().startswith('void ')
+    
     if is_void:
         return (f'#ifndef {guard}\n#define {guard}\n'
-                f'__attribute__((weak)) {decl} '
-                f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); }}\n#endif')
+                f'{pp_prefix}'
+                f'__attribute__((weak)) {decl_body} '
+                f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); }}'
+                f'{pp_suffix}\n#endif')
     else:
         return (f'#ifndef {guard}\n#define {guard}\n'
-                f'__attribute__((weak)) {decl} '
+                f'{pp_prefix}'
+                f'__attribute__((weak)) {decl_body} '
                 f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); '
-                f'return (int64_t)0; }}\n#endif')
+                f'return (int64_t)0; }}'
+                f'{pp_suffix}\n#endif')
 
 
 def dual_spell_variadic_decls(code: str) -> str:

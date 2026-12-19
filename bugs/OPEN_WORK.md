@@ -49,7 +49,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/x86/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
+| `FORMAL ELF runtime not built` (ELF runtime library missing for `mojo_*` calls, fixed 2026-12-17) | **claimed** | fixed 2026-12-17 |
 
 ### `formal/elf` — 0 documents, 0 claimed
 
