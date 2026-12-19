@@ -18,6 +18,8 @@ was found (the self-host closure notes). Typical use:
     lldb ... -o 'breakpoint set -n mojo_raise_attribute_error' ...
 
 `SELFHOST_PROBE_DEBUG=1` on `build` keeps the debug info (dsymutil) so lldb shows `file.py:line` and locals.
+`SELFHOST_PROBE_KEEP=1` on `build` puts the work dir at `<dir>/work`, kept; add `FIRE_KEEP_BUILD_SCRATCH=1` and a failed build
+leaves `<dir>/work/.fire.build/fire.ci` (the file a gcc error names).
 `build` takes about 15 minutes and 10 GB; `probe` takes seconds per file. ALWAYS run under tools/memcap.py
 (above), and ONE build or probe at a time: a reboot on 2026-11-27 followed several builds and a
 probe run going at once.
@@ -55,6 +57,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 
+import contextlib
+
+
+@contextlib.contextmanager
+def _build_workdir(out_dir: str):
+    """The directory `build` compiles in.
+
+    A fresh temp dir that is deleted afterwards, as before; with `SELFHOST_PROBE_KEEP=1` it is
+    `<out_dir>/work` and is KEPT, so a failed build leaves its `.fire.build/fire.ci` (and the
+    gcc client unit) to read. A failed link used to leave nothing but the one-line gcc message,
+    and `/tmp` is cleared about daily on this machine, so a kept dir belongs under the artifact
+    directory, never `/tmp`."""
+    if os.environ.get('SELFHOST_PROBE_KEEP'):
+        td = os.path.join(os.path.abspath(out_dir), 'work')
+        shutil.rmtree(td, ignore_errors=True)
+        os.makedirs(td)
+        yield td
+        return
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        yield td
+
+
 def build(out_dir: str) -> int:
     sys.path.insert(0, ROOT)
     import tempfile
@@ -77,7 +102,7 @@ def build(out_dir: str) -> int:
             return r
         fire.subprocess.run = _run_with_dsym
     os.makedirs(out_dir, exist_ok=True)
-    with tempfile.TemporaryDirectory() as td:
+    with _build_workdir(out_dir) as td:
         cwd = os.getcwd()
         os.chdir(td)
         try:

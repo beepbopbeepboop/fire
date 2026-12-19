@@ -2017,3 +2017,46 @@ order: (a) the delegate-return unpack trace for family 2 (lldb on
 returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
+
+## Status 2026-12-19 (lane gir-r2): master's self-host build is RED on ONE prototype conflict; root cause narrowed, plan below
+
+**Measured (sole gb30 build, `tools/selfhost_probe.py build`, rc1, peak 16-17 GB, three times identically):**
+gcc `conflicting types for 'mojo_middle_coro__ParamFlow_use_ok'` -- `_Bool(_ParamFlow *, int64_t, char *, MojoSet *)`
+against `_Bool(_ParamFlow *, FunctionDef *, char *, MojoSet *)`. Nothing else is red.
+
+**Where the declarations come from** (kept scratch: `gir-artifacts/sh5/work/.fire.build/fire.ci`, or rebuild with the
+two new switches below):
+- line 46, 14788, ... and the real definition/prototype (607943, 565255): `FunctionDef *` (correct; `fd: N.FunctionDef`).
+- line 46 is ALSO the one-function hack `module_gen.py` ~31237-31240 (a preamble `typedef struct FunctionDef` +
+  `extern _Bool mojo_middle_coro__ParamFlow_use_ok (...)`), added by 29b3a817b; a second hack pre-seeded
+  `gen.func_param_types['mojo_middle_coro__ParamFlow_use_ok']` in `gimple_codegen.py` (REMOVED this round, build unchanged).
+- line 13780 is the offender: a `#ifndef _MOJO_STUB_mojo_middle_coro__ParamFlow_use_ok` block declaring
+  `extern _Bool ... (_ParamFlow *, int64_t, char *, MojoSet *)`. It sits in a long run of stubs for the methods of
+  structs of OTHER compiled modules (`mojo_tsolve_Solution_*`, `mojo_middle_coro__ParamFlow_*`), so it is the
+  imported-struct-method extern emitter, not `_lsmc_autostub` (that one emits weak `(...)` definitions) and not
+  the `std`-only block in `emit_infra.register_imported_symbol`. Its sibling `ParamFlow_source_ok` (same annotation
+  `fd: N.FunctionDef`) is spelled correctly (`FunctionDef *`); `use_ok` and `passed_from_source` are not.
+- `coro.py` alone (`fire.py --dump-full mojo/middle/coro.py`, `gir-artifacts/dump1/coro.ci`) has NO such stub, and a
+  small two-module repro (`gir-artifacts/repro1`) does not reproduce it: the stub only appears in the whole-compiler closure.
+
+**Fixed this round (landed with this entry):**
+- `funcs_shared._upgrade_home_struct_params` resolves a dotted annotation (`fd: N.FunctionDef`) through the home module's
+  own `import fire_compiler as N` (new `_dotted_home_struct_names`), and treats a `void *` importer spelling like the word.
+- `tools/selfhost_probe.py build`: `SELFHOST_PROBE_KEEP=1` puts the work dir at `<out_dir>/work`, kept.
+  `fire.py`: `FIRE_KEEP_BUILD_SCRATCH=1` keeps `build_executable`'s `.<stem>.build/` (a failed gcc step now leaves `fire.ci`).
+  Use both with an `<out_dir>` under `../gir-artifacts` (not `/tmp`: cleared daily).
+
+**Plan (next AI), in order:**
+1. Find the emitter of that stub run: search the preamble stub emitters that print `extern {ret} {sym} ({params});` under
+   `#ifndef _MOJO_STUB_{sym}` for struct METHODS (`module_gen.py` near the `_util_pairs`/`_gmh_guarded_stub` code ~16630-16660
+   and ~31539, `module_gen.py:9462` `stub_guard`, `emit_infra.py:2127/2391`). Add a one-off `traceback.print_stack()` when the
+   emitted text contains `ParamFlow_use_ok`, rebuild with the keep switches, read the stack.
+2. The param types it prints come from `func_param_types[...]` at emission time; for `use_ok` that list is
+   `[_ParamFlow *, int64_t, char *, MojoSet *]` while `source_ok`'s is correct. Find what overwrote `use_ok`'s entry
+   (`_inferred_param_types` / call-site refinement ignoring the annotation, or registration order) and make the stub emitter
+   take the DEFINER's recorded signature (`_emitted_sym_sigs`, as `module_gen.py` ~9440-9462 does for definitions) so
+   stub and definition agree by construction.
+3. Delete BOTH hacks (the `module_gen.py` preamble `use_ok` extern/typedefs from 29b3a817b) once the build is green;
+   the `FunctionDef` typedef may still be needed by the preamble, keep only what a probe proves necessary.
+4. Rebuild (`SELFHOST_PROBE_KEEP=1 FIRE_KEEP_BUILD_SCRATCH=1 python3 tools/memslot.py --gb 30 --minutes 240 -- python3
+   tools/selfhost_probe.py build <abs out_dir>`), then `probe <dir> corpus pydiff:N` and record the count against 124/314.

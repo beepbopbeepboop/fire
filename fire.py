@@ -1704,7 +1704,11 @@ def build_executable(input_file: str, src: str, output: str = None,
         # turn a successful build into a failed one — the caller has its answer
         # either way, and the directory is named `.`+stem+`.build` so what is
         # left is visible and attributable.
-        shutil.rmtree(scratch, ignore_errors=True)
+        # `FIRE_KEEP_BUILD_SCRATCH=1` keeps it, so a build that fails at the gcc step leaves its
+        # `<stem>.ci` to read (the error names a line of that file, which is gone otherwise).
+        # Put `-o` under a durable directory when using it: `/tmp` is cleared about daily.
+        if not os.environ.get('FIRE_KEEP_BUILD_SCRATCH'):
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def closure_has_stub_definition(c_code):
