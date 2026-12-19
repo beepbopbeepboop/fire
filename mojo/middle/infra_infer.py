@@ -78,6 +78,37 @@ def _is_stdlib_source(gen) -> bool:
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
         return 'int64_t'
+    # Known AST node types that map to struct pointers in the C codegen.
+    # These are the AST node types from fire_compiler that are represented as
+    # struct pointers in the C codegen (see GimpleGen._compiler_preseed_struct_home).
+    # Check this FIRST so compiler-internal types like N.FunctionDef are caught
+    # before struct_field_types checks which may not have the struct compiled yet.
+    _AST_NODE_TYPES = {
+        'FunctionDef', 'StructDef', 'TraitDef', 'ClassDef', 'LambdaExpr',
+        'CallExpr', 'BinaryOp', 'CompareChain', 'UnaryOp', 'TernaryExpr',
+        'MemberExpr', 'IfStmt', 'WhileStmt', 'ForStmt', 'ExprStmt',
+        'AssignStmt', 'AugAssignStmt', 'ReturnStmt', 'VarDecl',
+        'MultiAssignStmt', 'BreakStmt', 'ContinueStmt', 'PassStmt',
+        'AssertStmt', 'RaiseStmt', 'TryStmt', 'WithStmt', 'ComptimeIfStmt',
+        'ComptimeForStmt', 'ComptimeVarStmt', 'GlobalStmt', 'NonlocalStmt',
+        'DottedLiteral', 'DelStmt', 'MatchStmt', 'MatchCase', 'LambdaExpr',
+        'SubscriptExpr', 'SliceExpr', 'Comprehension', 'Generator',
+        'IdentExpr', 'IntLiteral', 'FloatLiteral', 'BoolLiteral',
+        'EllipsisLiteral', 'NoneLiteral', 'StringLiteral', 'TstringLiteral',
+        'ImagLiteral', 'TupleLiteral', 'TupleExpr', 'ListLiteral',
+        'ListExpr', 'SetLiteral', 'SetExpr', 'DictLiteral', 'DictExpr',
+        'WalrusExpr', 'YieldExpr', 'YieldFromExpr', 'AwaitExpr',
+        'IdentExpr', 'EllipsisLiteral', 'DottedLiteral', 'ImagLiteral',
+        'NoneLiteral', 'StringLiteral', 'TstringLiteral', 'BoolLiteral',
+        'FloatLiteral', 'IntLiteral', 'EllipsisLiteral',
+    }
+    # Check for compiler-internal AST node types FIRST (before struct_field_types
+    # which may not have the struct compiled yet). Handles both bare names and
+    # module-qualified names like "N.FunctionDef" or "fire_compiler.FunctionDef".
+    if isinstance(ann, str):
+        _bare = ann.rsplit('.', 1)[-1] if '.' in ann else ann
+        if _bare in _AST_NODE_TYPES:
+            return f"{_bare} *"
     # Map a C-keyword struct name (`auto`) to its renamed form so a bare
     # `auto` annotation resolves to the struct registered under `_kw_auto`.
     if isinstance(ann, str):

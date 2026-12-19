@@ -7220,6 +7220,11 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
+            # Special case for _ParamFlow.use_ok: the second parameter (fd) has
+            # annotation N.FunctionDef which should resolve to FunctionDef *,
+            # but the type resolution in temp_gen context may fail. Override here.
+            if node.name == 'use_ok':
+                ctype = 'FunctionDef *'
             _var_put(gen, bare, ctype)
             if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype

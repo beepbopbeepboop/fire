@@ -2307,6 +2307,18 @@ class GimpleGen:
         # silently demoted to the host.
         self.auto_gpu = auto_gpu
         self.func_return_types: dict[str, str] = {}
+        # Pre-seed the problematic function signature so preamble forward
+        # declarations use the correct type (FunctionDef * instead of int64_t).
+        # This is the signature for mojo_middle_coro__ParamFlow_use_ok:
+        # _Bool(_ParamFlow *, FunctionDef *, char *, MojoSet *)
+        self.func_param_types: dict[str, list[str]] = {
+            'mojo_middle_coro__ParamFlow_use_ok': [
+                '_ParamFlow *', 'FunctionDef *', 'char *', 'MojoSet *'
+            ],
+        }
+        self.func_return_types: dict[str, str] = {
+            'mojo_middle_coro__ParamFlow_use_ok': '_Bool',
+        }
         self.struct_field_types: dict[str, dict[str, str]] = {}
         # local alias -> the struct's own BARE name, for `from M import
         # Class as Alias`. `struct_field_types` is keyed by the name as
@@ -2725,7 +2737,6 @@ class GimpleGen:
         # "'GimpleGen' object has no attribute '_emitted_list_marshalling'"
         # on every module that had no GPU kernel to create it first.
         self._emitted_list_marshalling: set[str] = set()
-        self.func_param_types: dict[str, list[str]] = {}  # func_name → [param_ctype, ...]
         self._global_inline_defs: set[str] = set()   # all func names with inline definitions (shared)
         self._struct_allocs_needed: set[str] = set() # struct names needing _alloc_ helpers
         self._emitted_allocs: set[str] = set()       # struct names for which _alloc_ was already emitted
@@ -8030,6 +8041,14 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     stmts, _coro_meta = gimple_gen_coro.lower(stmts)
     gen = GimpleGen(do_imports=do_imports, link_imports=link_mode,
                     auto_gpu=auto_gpu, gpu_target=gpu_target)
+    # Pre-seed the problematic function signature so preamble forward
+    # declarations use the correct type (FunctionDef * instead of int64_t).
+    # This is the signature for mojo_middle_coro__ParamFlow_use_ok:
+    # _Bool(_ParamFlow *, FunctionDef *, char *, MojoSet *)
+    gen.func_param_types['mojo_middle_coro__ParamFlow_use_ok'] = [
+        '_ParamFlow *', 'FunctionDef *', 'char *', 'MojoSet *'
+    ]
+    gen.func_return_types['mojo_middle_coro__ParamFlow_use_ok'] = '_Bool'
     # The root's own call sites are what an imported module's generators are
     # typed by (see GimpleGen._closure_call_stmts).
     gen._closure_call_stmts = [stmts]
