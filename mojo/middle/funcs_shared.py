@@ -3317,6 +3317,31 @@ def _upgrade_home_struct_return(gen, module: str, fname: str, c_ret):
     return c_ret
 
 
+def _dotted_home_struct_names(gen, module: str, prefix: str) -> list:
+    """The struct names declared by the module that `prefix` names inside `module`'s source
+    (`import fire_compiler as N` makes `N` the module `fire_compiler`), as a plain `list[str]`.
+
+    An annotation `fd: N.FunctionDef` names a class of ANOTHER module through that alias; the
+    definer types the parameter `FunctionDef *`, but an importer that sees only the dotted text has
+    the `int64_t` word, and the two prototypes then conflict in a whole-program unit
+    (`mojo_middle_coro__ParamFlow_use_ok`: `FunctionDef *` against `int64_t`)."""
+    names: list[str] = []
+    target: str = ''
+    for _st in (gen._parsed_import(module)[2] or []):
+        if isinstance(_st, ImportStmt):
+            _alias: str = _as_str(_st.alias or '')
+            _mod: str = _as_str(_st.module)
+            if _alias == prefix or (_alias == '' and _mod == prefix):
+                target = _mod
+                break
+    if target == '':
+        return names
+    for _hs in (gen._parsed_import(target)[2] or []):
+        if isinstance(_hs, StructDef) and _hs.name:
+            names.append(_as_str(_hs.name))
+    return names
+
+
 def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
     """`pts` (the C types of `params`, resolved by an importer) with each word parameter whose
     annotation names a `struct` declared in `module` spelled `struct Name *`, as the definer
@@ -3328,8 +3353,6 @@ def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
     for _hs in (gen._parsed_import(module)[2] or []):
         if isinstance(_hs, StructDef) and _hs.name:
             structs.add(_as_str(_hs.name))
-    if not structs:
-        return pts
     out = list(pts)
     for _i, (_pn, _pt) in enumerate(params):
         # `void *` is the other spelling an importer gives a parameter whose class it never
@@ -3342,6 +3365,11 @@ def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
             _base = _pt.split('[', 1)[0].strip()
             if _base in structs:
                 out[_i] = 'struct ' + _base + ' *'
+            elif '.' in _base:
+                _dot: int = _base.rfind('.')
+                _tail: str = _base[_dot + 1:]
+                if _tail in _dotted_home_struct_names(gen, module, _base[:_dot]):
+                    out[_i] = 'struct ' + _tail + ' *'
     return out
 
 
