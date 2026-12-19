@@ -2538,9 +2538,15 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                 continue
             overload_suffix = _moids[_z8k] if _z8k < len(_moids) else ''
             mangled_name = self._struct_method_csym(sd.name, m.name, overload_suffix)
-            ret = (self.func_return_types.get(f"{sd.name}_{m.name}{overload_suffix}")
-                   or self.func_return_types.get(f"{sd.name}_{m.name}")
-                   or self._resolve_type(m.return_type))
+            # Special case: __repr__ and __str__ without explicit return type
+            # should return char * and MojoStr * respectively (CPython convention)
+            _mname = _as_str(m.name)
+            if _mname in ('__repr__', '__str__') and not m.return_type:
+                ret = 'char *' if _mname == '__repr__' else 'MojoStr *'
+            else:
+                ret = (self.func_return_types.get(f"{sd.name}_{m.name}{overload_suffix}")
+                       or self.func_return_types.get(f"{sd.name}_{m.name}")
+                       or self._resolve_type(m.return_type))
             method_full_name = f"{sd.name}_{m.name}"
             per_overload_params = self.func_param_types.get(mangled_name)
             if per_overload_params is not None:
@@ -16631,8 +16637,26 @@ def _gmh_guarded_ctor(name, decl):
 
 
 def _gmh_guarded_stub(name, decl):
+    """Emit a weak 'unavailable in compiled mode' definition for a utility function.
+    
+    This replaces the old declaration-only stub with a weak definition that prints
+    'unavailable in compiled mode' and returns 0, matching the convention used
+    elsewhere in the codegen (see emit_methods.py:_auto_stub_for_unresolved_method).
+    """
     guard = _stub_guard_name(name)
-    return f'#ifndef {guard}\n#define {guard}\n' + (decl + '\n#endif')
+    # Extract return type from decl
+    # decl format: "return_type name (...)" or "return_type name (param, ...)"
+    # Check if return type is void
+    is_void = decl.lstrip().startswith('void ')
+    if is_void:
+        return (f'#ifndef {guard}\n#define {guard}\n'
+                f'__attribute__((weak)) {decl} '
+                f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); }}\n#endif')
+    else:
+        return (f'#ifndef {guard}\n#define {guard}\n'
+                f'__attribute__((weak)) {decl} '
+                f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); '
+                f'return (int64_t)0; }}\n#endif')
 
 
 def dual_spell_variadic_decls(code: str) -> str:

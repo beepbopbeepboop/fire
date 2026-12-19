@@ -918,7 +918,8 @@ def _merge_struct_inheritance(all_struct_defs: list,
                 _base_nm = _as_str(base_name)
                 if not (_base_nm == 'dict' or _base_nm == 'OrderedDict'
                         or _base_nm == 'defaultdict'
-                        or _base_nm == 'Counter' or _base_nm == 'bytes'):
+                        or _base_nm == 'Counter' or _base_nm == 'bytes'
+                        or _base_nm == 'object'):
                     _incomplete = True
                 continue
             # A base whose SPELLING says it is not this module's local class.
