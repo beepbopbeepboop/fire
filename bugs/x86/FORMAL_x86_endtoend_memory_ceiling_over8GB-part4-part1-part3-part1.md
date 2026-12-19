@@ -322,3 +322,23 @@ branch it is closed inapplicable as above; that is not "done".
   stdlib-compile verification was owed (no code changed) and no
   gate/bootstrap/native/full-check run was made.
 - CONTROL-STATUS: PARTIAL
+
+- 2026-12-19, step 1 (heartbeat decision) landed on this Linux ELF host:
+  master carries the chain-priced `maxHeartbeats` in
+  `formal/x86_64_endtoend_test.py` (`_HEARTBEAT_LIMIT` 20000000,
+  `_HEARTBEAT_CHUNK` 16, budget `limit * (ceil(emitted steps / 16) + 2)`,
+  flat below one unit) instead of the scoped `HEARTBEAT_BUDGETS`
+  table from `87a3cff1a`.  `test_formal_x86_endtoend_heartbeat_chunks.py`
+  is green (5 text tests + the `ifonly` flat/priced Lean pair at
+  40,000 units: flat times out at `isDefEq`, priced elaborates; the
+  2 Lean tests were run against the built `lib/*.olean`).  The
+  re-probed texts on this tree: `wide_expr` 405806 chars sha256
+  `54dc9c2d858b20e7a9c58a7f81f8b7e19a06581d5b7d51e264dd2bf5a16081ea`
+  (budget 1200000000) and `list_literal_index` 306165 chars sha256
+  `34ab8aa720b4bb56496354ef50bc0904cce0cce22ae298929f4429d775042c12`
+  (budget 180000000).  `test_formal_x86_endtoend_hval_cost_baseline.py`
+  carries the Linux ELF image pins (Mach-O pins kept separately) and
+  is 2/2 OK.  NOT DONE: the fresh `wide_expr` measurement (step 2,
+  integrator alone); the FIT/GAP/REFUSED classification and any
+  `wide_expr` table entry (step 3); the post-entry corpus verdict and
+  any `formal-x86-endtoend` marker edit (part3-part3).  Doc stays open.

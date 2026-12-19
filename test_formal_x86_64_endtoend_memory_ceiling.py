@@ -219,7 +219,37 @@ class TestGeneratedStepTypesAreInferred(unittest.TestCase):
                                               "list_literal_index.mojo"))
 
     def test_heartbeats_raised_for_generated_proofs(self):
-        self.assertIn("set_option maxHeartbeats 20000000", self._text())
+        """The command budget is priced from the chain it carries.
+
+        `maxHeartbeats` is per command and the `terminates` theorem is one
+        command, so the file's own `set_option` is
+        `_HEARTBEAT_LIMIT * (units + 2)` where `units` is the emitted step count
+        over `_HEARTBEAT_CHUNK` -- a budget that scales with the chain.  A flat
+        constant is the bug: `list_literal_index` exhausted 20,000,000 at step
+        89 of 98 (see `test_formal_x86_endtoend_heartbeat_chunks.py`, the
+        behavioural half).
+        """
+        text = self._text()
+        code, info, insns, shapes = E._plan(
+            os.path.join(E.HERE, "examples", "list_literal_index.mojo"))
+        root = E._tree(code, info, shapes)
+        steps = sum(len(p) for p in E._paths(root))
+        units = -(-steps // E._HEARTBEAT_CHUNK)
+        budget = E._HEARTBEAT_LIMIT * (units + 2)
+        self.assertGreater(units, 1,
+                           "list_literal_index is longer than one heartbeat "
+                           "unit, so its budget must be priced; got %d" % units)
+        self.assertIn("set_option maxHeartbeats %d" % budget, text,
+                      "the command's own budget must be the sum of its %d units "
+                      "plus two of headroom" % units)
+        self.assertGreater(budget, E._HEARTBEAT_LIMIT,
+                           "the priced budget must exceed the flat constant the "
+                           "pre-fix text carried")
+        self.assertNotIn("withCurrHeartbeats", text,
+                         "a per-chunk counter reset is NOT a bound: a "
+                         "`tacticSeq` argument nests, so the outermost reset "
+                         "still pays for the whole chain (measured; see "
+                         "`_HEARTBEAT_CHUNK`)")
 
     def test_hs_is_inferred_not_spelled(self):
         typed = [line for line in self._text().split("\n")
