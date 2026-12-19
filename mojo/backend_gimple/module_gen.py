@@ -16645,7 +16645,7 @@ def _gmh_guarded_stub(name, decl):
     """
     guard = _stub_guard_name(name)
     # The decl may contain preprocessor directives (e.g., #ifndef ... #endif)
-    # that must be emitted OUTSIDE the function body. Split the decl into
+    # that must wrap the entire weak definition. Split the decl into
     # leading preprocessor directives, the actual function declaration,
     # and trailing preprocessor directives.
     lines = decl.split('\n')
@@ -16661,26 +16661,40 @@ def _gmh_guarded_stub(name, decl):
             pp_suffix_lines.append(line)
         else:
             decl_lines.append(line)
+            in_prefix = False
     pp_prefix = '\n'.join(pp_prefix_lines) + '\n' if pp_prefix_lines else ''
     pp_suffix = '\n' + '\n'.join(pp_suffix_lines) if pp_suffix_lines else ''
     decl_body = '\n'.join(decl_lines).strip()
     
+    # Remove trailing semicolon from declaration to make it a valid function definition
+    if decl_body.endswith(';'):
+        decl_body = decl_body[:-1].rstrip()
+    
     # Extract return type from decl_body
     is_void = decl_body.lstrip().startswith('void ')
     
+    # Build the weak definition body
     if is_void:
+        weak_body = (f'__attribute__((weak)) {decl_body} '
+                     f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); }}')
+    else:
+        weak_body = (f'__attribute__((weak)) {decl_body} '
+                     f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); '
+                     f'return (int64_t)0; }}')
+    
+    # The original preprocessor directives (pp_prefix and pp_suffix) should wrap
+    # the entire weak definition, not just appear before/after it.
+    # So we emit: pp_prefix + weak_body + pp_suffix, all inside the stub guard.
+    if pp_prefix or pp_suffix:
+        # There are preprocessor directives in the original decl - they should wrap the weak def
         return (f'#ifndef {guard}\n#define {guard}\n'
                 f'{pp_prefix}'
-                f'__attribute__((weak)) {decl_body} '
-                f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); }}'
+                f'{weak_body}'
                 f'{pp_suffix}\n#endif')
     else:
+        # No preprocessor directives in original decl
         return (f'#ifndef {guard}\n#define {guard}\n'
-                f'{pp_prefix}'
-                f'__attribute__((weak)) {decl_body} '
-                f'{{ mojo_print ((char *)"{name}: unavailable in compiled mode"); '
-                f'return (int64_t)0; }}'
-                f'{pp_suffix}\n#endif')
+                f'{weak_body}\n#endif')
 
 
 def dual_spell_variadic_decls(code: str) -> str:
@@ -16760,27 +16774,27 @@ def _dual_spell_variadic_line(line: str, out: list[str]) -> None:
     boundary the parameter is a `char *`, exactly as `_is_extern_decl(stmt)` is
     the boundary for the same scan one level up.
     """
-    i: int = line.find('(...);')
+    # Check for definition pattern FIRST (e.g., weak stubs: `int64_t f(...) { body }`)
+    # before declaration pattern (e.g., `int64_t f(...);`), because weak stub
+    # lines contain BOTH: `__attribute__((weak)) int64_t f(...); { body }`
+    i: int = line.find('(...) {')
     end: int = 0
+    is_definition = False
     if i >= 0:
-        end = i + len('(...);')
+        end = i + len('(...) {')
+        is_definition = True
     else:
-        # A definition: `{ret} {name} (...) {body}` — the exact shape the three
-        # weak-stub emitters produce (emit_calls/emit_stmts/emit_exprs), body
-        # and all on the one line.
-        i = line.find('(...) {')
+        # Pure declaration: `int64_t f(...);`
+        i = line.find('(...);')
         if i < 0:
-            # An OWNED copy, not `line` itself: the callers `code.split('\n')`
-            # list frees its strings when its loop ends, which is before the
-            # callers `'\n'.join(out)` reads them -- appending the borrowed
-            # pointer left every unchanged line dangling in the joined text
-            # (the garbage at the head of every compiled `--dump-full` unit).
+            # No variadic pattern found - append line as-is (make an owned copy)
             _own: str = line[0:len(line)]
             out.append(_own)
             return
-        end = i + len('(...) {')
+        end = i + len('(...);')
     decl: str = line[:end]
     rest: str = line[end:]
+    # For clang, replace (...) with () in both declarations and definitions
     _clang_row: str = decl.replace('(...)', '()') + rest
     _gcc_row: str = decl + rest
     out.append('#if defined(__clang__)')
