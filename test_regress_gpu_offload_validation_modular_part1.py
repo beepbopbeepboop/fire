@@ -53,7 +53,7 @@ RUN_CPU_S = 20
 
 
 ROOT = Path(__file__).resolve().parent
-PARENT = ROOT / "bugs" / "hard" / "GPU_offload_validation_modular.md"
+PARENT = ROOT / "bugs" / "x86" / "GPU_offload_validation_modular.md"
 
 CASES = [
     "compile_offload_unbound_param_error.mojo",

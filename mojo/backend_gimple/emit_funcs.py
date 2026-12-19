@@ -7586,11 +7586,12 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # position): after it (`C * __GIMPLE f`) gcc -fgimple ignores the tag
     # for a pointer return and the body is never GIMPLE-checked.
     _sig_kw = '' if gen._func_used_setjmp else '__GIMPLE '
+    _body_lines = ginf.body_text(gen)
     lines = [
         f"{_sig_kw}{ret_type} {mangled} ({params_str})",
         "{",
         *gen.decls,
-        *ginf.body_text(gen),
+        *_body_lines,
         "}",
     ]
     gen._pop_import_scope()
