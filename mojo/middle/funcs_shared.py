@@ -1125,7 +1125,10 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     if ctype is None and _ann_absent(ptype):
         ctype = _callsite_container_ctype(gen, node.name, pname)
     if ctype is None:
-        ctype = gen._resolve_type(ptype)
+        # Convert annotation AST node to string for _resolve_type
+        from mojo.middle.types import _walk_type_expr
+        ann_str = _walk_type_expr(ptype) if not isinstance(ptype, str) else ptype
+        ctype = gen._resolve_type(ann_str)
     # An erased `Span[...]` parameter of an ISOLATED instantiation: the C type
     # stays the builtin `Span *` (the ABI every call site already uses), and
     # what is recorded is which materialized instance this receiver is, so the

@@ -31172,6 +31172,10 @@ def gen_module_impl(self, stmts: list):
             'extern int64_t __mojo_gen_arg (int64_t, int64_t);',
             'extern double  __mojo_gen_arg_d (int64_t, int64_t);',
             'extern void    __mojo_gen_set_return (int64_t, int64_t);',
+            # coro _ParamFlow helper: parameter flow analysis for tagged generators
+            'typedef struct _ParamFlow _ParamFlow;',
+            'typedef struct FunctionDef FunctionDef;',
+            'extern _Bool   mojo_middle_coro__ParamFlow_use_ok (_ParamFlow *, FunctionDef *, char *, MojoSet *);',
             # The generator protocol as driven from ordinary
             # (non-coroutine) code: `g.send(v)` resumes the generator with
             # a payload for the yield it is suspended on (see

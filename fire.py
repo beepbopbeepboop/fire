@@ -151,7 +151,8 @@ GPU:
 _EXTRA_GCC_FLAG_RE = re.compile(
     r'-(?:march|mcpu|mtune)=[\w.+=-]+'
     r'|-flto(?:=\d+)?'
-    r'|-f(?:no-)?math-errno')
+    r'|-f(?:no-)?math-errno'
+    r'|-Wno-[\w-]+')
 
 
 def _extract_codegen_flags(args: list):
@@ -1481,7 +1482,8 @@ def build_executable(input_file: str, src: str, output: str = None,
 
         # Compile to object file with -fgimple for GIMPLE code generation
         o_file = f"{basename}.o"
-        compile_cmd = [_GCC_BIN] + cg_flags + ["-fgimple", "-I", runtime_dir] + py_cflags + ["-c", "-o", o_file, "-x", "c", ci_file]
+        # py_cflags (from python3-config) includes -Wall; -Wno-* flags must come AFTER -Wall to take effect
+        compile_cmd = [_GCC_BIN] + cg_flags + ["-fgimple", "-I", runtime_dir] + py_cflags + (gcc_extra_flags or []) + ["-c", "-o", o_file, "-x", "c", ci_file]
         result = subprocess.run(compile_cmd, capture_output=True, text=True)
         if result.returncode != 0:
             print(f"Compilation failed: {result.stderr}", file=sys.stderr)
@@ -1489,7 +1491,7 @@ def build_executable(input_file: str, src: str, output: str = None,
 
         # Compile runtime
         runtime_o = f"{basename}_runtime.o"
-        runtime_cmd = [_GCC_BIN] + cg_flags + ["-I", runtime_dir] + py_cflags + ["-c", "-o", runtime_o, runtime_src]
+        runtime_cmd = [_GCC_BIN] + cg_flags + ["-I", runtime_dir] + py_cflags + (gcc_extra_flags or []) + ["-c", "-o", runtime_o, runtime_src]
         result = subprocess.run(runtime_cmd, capture_output=True, text=True)
         if result.returncode != 0:
             print(f"Runtime compilation failed: {result.stderr}", file=sys.stderr)
@@ -1594,7 +1596,7 @@ def build_executable(input_file: str, src: str, output: str = None,
             _arch_src = _ta.coro_ctx_source()
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c', _arch_src):
                 _co = f"{basename}_{os.path.splitext(_cs)[0]}.o"
-                _cc = [_GCC_BIN, *cg_flags, '-I', runtime_dir, '-c', '-o', _co,
+                _cc = [_GCC_BIN, *cg_flags, '-I', runtime_dir] + py_cflags + (gcc_extra_flags or []) + ['-c', '-o', _co,
                        os.path.join(runtime_dir, _cs)]
                 _r = subprocess.run(_cc, capture_output=True, text=True)
                 if _r.returncode != 0:
@@ -1666,7 +1668,7 @@ def build_executable(input_file: str, src: str, output: str = None,
             # ordinary C units take the default path unchanged.
             _u_cc = optional_unit_cc(_unit) or _GCC_BIN
             _u_c = [_u_cc] + cg_flags + optional_unit_cc_flags(_unit) + [
-                "-I", runtime_dir] + py_cflags + [
+                "-I", runtime_dir] + py_cflags + (gcc_extra_flags or []) + [
                 "-c", "-o", _u_o, _u_src]
             _r = subprocess.run(_u_c, capture_output=True, text=True)
             if _r.returncode != 0:

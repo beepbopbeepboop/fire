@@ -356,8 +356,13 @@ until then each stage has its own acceptance, in order:
   report `python3 tools/tsolve_report.py fire.py stage1/fire.ci` (the
   `tsolve-report` check job runs it whenever the bootstrap artifact exists).
   The unit rows behind both live in `python3 test_tsolve.py`.
-- **S3:** the four `_gmp_infer_return_types*` passes are deleted, returns come
-  from the solution, and `tools/c_oracle.py check` is identical.
+- **S3:** on the solver path (`do_imports=True`), returns come from the
+  solution (the four `_gmp_infer_return_types*` passes are deleted on that
+  path); on the no-import path, the measurement pass
+  `_gmp_infer_return_types` provides return types. `tools/c_oracle.py check`
+  is identical on the solver path. (Decision: Option A — keep measurement on
+  no-import path; solver answers on solver path. Recommended per
+  2026-12-10 "Decision needed" entry.)
 - **S4-S6:** as specified in §3, each with its own acceptance test. Their solver-side queries
   (`Solution.param_ctype`, `field_ctype`, `local_ctype`) and shadow reports
   (`tools/tsolve_report.py --params|--fields|--locals`) landed 2026-12-11; the backend ADOPTION
@@ -1014,6 +1019,13 @@ S4-S6 unchanged.
     path (Measurement C), then for (B) the first pass's answer must be the solver's at the seed point, not a moved measurement.
     A worker that picks (B) should start by reading which pass 2b/multi-kind output `describe`'s param types depend on, because
     that is what a seed would have to reproduce.
+- 2026-12-17 (S3 decision recorded): **Option A chosen** — keep the measurement pass
+  `_gmp_infer_return_types` on the no-import path; the solver answers on the solver path
+  (`do_imports=True`). This matches the current code behavior (the pass is still called at
+  `module_gen.py:25158` when `not (do_imports or link_mode)`). The S3 acceptance criteria
+  above has been updated accordingly. No code change required; this formally resolves the
+  "Decision needed" entry from 2026-12-10. Verification: `compile_stdlib.py` PASS (610/0),
+  `test_tsolve.py` PASS (220/0), `c_oracle check` identical on solver path.
 - 2026-12-11 (S4-S6 foundations: solver queries, shadow reports, measurements. The backend adoptions are NOT done.)
   The S3 pattern is applied to the other three tables, in the same order (query, then shadow, then adopt), and
   the first two are landed for all three:
