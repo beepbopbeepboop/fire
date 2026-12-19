@@ -7577,7 +7577,11 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # exactly what this unit's own prototype and definition used.
     _hsms = getattr(gen, '_home_struct_method_sigs', None)
     if _hsms is not None:
-        _hsms[mangled] = (ret_type, param_ctypes_only)
+        # A COPY: `param_ctypes_only` is the same list object other passes keep refining
+        # in place (call-site evidence), and a record an importer reads later must be the
+        # signature this unit's prototype and definition used, not whatever that list
+        # became afterwards (the `ParamFlow.use_ok` `FunctionDef *` -> `int64_t` stub conflict).
+        _hsms[mangled] = (ret_type, list(param_ctypes_only))
 
     # See _reset_func's own comment on `_func_used_setjmp`: a method
     # whose body emitted a real `setjmp` (try/except, or a `with`
