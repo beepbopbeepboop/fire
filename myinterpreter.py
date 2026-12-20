@@ -12300,7 +12300,7 @@ class Interpreter:
         print(f"{loc}error: cannot slice out exported symbol '{sym}'", file=sys.stderr)
         raise SystemExit(1)
 
-    def _bind_bracket_comptime(self, obj, attrs):
+    def _bind_bracket_comptime(self, obj, attrs: list):
         """`f[...]` with keyword-bracket `attrs`: bind `obj`'s declared
         comptime parameters and return the callable, or None when `obj` has
         no comptime parameter list to bind (the caller then keeps its own
