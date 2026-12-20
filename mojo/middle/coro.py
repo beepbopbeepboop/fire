@@ -7453,7 +7453,11 @@ def _argkind(expr, caller_env: dict | None = None) -> str | tuple | None:
 
     See CODEGEN_coro_yield_kind_unresolved_callsite."""
     k = _literal_kind(expr)
-    if isinstance(k, (str, tuple)):
+    # Truthiness (a kind is a non-empty str or tuple; None is the hole), not
+    # `isinstance(k, (str, tuple))`: `_literal_kind` answers a `str | tuple | None`
+    # word, and an isinstance on that is false for a str compiled -- every literal
+    # call-site argument then fell through to a hole.
+    if k:
         return k
     if isinstance(expr, N.UnaryOp) and expr.op in ('-', '+'):
         return _argkind(expr.operand, caller_env)
