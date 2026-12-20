@@ -640,11 +640,26 @@ def _iter_elem_kind(expr, env: dict | None = None) -> str | tuple | None:
     is deliberately NOT answered: iterating bytes yields its INTEGERS, not its
     words, so inheriting `'w'` would type a byte as a pointer.
     """
+    # A STRING LITERAL iterable answers `'p'` directly, before `_argkind`'s
+    # `str | tuple | None` union is compared with `== 'p'` below: that union is a
+    # boxed word in the compiled compiler, where the `==` is an address compare
+    # that never matched, so `"-".join(c for c in "xyz")` typed its yield slot
+    # `int64_t` (`__mgco___genexp_0_value` returned int64_t, funcs_24/flow_30).
+    if (isinstance(expr, (N.StringLiteral, N.TstringLiteral))
+            and not getattr(expr, 'is_bytes', False)):
+        return 'p'
     k = _argkind(expr, env)
     if isinstance(k, (tuple, list)) and len(k) == 2 and k[0] == 'list':
         # A `('list', None)` answer (a list narrowed by an `isinstance` guard
         # with no element evidence) is no kind at all.
-        return k[1] if isinstance(k[1], (str, tuple)) else None
+        # Truthiness, not `isinstance(k[1], (str, tuple))`: a tuple slot read is a
+        # boxed word compiled, so the isinstance was false for every real kind and
+        # `w.upper() for w in words` lost its element kind (funcs_24). A kind is a
+        # non-empty str or a tuple; the hole is None.
+        _ek = k[1]
+        if _ek:
+            return _ek
+        return None
     if k == 'p':
         return 'p'
     # A dict: iterating it yields its KEYS, and every dict this runtime has

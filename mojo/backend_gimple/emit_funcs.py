@@ -7330,7 +7330,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).
-        if not overload_id:
+        if len(_as_str(overload_id)) == 0:
             _mkey_s = f"{_as_str(struct_name)}.{_as_str(node.name)}"
             ret_type = _adopt_solver_refinement(
                 gen, _mkey_s, _mkey_s, ret_type,

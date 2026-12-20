@@ -317,8 +317,12 @@ def _tuple_slot_types_plain_int(gen, it_val) -> bool:
     self-hosted path the table hands back a word, and `==` there is an
     ADDRESS compare that never matches (the `_str_eq` reasoning).
     """
-    _sts = gen._tuple_slot_types.get(_as_str(it_val))
-    if _sts is None or len(_sts) == 0:
+    _tbl: dict = _as_dict(gen._tuple_slot_types)
+    _key: str = _as_str(it_val)
+    if _key not in _tbl:
+        return False
+    _sts: list = _as_list(_tbl[_key])
+    if len(_sts) == 0:
         return False
     for _i in range(len(_sts)):
         if not gimple_ctypes.TypeLattice.is_int_word(_as_str(_sts[_i])):
