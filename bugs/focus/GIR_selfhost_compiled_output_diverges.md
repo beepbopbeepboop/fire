@@ -2089,3 +2089,44 @@ two new switches below):
    the `FunctionDef` typedef may still be needed by the preamble, keep only what a probe proves necessary.
 4. Rebuild (`SELFHOST_PROBE_KEEP=1 FIRE_KEEP_BUILD_SCRATCH=1 python3 tools/memslot.py --gb 30 --minutes 240 -- python3
    tools/selfhost_probe.py build <abs out_dir>`), then `probe <dir> corpus pydiff:N` and record the count against 124/314.
+
+## Status 2026-12-19 (lane gir-s1): the generator SIGSEGV / rc=1 family traced to three compiled-word bugs; fixes landed, NOT build-verified
+
+Binary used: `gir-artifacts/sh15/mojo_selfhost` (it DOES carry line info: `lldb ... -n mojo_middle_coro__eligible_c92788`
+works, names are the nm name minus one leading `_`; `frame variable` shows locals but most are optimised out).
+
+**Root cause 1 (funcs_19/20/22 SIGSEGV, funcs_21 rc=1): every generator with an UNANNOTATED parameter was refused by
+`coro._eligible`, which sent it to the C++20 companion path.** Measured with lldb: `thread step-out` of
+`mojo_middle_coro__eligible_c92788` returned the tuple `(False, "param 'limit' type 0 (v0 scalar-only)")`.
+In `_eligible`, `for pname, pann in params:` types `pann` as `int64_t`, so `pann is not None` is constant-true and
+the absent annotation (word 0) was tested as `0 not in _SCALARISH`. The reference stack-switches such a generator (a
+`.ci` with `__mgco_*`, no companion); the binary instead ran `_gen_cpp_generator_unit` (crash, root cause 2) or, for
+funcs_21, hit `_refuse_dropped_companion` where the reference compiles. Smallest repro (a2): `def evens(limit): for i in
+range(limit): yield i`. Fix (coro.py): read the annotation as `_ps = _cm_as_str(pann)` and test `_ps and _ps not in
+_SCALARISH` in `_eligible` (both the scalar-only loop and the classmethod loop), in `_eligible_async_common`, and
+in `_scan_callsite_param_kinds._unannotated` (`pann is None or pann == ''` compared the word with a literal; it now
+answers `not _ps`, so compiled call-site kind inference sees unannotated params as Python does). Observable check:
+a2/funcs_19/20/21 produce a `.ci` byte-identical to the reference; funcs_21 stops printing "cannot compile this
+program to a single .ci".
+
+**Root cause 2 (the cpp_async SIGSEGV itself, lead "Ex.op erased" was wrong -- it is not `.op`):**
+`cpp_core._cpp_assign_line` did `i.rhs = ex_text(rhs) if isinstance(rhs, str) else rhs`. `lhs`/`rhs` are untyped
+words compiled, `isinstance(rhs, str)` is false, so the raw `char *` ("mojo_list_new()") was stored in an `Ex`
+field; `Instr.show` -> `Ex.show(self=<char*>)` -> `mojo_cstr_cmp` on string bytes (lldb: `Ex_show` self
+`"mojo_list_new()"`, x20 = ASCII "t_new)("). Fix: both sides go through the existing `_as_ex` helper (tests
+`isinstance(v, Ex)`, the established pattern); same for `_coawait_ex`. Also needed for funcs_22, whose reference
+verdict is the companion refusal RuntimeError: the unit must still be generated before the refusal. Suspect, not
+changed: `cpp_core.py` ~12769 `tname = t if isinstance(t, str) else ...` (same shape; `s.targets` elements).
+Observable: funcs_22 exits 1 with the same "cannot compile this program to a single .ci" text as the reference.
+
+**Root cause 3 (containers_23 rc=1): not a self-host bug.** `unknown_decl_check` rejected `head, *rest = xs` in the
+PYTHON reference too (`UnaryOp('*', IdentExpr)` target: the generic walk does not carry `binding` into `operand`), the two
+differed only in the error rendering. Fixed in `unknown_decl_check._Scan._node` (bind the operand of a binding `*`);
+the reference now compiles the program, so the probe will compare real output. Needs the recount to see whether the
+compiled star-unpack lowering matches.
+
+**Verified (no build):** `compile_stdlib.py` `FAILED: 0 (0 expected, 0 unexpected)`; `build_stdlib_dylib.py` 0 skips;
+test_unknown_decl_check.py and test_gimple_generator_runner*.py (see commit message). **Next:** one self-host build,
+then `probe <dir> corpus pydiff:314`; expect funcs_19/20/21 identical, funcs_22 refused-identical, containers_23
+either identical or a new, real diff. If the `_unannotated` change shifts counts, it is the only one with behavioural
+reach beyond these programs (call-site kinds now actually populate compiled).

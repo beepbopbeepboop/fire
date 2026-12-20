@@ -9100,7 +9100,7 @@ def _cpx_subscript_expr(gen, e) -> Ex:
 def _coawait_ex(a) -> Ex:
     """`co_await <a>` as a `coawait` Ex; `a` is C text or an Ex."""
     e = Ex('coawait')
-    e.a = ex_text(a) if isinstance(a, str) else a
+    e.a = _as_ex(a)   # not `isinstance(a, str)`: compiled, an untyped str is a word and that test is false
     return e
 
 
@@ -12323,8 +12323,11 @@ def _cpp_assign_line(lhs, rhs, indent: str) -> Instr:
     from mojo.ir.instr import Instr, ex_text
     i = Instr('assign')
     # Callers pass C text or a stage-2b Ex; a string is text.
-    i.lhs = ex_text(lhs) if isinstance(lhs, str) else lhs
-    i.rhs = ex_text(rhs) if isinstance(rhs, str) else rhs
+    # `_as_ex` tests for an Ex, not for a str: compiled, an untyped `str` parameter is a
+    # word, `isinstance(rhs, str)` was false, and the raw `char *` was stored in the Ex
+    # field (SIGSEGV in `Ex.show` on `mojo_list_new()`, funcs_19/20/22).
+    i.lhs = _as_ex(lhs)
+    i.rhs = _as_ex(rhs)
     i.indent = len(indent)
     return i
 

@@ -363,6 +363,15 @@ class _Scan:
                                          N.TupleLiteral, N.ListLiteral)):
             self._value(node.elements, True, False)
             return
+        if (binding and isinstance(node, N.UnaryOp)
+                and _as_str(node.op) == '*'):
+            # A starred target (`head, *rest = xs`, `*init, last = xs`): the
+            # parser spells it `UnaryOp('*', IdentExpr)`, and the generic walk
+            # below does not carry `binding` into `operand`, so `rest` was a
+            # READ of an undeclared name (the reference rejected
+            # containers/23_tuple_unpack_swap.py with it too).
+            self._value(node.operand, True, False)
+            return
         if binding and isinstance(node, N.DictExpr):
             # A mapping pattern `case {"k": v}:` (Lib/pdb.py's protocol
             # dispatch): every name inside the pairs is a capture binding

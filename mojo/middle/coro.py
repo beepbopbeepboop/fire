@@ -3812,17 +3812,27 @@ def _eligible(fn: N.FunctionDef, struct_name: str | None = None,
         # the body's `memoryview(x)` / `bytes(x)` constructor re-casts the
         # pointer bits itself -- zipfile `_Extra.split`).
         for pname, pann in params:
-            if pann not in (None, '') and pann not in _INT_ANNS and pann not in _FLOAT_ANNS:
+            # `pann` is a word in the compiled compiler (an absent annotation is 0), so
+            # it is read through `_cm_as_str` before any test against the str sets.
+            _ps = _cm_as_str(pann)
+            if _ps and _ps not in _INT_ANNS and _ps not in _FLOAT_ANNS:
                 return False, (f'@classmethod generator param {pname!r} type '
-                               f'{pann!r} (v0: numeric or unannotated only)')
+                               f'{_ps!r} (v0: numeric or unannotated only)')
     # v0: remaining params must be simple positional scalars (or none)
     for pname, pann in params:
         # `pann is not None` first: `_SCALARISH` lists None, but the compiled
         # compiler reads an absent annotation as the word 0, and a set's None
         # member is now its own slot (distinct from the int 0), so the lookup
         # missed and every unannotated generator parameter was refused.
-        if pann is not None and pann not in _SCALARISH:
-            return False, f'param {pname!r} type {pann!r} (v0 scalar-only)'
+        # In the compiled compiler `pann` is an int64_t word, so `pann is not None` is
+        # constant-true and an ABSENT annotation (word 0) was looked up in
+        # `_SCALARISH` as the int 0 and refused ("param 'limit' type 0 (v0
+        # scalar-only)"), which sent every unannotated-parameter generator to the C++20
+        # companion path (SIGSEGV in `_gen_cpp_generator_unit`, funcs_19/20/22, rc=1 on
+        # funcs_21). Read it as a str: absent == NULL/'' == unannotated.
+        _ps = _cm_as_str(pann)
+        if _ps and _ps not in _SCALARISH:
+            return False, f'param {pname!r} type {_ps!r} (v0 scalar-only)'
     if getattr(fn, 'kwonly', None):
         _kwbad = _unrepresentable_kwonly(fn)
         if _kwbad:
@@ -5597,8 +5607,9 @@ def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
             return False, 'async method without a plain `self` first param (v0)'
         _params = _params[1:]   # self is typed by the codegen from the struct
     for pname, pann in _params:
-        if pann is not None and pann not in _SCALARISH and not _is_struct_param(pann):
-            return False, f'param {pname!r} type {pann!r} (v0 scalar / struct only)'
+        _ps = _cm_as_str(pann)   # a word compiled: see `_eligible`'s scalar-only loop
+        if _ps and _ps not in _SCALARISH and not _is_struct_param(_ps):
+            return False, f'param {pname!r} type {_ps!r} (v0 scalar / struct only)'
     if getattr(fn, 'kwonly', None):
         _kwbad = _unrepresentable_kwonly(fn)
         if _kwbad:
@@ -7990,7 +8001,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         actually know. This is also literally the registry's documented
         scope: both `_CALLSITE_PARAM_KINDS` and `_CALLSITE_PARAM_CONFLICTS`
         describe themselves in terms of UNANNOTATED params."""
-        return pann is None or pann == ''
+        _ps = _cm_as_str(pann)   # compiled: an absent annotation is the word 0, not None
+        return not _ps
 
     # Facts about calls THROUGH callable values (`await callback(...)` where
     # `callback` is a parameter, `w(...)` where `w = on_exit`), which the
