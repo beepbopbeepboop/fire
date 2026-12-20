@@ -3601,7 +3601,11 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # for the same empty-loop reason (a retyped shadow an empty loop never
     # stores through would otherwise read uninitialized).
     _fl_pre_bind = {}
-    if var in gen.var_types:
+    # `_as_str(var)` on the membership test too: `var in gen.var_types` on the
+    # bare parameter missed in the compiled compiler, `_fl_pre_bind` stayed
+    # empty and the retype init below was never emitted (flow/33: the missing
+    # `_shadow3_item = _shadow1_item;`).
+    if _as_str(var) in gen.var_types:
         _fl_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
                                      _var_spelling(gen, var, 'int64_t'))
     if is_tuple:
@@ -3610,9 +3614,10 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # but named `*rest` in the target, and the starred-slot code
             # below looks the binding up stripped.
             for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
-                if _lk in gen.var_types:
-                    _fl_pre_bind[_lk] = (_as_str(gen._cname(_lk)),
-                                         _var_spelling(gen, _lk, 'int64_t'))
+                _lks = _as_str(_lk)
+                if _lks in gen.var_types:
+                    _fl_pre_bind[_lks] = (_as_str(gen._cname(_lks)),
+                                          _var_spelling(gen, _lks, 'int64_t'))
     elem = None if is_tuple else gen._elem_of(it_val)
     # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
     # loop whose element type nothing recorded declares its target `int64_t`
@@ -4576,9 +4581,10 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         for _lv in for_target_names(var):
             # Both spellings, as in `_gen_for_list`: `*rest` binds `rest`.
             for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
-                if _lk in gen.var_types:
-                    _gfd_pre_bind[_lk] = (_as_str(gen._cname(_lk)),
-                                          _var_spelling(gen, _lk, 'int64_t'))
+                _lks = _as_str(_lk)
+                if _lks in gen.var_types:
+                    _gfd_pre_bind[_lks] = (_as_str(gen._cname(_lks)),
+                                           _var_spelling(gen, _lks, 'int64_t'))
     elif _as_str(var) in gen.var_types:
         _gfd_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
                                        _var_spelling(gen, var, 'int64_t'))

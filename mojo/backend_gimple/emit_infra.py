@@ -6248,7 +6248,7 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types,
         return 'double' if gimple_ctypes.TypeLattice.is_float(_ak) else 'int'
     if isinstance(value, gimple_ctypes.BinaryOp):
         _bop = _as_str(value.op)
-        if _bop == '/' or _bop in SCALAR_ARITH_OPS:
+        if _bop == '/' or is_scalar_arith_op(_bop):
             _lk = _mixed_scalar_binding_kind(gen, value.left, dict_val_types,
                                              func_key, local_kinds)
             _rk = _mixed_scalar_binding_kind(gen, value.right, dict_val_types,
@@ -7030,6 +7030,15 @@ _PV_SCALAR_BUILTINS = frozenset({
 # The arithmetic operators whose two proven-scalar operands are a scalar; `/`
 # is always a scalar (Python's true division answers a float).
 _PV_SCALAR_BINOPS = SCALAR_ARITH_OPS   # one definition: mojo.middle.infra_infer
+
+
+def _pv_is_scalar_binop(op) -> bool:
+    """`op in SCALAR_ARITH_OPS`, asked through `infra_infer.is_scalar_arith_op`
+    (a call, not a read of the module-level alias above): in the self-hosted
+    compiler the alias is a global bound from another module's frozenset and
+    `op in <alias>` answered False for `*`, so `return n * 10` had no scalar
+    arm and `only_some` (params/32) lost its `return None` epilogue."""
+    return is_scalar_arith_op(op)
 # Builtin callees whose result is always a REFERENCE (a str/bytes/container:
 # never None, never a scalar), by dotted name. `os.path.*` is spelled as a
 # MemberExpr chain at this layer, so the callee is matched by its full name;
@@ -7305,14 +7314,18 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
         _op = _as_str(node.op)
         if _op == '/':
             return 'scalar'
-        if _op in _PV_SCALAR_BINOPS \
-                and value_class_of(gen, node.left, caller_key, caller_struct, depth) == 'scalar' \
-                and value_class_of(gen, node.right, caller_key, caller_struct, depth) == 'scalar':
-            return 'scalar'
+        if _pv_is_scalar_binop(_op):
+            # Each operand's class is bound to a str name and compared through
+            # `_as_str`: the recursive answers are untyped words self-hosted.
+            _bl: str = _as_str(value_class_of(gen, node.left, caller_key, caller_struct, depth))
+            _br: str = _as_str(value_class_of(gen, node.right, caller_key, caller_struct, depth))
+            if _bl == 'scalar' and _br == 'scalar':
+                return 'scalar'
         return 'unknown'
     if isinstance(node, gimple_ctypes.TernaryExpr):
-        if value_class_of(gen, node.then_val, caller_key, caller_struct, depth) == 'scalar' \
-                and value_class_of(gen, node.else_val, caller_key, caller_struct, depth) == 'scalar':
+        _tl: str = _as_str(value_class_of(gen, node.then_val, caller_key, caller_struct, depth))
+        _tr: str = _as_str(value_class_of(gen, node.else_val, caller_key, caller_struct, depth))
+        if _tl == 'scalar' and _tr == 'scalar':
             return 'scalar'
         return 'unknown'
     structs = getattr(gen, '_pv_structs', None) or {}

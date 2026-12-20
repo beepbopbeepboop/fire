@@ -699,11 +699,13 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
     # `def`, consulted for the same reason: a synthesized genexp body is a
     # module-level generator that receives its ENCLOSING function's
     # parameters, so typing them is what types its yield slot.
-    _fname = getattr(fn, 'name', None)
-    for pname, k in _CALLSITE_PARAM_KINDS.get(_fname, {}).items():
-        env.setdefault(pname, k)
-    for pname, k in _PLAIN_CALLSITE_PARAM_KINDS.get(_fname, {}).items():
-        env.setdefault(pname, k)
+    _fname: str = _cm_as_str(getattr(fn, 'name', None))
+    if _fname in _CALLSITE_PARAM_KINDS:
+        for pname, k in _CALLSITE_PARAM_KINDS[_fname].items():
+            env.setdefault(pname, k)
+    if _fname in _PLAIN_CALLSITE_PARAM_KINDS:
+        for pname, k in _PLAIN_CALLSITE_PARAM_KINDS[_fname].items():
+            env.setdefault(pname, k)
     # A DICT parameter's key kind, from the container half of the same
     # contract (`_CALLSITE_PARAM_CONTAINERS`). `_argkind` has no dict answer
     # (a dict has no scalar kind), so this is the only route by which a
@@ -719,7 +721,9 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
     # shadow the container fact: `for p in sorted(d)` then types `p` by the
     # container's key kind. The tuple answers `_yield_kind` the same way
     # (`'dict'`), so the replacement cannot change a yielded dict's slot.
-    _pct_env = _CALLSITE_PARAM_CONTAINERS.get(_fname, {})
+    _pct_env = {}
+    if _fname in _CALLSITE_PARAM_CONTAINERS:
+        _pct_env = _CALLSITE_PARAM_CONTAINERS[_fname]
     for _cpn in _pct_env:
         _cpp = _pct_env[_cpn]
         if isinstance(_cpp, tuple) and len(_cpp) >= 2 \
@@ -3924,14 +3928,30 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     slot a `'list:<elem>'` element crosses in — and there is no proven
     scalar kind for it to misread). A direct yield of the same param, and
     any appearance of a param with a PROVEN disagreement, stay refused."""
-    bad = _CALLSITE_PARAM_CONFLICTS.get(getattr(fn, 'name', None)) or set()
+    # Membership then index on a str-narrowed name: `.get(getattr(fn, 'name',
+    # None))` looked the table up with an erased word key in the compiled
+    # compiler, always missed, and so a generator whose call sites DISAGREE
+    # (funcs/22 `take_every`) was never refused the stack-switch path.
+    _gname: str = _cm_as_str(getattr(fn, 'name', None))
+    if _gname not in _CALLSITE_PARAM_CONFLICTS:
+        return set()
+    bad = _as_set(_CALLSITE_PARAM_CONFLICTS[_gname])
     if not bad:
         return set()
-    hole_only = _CALLSITE_PARAM_HOLE_ONLY.get(getattr(fn, 'name', None)) or set()
+    hole_only = set()
+    if _gname in _CALLSITE_PARAM_HOLE_ONLY:
+        hole_only = _as_set(_CALLSITE_PARAM_HOLE_ONLY[_gname])
     params = fn.params
     if struct_name is not None and params and _cm_as_str(params[0][0]) in ('self', 'cls'):
         params = params[1:]
-    names = {p[0] for p in params}
+    # A plain loop with `_cm_as_str` on each name, not `{p[0] for p in params}`: a
+    # tuple slot read inside a comprehension is a boxed word in the compiled
+    # compiler, so no `ident.name in names` below ever matched, `out` stayed
+    # empty and a generator whose call sites DISAGREE (funcs/22 `take_every`,
+    # `g(1)` beside `g("a")`) was never refused the stack-switch path.
+    names = set()
+    for _pi in range(len(params)):
+        names.add(_cm_as_str(params[_pi][0]))
     # A `for` loop over a conflicted parameter yields that parameter's
     # ELEMENTS: `for x in xs: yield x` reads `xs` through the loop target `x`,
     # so a yield of `x` is a yield of `xs` for this rule. Without this the
@@ -3953,9 +3973,10 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
                 tnames = tnames[1:]
         else:
             tnames = for_target_names(n.target)
-        if isinstance(it, N.IdentExpr) and it.name in bad and it.name in names:
+        if (isinstance(it, N.IdentExpr) and _cm_as_str(it.name) in bad
+                and _cm_as_str(it.name) in names):
             for t in tnames:
-                via[t] = it.name
+                via[_cm_as_str(t)] = _cm_as_str(it.name)
     out = set()
     for n in _walk(fn):
         if not isinstance(n, N.YieldExpr):
@@ -4005,15 +4026,16 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
                 continue
             if id(ident) in passed_through or id(ident) in recv_ids:
                 continue
-            if ident.name in bad and ident.name in names:
-                _resolved = ident.name
-            elif ident.name in via:
-                _resolved = via[ident.name]
+            _iname: str = _cm_as_str(ident.name)
+            if _iname in bad and _iname in names:
+                _resolved = _iname
+            elif _iname in via:
+                _resolved = _cm_as_str(via[_iname])
             else:
                 continue
             if id(ident) in bare_elem_ids and _resolved in hole_only:
                 continue
-            out.add(_resolved)
+            out.add(_cm_as_str(_resolved))
     return out
 
 

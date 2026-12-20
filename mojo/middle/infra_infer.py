@@ -2130,6 +2130,16 @@ SCALAR_ARITH_OPS = frozenset({
 })
 
 
+def is_scalar_arith_op(op) -> bool:
+    """Is `op` one of `SCALAR_ARITH_OPS`? Spelled as a literal comparison
+    chain on the str-narrowed operator so the compiled compiler never reads the
+    module-level frozenset (an imported global, unreliable there)."""
+    _o = _as_str(op)
+    return (_o == '+' or _o == '-' or _o == '*' or _o == '/' or _o == '//'
+            or _o == '%' or _o == '**' or _o == '&' or _o == '|' or _o == '^'
+            or _o == '<<' or _o == '>>')
+
+
 def arith_expr_kind(gen, value) -> str | None:
     """'int' / 'float' for an arithmetic `BinaryOp` whose operands are
     integer/float words, else None.
@@ -2145,7 +2155,7 @@ def arith_expr_kind(gen, value) -> str | None:
     _op = _as_str(value.op)
     if _op == '/':
         return 'float'
-    if _op not in SCALAR_ARITH_OPS:
+    if not is_scalar_arith_op(_op):
         return None
     def _tq(_v) -> str:
         try:

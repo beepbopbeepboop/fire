@@ -1761,12 +1761,23 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                             _et_hits.append((fn, _et_sa))
         elif isinstance(node, MultiAssignStmt):
             for tgt in node.targets:
-                fn = _gmi_self_member(tgt)
-                if fn is not None and fn not in found:
+                # None-test the helper's own answer, bind the name as a str
+                # AFTER it: bound straight from the call, `fn` is an int word
+                # self-hosted and `fn is not None` is a box compare that
+                # accepts the erased 0 (phantom `int64_t ;` field from
+                # `n += 1` on a local).
+                _sm_t = _gmi_self_member(tgt)
+                if _sm_t is None:
+                    continue
+                fn = _as_str(_sm_t)
+                if fn not in found:
                     found[fn] = _UNKNOWN_FIELD_CTYPE
         elif isinstance(node, AugAssignStmt):
-            fn = _gmi_self_member(node.target)
-            if fn is not None and fn not in found:
+            _sm_a = _gmi_self_member(node.target)
+            if _sm_a is None:
+                continue
+            fn = _as_str(_sm_a)
+            if fn not in found:
                 found[fn] = 'int64_t'
     # Nested classes/functions: the shared `_walk_ast` above does not
     # reliably RECURSE self-hosted (a nested `StructDef`/`FunctionDef` node

@@ -13118,7 +13118,7 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
             _ctxlit_result = None
             for _ctxlit_method in _ctxlit_sdef.methods:
                 for _ctxlit_node2 in _walk_ast(_ctxlit_method.body):
-                    if isinstance(_ctxlit_node2, AssignStmt) and _gmi_self_member(_ctxlit_node2.target) == _ctxlit_field:
+                    if isinstance(_ctxlit_node2, AssignStmt) and _gmi_self_member(_ctxlit_node2.target) is not None and _as_str(_gmi_self_member(_ctxlit_node2.target)) == _as_str(_ctxlit_field):
                         _ctxlit_ct2 = _gmi_container_ctype(_ctxlit_node2.value)
                         if _ctxlit_ct2:
                             _ctxlit_result = _ctxlit_ct2
@@ -13130,7 +13130,8 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
                 if _ctxlit_init is not None:
                     for _ctxlit_node3 in _walk_ast(_ctxlit_init.body):
                         if (isinstance(_ctxlit_node3, AssignStmt)
-                                and _gmi_self_member(_ctxlit_node3.target) == _ctxlit_field
+                                and _gmi_self_member(_ctxlit_node3.target) is not None
+                                and _as_str(_gmi_self_member(_ctxlit_node3.target)) == _as_str(_ctxlit_field)
                                 and isinstance(_ctxlit_node3.value, IdentExpr)):
                             _ctxlit_result = _obs_container.get(
                                 _ctxlit_sname + '::' + _as_str(_ctxlit_node3.value.name), '')
@@ -18477,9 +18478,9 @@ def _gmp_may_be_none_box_rhs(_node, _rhs_by_name: dict, _seeded: set, _depth: in
         _n = _as_str(_node.name)
         if _n == 'None' or _n in _seeded:
             return True
-        _rhs = _rhs_by_name.get(_n)
-        if _rhs is not None:
-            return _gmp_may_be_none_box_rhs(_rhs, _rhs_by_name, _seeded, _depth - 1)
+        # Membership then index: an untyped `.get` miss answers a truthy box.
+        if _n in _rhs_by_name:
+            return _gmp_may_be_none_box_rhs(_rhs_by_name[_n], _rhs_by_name, _seeded, _depth - 1)
         return False
     if isinstance(_node, TernaryExpr):
         return (_gmp_may_be_none_box_rhs(_node.then_val, _rhs_by_name, _seeded, _depth - 1)
@@ -18520,9 +18521,9 @@ def _gmp_may_be_none_box_subscript(_cont, _index, _rhs_by_name: dict, _seeded: s
                 return False
         return True
     if isinstance(_cont, IdentExpr):
-        _rhs = _rhs_by_name.get(_as_str(_cont.name))
-        if _rhs is not None:
-            return _gmp_may_be_none_box_subscript(_rhs, _index, _rhs_by_name, _seeded, _depth - 1)
+        _cn = _as_str(_cont.name)
+        if _cn in _rhs_by_name:
+            return _gmp_may_be_none_box_subscript(_rhs_by_name[_cn], _index, _rhs_by_name, _seeded, _depth - 1)
     return False
 
 
@@ -18549,7 +18550,13 @@ def _gmp_seed_box_global_names(self, _stmts) -> None:
     hand every container consumer a pointer bit pattern to read by kind.
     Multi-kind globals are likewise left to their own boxed-container read
     arm. One pass of gen_module_impl, which calls this once."""
-    _cands: list = []
+    # Parallel lists, not a list of `(name, rhs)` tuples: a tuple read back out
+    # of an untyped list hands its slots out as boxed words in the compiled
+    # compiler, so the name key missed `_seeded` / `_global_var_types` and no
+    # global was ever seeded (flow/35: `NOTHING = None` stored boxed-twice and
+    # `NOTHING is None` compared boxes).
+    _cand_names: list = []
+    _cand_rhs: list = []
     _rhs_by_name: dict = {}
 
     def _record(_gset, _name, _rhs):
@@ -18558,7 +18565,8 @@ def _gmp_seed_box_global_names(self, _stmts) -> None:
             return
         if _gset is not None and _n not in _gset:
             return
-        _cands.append((_n, _rhs))
+        _cand_names.append(_n)
+        _cand_rhs.append(_rhs)
         _rhs_by_name[_n] = _rhs
 
     def _walk(_body, _gset):
@@ -18596,13 +18604,15 @@ def _gmp_seed_box_global_names(self, _stmts) -> None:
     _changed = True
     while _changed:
         _changed = False
-        for _cand in _cands:
-            _n = _cand[0]
+        for _ci in range(len(_cand_names)):
+            _n = _as_str(_cand_names[_ci])
             if _n in _seeded:
                 continue
-            if not _gmp_may_be_none_box_rhs(_cand[1], _rhs_by_name, _seeded, 6):
+            if not _gmp_may_be_none_box_rhs(_cand_rhs[_ci], _rhs_by_name, _seeded, 6):
                 continue
-            _gt = _as_str(self._global_var_types.get(_n, '') or '')
+            _gt = ''
+            if _n in self._global_var_types:
+                _gt = _as_str(self._global_var_types[_n])
             if not gimple_ctypes.TypeLattice.is_word(_gt):
                 continue
             if _n in getattr(self, '_multi_kind_globals', ()):
