@@ -75,7 +75,7 @@ def _t1_trace(where: str, vals: str) -> None:  # TEMP-TRACE
             _tf.write('T1 ' + where + ' ' + vals + '\n')  # TEMP-TRACE
 
 
-def _target_leaf_names(target) -> list:
+def _target_leaf_names(target) -> list[str]:
     """LEAF names of a for-target TEXT, flattened: `'(a, (b, c))'` ->
     `['a', 'b', 'c']`, `'(a)'` -> `['a']`, `'a'` -> `['a']`, a starred leaf
     keeps its star. The string arm of `fire_compiler.for_target_names`,
@@ -94,7 +94,10 @@ def _target_leaf_names(target) -> list:
         if (t[0] == '(' and t[-1] == ')') or (t[0] == '[' and t[-1] == ']'):
             t = t[1:-1].strip()
     slots = target_slots(t)
-    names: list = []
+    # `list[str]`, not a bare `list`: an untyped list boxes every appended str, and a read
+    # back through `_as_str` (an identity view, no unbox) is the box's tag byte -- the canon
+    # trace printed `leaf=\x01` (sh20/sh23 `T1 canon.leaf`).
+    names: list[str] = []
     if len(slots) > 1 or t.endswith(','):
         for part in slots:
             for leaf in _target_leaf_names(part):
@@ -1192,7 +1195,7 @@ def _emit_retype_init(gen, dst: str, dst_type: str, src: str, src_type: str) -> 
         gen._copy(dst, cast_t)
 
 
-def _emit_canon_copies(gen, canon_names: list, canon_temps: list, ran_len) -> None:
+def _emit_canon_copies(gen, canon_names: list[str], canon_temps: list[str], ran_len) -> None:
     """Copy every finished dispatch arm's loop-target leaves into their
     canonical post-loop words (`canon_names[i]` -> `canon_temps[i]`), but only
     when that arm's loop ran at least once (`ran_len` is its cached iteration
@@ -1787,8 +1790,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # that guard asked the runtime about a bare `char *` and got
                 # False, so NO canonical word was ever minted and every
                 # generic-dispatch loop lost its post-loop copy.
-                _canon_names: list = []
-                _canon_temps: list = []
+                _canon_names: list[str] = []
+                _canon_temps: list[str] = []
                 _t1_trace('canon.entry', 'var=' + _as_str(var) + ' len_var=' + str(len(_as_str(var)))  # TEMP-TRACE
                           + ' isinstance_str=' + str(isinstance(var, str))  # TEMP-TRACE
                           + ' n_for_target_names=' + str(len(for_target_names(var)))  # TEMP-TRACE
