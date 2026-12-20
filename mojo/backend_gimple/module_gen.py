@@ -26241,10 +26241,16 @@ def gen_module_impl(self, stmts: list):
         for m in s.methods:
             m = _as_funcdef_node(m)
             _method_caller_bodies.append((f"{_as_str(s.name)}_{_as_str(m.name)}", _as_str(s.name), m.body))
-    for name, body in _caller_bodies:
-        if '.' in name:
+    # Indexed reads through a typed str, never `for name, body in ...`: a tuple-unpack loop
+    # target is boxed in the compiled compiler, so `'.' in name` answered False and every
+    # `Struct.method` body was listed a SECOND time with no struct, which classified
+    # `self.head` as unknown and put the `unknown` bit into the param-value table
+    # (classes_12).
+    for _cbi in range(len(_caller_bodies)):
+        _cb_name: str = _as_str(_caller_bodies[_cbi][0])
+        if '.' in _cb_name:
             continue   # a `Struct.method` body: listed above with its struct
-        _method_caller_bodies.append((name, None, body))
+        _method_caller_bodies.append((_cb_name, None, _caller_bodies[_cbi][1]))
 
     # The method-call scalar observations, FLATTENED. This used to be
     # `{(struct, method): {param: {ctype, ...}}}` -- a tuple-keyed dict of dicts

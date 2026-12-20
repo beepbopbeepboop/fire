@@ -9508,6 +9508,23 @@ def _member_word_none_evidence(gen, member) -> bool:
     return False
 
 
+def _lbt_struct_store_arm(gen, struct_name: str, member: str, classes: list) -> int:
+    """The receiver-known arm of `_lbt_boxed_none_compare`: 0 when no store of `struct_name.member`
+    is classified `none`, else 1 when the field's value class is `refs` (its None is the bare 0)
+    and 2 when it is not (its None is the shared box)."""
+    _cset: set = set()
+    for _ci in range(len(classes)):
+        _cset.add(_as_str(classes[_ci]))
+    if 'none' not in _cset:
+        return 0
+    _fvc: str = _as_str(ginf.field_value_class(gen, struct_name, member, 0))
+    _fvset: set = set()
+    _fvset.add(_fvc)
+    if 'refs' in _fvset:
+        return 1
+    return 2
+
+
 def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str] | None:
     """x == None / is None on a boxed or tagged word: the answer is the box kind, which the plain word compare cannot see.
 
@@ -9679,24 +9696,16 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                          + ' classes=' + ','.join([_as_str(_c) for _c in _classes_sb])
                          + ' fvc=' + _as_str(ginf.field_value_class(
                              gen, _sn_sb, _as_str(_other_node.member), 0)))
-                # Membership in a set of class spellings, never `==` on a list element:
-                # the element compare answered False in the compiled compiler whatever
-                # the trace printed (classes_12: `decided=False` for `none,refs`).
-                _cset_sb: set = set()
-                for _ci_sb in range(len(_classes_sb)):
-                    _cset_sb.add(_as_str(_classes_sb[_ci_sb]))
-                if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
-                    _t3w('T9 cset n=' + str(len(_cset_sb)) + ' has_none=' + str('none' in _cset_sb))
-                if 'none' in _cset_sb:
+                # One int code from a function with its own typed locals: 0 = no `none`
+                # store (undecided), 1 = decided and the field is refs, 2 = decided and
+                # it is not. The inline flags assigned in this nested block read back
+                # False in the compiled compiler (classes_12: `decided=False`).
+                _arm_code: int = _lbt_struct_store_arm(gen, _sn_sb, _as_str(_other_node.member),
+                                                       _classes_sb)
+                if _arm_code != 0:
                     _struct_arm_decided = True
-                    _fvc_sb: str = _as_str(ginf.field_value_class(
-                        gen, _sn_sb, _as_str(_other_node.member), 0))
-                    _fvset_sb: set = set()
-                    _fvset_sb.add(_fvc_sb)
-                    if 'refs' in _fvset_sb:
-                        _is_refs_sb = 1
-                    else:
-                        _maybe_none = True
+                if _arm_code == 2:
+                    _maybe_none = True
         # The receiver's struct is ERASED (`action` an int64_t parameter of
         # `HelpFormatter._format_args`), or the receiver-known arm above
         # could not decide because the None reaches the field through a
