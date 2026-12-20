@@ -627,6 +627,12 @@ def _dict_literal_kind(expr) -> tuple | None:
     return None
 
 
+# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (gate stays at each call site).
+def _t3w(msg: str):
+    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+        _tf.write(msg + '\n')
+
+
 def _iter_elem_kind(expr, env: dict | None = None) -> str | tuple | None:
     """The element kind of an ITERABLE expression, as `_static_env`'s
     for-target branch needs it: the scalar kind of each element, or a
@@ -649,6 +655,9 @@ def _iter_elem_kind(expr, env: dict | None = None) -> str | tuple | None:
             and not getattr(expr, 'is_bytes', False)):
         return 'p'
     k = _argkind(expr, env)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 iter_elem_kind ident=' + str(isinstance(expr, N.IdentExpr)) + ' call=' + str(isinstance(expr, N.CallExpr)) + ' k=' + str(k) + ' k_truthy=' + str(bool(k))
+             + ' is_tuple=' + str(isinstance(k, tuple)) + ' eq_p=' + str(k == 'p'))
     if isinstance(k, (tuple, list)) and len(k) == 2 and k[0] == 'list':
         # A `('list', None)` answer (a list narrowed by an `isinstance` guard
         # with no element evidence) is no kind at all.
@@ -1046,12 +1055,22 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                 # assumed here (see `_register_generator_defs`) and verified when
                 # the generator's kind is resolved against it.
                 ek = _GEN_REC_ASSUME[it.func.name]
+        elif (isinstance(it, (N.StringLiteral, N.TstringLiteral))
+                and not getattr(it, 'is_bytes', False)):
+            # A STRING LITERAL iterable: its characters are strings. Decided on the node
+            # class, before `_literal_kind`'s `str | tuple | None` word is compared with
+            # `== 'p'` (an address compare compiled; funcs_24/flow_30).
+            ek = 'p'
         else:
             lk = _literal_kind(it)
             if isinstance(lk, tuple) and lk[0] == 'list':
                 ek = lk[1]
             elif lk == 'p':
                 ek = 'p'          # `for c in 'ab':` -- characters are strings
+        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+            _t3w('T3 static_env.for ' + str(getattr(fn, 'name', '')) + ' target=' + str(tname)
+                 + ' it_str=' + str(isinstance(it, (N.StringLiteral, N.TstringLiteral))) + ' it_ident=' + str(isinstance(it, N.IdentExpr)) + ' it_call=' + str(isinstance(it, N.CallExpr)) + ' ek=' + str(ek) + ' ek_truthy=' + str(bool(ek))
+                 + ' is_str=' + str(isinstance(ek, str)) + ' is_tuple=' + str(isinstance(ek, tuple)))
         if isinstance(ek, str):
             env[tname] = ek
         elif (isinstance(ek, tuple) and len(ek) == 2 and ek[0] == 'list'
@@ -3076,6 +3095,13 @@ def _resolve_gen_kind(name):
         r = _generator_value_kind(fn, _static_env(fn, None), _delegated)
     finally:
         _GEN_RESOLVING.discard(name)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3e = _static_env(fn, None)
+        _t3ks = []
+        for _t3n in _t3e:
+            _t3ks.append(str(_t3n) + '=' + str(_t3e[_t3n]))
+        _t3w('T3 resolve_gen_kind ' + str(name) + ' r0=' + str(r[0]) + ' r1=' + str(r[1])
+             + ' env={' + ','.join(_t3ks) + '}')
     _GEN_VALUE_KINDS[name] = r
     return r
 
@@ -3873,6 +3899,8 @@ def _eligible(fn: N.FunctionDef, struct_name: str | None = None,
     if kind is None:
         return False, why
     _amb = _ambiguous_yielded_params(fn, struct_name)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 eligible.amb ' + str(getattr(fn, 'name', '')) + ' n_amb=' + str(len(_amb)))
     if _amb:
         return False, _ambiguous_slot_message(_amb, 'stack-switch')
     return True, ''
@@ -3948,6 +3976,9 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     # compiler, always missed, and so a generator whose call sites DISAGREE
     # (funcs/22 `take_every`) was never refused the stack-switch path.
     _gname: str = _cm_as_str(getattr(fn, 'name', None))
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 ambiguous.enter ' + _gname + ' in_conflicts=' + str(_gname in _CALLSITE_PARAM_CONFLICTS)
+             + ' n_conflict_gens=' + str(len(_CALLSITE_PARAM_CONFLICTS)))
     if _gname not in _CALLSITE_PARAM_CONFLICTS:
         return set()
     bad = _as_set(_CALLSITE_PARAM_CONFLICTS[_gname])
@@ -4051,6 +4082,9 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
             if id(ident) in bare_elem_ids and _resolved in hole_only:
                 continue
             out.add(_cm_as_str(_resolved))
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 ambiguous.exit ' + _gname + ' bad=' + str(len(bad)) + ' names=' + str(len(names))
+             + ' via=' + str(len(via)) + ' out=' + str(len(out)))
     return out
 
 
@@ -8880,6 +8914,15 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             hole_only = set()
             for pname, kinds in slot.items():
                 kinds = _merge_list_holes(kinds)
+                if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+                    _t3k = []
+                    for _t3x in kinds:
+                        _t3k.append(str(_t3x))
+                    _t3w('T3 classify ' + str(gname) + '.' + str(pname) + ' n=' + str(len(kinds))
+                         + ' kinds=[' + ','.join(_t3k) + '] none_in=' + str(None in kinds)
+                         + ' plain=' + str(gname in plain_names or gname in _foreign_plain_params)
+                         + ' ptr_ev=' + str(pname in _PTR_EVIDENCE.get(gname, ()))
+                         + ' minus_none_n=' + str(len(kinds - {None})))
                 # A `None` in the evidence is a HOLE, not a kind: `_argkind`
                 # could not type that one argument syntactically, so the
                 # slot's real kind is simply unknown. The stack-switch ABI
@@ -8951,6 +8994,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 if resolved:
                     _PLAIN_CALLSITE_PARAM_KINDS[gname] = resolved
                 continue
+            if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+                _t3w('T3 classify.result ' + str(gname) + ' resolved=' + str(len(resolved))
+                     + ' conflicted=' + str(len(conflicted)) + ' hole_only=' + str(len(hole_only)))
             if resolved:
                 _CALLSITE_PARAM_KINDS[gname] = resolved
             if conflicted:

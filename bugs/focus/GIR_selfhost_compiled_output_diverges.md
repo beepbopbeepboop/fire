@@ -2512,3 +2512,84 @@ The `_no_overload_id()` guards from part 5 are NOT confirmed effective; `T2 boxr
 classes_12 (node chain) and classes_28 (`_mojo_at_int64_t`, `count_done` param typed `int64_t` vs `MojoList *`/`Task *` temps) share `ret.pub`,
 `call.method` and `lrf`; their first non-cluster hunks (a `cur.next is not None` loop in `last_value`, `for t in tasks` over an untyped list param)
 are NOT separately traced here: if `T2 lrf`/`ret.pub` agree with the reference, those need the loop/param-elem tables (`_param_elem_types`) next.
+||||||| 5accbea1b
+
+
+## Status 2026-12-19 (lane gir-t3): TRACE PATCH T3 (families fw/int-fold, genexp value kind, kwargs/varargs, min_ptr_print, flow_24, funcs_22) + four fixes
+
+Branch `gir-t3`, NOT build-verified (no self-host build was allowed). Every trace is `if os.environ.get('GIR_TRACE_T3'):` ->
+`_t3w(...)` (one helper per file, appends to `$GIR_TRACE_OUT`, default `/dev/stderr`), marked `# TEMP-TRACE`, plain `str()`/`len()`
+only. Remove all of them with `grep -rn "TEMP-TRACE" mojo` once read. Reference values below are from `fire.py --dump-full` on
+`gir-artifacts/sh19/probe/<prog>.mojo` with the env set (traces are the Python-driven reference's answer; the binary's answer is the
+thing to compare). Python outputs of every touched probe were checked byte-identical to master; `compile_stdlib.py`: FAILED 0 (0 unexpected).
+
+**Fixes shipped (no gate), and the trace line that proves/refutes each:**
+1. min_ptr_print (`[(i, c) for i, c in enumerate("hi")]` -> binary emitted `/* TODO: unknown expr NoneType */` + `mojo_list_extend`):
+   `emit_exprs._lower_comprehension`'s enumerate arm never assigned `gen._compr_pending_inner`; `emit_resolve._gen_compr_append` reads it
+   via `getattr(gen, '_compr_pending_inner', None)`, a MISS being the truthy box compiled, so `_inner is not None` held. Now assigned `None`
+   before/after the enumerate loop. Proof: `T3 compr_append ... has_attr=` (reference False/True? read `inner_not_none`; must be False
+   for every kind=list comprehension; True on the binary = hypothesis confirmed). Reduction: `[i for i, c in enumerate("hi")]` (also
+   fails the binary), `[(i,i) for i in range(2)]` and `[c for c in "hi"]` do not.
+2. flow_14 (native `*` arm wrongly taken for `n = int(text)`): `_comptime_bindings_fold(...) is not None` is true for a DECLINED fold
+   compiled; `_fwg_plain_value`/`_fwl_plain_nc`/`_fwl_list_plain` therefore called `int(text)` plain and the census proved `n`
+   fixed-width. New `_comptime_bindings_fold_flagged`/`_comptime_bindings_plain_int` ([ok, in_range] via `eval_const_int_flagged`) used at
+   all five sites. Proof: `T3 fw_census.done` (reference `qualified=[]` for `attempt`; binary showing `qualified=[n]` = confirmed),
+   `T3 fw_plain_fold ... folded=` (reference 0 for the `int(text)` call).
+3. funcs_24/flow_30 (`__mgco___genexp_0_value` `char *` vs `int64_t`): `coro._static_env`'s for-target arm for a STRING LITERAL iterable
+   compared `_literal_kind(it)` (a `str|tuple|None` word) with `== 'p'`; now decided on the node class first (`StringLiteral`/
+   `TstringLiteral`, not bytes). The `_iter_elem_kind` fix of part 5 never ran for these (it is reached only for reversed/sorted/list/tuple
+   of an operand). Proof: `T3 static_env.for` (reference `ek=p is_str=True` for `it_str=True`; binary `ek=None` or `is_str=False` with
+   `ek_truthy=True` would mean the final `isinstance(ek, str)` is the second wall -- then replace it by truthiness), `T3 resolve_gen_kind`
+   (`r0=p`/`r0=i` and the env text).
+4. flow_24 (BAD-UTF8: run-to-run garbage in `mojo_char_to_str (<garbage>)` / `mojo_list_cmp (<garbage>, ...)`): reproduced with the sh19
+   binary (6 runs, 4 BAD): the FIRST operand's value string of `min`/`max` over strings/lists is a dangling word, read as `arg_pairs[0][1]`
+   (nested tuple-slot read; the later operands via `_ap[1]` are fine). Two-step index (`_mm_ap0: list = arg_pairs[0]`) at all five
+   min/max arms in `emit_calls`. Proof: `T3 minmax.args ... t= v= direct_t= direct_v=` (reference identical t/v and direct; a binary whose
+   `v`/`direct_v` differ or are garbage confirms) and `T3 minmax.str` (`is_cstr=True`; False compiled = the `char`-vs-`char *` wrong
+   branch), `T3 minmax.list acc=`.
+5. params_20/params_30 (spurious `mojo_raise_type_error("wrap() takes 1 positional argument but 3 were given")` for a `*args` callee):
+   `emit_calls` surplus-positional judgment found `*args` by `'...' in gen.func_param_types[name]` (untyped `in` over runtime strings =
+   address compare) and then by an isinstance-pair walk. Now element-wise `_ggc_as_str(x) == '...'` and a two-step indexed declaration
+   walk. Proof: `T3 surplus_pos fn= has_star=` (reference True; False in the binary = confirmed; then compare `params=[..]` to see
+   whether the declaration walk is the second wall).
+
+**Trace lines (tag T3), what each value decides:**
+- coro.py: `T3 classify <gen>.<param> n= kinds=[..] none_in= plain= ptr_ev= minus_none_n=` (funcs_22: reference `take_every.items n=3
+  kinds=[None,('list','i'),('list','p')] none_in=True`; `n` off or `none_in=False` = set-of-runtime-strings / None-in-set wall);
+  `T3 classify.result <gen> resolved= conflicted= hole_only=` (reference `take_every conflicted=1`); `T3 ambiguous.enter <fn> in_conflicts=
+  n_conflict_gens=` (False for take_every = the table lookup by name missed); `T3 ambiguous.exit <fn> bad= names= via= out=` (reference
+  `take_every bad=1 names=2 out=1`; `names=0` = the params tuple-slot wall, `bad=0` = conflict set lost); `T3 eligible.amb <fn> n_amb=`
+  (reference 1 -> refusal; 0 -> binary compiles = funcs_22); `T3 iter_elem_kind`, `T3 static_env.for`, `T3 resolve_gen_kind` (above).
+- emit_exprs.py (params_33, `get_count(2) is not None` -> `(_Bool)1`; NOTE the fold is NOT the comptime call hook: the mechanism is
+  `_lbt_proven_int_is_none`'s CallExpr arm via the callee's `-> int` annotation): `T3 none_is.boxed_arm op= returned=` (must be False for
+  the reference; True = `_lbt_boxed_none_compare` swallowed it first), `T3 none_is.gate op= op_in= lnone= rnone= ne= lt= rt=` (reference
+  `op_in=True ne=True`; `op_in=False` = `op in ('is','is not')` is an address compare compiled), `T3 none_is.enter` (arm reached),
+  `T3 none_is.callarm <fn> fd_found= ot= ot_intword=` (`fd_found=False` = `_root_function_def` wall), `T3 none_is.ann ann= fam= fam_none=
+  ann_c_int= fam_c_int= fam_bool=` (reference `ann=int fam=int fam_c_int=True`; `ann` empty = the `or ''` wall), `T3 none_is.result
+  proven_int=` (reference True).
+- emit_exprs.py fw tables (flow_14, flow_19, min_big_int_bitwise): `T3 fw_operand name= val= ctype= dyn= tagged= box= mixed= in_fw_temps=
+  allow_const= contract= const_fold= fw_locals= in_var_types= census= global= const_locals= param_ev=` (reference for `n` in flow_14:
+  everything False but `in_var_types`); `T3 native_arith.gate op= res= lt= rt= res_word= l_int= r_int= l_narrow= r_narrow= l_ev= r_ev=
+  l_contract= r_contract=` (reference `l_ev=False r_ev=True l_contract=False r_contract=False`: the arm needs `l_ev` AND a contract side);
+  `T3 fw_param name= ann=[..] in_dtype_ann= n_dtype_ann= decl_ann_n=` (reference `ann=[] in_dtype_ann=False n_dtype_ann=8`;
+  `n_dtype_ann=0` = the module-level frozenset alias is unreadable compiled and `_FW_INT_DTYPE_ANN` answers wrongly), `T3 fw_census_local`
+  and `T3 fw_census.done func= decls=[name:count/fwann/castseed] candidates= qualified=` (reference `n:0/0/True`, `qualified=[]`),
+  `T3 fw_store_evidence v= in_fw_temps= ident= call= box= dyn=`, `T3 fw_plain_fold node_ident= node_call= folded= in_range=`, `T3 fold_text
+  ok= node= text=` (min_big_int_bitwise: reference prints the full decimal of every big fold; the binary showing a wrapped/zero text, or
+  `ok=1` with an int64-truncated text, is the compiled-int wall; the range check after it is `len(_digits) > 19`).
+- emit_loops.py (flow_19): `T3 forlist.kd it= kd= boxed_slots= has_slot_kinds= no_slot_record= in_tst= in_nested= in_dict_items=
+  plain_int= share_sibling= proven_real= nslots=` (reference `kd=True boxed_slots=True plain_int=True in_tst=True in_nested=True
+  no_slot_record=False`; the binary with `plain_int=False` = `_tuple_slot_types_plain_int` wall (`is_int_word` of the stored slot types),
+  `in_tst=False`/`in_nested=False` = the tables keyed by a different string than `_as_str(it_val)`).
+- module_gen.py (funcs_27): `T3 scalar_obs.add caller= callee= pname= st= has_st= pc_none= n_pnames=` (reference for `total.start`:
+  `int64_t`, `int64_t`, (None), `int64_t`, `double`; missing `double` row = the observation is not recorded, `n_pnames` the `*nums` effect)
+  and `T3 scalar_params <callee>.<pname> n= types=[..] has_dbl= has_cs= void_in= annotated=` (reference `total.start n=2
+  types=[double,int64_t] has_dbl=True`; `n=1`/`has_dbl=False` = set of runtime strings / `'double' in types` wall; `has_dbl=True` with
+  no `_int64_may_hold_float` entry = the later `len(types) > 1 and not _has_cs` conjunct).
+- emit_calls.py: `T3 minmax.args/str/list` (fix 4), `T3 surplus_pos fn= has_star= in_param_types= n_names_v= n_kwonly= n_pos= nargs=
+  has_kwargs= params=[..] names_v=[..]` (fix 5; reference `wrap has_star=True`), `T3 kwonly_check fn= n_kwonly= n_pos= has_star_args=
+  n_params= nargs=` (the sibling keyword-only judgment; only prints for a callee with keyword-only parameters).
+- emit_resolve.py: `T3 compr_append kind= has_attr= inner_not_none= inner_is_comp=` (fix 1).
+
+**Not examined:** `_comptime_call_probe` is NOT on params_33's path (no trace needed). min_ptr_print's repr-cluster statics
+(`_mojo_repr_list` etc. kept alive) are the classes_09/11/12 family and should vanish with fix 1 if the extend path was what referenced them.

@@ -3618,6 +3618,12 @@ def _raw_list_elem_word(gen, list_ptr, idx_t):
     return gen._new_val('int64_t', f"{nonzero} ? {load_t} : {zero_t}")
 
 
+# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
+def _t3w(msg: str):
+    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+        _tf.write(msg + '\n')
+
+
 def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | None = None,
                    share_var_with_sibling_arm: bool = False,
                    proven_real: bool = False) -> int:
@@ -4022,6 +4028,17 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                              and not share_var_with_sibling_arm
                              and it_val not in gen._dict_items_val_elems
                              and _as_str(it_val) not in gen._dict_items_val_elems)
+        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+            _t3w('T3 forlist.kd it=' + str(it_val) + ' kd=' + str(bool(_kind_dispatch_kd))
+                 + ' boxed_slots=' + str(bool(_tuple_boxed_slots))
+                 + ' has_slot_kinds=' + str(bool(gen._word_has_slot_kinds(it_val)))
+                 + ' no_slot_record=' + str(bool(_fl_no_slot_record))
+                 + ' in_tst=' + str(_as_str(it_val) in gen._tuple_slot_types)
+                 + ' in_nested=' + str(it_val in gen._nested_elem_types)
+                 + ' in_dict_items=' + str(it_val in gen._dict_items_val_elems)
+                 + ' plain_int=' + str(_tuple_slot_types_plain_int(gen, it_val))
+                 + ' share_sibling=' + str(bool(share_var_with_sibling_arm))
+                 + ' proven_real=' + str(bool(proven_real)) + ' nslots=' + str(len(slot_elems)))
         _bb_list_kd = None
         _bb_done_kd = None
         if _kind_dispatch_kd:
