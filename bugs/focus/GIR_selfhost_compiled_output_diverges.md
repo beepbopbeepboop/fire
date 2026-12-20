@@ -2018,6 +2018,22 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-20 (lane gir-r2), part 7: corpus 292/314 (291 identical + 1 refused), 0 crashes
+
+sh23 (`gir-artifacts/sh23`, `logs/probe23.log`). Flipped vs sh20: classes_11, classes_25, params_33 (solver `_declare_struct` typed view + `none_is`
+annotation), funcs_24, flow_30 (genexp kinds). sh21/sh22 REGRESSED to 278 with 11-16 rc=139 and the cause is the lesson of the round:
+fixing a compiled-dead loop makes its body run for the first time, and that body then meets the untyped-word quirks for real.
+ * `_classify`'s `for pname, kinds in slot.items()` was dead (zero iterations); as an index walk it crashed in `mojo_list_get_int` until
+   `slot: dict` / `kinds0: set` were typed locals (replica `gir-artifacts/repro4/v.py` -> `w.py`, 2 min via `fire.py build`).
+ * `_yield_kind`'s env arm: `len(v)` on a `str | tuple` word READS A char* AS A LIST (crash), `isinstance(v, str)` is False, but
+   `isinstance(v, tuple)` IS reliable (replica `repro4/y.py`). Pattern: `isinstance(v, tuple)` first, any other truthy value is the str kind.
+**Method that worked:** trace patches by three agents, ONE build, read the traces, fix from evidence; reproduce any suspect Python pattern in a
+10-line replica built with `fire.py build x.py` (~2 min) BEFORE committing to a 50-minute self-host build.
+**Remaining 22 DIFFERENT:** classes_09/12/28 (repr cluster; solver now knows methods so re-read their traces: `GIR_TRACE_T2=1`), flow_06,
+funcs_04/07/32/34, params_11/14/19/22/27/28, min_none_print (generic-dispatch loop; gir-t1 canon fix landed in sh23, re-diff their FIRST hunk),
+flow_19 (`forlist.kd plain_int` False in binary: who writes `gen._tuple_slot_types` for a list-of-tuples literal?), funcs_22 (reference
+refuses, binary compiles: re-read `T3 classify`/`ambiguous` now that classify runs), funcs_27, params_20/30, min_big_int_bitwise, flow_24 (BAD-UTF8).
+
 ## Status 2026-12-19 (lane gir-r2), part 6: traces read from sh20 (corpus 287/314: 286 identical + 1 refused)
 
 sh20 = part 5 + gir-t1/t2/t3 trace patches and their fixes (flipped flow_14, min_ptr_print). The traces then LOCATED four real compiled-only
