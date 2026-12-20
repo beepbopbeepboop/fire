@@ -1951,7 +1951,13 @@ def _repr_cluster_reachable(parts: list[str]) -> bool:
     outside = '\n'.join(text)
     for name in REPR_CLUSTER_NAMES:
         if name in outside:
+            if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+                    _tf.write('T2 cluster.reach ' + 'name=' + _as_str(name) + ' parts=' + str(len(parts)) + ' outside_len=' + str(len(outside)) + ' at=' + str(outside.find(name)) + '\n')  # TEMP-TRACE
             return True
+    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+            _tf.write('T2 cluster.none ' + 'parts=' + str(len(parts)) + ' outside_len=' + str(len(outside)) + '\n')  # TEMP-TRACE
     return False
 
 
@@ -19654,6 +19660,9 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                         _ret_elem = self._infer_return_elem_type(
                             m.body, _base_var_types=_p2c_base_var_types,
                             rows_out=_row_out)
+                    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+                        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+                            _tf.write('T2 fix.method_ret_elem ' + 'iter=' + str(_pass2c_iter) + ' key=' + _key + ' ret_elem=' + str(_ret_elem) + ' none=' + str(_ret_elem is None) + ' prepass_struct=' + str(self._prepass_struct) + ' old=' + str(self._return_elem_types.get(_key)) + ' ann=' + str(m.return_type) + '\n')  # TEMP-TRACE
                     if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
                         self._return_elem_types[_key] = _ret_elem
                         _c_changed = True
@@ -22066,8 +22075,14 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 # that read `_ret_may_hold_mixed` unbox the tagged word; `refined` publishes the
                 # solver's pointer/_Bool type the definer will emit. An overload set keeps its
                 # measured answer (the decision is not asked for it).
+                if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+                    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+                        _tf.write('T2 boxret.method ' + 'struct=' + _sname + ' name=' + _as_str(_md.name) + ' mi=' + str(_mi) + ' n_oids=' + str(len(_moids_e)) + ' oid_len=' + (str(len(_as_str(_moids_e[_mi]))) if _mi < len(_moids_e) else 'NA') + ' no_oid=' + (str(_no_overload_id(_moids_e[_mi])) if _mi < len(_moids_e) else 'NA') + '\n')  # TEMP-TRACE
                 if _mi < len(_moids_e) and _no_overload_id(_moids_e[_mi]):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _sname, _m)
+                    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+                        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+                            _tf.write('T2 boxret.dr ' + 'struct=' + _sname + ' name=' + _as_str(_md.name) + ' ctype=' + str(_dr_ctype) + ' why=' + str(_dr_why) + '\n')  # TEMP-TRACE
                     if _dr_why == 'dyn':
                         _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
                         _names.add(_sname + '_' + _as_str(_m.name))
