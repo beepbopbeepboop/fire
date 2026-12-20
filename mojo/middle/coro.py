@@ -8933,12 +8933,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # funcs_27 / params_33 lost their param evidence). The container half below
         # already walks this way.
         for gname in seen:
-            slot = seen[gname]
+            # TYPED locals (`dict` / `set`), not bare `slot = seen[gname]` + `slot[pname]`:
+            # `seen` is an untyped dict of dicts, and iterating the untyped `slot` word
+            # crashed the binary in `mojo_list_get_int` for every program that has a plain
+            # call with an argument (sh21: 11 programs rc=139). Reproduced and fixed in a
+            # standalone replica compiled with `fire.py build`.
+            slot: dict = seen[gname]
             resolved = {}
             conflicted = set()
             hole_only = set()
             for pname in slot:
-                kinds = _merge_list_holes(slot[pname])
+                kinds0: set = slot[pname]
+                kinds = _merge_list_holes(kinds0)
                 if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
                     _t3k = []
                     for _t3x in kinds:
