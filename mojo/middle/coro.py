@@ -8152,7 +8152,16 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 return a.member
         return None
 
-    def _visit_call(node, caller_env, callee=None):
+    def _visit_call(node, caller_env):
+        # Two-argument entry: `visit(c, env)` reaches it through a FUNCTION VALUE, and a
+        # compiled call through a function value does not pad a defaulted third
+        # parameter, so `callee=None` arrived as leftover register garbage (truthy), the
+        # callee name was garbage text, and NO call-site kind was ever recorded (T5
+        # `visit_call gname=<non-UTF8>`: funcs_22/27, params_20/30). The empty string is
+        # passed explicitly here.
+        _visit_call_named(node, caller_env, '')
+
+    def _visit_call_named(node, caller_env, callee: str):
         # `callee` is the name the call resolves to in THIS module, given by a
         # closure caller whose spelling is an alias (`from m import gen as g`
         # calls `g`, which is `gen` here). Absent, the spelling is the name.
@@ -8580,8 +8589,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # with a same-named generator elsewhere. A call through a value is not
         # counted; it stays a hole, as it always was.
         _callee = _closure_callee(node)
-        if _callee is not None:
-            _visit_call(node, caller_env, _callee)
+        if _callee:
+            _visit_call_named(node, caller_env, _cm_as_str(_callee))
 
     def _wants_call(closure, node, cands=()):
         # Whether the visitor would do anything with `node`: the same two tests the
