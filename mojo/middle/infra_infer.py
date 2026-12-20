@@ -3054,6 +3054,15 @@ def _param_kind_test_names_of(_params: list, _body0: list) -> set:
     return out
 
 
+def _is_identity_view_helper(name: str) -> bool:
+    """True for the no-op static-retype helpers (`_as_str` and its per-module twins).
+    Plain comparisons, not a module-level frozenset: a module-level constant is not reliably
+    readable in the self-hosted compiler."""
+    return (name == '_as_str' or name == '_cm_as_str' or name == '_ggc_as_str'
+            or name == '_gmm_as_str' or name == '_gmi_as_str' or name == '_as_list'
+            or name == '_as_dict' or name == '_as_set' or name == '_as_int')
+
+
 def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
     """The parameters of `func` that are merely FORWARDED to a callee
     parameter carrying the tagged word (`param_boxed_names`).
@@ -3133,6 +3142,14 @@ def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
         if not isinstance(_callee, gimple_ctypes.IdentExpr):
             continue
         _cn = _as_str(_callee.name)
+        # An IDENTITY VIEW helper (`_as_str(x)` and its per-module twins) is a static retype
+        # of the same word, not a consumer that tests it for None: forwarding a parameter
+        # into one is no evidence the parameter needs the tagged word. Flagging it boxed
+        # every str argument of `starred_slot_name(slot)` (body `_as_str(slot).strip()`) and
+        # `_emit_word_copy`'s type params, so the callee read the box's tag byte `\x01` as
+        # its text (T1 `canon.leaf leaf=\x01`, funcs_04 + ~11 programs).
+        if _is_identity_view_helper(_cn):
+            continue
         _cnames = fpn.get(_cn)
         _boxed = bmap.get(_cn)
         if not _cnames or not _boxed:
