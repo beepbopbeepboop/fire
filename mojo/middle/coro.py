@@ -8369,7 +8369,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     continue
                 _ek = _argkind(a, cenv)
                 _slot_add(gname, slot, pname,
-                          ('list', _ek) if isinstance(_ek, str) else None)
+                          ('list', _ek) if (_ek and not isinstance(_ek, tuple)) else None)
                 # Per-position element kind, for a covered `*that *args`
                 # spread at an inner call through a callable value.
                 _star_elem_kinds.setdefault((gname, pname), {}).setdefault(
@@ -8422,7 +8422,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                                 # The callee's own `*args` slot: the covered
                                 # elements ARE its elements, in list form.
                                 _slot_add(gname, slot, _pn,
-                                          ('list', _k) if isinstance(_k, str) else None)
+                                          ('list', _k) if (_k and not isinstance(_k, tuple)) else None)
                             else:
                                 _slot_add(gname, slot, _pn, _k)
                 if not _ek_ok:
