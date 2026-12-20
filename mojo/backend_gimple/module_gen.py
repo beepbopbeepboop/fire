@@ -11309,7 +11309,19 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                 if ((hasattr(m, 'decorators') and 'classmethod' in (m.decorators or []))
                         or m.name in ('__init_subclass__', '__class_getitem__')):
                     self._classmethod_names.add(mangled)
-                if m.params:
+                if m.params and gimple_ctypes._params_have_vararg(m.params):
+                    # A `*args`/`**kwargs` method: the per-parameter walk below types each
+                    # star slot as the unannotated word (`int64_t`), so the qualified key
+                    # then disagreed with the bare key (`_signature_ctypes`'s packing
+                    # sentinel / concrete `MojoList *` + `MojoDict *`) and call sites cast
+                    # the packed list and dict to `int64_t` -- or passed the raw positional
+                    # args unpacked -- against the real prototype
+                    # (`myinterpreter_Interpreter_invoke`: -Wint-conversion at every call).
+                    if mangled not in self.func_param_types:
+                        self.func_param_types[mangled] = [
+                            gimple_ctypes.c_client_callable_ctype(t)
+                            for t in self._signature_ctypes(m.params, m, s.name)]
+                elif m.params:
                     ctypes = []
                     for i, (pn, pt) in enumerate(m.params):
                         if i == 0 and pn == 'self':
