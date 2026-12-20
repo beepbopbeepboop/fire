@@ -1064,13 +1064,13 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
         else:
             lk = _literal_kind(it)
             # `_literal_kind` answers a one-character scalar kind ('i' 'p' 'd' 'b' 'w'), a
-            # `('list', elem)` pair, or None. Decided by truthiness and length, never
-            # `isinstance(lk, tuple)` / `lk == 'p'` on that `str | tuple | None` word:
-            # compiled, it is a boxed word, the isinstance is False and the `==` an address
-            # compare, so `for x in [1, 2, 3]` lost its element kind (T3 trace
-            # `static_env.for ek=` empty, funcs_24/flow_30).
+            # `('list', elem)` pair, or None. Truthiness, then `isinstance(lk, tuple)` (reliable
+            # compiled) and `_cm_as_str(lk) == 'p'` -- never `lk[0] == 'list'` / `lk == 'p'` on
+            # the bare word (an address compare) and never `len(lk)` (reads a char* as a list:
+            # crashed the binary). Old shape lost `for x in [1, 2, 3]`'s element kind
+            # (T3 `static_env.for ek=` empty, funcs_24/flow_30).
             if lk:
-                if len(lk) == 2:
+                if isinstance(lk, tuple):
                     ek = lk[1]
                 elif _cm_as_str(lk) == 'p':
                     ek = 'p'          # `for c in 'ab':` -- characters are strings
@@ -1227,9 +1227,12 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
         _yk_name = _cm_as_str(expr.name)
         if _yk_name in env:
             v = env[_yk_name]
-            if v:
-                if len(v) == 1:
-                    return _cm_as_str(v)
+            # `isinstance(v, tuple)` is reliable compiled (verified in a standalone
+            # replica); `isinstance(v, str)` and `len(v)` on this `str | tuple` word are NOT
+            # (the str test is False; `len` reads a bare char* as a list and `v[0]` then
+            # crashed the binary, sh21/sh22 rc=139). So: tuple test first, any other
+            # non-empty value is the scalar kind string.
+            if isinstance(v, tuple):
                 _yk_tag = _cm_as_str(v[0])
                 if _yk_tag == 'tuple':
                     # A loop variable bound from a tuple-yielding sibling
@@ -1244,6 +1247,9 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
                 # container_yield_value_prints_address.md, the scalar DICT case).
                 if _yk_tag == 'dict':
                     return 'dict'
+                return None
+            if v:
+                return _cm_as_str(v)
         return None
     # `entry.name` / `entry.path` after the DirEntry lowering
     # (`cpp_core._cpp_dirent_rewrite`) are these runtime calls. The runtime
