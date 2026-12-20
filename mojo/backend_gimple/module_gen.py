@@ -28344,9 +28344,10 @@ def gen_module_impl(self, stmts: list):
             _fnames: set = _fl_maybe[_fname]
             _pairs: list = _copies[_fname]
             for _pk in range(len(_pairs)):
-                _pr: list = _pairs[_pk]
-                _t = _as_str(_pr[0])
-                _v = _as_str(_pr[1])
+                # Pairs are TUPLES (`_copies[f].append((t, v))`): a typed `list` view of one
+                # read the second slot as `set()` (sh36). Same read as the str loop above.
+                _t = _as_str(_pairs[_pk][0])
+                _v = _as_str(_pairs[_pk][1])
                 if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
                     _t3w('T6 copy fn=' + str(_fname) + ' t=' + str(_t) + ' v=' + str(_v)
                          + ' v_in=' + str(_v in _fnames) + ' n_fnames=' + str(len(_fnames)))
@@ -28361,17 +28362,14 @@ def gen_module_impl(self, stmts: list):
                 continue
             _fnames2: set = _fl_maybe[_fname]
             _sites: list = _calls[_fname]
-            for _si in range(len(_sites)):
-                _site: list = _sites[_si]
-                _callee = _as_str(_site[0])
-                _args: list = _site[1]
+            for _callee, _args in _sites:
+                _callee = _as_str(_callee)
                 _pn = _params.get(_callee)
                 if not _pn or _callee not in _fn_by_name:
                     continue
-                for _i in range(len(_args)):
+                for _i, _a in enumerate(_args):
                     if _i >= len(_pn):
                         break
-                    _a = _args[_i]
                     if not isinstance(_a, IdentExpr):
                         continue
                     _a_id: IdentExpr = _as_ident_node(_a)
