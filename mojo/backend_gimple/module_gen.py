@@ -4912,8 +4912,17 @@ def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
         return
     _reads = []
     for node in _walk_ast(body):
-        fn = _gmi_self_member(node)
-        if (fn is not None and fn not in found and fn not in _method_names
+        # The None test is on the helper's own `char *`-or-None answer, and the
+        # name is bound as a str AFTER it. Bound straight from the call, `fn`
+        # became an int word on the self-hosted path, and `fn is not None` then
+        # compared the box words, so every non-`self` member node (`self.x.append`,
+        # `Widget.created`) recorded the erased 0 as a field named "" (the phantom
+        # `int64_t ;` in classes_04/36/38/39 probes).
+        _sm = _gmi_self_member(node)
+        if _sm is None:
+            continue
+        fn = _as_str(_sm)
+        if (fn not in found and fn not in _method_names
                 and fn not in _PSEUDO_DUNDER_ATTRS):
             _reads.append(fn)
             found[fn] = _UNKNOWN_FIELD_CTYPE
