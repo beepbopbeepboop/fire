@@ -881,7 +881,7 @@ def _gen_stmt_VarDecl(gen, node):
             ginf._bind_local_decl(gen, node.name, ctype)
         # Use the actual declared type (may differ if variable was already declared
         # in an earlier branch with a different inferred type)
-        actual_dst = _elem_name(gen.var_types.get(node.name, ctype))
+        actual_dst = _var_spelling(gen, node.name, ctype)
         if _mixed_box and not _gbanner:
             # Register the box-holding local so every consumer reads it by
             # kind (print/str/repr, `==`, arithmetic, `len`); see
@@ -1200,7 +1200,7 @@ def _gen_stmt_VarDecl(gen, node):
                       'MojoSet *': 'mojo_set_new ()'}.get(ctype)
             if _alloc is not None:
                 v = gen._new_val(ctype, _alloc)
-                actual_dst = _elem_name(gen.var_types.get(node.name, ctype))
+                actual_dst = _var_spelling(gen, node.name, ctype)
                 if ((gen._in_toplevel_gen or node.name in getattr(gen, '_func_declared_globals', ()))
                         and node.name in gen._global_var_types):
                     actual_dst = gen._global_dst_ctype(node.name)
@@ -7105,7 +7105,7 @@ def _gen_stmt_MatchStmt(gen, node):
                                 gen._declare_var(_as_str(cname),
                                                  _match_capture_decl_type(gen, cname, at))
                             _cat, _cav = _match_capture_store(gen, cname, _attr_node, at, av)
-                            gen._safe_coerce_emit(_cat, _elem_name(gen.var_types.get(cname, _cat)), _cav,
+                            gen._safe_coerce_emit(_cat, _var_spelling(gen, cname, _cat), _cav,
                                                   gen._cname(cname))
                             # A positional capture REBINDS the name to a
                             # lowered value that is never a copy of a
@@ -7148,7 +7148,7 @@ def _gen_stmt_MatchStmt(gen, node):
                         gen._declare_var(_cname,
                                          _match_capture_decl_type(gen, _cname, _cat))
                     gen._safe_coerce_emit(
-                        _cat, _elem_name(gen.var_types.get(_cname, _cat)),
+                        _cat, _var_spelling(gen, _cname, _cat),
                         _cav, _cname)
                 gen._goto(f"{arm_bb}")
                 cv = None
@@ -7182,7 +7182,7 @@ def _gen_stmt_MatchStmt(gen, node):
                 _cst, _csv = _match_capture_store(gen, pattern.name, node.subject,
                                                   subj_type, subj_v)
                 gen._safe_coerce_emit(
-                    _cst, _elem_name(gen.var_types.get(pattern.name, _cst)),
+                    _cst, _var_spelling(gen, pattern.name, _cst),
                     _csv, gen._cname(pattern.name))
                 _note_dict_read_src(gen, pattern.name, subj_v)
                 # The bool-evidence record every other name binding takes

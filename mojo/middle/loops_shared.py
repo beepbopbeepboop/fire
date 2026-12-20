@@ -33,7 +33,7 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_names
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
+from mojo.middle.types import _elem_name, _var_spelling
 from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -739,7 +739,7 @@ def _gfl_declare_target_name(gen, shadow_name, vn: str, se: str) -> None:
             _gfl_declare_target_name(gen, shadow_name, _nv, 'int64_t')
     else:
         gen._declare_var(vn, se, force=(vn == shadow_name)
-                         or _elem_name(gen.var_types.get(vn, se)) != se)
+                         or _var_spelling(gen, vn, se) != se)
 
 
 class ZipLongestFillRefusal(ValueError):

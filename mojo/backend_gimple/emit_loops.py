@@ -1137,7 +1137,7 @@ def _emit_canon_copies(gen, canons, ran_len) -> None:
         arm_cname = _as_str(gen._cname(var))
         if arm_cname == _as_str(canon):
             continue
-        arm_type = _elem_name(gen.var_types.get(var, 'int64_t'))
+        arm_type = _var_spelling(gen, var, 'int64_t')
         bb_copy = gen._new_bb()
         bb_skip = gen._new_bb()
         bb_done = gen._new_bb()
@@ -1230,7 +1230,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 at, av = gen.lower_expr(el_args[i])
                 gen._declare_var(vn, at)
                 cvn = gen._cname(vn)
-                if _elem_name(gen.var_types.get(vn, at)) == at:
+                if _var_spelling(gen, vn, at) == at:
                     gen._copy(f"{cvn}", av)
                 else:
                     gen._safe_coerce_emit(at, _elem_name(gen.var_types[vn]), av, cvn)
@@ -1386,7 +1386,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
         # straight into a same-typed temp here keeps that existing
         # boxed-pointer path working unchanged, and avoids emitting an
         # invalid pointer-from-integer assignment with no cast.
-        snapshot_ctype = _elem_name(gen.var_types.get(orig_name, it_type))
+        snapshot_ctype = _var_spelling(gen, orig_name, it_type)
         it_val = gen._new_val(snapshot_ctype, it_val)
         # Carry over container metadata (element type, boxed-pointer
         # actual type, dict value type, nested-list element type) from
@@ -1707,7 +1707,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                         _canon = gen._new_temp('int64_t')
                         if _ln in gen.var_types:
                             _emit_word_copy(gen, _canon, gen._cname(_ln),
-                                            _elem_name(gen.var_types.get(_ln, 'int64_t')))
+                                            _var_spelling(gen, _ln, 'int64_t'))
                         else:
                             gen._cast_into(_canon, 'int64_t', '0')
                         _canons[_ln] = _canon
@@ -2333,7 +2333,7 @@ def _gen_for_zip_longest(gen, node):
                 sel = gen._new_val('int64_t', f"{in_t} ? (int64_t){raw} : {fills[si]}")
             else:
                 sel = gen._new_val('int64_t', f"{in_t} ? {raw} : {fills[si]}")
-            vt = _elem_name(gen.var_types.get(vn, elem))
+            vt = _var_spelling(gen, vn, elem)
             if gimple_ctypes.TypeLattice.is_double(vt) and gimple_ctypes.TypeLattice.is_double(raw_ct):
                 gen._copy(f"{cvn}", sel)
             elif gimple_ctypes.TypeLattice.is_cstr(vt):
@@ -2582,7 +2582,7 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str,
                                       _star_val, _se)
         return
     cvn = gen._cname(vn)
-    vt = _elem_name(gen.var_types.get(vn, elem))
+    vt = _var_spelling(gen, vn, elem)
     if kinded_row:
         # This sequence carries its OWN per-slot kinds row (a mixed literal
         # such as `[0, None]`): its promoted element type lies about some
@@ -3390,7 +3390,7 @@ def _gen_for_enumerate(gen, node):
                     _emit_boxed_slot_bind(gen, cv, tuple_ptr, f"{vi}")
                 else:
                     ti = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [tuple_ptr, f"{vi}"])
-                    gen._safe_coerce_emit('int64_t', _elem_name(gen.var_types.get(vname, pair_elem)), ti, cv)
+                    gen._safe_coerce_emit('int64_t', _var_spelling(gen, vname, pair_elem), ti, cv)
     elif val_is_star:
         # `rest = [<element>]` — the pair's second half, as a one-element
         # list. The element is read with the same per-element accessor rule
@@ -3578,7 +3578,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     _fl_pre_bind = {}
     if var in gen.var_types:
         _fl_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
-                                     _elem_name(gen.var_types.get(var, 'int64_t')))
+                                     _var_spelling(gen, var, 'int64_t'))
     if is_tuple:
         for _lv in for_target_names(var):
             # Keyed by BOTH spellings: a starred leaf is bound as `rest`
@@ -3587,7 +3587,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
                 if _lk in gen.var_types:
                     _fl_pre_bind[_lk] = (_as_str(gen._cname(_lk)),
-                                         _elem_name(gen.var_types.get(_lk, 'int64_t')))
+                                         _var_spelling(gen, _lk, 'int64_t'))
     elem = None if is_tuple else gen._elem_of(it_val)
     # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
     # loop whose element type nothing recorded declares its target `int64_t`
@@ -3693,16 +3693,16 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                         _pre_cn, _pre_ct = _fl_pre_bind[_as_str(_nv)]
                         if gen._cname(_nv) != _pre_cn:
                             _emit_retype_init(gen, gen._cname(_nv),
-                                              _elem_name(gen.var_types.get(_nv, 'int64_t')),
+                                              _var_spelling(gen, _nv, 'int64_t'),
                                               _pre_cn, _pre_ct)
             elif _fl_vn not in _fl_pre_vars:
                 gen._cast_into(gen._cname(_fl_vn),
-                               _elem_name(gen.var_types.get(_fl_vn, _fl_se or 'int64_t')), '0')
+                               _var_spelling(gen, _fl_vn, _fl_se or 'int64_t'), '0')
             elif _fl_vn in _fl_pre_bind:
                 _pre_cn, _pre_ct = _fl_pre_bind[_fl_vn]
                 if gen._cname(_fl_vn) != _pre_cn:
                     _emit_retype_init(gen, gen._cname(_fl_vn),
-                                      _elem_name(gen.var_types.get(_fl_vn, _fl_se or 'int64_t')),
+                                      _var_spelling(gen, _fl_vn, _fl_se or 'int64_t'),
                                       _pre_cn, _pre_ct)
     else:
         var_names = None
@@ -3799,12 +3799,12 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         # printed garbage -- the never-assigned shadow -- instead of "pre").
         if _as_str(var) not in _fl_pre_vars:
             gen._cast_into(gen._cname(var),
-                           _elem_name(gen.var_types.get(var, 'int64_t')), '0')
+                           _var_spelling(gen, var, 'int64_t'), '0')
         elif _as_str(var) in _fl_pre_bind:
             _pre_cn, _pre_ct = _fl_pre_bind[_as_str(var)]
             if gen._cname(var) != _pre_cn:
                 _emit_retype_init(gen, gen._cname(var),
-                                  _elem_name(gen.var_types.get(var, 'int64_t')),
+                                  _var_spelling(gen, var, 'int64_t'),
                                   _pre_cn, _pre_ct)
     len64 = gen._new_temp('int64_t')
     len_t = gen._new_temp('int64_t')
@@ -3951,7 +3951,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     return
                 gen._declare_var(vn, slot_elem)
                 cvn_kd = gen._cname(vn)
-                vt_kd = _elem_name(gen.var_types.get(vn, slot_elem))
+                vt_kd = _var_spelling(gen, vn, slot_elem)
                 _chr_kd = gen._rt_call('char *', 'mojo_cstr_slice',
                                        [_cs_kd, _as_str(pos), _plus_kd])
                 if gimple_ctypes.TypeLattice.is_cstr(vt_kd):
@@ -4083,7 +4083,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             gen._declare_var(vn, slot_elem)
             cvn = gen._cname(vn)
             suf = gimple_ctypes.TypeLattice.list_suffix(slot_elem)
-            vt = _elem_name(gen.var_types.get(vn, slot_elem))
+            vt = _var_spelling(gen, vn, slot_elem)
             if suf == 'str':
                 # `ptr` (this function's own PARAMETER), NOT the enclosing
                 # `tuple_ptr` local: `_emit_target_assign` is a nested
@@ -4549,10 +4549,10 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
                 if _lk in gen.var_types:
                     _gfd_pre_bind[_lk] = (_as_str(gen._cname(_lk)),
-                                          _elem_name(gen.var_types.get(_lk, 'int64_t')))
+                                          _var_spelling(gen, _lk, 'int64_t'))
     elif _as_str(var) in gen.var_types:
         _gfd_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
-                                       _elem_name(gen.var_types.get(var, 'int64_t')))
+                                       _var_spelling(gen, var, 'int64_t'))
     if is_tuple:
         inner = var[1:-1].strip()
         var_names = gen._split_top_level_comma(inner)
@@ -4673,16 +4673,16 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 _want = 'char *' if i == 0 else 'int64_t'
             else:
                 _want = 'char *'
-            _retype = (int_keys and i == 0 and _elem_name(gen.var_types.get(vn, _want)) != _want) \
+            _retype = (int_keys and i == 0 and _var_spelling(gen, vn, _want) != _want) \
                 or (not int_keys and i == 0 and vn in gen._int_key_loop_vars) \
-                or (_elem_name(gen.var_types.get(vn, _want)) != _want)
+                or (_var_spelling(gen, vn, _want) != _want)
             gen._declare_var(vn, _want, force=(vn == shadow_name) or _retype)
             if i == 0:
                 if int_keys:
                     gen._int_key_loop_vars.add(vn)
                 else:
                     gen._int_key_loop_vars.discard(vn)
-            _slot_ctypes.append(_elem_name(gen.var_types.get(vn, _want)))
+            _slot_ctypes.append(_var_spelling(gen, vn, _want))
             _slot_cnames.append(gen._cname(vn))
             if mixed_keys and split_key:
                 # The mixed binding below stores a tuple element or a
@@ -4732,12 +4732,12 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     _emit_retype_init(gen, _cn, _ct, _pre_cn, _pre_ct)
     elif _as_str(var) not in _gfd_pre_vars:
         gen._cast_into(gen._cname(var),
-                       _elem_name(gen.var_types.get(var, 'int64_t')), '0')
+                       _var_spelling(gen, var, 'int64_t'), '0')
     elif _as_str(var) in _gfd_pre_bind:
         _pre_cn, _pre_ct = _gfd_pre_bind[_as_str(var)]
         if gen._cname(var) != _pre_cn:
             _emit_retype_init(gen, gen._cname(var),
-                              _elem_name(gen.var_types.get(var, 'int64_t')),
+                              _var_spelling(gen, var, 'int64_t'),
                               _pre_cn, _pre_ct)
     # If it_val is int64_t (boxed pointer), cast to MojoDict *
     if it_val in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, it_val)):
@@ -5738,7 +5738,7 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
         gen._declare_var(vn, slot_elem)
         cvn = gen._cname(vn)
         suf = gimple_ctypes.TypeLattice.list_suffix(slot_elem)
-        vt = _elem_name(gen.var_types.get(vn, slot_elem))
+        vt = _var_spelling(gen, vn, slot_elem)
         if suf == 'str':
             ts = gen._rt_call('char *', 'mojo_list_get_str', [list_ptr, f"{i}"])
             if gimple_ctypes.TypeLattice.is_cstr(vt):

@@ -42,7 +42,7 @@ import mlir
 from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_set, _ann_absent
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
+from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
 from mojo.middle.stmts_shared import _note_dict_read_src, _dict_record_keys
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
@@ -10383,8 +10383,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
     # records the real MojoList*. Resolve through it so list+list still concats.
-    alt = gen._actual_types.get(lv, _elem_name(gen.var_types.get(lv, lt)))
-    art = gen._actual_types.get(rv, _elem_name(gen.var_types.get(rv, rt)))
+    alt = gen._actual_types.get(lv, _var_spelling(gen, lv, lt))
+    art = gen._actual_types.get(rv, _var_spelling(gen, rv, rt))
     if op == '+' and gimple_ctypes.TypeLattice.is_list(alt) and gimple_ctypes.TypeLattice.is_list(art):
         lcast = lv if gimple_ctypes.TypeLattice.is_list(lt) else gen._coerce_to_type(lt, 'MojoList *', lv)
         rcast = rv if gimple_ctypes.TypeLattice.is_list(rt) else gen._coerce_to_type(rt, 'MojoList *', rv)

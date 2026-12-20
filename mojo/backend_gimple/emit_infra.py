@@ -11929,7 +11929,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                 return
             cv = gen._cname(vn)
             suf = gimple_ctypes.TypeLattice.list_suffix(se)
-            vt = _elem_name(gen.var_types.get(vn, se))
+            vt = _var_spelling(gen, vn, se)
             if suf == 'str':
                 sub_str = gen._rt_call('char *', 'mojo_list_get_str', [_p, f"{i}"])
                 if gimple_ctypes.TypeLattice.is_cstr(vt):
