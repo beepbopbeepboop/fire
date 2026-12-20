@@ -2018,6 +2018,23 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-20 (lane gir-r2), part 8: corpus 305/314 (304 identical + 1 refused), 0 crashes
+
+sh25 (`gir-artifacts/sh25`, `logs/probe25.log`); 292 -> 305, no regression. ONE systemic root cause moved 11-12 programs (the whole
+generic-dispatch loop family funcs_04/07/32, params_11/14/19/22/27/28, min_none_print, flow_06 ...):
+**`infra_infer.forwarded_param_names` flagged any parameter whose only uses are call arguments as a "forwarded tagged word", and a
+call to the identity view `_as_str(x)` counted as such a call.** Every call site of such a helper then boxed its `str` argument
+(`mojo_box_from_str`, seen in lldb at the `starred_slot_name(_as_str(_leaf))` call), and the callee read the box's tag byte `\x01` as its text
+(`canon.leaf leaf=\x01`; the empty-type `()v` cast in gir-s4's hunk). Fix: `_is_identity_view_helper` -- identity views are not tagged-word
+receivers. Python-side output is unchanged (the helpers do not occur in user programs).
+Also landed: `types._elem_stored/_elem_type_of/_as_type` test `Type` through `type_spelling_of` (module-attribute `isinstance(v, gir_types.Type)`
+is False self-hosted: every stored Type came back as the box pointer read as text, "Z("), and `list[str]` for the canon leaf lists.
+**Debugging method that found it:** lldb `breakpoint set -f <file>.py -l <line>` on the generated binary (debug info maps back to the Python
+source line), `thread step-in`, `frame variable` -- the boxing call (`mojo_box_from_str`) was visible in two steps after eight builds of guessing.
+**Remaining 9 DIFFERENT:** classes_09 (382) / classes_12 (123) (repr-cluster statics; re-read T2 traces now `_elem_stored` is fixed),
+flow_24 (5 lines), funcs_22 (reference REFUSES, binary compiles), funcs_27 (67), funcs_34 (29), min_big_int_bitwise (809),
+params_20 (133), params_30 (625).
+
 ## Status 2026-12-20 (lane gir-r2), part 7: corpus 292/314 (291 identical + 1 refused), 0 crashes
 
 sh23 (`gir-artifacts/sh23`, `logs/probe23.log`). Flipped vs sh20: classes_11, classes_25, params_33 (solver `_declare_struct` typed view + `none_is`
