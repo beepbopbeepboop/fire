@@ -21653,8 +21653,9 @@ def _gmp_collect_nested_call_shapes(self, _calls: dict, _copies: dict, _fn_by_na
             if (isinstance(_nd, gimple_ctypes.AssignStmt)
                     and isinstance(_nd.target, IdentExpr)
                     and isinstance(_nd.value, IdentExpr)):
-                _copies[_glift].append((_as_str(_nd.target.name),
-                                        _as_str(_nd.value.name)))
+                _gcp_t: IdentExpr = _as_ident_node(_nd.target)
+                _gcp_v: IdentExpr = _as_ident_node(_nd.value)
+                _copies[_glift].append((_as_str(_gcp_t.name), _as_str(_gcp_v.name)))
             elif isinstance(_nd, gimple_ctypes.ReturnStmt):
                 if _nd.value is not None:
                     _rets[_glift].append(_nd.value)
@@ -28228,8 +28229,13 @@ def gen_module_impl(self, stmts: list):
             if (isinstance(_nd, gimple_ctypes.AssignStmt)
                     and isinstance(_nd.target, IdentExpr)
                     and isinstance(_nd.value, IdentExpr)):
-                _copies[_fname].append((_as_str(_nd.target.name),
-                                        _as_str(_nd.value.name)))
+                # typed IdentExpr views: `_nd` is an untyped walk handle, so `.target.name` /
+                # `.value.name` were dynamic getattr reads and the SOURCE of the copy came out
+                # as the string `set()` (T6 `copy t=s v=set()`), which is why `s = start`
+                # never carried the float fact to `s` (funcs_27, params_20/30).
+                _cp_t: IdentExpr = _as_ident_node(_nd.target)
+                _cp_v: IdentExpr = _as_ident_node(_nd.value)
+                _copies[_fname].append((_as_str(_cp_t.name), _as_str(_cp_v.name)))
             elif isinstance(_nd, gimple_ctypes.ReturnStmt):
                 if _nd.value is not None:
                     _rets[_fname].append(_nd.value)
