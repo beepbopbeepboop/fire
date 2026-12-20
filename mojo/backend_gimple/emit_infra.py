@@ -14041,11 +14041,25 @@ def _is_float_arith_operand_type(t: str) -> bool:
     return t == 'int' or t == 'int64_t' or t == 'double'
 
 
+# TEMP-TRACE T6: one-line writer for GIR_TRACE_T6.
+def _t6w(msg: str):
+    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+        _tf.write(msg + '\n')
+
+
 def _float_param_arith_applies(gen, op: str, lnode, lt: str, rnode, rt: str) -> bool:
     """Is `lnode op rnode` an arithmetic operation on a float-possible
     parameter, so `_float_param_arith` must answer it? The other operand may be
     an integer (the answer is the integer or the double one, by the box) or a
     double (the answer is always a double)."""
+    if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
+        _t6w('T6 fpa_applies op=' + str(op) + ' lt=' + str(lt) + ' rt=' + str(rt)
+             + ' op_ok=' + str(_is_float_param_op(op))
+             + ' lt_ok=' + str(_is_float_arith_operand_type(lt))
+             + ' rt_ok=' + str(_is_float_arith_operand_type(rt))
+             + ' lparam=' + str(_is_may_hold_float_param(gen, lnode))
+             + ' rparam=' + str(_is_may_hold_float_param(gen, rnode))
+             + ' func=' + str(getattr(gen, 'current_func_name', '')))
     if not _is_float_param_op(op):
         return False
     if not _is_float_arith_operand_type(lt) or not _is_float_arith_operand_type(rt):
