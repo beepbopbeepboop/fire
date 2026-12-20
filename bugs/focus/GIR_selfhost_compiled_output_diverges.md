@@ -2658,16 +2658,4 @@ thing to compare). Python outputs of every touched probe were checked byte-ident
 **Not examined:** `_comptime_call_probe` is NOT on params_33's path (no trace needed). min_ptr_print's repr-cluster statics
 (`_mojo_repr_list` etc. kept alive) are the classes_09/11/12 family and should vanish with fix 1 if the extend path was what referenced them.
 
-## How to work this fast (written 2026-12-20; the loop that took the corpus 124 -> 308/314)
-
-A self-host build is 30-50 min, so the whole game is spending as few builds as possible, each on a *measured* cause.
-
-1. **Diff the generated C, not the output.** `selfhost_probe.py probe <dir> corpus pydiff:314` leaves `<dir>/probe/<prog>.ref|.ci|.mojo`. Strip noise first:
-   `diff <(grep -v '#line' P.ref | grep -vE "^ +(int64_t|_Bool|int|char \*|double|void \*|MojoList \*|MojoDict \*) _t[0-9]+;") <(same for P.ci)` — temp-declaration churn hides the first real hunk.
-2. **Trace both sides with the same env-gated line.** Add `if os.environ.get('GIR_TRACE_Tn'): _t3w(...)` (marked `# TEMP-TRACE`) at the decision the first hunk implies. Run the Python reference (`python3 fire.py --dump-full X.mojo`) and the binary (`GIR_TRACE_Tn=1 GIR_TRACE_OUT=f <dir>/mojo_selfhost --dump-full X.mojo`) and diff the two trace files (`LC_ALL=C grep -a ... | sort -u`; the binary can print non-UTF8). The first differing field names the cause. One build per trace.
-3. **Never guess a second time without a trace.** Two untraced guesses in a row (module-level tuple `in`, typed-list view) each cost a 50-min build and moved nothing; the trace found it the first time.
-4. **Batch.** Put every independent fix plus the next trace into ONE build; probe once.
-5. **Replicas cost 2 min, builds 50.** `python3 fire.py build x.py -o x.bin` of a 10-line program shows whether a construct compiles right. Keep imports out of replicas (a heavy import blew the 600 s timeout). A replica that passes does NOT clear the construct: sh36's pair read passed in the replica and failed in the real function (name reuse).
-6. **Compiled-compiler quirks (the usual cause):** untyped None is word 0 (`x is None`, `None in set`, `.get()` miss are all wrong -> split into a flag + hole-free set); `in` on a module-level tuple/frozenset/int constant is unreliable (plain `==` chain, or a function returning it); untyped `.attr` is a dynamic getattr (use `_as_ident_node`/`_as_structdef_node`/... typed views); tuple-unpack loop targets are boxed words (iterate keys, `_as_str`, typed locals); a typed `list` view of a TUPLE misreads it (unpack instead); names reused across blocks of one huge function inherit the first block's type (move the block into its own function); a call through a function VALUE does not pad defaulted params (`_visit_call` got garbage `callee`); a conditional expression mixing str/None/field is a bare word (build with statements into a typed local).
-7. **Land when a probe is greener**, from the master checkout: `git merge --no-edit master` in the worktree, then `python3 tools/stash_ff.py "$PWD" --no-edit <branch>`. The merged-branch sweeper deletes the worktree (it did r3 and r2): keep an empty anchor commit on the branch, or start a new `../work-gir-rN` from master.
-8. **Gate:** `compile_stdlib.py` must end `FAILED: 0 (0 expected, 0 unexpected)`; `build_stdlib_dylib.py` cannot run here (needs cuda.h).
+Method and compiled-compiler quirk list: `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`; helpers `tools/selfhost_cdiff.py`, `tools/selfhost_gate_trace.py`.
