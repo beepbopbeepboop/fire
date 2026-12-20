@@ -26260,7 +26260,14 @@ def gen_module_impl(self, stmts: list):
             # would miss every entry inserted under a corrupted-hash key.
             ann = {}
             for _ap, _at in (meth.params or []):
-                if _at is not None:
+                # `_ann_absent`, not `_at is not None`: compiled, an absent
+                # annotation is the word 0 and `0 is not None` is TRUE, so every
+                # unannotated parameter read as annotated and the "respect
+                # explicit annotation" skip below dropped every method-call-site
+                # `char *`/`double` observation (`def render(self, text)` called
+                # as `p.render("hi")` stayed `int64_t`). Same rule as
+                # `_gmp_scalar_params_from_observations`.
+                if not _ann_absent(_at):
                     ann[_ap] = True
             defaults = getattr(meth, 'param_defaults', {}) or {}
             _msps = _as_str(_msobs_params[_msg]).split('\x1f')

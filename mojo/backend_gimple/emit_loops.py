@@ -1123,19 +1123,27 @@ def _emit_retype_init(gen, dst: str, dst_type: str, src: str, src_type: str) -> 
         gen._copy(dst, cast_t)
 
 
-def _emit_canon_copies(gen, canons, ran_len) -> None:
+def _emit_canon_copies(gen, canon_names: list, canon_temps: list, ran_len) -> None:
     """Copy every finished dispatch arm's loop-target leaves into their
-    canonical post-loop words (`canons`: leaf name -> temp), but only when
-    that arm's loop ran at least once (`ran_len` is its cached iteration
+    canonical post-loop words (`canon_names[i]` -> `canon_temps[i]`), but only
+    when that arm's loop ran at least once (`ran_len` is its cached iteration
     count): an empty arm binds nothing, so each canonical word keeps the
     value it was initialized with -- the pre-loop binding when the leaf had
     one, the defined 0 word when it did not (see the canonical-word block
-    in `_gen_for_iter`)."""
-    if not canons or ran_len is None:
+    in `_gen_for_iter`).
+
+    Two parallel lists, indexed, and not a `{leaf: temp}` dict walked with
+    `for var, canon in canons.items()`: compiled, that tuple-unpack target
+    boxes both slots, so `gen._cname(var)` looked up a box and every arm's
+    copy was dropped (the post-loop `if len != 0 { canon = v }` block of the
+    generic-dispatch loop was missing from the self-hosted output)."""
+    if len(canon_names) == 0 or ran_len is None:
         return
-    for var, canon in canons.items():
+    for _ci in range(len(canon_names)):
+        var = _as_str(canon_names[_ci])
+        canon = _as_str(canon_temps[_ci])
         arm_cname = _as_str(gen._cname(var))
-        if arm_cname == _as_str(canon):
+        if arm_cname == canon:
             continue
         arm_type = _var_spelling(gen, var, 'int64_t')
         bb_copy = gen._new_bb()
@@ -1698,19 +1706,34 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # non-identifier leaf (a subscript/attribute target) binds
                 # no plain variable a consumer could read by name, so it
                 # gets no canonical word.
-                _canons = {}
-                if isinstance(var, str):
-                    for _leaf in for_target_names(var):
-                        _ln = starred_slot_name(_as_str(_leaf))
-                        if not _ln.isidentifier() or _ln in _canons:
-                            continue
-                        _canon = gen._new_temp('int64_t')
-                        if _ln in gen.var_types:
-                            _emit_word_copy(gen, _canon, gen._cname(_ln),
-                                            _var_spelling(gen, _ln, 'int64_t'))
-                        else:
-                            gen._cast_into(_canon, 'int64_t', '0')
-                        _canons[_ln] = _canon
+                # Two parallel lists (leaf name, canonical temp), not a dict
+                # walked by `.items()` (see `_emit_canon_copies`). The leaves
+                # come from `for_target_names(var)` with NO `isinstance(var,
+                # str)` guard, as at the other `for_target_names(var)` sites
+                # in this function: `var` is an untyped word compiled, where
+                # that guard asked the runtime about a bare `char *` and got
+                # False, so NO canonical word was ever minted and every
+                # generic-dispatch loop lost its post-loop copy.
+                _canon_names: list = []
+                _canon_temps: list = []
+                for _leaf in for_target_names(var):
+                    _ln = starred_slot_name(_as_str(_leaf))
+                    if not _ln.isidentifier():
+                        continue
+                    _canon_dup = False
+                    for _cn0 in _canon_names:
+                        if _as_str(_cn0) == _ln:
+                            _canon_dup = True
+                    if _canon_dup:
+                        continue
+                    _canon = gen._new_temp('int64_t')
+                    if _ln in gen.var_types:
+                        _emit_word_copy(gen, _canon, gen._cname(_ln),
+                                        _var_spelling(gen, _ln, 'int64_t'))
+                    else:
+                        gen._cast_into(_canon, 'int64_t', '0')
+                    _canon_names.append(_ln)
+                    _canon_temps.append(_canon)
                 # A FILE OBJECT is a fourth iterable kind a word can be: a
                 # `for line in <file>` in a generator body (the ABI passes
                 # every param as an untyped word, and the scalar body model
@@ -1735,7 +1758,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     _elem_put(gen, _flw, 'char *')
                     _fl_len = gen._gen_for_list(var, _flw, node.body,
                                       share_var_with_sibling_arm=True, proven_real=True)
-                    _emit_canon_copies(gen, _canons, _fl_len)
+                    _emit_canon_copies(gen, _canon_names, _canon_temps, _fl_len)
                     gen._goto(bb_after)
                     gen._emit_label(bb_not_file)
                 isd = gen._call_expr('int', 'mojo_is_registered_dict', [('int64_t', it64)])
@@ -1858,7 +1881,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 gen._word_mark_slot_kinds(_as_str(_il))
                 _il_len = gen._gen_for_list(var, _il, node.body,
                                   share_var_with_sibling_arm=True, proven_real=True)
-                _emit_canon_copies(gen, _canons, _il_len)
+                _emit_canon_copies(gen, _canon_names, _canon_temps, _il_len)
                 gen._goto(bb_after)
                 # `for item in <x>.items():` — even when `x`'s type is
                 # unknown (a boxed int64_t, e.g. Counter.items() returning
@@ -1913,7 +1936,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     # point may have been mutated by the body.
                     _arm_len = gen._rt_call('int64_t', 'mojo_dict_len', [dp])
                     gen._gen_for_dict(var, dp, node.body, split_key=False)
-                _emit_canon_copies(gen, _canons, _arm_len)
+                _emit_canon_copies(gen, _canon_names, _canon_temps, _arm_len)
                 gen._goto(bb_after)
                 gen._emit_label(bb_list)
                 lp = gen._coerce_to_type('int64_t', 'MojoList *', it64)
@@ -1935,7 +1958,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     gen._word_mark_slot_kinds(_as_str(lp))
                 _lp_len = gen._gen_for_list(var, lp, node.body, share_var_with_sibling_arm=True,
                                   proven_real=True)
-                _emit_canon_copies(gen, _canons, _lp_len)
+                _emit_canon_copies(gen, _canon_names, _canon_temps, _lp_len)
                 gen._goto(bb_after)
                 gen._emit_label(bb_set)
                 _for_set_ptr = gen._coerce_to_type('int64_t', 'MojoSet *', it64)
@@ -1943,7 +1966,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                                          [('MojoSet *', _for_set_ptr)])
                 _set_len = gen._gen_for_list(var, _set_lp, node.body, share_var_with_sibling_arm=True,
                                   proven_real=True)
-                _emit_canon_copies(gen, _canons, _set_len)
+                _emit_canon_copies(gen, _canon_names, _canon_temps, _set_len)
                 gen._goto(bb_after)
                 # The generator-handle arm is lowered LAST: the dict arm's
                 # `char *` declaration of the shared loop variable must stay
@@ -1987,14 +2010,16 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     # The retype is why the canonical copy exists: this
                     # sub-arm's store lands in its own `_shadowN_<target>`,
                     # so without the copy the post-loop consumer (re-pointed
-                    # at `_canons` below) would never see a generator element.
+                    # at `_canon_names` below) would never see a generator element.
                     _al_len = gen._gen_for_list(var, _al, node.body, proven_real=True)
-                    _emit_canon_copies(gen, _canons, _al_len)
+                    _emit_canon_copies(gen, _canon_names, _canon_temps, _al_len)
                     gen._goto(bb_after)
                 gen._emit_label(bb_after)
-                for _ln, _canon in _canons.items():
+                for _cxi in range(len(_canon_names)):
+                    _ln = _as_str(_canon_names[_cxi])
+                    _canon = _as_str(_canon_temps[_cxi])
                     # ONE identifier per leaf for the post-loop target (see
-                    # `_canons` above): every arm's final binding (or the
+                    # `_canon_names` above): every arm's final binding (or the
                     # pre-loop binding / defined 0 word on an empty loop) is
                     # in this word, marked unknown-kind exactly as the
                     # shared arms' variables were
