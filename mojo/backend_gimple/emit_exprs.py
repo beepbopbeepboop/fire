@@ -9658,6 +9658,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _sn_sb = ''
         _sst_sb = None
         _struct_arm_decided = False
+        _is_refs_sb = 0
         if _recv_name_sb == 'self':
             _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
         elif _recv_name_sb:
@@ -9681,8 +9682,14 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                 for _cls_sb in _classes_sb:
                     if _cls_sb == 'none':
                         _struct_arm_decided = True
-                        if ginf.field_value_class(
-                                gen, _sn_sb, _as_str(_other_node.member), 0) != 'refs':
+                        # A typed str local, then `==`: `!= 'refs'` on the untyped
+                        # call result answered True in the compiled compiler
+                        # (classes_12: `ll.head` took the kind-only none test).
+                        _fvc_sb: str = _as_str(ginf.field_value_class(
+                            gen, _sn_sb, _as_str(_other_node.member), 0))
+                        if _fvc_sb == 'refs':
+                            _is_refs_sb = 1
+                        else:
                             _maybe_none = True
                         break
         # The receiver's struct is ERASED (`action` an int64_t parameter of
@@ -9728,6 +9735,12 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         # `range(action.nargs)` with the box address as the bound.
         _recv_name_sb2 = (_as_str(_other_node.obj.name)
                          if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
+        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+            _t3w('T8 member_arm member=' + _as_str(_other_node.member)
+                 + ' decided=' + str(_struct_arm_decided) + ' maybe_before=' + str(_maybe_none)
+                 + ' recv=' + _recv_name_sb2 + ' evidence='
+                 + str(_member_word_none_evidence(gen, _other_node.member))
+                 + ' may_box=' + str(ginf.member_may_be_none_box(gen, _as_str(_other_node.member))))
         if _recv_name_sb2 != 'self':
             try:
                 if ginf.member_may_be_none_box(gen, _as_str(_other_node.member)):

@@ -7534,13 +7534,16 @@ def member_may_be_none_box(gen, field_name) -> bool:
         if _sn_s in _field_maps and _fname not in (_field_maps.get(_sn_s) or {}):
             continue
         _code = struct_member_none_store(gen, _sst, _fname)
+        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+            _t6w('T8 may_box field=' + _fname + ' struct=' + _sn_s + ' code=' + str(_code))
         if _code == 2:
             # A `=None`-parameter store writes the box bits themselves,
             # whatever this field's non-None value class: qualifies
             # outright (see struct_member_none_store).
             return True
         if _code == 1:
-            if field_value_class(gen, _sn_s, _fname, 0) == 'refs':
+            _fvc_mb: str = _as_str(field_value_class(gen, _sn_s, _fname, 0))
+            if _fvc_mb == 'refs':
                 _saw_refs = True
             else:
                 _ans = True
@@ -7589,14 +7592,26 @@ def member_word_none_param_obs(gen, field_name) -> bool:
         for _m in (getattr(_sst, 'methods', None) or []):
             _found: list = []
             _self_field_stores(getattr(_m, 'body', []), _found)
-            for _f, _v in _found:
-                if _as_str(_f) != _fname:
+            # Indexed reads, never `for _f, _v in _found`: a tuple-unpack loop
+            # target is boxed in the compiled compiler (the same shape
+            # `struct_member_none_store` reads; classes_12 dispatch reads lost
+            # their refs-none mark through it).
+            for _fi in range(len(_found)):
+                if _as_str(_found[_fi][0]) != _fname:
                     continue
-                if not (isinstance(_v, gimple_ctypes.IdentExpr)
-                        and param_default_is_none(_m, _as_str(_v.name))):
+                _v = _found[_fi][1]
+                _is_param: bool = (isinstance(_v, gimple_ctypes.IdentExpr)
+                                   and param_default_is_none(_m, _as_str(_v.name)))
+                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+                    _t6w('T8 word_param_obs field=' + _fname + ' struct=' + _sn_s
+                         + ' m=' + _as_str(_m.name) + ' is_param=' + str(_is_param))
+                if not _is_param:
                     continue
                 _ckey = _sn_s + '_' + _as_str(_m.name)
-                if param_value_class(gen, _ckey, _as_str(_v.name)) == 'refs':
+                _pvc: str = _as_str(param_value_class(gen, _ckey, _as_str(_v.name)))
+                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+                    _t6w('T8 word_param_obs pvc=' + _pvc)
+                if _pvc == 'refs':
                     return True
     return False
 
