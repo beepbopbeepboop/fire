@@ -1063,7 +1063,19 @@ def _emit_word_copy(gen, dst64: str, src: str, src_type: str) -> None:
     (`mojo_box_from_double`, the same box a container slot carries, so a
     dyn/boxed consumer renders it as the float it is instead of its bits or
     a truncation)."""
-    st = _elem_name(src_type) or 'int64_t'
+    # Rebind the parameter to its spelling text (the `dst = _as_str(dst)` idiom
+    # below, which is what keeps `dst`/`src` call args plain `char *`): a
+    # `*_type` parameter that is only ever READ is compiled as a kind-neutral
+    # word at its call sites, which boxed the caller's `char *` with
+    # `mojo_box_from_str` and passed the BOX as the `char *` -- so the
+    # callee's own `_elem_name(...)` boxed the box again and read the tag byte
+    # (\x01) as the type text (an empty cast `()v` and a type-less temp, in
+    # the generic-dispatch loop's retype init: funcs_04 and ~11 more).
+    src_type = _elem_name(src_type)
+    st = src_type
+    # Explicit emptiness test, not `x or 'int64_t'`.
+    if st == '':
+        st = 'int64_t'
     src = _as_str(src)
     if gimple_ctypes.TypeLattice.is_double(st):
         box_t = gen._call_expr('int64_t', 'mojo_box_from_double',
@@ -1099,8 +1111,15 @@ def _emit_retype_init(gen, dst: str, dst_type: str, src: str, src_type: str) -> 
     `[]`. An int64_t word is NOT a pointer source here: this compiler also
     stores plain integers in int64_t, and the two are indistinguishable by
     type alone."""
-    dt = _elem_name(dst_type) or 'int64_t'
-    st = _elem_name(src_type) or 'int64_t'
+    # Rebind both `*_type` parameters (see `_emit_word_copy`).
+    dst_type = _elem_name(dst_type)
+    src_type = _elem_name(src_type)
+    dt = dst_type
+    if dt == '':
+        dt = 'int64_t'
+    st = src_type
+    if st == '':
+        st = 'int64_t'
     dst = _as_str(dst)
     src = _as_str(src)
     if dt == st:
