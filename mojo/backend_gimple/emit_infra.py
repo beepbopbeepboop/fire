@@ -13983,6 +13983,15 @@ def _is_may_hold_float_param(gen, node) -> bool:
         # every parameter of every function (`a + 1` lowered to nothing).
         _names = _as_dict(gen._int64_may_hold_float)
         _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
+        if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
+            _t6k = []
+            for _t6x in _names:
+                _t6v = []
+                for _t6y in _as_set(_names[_t6x]):
+                    _t6v.append(str(_t6y))
+                _t6k.append(str(_t6x) + ':' + '|'.join(_t6v))
+            _t6w('T6 mhf cf=' + str(_cf) + ' in_names=' + str(_cf in _names)
+                 + ' node=' + str(_as_str(_as_ident_node(node).name)) + ' names=[' + ','.join(_t6k) + ']')
         if _cf not in _names:
             return False
         _in = _as_set(_names[_cf])

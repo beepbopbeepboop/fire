@@ -28332,6 +28332,9 @@ def gen_module_impl(self, stmts: list):
         # _copies.items(): _fl_maybe.get(_fname)` keyed the set by a boxed tuple-unpack
         # target, so the lookup missed, the copy `s = start` never propagated the float
         # fact and `s += n` lowered as an integer add (funcs_27, params_20/30).
+        if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
+            _t3w('T6 fixedpoint n_fl=' + str(len(_fl_maybe)) + ' n_copies=' + str(len(_copies))
+                 + ' n_calls=' + str(len(_calls)))
         _fl_keys: list = []
         for _flk in _fl_maybe:
             _fl_keys.append(_as_str(_flk))
@@ -28344,6 +28347,9 @@ def gen_module_impl(self, stmts: list):
                 _pr: list = _pairs[_pk]
                 _t = _as_str(_pr[0])
                 _v = _as_str(_pr[1])
+                if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
+                    _t3w('T6 copy fn=' + str(_fname) + ' t=' + str(_t) + ' v=' + str(_v)
+                         + ' v_in=' + str(_v in _fnames) + ' n_fnames=' + str(len(_fnames)))
                 if _v in _fnames and _t not in _fnames:
                     _fnames.add(_t)
                     _fl_changed = True
