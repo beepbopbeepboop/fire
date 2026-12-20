@@ -10023,11 +10023,28 @@ def _quick_container_elem(gen, node) -> str | None:
         # comprehension binding them (`[a + gi * v for a, v in zip(gx,
         # self.w.row(i))]`) declared `v` as a MojoList* and emitted
         # `MojoList * * double`, a hard gcc error.
-        _pst = getattr(gen, '_prepass_struct', None)
-        if _pst and _pst in gen.struct_field_types:
-            _ft = gen.struct_field_types[_pst].get(node.member)
-            if (gimple_ctypes.TypeLattice.is_set(_ft) or gimple_ctypes.TypeLattice.is_list(_ft)):
-                return gen._field_elem_types.get(_pst, {}).get(node.member)
+        #
+        # Membership-then-index reads on typed locals, never `.get(k, {}).get(m)`
+        # on untyped words: compiled, the `.get()` chain missed for a method's
+        # own list field (`return self.history`), the call result then carried
+        # no element type, and `print(c.reset())` took the generic
+        # `_mojo_repr_list` (and kept the whole repr cluster alive) where the
+        # Python-driven compile routes the int list to `mojo_repr_list_ints`
+        # (classes_09/11/12/25/28 first hunk).
+        _pst_raw = getattr(gen, '_prepass_struct', None)
+        _pst: str = _as_str(_pst_raw) if _pst_raw else ''
+        _sft: dict = _as_dict(gen.struct_field_types)
+        _mem: str = _as_str(node.member)
+        if _pst != '' and _pst in _sft:
+            _sfields: dict = _as_dict(_sft[_pst])
+            if _mem in _sfields:
+                _ft = _sfields[_mem]
+                if (gimple_ctypes.TypeLattice.is_set(_ft) or gimple_ctypes.TypeLattice.is_list(_ft)):
+                    _fet: dict = _as_dict(gen._field_elem_types)
+                    if _pst in _fet:
+                        _fem: dict = _as_dict(_fet[_pst])
+                        if _mem in _fem:
+                            return _as_str(_fem[_mem])
         return None
     if isinstance(node, gimple_ctypes.SubscriptExpr):
         # `return self.data[a:b]` — a list SLICE is a fresh list of the

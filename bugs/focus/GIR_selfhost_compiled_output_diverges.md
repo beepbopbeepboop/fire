@@ -2355,3 +2355,54 @@ forwarded to `_elem_name` have the same latent box-as-`char *` mismatch (a scan 
 **Verification:** `compile_stdlib.py`: `FAILED: 0 (0 expected, 0 unexpected)`. `build_stdlib_dylib.py` cannot run here
 (`runtime/fire_cuda.c` needs `cuda.h`), so the `skip` count was not measured. `test_reg_dispatched_for_loop.py` and
 `test_codegen_enumerate_unpack_shadow_store_cast.py` pass. No self-host build started.
+||||||| d480c13ad
+
+
+## Status 2026-12-19 (lane gir-s5): probe divergences round 3 (code landed, NOT build-verified)
+
+Evidence `gir-artifacts/sh18/probe/*.ref|.ci` + binary `sh18/mojo_selfhost`. Reduction harness `gir-artifacts/s5/cmp.sh prog.mojo [n]`
+(ref vs binary, each in its own directory). Every ref `.ci` was re-diffed against the old `.ref` after each edit (Python output unchanged).
+Method note: `FIRE_TSOLVE_LEDGER=<file>` works in the BINARY too: it showed `adopted Q.get solver=dyn` in the reference and NO line in the
+binary for classes_11, which separated "solver answer" from "backend decision" without a build.
+
+**Landed (Python-semantics-neutral), each with the reduction that pinned it:**
+- classes_09/12/28 (extra `_mojo_dispatch_repr*`/`_mojo_repr_list`/`_mojo_at_*` cluster): reduction `p/b.mojo` -- `def reset(self): return self.history`
+  then `print(c.reset())`. Reference prints through `mojo_repr_list_ints`, binary through `_mojo_repr_list`, which keeps the whole repr
+  cluster alive (`_repr_cluster_reachable`, itself proven correct compiled by a `fire.py build` of a replica). Cause: the element type of a
+  method call result comes from `_quick_container_elem`'s `MemberExpr` arm (emit_infra.py): `gen.struct_field_types[_pst].get(m)` and
+  `gen._field_elem_types.get(_pst, {}).get(m)` chains on untyped words. Now membership-then-index on typed locals. A free function
+  returning a list was already fine, a method returning `self.<list field>` was not.
+- classes_11/25 (`Queue_dequeue` `char *` vs `int64_t`): the S3 solver `dyn` -> erased-word decision for METHODS never ran compiled.
+  `module_gen._gmp_collect_boxed_return_names` guarded it with `not _moids_e[_mi]` (and the imported-struct twin `not _hoids[_mi]`),
+  `emit_funcs._gen_struct_method` with `if not overload_id`: the overload id is `''`, whose non-null address made every method look
+  overloaded. New `module_gen._no_overload_id()` (typed `len(...) == 0`), `len(_as_str(overload_id)) == 0` at the definer.
+  Free-function twin `p/d.mojo` was already identical, which is what located it.
+- flow_19 (tuple-target `for a, b in pairs`: ref emits the per-element kind-dispatch `mojo_unpack_target_word`/`mojo_is_registered_list`
+  chain, binary does not): `_kind_dispatch_kd` needs `_tuple_boxed_slots`; two of its inputs read the tuple-slot table by
+  `.get(...)`: `loops_shared._tuple_slot_types_plain_int` (`_sts is None`) and `emit_loops._fl_no_slot_record`
+  (`.get(it_val) is None`). Both now membership + indexed read. NOT proven the cause (the first hunk is consistent with it; see below).
+- flow_33 (`_shadow3_item = _shadow1_item;`): s3's `_as_str(var) in gen.var_types` fix was in sh18 and did NOT flip it, so the
+  remaining suspect is the `(cname, ctype)` TUPLE stored in the `_fl_pre_bind` dict and unpacked `_pre_cn, _pre_ct = ...` (boxed slots,
+  then `_as_str(cname) != _pre_cn`). `_fl_pre_bind` is now a presence dict beside two str->str dicts and the five retype sites go
+  through one helper `_fl_retype_if_moved` (typed `str` locals, one `!=`).
+- flow_35 (`NOTHING = None` not a box global): `_gmp_seed_box_global_names` collected candidates with two NESTED closures (`_record`,
+  recursive `_walk`) capturing lists/dict and a `None` gate sentinel; s3's parallel-list rewrite left that in place and the probe still
+  differed. Now module-level `_gmp_box_global_walk`/`_gmp_box_global_record` with every table an argument and a `gated: bool`.
+- funcs_24/flow_30 (`__mgco___genexp_0_value` `char *` vs `int64_t`): `coro._iter_elem_kind` -- (a) `k = _argkind(...)` is a
+  `str | tuple | None` union, `k == 'p'` is an address compare compiled (and `isinstance(k[1], (str, tuple))` reads a boxed tuple slot):
+  a string-literal iterable now answers `'p'` before the union is touched; the `('list', k)` element is tested by truthiness.
+
+**Not closed, exact state and next measurement (no build was allowed):**
+- params_33 / flow_14 / funcs_27 / min_big_int_bitwise (temp types, `_Bool` folds, `mojo_float_arith_select`): all four are the
+  fw-evidence / call-site-evidence tables (`_fw_evidenced_operand`, `_int64_may_hold_float`). params_33: reference folds
+  `get_count(2) is not None` to `(_Bool)1` because `_const_int_fold_text(gen, <call node>)` succeeds through the comptime call hook
+  (`emit_infra._comptime_call_probe` evaluates `get_count`'s body); the binary takes the generic word compare. First step: a `fire.py build`
+  replica of `comptime_eval.eval_const_int_flagged` over a user-function call, then read `_comptime_call_probe`. funcs_27: the reference
+  records `start` in `_int64_may_hold_float` (call sites `total(10)` and `total(0.5, 1, 2)`), the binary does not: look at
+  `_gmp_scalar_params_from_observations` (`'double' in types` on a set of runtime strings; `_as_set(pmap[pname])`) and at how the
+  `_scalar_obs` rows are produced for a function with `*nums`.
+- funcs_22 (reference refuses, binary compiles): untouched; `_ambiguous_yielded_params` and `_classify` already use membership. New
+  suspect found while reading: `coro._argkind` starts `k = _literal_kind(expr); if isinstance(k, (str, tuple))` -- the same
+  isinstance-on-untyped-word shape as the fixed `_iter_elem_kind`; if it is false compiled every literal call-site arg becomes a hole
+  and the two call sites of `g(1)`/`g("a")` are not seen as `{'i','p'}`. Replace by `if k is not None`-free truthiness (`if k: return k`).
+- classes_30, params_20/30, min_ptr_print, flow_24 (BAD-UTF8): not examined.

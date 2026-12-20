@@ -1161,6 +1161,16 @@ def _kind_seen(kinds: list[str], k: str) -> bool:
     return False
 
 
+def _no_overload_id(oid) -> bool:
+    """True when an overload id (an element of `_struct_method_overload_ids`, '' for a
+    non-overloaded method) is empty. `not oid` on the untyped list element is a pointer
+    test compiled -- the `""` the list holds is a non-null address -- so every method read
+    as overloaded and the S3 definer/erased pre-pass (`method_definer_ret`) never ran
+    (classes_11: `dequeue`'s `dyn` return stayed `char *`)."""
+    _o: str = _as_str(oid)
+    return len(_o) == 0
+
+
 def _kind_add(kinds: list[str], k: str) -> None:
     if not _kind_seen(kinds, k):
         kinds.append(k)
@@ -18527,6 +18537,61 @@ def _gmp_may_be_none_box_subscript(_cont, _index, _rhs_by_name: dict, _seeded: s
     return False
 
 
+def _gmp_box_global_record(_gated: bool, _gset: set, _name, _rhs,
+                          _cand_names: list, _cand_rhs: list, _rhs_by_name: dict) -> None:
+    """One candidate binding for `_gmp_seed_box_global_names`: a module-level name,
+    or (when `_gated`) a `global`-declared name inside a function."""
+    _n: str = _as_str(_name)
+    if len(_n) == 0 or ',' in _n:
+        return
+    if _gated and _n not in _gset:
+        return
+    _cand_names.append(_n)
+    _cand_rhs.append(_rhs)
+    _rhs_by_name[_n] = _rhs
+
+
+def _gmp_box_global_walk(_body, _gated: bool, _gset: set,
+                         _cand_names: list, _cand_rhs: list, _rhs_by_name: dict) -> None:
+    for _s in (_body or []):
+        if isinstance(_s, FunctionDef):
+            _gmp_box_global_walk(_s.body, True, global_declared_names(_s.body),
+                                 _cand_names, _cand_rhs, _rhs_by_name)
+            continue
+        if isinstance(_s, AssignStmt):
+            _rows = _gmi_tuple_target_globals(_s)
+            if _rows:
+                for _row in _rows:
+                    _rv = _s.value
+                    if _row[1] is not None:
+                        _rv = _row[1]
+                    _gmp_box_global_record(_gated, _gset, _row[0], _rv,
+                                           _cand_names, _cand_rhs, _rhs_by_name)
+            elif isinstance(_s.target, IdentExpr):
+                _gmp_box_global_record(_gated, _gset, _s.target.name, _s.value,
+                                       _cand_names, _cand_rhs, _rhs_by_name)
+        elif isinstance(_s, MultiAssignStmt):
+            for _tgt in (_s.targets or []):
+                if isinstance(_tgt, IdentExpr):
+                    _gmp_box_global_record(_gated, _gset, _tgt.name, _s.value,
+                                           _cand_names, _cand_rhs, _rhs_by_name)
+        elif isinstance(_s, VarDecl):
+            if isinstance(getattr(_s, 'name', None), str):
+                _gmp_box_global_record(_gated, _gset, _s.name, getattr(_s, 'value', None),
+                                       _cand_names, _cand_rhs, _rhs_by_name)
+        for _attr in ('then_body', 'else_body', 'body', 'finalbody'):
+            _sub = getattr(_s, _attr, None)
+            if isinstance(_sub, list):
+                _gmp_box_global_walk(_sub, _gated, _gset, _cand_names, _cand_rhs, _rhs_by_name)
+        for _elif in (getattr(_s, 'elifs', None) or ()):
+            _gmp_box_global_walk(_elif[1], _gated, _gset, _cand_names, _cand_rhs, _rhs_by_name)
+        for _h in (getattr(_s, 'handlers', None) or ()):
+            _gmp_box_global_walk(getattr(_h, 'body', None), _gated, _gset,
+                                 _cand_names, _cand_rhs, _rhs_by_name)
+        for _m in (getattr(_s, 'methods', None) or ()):
+            _gmp_box_global_walk([_m], _gated, _gset, _cand_names, _cand_rhs, _rhs_by_name)
+
+
 def _gmp_seed_box_global_names(self, _stmts) -> None:
     """Decide the box-holding module globals BEFORE any body is lowered.
 
@@ -18558,48 +18623,14 @@ def _gmp_seed_box_global_names(self, _stmts) -> None:
     _cand_names: list = []
     _cand_rhs: list = []
     _rhs_by_name: dict = {}
-
-    def _record(_gset, _name, _rhs):
-        _n = _as_str(_name)
-        if not _n or ',' in _n:
-            return
-        if _gset is not None and _n not in _gset:
-            return
-        _cand_names.append(_n)
-        _cand_rhs.append(_rhs)
-        _rhs_by_name[_n] = _rhs
-
-    def _walk(_body, _gset):
-        for _s in (_body or []):
-            if isinstance(_s, FunctionDef):
-                _walk(_s.body, global_declared_names(_s.body))
-                continue
-            if isinstance(_s, AssignStmt):
-                _rows = _gmi_tuple_target_globals(_s)
-                if _rows:
-                    for _row in _rows:
-                        _record(_gset, _row[0], _row[1] if _row[1] is not None else _s.value)
-                elif isinstance(_s.target, IdentExpr):
-                    _record(_gset, _s.target.name, _s.value)
-            elif isinstance(_s, MultiAssignStmt):
-                for _tgt in (_s.targets or []):
-                    if isinstance(_tgt, IdentExpr):
-                        _record(_gset, _tgt.name, _s.value)
-            elif isinstance(_s, VarDecl):
-                if isinstance(getattr(_s, 'name', None), str):
-                    _record(_gset, _s.name, getattr(_s, 'value', None))
-            for _attr in ('then_body', 'else_body', 'body', 'finalbody'):
-                _sub = getattr(_s, _attr, None)
-                if isinstance(_sub, list):
-                    _walk(_sub, _gset)
-            for _elif in (getattr(_s, 'elifs', None) or ()):
-                _walk(_elif[1], _gset)
-            for _h in (getattr(_s, 'handlers', None) or ()):
-                _walk(getattr(_h, 'body', None), _gset)
-            for _m in (getattr(_s, 'methods', None) or ()):
-                _walk([_m], _gset)
-
-    _walk(_stmts, None)
+    # A module-level walker with every table passed in, not nested closures over
+    # them (and a `gated` flag beside the name set, not a `None` sentinel): a
+    # lifted closure carrying captured containers across its own recursive calls
+    # is not reliably allocated in the self-hosted compiler, and `is not None` on
+    # an erased None is unreliable -- the candidates stayed empty compiled, so no
+    # global was seeded (flow/35: `NOTHING = None` stored boxed-twice and
+    # `NOTHING is None` compared boxes, even after the parallel-list rewrite).
+    _gmp_box_global_walk(_stmts, False, set(), _cand_names, _cand_rhs, _rhs_by_name)
     _seeded: set = set()
     _changed = True
     while _changed:
@@ -22035,7 +22066,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 # that read `_ret_may_hold_mixed` unbox the tagged word; `refined` publishes the
                 # solver's pointer/_Bool type the definer will emit. An overload set keeps its
                 # measured answer (the decision is not asked for it).
-                if _mi < len(_moids_e) and not _moids_e[_mi]:
+                if _mi < len(_moids_e) and _no_overload_id(_moids_e[_mi]):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _sname, _m)
                     if _dr_why == 'dyn':
                         _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
@@ -22059,7 +22090,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             _hq = self._struct_method_qualifier(_iname)
             for _mi, _m in enumerate(_hs.methods):
                 if (getattr(_m, 'return_type', None) is None and _mi < len(_hoids)
-                        and not _hoids[_mi]):
+                        and _no_overload_id(_hoids[_mi])):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _iname, _m, path=_hpath)
                     if _dr_why == 'dyn':
                         _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))

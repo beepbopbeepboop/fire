@@ -1095,6 +1095,18 @@ def _emit_word_copy(gen, dst64: str, src: str, src_type: str) -> None:
     gen._copy(dst64, cast_t)
 
 
+def _fl_retype_if_moved(gen, name: str, dst_type: str, pre_cn: dict, pre_ct: dict) -> None:
+    """If the loop declarations moved `name` onto a fresh C spelling, initialize it
+    from the pre-loop one (`_emit_retype_init`). The old and new spellings are read
+    into typed `str` locals from two parallel dicts, so the `!=` is a text compare
+    in the compiled compiler too."""
+    _old: str = _as_str(pre_cn[name])
+    _oldt: str = _as_str(pre_ct[name])
+    _new: str = _as_str(gen._cname(name))
+    if _new != _old:
+        _emit_retype_init(gen, _new, dst_type, _old, _oldt)
+
+
 def _emit_retype_init(gen, dst: str, dst_type: str, src: str, src_type: str) -> None:
     """`dst = <src converted>` for a loop target whose declaration retyped it
     (force-minting a fresh `_shadowN_<name>` C variable): initialize the new
@@ -3619,14 +3631,21 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # identifier -- the new variable is initialized from the old one below,
     # for the same empty-loop reason (a retyped shadow an empty loop never
     # stores through would otherwise read uninitialized).
-    _fl_pre_bind = {}
+    # Two str->str dicts keyed alike, NOT a dict of `(cname, ctype)` tuples: a tuple
+    # value read back through `a, b = d[k]` boxes its slots in the compiled
+    # compiler, so the cname compare below never saw the real spelling and the
+    # retype init (`_shadow3_item = _shadow1_item;`, flow/33) was never emitted.
+    _fl_pre_bind: dict = {}
+    _fl_pre_cn: dict = {}
+    _fl_pre_ct: dict = {}
     # `_as_str(var)` on the membership test too: `var in gen.var_types` on the
     # bare parameter missed in the compiled compiler, `_fl_pre_bind` stayed
     # empty and the retype init below was never emitted (flow/33: the missing
     # `_shadow3_item = _shadow1_item;`).
     if _as_str(var) in gen.var_types:
-        _fl_pre_bind[_as_str(var)] = (_as_str(gen._cname(var)),
-                                     _var_spelling(gen, var, 'int64_t'))
+        _fl_pre_bind[_as_str(var)] = True
+        _fl_pre_cn[_as_str(var)] = _as_str(gen._cname(var))
+        _fl_pre_ct[_as_str(var)] = _as_str(_var_spelling(gen, var, 'int64_t'))
     if is_tuple:
         for _lv in for_target_names(var):
             # Keyed by BOTH spellings: a starred leaf is bound as `rest`
@@ -3635,8 +3654,9 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             for _lk in (_as_str(_lv), starred_slot_name(_as_str(_lv))):
                 _lks = _as_str(_lk)
                 if _lks in gen.var_types:
-                    _fl_pre_bind[_lks] = (_as_str(gen._cname(_lks)),
-                                          _var_spelling(gen, _lks, 'int64_t'))
+                    _fl_pre_bind[_lks] = True
+                    _fl_pre_cn[_lks] = _as_str(gen._cname(_lks))
+                    _fl_pre_ct[_lks] = _as_str(_var_spelling(gen, _lks, 'int64_t'))
     elem = None if is_tuple else gen._elem_of(it_val)
     # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
     # loop whose element type nothing recorded declares its target `int64_t`
@@ -3702,8 +3722,10 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         # must ask it (`_dyn_word_locals`). `for n, r, p in
         # gimple_codegen._selfhost_syms(): f"{r} {n} ({p})"` emitted three
         # pointer decimals per forward declaration in the self-hosted compiler.
+        # Membership, not `.get(it_val) is None`: a compiled `.get()` miss is the
+        # truthy None box, so the record always looked present.
         _fl_no_slot_record = (it_val not in gen._dict_items_val_elems
-                              and gen._tuple_slot_types.get(it_val) is None
+                              and _as_str(it_val) not in gen._tuple_slot_types
                               and it_val not in gen._nested_elem_types)
         for _fli in range(len(var_names)):
             _fl_vn = _as_str(var_names[_fli])
@@ -3723,10 +3745,8 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     gen._copy(gen._cname(starred_slot_name(_fl_vn)),
                               gen._call_expr('MojoList *', 'mojo_list_new', []))
                 elif starred_slot_name(_fl_vn) in _fl_pre_bind:
-                    _pre_cn, _pre_ct = _fl_pre_bind[starred_slot_name(_fl_vn)]
-                    if _as_str(gen._cname(starred_slot_name(_fl_vn))) != _pre_cn:
-                        _emit_retype_init(gen, gen._cname(starred_slot_name(_fl_vn)),
-                                          'MojoList *', _pre_cn, _pre_ct)
+                    _fl_retype_if_moved(gen, starred_slot_name(_fl_vn), 'MojoList *',
+                                        _fl_pre_cn, _fl_pre_ct)
                 continue
             _gfl_declare_target_name(gen, shadow_name, _fl_vn, _fl_se)
             if _fl_no_slot_record and gimple_ctypes.TypeLattice.is_word(_fl_se):
@@ -3739,11 +3759,9 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     if _as_str(_nv) not in _fl_pre_vars:
                         gen._cast_into(gen._cname(_nv), 'int64_t', '0')
                     elif _as_str(_nv) in _fl_pre_bind:
-                        _pre_cn, _pre_ct = _fl_pre_bind[_as_str(_nv)]
-                        if _as_str(gen._cname(_nv)) != _pre_cn:
-                            _emit_retype_init(gen, gen._cname(_nv),
-                                              _var_spelling(gen, _nv, 'int64_t'),
-                                              _pre_cn, _pre_ct)
+                        _fl_retype_if_moved(gen, _as_str(_nv),
+                                            _as_str(_var_spelling(gen, _nv, 'int64_t')),
+                                            _fl_pre_cn, _fl_pre_ct)
             elif _fl_vn not in _fl_pre_vars:
                 gen._cast_into(gen._cname(_fl_vn),
                                _var_spelling(gen, _fl_vn, _fl_se or 'int64_t'), '0')
@@ -3752,11 +3770,9 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 # loop word in the compiled compiler, where `in` / `!=` on it compared
                 # addresses and the retype init (`_shadowN_x = _shadowM_x`) was never
                 # emitted (flow/33_mixed_type_variable).
-                _pre_cn, _pre_ct = _fl_pre_bind[_as_str(_fl_vn)]
-                if _as_str(gen._cname(_fl_vn)) != _pre_cn:
-                    _emit_retype_init(gen, gen._cname(_fl_vn),
-                                      _var_spelling(gen, _fl_vn, _fl_se or 'int64_t'),
-                                      _pre_cn, _pre_ct)
+                _fl_retype_if_moved(gen, _as_str(_fl_vn),
+                                    _as_str(_var_spelling(gen, _fl_vn, _fl_se or 'int64_t')),
+                                    _fl_pre_cn, _fl_pre_ct)
     else:
         var_names = None
         _fl_ctype = _as_str(elem) if elem is not None else elem
@@ -3854,11 +3870,9 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             gen._cast_into(gen._cname(var),
                            _var_spelling(gen, var, 'int64_t'), '0')
         elif _as_str(var) in _fl_pre_bind:
-            _pre_cn, _pre_ct = _fl_pre_bind[_as_str(var)]
-            if _as_str(gen._cname(var)) != _pre_cn:
-                _emit_retype_init(gen, gen._cname(var),
-                                  _var_spelling(gen, var, 'int64_t'),
-                                  _pre_cn, _pre_ct)
+            _fl_retype_if_moved(gen, _as_str(var),
+                                _as_str(_var_spelling(gen, var, 'int64_t')),
+                                _fl_pre_cn, _fl_pre_ct)
     len64 = gen._new_temp('int64_t')
     len_t = gen._new_temp('int64_t')
     idx_t = gen._new_temp('int64_t')
