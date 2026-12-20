@@ -7671,6 +7671,27 @@ def _list_narrowed_recursive_args(fn: N.FunctionDef) -> set:
     return out
 
 
+def _kind_key(k) -> str:
+    """A content key for one call-site kind, computed where the kind is FRESH (at the
+    point it is recorded). Elements read back out of a compiled `set` are boxed words:
+    `isinstance(k, tuple)` is False for them and a tuple hashes by address, so two equal
+    `('list', 'i')` observations counted twice and a `('list', None)` hole was never
+    recognised beside a concrete list kind (funcs_22 `windows.seq`: reference n=2, binary
+    n=3, so a unanimous slot looked conflicted and the generator was judged eligible)."""
+    if isinstance(k, tuple):
+        a: str = _cm_as_str(k[0])
+        b: str = '?'
+        if k[1]:
+            if isinstance(k[1], tuple):
+                b = '(tuple)'
+            else:
+                b = _cm_as_str(k[1])
+        return a + ':' + b
+    if not k:
+        return '?'
+    return _cm_as_str(k)
+
+
 def _merge_list_holes(kinds: set) -> set:
     """Fold a `('list', None)` observation (a list of unknown element kind,
     from `_list_narrowed_recursive_args`) into a concrete `('list', k)` that
@@ -8347,8 +8368,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                         _has_kwargs_spread = True
                     continue
                 _ek = _argkind(a, cenv)
-                slot.setdefault(pname, set()).add(
-                    ('list', _ek) if isinstance(_ek, str) else None)
+                _slot_add(gname, slot, pname,
+                          ('list', _ek) if isinstance(_ek, str) else None)
                 # Per-position element kind, for a covered `*that *args`
                 # spread at an inner call through a callable value.
                 _star_elem_kinds.setdefault((gname, pname), {}).setdefault(
@@ -8366,7 +8387,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     _has_kwargs_spread = True
                 continue
             if id(a) not in _forward_args[0]:
-                slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+                _slot_add(gname, slot, pname, _call_observation(a, cenv))
                 _cf = _container_facts_of(a, cenv)
                 if _cf is not None:
                     cslot.setdefault(pname, set()).add(_cf)
@@ -8400,10 +8421,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                             if _j == _star_pi:
                                 # The callee's own `*args` slot: the covered
                                 # elements ARE its elements, in list form.
-                                slot.setdefault(_pn, set()).add(
-                                    ('list', _k) if isinstance(_k, str) else None)
+                                _slot_add(gname, slot, _pn,
+                                          ('list', _k) if isinstance(_k, str) else None)
                             else:
-                                slot.setdefault(_pn, set()).add(_k)
+                                _slot_add(gname, slot, _pn, _k)
                 if not _ek_ok:
                     slot.setdefault(_pn, set()).add(None)
         elif _star_i >= 0:
@@ -8425,7 +8446,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         for pname, a in kw.items():
             if pname in by_name and _unannotated(by_name[pname]):
                 if id(a) not in _forward_args[0]:
-                    slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+                    _slot_add(gname, slot, pname, _call_observation(a, cenv))
                     _cf = _container_facts_of(a, cenv)
                     if _cf is not None:
                         cslot.setdefault(pname, set()).add(_cf)
@@ -8509,6 +8530,30 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
 
     # per callee: param name -> set of kinds seen (a None poisons the slot)
     seen: dict = {}
+    # callee|param -> {content key -> kind}: the keyed half of `seen` (see `_kind_key`).
+    kmaps: dict = {}
+
+    def _slot_add(gname: str, slot: dict, pname, kind) -> None:
+        """`slot.setdefault(pname, set()).add(kind)` with content-keyed dedupe, and a
+        `('list', None)` hole dropped while a concrete list kind is present."""
+        _gp: str = gname + '|' + _cm_as_str(pname)
+        if _gp not in kmaps:
+            kmaps[_gp] = {}
+        km: dict = kmaps[_gp]
+        key: str = _kind_key(kind)
+        if key in km:
+            return
+        km[key] = kind
+        concrete: bool = False
+        for _kk in km:
+            if _kk.startswith('list:') and _kk != 'list:?':
+                concrete = True
+        out: set = set()
+        for _kk in km:
+            if concrete and _kk == 'list:?':
+                continue
+            out.add(km[_kk])
+        slot[pname] = out
     # callee -> param -> {container C types observed at its call sites}, the
     # container half of `seen` (see `_CALLSITE_PARAM_CONTAINERS`). Filled by
     # the same `_visit_call`, resolved by the same `_classify`.
@@ -8545,6 +8590,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                    + list(_foreign_plain_params.keys())):
             seen[_n] = {}
             cseen[_n] = {}
+        kmaps.clear()
         _collect()
 
     # What the closure module currently being walked binds to THIS module's
