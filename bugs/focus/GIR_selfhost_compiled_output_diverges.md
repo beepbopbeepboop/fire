@@ -2197,3 +2197,72 @@ so the `skip` count was NOT measured (0 printed only because no module ran). `te
   difference: ci `Report_add (Report *, int64_t, int64_t)`, ref `(Report *, char *, int64_t)`, for `r.add("", 0)`.
   Not traced.
 **test_gimple.py (final, this tree):** `Results: 539 passed, 0 failed` (log: gir-artifacts/sh15/h1_test_gimple.log).
+
+## Status 2026-12-19 (lane gir-s3): probe divergences, second root-cause round (code landed, NOT build-verified)
+
+Evidence: `gir-artifacts/sh17/probe/*.ref|.ci` (binary built 19:36, AFTER da8ecfbae, so the gir-h1 fix was in it and was
+not the cause). Reduction harness: `gir-artifacts/s3/cmp.sh prog.mojo` (ref vs `sh17/mojo_selfhost`, each run seconds).
+Method note: a pattern's COMPILED behaviour can be tested without a self-host build: `python3 fire.py build t.mojo -o t.bin`
+(~2 min, link-mode cuda.h warning is harmless) compiles a probe program with the same codegen the compiler's own source
+goes through. Used to rule out `{p[0] for p in params}` + `x.name in names`, `for a, b, c in list_of_tuples` +
+`d.get(a, {}).get(k)`, `D.get(getattr(fn, 'name', None))` and the `_classify` set algebra: all behave as in Python, so those
+are NOT the quirk in funcs_22 / classes_30 (see Unknown below).
+
+**Landed (all Python-semantics-neutral):**
+- classes_04/36/38/39 (+ classes_30's phantom lines): the real remaining phantom `""` field source was NOT `_gmi_collect_self_reads`
+  but `_gmi_collect_self_assigns` (module_shared.py ~1764-1772): the `MultiAssignStmt` and `AugAssignStmt` arms did
+  `fn = _gmi_self_member(x); if fn is not None`, so `n += 1`, `Widget.created += 1`, `self.stock[name] -= qty` (target not
+  `self.<m>`) minted `found[""] = 'int64_t'`. Reduction: a method with a local `n += 1` (`f.mojo`) reproduces the `int64_t ;`
+  phantom exactly. Fixed with the None-test-on-the-helper-answer pattern. Same shape guarded at module_gen.py ~13121/13133
+  (`_gmi_self_member(..) == field` -> `_as_str` both sides, None checked first). Expected to flip: classes_04, 36, 38, 39 (all
+  their diff lines are the phantom), classes_30's phantom lines (its `label` line remains, see below).
+- flow_33 (`_shadow3_item = _shadow1_item;`): emit_loops.py `_gen_for_list` built `_fl_pre_bind` under `if var in gen.var_types`
+  (bare param, address-compared compiled) while the sibling `_gfd_pre_bind` already used `_as_str(var)`; the binding was never
+  recorded so `elif _as_str(var) in _fl_pre_bind` was never entered and `_emit_retype_init` never called (fresh-slot branch,
+  which uses `set(gen.var_types)`, worked). Now `_as_str(var) in gen.var_types`; the tuple-target `for _lk in (a, b)` rows
+  (boxed tuple-literal slots) also go through `_as_str` (both list and dict variants). Reduction `h.mojo` (2 loops over the same
+  list) reproduced it; ref calls `_emit_retype_init(_shadow3_item, int64_t, _shadow1_item, int64_t)`. Expected: flow_33.
+- flow_35: two coupled facts. (a) module_gen.py `_gmp_seed_box_global_names` never seeded `NOTHING`: candidates were a list of
+  `(name, rhs)` tuples read back as boxed words (`_cand[0]` missed `_seeded`/`_global_var_types`), `_gt` came from
+  `.get(_n, '') or ''`. Now parallel lists, `_as_str` names, membership+index. (b) `_gmp_may_be_none_box_rhs` /
+  `..._subscript` used `_rhs_by_name.get(..)` + `is not None` (miss = truthy box): membership+index. Symptoms in the probe:
+  toplevel store `_t15 = mojo_box_word(_t14)` (double-boxed, emit_stmts.py ~2487 `_box_global_dest and _word_bind_box`) and the
+  read compared boxes instead of `mojo_word_is_none` (emit_exprs.py ~1471 reads `_box_global_names`). Expected: flow_35 (the
+  `int` vs `int64_t` temp-type line `_t38` in the probe diff is the same call and should go with it; if it persists the
+  `_dis_none`/`_pis_none` `gen._call_expr('int', ...)` result type is being re-spelled int64_t compiled -- look there next).
+- params_32 (`only_some` epilogue): mini `l.mojo` (`return n * 10`) reproduces, `return 10` and `return n` do not, so the break
+  is the `BinaryOp` arm of `value_class_of` (emit_infra.py): `_op in _PV_SCALAR_BINOPS`, a module-level ALIAS of
+  `infra_infer.SCALAR_ARITH_OPS` (imported frozenset global). Replaced by `infra_infer.is_scalar_arith_op(op)` (literal
+  comparison chain), the same for the sibling use in `_mixed_scalar_binding_kind` and `arith_expr_kind`; recursive class
+  results bound to `str` names before comparing. Expected: params_32 (the `mojo_repr_boxed` / `_t5 = mojo_box_none()` lines).
+  Moderate confidence: the alias read is the only untyped-global in that arm; if it persists, `param_value_class` for `n` is next.
+
+**Not closed (exact state):**
+- funcs_22 (reference refuses, binary compiles): reproduced as `q3.mojo` (`def g(x): yield x` with `g(1)` and `g("a")`).
+  In the reference the refusal is `coro._eligible` -> `_ambiguous_yielded_params` (`ok=False`, "yields ['x'], whose call sites do
+  not all pass the same statically-known type"), which then lets `_refuse_dropped_companion` print the probe's sentence. The binary
+  takes the stack-switch path (`__mgco_g_start(int64_t)`), so `_CALLSITE_PARAM_CONFLICTS['g']` is empty or the yield walk finds
+  nothing. Defensive edits landed in coro.py: table reads by membership+index on `_cm_as_str(fn.name)`, `names` built by an index
+  loop, `ident.name`/`it.name` through `_cm_as_str`. They are not proven (the compiled-pattern tests above all behaved);
+  the decisive next measurement is a `GMH`-style print of `_CALLSITE_PARAM_CONFLICTS` and `seen` after `_classify()` in the
+  binary (or `selfhost_probe.py chain`-style env trace) on `q3.mojo`: empty `seen` = the call-site scan (`_visit_call`/`_argkind`
+  of a StringLiteral vs IntLiteral) is the broken stage; non-empty `seen` with empty conflicts = `_classify`.
+- classes_30 (`Report_add(Report *, int64_t, ...)` for `r.add("food", 25)`): reduced to `v.mojo` (unannotated method param, one
+  string-literal call on a local struct). The path is module_gen.py Pass 1.3e `_collect_method_scalar_obs` (~26183): the
+  receiver is resolved through `self._inferred_var_types.get(caller_name, {}).get(recv.name)` with `caller_name` a tuple-unpack
+  loop target of `_method_caller_bodies`, then `isinstance(t, str)`; for a LOCAL receiver (`r = Report()` in main) the lookup
+  misses compiled, so `rstruct` stays None and no observation is recorded (`self.method()` forwarding is unaffected). Plan: iterate
+  `_method_caller_bodies` by index, `caller_name = _as_str(_b[0])`, and replace the `.get(..., {}).get(..)` chain by two
+  membership tests; same for the twin loops at ~27588 and ~28510. Not applied because the three compiled-pattern tests
+  (tuple unpack, `.get` chain, `isinstance(t, str)`) did not misbehave in isolation: the failing sub-expression is not yet
+  isolated, so the edit would be a guess.
+- flow_14 (`n * 2` native in the binary, `mojo_mul_word` in the reference, `result` box-stored): reduced to `w.mojo`. The binary
+  takes `_lbt_word_arith_arm` (emit_exprs.py ~11510: `_fw_evidenced_operand(n)` and `_fw_fixed_width_evidence` both true)
+  where the reference does not; `n` (`n = int(text)`) must not be fw. Suspects, in order: `v in gen._fw_temps` /
+  `_fw_store_evidence` at the assign hook (emit_stmts.py ~3240: a stale or aliased `_fw_temps` entry makes `_fw_assign_seed`
+  true and re-adds `n` to `_fw_locals`), `_fw_single_store_names`. Measure by printing `_fw_assign_seed` for `n` in the binary.
+  Output is the same for these inputs; text-only divergence.
+
+**Verification:** `compile_stdlib.py`: `PASSED: 610, FAILED: 0 (0 expected, 0 unexpected)`. `build_stdlib_dylib.py` cannot run here
+(`runtime/fire_cuda.c` needs `cuda.h`; dies before any module), so the `skip` count was not measured. `test_gimple.py`: see the
+final line: `Results: 539 passed, 0 failed`. No self-host build was started; the binary-side effects above are predictions.
