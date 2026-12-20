@@ -31,7 +31,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    py_tokenize, Parser, _as_str, _as_dict, _as_set, _as_list, _sms_key, _pair_key, _as_funcdef_node, _as_vardecl_node, _ptr_slot_in_range,
+    py_tokenize, Parser, _as_str, _as_dict, _as_set, _as_list, _sms_key, _pair_key, _as_funcdef_node, _as_ident_node, _as_vardecl_node, _ptr_slot_in_range,
     _as_int, _as_intlit_node, _as_boollit_node, _as_structdef_node, _signed_int64, _signed_int64_c_literal,
     _float_c_literal, method_receiver_kind,
 )
@@ -28326,29 +28326,50 @@ def gen_module_impl(self, stmts: list):
     _fl_changed = True
     while _fl_changed:
         _fl_changed = False
-        for _fname, _pairs in _copies.items():
-            _fnames = _fl_maybe.get(_fname)
-            if not _fnames:
+        # Keys come from `_fl_maybe` itself (real strings stored through `_as_str` by Pass
+        # 1.3d), snapshotted because the call loop below adds callees; the other tables
+        # are read BY that key and through typed locals. The old `for _fname, _pairs in
+        # _copies.items(): _fl_maybe.get(_fname)` keyed the set by a boxed tuple-unpack
+        # target, so the lookup missed, the copy `s = start` never propagated the float
+        # fact and `s += n` lowered as an integer add (funcs_27, params_20/30).
+        _fl_keys: list = []
+        for _flk in _fl_maybe:
+            _fl_keys.append(_as_str(_flk))
+        for _fname in _fl_keys:
+            if _fname not in _copies:
                 continue
+            _fnames: set = _fl_maybe[_fname]
+            _pairs: list = _copies[_fname]
             for _pk in range(len(_pairs)):
-                _t = _as_str(_pairs[_pk][0])
-                _v = _as_str(_pairs[_pk][1])
+                _pr: list = _pairs[_pk]
+                _t = _as_str(_pr[0])
+                _v = _as_str(_pr[1])
                 if _v in _fnames and _t not in _fnames:
                     _fnames.add(_t)
                     _fl_changed = True
-        for _fname, _sites in _calls.items():
-            _fnames = _fl_maybe.get(_fname)
-            if not _fnames:
+        _fl_keys2: list = []
+        for _flk2 in _fl_maybe:
+            _fl_keys2.append(_as_str(_flk2))
+        for _fname in _fl_keys2:
+            if _fname not in _calls:
                 continue
-            for _callee, _args in _sites:
+            _fnames2: set = _fl_maybe[_fname]
+            _sites: list = _calls[_fname]
+            for _si in range(len(_sites)):
+                _site: list = _sites[_si]
+                _callee = _as_str(_site[0])
+                _args: list = _site[1]
                 _pn = _params.get(_callee)
                 if not _pn or _callee not in _fn_by_name:
                     continue
-                for _i, _a in enumerate(_args):
+                for _i in range(len(_args)):
                     if _i >= len(_pn):
                         break
-                    if not (isinstance(_a, IdentExpr)
-                            and _as_str(_a.name) in _fnames):
+                    _a = _args[_i]
+                    if not isinstance(_a, IdentExpr):
+                        continue
+                    _a_id: IdentExpr = _as_ident_node(_a)
+                    if not (_as_str(_a_id.name) in _fnames2):
                         continue
                     _pnm = _as_str(_pn[_i])
                     if not _fl_forwardable(_callee, _pnm):
