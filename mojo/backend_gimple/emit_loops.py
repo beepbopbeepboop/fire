@@ -3675,7 +3675,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                               gen._call_expr('MojoList *', 'mojo_list_new', []))
                 elif starred_slot_name(_fl_vn) in _fl_pre_bind:
                     _pre_cn, _pre_ct = _fl_pre_bind[starred_slot_name(_fl_vn)]
-                    if gen._cname(starred_slot_name(_fl_vn)) != _pre_cn:
+                    if _as_str(gen._cname(starred_slot_name(_fl_vn))) != _pre_cn:
                         _emit_retype_init(gen, gen._cname(starred_slot_name(_fl_vn)),
                                           'MojoList *', _pre_cn, _pre_ct)
                 continue
@@ -3691,16 +3691,20 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                         gen._cast_into(gen._cname(_nv), 'int64_t', '0')
                     elif _as_str(_nv) in _fl_pre_bind:
                         _pre_cn, _pre_ct = _fl_pre_bind[_as_str(_nv)]
-                        if gen._cname(_nv) != _pre_cn:
+                        if _as_str(gen._cname(_nv)) != _pre_cn:
                             _emit_retype_init(gen, gen._cname(_nv),
                                               _var_spelling(gen, _nv, 'int64_t'),
                                               _pre_cn, _pre_ct)
             elif _fl_vn not in _fl_pre_vars:
                 gen._cast_into(gen._cname(_fl_vn),
                                _var_spelling(gen, _fl_vn, _fl_se or 'int64_t'), '0')
-            elif _fl_vn in _fl_pre_bind:
-                _pre_cn, _pre_ct = _fl_pre_bind[_fl_vn]
-                if gen._cname(_fl_vn) != _pre_cn:
+            elif _as_str(_fl_vn) in _fl_pre_bind:
+                # `_as_str` on the key AND the compared spelling: `_fl_vn` is an untyped
+                # loop word in the compiled compiler, where `in` / `!=` on it compared
+                # addresses and the retype init (`_shadowN_x = _shadowM_x`) was never
+                # emitted (flow/33_mixed_type_variable).
+                _pre_cn, _pre_ct = _fl_pre_bind[_as_str(_fl_vn)]
+                if _as_str(gen._cname(_fl_vn)) != _pre_cn:
                     _emit_retype_init(gen, gen._cname(_fl_vn),
                                       _var_spelling(gen, _fl_vn, _fl_se or 'int64_t'),
                                       _pre_cn, _pre_ct)
@@ -3802,7 +3806,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                            _var_spelling(gen, var, 'int64_t'), '0')
         elif _as_str(var) in _fl_pre_bind:
             _pre_cn, _pre_ct = _fl_pre_bind[_as_str(var)]
-            if gen._cname(var) != _pre_cn:
+            if _as_str(gen._cname(var)) != _pre_cn:
                 _emit_retype_init(gen, gen._cname(var),
                                   _var_spelling(gen, var, 'int64_t'),
                                   _pre_cn, _pre_ct)
@@ -4728,14 +4732,14 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     gen._cast_into(_cn, _ct, '0')
             elif _vn0 in _gfd_pre_bind:
                 _pre_cn, _pre_ct = _gfd_pre_bind[_vn0]
-                if _cn != _pre_cn:
+                if _as_str(_cn) != _pre_cn:
                     _emit_retype_init(gen, _cn, _ct, _pre_cn, _pre_ct)
     elif _as_str(var) not in _gfd_pre_vars:
         gen._cast_into(gen._cname(var),
                        _var_spelling(gen, var, 'int64_t'), '0')
     elif _as_str(var) in _gfd_pre_bind:
         _pre_cn, _pre_ct = _gfd_pre_bind[_as_str(var)]
-        if gen._cname(var) != _pre_cn:
+        if _as_str(gen._cname(var)) != _pre_cn:
             _emit_retype_init(gen, gen._cname(var),
                               _var_spelling(gen, var, 'int64_t'),
                               _pre_cn, _pre_ct)

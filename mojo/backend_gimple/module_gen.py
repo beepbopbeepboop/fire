@@ -4470,7 +4470,7 @@ def _emit_reflection_dispatch(self, parts):
                 else:
                     _callargs = _cast
                 _taglit = str(_struct_type_id(_vc))
-                if _vk is None:
+                if _vk < 0:
                     # Ordinary method: return its value. Boxed word types
                     # (MojoBoundMethod *, MojoGenerator *, MojoAsync *,
                     # MojoTStrTemplate *) are passed as int64_t words in the
@@ -10328,12 +10328,16 @@ def _gmp_class_attr_reader_arms(self) -> list[str]:
     _dict_setters: list = []        # parallel: setter C text per struct
     for _wn, _wa, _wm, _wt, _wf in (getattr(self, '_class_attr_words', None) or []):
         _wn = _as_str(_wn)
-        if _wf is not None:
+        # `_wf` is '' (not None) when the attribute is no float literal: a None stored in this
+        # 5-tuple is the erased word 0 once compiled, so `is not None` was true for every
+        # row and every class attribute read as `mojo_box_from_double(0)`.
+        _wf_s: str = _as_str(_wf)
+        if _wf_s:
             # `_wf` is `_float_c_literal`'s C spelling, already a valid
             # `double` expression (decimal point, exponent, or INFINITY/NAN) —
             # no suffixing needed here.
-            _wexpr = f'mojo_box_from_double({_wf})'
-            _setter = f'mojo_dict_set_double(_cd, "{_c_escape(_as_str(_wa))}", {_wf}); '
+            _wexpr = f'mojo_box_from_double({_wf_s})'
+            _setter = f'mojo_dict_set_double(_cd, "{_c_escape(_as_str(_wa))}", {_wf_s}); '
         elif gimple_ctypes.TypeLattice.is_word(_wt):
             _wexpr = _wm
             _setter = f'mojo_dict_set_int(_cd, "{_c_escape(_as_str(_wa))}", {_wm}); '
@@ -10639,7 +10643,7 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                         class_attr_words.append(
                             (s.name, aname, mangled, ctype,
                              _as_str(_float_c_literal(_as_floatlit_node(v).value))
-                             if isinstance(v, FloatLiteral) else None))
+                             if isinstance(v, FloatLiteral) else ''))
                         break
 
 

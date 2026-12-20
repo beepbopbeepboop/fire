@@ -13297,6 +13297,13 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         if _c not in (gen.struct_field_types or {}):
             continue
         _api = (gen._generator_method_api or {}).get((_c, method))
+        # The generator vkind of this case; -1 = "not a generator trampoline". An int
+        # sentinel, NOT None: this tuple field is read through an untyped unpack
+        # (`module_gen.py`'s virtual-dispatch emitter), where a stored None is the erased
+        # word 0 and `is None` is false, so every ordinary override was wrapped in
+        # `mojo_gen_note_a3(...)`. 0 is a real kind (an int64_t word), so truthiness
+        # cannot stand in for the test either.
+        _vk: int = -1
         if _api is not None:
             # Compiled generator: the trampoline returns a MojoGenerator *
             # handle boxed to an int64_t word — only admissible when the
@@ -13312,9 +13319,10 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             if not gimple_ctypes.TypeLattice.is_word(base_ret):
                 continue
             _vkt = {'int64_t': 0, '_Bool': 1, 'double': 2, 'char *': 3}
-            _vk = _vkt.get(_gmm_as_str(_api.get('value_ctype') or ''))
-            if _vk is None:
+            _vk_key: str = _gmm_as_str(_api.get('value_ctype') or '')
+            if _vk_key not in _vkt:
                 continue
+            _vk = _vkt[_vk_key]
             _callee = _gmm_as_str(_api['base']) + '_start'
             _p = (gen.func_param_types or {}).get(_callee)
             _ret = 'int64_t'
@@ -13345,7 +13353,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         for _px in _p:
             _cpts.append(_gmm_as_str(_px))
         cases.append((_c, _callee, _gmm_as_str(_p[0]),
-                      _vk if _api is not None else None, _cpts))
+                      _vk, _cpts))
     if not cases:
         return []
     helpers = getattr(gen, '_virt_dispatch_helpers', None)

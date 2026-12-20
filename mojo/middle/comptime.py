@@ -85,7 +85,7 @@ ComptimeVarStmt = _fc.ComptimeVarStmt
 # fire_compiler._as_comptimevar_node exists: a field read straight off a
 # boxed value lowers to runtime dispatch, which does not reliably carry this
 # struct (it turned `s.target` into the pointer's decimal address elsewhere).
-from fire_compiler import _as_comptimevar_node
+from fire_compiler import _as_comptimevar_node, _as_str
 
 # Most elements a folded list comprehension may produce. Past this the value is
 # not folded (None), so the comptime-for it feeds falls back to the runtime
@@ -1655,7 +1655,7 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
                 # A typed `str` view: `ord` of the untyped fold result lowered
                 # to a call on the boxed word and folded `ord("a") + 25` to 26
                 # on the self-hosted path (strings/32_ord_chr_iterate).
-                _os: str = _ov
+                _os: str = _as_str(_ov)
                 if len(_os) == 1:
                     _oc: int = ord(_os)
                     return _oc
