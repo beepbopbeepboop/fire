@@ -2089,3 +2089,53 @@ two new switches below):
    the `FunctionDef` typedef may still be needed by the preamble, keep only what a probe proves necessary.
 4. Rebuild (`SELFHOST_PROBE_KEEP=1 FIRE_KEEP_BUILD_SCRATCH=1 python3 tools/memslot.py --gb 30 --minutes 240 -- python3
    tools/selfhost_probe.py build <abs out_dir>`), then `probe <dir> corpus pydiff:N` and record the count against 124/314.
+
+## Status 2026-12-19 (lane gir-h1): probe divergences, first root cause landed (classes_04/36/38/39)
+
+**Landed (module_gen.py `_gmi_collect_self_reads`, ~4913):** the None test is now on the helper's own answer
+(`_sm = _gmi_self_member(node)`; `if _sm is None: continue`), and the name is bound as a str AFTER it
+(`fn = _as_str(_sm)`). Python semantics are unchanged.
+
+**Root cause.** `_gmi_self_member` (mojo/middle/module_shared.py:1865) answers `str` for `self.<m>` and `None` for every
+other MemberExpr (`self.entries.append`, `Widget.created`, `self.stock.get`). The collector bound the result straight to
+`fn`, which the compiled path typed as an int word, so `fn is not None` lowered to
+`mojo_box_word(fn) != mojo_box_word(mojo_box_none())` (the int-word arm of `_lower_binary_tail`, emit_exprs.py ~9620-9680).
+The erased 0 compares "not None", so the NULL key went into `found` and `_reads`, and the minted field came out named `""`:
+the phantom `int64_t ;` + `__mojo_present` member, its getattr/setattr/fieldnames lines. Evidence:
+`gir-artifacts/sh15/gmi_reads_selfhost.c` (bb_18-bb_25, the `_t69`/`_t70`/`_t71` box compare) vs
+`gmi_reads_ref.c`. The reference C carries the same lowering, so the bug is in the emitted semantics of this
+function, and the fix is at the source.
+
+**Expected to clear** (diffs were entirely phantom-field lines): classes_04, classes_36, classes_38, classes_39.
+This is a prediction, not a measurement: no self-host build was run (owner's call). The owner's probe recount
+is the confirmation.
+
+**Not explained:** why only 5 probe programs mint the `""` field (classes_04/30/36/38/39). classes_11 has the same
+`self.items.append(...)` shape and no phantom. The NULL key reaches `found` for every such class, so the filter after
+it (`already`, `_class_attrs`, `_inh_method_names`, struct_field_types) decides, and I did not trace that filter.
+
+**Verification:** `compile_stdlib.py`: `FAILED: 0 (0 expected, 0 unexpected)`. `build_stdlib_dylib.py` cannot run on
+this machine: it dies in the runtime unit `runtime/fire_cuda.c` (`cuda.h` absent) before any stdlib module compiles,
+so the `skip` count was NOT measured (0 printed only because no module ran). `test_gimple.py`: see the final line below.
+
+**Not fixed, with what was found (each still an open root cause):**
+- **flow_35 (real output divergence).** `NOTHING is None` on a module global `NOTHING = None`: ref
+  `_t38 = mojo_word_is_none(_t36); _t39 = _t38 != 0`, ci `_t38 = mojo_box_word(_t37); _t39 = _t36 == _t38`. The ci form
+  answers False for the None box, so the probe prints False where CPython prints True. The global read
+  `_t36 = _root_globals.NOTHING` is identical in both, so the difference is a compile-time flag on the read temp that
+  the ref path sets and the ci path does not (`_word_may_be_box` / `_maybe_none` / `_mixed_none` in the decision
+  at emit_exprs.py ~9440-9680). No module-global None registry turned up (grep for `global_none` is empty), so the
+  flag must come from the generic word tables. Next: trace which flag the ref answers for `_t36` (instrument the ref
+  path, not the binary).
+- **params_32 (`only_some` fall-off).** ci drops the implicit `return None` epilogue. Emit side: emit_funcs.py ~7554
+  requires `_nid(node.body) in gen._mixed_return_bodies`. Classifier side: module_gen.py ~21938 adds it only when
+  `_has_scalar` holds, and `_arm_is_scalar` (module_gen.py ~21723) must accept `n * 10`. The call site also differs:
+  ref `mojo_repr_boxed`, ci `mojo_cstr_or_int_str`, so ci classifies the return slot as str-or-int, not mixed.
+  Not traced beyond that.
+- **flow_14 (try/else).** `result = n * 2` after `n = int(text)` in a try body: ref `mojo_mul_word(n, _t50)`, ci
+  `n * _t50` then `mojo_box_int`. The ref treats `n` as an untyped word and ci infers int64. Output is the same for
+  these inputs, so this is text divergence only. Not traced.
+- **classes_30 (not on the list).** Its phantom lines match the classes_04 family, but it also has a param typing
+  difference: ci `Report_add (Report *, int64_t, int64_t)`, ref `(Report *, char *, int64_t)`, for `r.add("", 0)`.
+  Not traced.
+**test_gimple.py (final, this tree):** `Results: 539 passed, 0 failed` (log: gir-artifacts/sh15/h1_test_gimple.log).
