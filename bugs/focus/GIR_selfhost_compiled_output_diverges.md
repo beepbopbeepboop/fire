@@ -2659,3 +2659,51 @@ thing to compare). Python outputs of every touched probe were checked byte-ident
 (`_mojo_repr_list` etc. kept alive) are the classes_09/11/12 family and should vanish with fix 1 if the extend path was what referenced them.
 
 Method and compiled-compiler quirk list: `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`; helpers `tools/selfhost_cdiff.py`, `tools/selfhost_gate_trace.py`.
+
+## Status 2026-12-20: where we are (311 of 314 identical; 2 open)
+
+**Measured** with `tools/selfhost_probe.py probe <dir> corpus pydiff:314` on binaries built from master `225e27767` (probe
+`a1b1`/`sh42`): **311 identical, 2 DIFFERENT, 1 refused, 0 crashes.** The corpus stood at 124 identical when this lane resumed.
+`compile_stdlib.py` ends `FAILED: 0 (0 expected, 0 unexpected)` after every change below. The `refused` row is
+`params_41_mutable_default_beside_module_global`: the reference refuses it and the binary refuses it too (correct).
+
+### What works (landed on master, probe-verified)
+- The root causes behind most of the 187 programs fixed since 124: identity-view helpers (`_as_str`, ...) no longer make callers box
+  forwarded arguments (`infra_infer.forwarded_param_names`); `type_spelling_of` instead of module-attribute `isinstance` for `Type`;
+  typed node views (`_as_structdef_node`, `_as_funcdef_node`, `_as_lambda_node`, `_as_callexpr_node`, `_as_ident_node`) for untyped
+  handle `.attr` reads; typed locals for untyped dict-of-dict walks in `coro._classify`; the `None`-hole split (`has_none` + hole-free
+  set) in `_classify`; `_visit_call` entry (a call through a function value does not pad defaults); `_is_float_param_op` /
+  `is_fold_unary_op` plain comparisons for module-level tuples; the float-possible copy propagation (`_fl_propagate_copies`, own function
+  with fresh typed locals; the in-place loop had inherited `_t/_v/_pairs` from the str loop and read the copy source as `set()`); typed
+  `FunctionDef.params` tuple unpack for `*args` detection (params_20/30); `_eval_const_int_flagged` passing `strict=1` so the `*`/`**`
+  overflow guards run (min_big_int_bitwise); `ret.pub` through `_elem_of` (classes_09).
+- Tooling: `doc/SELFHOST_DIVERGENCE_WORKFLOW.md` (the loop and the compiled-compiler quirk list), `tools/selfhost_cdiff.py`,
+  `tools/selfhost_gate_trace.py`.
+
+### What does not work yet
+1. **classes_12_linked_list_nodes (123 diff lines).** `LinkedList_last_value`: the reference lowers `cur.next is not None` through the
+   both-conventions arm (refs-none and maybe-none); the binary takes the kind-only `mojo_word_is_none` arm. Measured (T8 trace): for
+   `Node___init__/next_node` the Python side's `param_value_class` reads `n_obs=3 in=True bits=1` and answers `refs`; the binary answers
+   `unknown` (`word_param_obs pvc=unknown`), and for `ll.head` `member_arm` reads `decided=False` where the reference has True. Fixes tried
+   that did NOT move it (each probed): `_lme_struct_field` cache as membership facts; `_PV_REFS/_PV_SCALAR/_PV_UNKNOWN/_PV_SEP` as functions;
+   typed str locals in the class loop; `member_word_none_param_obs` reading stores by index. Next: read the `T9 pvc` / `T9 cls` lines
+   (agent build `a1b4`) to see which input of `param_value_class` differs (the observation count, the key lookup, or the bits).
+2. **funcs_22_gen_with_args (3,475 diff lines).** The reference REFUSES this program ("cannot compile this program to a single .ci: it
+   uses 4 C++20-coroutine generator symbols": the generators are not stack-switch eligible); the binary compiles it. Measured (T3
+   `classify`): `windows.seq` has 2 kinds in the reference (`[p, ('list','i')]`, `resolved=2 conflicted=0`) and 3 in the binary
+   (`resolved=1 conflicted=1`). Two tuple kinds that the reference holds as one survive in the compiled set: a compiled set hashes a tuple
+   by ADDRESS, and elements read out of the set are boxed (`isinstance(k, tuple)` is False for them, so `_merge_list_holes`, my
+   content-key dedupe in `_classify` and the `T9 kindkey` trace all never ran their tuple branch). Landed-but-ineffective attempts:
+   `_merge_list_holes` by truthiness/`startswith`; tuple dedupe in `_classify`. In flight (sh44, not yet probed): `coro._slot_add` keys
+   each kind by content (`_kind_key`) AT INSERTION, where the value is fresh, and drops the `('list', None)` hole while a concrete list kind
+   is present; `kmaps` is cleared per `_one_pass`.
+
+### Not done / unverified
+- `make gate`, `make bootstrap` and the byte-identity chain were NOT run (agents do not); `build_stdlib_dylib.py` cannot run on this host
+  (needs `cuda.h`), so its `skip <module>:` count is unmeasured.
+- 128 `# TEMP-TRACE` lines (env-gated `GIR_TRACE_T1..T9`, no-ops by default) are still in `mojo/`; remove them when the two programs above
+  close. The `29b3a817b` preamble hack (`module_gen.py` ~`use_ok`) is redundant and still to be deleted and proven with a rebuild.
+- The ~190 `for a, b in d.items()` tuple-unpack loops in `coro.py`/`module_gen.py` have only been fixed where a divergence showed; the
+  untyped dict-of-dict shape is the one that fails.
+
+Delete this doc in the commit that closes classes_12 and funcs_22 (then `python3 tools/dangling_doc_refs.py --ratchet`).
