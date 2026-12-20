@@ -2018,6 +2018,20 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-19 (lane gir-r2), part 4: corpus 283/314 (282 identical + 1 refused)
+
+Build `gir-artifacts/sh18` (all of gir-s2 + gir-s3 merged), probe `logs/probe18.log`. 274 -> **283**.
+Flipped: classes_04/07/29/30/32/36/38/39 (method scalar-obs `_ann_absent` in `_apply_method_scalar_obs`; phantom `""` field was
+`_gmi_collect_self_assigns` in module_shared.py, NOT the collect-self-reads site), params_32, flow_09 family.
+**gir-s2's second fix (emit_loops canon-words, `_canon_names`/`_canon_temps`) did NOT flip its predicted list** (funcs_04/07/32/34,
+params_11/14/19/20/22/27/28/30, flow_06, min_none_print, min_ptr_print all still 1100-2300 lines): the first hunk of those is
+something else; re-diff `sh18/probe/<prog>.ref` vs `.ci` from scratch and read the FIRST hunk only. Also not flipped: flow_33
+(5 lines), flow_35 (21), funcs_22 (refusal), classes_09/11/12/25/28 (first hunks: extra `_mojo_dispatch_repr` /
+`_mojo_at_int64_t` statics), funcs_24/flow_30 (`__mgco___genexp_0_value` return type), flow_19/params_33/min_big_int_bitwise
+(temp decl types), flow_14, funcs_27, params_20, params_30, flow_24 (BAD-UTF8 output).
+**31 DIFFERENT remain**, all rc=0. Method for the next round: for each, `diff .ref .ci | grep -v '#line' | head -30` (first hunk only),
+group by first-hunk text, fix the shared root cause; no program needs a crash fix any more.
+
 ## Status 2026-12-19 (lane gir-r2), part 3: corpus 274/314 (273 identical + 1 refused); generator crashes gone
 
 Build `gir-artifacts/sh17` (rc 0), probe `logs/probe17.log`. Progression this day: 124 -> 219 (build green) -> 264 (`_var_spelling`
