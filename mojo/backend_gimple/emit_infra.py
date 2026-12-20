@@ -7101,6 +7101,9 @@ def param_value_class(gen, func_name, param_name) -> str:
     bits: int = 0
     if _pvk in obs:
         bits = _as_int(obs[_pvk])
+    if os.environ.get('GIR_TRACE_T9') and 'Node' in _as_str(func_name):  # TEMP-TRACE
+        _t6w('T9 pvc key=' + _as_str(func_name) + '/' + _as_str(param_name) + ' n_obs=' + str(len(obs))
+             + ' in=' + str(_pvk in obs) + ' bits=' + str(bits) + ' refs=' + str(_pv_refs()))
     if bits == _pv_refs():
         return 'refs'
     if bits == _pv_scalar():
