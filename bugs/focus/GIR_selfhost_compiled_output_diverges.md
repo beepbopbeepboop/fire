@@ -2018,6 +2018,21 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-19 (lane gir-r2), part 3: corpus 274/314 (273 identical + 1 refused); generator crashes gone
+
+Build `gir-artifacts/sh17` (rc 0), probe `logs/probe17.log`. Progression this day: 124 -> 219 (build green) -> 264 (`_var_spelling`
+for loop-target init `()0`) -> 270 (vkind sentinel, `ord` fold, retype-init `_as_str`, class-attr `_wf`) -> **274** (agent gir-s1:
+unannotated-param annotations via `_cm_as_str` in coro `_eligible` so generators stay on the stack-switch path; `_as_ex` in
+`cpp_core._cpp_assign_line`; `_Scan._node` binds a starred unpack target).
+Fixed: funcs_19/20/21 (identical), containers_23 (identical), strings_32, classes_08/18/19/20/40, flow_09 and ~30 loop-target programs.
+**Still DIFFERENT (40):** funcs_22_gen_with_args (3475 lines: the reference REFUSES it, the binary now compiles it -- match the
+refusal sentence in `classify`'s terms or make both compile); the agent gir-h1 phantom-field fix (`_gmi_collect_self_reads`) is
+landed but did NOT shrink classes_04/36/38/39 (still 18/36/18/18 lines) -- its prediction was wrong, re-diff those four from
+`sh17/probe` first; flow_33 (d5, `_shadow3_item = _shadow1_item` retype init still missing: not `_as_str` of the compare, find
+which branch of `_gfl_declare_target_name` mints the shadow); flow_35 (`NOTHING is None` -> box compare, ref uses
+`mojo_word_is_none`), params_32 (implicit `return None` epilogue dropped), flow_14, classes_30 (`label` param `int64_t`);
+and the large (>400-line) programs, almost all one shared first hunk -- diff `.ref` vs `.ci` of classes_07 first.
+
 ## Status 2026-12-19 (lane gir-r2), part 2: the self-host build is GREEN again; corpus 219/314 (was 124/314)
 
 **Result (build `gir-artifacts/sh14`, rc 0, peak 18.2 GB; `probe sh14 corpus pydiff:314`):** 218 identical + 1 refused = 219 of
