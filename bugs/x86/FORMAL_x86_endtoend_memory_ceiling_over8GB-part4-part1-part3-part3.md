@@ -364,24 +364,3 @@ still loads, which is all a light worker can show without the heavy run.
   these quick tests (no code changed), and no gate/bootstrap/
   native/full-check run was made.
 - CONTROL-STATUS: PARTIAL
-
-- 2026-12-19, step 1 (heartbeat decision) landed on this Linux ELF
-  host: master carries the chain-priced `maxHeartbeats` in
-  `formal/x86_64_endtoend_test.py` (budget
-  `_HEARTBEAT_LIMIT * (ceil(emitted steps / 16) + 2)`, flat below one
-  unit), superseding `87a3cff1a`'s scoped table.
-  `test_formal_x86_endtoend_heartbeat_chunks.py` is green (5 text
-  tests + the Lean flat/priced pair on `ifonly` at 40,000 units).
-  Re-probed texts differ from the 2026-12-14 figures as expected:
-  `wide_expr` 405806 chars sha256
-  `54dc9c2d858b20e7a9c58a7f81f8b7e19a06581d5b7d51e264dd2bf5a16081ea`
-  (not byte-identical to the pre-heartbeat 408831, because the ELF
-  GOT-call leaf arms and the priced budget line change the emission)
-  and `list_literal_index` 306165 chars sha256
-  `34ab8aa720b4bb56496354ef50bc0904cce0cce22ae298929f4429d775042c12`.
-  The cost baseline (`test_formal_x86_endtoend_hval_cost_baseline.py`)
-  is 2/2 OK with per-host-format image pins.
-  NOT DONE: the fresh `wide_expr` measurement (step 2, integrator
-  alone); the FIT/GAP/REFUSED classification and part 1 entry (step
-  3); the post-entry corpus verdict (step 4); any marker edit (step
-  5).  Doc stays open.

@@ -680,7 +680,7 @@ MEASURED_PEAK_GB = {
     # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
-    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 408833 / list 308163, Linux ELF 405806 / 306165 with the priced maxHeartbeats line); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
+    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s, green with current pins (wide 408831, list 308162); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -4107,13 +4107,9 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             'since 2026-10-05), and list_literal_index is killed at the '
             '1500 s `PROOF_WALL_S` bound: its 2026-12-11 whole-file '
             'measurement (post-`hcnt{k}` fix) elaborates past hval40/60/86 '
-            'and then exhausted the flat maxHeartbeats 20000000 at step 89 '
-            'of 98 (refused, ~4065 s, 4813 MB peak); the emitter now prices '
-            'the command budget from the emitted chain (98 steps -> 7 units '
-            '-> 180000000, `test_formal_x86_endtoend_heartbeat_chunks.py`), '
-            'while the whole-file returncode 0 record on that text is still '
-            'pending an alone measurement, so the stem fails the corpus under '
-            'the wall bound regardless of its -M ceiling -- '
+            'and then exhausts the cumulative maxHeartbeats budget at step '
+            '89 of 98 (refused, ~4065 s, 4813 MB peak), so the stem fails '
+            'the corpus under the wall bound regardless of its -M ceiling -- '
             'see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
             'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
@@ -4123,12 +4119,10 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. No expect= marker: both pins are current and host-format-aware
-# (Mach-O: wide_expr 408833 chars, list_literal_index 308163; Linux ELF:
-# 405806 / 306165; all structural fields identical, e.g. 194
-# `x86_eff_addr`) and the driver is green under them, so a pass here is a
-# pass rather than an expected failure to be absorbed. `tiny` from a
-# measurement: memcap peak
+# describes. No expect= marker: both pins are current (wide_expr 408831
+# chars / 194 `x86_eff_addr`, list_literal_index 308162 chars) and the
+# driver is green under those pins, so a pass here is a pass rather than an
+# expected failure to be absorbed. `tiny` from a measurement: memcap peak
 # 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
 # MEASURED_PEAK_GB row for this job).
 test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseline.py'],

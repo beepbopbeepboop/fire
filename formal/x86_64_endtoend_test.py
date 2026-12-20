@@ -2903,14 +2903,6 @@ def _tree(code, info, shapes):
             node.cond = dec
             node.kids = [kid]
             return done(node, abs_, after)
-        if form == "jmp_rm64":
-            # `FF /4` RIP-relative: the ELF twin of a jump through a stub, whose
-            # target is a GOT slot the linker fills. Nothing here can decode
-            # that destination, and a jump that leaves the image is the same
-            # answer as `jmp_rel32` out of it: the run reaches the jump.
-            node = _Node(insn, form, raw, addr, "leaves", state, addr)
-            node.kids = []
-            return done(node, abs_, after)
         if form in ("jmp_rel32", "jmp_rel8"):
             off = (int.from_bytes(raw[1:5], "little", signed=True)
                    if form == "jmp_rel32"
@@ -2940,22 +2932,6 @@ def _tree(code, info, shapes):
             node.kids = [build(target, None, after, depth + 1, seen, rets,
                                jumped=True)]
             return None if node.kids[0] is None else done(node, abs_, after)
-        if form == "call_rm64":
-            # **The ELF extern call is the same LEAF the Mach-O stub call is.**
-            # Mach-O emits `call_rel32` to a `__TEXT,__stubs` trampoline and
-            # `info["extern_calls"]` lists that address; ELF has no stub section
-            # (`formal/x86_64.py::emit_extern_call_got`), so the same call is
-            # `call [rip+disp32]` through a GOT slot, which the decoder names
-            # `call_rm64`. Its target is a link-time slot outside the image, so
-            # the run reaches the call and stops there (see the `call_rel32`
-            # leaf arm below for why the halt is the call's own address). The
-            # trap blocks' two calls (the diagnostic's `write` and the `exit`)
-            # are this form on ELF, so without this arm every overflow trap arm
-            # walked THROUGH the call into the success path and exploded the
-            # tree into one path per branch combination.
-            node = _Node(insn, form, raw, addr, "leaves", state, addr)
-            node.kids = []
-            return done(node, abs_, after)
         if form == "call_rel32":
             # **A CALL THAT LEAVES THE IMAGE IS A LEAF**, and which call that is
             # in practice is the guard's: the stack-floor guard's `exit` goes to a
@@ -3322,10 +3298,6 @@ def _reads_of(succ):
     own reading and the one `x86_step_movsx_r64_r8` takes.
     """
     out = set()
-    if not succ:
-        # A leaf form with no step lemma (`_succ_of` returns None for it): no
-        # successor means no reads to close over.
-        return out
     for m in _GET_REG_RE.finditer(succ):
         base, bit, rex = m.group(1), m.group(2), m.group(3)
         if bit:
@@ -3864,84 +3836,18 @@ def _concrete_read(hs_path, rex=(), keep_facts=(), hmem_path=(), mem_path=()):
             "  try (first | native_decide | decide)"]
 
 
-#: The heartbeat budget of ONE unit of emitted steps, in the USER unit
-#: `set_option maxHeartbeats` takes (Lean multiplies it by 1000 for the counter
-#: it checks).  20,000,000 is the value the generated files have carried since
-#: the generated step types were inferred, and `list_literal_index` exhausted it
-#: at step 89 of 98 when the whole chain shared it: a step costs about 225,000
-#: user units on that measurement, so 16 steps cost ~3.6M of the 20M.
-#: See `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`.
-_HEARTBEAT_LIMIT = 20000000
-
-#: Steps one `_HEARTBEAT_LIMIT` of budget is priced against.  `maxHeartbeats` is
-#: a PER-COMMAND budget and the generated `terminates` theorem is ONE command
-#: carrying every step of every path, so the counter it has to cover is the SUM
-#: over the chain.  The file's own budget is therefore priced from the emitted
-#: step count (see `_header`'s `budget`), and 16 is the unit that keeps one
-#: unit's price at the same order as the single-step `simp`s the other proofs
-#: pay for.
-#:
-#: **A per-chunk RESET does not work, and that is measured, not assumed.**  The
-#: first version of this fix wrapped every 16 steps in a `fresh_heartbeats`
-#: tactic (`Lean.withCurrHeartbeats` around a `tacticSeq`).  A `tacticSeq`
-#: argument is GREEDY: it is the rest of the current block, so an opener at
-#: column C swallows every later tactic at C or deeper and the regions NEST.
-#: `Core.checkMaxHeartbeatsCore` compares `IO.getNumHeartbeats` against
-#: `ctx.initHeartbeats`, which a nested region replaces only for its own body,
-#: so the OUTERMOST region still pays for everything inside it.  Measured on the
-#: emitted `ifonly` text with that fix: five `REGION-START` messages before the
-#: first `REGION-END`, and `subscript_var` with a 1,500,000-unit region budget
-#: (and a huge command budget) still times out at its last step.  The only
-#: lever that bounds a per-command budget without restructuring the theorem into
-#: separate commands is therefore to PRICE the command's budget from the chain
-#: it carries, which is what this constant and `_HEARTBEAT_LIMIT` do.
-_HEARTBEAT_CHUNK = 16
-
-
-def _header(code, insns, base, steps, heartbeat_chunk=0,
-            heartbeat_limit=None, heartbeat_steps=None):
+def _header(code, insns, base, steps):
     """The import, the code function, and every byte as a fact.
 
-    `steps` is how many step equations ONE path can carry (the tree's node
-    count, an upper bound), and it buys the `maxRecDepth` option below.
-
-    `heartbeat_chunk` and `heartbeat_limit` price the file's own heartbeat
-    budget: `heartbeat_chunk` is the number of EMITTED step equations one
-    `_HEARTBEAT_LIMIT` is priced against (0 = the flat constant: the
-    straight-line `emit` path and every chain shorter than one unit), and
-    `heartbeat_limit` is that unit's price.  `heartbeat_steps` is the number of
-    step equations the file ACTUALLY emits -- the sum over every path, since the
-    one `terminates` command carries all of them; it defaults to `steps` for the
-    callers that emit no walk.  The budget is
-    `heartbeat_limit * (units + 2)`: `maxHeartbeats` is PER COMMAND and this one
-    command carries the whole chain, so a budget that does not scale with the
-    chain is the bug this priced form replaces (`list_literal_index` died at
-    step 89 of 98 with the flat 20,000,000).  Two units of headroom cover the
-    work after the tactic block (`synthesize pending MVars`, type checking),
-    which is metered against the same command total.
+    `steps` is how many step equations the file below will introduce, and it
+    buys the second option below.
     """
-    if heartbeat_limit is None:
-        heartbeat_limit = _HEARTBEAT_LIMIT
-    if heartbeat_steps is None:
-        heartbeat_steps = steps
     # A heartbeat budget.  The `hrip` step at the end of each path is one `simp`
     # over every successor equation on that path, and on the longer ones that is
     # a real amount of work: the default budget reports "deterministic timeout"
     # and the theorem is fine.  A timeout is NOT catchable by `try`, so the
-    # `try`-guarded block below does not help here and a budget is the only
-    # lever.
-    #
-    # It is also a PER-COMMAND budget, and the one `terminates` command carries
-    # every step of the walk: the demand is the SUM over the chain, so a flat
-    # constant only moves the step at which a longer chain dies
-    # (`list_literal_index` exhausted 20,000,000 at step 89 of 98).  The budget
-    # is therefore priced from the emitted step count in units of
-    # `_HEARTBEAT_CHUNK` steps, plus two units of headroom for the work after
-    # the tactic block.  Short chains keep the flat constant byte for byte, so
-    # no record that is fresh today goes stale from this alone.
-    units = ((heartbeat_steps + heartbeat_chunk - 1) // heartbeat_chunk
-             if heartbeat_chunk else 0)
-    budget = heartbeat_limit * (units + 2) if units else heartbeat_limit
+    # `try`-guarded block below does not help here and the budget is the only
+    # lever -- hence raising it rather than guarding.
     #
     # `maxRecDepth` is the other half of the same step, and it is a LIMIT rather
     # than an allocation, so raising it costs nothing when it is not needed.  The
@@ -3957,7 +3863,7 @@ def _header(code, insns, base, steps, heartbeat_chunk=0,
     # so the image's size buys depth too, with the same floor for the short ones.
     depth = max(1000, 40 * max(steps, 1), 2 * (len(code) + 1))
     out = ["import X86\n",
-           "set_option maxHeartbeats %d\n" % budget,
+           "set_option maxHeartbeats 20000000\n",
            "set_option maxRecDepth %d\n" % depth,
            # The closing read's `simp only` set names every REX decoding the
            # body's bytes can call for and every wrapper the successor table
@@ -4012,18 +3918,6 @@ def _header(code, insns, base, steps, heartbeat_chunk=0,
     return out
 
 
-#: Forms the path tree treats as a LEAF with no step equation, and which
-#: therefore need no `_FORMS`/`_SUCCS` row: an ELF extern call or jump through
-#: the GOT (`FF /2`, `FF /4` RIP-relative). On Mach-O the same extern call is a
-#: `call_rel32` to a `__TEXT,__stubs` trampoline, which is a form with a lemma;
-#: on ELF there is no stub section (`formal/x86_64.py::emit_extern_call_got`)
-#: and the decoder names the instruction `call_rm64`. Its target is a link-time
-#: GOT slot outside the image, so the run reaches the call and stops there —
-#: the `leaves` arm of `_tree` — and `_resolve` never builds a step for it.
-#: `_plan`'s eager missing-form check must skip these for the same reason.
-_LEAF_FORMS = frozenset(("call_rm64", "jmp_rm64"))
-
-
 def _plan(path):
     """`(code, info, insns, shapes)` for one source file."""
     r = B.compile_formal(path, prove=False, check=False, arch="x86_64")
@@ -4032,7 +3926,7 @@ def _plan(path):
     if insns is None:
         raise ValueError("body does not decode")
     shapes = _shapes(code, insns)
-    missing = sorted({f for _, f, _ in shapes} - set(_FORMS) - _LEAF_FORMS)
+    missing = sorted({f for _, f, _ in shapes} - set(_FORMS))
     if missing:
         raise ValueError("no step lemma wired for: " + ", ".join(missing))
     return code, info, insns, shapes
@@ -4266,8 +4160,7 @@ CHAIN_BLOCK = {"wide_expr": 16}
 SIMP_HOIST = frozenset({"wide_expr"})
 
 
-def emit_terminates(path, chain_block=None, simp_hoist=None,
-                    heartbeat_chunk=None, heartbeat_limit=None):
+def emit_terminates(path, chain_block=None, simp_hoist=None):
     """For EVERY input, the model runs this image to the exit pc.
 
     This is the theorem that scales.  `emit` states the value left in `rax`,
@@ -4283,14 +4176,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
     the condition -- which is what `by_cases` does.  The case hypothesis then
     joins the `simp` sets, so a step after a fork resolves its `rip` from the
     branch's own successor equation.
-
-    `heartbeat_chunk` is the number of emitted steps one `_HEARTBEAT_LIMIT` of
-    the file's budget is priced against; None takes the default rule (priced
-    for a chain at least `_HEARTBEAT_CHUNK` steps long, flat below it) and 0
-    disables the pricing, which is the pre-fix text.  `heartbeat_limit` is the
-    price of one unit, None for `_HEARTBEAT_LIMIT`; both are testable knobs in
-    the same way `chain_block` is, so a regression test can force a budget
-    small enough that the flat form provably fails.
     """
     stem = os.path.splitext(os.path.basename(path))[0]
     if chain_block is None:
@@ -4320,15 +4205,7 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
     # path and so on the depth the closing `simp` at each `ret` will need.  Both
     # arms of a fork are counted, which over-counts; the option is a limit, so
     # over-counting only ever costs headroom nobody uses.
-    if heartbeat_chunk is None:
-        heartbeat_chunk = _HEARTBEAT_CHUNK if steps > _HEARTBEAT_CHUNK else 0
-    # `steps` is the emitted total over every path -- the one `terminates`
-    # command carries all of them, so that sum is what its budget is priced
-    # from (see `_header`'s `budget`); `_nodes(root)` still sizes `maxRecDepth`.
-    out = _header(code, insns, base, _nodes(root),
-                  heartbeat_chunk=heartbeat_chunk,
-                  heartbeat_limit=heartbeat_limit,
-                  heartbeat_steps=steps)
+    out = _header(code, insns, base, _nodes(root))
     # **The theorem is a DISJUNCTION, one disjunct per leaf of the tree.**
     #
     # It was a single claim — "the run reaches the exit pc" — and it was

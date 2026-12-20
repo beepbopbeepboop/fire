@@ -257,14 +257,3 @@ the corpus is rejected by the `-M` ceiling.
      commit, run `python3 tools/dangling_doc_refs.py --ratchet` to
      zero-new, and regenerate any index citing it. The doc stays
      open.
-
-- 2026-12-19 update: chain-priced `maxHeartbeats` landed in the emitter
-  (see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`
-  Status), and on this Linux ELF host the path tree now treats ELF
-  GOT-mediated `call_rm64` / `jmp_rm64` as leaves.  The corpus text
-  moved accordingly (`wide_recv` 362883 chars sha256
-  `3d4d5286...cee67bfd5`, `wide_expr` 405806 sha
-  `54dc9c2d...16081ea`, `list_literal_index` 306165 sha
-  `34ab8aa7...5042c12`); the macOS-derived probes in earlier Status
-  entries are historical.  No record or table entry changed; the three
-  fresh measurements remain owed and the doc stays open.

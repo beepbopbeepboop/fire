@@ -269,15 +269,3 @@ rejected by the `-M` ceiling.
      corpus verdict, never arithmetic. Memclasses move only via
      `--apply-peaks` from PASSED >= 2 s runs; never re-class
      from a per-proof or refused peak. The doc stays open.
-
-- 2026-12-19, Linux ELF host: the emitter gained chain-priced
-  `maxHeartbeats` (`bugs/x86/
-  FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` Status),
-  so both stems' texts moved from the 2026-12-14 probes quoted above:
-  on this host `wide_expr` is 405806 chars sha256 `54dc9c2d...16081ea`
-  (budget 1200000000) and `list_literal_index` 306165 chars sha256
-  `34ab8aa7...5042c12` (budget 180000000); the earlier probes
-  (408831/308162) were macOS Mach-O emissions, so the cost baseline now
-  carries per-host-format image pins.  No record, table entry or marker
-  changed: both stems remain absent from `PROOF_MEMORY_MB` and both
-  alone measurements remain owed.  The doc stays open.

@@ -90,15 +90,3 @@ measurement is committed.
   proof does not elaborate yet (heartbeat timeout), and when it does,
   re-measure and enter the stem only if the record shows `returncode` 0 AND
   `proof_ceiling_mb(peak)` is not `None`.
-
-- 2026-12-19, Linux ELF host: the heartbeat blocker is fixed in the emitter
-  by the chain-priced `maxHeartbeats` (`_HEARTBEAT_LIMIT` 20000000 *
-  (`ceil(emitted steps / 16)` + 2); 98 steps -> 180000000) and the ELF
-  GOT-call leaf arms; see
-  `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`
-  Status for the tests and the fresh text sha256 `34ab8aa7...5042c12`
-  (306165 chars, budget 180000000).  The stem's Done-when is still the
-  alone harness run: `python3 tools/measure_proof_peaks.py
-  list_literal_index` must record `returncode` 0 and its derived ceiling
-  (if not `None`) is what may enter `PROOF_MEMORY_MB`.  No record, table
-  entry or marker changed; doc stays open.
