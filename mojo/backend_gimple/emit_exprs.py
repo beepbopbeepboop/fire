@@ -8860,7 +8860,7 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
     never a C double: the operand may be an int, so the answer may be one. A
     double operand is not handled here: its answer is a double whatever the
     box holds, and the tail's double arm already gives that."""
-    if op not in ginf._FLOAT_PARAM_OPS:
+    if not ginf._is_float_param_op(op):
         return ''
     # `//` and `%` on a word that may be an INT box go through the limb
     # divmod, not the double select: `3 ** 40 % 1000` computed in a double
@@ -10360,7 +10360,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # 0.0. It is checked first, as in `_tagged_arith_select`, which answers only
     # the integer-operand case. A str operand is not numeric and is excluded:
     # `x + "!"` keeps its concatenation lowering.
-    if op in ginf._FLOAT_PARAM_OPS:
+    if ginf._is_float_param_op(op):
         if gen._word_is_tagged(lv) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_double(rt) or gimple_ctypes.TypeLattice.is_c_float(rt)):
             lv = _none_arith_guard(gen, op, lv,
                                    _none_guard_other_name(gen, right_node, _numeric_type_name(rt)), 1)

@@ -14027,14 +14027,28 @@ _FLOAT_PARAM_OPS = _FLOAT_ARITH_OPS + (_FLOAT_DIV_OP,)
 _FLOAT_ARITH_OPERAND_TYPES = ('int', 'int64_t', 'double')
 
 
+def _is_float_param_op(op: str) -> bool:
+    """`op in _FLOAT_PARAM_OPS` as plain comparisons: `in` on a module-level tuple of
+    strings is an address compare in the self-hosted compiler, so no operator was ever
+    a float-param operator there and `total(start, *nums)` lowered `s += n` as an
+    integer add (funcs_27: no `mojo_float_arith_select`)."""
+    return (op == '+' or op == '-' or op == '*' or op == '//' or op == '%'
+            or op == '/')
+
+
+def _is_float_arith_operand_type(t: str) -> bool:
+    """`t in _FLOAT_ARITH_OPERAND_TYPES`, same reason as `_is_float_param_op`."""
+    return t == 'int' or t == 'int64_t' or t == 'double'
+
+
 def _float_param_arith_applies(gen, op: str, lnode, lt: str, rnode, rt: str) -> bool:
     """Is `lnode op rnode` an arithmetic operation on a float-possible
     parameter, so `_float_param_arith` must answer it? The other operand may be
     an integer (the answer is the integer or the double one, by the box) or a
     double (the answer is always a double)."""
-    if op not in _FLOAT_PARAM_OPS:
+    if not _is_float_param_op(op):
         return False
-    if lt not in _FLOAT_ARITH_OPERAND_TYPES or rt not in _FLOAT_ARITH_OPERAND_TYPES:
+    if not _is_float_arith_operand_type(lt) or not _is_float_arith_operand_type(rt):
         return False
     return _is_may_hold_float_param(gen, lnode) or _is_may_hold_float_param(gen, rnode)
 
@@ -14069,7 +14083,7 @@ def _float_param_arith(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv
     # CONTAINER word is excluded -- it is not arithmetic -- the same exclusion
     # `_kind_arith_operand` makes, and a read of a mixed struct field holds an
     # int or the None box only.
-    if op in _FLOAT_PARAM_OPS:
+    if _is_float_param_op(op):
         if (not _lp and gen._word_may_be_box(lv)
                 and not gen._word_is_boxed_container(lv)
                 and not gen._word_is_mixed_field(lv)):
@@ -14156,7 +14170,7 @@ def _is_float_param_arith(gen, node) -> bool:
     the box and so prints `5.0` for a double box and `2` for the plain integer.
     Only the direct operand form is answered: a result bound to a name first
     (`y = x * 2`) loses the answer, as a float-possible parameter's copy does."""
-    if isinstance(node, gimple_ctypes.BinaryOp) and node.op in _FLOAT_PARAM_OPS:
+    if isinstance(node, gimple_ctypes.BinaryOp) and _is_float_param_op(node.op):
         return (_is_may_hold_float_param(gen, node.left)
                 or _is_may_hold_float_param(gen, node.right))
     return False
