@@ -2090,7 +2090,12 @@ def const_int_op(op: str, left: int, right: int):
     return v
 
 
-_INT64_LIM = 9223372036854775807
+def _i64_lim() -> int:
+    """INT64_MAX, as a function and not a module-level constant: a module-level int is
+    not reliably readable in the self-hosted compiler, and the `*`/`**` overflow guards
+    below then never declined, so the binary folded `-(2 ** 100) - 1` to a wrapped
+    garbage literal (min_big_int_bitwise, `-514547898721LL`)."""
+    return 9223372036854775807
 
 
 def _mul_within(a: int, b: int) -> bool:
@@ -2099,9 +2104,9 @@ def _mul_within(a: int, b: int) -> bool:
     box whose word is an address)?"""
     if a == 0 or b == 0:
         return True
-    if a == -_INT64_LIM - 1:
+    if a == -_i64_lim() - 1:
         return b == 1 or b == -1
-    if b == -_INT64_LIM - 1:
+    if b == -_i64_lim() - 1:
         return a == 1 or a == -1
     ma: int = a
     if ma < 0:
@@ -2109,10 +2114,10 @@ def _mul_within(a: int, b: int) -> bool:
     mb: int = b
     if mb < 0:
         mb = -mb
-    q: int = _INT64_LIM // mb
+    q: int = _i64_lim() // mb
     if ma <= q:
         return True
-    return ma == q + 1 and _INT64_LIM % mb == mb - 1
+    return ma == q + 1 and _i64_lim() % mb == mb - 1
 
 
 def _pow_within(base: int, exp: int) -> bool:
@@ -2120,7 +2125,7 @@ def _pow_within(base: int, exp: int) -> bool:
     first step past the bound, so it is exact and at most 64 steps for |base| >= 2."""
     if base == 0 or base == 1 or base == -1 or exp == 0:
         return True
-    if base == -_INT64_LIM - 1:
+    if base == -_i64_lim() - 1:
         return exp == 1
     m: int = base
     if m < 0:
@@ -2128,9 +2133,9 @@ def _pow_within(base: int, exp: int) -> bool:
     r: int = 1
     i: int = 0
     while i < exp:
-        q: int = _INT64_LIM // m
+        q: int = _i64_lim() // m
         if r > q:
-            return r == q + 1 and _INT64_LIM % m == m - 1 and i == exp - 1
+            return r == q + 1 and _i64_lim() % m == m - 1 and i == exp - 1
         r = r * m
         i += 1
     return True
