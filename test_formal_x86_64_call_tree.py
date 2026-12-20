@@ -83,6 +83,19 @@ def _call_rel32(at, target):
     return bytes([0xE8]) + struct.pack("<i", target - (at + 5))
 
 
+def _call_rm64(at, target):
+    """`FF 15 disp32` at `at`: an indirect call through the GOT slot at
+    `target` (`call qword ptr [rip + disp32]`), the ELF spelling of an
+    external call (`_emit_extern_call_got`)."""
+    return b"\xff\x15" + struct.pack("<i", target - (at + 6))
+
+
+def _jmp_rm64(at, target):
+    """`FF 25 disp32` at `at`: an indirect jump through the GOT slot at
+    `target` (`jmp qword ptr [rip + disp32]`), the ELF twin of a stub jump."""
+    return b"\xff\x25" + struct.pack("<i", target - (at + 6))
+
+
 def _cqo():
     """`48 99` -- two bytes, and a form the model steps; only its length is read."""
     return bytes([0x48, 0x99])
@@ -135,6 +148,10 @@ def _form_of(raw):
     """`(form, raw_bytes)` -- only the forms this test writes."""
     if raw[0] == 0xE8:
         return "call_rel32", raw
+    if raw[:2] == b"\xff\x15":
+        return "call_rm64", raw
+    if raw[:2] == b"\xff\x25":
+        return "jmp_rm64", raw
     if raw[0] == 0xC3:
         return "ret", raw
     if raw[0] == 0x0F and len(raw) == 6:
@@ -346,6 +363,64 @@ class TestACallThatLeavesTheImageIsALeaf(unittest.TestCase):
         self.assertIsNotNone(t)
         self.assertEqual(ET._leaf_halts(t), [BASE + 0])
         self.assertEqual(t.halt, 0)
+
+
+class TestAnELFCallThroughTheGOTIsALeaf(unittest.TestCase):
+    """The ELF spelling of a call that leaves the image is a leaf too.
+
+    Linux emits an external call as `call [rip+disp32]` through a GOT slot
+    (`call_rm64`), where Mach-O emits `call_rel32` to a `__TEXT,__stubs`
+    stub.  The target is a link-time slot outside the image, so the run
+    reaches the call and stops there -- the same leaf the `call_rel32` arm
+    describes.  Without these arms the path tree walked THROUGH the call
+    into the fall-through instruction and exploded on every trap block;
+    `_plan`'s missing-form check also has to skip them (they have no step
+    lemma to wire), which is what `_LEAF_FORMS` says.
+    """
+
+    OUTSIDE = 0x9000
+
+    def test_a_got_call_is_a_leaf_whose_halt_is_the_call(self):
+        shapes, code = _body([(0, _call_rm64(0, self.OUTSIDE))])
+        t = ET._tree(code, {"base_addr": BASE, "func_offset": BASE}, shapes)
+        self.assertIsNotNone(t)
+        self.assertEqual(t.form, "call_rm64")
+        self.assertEqual(t.kind, "leaves")
+        self.assertEqual(t.succ, BASE)
+        self.assertEqual(t.kids, [])
+        self.assertEqual(ET._leaf_halts(t), [BASE])
+        self.assertEqual(t.halt, 0)
+        self.assertNotIn("call_rm64", ET._FORMS)
+        self.assertIn("call_rm64", ET._LEAF_FORMS)
+
+    def test_a_got_jump_is_a_leaf_too(self):
+        shapes, code = _body([(0, _jmp_rm64(0, self.OUTSIDE))])
+        t = ET._tree(code, {"base_addr": BASE, "func_offset": BASE}, shapes)
+        self.assertIsNotNone(t)
+        self.assertEqual(t.form, "jmp_rm64")
+        self.assertEqual(t.kind, "leaves")
+        self.assertEqual(t.succ, BASE)
+        self.assertEqual(t.kids, [])
+        self.assertIn("jmp_rm64", ET._LEAF_FORMS)
+
+    def test_an_open_fork_to_a_got_call_keeps_the_leaf_order(self):
+        """The trap arm comes first in walk order, as it does on Mach-O."""
+        shapes, code = _body([(0, _test_rdi_rdi()),
+                              (2, _jne_rel32(2, 12)),
+                              (8, _cqo()), (10, _ret()),
+                              (12, _call_rm64(12, self.OUTSIDE))])
+        t = ET._tree(code, {"base_addr": BASE, "func_offset": BASE}, shapes)
+        self.assertIsNotNone(t)
+        self.assertEqual(ET._leaf_halts(t), [BASE + 12, None])
+        self.assertEqual(ET._reads_of(None), set(),
+                         "a leaf with no step lemma has no successor reads")
+
+    def test_both_got_forms_are_excluded_from_the_missing_form_check(self):
+        """Neither GOT form has a step lemma, so `_plan` must not demand one."""
+        for form in ("call_rm64", "jmp_rm64"):
+            with self.subTest(form=form):
+                self.assertNotIn(form, ET._FORMS)
+                self.assertIn(form, ET._LEAF_FORMS)
 
 
 class TestADecidedForkIsWalkedOnce(unittest.TestCase):
