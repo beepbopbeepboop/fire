@@ -2319,3 +2319,39 @@ are NOT the quirk in funcs_22 / classes_30 (see Unknown below).
 **Verification:** `compile_stdlib.py`: `PASSED: 610, FAILED: 0 (0 expected, 0 unexpected)`. `build_stdlib_dylib.py` cannot run here
 (`runtime/fire_cuda.c` needs `cuda.h`; dies before any module), so the `skip` count was not measured. `test_gimple.py`: see the
 final line: `Results: 539 passed, 0 failed`. No self-host build was started; the binary-side effects above are predictions.
+
+## Status 2026-12-19, part 5 (gir-s4): empty-type temp / empty cast `()v` in the generic dispatch loop
+
+Reproduced with the sh18 binary on a 7-line program (`def run_all(fn, values): out=[]; for v in values: out.append(fn(v))`,
+caller `run_all(abs, [10, 20])`). The binary's output carries a type-less temp declaration (the "empty" type is the single
+byte `\x01`, not a blank) and `_tN = ()v; _shadow1_v = _tN;` where the reference has `_tN = (int64_t)v; _shadow1_v = _tN;`.
+12 of the 13 listed programs show it (funcs_04/07/32/34, params_11/14/19/22/27/28, min_none_print, flow_06; params_20 does
+NOT -- its first hunk is a kwargs/varargs divergence, a separate cause).
+
+Root cause (read off `sh18/work/.fire.build/fire.ci`, the reference compile of the compiler): every call to
+`_emit_retype_init` / `_emit_word_copy` passes the `dst_type` / `src_type` string argument as
+`_tN = mojo_box_from_str(x); _tM = (char *)_tN;` -- a BOX handed to a `char *` parameter. Mechanism:
+`infra_infer.forwarded_param_names` flags a parameter that is only ever forwarded as a whole call argument to a callee
+parameter in `_param_box_names`; `_elem_name(elem)` tests `isinstance(elem, Type)`, so `elem` is a kind-test (tagged)
+parameter, and `dst_type`/`src_type` (only read as `_elem_name(dst_type)`) were flagged forwarded. Call sites therefore box the
+argument, while the definition keeps the annotated `char *` slot. Inside, `_elem_name(box_from_str(<box>))` boxes the box a
+second time and reads its tag byte `\x01` as the spelling: `dt` is garbage, so neither the word nor the float arm matches,
+the pointer arm (`ends_in_star(st)`) does, and `gen._cast(dt, src)` spells `(\x01)v` with a `\x01` temp type. Verified by
+running `forwarded_param_names` on the parsed function: before `{'dst_type','src_type'}` / `{'src_type'}`, after `set()`.
+(`dst`/`src` were never flagged because both are rebound `dst = _as_str(dst)`, a non-argument reference that disqualifies.)
+
+Fix (mojo/backend_gimple/emit_loops.py): `_emit_word_copy` and `_emit_retype_init` rebind `src_type`/`dst_type` to
+`_elem_name(...)` first (same idiom as `dst = _as_str(dst)`), and replace `x or 'int64_t'` with an explicit emptiness test.
+Python semantics unchanged; the reference dump of the 7-line program is byte-identical before/after.
+
+Expected to flip: the first hunk of funcs_04, funcs_07, funcs_32, funcs_34, params_11, params_14, params_19, params_22,
+params_27, params_28, min_none_print, flow_06 (and the type-less temp / `()` cast lines everywhere else). The canonical-word
+block (`_canon_names`) is NOT involved: in the sh18 binary it still emitted nothing (no `_t3 = (int64_t)0` word, no post-loop
+copy), a separate known item. Other hunks in those programs (e.g. the missing canonical words, the shorter arm bodies) may
+remain; they need the next binary to be measured. Unknown: whether other `*_type`-style parameters elsewhere that are only
+forwarded to `_elem_name` have the same latent box-as-`char *` mismatch (a scan `forwarded_param_names` over all
+`str`-annotated free functions whose callee is `_elem_name` would list them).
+
+**Verification:** `compile_stdlib.py`: `FAILED: 0 (0 expected, 0 unexpected)`. `build_stdlib_dylib.py` cannot run here
+(`runtime/fire_cuda.c` needs `cuda.h`), so the `skip` count was not measured. `test_reg_dispatched_for_loop.py` and
+`test_codegen_enumerate_unpack_shadow_store_cast.py` pass. No self-host build started.
