@@ -19617,7 +19617,8 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
                 return gen._cast('int64_t', _v)
             _mm_ap0: list = arg_pairs[0]  # two-step index: `arg_pairs[0][1]` reads the pair as a boxed value compiled
             acc = _as_word(_as_str(_mm_ap0[0]), _mm_ap0[1])
-            for _ap in arg_pairs[1:]:
+            for _ap_i in range(1, len(arg_pairs)):
+                _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
                 bv = _as_word(_as_str(_ap[0]), _ap[1])
                 _ca, _cb = _as_str(acc), _as_str(bv)
                 # Compare through mojo_cmp_ord — handles 'I' vs 'd' exactly
@@ -19633,7 +19634,8 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
             return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)
         _mm_ap0: list = arg_pairs[0]  # two-step index (see above)
         acc = _as_dbl(_as_str(_mm_ap0[0]), _mm_ap0[1])
-        for _ap in arg_pairs[1:]:
+        for _ap_i in range(1, len(arg_pairs)):
+            _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
             bv = _as_dbl(_as_str(_ap[0]), _ap[1])
             cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
             acc = gen._new_val('double', f'{cond} ? {_as_str(acc)} : {bv}')
@@ -19648,7 +19650,8 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
         return _v if gimple_ctypes.TypeLattice.is_word(t) else gen._cast('int64_t', _v)
     _mm_ap0: list = arg_pairs[0]  # two-step index (see above)
     acc = _as_i64(_as_str(_mm_ap0[0]), _mm_ap0[1])
-    for _ap in arg_pairs[1:]:
+    for _ap_i in range(1, len(arg_pairs)):
+        _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
         bv = _as_i64(_as_str(_ap[0]), _ap[1])
         # A may-be-box / dyn operand makes the native `<`/`>` below compare
         # the box's WORD — an 'I' box compares as its limb-vector POINTER
@@ -20449,7 +20452,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
             _t3w('T3 minmax.str t=' + _as_str(_mm_ap0[0]) + ' v=' + _as_str(_mm_ap0[1]) + ' is_cstr=' + str(gimple_ctypes.TypeLattice.is_cstr(_as_str(_mm_ap0[0]))) + ' n=' + str(len(arg_pairs)))
         acc = _as_cstr(_as_str(_mm_ap0[0]), _mm_ap0[1])
-        for _ap in arg_pairs[1:]:
+        for _ap_i in range(1, len(arg_pairs)):
+            _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
             cv = _as_cstr(_as_str(_ap[0]), _ap[1])
             cmp_i = gen._call_expr('int', 'mojo_cstr_cmp', [('char *', _as_str(acc)), ('char *', cv)])
             cmp64 = gen._cast('int64_t', cmp_i)
@@ -20483,7 +20487,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         acc = _as_str(_mm_ap0[1])
         if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
             _t3w('T3 minmax.list acc=' + acc + ' n=' + str(len(arg_pairs)))
-        for _ap in arg_pairs[1:]:
+        for _ap_i in range(1, len(arg_pairs)):
+            _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
             cv = _as_str(_ap[1])
             _ea = gex._eq_elem_code(gen, 'list', acc)
             _eb = gex._eq_elem_code(gen, 'list', cv)
