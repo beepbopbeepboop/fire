@@ -2018,6 +2018,35 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-19 (lane gir-r2), part 2: the self-host build is GREEN again; corpus 219/314 (was 124/314)
+
+**Result (build `gir-artifacts/sh14`, rc 0, peak 18.2 GB; `probe sh14 corpus pydiff:314`):** 218 identical + 1 refused = 219 of
+314; 95 DIFFERENT (90 rc=0 text diffs, 3 SIGSEGV rc=139 = generator programs funcs_19/20/22, 2 rc=1 = containers_23 star-unpack
+`head, *rest` and funcs_21). Probe log: `gir-artifacts/logs/probe14.log`.
+
+**Three fixes landed this round (the whole red was gcc, not the compiler logic):**
+1. `emit_funcs.py` (`_gen_struct_method`): `_home_struct_method_sigs[mangled] = (ret, list(param_ctypes_only))`, a COPY. The tuple
+   held the same list object other passes refine in place, so by the time an importer (`funcs_shared`, `emit_loops`) read it
+   `FunctionDef *` had become `int64_t` and `module_gen` emitted the `_MOJO_STUB_..ParamFlow_use_ok` extern with the wrong
+   spelling (found with a 3-line trace at the stub emitter + the publish site; a cold-cache build proved it was not a stale
+   module cache).
+2. `module_gen.py` (~11313, the signature pre-registration loop): a `*args`/`**kwargs` method's MODULE-QUALIFIED key is now
+   `_signature_ctypes(...)` (same as the bare key), not per-parameter `_param_ctype`, which typed the star slots `int64_t`.
+   That was 8 `-Wint-conversion` errors at `self.invoke(f, *a, **kw)` / `self.invoke(f, x)`.
+3. `myinterpreter.py`: `_bind_bracket_comptime(self, obj, attrs: list)`: its caller (compiled before the definition) passed an
+   untyped `getattr` word; the annotation registers `MojoList *` up front. The general form (a method whose param type is only
+   inferred AFTER an earlier caller is lowered keeps the stale word in the qualified `func_param_types` key unless the method is
+   overloaded or in-TU, `module_gen.py` ~21429) is still open; it is why this needed a source annotation.
+The `29b3a817b` preamble hack (`module_gen.py` ~31237 `use_ok` extern/typedefs) is now redundant; delete it in a round that
+rebuilds (removal needs a ~20 min build to prove, so it was left).
+
+**Tooling:** `SELFHOST_PROBE_KEEP=1` + `FIRE_KEEP_BUILD_SCRATCH=1` keep a failed build's `fire.ci`. A gcc failure log lists EVERY
+error: tally with `grep " error: " log | sed 's/.*error: //' | sort | uniq -c` (grepping one error text hid 9 others for 6 builds).
+`GMOJO_HOME=<dir>` gives a cold cache for a build without touching `~/.gmojo`.
+
+**Next (in order):** (a) the ~90 rc=0 text DIFFs (temp renumbering; delegate-return Unpack x5; `AttributeError: group` x6);
+(b) the 3 SIGSEGVs and the 2 rc=1; (c) delete the `29b3a817b` preamble hack and rebuild.
+
 ## Status 2026-12-19 (lane gir-r2): master's self-host build is RED on ONE prototype conflict; root cause narrowed, plan below
 
 **Measured (sole gb30 build, `tools/selfhost_probe.py build`, rc1, peak 16-17 GB, three times identically):**
