@@ -39,7 +39,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_set, _ann_absent
+from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_set, _ann_absent, _as_funcdef_node
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
@@ -9323,7 +9323,13 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
             # and `_as_str(None)` is None — the `.strip()` below then killed
             # the whole compile with an AttributeError (the frame/generator
             # runner test, `def t1(): return frame.f_generator`).
-            _ann = _as_str(getattr(_fd, 'return_type', None)) or ''
+            # Typed `FunctionDef` view: `getattr(<untyped handle>, 'return_type', None)` read
+            # back None compiled (T3 trace `none_is.ann ann=` empty), so the `-> int`
+            # declaration was never seen and `get_count(2) is not None` was not folded.
+            _fd_t: FunctionDef = _as_funcdef_node(_fd)
+            _ann = ''
+            if _fd_t.return_type:
+                _ann = _as_str(_fd_t.return_type)
             _fam = _annotation_scalar_family(_ann)
             if _fam is None and (gimple_ctypes.TypeLattice.is_c_int(_ann.strip())
                                      or gimple_ctypes.TypeLattice.is_cpp_bool(_ann.strip())):

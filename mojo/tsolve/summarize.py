@@ -658,7 +658,12 @@ class _Summarizer:
         mod.top_names[node.name] = _Binding('func', key, -1, '', '')
         self.pending.append((fs, node, mod, None))
 
-    def _declare_struct(self, mod: _Mod, node) -> None:
+    def _declare_struct(self, mod: _Mod, node0) -> None:
+        # Typed `StructDef` view of the untyped handle: compiled, `node0.methods` /
+        # `.fields` / `.bases` / `.name` on an untyped word are dynamic getattr reads, and
+        # the method loop below declared NOTHING (the self-hosted ledger listed only `main`,
+        # so no method was ever refined or erased: classes_11/25/09 `char *` vs `int64_t`).
+        node: N.StructDef = N._as_structdef_node(node0)
         name = node.name
         bases = []
         for b in node.bases:

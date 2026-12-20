@@ -2018,6 +2018,26 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-19 (lane gir-r2), part 6: traces read from sh20 (corpus 287/314: 286 identical + 1 refused)
+
+sh20 = part 5 + gir-t1/t2/t3 trace patches and their fixes (flipped flow_14, min_ptr_print). The traces then LOCATED four real compiled-only
+defects, each fixed here without a rebuild (verify with sh21):
+1. **gir-t1 canon block** (funcs_04 + ~11): `canon.leaf leaf=` was EMPTY although `n_leaf_names=1`: `_target_leaf_names(target: str)` was
+   ANNOTATED `str` and is called with the boxed `var`, so the compiled param was a bare `char *` and `_as_str(target)` a no-op on the box
+   pointer. Param is now unannotated. (General rule: never annotate a helper's param `str` when a call site passes an untyped/boxed word.)
+2. **gir-t2 solver** (classes_09/11/12/25/28): the binary's `FIRE_TSOLVE_LEDGER` listed only `.main`; no `Cls.method` was ever declared.
+   `summarize._declare_struct` read `.methods/.fields/.bases/.name` off an untyped handle (dynamic getattr words). Now a typed
+   `N._as_structdef_node(node0)` view.
+3. **gir-t3 coro classify** (funcs_22 refusal, funcs_27, params_33): `_classify()`'s `for pname, kinds in slot.items()` body ran ZERO times
+   compiled (no `T3 classify` line at all). Converted to index walks like the container half below it.
+4. **gir-t3 none_is** (params_33): `getattr(_fd, 'return_type', None)` came back empty (`none_is.ann ann=`); now a typed `FunctionDef` view.
+5. **gir-t3 genexp kinds** (funcs_24/flow_30): `static_env.for` list-literal iterable (`ek=` empty) and `_yield_kind`'s IdentExpr arm
+   (`resolve_gen_kind r0=i` with `env={c=p}`) both used `isinstance(<str|tuple>)` / `.get()` on boxed words; now membership + len + `_cm_as_str` tag.
+**Still open after this round:** flow_19 (`forlist.kd`: binary `plain_int=False`, reference True: who writes `gen._tuple_slot_types` for a
+list-of-tuples literal in the binary?), funcs_27 `_int64_may_hold_float` (probably fixed by 3), params_20/30 (surplus_pos fix did not flip),
+flow_24 BAD-UTF8, min_big_int_bitwise, classes_28/12 later hunks, and the sibling `.items()` tuple-unpack loops elsewhere in coro.py/tsolve
+(grep `for .*, .* in .*\.items()` in code the binary runs).
+
 ## Status 2026-12-19 (lane gir-r2), part 5: corpus 285/314 (284 identical + 1 refused)
 
 Build `gir-artifacts/sh19` (gir-s4 + gir-s5 merged), probe `logs/probe19.log`. 283 -> **285**: flipped flow_33 (`_fl_pre_bind` as two

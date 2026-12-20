@@ -75,7 +75,7 @@ def _t1_trace(where: str, vals: str) -> None:  # TEMP-TRACE
             _tf.write('T1 ' + where + ' ' + vals + '\n')  # TEMP-TRACE
 
 
-def _target_leaf_names(target: str) -> list:
+def _target_leaf_names(target) -> list:
     """LEAF names of a for-target TEXT, flattened: `'(a, (b, c))'` ->
     `['a', 'b', 'c']`, `'(a)'` -> `['a']`, `'a'` -> `['a']`, a starred leaf
     keeps its star. The string arm of `fire_compiler.for_target_names`,
@@ -83,7 +83,12 @@ def _target_leaf_names(target: str) -> list:
     function's `isinstance(target, str)` is asked of an untyped word (a
     `node.target` field read is boxed) and answers False, so it returned
     `[]` and the generic-dispatch loop minted no canonical post-loop word
-    (funcs_04 and ~11 more)."""
+    (funcs_04 and ~11 more).
+
+    `target` is deliberately UNANNOTATED: the canon-block call passes `var`
+    (a boxed `node.target` read), and an `str` annotation made the compiled
+    parameter a bare `char *`, so `_as_str(target)` was a no-op on the box
+    pointer and the leaf text read back empty (T1 trace `canon.leaf leaf=`)."""
     t = _as_str(target).strip()
     if len(t) >= 2:
         if (t[0] == '(' and t[-1] == ')') or (t[0] == '[' and t[-1] == ']'):

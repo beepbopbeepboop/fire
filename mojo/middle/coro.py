@@ -1063,10 +1063,17 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             ek = 'p'
         else:
             lk = _literal_kind(it)
-            if isinstance(lk, tuple) and lk[0] == 'list':
-                ek = lk[1]
-            elif lk == 'p':
-                ek = 'p'          # `for c in 'ab':` -- characters are strings
+            # `_literal_kind` answers a one-character scalar kind ('i' 'p' 'd' 'b' 'w'), a
+            # `('list', elem)` pair, or None. Decided by truthiness and length, never
+            # `isinstance(lk, tuple)` / `lk == 'p'` on that `str | tuple | None` word:
+            # compiled, it is a boxed word, the isinstance is False and the `==` an address
+            # compare, so `for x in [1, 2, 3]` lost its element kind (T3 trace
+            # `static_env.for ek=` empty, funcs_24/flow_30).
+            if lk:
+                if len(lk) == 2:
+                    ek = lk[1]
+                elif _cm_as_str(lk) == 'p':
+                    ek = 'p'          # `for c in 'ab':` -- characters are strings
         if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
             _t3w('T3 static_env.for ' + str(getattr(fn, 'name', '')) + ' target=' + str(tname)
                  + ' it_str=' + str(isinstance(it, (N.StringLiteral, N.TstringLiteral))) + ' it_ident=' + str(isinstance(it, N.IdentExpr)) + ' it_call=' + str(isinstance(it, N.CallExpr)) + ' ek=' + str(ek) + ' ek_truthy=' + str(bool(ek))
@@ -1210,22 +1217,33 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
     if isinstance(expr, N.IntLiteral):
         return 'i'
     if isinstance(expr, N.IdentExpr):
-        v = env.get(expr.name)
-        if isinstance(v, str):
-            return v
-        if isinstance(v, tuple) and len(v) >= 1 and v[0] == 'tuple':
-            # A loop variable bound from a tuple-yielding sibling
-            # generator (`for item in helper(): yield item`): the value
-            # IS a tuple, of the sibling's shape (see `_static_env`).
-            return 'tuple'
-        if isinstance(v, tuple) and v[0] == 'list':
-            return v[1]
-        # A dict local yields its POINTER word, typed as the dict: the
-        # consumer declares `MojoDict *`, so `print(v)` names the dict's own
-        # repr instead of spelling the address (bugs/CODEGEN_generator_
-        # container_yield_value_prints_address.md, the scalar DICT case).
-        if isinstance(v, tuple) and v[0] == 'dict':
-            return 'dict'
+        # Membership, truthiness, length and the tag compared through `_cm_as_str` -- never
+        # `env.get(name)` + `isinstance(v, str)` / `isinstance(v, tuple)`: an env value is a
+        # `str | tuple` word, boxed compiled, where those isinstance tests are False and the
+        # `.get()` miss is a truthy box, so a `c = p` binding came back as no kind and
+        # `"-".join(c for c in s)` typed its yield slot int64_t (T3 `resolve_gen_kind r0=i`
+        # with `env={c=p}`, funcs_24/flow_30). A scalar kind is ONE character; every tuple
+        # marker is a pair whose first slot is its tag.
+        _yk_name = _cm_as_str(expr.name)
+        if _yk_name in env:
+            v = env[_yk_name]
+            if v:
+                if len(v) == 1:
+                    return _cm_as_str(v)
+                _yk_tag = _cm_as_str(v[0])
+                if _yk_tag == 'tuple':
+                    # A loop variable bound from a tuple-yielding sibling
+                    # generator (`for item in helper(): yield item`): the value
+                    # IS a tuple, of the sibling's shape (see `_static_env`).
+                    return 'tuple'
+                if _yk_tag == 'list':
+                    return v[1]
+                # A dict local yields its POINTER word, typed as the dict: the
+                # consumer declares `MojoDict *`, so `print(v)` names the dict's own
+                # repr instead of spelling the address (bugs/CODEGEN_generator_
+                # container_yield_value_prints_address.md, the scalar DICT case).
+                if _yk_tag == 'dict':
+                    return 'dict'
         return None
     # `entry.name` / `entry.path` after the DirEntry lowering
     # (`cpp_core._cpp_dirent_rewrite`) are these runtime calls. The runtime
@@ -8908,12 +8926,19 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # as an int64_t, printing the string's address at exit 0. Drop it here.
         _GEN_VALUE_KINDS.clear()
         _GEN_RESOLVING.clear()
-        for gname, slot in seen.items():
+        # Index walks, not `for k, v in d.items()`: compiled, a tuple-unpack loop target
+        # boxes its slots and the inner `.items()` ran ZERO times in the self-hosted
+        # binary (T3 trace: `classify.result ... resolved=0` with no `classify` line), so
+        # no call-site kind was ever recorded (funcs_22 compiled instead of refusing,
+        # funcs_27 / params_33 lost their param evidence). The container half below
+        # already walks this way.
+        for gname in seen:
+            slot = seen[gname]
             resolved = {}
             conflicted = set()
             hole_only = set()
-            for pname, kinds in slot.items():
-                kinds = _merge_list_holes(kinds)
+            for pname in slot:
+                kinds = _merge_list_holes(slot[pname])
                 if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
                     _t3k = []
                     for _t3x in kinds:
