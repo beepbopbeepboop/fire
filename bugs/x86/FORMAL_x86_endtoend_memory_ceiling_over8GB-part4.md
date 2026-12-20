@@ -309,3 +309,14 @@ Command: `python3 test_formal_lean_proof_memory_ceiling.py`
   quoted in the Status sections above (408831/308162 on macOS Mach-O)
   are superseded; both fresh harness measurements remain the integrator
   alone step, so the doc stays open with no record/table/marker change.
+
+- 2026-12-20 update: the post-heartbeat `wide_recv` sibling run on this
+  Linux ELF host was ended by the harness's default wall limit after
+  8940.8 s (rc 124, RSS ~5.7 GiB, no record written) without a heartbeat
+  or memory refusal.  The harness default (150-minute driver budget,
+  149-minute inner memcap limit) is therefore not established as enough
+  for any post-heartbeat stem.  `tools/measure_proof_peaks.py` now takes
+  `--wall-minutes <driver budget>` (default 150 unchanged; inner limit
+  one minute less), pinned by `test_measure_proof_peaks.py` (31 OK).
+  The two alone measurements, their FIT/GAP/REFUSED decisions and any
+  post-entry corpus verdict/marker edit remain owed; doc stays open.
