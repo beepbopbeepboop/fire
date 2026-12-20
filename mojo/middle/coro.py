@@ -8982,15 +8982,33 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             for pname in slot:
                 kinds0: set = slot[pname]
                 kinds = _merge_list_holes(kinds0)
+                # A `None` hole is stored in the set as the erased word 0 (or an empty
+                # string), so `None in kinds` / `kinds - {None}` never saw it: a hole was
+                # read as a kind and the slot resolved (funcs_27/params_20/30: the
+                # reference records `none_in=True`, the binary `False`). Split the set
+                # into an explicit flag and a hole-free remainder, once, here.
+                has_none: bool = False
+                rest: set = set()
+                for _kk in kinds:
+                    if not _kk:
+                        has_none = True
+                    elif isinstance(_kk, tuple):
+                        rest.add(_kk)
+                    else:
+                        _kks: str = _cm_as_str(_kk)
+                        if len(_kks) == 0:
+                            has_none = True
+                        else:
+                            rest.add(_kk)
                 if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
                     _t3k = []
                     for _t3x in kinds:
                         _t3k.append(str(_t3x))
                     _t3w('T3 classify ' + str(gname) + '.' + str(pname) + ' n=' + str(len(kinds))
-                         + ' kinds=[' + ','.join(_t3k) + '] none_in=' + str(None in kinds)
+                         + ' kinds=[' + ','.join(_t3k) + '] none_in=' + str(has_none)
                          + ' plain=' + str(gname in plain_names or gname in _foreign_plain_params)
                          + ' ptr_ev=' + str(pname in _PTR_EVIDENCE.get(gname, ()))
-                         + ' minus_none_n=' + str(len(kinds - {None})))
+                         + ' minus_none_n=' + str(len(rest)))
                 # A `None` in the evidence is a HOLE, not a kind: `_argkind`
                 # could not type that one argument syntactically, so the
                 # slot's real kind is simply unknown. The stack-switch ABI
@@ -9012,15 +9030,15 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 # specified there and never implemented; see
                 # CODEGEN_coro_yield_kind_unresolved_callsite.
                 if (pname in _PTR_EVIDENCE.get(gname, ())
-                        and (None in kinds or len(kinds - {None}) > 1)
-                        and _as_set(kinds - {None}) <= {'p', 'w'}):
+                        and (has_none or len(rest) > 1)
+                        and _as_set(rest) <= {'p', 'w'}):
                     # used as a path / sequence word: a pointer word, whatever
                     # an untypable call site passes (see _compute_pointer_evidence)
                     resolved[pname] = 'w'
                     continue
-                if None in kinds:
+                if has_none:
                     conflicted.add(pname)
-                    if len(kinds) == 1:
+                    if len(rest) == 0:
                         # Holes only: no observing site proved ANY kind (a
                         # lone `None` after `_merge_list_holes`), so there is
                         # no proven scalar kind for a word slot to misread --
