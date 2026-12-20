@@ -8,7 +8,7 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent, _as_list
+from fire_compiler import _ann_absent, _as_list, _as_lambda_node, _as_callexpr_node
 import os
 import re
 
@@ -14502,9 +14502,18 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # result. `_gen_print`'s own per-argument ladder also replaces the
     # generic path's `mojo_str_from_int` coercion, which is what printed a
     # lambda's `int64_t` string parameter as a raw pointer decimal.
-    if (isinstance(node.body, gimple_ctypes.CallExpr)
-            and isinstance(node.body.func, gimple_ctypes.IdentExpr)
-            and gen._ident_call_name(node.body.func) == 'print'):
+    # Typed views: `node` is an untyped handle here, so `isinstance(node.body, CallExpr)`
+    # read a dynamic getattr word, was False, and every lambda print took the generic
+    # expression path (`mojo_print(first_arg)` + `return 0`: funcs_34).
+    _lam_t: LambdaExpr = _as_lambda_node(node)
+    _lam_body = _lam_t.body
+    _lam_is_print: bool = False
+    if isinstance(_lam_body, gimple_ctypes.CallExpr):
+        _lam_call: CallExpr = _as_callexpr_node(_lam_body)
+        if isinstance(_lam_call.func, gimple_ctypes.IdentExpr):
+            if gen._ident_call_name(_lam_call.func) == 'print':
+                _lam_is_print = True
+    if _lam_is_print:
         syn_body = [gimple_ctypes.ExprStmt(value=node.body, line=node.line, col=node.col),
                     gimple_ctypes.ReturnStmt(value=gimple_ctypes.NoneLiteral(), line=node.line, col=node.col)]
     # Lambda params are (pname, default_value) not (pname, type_ann).
