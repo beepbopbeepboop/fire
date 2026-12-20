@@ -7678,15 +7678,20 @@ def _merge_list_holes(kinds: set) -> set:
     word, and the concrete element kind is the one the parameter's body is
     typed by. With no concrete list observation the `('list', None)` stays
     and the slot is refused as before."""
+    # The hole test is truthiness, not `is not None`, and the tag test is a content test
+    # (`startswith`), not `==`: compiled, a `None` element is the word 0 and `==` on two
+    # runtime strings compares addresses, so the `('list', None)` hole was never recognised,
+    # survived beside the concrete `('list', 'i')`, and the slot looked conflicted
+    # (funcs_22 `windows.seq`: reference n=2, binary n=3).
     concrete = False
     for k in kinds:
-        if isinstance(k, tuple) and k[0] == 'list' and k[1] is not None:
+        if isinstance(k, tuple) and _cm_as_str(k[0]).startswith('list') and k[1]:
             concrete = True
     if not concrete:
         return kinds
     out = set()
     for k in kinds:
-        if isinstance(k, tuple) and k[0] == 'list' and k[1] is None:
+        if isinstance(k, tuple) and _cm_as_str(k[0]).startswith('list') and not k[1]:
             continue
         out.add(k)
     return out
