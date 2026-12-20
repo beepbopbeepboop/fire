@@ -2657,3 +2657,5 @@ thing to compare). Python outputs of every touched probe were checked byte-ident
 
 **Not examined:** `_comptime_call_probe` is NOT on params_33's path (no trace needed). min_ptr_print's repr-cluster statics
 (`_mojo_repr_list` etc. kept alive) are the classes_09/11/12 family and should vanish with fix 1 if the extend path was what referenced them.
+
+Method and compiled-compiler quirk list: `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`; helpers `tools/selfhost_cdiff.py`, `tools/selfhost_gate_trace.py`.

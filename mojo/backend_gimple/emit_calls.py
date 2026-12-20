@@ -19418,9 +19418,12 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
         # were given" (params/30) before the callee could pack its varargs.
         _fdv = _root_function_def(gen, fname_raw)
         _fdv_params: list = _as_list(getattr(_fdv, 'params', None) or [])
-        for _pvi in range(len(_fdv_params)):
-            _pvp: list = _fdv_params[_pvi]   # two-step index: a pair read in one expression is a boxed word compiled
-            _pvs = _ggc_as_str(_pvp[0])
+        # `FunctionDef.params` is a list of (name, annotation) TUPLES: unpack them as
+        # `module_gen` does (`for _an_pn, _an_pt in fn.params`). The two-step `list` view read the
+        # name as an empty string compiled (T3 `surplus_pos params=[,,]`), so `*args` was never
+        # found and `wrap("y", "-", 2)` raised a static "takes 1 positional argument" (params_20).
+        for _pvn, _pvt in _fdv_params:
+            _pvs = _ggc_as_str(_pvn)
             if _pvs.startswith('*') and not _pvs.startswith('**'):
                 _has_star = True
                 break
