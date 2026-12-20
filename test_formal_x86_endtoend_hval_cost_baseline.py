@@ -29,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tools"))
 
+import formal.build as B
 import formal.x86_64_endtoend_test as E
 
 
@@ -58,9 +59,29 @@ STEMS = ("wide_expr", "list_literal_index")
 #: drift is a separate, already-filed correction and is not this change), and
 #: `x86_eff_addr` (a definition in every such list) drops 1075 -> 190 because
 #: its occurrences are now in the macro bodies. Every other pin is unchanged.
+#: 2026-12-19, heartbeat budget (`FORMAL_x86_endtoend_list_literal_index_
+#: heartbeat_timeout`): both stems are longer than one `_HEARTBEAT_CHUNK`, so
+#: the file's own `set_option maxHeartbeats` is priced from the emitted step
+#: count instead of the flat 20,000,000.  That one line is the whole text
+#: difference from the pre-fix emission, so the chars move by the extra digits
+#: only: `wide_expr` 20,000,000 -> 1,200,000,000 (+2) and `list_literal_index`
+#: 20,000,000 -> 180,000,000 (+1).  No structural count moves -- the budget is
+#: one option line, not a fact.
+#:
+#: **The image-dependent two fields are per HOST FORMAT.**  `compile_formal`
+#: defaults to `default_format` (Mach-O on macOS, ELF on Linux), and the two
+#: containers have different byte/shape text: the image bytes and their
+#: `native_decide` byte facts differ (extern calls are stubs on Mach-O and
+#: GOT slots on ELF).  Every OTHER field is identical on both -- verified by
+#: the ELF measurements below against the Mach-O pins.  `PINNED` is the
+#: Mach-O shape (the 2026-12-08..12 values plus this budget line's +2/+1
+#: chars); `_ELF_PINS` is the same two stems measured on Linux x86-64 ELF
+#: 2026-12-19 (with the budget line emitted): image chars 405806 / 306165,
+#: max native_decide on a line 1253 / 799.  A host of neither format refuses
+#: rather than guessing.
 PINNED = {
     "wide_expr": {
-        "chars": 408831,
+        "chars": 408833,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -81,7 +102,7 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 308162,
+        "chars": 308163,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
@@ -100,6 +121,20 @@ PINNED = {
         "mem_fact_theorems": 17,
         "mem_fact_simp_only": 17,
         "native_decide_max_line": 787,
+    },
+}
+
+#: Image-dependent pins per non-default host format, keyed by
+#: `formal.build.default_format("x86_64")`.  Only the fields whose value is a
+#: property of the emitted container's bytes differ from `PINNED` (Mach-O).
+_ELF_PINS = {
+    "wide_expr": {
+        "chars": 405806,
+        "native_decide_max_line": 1253,
+    },
+    "list_literal_index": {
+        "chars": 306165,
+        "native_decide_max_line": 799,
     },
 }
 
@@ -263,8 +298,13 @@ class TestCostBaseline(unittest.TestCase):
     """Each stem's generated text matches the pinned shape, field by field."""
 
     def _check(self, stem):
+        fmt = B.default_format("x86_64")
+        self.assertIn(fmt, ("elf", "macho"),
+                      "no cost-baseline pins for host format %r" % (fmt,))
         got = _measured(stem)
-        want = PINNED[stem]
+        want = dict(PINNED[stem])
+        if fmt == "elf":
+            want.update(_ELF_PINS[stem])
         self.assertEqual(sorted(got), sorted(want),
                          "%s: pin and measurement name different fields" % stem)
         diffs = ["  %s: pinned %d, measured %d" % (k, want[k], got[k])

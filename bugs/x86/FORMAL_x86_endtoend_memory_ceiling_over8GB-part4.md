@@ -299,3 +299,13 @@ owed.
 Test: `test_formal_lean_proof_memory_ceiling.py` (existing; pure Python, loads
 `formal/proof_memory_peaks.json` and asserts the table matches it — no Lean run)
 Command: `python3 test_formal_lean_proof_memory_ceiling.py`
+
+- 2026-12-19 update: the heartbeat chain-priced budget landed (see
+  `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`
+  Status).  On this Linux ELF host both stems' emitted texts moved:
+  `wide_expr` 405806 chars sha256 `54dc9c2d...16081ea`, budget
+  1200000000; `list_literal_index` 306165 chars sha256
+  `34ab8aa7...5042c12`, budget 180000000.  The 2026-12-14 text probes
+  quoted in the Status sections above (408831/308162 on macOS Mach-O)
+  are superseded; both fresh harness measurements remain the integrator
+  alone step, so the doc stays open with no record/table/marker change.
