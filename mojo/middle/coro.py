@@ -8218,6 +8218,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             if gname in _foreign_fdefs:
                 fd = _foreign_fdefs[gname]
                 _have_fd = True
+        if os.environ.get('GIR_TRACE_T5'):  # TEMP-TRACE
+            _t3w('T5 visit_call gname=' + str(gname) + ' in_gen=' + str(gname in gen_names)
+                 + ' in_plain=' + str(gname in plain_names) + ' have_pinfo=' + str(_have_pinfo)
+                 + ' in_seen=' + str(gname in seen) + ' n_args=' + str(len(node.args)))
         if not _have_pinfo:
             return
         cenv = caller_env
@@ -8938,6 +8942,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # no call-site kind was ever recorded (funcs_22 compiled instead of refusing,
         # funcs_27 / params_33 lost their param evidence). The container half below
         # already walks this way.
+        if os.environ.get('GIR_TRACE_T5'):  # TEMP-TRACE
+            _t3w('T5 classify.top n_seen=' + str(len(seen)) + ' n_plain=' + str(len(plain_names)) + ' n_gen=' + str(len(gen_names)))
         for gname in seen:
             # TYPED locals (`dict` / `set`), not bare `slot = seen[gname]` + `slot[pname]`:
             # `seen` is an untyped dict of dicts, and iterating the untyped `slot` word
