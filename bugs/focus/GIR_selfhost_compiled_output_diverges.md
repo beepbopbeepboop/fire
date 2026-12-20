@@ -2018,6 +2018,17 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-20 (lane gir-r2), part 9: corpus 306/314 (305 identical + 1 refused)
+
+sh26: flow_24 flipped (`max("abc", "abd")`: `for _ap in arg_pairs[1:]: ... _ap[1]` read an EMPTY second operand off the untyped loop element; every
+`arg_pairs` loop in `_lnc_min_max_*` now takes a typed `_ap: list = arg_pairs[i]`). **Remaining 8:** classes_09 (382), classes_12 (123), funcs_22
+(reference refuses, binary compiles), funcs_27 (67), funcs_34 (29), min_big_int_bitwise (809), params_20 (133), params_30 (625).
+funcs_34 reduction (6 lines): `for_each([[1], []], lambda lst: print("len", len(lst)))` -- the lifted lambda emits ONLY `mojo_print(first_arg)` then
+`return 0` (reference: `_t4 = mojo_cstr_or_int_str(len)`, separators, `\n`, `mojo_box_none()`). `emit_infra._gen_print` (breakpoint at its entry,
+hit count 0 with `lldb breakpoint set -n mojo_backend_gimple_emit_infra__gen_print_62f3bc`) is NOT reached for the lambda body in the binary
+although a plain `def show(lst): print("len", len(lst))` hits it, so the lambda's ExprStmt print takes a different statement-level route
+(see `emit_calls` ~14507 `syn_body` and `emit_stmts` ~7886 `raw_name == 'print'`): find which path emits the first arg only.
+
 ## Status 2026-12-20 (lane gir-r2), part 8: corpus 305/314 (304 identical + 1 refused), 0 crashes
 
 sh25 (`gir-artifacts/sh25`, `logs/probe25.log`); 292 -> 305, no regression. ONE systemic root cause moved 11-12 programs (the whole
