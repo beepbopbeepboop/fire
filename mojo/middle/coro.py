@@ -8989,17 +8989,34 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 # into an explicit flag and a hole-free remainder, once, here.
                 has_none: bool = False
                 rest: set = set()
+                # Tuple kinds (`('list', 'i')`) are deduplicated by CONTENT here: a compiled
+                # set hashes a tuple by address, so the same kind recorded from two call sites
+                # counted twice and a unanimous slot looked conflicted (funcs_22 `windows.seq`:
+                # reference n=2, binary n=3 -> resolved=1 conflicted=1 instead of 2/0).
+                _tuple_keys: set = set()
                 for _kk in kinds:
                     if not _kk:
                         has_none = True
                     elif isinstance(_kk, tuple):
-                        rest.add(_kk)
+                        _tk_a: str = _cm_as_str(_kk[0])
+                        _tk_b: str = '?'
+                        if _kk[1]:
+                            if isinstance(_kk[1], tuple):
+                                _tk_b = '(tuple)'
+                            else:
+                                _tk_b = _cm_as_str(_kk[1])
+                        _tk: str = _tk_a + ':' + _tk_b
+                        if _tk not in _tuple_keys:
+                            _tuple_keys.add(_tk)
+                            rest.add(_kk)
                     else:
                         _kks: str = _cm_as_str(_kk)
                         if len(_kks) == 0:
                             has_none = True
                         else:
                             rest.add(_kk)
+                if not has_none:
+                    kinds = rest
                 if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
                     _t3k = []
                     for _t3x in kinds:

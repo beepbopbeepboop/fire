@@ -2815,29 +2815,17 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
         # this runs on every word-typed member read.
         _rc = getattr(gen, '_pv_refs_field_cache', None)
         if _rc is None:
-            _rc = set()
+            _rc = {}
             gen._pv_refs_field_cache = _rc
         _rk = _as_str(struct_name) + '\x1f' + _as_str(node.member)
         # A PRESENCE test, not `.get(...) is None`: on the self-hosted path a
         # `.get` miss is the boxed None word, not None (see the port notes).
-        # The answer is cached as three string MEMBERSHIP facts, never a tuple
-        # or int read back out of an untyped dict value: both come back boxed
-        # in the compiled compiler (classes_12: the refs-none mark went missing
-        # on a cached read).
-        _is_refs: int = 0
-        _param_box: int = 0
-        _was_cached: int = 0
-        if (_rk + '|seen') in _rc:
-            _was_cached = 1
-            if (_rk + '|refs') in _rc:
-                _is_refs = 1
-            if (_rk + '|box') in _rc:
-                _param_box = 1
+        if _rk in _rc:
+            _is_refs, _param_box = _rc[_rk]
         else:
-            _fvc: str = _as_str(ginf.field_value_class(
-                gen, struct_name, _as_str(node.member), 0))
-            if _fvc == 'refs':
-                _is_refs = 1
+            _is_refs = 1 if ginf.field_value_class(
+                gen, struct_name, _as_str(node.member), 0) == 'refs' else 0
+            _param_box = 0
             if _is_refs:
                 # The padded `=None` default writes the shared None BOX into
                 # the field whatever its class (`struct_member_none_store`'s
@@ -2857,14 +2845,7 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
                         _param_box = 1
                 except Exception:
                     _param_box = 0
-            _rc.add(_rk + '|seen')
-            if _is_refs == 1:
-                _rc.add(_rk + '|refs')
-            if _param_box == 1:
-                _rc.add(_rk + '|box')
-        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
-            _t3w('T8 refs_mark rk=' + _rk + ' is_refs=' + str(_is_refs)
-                 + ' param_box=' + str(_param_box) + ' cached=' + str(_was_cached))
+            _rc[_rk] = (_is_refs, _param_box)
         if _is_refs:
             gen._word_mark_refs_none(t)
             if _param_box:
@@ -9672,12 +9653,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                         gen, _sst_sb, _as_str(_other_node.member), 0)
                 except Exception:
                     _classes_sb = []
-                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
-                    _t3w('T8 struct_arm member=' + _as_str(_other_node.member) + ' sn=' + _sn_sb
-                         + ' n_classes=' + str(len(_classes_sb))
-                         + ' classes=' + ','.join([_as_str(_c) for _c in _classes_sb])
-                         + ' fvc=' + _as_str(ginf.field_value_class(
-                             gen, _sn_sb, _as_str(_other_node.member), 0)))
                 for _cls_sb in _classes_sb:
                     if _cls_sb == 'none':
                         _struct_arm_decided = True
@@ -9802,16 +9777,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
                          and gen._word_is_refs_none(_other)
                          and gen._word_is_maybe_none(_other))
-    if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
-        _t3w('T8 none_cmp other=' + _as_str(_other) + ' t=' + _as_str(_other_t)
-             + ' int_word=' + str(gimple_ctypes.TypeLattice.is_int_word(_other_t))
-             + ' refs_none=' + str(gen._word_is_refs_none(_other))
-             + ' word_maybe=' + str(gen._word_is_maybe_none(_other))
-             + ' maybe_none=' + str(_maybe_none) + ' mixed=' + str(_mixed_none)
-             + ' struct_union=' + str(_struct_union) + ' none_default=' + str(_none_default)
-             + ' get_bound=' + str(_get_bound) + ' both=' + str(_both_conventions)
-             + ' node_member=' + str(isinstance(_other_node, gimple_ctypes.MemberExpr))
-             + ' node_ident=' + str(isinstance(_other_node, gimple_ctypes.IdentExpr)))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions

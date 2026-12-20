@@ -15914,15 +15914,13 @@ def _eval_const_int(gen, node) -> int | None:
 
 
 def _eval_const_int_flagged(gen, node) -> list:
-    """`_eval_const_int` as `[ok, value]`; `*` / `**` decline a result past 2**63 (strict=1).
-    The compiled int is 64 bits wide, so an intermediate bignum arrives as a box whose word
-    is an address (min_big_int_bitwise: `-(2 ** 100) - 1` folded to `-514547898721LL`).
+    """`_eval_const_int` as `[ok, value]`, with the same unbounded folding.
 
     `ok` is 1 when the expression folds. Compiled, a declined fold (None) and a folded
     0 are the same word, so a caller that must tell them apart reads the flag."""
     return comptime_eval.eval_const_int_flagged(node, gen._comptime_vals,
                                                 _comptime_call_hook_flagged(gen),
-                                                _conforms_to_pred(gen), 1)
+                                                _conforms_to_pred(gen), 0)
 
 
 def _eval_const_bool_state(gen, node) -> int:
