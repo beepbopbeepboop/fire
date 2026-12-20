@@ -5326,7 +5326,12 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
             # binary read back as a box, so every call site recorded a
             # garbage element type for the call result and `print(f(0))`
             # took the generic `_mojo_repr_list` (containers/01).
-            gen._return_elem_types[gen.current_func_name] = _elem_name(gen._elem_types[v])
+            # `gen._elem_of(v)` (membership, `_elem_stored`, `_elem_name`), not the raw index
+            # `_elem_name(gen._elem_types[v])`: that read is a boxed word compiled and the
+            # spelling came out EMPTY, so the call site recorded no element type and every
+            # `print(obj.method_returning_a_list())` took the generic `_mojo_repr_list`
+            # (T2 `call.method ret_elem=` empty; classes_09/12).
+            gen._return_elem_types[gen.current_func_name] = gen._elem_of(v)
             # A list of CONTAINERS (a list of tuples, `[(k, v) for ...]`, or a
             # generator expression materialised as one) also has its inner
             # element type recorded on the returned value. Carry it with the

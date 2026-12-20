@@ -279,6 +279,14 @@ def fold_arith_float(op: str, left: float, right: float):
 FOLD_UNARY_OPS = ('-', '+', '~')
 
 
+def is_fold_unary_op(op: str) -> bool:
+    """`op in FOLD_UNARY_OPS` as plain comparisons. The module-level tuple is not
+    reliably readable in the self-hosted compiler (and a `str in tuple` there is an
+    address compare), so `~<big int>` was never folded by the compiled binary
+    (min_big_int_bitwise: `fold_text` lacked every `-2**100-1` result)."""
+    return op == '-' or op == '+' or op == '~'
+
+
 def fold_unary_sign(op: str, value: int):
     """Apply the unary SIGN operator `op` to a folded integer, or None.
 
@@ -1771,7 +1779,7 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     _sv = _eval_subscript(node, bindings, platform, conforms_to_pred)
     if _sv is not None:
         return _sv
-    if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
+    if isinstance(node, UnaryOp) and is_fold_unary_op(node.op):
         v = eval_const(node.operand, bindings, platform, conforms_to_pred)
         # A float operand makes this a float fold, which `fold_unary_sign`
         # (an integer sign table) and its `eval_const_int` fallback cannot
@@ -2248,7 +2256,7 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
                 st[0] = 1
                 return int(v)
         return 0
-    if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
+    if isinstance(node, UnaryOp) and is_fold_unary_op(node.op):
         uv: int = _eci(node.operand, bindings, call_hook, conforms_to_pred, st, strict, hk)
         if st[0] == 0:
             return 0
@@ -2602,7 +2610,7 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
         return (_const_foldable(node.condition, bindings, call_hook, conforms_to_pred)
                 and _const_foldable(node.then_val, bindings, call_hook, conforms_to_pred)
                 and _const_foldable(node.else_val, bindings, call_hook, conforms_to_pred))
-    if isinstance(node, UnaryOp) and (node.op in FOLD_UNARY_OPS or node.op == 'not'):
+    if isinstance(node, UnaryOp) and (is_fold_unary_op(node.op) or node.op == 'not'):
         return _const_foldable(node.operand, bindings, call_hook, conforms_to_pred)
     if isinstance(node, BinaryOp):
         op = node.op
