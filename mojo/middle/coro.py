@@ -9011,6 +9011,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                             else:
                                 _tk_b = _cm_as_str(_kk[1])
                         _tk: str = _tk_a + ':' + _tk_b
+                        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+                            _t3w('T9 kindkey ' + str(gname) + '.' + str(pname) + ' key=' + _tk
+                                 + ' len0=' + str(len(_tk_a)) + ' second_truthy=' + str(bool(_kk[1]))
+                                 + ' second_is_tuple=' + str(isinstance(_kk[1], tuple)))
                         if _tk not in _tuple_keys:
                             _tuple_keys.add(_tk)
                             rest.add(_kk)
