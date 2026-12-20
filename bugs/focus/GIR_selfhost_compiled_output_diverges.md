@@ -2018,6 +2018,23 @@ returned word per arm); (b) group-dispatch trace for family 3; (c) the
 Ex.op erased-field trace for family 4 (cpp_async generator units);
 (d) recount after each fix vs the 124/314 build7 baseline.
 
+## Status 2026-12-19 (lane gir-r2), part 5: corpus 285/314 (284 identical + 1 refused)
+
+Build `gir-artifacts/sh19` (gir-s4 + gir-s5 merged), probe `logs/probe19.log`. 283 -> **285**: flipped flow_33 (`_fl_pre_bind` as two
+str dicts + `_fl_retype_if_moved`) and flow_35 (`_gmp_box_global_walk`).
+**NOT flipped although predicted:** gir-s4's `_emit_word_copy`/`_emit_retype_init` rebind (real: `forwarded_param_names` flagged the
+`str` params, so call sites double-boxed them) moved funcs_04 by only 2 lines (1244 -> 1242): its first hunk is the REFERENCE having
+~40 more temps from the top of `run_all` (`_t3 = (int64_t)0`, a list temp, `void *` temp, ... the canonical-word block and
+the per-arm length temps) that the binary never emits. gir-s5's classes_09/11/12/25/28 repr-cluster and overload-id fixes changed NOTHING
+in those five diffs (382/421/123/546/1487 lines, identical sizes) -- they are not the cause or are not reached compiled.
+`isidentifier()` was measured fine compiled (`fire.py build` of a 10-line program), so the canon-block guard is not that.
+**Method learned:** hypotheses cannot be tested without a ~20 min build. Next round: put env-gated traces
+(`GIR_TRACE_STUB`/`GIR_TRACE_OUT` style: append one line per decision to a file under gir-artifacts, remove after) at EVERY candidate
+decision point of the group in ONE patch set, build once, read the trace, then fix. Remaining 29: classes_09/11/12/25/28 (repr cluster
+statics), flow_06/funcs_04/07/32/34/params_11/14/19/22/27/28/min_none_print (generic-dispatch loop body missing arms/temps),
+flow_19/params_33/min_big_int_bitwise (fw/int-fold evidence), funcs_24/flow_30 (genexp value return type), funcs_27, params_20/30,
+min_ptr_print, flow_14, flow_24 (BAD-UTF8), funcs_22 (refusal).
+
 ## Status 2026-12-19 (lane gir-r2), part 4: corpus 283/314 (282 identical + 1 refused)
 
 Build `gir-artifacts/sh18` (all of gir-s2 + gir-s3 merged), probe `logs/probe18.log`. 274 -> **283**.
