@@ -547,7 +547,12 @@ def _ann_kind(ann) -> str | None:
 def _literal_kind(expr) -> str | None:
     """Kind of a bare literal expression, or ('list', elem_kind) for a list
     display of homogeneous literal elements. None when not a literal."""
-    if isinstance(expr, (N.StringLiteral, N.TstringLiteral)):
+    if isinstance(expr, N.StringLiteral):
+        _sl: N.StringLiteral = N._as_strlit_node(expr)
+        if _sl.is_bytes:
+            return 'w'
+        return 'p'
+    if isinstance(expr, N.TstringLiteral):
         if getattr(expr, 'is_bytes', False):
             return 'w'
         return 'p'

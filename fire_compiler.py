@@ -5205,6 +5205,14 @@ def _as_intlit_node(e: object) -> IntLiteral:
     return e
 
 
+def _as_strlit_node(e: object) -> StringLiteral:
+    """See _as_ident_node: static StringLiteral view of a boxed handle, so a following
+    `.is_bytes` / `.value` read is a direct field load rather than a dynamic getattr
+    (`_literal_kind`'s `getattr(expr, 'is_bytes', False)` answered a different word for
+    equal string literals compiled, so `["a", "b"]` was not one element kind: funcs_22)."""
+    return e
+
+
 def _as_boollit_node(e: object) -> BoolLiteral:
     """See _as_intlit_node — static BoolLiteral view for a following
     `.value` read."""
