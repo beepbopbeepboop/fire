@@ -67,6 +67,39 @@ from mojo.middle.loops_shared import (
 )
 
 
+def _t1_trace(where: str, vals: str) -> None:  # TEMP-TRACE
+    """TEMP-TRACE (T1): one `T1 <where> <vals>` line per decision point of the
+    generic-dispatch loop's canonical-word block; env-gated, state-free."""
+    if os.environ.get('GIR_TRACE_T1'):  # TEMP-TRACE
+        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+            _tf.write('T1 ' + where + ' ' + vals + '\n')  # TEMP-TRACE
+
+
+def _target_leaf_names(target: str) -> list:
+    """LEAF names of a for-target TEXT, flattened: `'(a, (b, c))'` ->
+    `['a', 'b', 'c']`, `'(a)'` -> `['a']`, `'a'` -> `['a']`, a starred leaf
+    keeps its star. The string arm of `fire_compiler.for_target_names`,
+    restated with no `isinstance` and no `None` sentinel: compiled, that
+    function's `isinstance(target, str)` is asked of an untyped word (a
+    `node.target` field read is boxed) and answers False, so it returned
+    `[]` and the generic-dispatch loop minted no canonical post-loop word
+    (funcs_04 and ~11 more)."""
+    t = _as_str(target).strip()
+    if len(t) >= 2:
+        if (t[0] == '(' and t[-1] == ')') or (t[0] == '[' and t[-1] == ']'):
+            t = t[1:-1].strip()
+    slots = target_slots(t)
+    names: list = []
+    if len(slots) > 1 or t.endswith(','):
+        for part in slots:
+            for leaf in _target_leaf_names(part):
+                names.append(leaf)
+        return names
+    if len(t) > 0:
+        names.append(t)
+    return names
+
+
 def _gll_sms_key(struct_name, method) -> str:
     """Same-module `str`-returning wrapper around the imported `_sms_key` —
     the identical self-hosting reason emit_methods' `_gmm_sms_key` documents:
@@ -1168,12 +1201,16 @@ def _emit_canon_copies(gen, canon_names: list, canon_temps: list, ran_len) -> No
     boxes both slots, so `gen._cname(var)` looked up a box and every arm's
     copy was dropped (the post-loop `if len != 0 { canon = v }` block of the
     generic-dispatch loop was missing from the self-hosted output)."""
+    _t1_trace('copies.entry', 'n_names=' + str(len(canon_names)) + ' n_temps=' + str(len(canon_temps))  # TEMP-TRACE
+              + ' ran_len=' + str(ran_len) + ' ran_len_is_none=' + str(ran_len is None))  # TEMP-TRACE
     if len(canon_names) == 0 or ran_len is None:
         return
     for _ci in range(len(canon_names)):
         var = _as_str(canon_names[_ci])
         canon = _as_str(canon_temps[_ci])
         arm_cname = _as_str(gen._cname(var))
+        _t1_trace('copies.leaf', 'var=' + var + ' arm_cname=' + arm_cname + ' canon=' + canon  # TEMP-TRACE
+                  + ' same=' + str(arm_cname == canon))  # TEMP-TRACE
         if arm_cname == canon:
             continue
         arm_type = _var_spelling(gen, var, 'int64_t')
@@ -1747,8 +1784,14 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # generic-dispatch loop lost its post-loop copy.
                 _canon_names: list = []
                 _canon_temps: list = []
-                for _leaf in for_target_names(var):
+                _t1_trace('canon.entry', 'var=' + _as_str(var) + ' len_var=' + str(len(_as_str(var)))  # TEMP-TRACE
+                          + ' isinstance_str=' + str(isinstance(var, str))  # TEMP-TRACE
+                          + ' n_for_target_names=' + str(len(for_target_names(var)))  # TEMP-TRACE
+                          + ' n_leaf_names=' + str(len(_target_leaf_names(var))))  # TEMP-TRACE
+                for _leaf in _target_leaf_names(var):
                     _ln = starred_slot_name(_as_str(_leaf))
+                    _t1_trace('canon.leaf', 'leaf=' + _ln + ' isidentifier=' + str(_ln.isidentifier())  # TEMP-TRACE
+                              + ' in_var_types=' + str(_ln in gen.var_types))  # TEMP-TRACE
                     if not _ln.isidentifier():
                         continue
                     _canon_dup = False
@@ -1765,6 +1808,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                         gen._cast_into(_canon, 'int64_t', '0')
                     _canon_names.append(_ln)
                     _canon_temps.append(_canon)
+                    _t1_trace('canon.minted', 'leaf=' + _ln + ' temp=' + _as_str(_canon)  # TEMP-TRACE
+                              + ' n_names=' + str(len(_canon_names)))  # TEMP-TRACE
                 # A FILE OBJECT is a fourth iterable kind a word can be: a
                 # `for line in <file>` in a generator body (the ABI passes
                 # every param as an untyped word, and the scalar body model
@@ -1775,6 +1820,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # dict/list/set registries below unchanged. See the
                 # string-list-evidence arm above for the full rationale and
                 # the `_iter_significant_lines` repro.
+                _t1_trace('arm.file.guard', 'used_as_object=' + str(_loop_var_used_as_object(node.body, var))  # TEMP-TRACE
+                          + ' n_canon=' + str(len(_canon_names)))  # TEMP-TRACE
                 if not _loop_var_used_as_object(node.body, var):
                     _flw = gen._call_expr('MojoList *', 'mojo_file_lines',
                                           [('int64_t', it64)])
@@ -1792,6 +1839,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     _emit_canon_copies(gen, _canon_names, _canon_temps, _fl_len)
                     gen._goto(bb_after)
                     gen._emit_label(bb_not_file)
+                _t1_trace('arm.dict.reached', 'n_canon=' + str(len(_canon_names)))  # TEMP-TRACE
                 isd = gen._call_expr('int', 'mojo_is_registered_dict', [('int64_t', it64)])
                 gen._cond_goto(isd, bb_dict, bb_not_dict)
                 gen._emit_label(bb_not_dict)
@@ -2046,6 +2094,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     _emit_canon_copies(gen, _canon_names, _canon_temps, _al_len)
                     gen._goto(bb_after)
                 gen._emit_label(bb_after)
+                _t1_trace('canon.post', 'n_canon=' + str(len(_canon_names)))  # TEMP-TRACE
                 for _cxi in range(len(_canon_names)):
                     _ln = _as_str(_canon_names[_cxi])
                     _canon = _as_str(_canon_temps[_cxi])

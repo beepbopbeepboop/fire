@@ -2423,3 +2423,38 @@ binary for classes_11, which separated "solver answer" from "backend decision" w
   isinstance-on-untyped-word shape as the fixed `_iter_elem_kind`; if it is false compiled every literal call-site arg becomes a hole
   and the two call sites of `g(1)`/`g("a")` are not seen as `{'i','p'}`. Replace by `if k is not None`-free truthiness (`if k: return k`).
 - classes_30, params_20/30, min_ptr_print, flow_24 (BAD-UTF8): not examined.
+
+## Status 2026-12-19 (lane gir-t1): TRACE PATCH `GIR_TRACE_T1` for the funcs_04 family (canonical-word block of the generic-dispatch loop) + likely fix
+
+Family: funcs_04/07/32/34, params_11/14/19/22/27/28, min_none_print, flow_06. Reduction: the 8-line `run_all(abs, [10, -20])` program.
+Reading the probe pair: the binary's `run_all` has the SAME seven arms (`mojo_file_lines` + 6 `mojo_*_len`) as the reference, and lacks exactly
+the canonical-word block: `_t3 = (int64_t)0` before the file arm and, after every arm, the `if (len != 0) canon = v` copy (reference 102 vs
+binary 73 `goto`/len/zero lines; 143 vs 127 temps). So the arms are NOT missing: `_canon_names` is empty (or `ran_len` is falsy) in the binary.
+Reference trace (fire.py, for comparison; this is what the binary must print, 6 copy blocks):
+`canon.entry var=v len_var=1 isinstance_str=True n_for_target_names=1 n_leaf_names=1`, `canon.leaf leaf=v isidentifier=True in_var_types=False`,
+`canon.minted leaf=v temp=_t3 n_names=1`, `arm.file.guard used_as_object=False n_canon=1`, `copies.entry n_names=1 n_temps=1 ran_len=_t10
+ran_len_is_none=False`, `copies.leaf ... same=False` (x7 arms), `canon.post n_canon=1`.
+
+**Likely fix shipped (no env gate):** `for_target_names(var)` is `isinstance(target, str)`-first; `var = node.target` is a boxed field read, and compiled
+`isinstance(untyped_word, str)` is False, so the string arm is skipped and it returns `[]` -> no leaf, no canonical word, every `_emit_canon_copies` returns
+at `len(canon_names) == 0`. (The earlier "drop `isinstance(var, str)`" fix removed the guard at the CALLER only; the callee has its own.) New
+`emit_loops._target_leaf_names(target: str)` restates the string arm with `_as_str`, `len`, `target_slots` only (no isinstance, no `None`
+sentinel such as `_target_group_inner`'s `str | None`) and the canon block iterates it. CPython output byte-identical (`p.ci` before/after `cmp`).
+Proven/refuted by `canon.entry`: `n_for_target_names=0 n_leaf_names=1` and `isinstance_str=False` => hypothesis H1 (callee isinstance) confirmed and fixed.
+
+**Trace lines** (all `GIR_TRACE_T1=1`, output appended to `$GIR_TRACE_OUT` or stderr; each marked `# TEMP-TRACE`; helper `_t1_trace` in
+`mojo/backend_gimple/emit_loops.py`, remove with `grep -n TEMP-TRACE`). Binary must print exactly the reference sequence above.
+- `T1 canon.entry` (emit_loops.py, start of the canonical-word block in `_gen_for_iter`): `var` text, `len_var` (0 => the word is not a readable str:
+  H0 `node.target` unreadable), `isinstance_str` (False => H1), `n_for_target_names` (0 while `n_leaf_names` 1 => H1 confirmed; both 0 => `target_slots` /
+  `.strip()` / `[0]` indexing of a runtime str is broken compiled, H2). If NO `T1 canon.entry` line appears at all for run_all, the whole
+  `is_int_word_or_voidp(it_type)` branch is not the one taken (H3: arms come from another branch -- look for the other emitter of the same arms).
+- `T1 canon.leaf`: `leaf`, `isidentifier` (False => H4 `str.isidentifier` compiled; the earlier note says it measured fine), `in_var_types`
+  (True => the pre-loop copy arm is taken instead of the `0` word; False is expected here).
+- `T1 canon.minted`: a canon word was appended; `n_names` > 0 here but `copies.entry n_names=0` later => the lists lose state (H5: list append on typed `list` locals).
+- `T1 arm.file.guard`: `used_as_object` (H6: `_loop_var_used_as_object` True would drop the file arm; expected False) and `n_canon`.
+- `T1 arm.dict.reached`: the dict/list/set/generator arms are reached after the file arm; `n_canon` as above.
+- `T1 copies.entry` (`_emit_canon_copies`, once per arm): `n_names`/`n_temps` (0 => H1/H5), `ran_len` text and `ran_len_is_none`
+  (True or `ran_len=None`/`0` => H7: `_gen_for_list` returns an erased None for the arm length, so every copy is skipped; expect `_tN`).
+- `T1 copies.leaf`: `var`, `arm_cname`, `canon`, `same` (True => `gen._cname(var)` returned the canon name, H8; False is expected, a `char *`/`_shadowN_v` name).
+- `T1 canon.post`: `n_canon` after `bb_after`, before the `_c_names` re-pointing.
+Verification: `compile_stdlib.py`: `FAILED: 0 (0 expected, 0 unexpected)`; no self-host build started.
