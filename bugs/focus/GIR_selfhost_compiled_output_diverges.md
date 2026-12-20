@@ -2423,3 +2423,55 @@ binary for classes_11, which separated "solver answer" from "backend decision" w
   isinstance-on-untyped-word shape as the fixed `_iter_elem_kind`; if it is false compiled every literal call-site arg becomes a hole
   and the two call sites of `g(1)`/`g("a")` are not seen as `{'i','p'}`. Replace by `if k is not None`-free truthiness (`if k: return k`).
 - classes_30, params_20/30, min_ptr_print, flow_24 (BAD-UTF8): not examined.
+
+## Status 2026-12-19 (lane gir-t2): TRACE PATCH, tag `T2` (classes_09/11/12/25/28); one unconditional fix
+
+No build was allowed. Every line below is gated by `GIR_TRACE_T2` (output file `GIR_TRACE_OUT`, default stderr), marked `# TEMP-TRACE`,
+and uses only str()/len() reads. The REFERENCE traces for classes_11 and classes_09 are in `gir-artifacts/t2/ref_trace_classes_11.txt` /
+`ref_trace_classes_09.txt`: run the same program with the binary under `GIR_TRACE_T2=1 GIR_TRACE_OUT=<file>` and diff the `T2` lines
+(line ids in the numbered `_tN` values differ only if the divergence has already happened).
+
+**Fix shipped (no env gate):** `emit_funcs.method_definer_ret` read `node.name` / `node.body` on an UNTYPED method handle (an element of
+`_st.methods`); compiled, those resolve by bare name across the closure's classes (the hazard `method_measured_ret` documents), so the
+solver key `Cls.m` could be wrong, `sol.knows` miss, and no method was ever erased/refined (classes_11/25: `char *` vs `int64_t`). It now
+reads them through a typed `FunctionDef` view (`_as_funcdef_node`). Proved/refuted by `T2 definer_ret.entry` (`name_len` must equal the real
+name length, `key=` must read `Queue.dequeue`) and `T2 definer_ret.res` (`why=dyn`, ctype `int64_t` for `Queue.dequeue` / `Pair.__getitem__`).
+The `_no_overload_id()` guards from part 5 are NOT confirmed effective; `T2 boxret.method` and `T2 gsm.gate` show them directly.
+
+**Trace lines (tag, file, meaning).** Reference values for classes_11/09 in the artifacts files.
+- `T2 fix.method_ret_elem` (module_gen.py, `_gmp_infer_return_types_fixpoint`, method loop): `key`, `ret_elem`, `none` (= `_ret_elem is None`),
+  `prepass_struct`, `old` (`_return_elem_types.get(key)`), `ann`. Reference: `none=True` for every Counter/Queue method on iter 0 (field elem types
+  are not recorded for int lists). If the binary shows a non-None `ret_elem` or `prepass_struct` empty/garbled -> the fixpoint seeds the wrong table.
+- `T2 qce.member` (emit_infra.py `_quick_container_elem`, MemberExpr arm): `pst`, `mem`, `pst_raw_truthy`, `in_sft`, `mem_in_fields`, `ft`, `in_fet`,
+  `fem`. Reference classes_09: `pst=Counter mem=history in_sft=True mem_in_fields=True ft=MojoList * in_fet=False`. A binary `pst=` empty or
+  `in_sft=False` means `getattr(gen,'_prepass_struct',None)` / `struct_field_types` read is the culprit (part-5 fix hypothesis refuted if ft differs).
+- `T2 ret.pub` (emit_stmts.py `_gen_stmt_ReturnStmt`, just before `_return_elem_types[...] = ...`): `func`, `v`, `vtype`, `v_in_elem`, `elem`,
+  `empty_lit`, `node` (type name), `old_ret_elem`. THE key line for the repr cluster: reference `func=Counter_reset ... v_in_elem=True elem=int64_t
+  empty_lit=False node=MemberExpr`. Binary `v_in_elem=False` -> the field-read temp lost its element type (`_elem_put` at the
+  `_field_elem_types`/`_elem_of` default in emit_exprs ~2865); `empty_lit=True` -> `_is_empty_container_literal` misreads a MemberExpr;
+  `elem=` other than int64_t -> `_elem_stored` range guard.
+- `T2 call.method` / `T2 call.subscript_dunder` (emit_methods.py, both call-site `_return_elem_types` blocks): `mangled`, `in_ret_elem`, `ret_elem`,
+  `ret_type`. Reference `Counter_reset in_ret_elem=True ret_elem=int64_t ret_type=MojoList *`. Binary `in_ret_elem=False` while `ret.pub` published ->
+  the key (`mangled`) differs from `gen.current_func_name` at publish (module-qualified vs bare, or a boxed str compare).
+- `T2 lrf` (emit_infra.py `_list_repr_fn` wrapper; the old body is now `_list_repr_fn_pick`): `rav`, the chosen helper, `slotkinds`
+  (`_word_has_slot_kinds`), `elem_stored`, `in_elem_types`, `runtime_kinded`, `nested_pair_len`, `nested_text`, `ssk_none`, `func`. Reference for
+  `print(c.reset())`: `-> mojo_repr_list_ints elem_stored=int64_t slotkinds=False`. Binary `-> _mojo_repr_list` with `elem_stored=None` -> elem type
+  lost upstream (see `ret.pub`/`call.method`); `slotkinds=True`/`runtime_kinded=True` with the ints answer expected -> a flag read is truthy compiled;
+  `elem_stored=int64_t` yet `_mojo_repr_list` -> `TypeLattice.is_word(et)` itself misbehaves on a boxed type.
+- `T2 cluster.reach` / `T2 cluster.none` (module_gen.py `_repr_cluster_reachable`): which cluster name was found in the non-cluster text (`name`,
+  `at` offset, `outside_len`) or that none was. Reference: `cluster.none`. Binary `cluster.reach` names the first reference keeping the cluster alive
+  (confirms `_mojo_repr_list` from `lrf` vs another user such as `_mojo_generic_elem_repr` in a per-struct shim).
+- `T2 definer_ret.entry|out|res` (emit_funcs.py `method_definer_ret`): key, `sol_on`, `where_len`, `name_len`; `out` = knows miss; `res` = decided
+  `ctype`/`why`/`body_given`. Reference `Queue.dequeue -> int64_t why=dyn`.
+- `T2 adopt` (emit_funcs.py `_solver_adoption`, every function and method): `name`, `measured`, `knows`, `annotated`, `body_given`, `boxable`,
+  `erased_word`, `ret_kind` (`dyn` is the erase trigger), `solver_ctype`, `why_none`. Reference `Queue.dequeue measured=char * ... erased_word=True
+  ret_kind=dyn solver_ctype=int64_t`. Binary `knows=False` -> key wrong; `ret_kind` not `dyn` -> solver itself differs compiled;
+  `erased_word=False` with `ret_kind=dyn` -> `_is_boxable_ctype(measured)` or `_tsolve_on`/path guard.
+- `T2 boxret.method` / `T2 boxret.dr` (module_gen.py `_gmp_collect_boxed_return_names`, method loop): `n_oids`, `oid_len`, `no_oid` per method, then the
+  definer answer. Reference `no_oid=True oid_len=0`. Binary `no_oid=False` or `n_oids` short -> overload-id list read still wrong.
+- `T2 gsm.gate` (emit_funcs.py `_gen_struct_method`): `oid_len`, `measured` at the S3 adoption gate; the `T2 adopt` line that follows is the adoption.
+  Absence of that `adopt` line after a `gsm.gate` with `oid_len=0` -> the `len(...) == 0` test failed compiled.
+
+classes_12 (node chain) and classes_28 (`_mojo_at_int64_t`, `count_done` param typed `int64_t` vs `MojoList *`/`Task *` temps) share `ret.pub`,
+`call.method` and `lrf`; their first non-cluster hunks (a `cur.next is not None` loop in `last_value`, `for t in tasks` over an untyped list param)
+are NOT separately traced here: if `T2 lrf`/`ret.pub` agree with the reference, those need the loop/param-elem tables (`_param_elem_types`) next.

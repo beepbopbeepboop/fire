@@ -1242,6 +1242,9 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     if _erased_read:
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
+    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+            _tf.write('T2 call.subscript_dunder ' + 'mangled=' + str(mangled) + ' t=' + str(t) + ' in_ret_elem=' + str(mangled in gen._return_elem_types) + ' ret_elem=' + str(gen._return_elem_types.get(mangled)) + ' ret_type=' + str(ret_type) + '\n')  # TEMP-TRACE
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
         if mangled in gen._return_nested_elem_types:
@@ -14509,6 +14512,9 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # comprehension drain used to leak per call.
         gen._generator_value_owned[t] = True
 
+    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+            _tf.write('T2 call.method ' + 'mangled=' + str(mangled) + ' t=' + str(t) + ' in_ret_elem=' + str(mangled in gen._return_elem_types) + ' ret_elem=' + str(gen._return_elem_types.get(mangled)) + ' ret_type=' + str(ret_type) + '\n')  # TEMP-TRACE
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
         if mangled in gen._return_nested_elem_types:

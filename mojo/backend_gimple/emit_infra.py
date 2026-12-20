@@ -10035,6 +10035,9 @@ def _quick_container_elem(gen, node) -> str | None:
         _pst: str = _as_str(_pst_raw) if _pst_raw else ''
         _sft: dict = _as_dict(gen.struct_field_types)
         _mem: str = _as_str(node.member)
+        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+                _tf.write('T2 qce.member ' + 'pst=' + _pst + ' mem=' + _mem + ' pst_raw_truthy=' + str(bool(_pst_raw)) + ' in_sft=' + str(_pst in _sft) + ' mem_in_fields=' + str((_mem in _as_dict(_sft[_pst])) if _pst in _sft else 'NA') + ' ft=' + str(_as_dict(_sft[_pst]).get(_mem) if _pst in _sft else 'NA') + ' in_fet=' + str(_pst in _as_dict(gen._field_elem_types)) + ' fem=' + str(_as_dict(gen._field_elem_types).get(_pst)) + '\n')  # TEMP-TRACE
         if _pst != '' and _pst in _sft:
             _sfields: dict = _as_dict(_sft[_pst])
             if _mem in _sfields:
@@ -10151,6 +10154,14 @@ def _nested_elem_text(gen, rav: str) -> str:
 
 
 def _list_repr_fn(gen, rav: str) -> str:
+    _lrf_res: str = _list_repr_fn_pick(gen, rav)
+    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+            _tf.write('T2 lrf ' + 'rav=' + rav + ' -> ' + _lrf_res + ' slotkinds=' + str(gen._word_has_slot_kinds(rav)) + ' elem_stored=' + str(gimple_ctypes._elem_stored(gen, rav)) + ' in_elem_types=' + str(rav in gen._elem_types) + ' runtime_kinded=' + str(gen._word_is_runtime_kinded(rav)) + ' nested_pair_len=' + str(len(_nested_pair_spec(gen, rav))) + ' nested_text=' + _nested_elem_text(gen, rav) + ' ssk_none=' + str(_struct_slot_kind_bytes(gen, rav) is None) + ' func=' + str(gen.current_func_name) + '\n')  # TEMP-TRACE
+    return _lrf_res
+
+
+def _list_repr_fn_pick(gen, rav: str) -> str:
     """Choose the list-repr runtime helper for a `MojoList *` value.
 
     MojoList stores every element as a raw int64_t slot with no
