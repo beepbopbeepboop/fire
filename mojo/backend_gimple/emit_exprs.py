@@ -9679,7 +9679,8 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                          + ' classes=' + ','.join([_as_str(_c) for _c in _classes_sb])
                          + ' fvc=' + _as_str(ginf.field_value_class(
                              gen, _sn_sb, _as_str(_other_node.member), 0)))
-                for _cls_sb in _classes_sb:
+                for _ci_sb in range(len(_classes_sb)):
+                    _cls_sb: str = _as_str(_classes_sb[_ci_sb])
                     if _cls_sb == 'none':
                         _struct_arm_decided = True
                         # A typed str local, then `==`: `!= 'refs'` on the untyped
