@@ -9679,23 +9679,24 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                          + ' classes=' + ','.join([_as_str(_c) for _c in _classes_sb])
                          + ' fvc=' + _as_str(ginf.field_value_class(
                              gen, _sn_sb, _as_str(_other_node.member), 0)))
+                # Membership in a set of class spellings, never `==` on a list element:
+                # the element compare answered False in the compiled compiler whatever
+                # the trace printed (classes_12: `decided=False` for `none,refs`).
+                _cset_sb: set = set()
                 for _ci_sb in range(len(_classes_sb)):
-                    _cls_sb: str = _as_str(_classes_sb[_ci_sb])
-                    if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
-                        _t3w('T9 cls i=' + str(_ci_sb) + ' cls=[' + _cls_sb + '] eq_none=' + str(_cls_sb == 'none')
-                             + ' len=' + str(len(_cls_sb)))
-                    if _cls_sb == 'none':
-                        _struct_arm_decided = True
-                        # A typed str local, then `==`: `!= 'refs'` on the untyped
-                        # call result answered True in the compiled compiler
-                        # (classes_12: `ll.head` took the kind-only none test).
-                        _fvc_sb: str = _as_str(ginf.field_value_class(
-                            gen, _sn_sb, _as_str(_other_node.member), 0))
-                        if _fvc_sb == 'refs':
-                            _is_refs_sb = 1
-                        else:
-                            _maybe_none = True
-                        break
+                    _cset_sb.add(_as_str(_classes_sb[_ci_sb]))
+                if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+                    _t3w('T9 cset n=' + str(len(_cset_sb)) + ' has_none=' + str('none' in _cset_sb))
+                if 'none' in _cset_sb:
+                    _struct_arm_decided = True
+                    _fvc_sb: str = _as_str(ginf.field_value_class(
+                        gen, _sn_sb, _as_str(_other_node.member), 0))
+                    _fvset_sb: set = set()
+                    _fvset_sb.add(_fvc_sb)
+                    if 'refs' in _fvset_sb:
+                        _is_refs_sb = 1
+                    else:
+                        _maybe_none = True
         # The receiver's struct is ERASED (`action` an int64_t parameter of
         # `HelpFormatter._format_args`), or the receiver-known arm above
         # could not decide because the None reaches the field through a

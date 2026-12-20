@@ -8056,6 +8056,9 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
                 if names[i] in _ann:
                     continue
                 cls = value_class_of(gen, call.args[i], caller_name, caller_struct, 0)
+                if os.environ.get('GIR_TRACE_T9') and 'Node' in _as_str(callee):  # TEMP-TRACE
+                    _t6w('T9 callsite callee=' + _as_str(callee) + ' caller=' + caller_name + ' i=' + str(i)
+                         + ' p=' + _as_str(names[i]) + ' cls=' + _as_str(cls) + ' bits=' + str(_pv_bits(cls)))
                 _pv_note(table, callee, names[i], _pv_bits(cls))
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
@@ -8217,10 +8220,22 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
         prev = gen._param_value_obs
         same = len(table) == len(prev)
         if same:
+            # Presence test + typed int reads, never `prev.get(key) != table[key]`: a
+            # `.get` miss / untyped value compare is a boxed word in the compiled
+            # compiler, and the fixed point stopped a round early there (classes_12:
+            # the first round's `unknown` bit survived into the final table).
             for key in table:
-                if prev.get(key) != table[key]:
+                if key not in prev:
                     same = False
                     break
+                _pa: int = _as_int(prev[key])
+                _pb: int = _as_int(table[key])
+                if _pa != _pb:
+                    same = False
+                    break
+        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+            _t6w('T9 round=' + str(_round) + ' n_table=' + str(len(table)) + ' n_prev=' + str(len(prev))
+                 + ' same=' + str(same))
         gen._param_value_obs = table
         if same:
             break
