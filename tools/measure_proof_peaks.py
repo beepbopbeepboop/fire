@@ -57,7 +57,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import math
 import os
 import subprocess
 import sys
@@ -90,23 +89,17 @@ MEMSLOT_GB = 8
 #: promise `memslot` exists to keep. A warm tree books the 8 GB and nothing
 #: more; `L.library_needs_build` is what tells the two apart.
 LIBRARY_BUILD_GB = 24.0
-#: The DEFAULT wall budget for one measured stem. The memory-ceiling proofs
-#: are exactly the ones that cost more than the corpus's per-proof
-#: `PROOF_WALL_S` (1500 s, 5x the slowest legitimate proof): with `-M` raised
-#: off 6144 they do not die on the memory exception but keep elaborating, so
-#: their real wall time is the full proof cost — the value part 3 measures.
-#: Measuring them under 1500 s would kill each one mid-elaboration and record
-#: nothing (the peak line is only printed on a normal exit or a memcap breach,
-#: and a timeout SIGKILLs the wrapper before it can report). So the measurement
-#: runs on its own budget, far past the corpus bound; it does NOT touch
-#: `formal/lean.py::PROOF_WALL_S`, which stays 1500 for every normal proof.
-#: This default is only the historical 150-minute budget; the operator can
-#: pass `--wall-minutes` when a proof (e.g. a post-heartbeat chain-priced
-#: `wide_recv`, which outlived this default on 2026-12-20) needs longer.
+#: The wall budget for one measured stem. The memory-ceiling proofs are exactly
+#: the ones that cost more than the corpus's per-proof `PROOF_WALL_S` (1500 s,
+#: 5x the slowest legitimate proof): with `-M` raised off 6144 they do not die
+#: on the memory exception but keep elaborating, so their real wall time is the
+#: full proof cost — the value part 3 measures. Measuring them under 1500 s
+#: would kill each one mid-elaboration and record nothing (the peak line is
+#: only printed on a normal exit or a memcap breach, and a timeout SIGKILLs the
+#: wrapper before it can report). So the measurement runs on its own budget, far
+#: past the corpus bound; it does NOT touch `formal/lean.py::PROOF_WALL_S`, which
+#: stays 1500 for every normal proof.
 MEASURE_WALL_S = 9000.0
-#: The driver wall budget above in minutes; `--wall-minutes` overrides it for
-#: one invocation, and the memslot/memcap limit is always one minute less.
-MEASURE_WALL_MINUTES = MEASURE_WALL_S / 60.0
 #: The wall limit handed to memcap through the memslot wrapper, in minutes.
 #: memcap's own default is 20 minutes and always applies, which is SHORTER than
 #: a real measurement (wide_expr measured 2231 s = 37 min, list_literal_index
@@ -116,7 +109,7 @@ MEASURE_WALL_MINUTES = MEASURE_WALL_S / 60.0
 #: minute inside `MEASURE_WALL_S` so a run that outlives both is ended and
 #: reported by memcap (which prints the peak it saw) rather than killed by this
 #: driver's own timeout with no figure printed at all.
-MEASURE_MINUTES = MEASURE_WALL_MINUTES - 1.0
+MEASURE_MINUTES = MEASURE_WALL_S / 60.0 - 1.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
                  "lean_version", "mem_limit_mb", "ran_at", "text_sha256",
@@ -150,35 +143,15 @@ def reservation_gb(stem, library_build):
     return float(MEMSLOT_GB)
 
 
-def _checked_wall_minutes(wall_minutes):
-    """Validate a driver wall budget in minutes; return it as a float.
-
-    The memslot/memcap limit is one minute inside this, so a budget at or
-    below one minute cannot leave a positive wrapper limit.
-    """
-    if (not isinstance(wall_minutes, (int, float))
-            or isinstance(wall_minutes, bool)
-            or not math.isfinite(wall_minutes)
-            or wall_minutes <= 1.0):
-        raise ValueError(
-            "wall budget must be a finite number of minutes greater than 1 "
-            "(memcap gets one minute less), got %r" % (wall_minutes,))
-    return float(wall_minutes)
-
-
-def job_argv(stem, lean, proof_path, wall_minutes=MEASURE_WALL_MINUTES):
+def job_argv(stem, lean, proof_path):
     """The full command for one stem: the memslot wrapper around `lean`.
 
     The argv is built here and nowhere else, so the dry run and the real run
-    cannot disagree about what is started. `wall_minutes` is the driver wall
-    budget; the wrapper gets one minute less so a run that outlives the budget
-    is ended and reported by memcap with its observed peak rather than killed
-    by the driver with no figure.
+    cannot disagree about what is started.
     """
-    wall_minutes = _checked_wall_minutes(wall_minutes)
     wrapper = [sys.executable, os.path.join(HERE, "memslot.py"),
                "--gb", str(MEMSLOT_GB),
-               "--minutes", "%g" % (wall_minutes - 1.0),
+               "--minutes", "%g" % MEASURE_MINUTES,
                "--label", "measure-%s" % stem, "--"]
     return wrapper + [lean] + L.lean_flags(mem_mb=MEM_LIMIT_MB) + [proof_path]
 
@@ -312,14 +285,12 @@ def measured_peak_mb(stem, output, rc, wall):
     under test there, so the peak as reached is the measurement.
     """
     text = output or ""
-    _breached, peak_gb = procrun.memcap_verdict(text)
     if "memcap: TIMEOUT" in text or "TIME failure" in text:
-        reached = (" (peak before the kill: %g GB)" % peak_gb
-                   if peak_gb is not None else "")
         raise RuntimeError(
             "%s: the memslot/memcap wrapper ended the run on its wall limit "
-            "(rc=%r, %.1fs)%s; the peak it printed is how far the proof got, "
-            "not its cost — refusing to record it" % (stem, rc, wall, reached))
+            "(rc=%r, %.1fs); the peak it printed is how far the proof got, "
+            "not its cost — refusing to record it" % (stem, rc, wall))
+    _breached, peak_gb = procrun.memcap_verdict(text)
     if peak_gb is None:
         raise RuntimeError(
             "%s: the memslot/memcap run printed no peak line (rc=%r, %.1fs); "
@@ -354,8 +325,7 @@ def assert_text_is_still_emitted(stem, measured_text, current_text):
             "current tree." % (stem, measured, current))
 
 
-def measure(stem, lean, reserve_gb=MEMSLOT_GB,
-            wall_minutes=MEASURE_WALL_MINUTES):
+def measure(stem, lean, reserve_gb=MEMSLOT_GB):
     """Run one stem under the ceiling and return its record.
 
     The whole run — the library build it may owe, the generation, and the
@@ -368,8 +338,6 @@ def measure(stem, lean, reserve_gb=MEMSLOT_GB,
     wall limit (20 min) is shorter than a measurement and would kill it with
     no record written.
     """
-    wall_minutes = _checked_wall_minutes(wall_minutes)
-    wall_s = wall_minutes * 60.0
     label = "measure-" + stem
     with memslot.Slot(reserve_gb, label) as slot:
         ready, lean_path, text = _generate(stem)
@@ -384,7 +352,7 @@ def measure(stem, lean, reserve_gb=MEMSLOT_GB,
             # The generated text is not pure ASCII (it carries `⟨⟩`, `·`, `∃` and co.).
             with open(proof, "w", encoding="utf-8") as f:
                 f.write(text)
-            argv = job_argv(stem, lean, proof, wall_minutes=wall_minutes)
+            argv = job_argv(stem, lean, proof)
             with tempfile.TemporaryFile(mode="w+b") as out:
                 started = time.monotonic()
                 proc = subprocess.Popen(argv, cwd=d, env=env,
@@ -395,7 +363,7 @@ def measure(stem, lean, reserve_gb=MEMSLOT_GB,
                 # outlive it by exactly as long.
                 slot.note_job(proc.pid)
                 try:
-                    rc = proc.wait(timeout=wall_s)
+                    rc = proc.wait(timeout=MEASURE_WALL_S)
                 except subprocess.TimeoutExpired:
                     procrun.kill_group(proc)
                     rc = None
@@ -413,7 +381,7 @@ def measure(stem, lean, reserve_gb=MEMSLOT_GB,
     # This record is only worth committing if the emitter still produces the
     # text that was measured; a long run can straddle an emitter change (the
     # `wide_expr` record did). Regenerate and compare BEFORE spending a record
-    # on it -- one `_generate` is ~2 s against a run of up to the wall budget.
+    # on it -- one `_generate` is ~2 s against a run of up to 150 minutes.
     assert_text_is_still_emitted(stem, text, _generate(stem)[2])
     return build_record(stem, rc, peak_mb, wall, L.lean_version(lean),
                         text, text_out)
@@ -487,7 +455,7 @@ def registration_line(stem, record):
     return line
 
 
-def launch_contract(stems, library_build, wall_minutes=MEASURE_WALL_MINUTES):
+def launch_contract(stems, library_build):
     """The one line naming the launch conditions a measurement needs.
 
     A BARE invocation is the correct one. An enclosing `memslot --gb …` wrapper
@@ -495,54 +463,40 @@ def launch_contract(stems, library_build, wall_minutes=MEASURE_WALL_MINUTES):
     puts memcap on the WHOLE tree with memcap's default wall limit, 20 minutes,
     which is shorter than every measured stem's real cost (26-94 min), so the
     run is killed mid-elaboration and records nothing. The reservation and the
-    wall budget are this harness's own (`reservation_gb`, `MEASURE_WALL_S`,
-    overridable with `--wall-minutes`).
+    wall budget are this harness's own (`reservation_gb`, `MEASURE_WALL_S`).
     """
-    wall_minutes = _checked_wall_minutes(wall_minutes)
     sizes = sorted({reservation_gb(stem, library_build) for stem in stems})
     return ("reservation: %s GB; wall budget %g s -- run this harness directly, "
             "not inside `memslot --gb ...` (memcap's default limit there is "
-            "20 min)" % ("/".join("%g" % g for g in sizes),
-                         wall_minutes * 60.0))
+            "20 min)" % ("/".join("%g" % g for g in sizes), MEASURE_WALL_S))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dry-run", action="store_true",
                     help="print the argv each stem would run; start no process")
-    ap.add_argument("--wall-minutes", type=float,
-                    default=MEASURE_WALL_MINUTES,
-                    help="driver wall budget in minutes (default: %g; the "
-                         "memslot/memcap limit is one minute less)"
-                         % MEASURE_WALL_MINUTES)
     ap.add_argument("stems", nargs="*", choices=STEMS, default=list(STEMS),
                     help="which stems (default: all of them)")
     a = ap.parse_args(argv)
-    try:
-        wall_minutes = _checked_wall_minutes(a.wall_minutes)
-    except ValueError as exc:
-        ap.error("--wall-minutes: %s" % exc)
     lean = L.find_lean(ROOT) or "lean"
     library_build = (any(stem in BRIDGE_STEMS for stem in a.stems)
                      and bool(L.library_needs_build(os.path.join(ROOT, "lib"))))
     if a.dry_run:
         for stem in a.stems:
             print("%s: %s" % (stem, " ".join(
-                job_argv(stem, lean, "<generated %s.lean>" % stem,
-                         wall_minutes=wall_minutes))))
-        print(launch_contract(a.stems, library_build, wall_minutes))
+                job_argv(stem, lean, "<generated %s.lean>" % stem))))
+        print(launch_contract(a.stems, library_build))
         print("(dry run: nothing started, nothing written)")
         return 0
     if not L.find_lean(ROOT):
         print("lean not found (see ./lean-toolchain)", file=sys.stderr)
         return 1
-    print(launch_contract(a.stems, library_build, wall_minutes))
+    print(launch_contract(a.stems, library_build))
     recs, failed = {}, []
     for stem in a.stems:
         try:
             recs[stem] = measure(stem, lean,
-                                 reservation_gb(stem, library_build),
-                                 wall_minutes=wall_minutes)
+                                 reservation_gb(stem, library_build))
             print("%s: rc=%r peak=%d MB wall=%.1fs"
                   % (stem, recs[stem]["returncode"], recs[stem]["peak_rss_mb"],
                      recs[stem]["wall_s"]))

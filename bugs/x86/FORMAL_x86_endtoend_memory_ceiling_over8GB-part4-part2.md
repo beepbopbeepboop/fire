@@ -102,13 +102,3 @@ measurement is committed.
   list_literal_index` must record `returncode` 0 and its derived ceiling
   (if not `None`) is what may enter `PROOF_MEMORY_MB`.  No record, table
   entry or marker changed; doc stays open.
-
-- 2026-12-20, Linux ELF host: the sibling post-heartbeat `wide_recv`
-  harness run was stopped at the default wall limit after 8940.8 s
-  (rc 124, RSS ~5.7 GiB, no record written) with no heartbeat or memory
-  refusal.  The harness now accepts `--wall-minutes <driver budget>`
-  (`tools/measure_proof_peaks.py`; inner memcap one minute less; default
-  150 unchanged), pinned by `test_measure_proof_peaks.py` (31 OK).
-  `list_literal_index`'s alone record is still owed and must use a
-  wall budget above the default; no record, entry, table or
-  marker changed and the doc stays open.

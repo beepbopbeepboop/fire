@@ -104,32 +104,6 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
                         "memcap reports the peak rather than the driver "
                         "SIGKILLing it")
 
-    def test_wall_minutes_override_sets_both_driver_and_wrapper_budgets(self):
-        """A post-heartbeat proof can outlive the 150-minute default.
-
-        `wide_recv` on 2026-12-20 ran to the inner memcap limit (149
-        minutes) with no heartbeat or memory refusal and was not recorded;
-        the operator can raise the driver budget without using an outer
-        `memslot` wrapper, and the wrapper's limit stays one minute inside
-        it so an over-long run is still reported with its peak.
-        """
-        p = run_captured([sys.executable, HARNESS, "--dry-run",
-                          "--wall-minutes", "720", "wide_recv"],
-                         text=True, cwd=ROOT)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("--minutes 719", p.stdout)
-        self.assertIn("wall budget 43200 s", p.stdout)
-        self.assertNotIn("--minutes 149", p.stdout)
-
-    def test_wall_minutes_must_exceed_the_one_minute_wrapper_offset(self):
-        for bad in ("1", "0", "-5"):
-            p = run_captured([sys.executable, HARNESS, "--dry-run",
-                              "--wall-minutes", bad, "wide_recv"],
-                             text=True, cwd=ROOT)
-            self.assertEqual(p.returncode, 2, p.stdout)
-            self.assertIn("--wall-minutes", p.stderr)
-            self.assertIn("greater than 1", p.stderr)
-
     def test_wrapper_timeout_is_refused_not_recorded(self):
         """A wall-limit kill is not a measurement, and must not be recorded.
 
@@ -147,10 +121,8 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
             "memcap: this is a TIME failure, not a verdict on the thing under "
             "test -- the process was killed at its wall-clock limit before it "
             "finished.\n")
-        with self.assertRaises(RuntimeError) as cm:
+        with self.assertRaises(RuntimeError):
             M.measured_peak_mb("wide_expr", timeout_output, 124, 1200.0)
-        self.assertIn("5.6 GB", str(cm.exception))
-        self.assertIn("peak before the kill", str(cm.exception))
 
     def test_a_run_with_no_peak_line_records_nothing(self):
         """The other half of "records NOTHING": a run the wrapper never
@@ -466,8 +438,7 @@ class TestTheRunOwnsItsReservation(unittest.TestCase):
                     f.write("%s %s\n" % ("0" * 64, L._digest(olean).hex()))
                 self.assertEqual(L.library_needs_build(d), ["FakeMod"])
 
-    def _measure_with_fake_slot(self, gb, covered=False, environ=None,
-                                wall_minutes=None):
+    def _measure_with_fake_slot(self, gb, covered=False, environ=None):
         """Run `measure()` with the ledger and the process faked out."""
         seen = {}
 
@@ -513,8 +484,7 @@ class TestTheRunOwnsItsReservation(unittest.TestCase):
                                                 lambda proof_dir: proof_dir,
                                                 "theorem t : 1 = 1 := by rfl\n")), \
                 mock.patch.dict(os.environ, environ or {}, clear=False):
-            kw = {} if wall_minutes is None else {"wall_minutes": wall_minutes}
-            rec = M.measure("bigbody_proof", "lean", gb, **kw)
+            rec = M.measure("bigbody_proof", "lean", gb)
         return rec, seen
 
     def test_the_proof_child_inherits_the_booking_instead_of_taking_a_second(self):
@@ -531,18 +501,7 @@ class TestTheRunOwnsItsReservation(unittest.TestCase):
         self.assertGreater(seen["wait_timeout"], 2231.0,
                            "the driver's own timeout must outlast the slowest "
                            "measured proof")
-        self.assertEqual(seen["wait_timeout"], M.MEASURE_WALL_S)
-        argv = seen["argv"]
-        self.assertEqual(argv[argv.index("--minutes") + 1],
-                         "%g" % M.MEASURE_MINUTES)
         self.assertTrue(seen.get("exited"), "the booking is released")
-
-    def test_wall_minutes_override_reaches_measure_child_and_driver_timeout(self):
-        rec, seen = self._measure_with_fake_slot(8, wall_minutes=720)
-        self.assertEqual(rec["returncode"], 0)
-        argv = seen["argv"]
-        self.assertEqual(argv[argv.index("--minutes") + 1], "719")
-        self.assertEqual(seen["wait_timeout"], 43200.0)
 
     def test_an_ancestors_booking_is_not_clobbered(self):
         rec, seen = self._measure_with_fake_slot(8, covered=True,

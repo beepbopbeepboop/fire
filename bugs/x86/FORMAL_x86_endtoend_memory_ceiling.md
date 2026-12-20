@@ -268,21 +268,3 @@ the corpus is rejected by the `-M` ceiling.
   `34ab8aa7...5042c12`); the macOS-derived probes in earlier Status
   entries are historical.  No record or table entry changed; the three
   fresh measurements remain owed and the doc stays open.
-
-- 2026-12-20, measured on this Linux ELF host: a bare run of
-  `python3 tools/measure_proof_peaks.py wide_recv` (current text 362883
-  chars sha256 `3d4d5286...cee67bfd5`, chain-priced budget 220000000)
-  was ended by the inner memslot/memcap wall limit after 8940.8 s
-  (rc 124; RSS observed ~5.7 GiB while running), and the harness
-  refused to record it -- a wall-limit kill is not a measurement, so no
-  record was written and the table is unchanged.  No heartbeat or memory
-  refusal was printed: the old 2831 s / ~47 min refusal was the
-  20000000-heartbeat abort, not completion cost.  The chain-priced
-  budget lets the proof run past the harness's default 150-minute
-  driver budget (149-minute inner cap), so `tools/measure_proof_peaks.py`
-  now takes `--wall-minutes <driver budget>` (default 150 unchanged; the
-  inner memcap limit stays one minute less), pinned by
-  `test_measure_proof_peaks.py` (31 tests OK).  The fresh `wide_recv`
-  record is still owed: re-run alone with a larger budget, e.g.
-  `python3 tools/measure_proof_peaks.py --wall-minutes 720 wide_recv`.
-  Doc stays open.

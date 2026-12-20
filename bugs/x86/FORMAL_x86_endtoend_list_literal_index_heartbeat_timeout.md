@@ -262,15 +262,3 @@ endtoend_shift_count_literal` 4/4, `test_formal_x86_endtoend_fork_hval`
 PASS.  The doc stays open: `## Done when` still requires
 `python3 tools/measure_proof_peaks.py list_literal_index` to record
 `returncode` 0 (fresh text sha256 `34ab8aa7...`) and the corpus verdict.
-
-- 2026-12-20 update: with the chain-priced budget landed, a bare harness
-  run of the sibling `wide_recv` on this Linux ELF host outlived the
-  harness's default 150-minute driver budget and was killed by its inner
-  memcap limit at 8940.8 s (rc 124, RSS ~5.7 GiB; refused, no record).
-  No heartbeat or memory refusal was printed.  The default 9000 s wall
-  budget is therefore too short for post-heartbeat elaboration; the
-  harness now accepts `--wall-minutes <driver budget>`
-  (`tools/measure_proof_peaks.py`; inner memcap one minute less),
-  pinned by `test_measure_proof_peaks.py` (31 tests OK).  The
-  `list_literal_index` alone record is still owed and must be run with a
-  budget above the default; doc stays open.

@@ -281,15 +281,3 @@ rejected by the `-M` ceiling.
   carries per-host-format image pins.  No record, table entry or marker
   changed: both stems remain absent from `PROOF_MEMORY_MB` and both
   alone measurements remain owed.  The doc stays open.
-
-- 2026-12-20, Linux ELF host: a bare harness run of the post-heartbeat
-  sibling `wide_recv` was stopped by the inner memcap wall limit at
-  8940.8 s (rc 124, RSS ~5.7 GiB; no record written, no heartbeat or
-  memory refusal printed).  The default 9000 s driver budget is not
-  established as sufficient for any post-heartbeat stem; run the
-  `wide_expr` and `list_literal_index` measurements with an explicit
-  budget via the new
-  `python3 tools/measure_proof_peaks.py --wall-minutes <minutes>`
-  (default 150 unchanged; inner memcap one minute less), pinned by
-  `test_measure_proof_peaks.py` (31 tests OK).  Both fresh records,
-  entries/verdicts and any marker change remain owed; doc stays open.

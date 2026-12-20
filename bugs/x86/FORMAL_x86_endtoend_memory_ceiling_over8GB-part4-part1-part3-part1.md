@@ -342,14 +342,3 @@ branch it is closed inapplicable as above; that is not "done".
   integrator alone); the FIT/GAP/REFUSED classification and any
   `wide_expr` table entry (step 3); the post-entry corpus verdict and
   any `formal-x86-endtoend` marker edit (part3-part3).  Doc stays open.
-
-- 2026-12-20 update: the post-heartbeat `wide_recv` run on this Linux
-  ELF host was stopped by the harness's default wall limit after
-  8940.8 s (rc 124, RSS ~5.7 GiB; no record written, no heartbeat or
-  memory refusal).  The default 9000 s driver budget is therefore not
-  established as sufficient for post-heartbeat stems; the harness now
-  takes `--wall-minutes <driver budget>` (`tools/measure_proof_peaks.py`;
-  inner memcap one minute less; default 150 unchanged), pinned by
-  `test_measure_proof_peaks.py` (31 tests OK).  The fresh `wide_expr`
-  alone record, its FIT/GAP/REFUSED decision and the post-entry verdict
-  remain owed; doc stays open.
