@@ -39,7 +39,7 @@ def _as_type(t):
     of the backend still passes strings. Text goes through `spelled()`, so
     no predicate's answer changes for a string input.
     """
-    if isinstance(t, gir_types.Type):
+    if gir_types.type_spelling_of(t):
         return t
     return gir_types.spelled(t)
 
@@ -59,7 +59,12 @@ def _elem_stored(gen, name: str):
     if name not in gen._elem_types:
         return None
     v = gen._elem_types[name]
-    if isinstance(v, gir_types.Type):
+    # `type_spelling_of` (a bare-name isinstance INSIDE mojo/ir/types.py), not
+    # `isinstance(v, gir_types.Type)`: that module-attribute test is False in the
+    # self-hosted compiler, every stored `Type` fell through to `_as_str(v)` and came
+    # back as its box pointer read as text ("Z("), so call sites recorded no element
+    # type and print() took the generic `_mojo_repr_list` (classes_09/12/28).
+    if gir_types.type_spelling_of(v):
         return v
     if v is None:
         return None
@@ -92,7 +97,7 @@ def _elem_type_of(gen, name: str):
     the backend.
     """
     v = _elem_stored(gen, name)
-    if isinstance(v, gir_types.Type):
+    if gir_types.type_spelling_of(v):
         return v
     if not v or v == 'unknown':
         return gir_types.type_named('int64_t')
