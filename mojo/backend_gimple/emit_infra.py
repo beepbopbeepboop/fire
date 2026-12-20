@@ -13986,7 +13986,11 @@ def _is_may_hold_float_param(gen, node) -> bool:
         if _cf not in _names:
             return False
         _in = _as_set(_names[_cf])
-        return _as_str(node.name) in _in
+        # typed view: `node` is an untyped handle, so `node.name` was a dynamic getattr word
+        # and the set membership never matched the recorded `_as_str` spelling
+        # (funcs_27: `total(start, ...)` lowered its float-possible `start` as an int).
+        _id_n: IdentExpr = _as_ident_node(node)
+        return _as_str(_id_n.name) in _in
     return False
 
 
