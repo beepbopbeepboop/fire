@@ -8157,9 +8157,20 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # closure caller whose spelling is an alias (`from m import gen as g`
         # calls `g`, which is `gen` here). Absent, the spelling is the name.
         fn = node.func
-        gname = callee if callee is not None else (
-            fn.name if isinstance(fn, N.IdentExpr) else
-            (fn.member if isinstance(fn, N.MemberExpr) else None))
+        # A typed `str` built by statements, not the conditional expression
+        # `callee if callee is not None else (fn.name if ... else None)`: that expression
+        # mixes a str, a field read and the erased None, so compiled it is a bare WORD
+        # (T5 trace `gname=4374765644`, a pointer printed as an integer) and every
+        # `gname in gen_names / plain_names / seen` below was an address compare that
+        # always missed: NO call-site kind was ever recorded (funcs_22/27, params_20/30).
+        # Truthiness for `callee`: `is not None` is unreliable on the erased None.
+        gname: str = ''
+        if callee:
+            gname = _cm_as_str(callee)
+        elif isinstance(fn, N.IdentExpr):
+            gname = _cm_as_str(fn.name)
+        elif isinstance(fn, N.MemberExpr):
+            gname = _cm_as_str(fn.member)
         # `_have_*` flags, not `x is None` on a local initialised `= None`: an
         # untyped None is the word 0 in the self-hosted compiler, which
         # `is None` (compared against the shared None box) never matches, so
@@ -8170,7 +8181,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         _have_fd: bool = False
         pinfo: list = []
         _have_pinfo: bool = False
-        if callee is None and isinstance(fn, N.IdentExpr):
+        if (not callee) and isinstance(fn, N.IdentExpr):
             # A call through a callable VALUE (`callback(...)`, `w(...)`):
             # resolve through the caller scope's facts, when they name
             # exactly one registered callee for that local/parameter.
@@ -8186,7 +8197,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # as its decimal address.
             _r = _scan_fnref(caller_env, _FNFACT_KEY, _cm_as_str(fn.name))
             if _r:
-                gname = _r
+                gname = _cm_as_str(_r)
         if gname in gen_names:
             pinfo = gen_params[gname]
             _have_pinfo = True
