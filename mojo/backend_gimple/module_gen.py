@@ -19309,6 +19309,36 @@ def _t3w(msg: str):
         _tf.write(msg + '\n')
 
 
+def _fl_propagate_copies(fl_maybe: dict, copies: dict) -> bool:
+    """One pass of the float-possible fact along `target = source` copies (`s = start`):
+    a target whose source is in a function's set joins it. Returns True when a set grew.
+
+    A function of its own, with typed locals, rather than a block inside
+    `gen_module_impl`'s forwarding fixed point: there `_t`/`_v`/`_pairs` were already bound
+    by the str loop, and the copy source read back as the string `set()` (T6 trace
+    `copy t=s v=set()`), so `s = start` never carried the float fact to `s` and `s += n`
+    lowered as an integer add (funcs_27, params_20/30). Keys are real strings taken from
+    `fl_maybe` itself, snapshotted because the caller's call loop adds callees."""
+    changed: bool = False
+    keys: list = []
+    for k in fl_maybe:
+        keys.append(_as_str(k))
+    for fn in keys:
+        if fn not in copies:
+            continue
+        names: set = fl_maybe[fn]
+        prs: list = copies[fn]
+        for i in range(len(prs)):
+            tgt: str = _as_str(prs[i][0])
+            src: str = _as_str(prs[i][1])
+            if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
+                _t3w('T6 helper copy fn=' + fn + ' t=' + tgt + ' v=' + src + ' v_in=' + str(src in names))
+            if src in names and tgt not in names:
+                names.add(tgt)
+                changed = True
+    return changed
+
+
 def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: dict[str, dict[str, set]]) -> None:
     """Type unannotated parameters as scalars from what their callers pass.
 
@@ -28341,25 +28371,8 @@ def gen_module_impl(self, stmts: list):
         if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
             _t3w('T6 fixedpoint n_fl=' + str(len(_fl_maybe)) + ' n_copies=' + str(len(_copies))
                  + ' n_calls=' + str(len(_calls)))
-        _fl_keys: list = []
-        for _flk in _fl_maybe:
-            _fl_keys.append(_as_str(_flk))
-        for _fname in _fl_keys:
-            if _fname not in _copies:
-                continue
-            _fnames: set = _fl_maybe[_fname]
-            _pairs: list = _copies[_fname]
-            for _pk in range(len(_pairs)):
-                # Pairs are TUPLES (`_copies[f].append((t, v))`): a typed `list` view of one
-                # read the second slot as `set()` (sh36). Same read as the str loop above.
-                _t = _as_str(_pairs[_pk][0])
-                _v = _as_str(_pairs[_pk][1])
-                if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-                    _t3w('T6 copy fn=' + str(_fname) + ' t=' + str(_t) + ' v=' + str(_v)
-                         + ' v_in=' + str(_v in _fnames) + ' n_fnames=' + str(len(_fnames)))
-                if _v in _fnames and _t not in _fnames:
-                    _fnames.add(_t)
-                    _fl_changed = True
+        if _fl_propagate_copies(_fl_maybe, _copies):
+            _fl_changed = True
         _fl_keys2: list = []
         for _flk2 in _fl_maybe:
             _fl_keys2.append(_as_str(_flk2))
