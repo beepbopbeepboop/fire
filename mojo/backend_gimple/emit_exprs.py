@@ -6837,6 +6837,12 @@ def _const_int_fold_flagged(gen, node) -> list:
     return ginf._eval_const_int_flagged(gen, node)
 
 
+# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
+def _t3w(msg: str):
+    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+        _tf.write(msg + '\n')
+
+
 def _const_int_fold_text(gen, node) -> str:
     """The decimal text of `node` folded to an int64 constant, or '' when it is not one.
 
@@ -6849,6 +6855,9 @@ def _const_int_fold_text(gen, node) -> str:
     compiled, a folded 0 and a declined fold are the same word, so the old test refused every
     fold that came out ZERO (`0 * -5`, `-(2 ** 63) % -1`)."""
     _fr = _const_int_fold_flagged(gen, node)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fold_text ok=' + str(_fr[0]) + ' node=' + str(isinstance(node, gimple_ctypes.BinaryOp))
+             + ' text=' + str(_fr[1]))
     if _fr[0] == 0:
         return ''
     _v: int = _fr[1]
@@ -6879,6 +6888,11 @@ def _fw_param_evidenced(gen, name) -> bool:
     see `_is_may_hold_float_param`."""
     _n = _as_str(name)
     _ann = _as_str((getattr(gen, '_cur_param_decl_ann', None) or {}).get(_n, ''))
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_param name=' + _n + ' ann=[' + _ann + '] ann_len=' + str(len(_ann))
+             + ' in_dtype_ann=' + str(_ann in _FW_INT_DTYPE_ANN)
+             + ' n_dtype_ann=' + str(len(_FW_INT_DTYPE_ANN))
+             + ' decl_ann_n=' + str(len(getattr(gen, '_cur_param_decl_ann', None) or {})))
     if _ann not in _FW_INT_DTYPE_ANN:
         return False
     _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
@@ -7396,6 +7410,23 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     UNREGISTERED callee (an unannotated one, or one whose body can return a
     bignum box -- the annotation alone is not trusted)."""
     # Negative evidence first.
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3n = ''
+        _t3src = ''
+        if isinstance(node, IdentExpr):
+            _t3n = _as_str(node.name)
+            _t3src = (' fw_locals=' + str(_t3n in gen._fw_locals)
+                      + ' in_var_types=' + str(_t3n in gen.var_types)
+                      + ' census=' + str(_fw_census_local(gen, _t3n))
+                      + ' global=' + str(_fw_global_read(gen, _t3n))
+                      + ' const_locals=' + str(_t3n in gen._fw_const_locals)
+                      + ' param_ev=' + str(_fw_param_evidenced(gen, _t3n)))
+        _t3w('T3 fw_operand name=' + _t3n + ' val=' + str(val) + ' ctype=' + str(ctype)
+             + ' dyn=' + str(gen._word_is_dyn(val)) + ' tagged=' + str(gen._word_is_tagged(val))
+             + ' box=' + str(gen._word_may_be_box(val)) + ' mixed=' + str(gen._word_is_mixed_field(val))
+             + ' in_fw_temps=' + str(val in gen._fw_temps) + ' allow_const=' + str(allow_const)
+             + ' contract=' + str(contract_side)
+             + ' const_fold=' + str(_const_int_fold_text(gen, node) != '') + _t3src)
     if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
             or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
         return False
@@ -7636,6 +7667,11 @@ def _fw_store_evidence(gen, node, v) -> bool:
     Evidence: an fw temp (the stored value was itself produced by fw
     arithmetic/cast/fold), or an fw local / fw-annotated param READ (the
     stored word IS that proven plain int64)."""
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_store_evidence v=' + str(v) + ' in_fw_temps=' + str(v in gen._fw_temps)
+             + ' ident=' + str(isinstance(node, gimple_ctypes.IdentExpr))
+             + ' call=' + str(isinstance(node, gimple_ctypes.CallExpr))
+             + ' box=' + str(gen._word_may_be_box(v)) + ' dyn=' + str(gen._word_is_dyn(v)))
     if v in gen._fw_temps:
         return True
     if isinstance(node, gimple_ctypes.IdentExpr):
@@ -7833,10 +7869,12 @@ def _fwg_plain_value(gen, node, cand, params, bindings, lists=()) -> bool:
     # gen's fold table at scan time holds sibling modules' comptime
     # values, and qualifying through another module's constant would
     # prove a plainness this module's lowering cannot reproduce.
-    _cv = _comptime_bindings_fold(node, bindings)
-    if _cv is not None:
-        return (isinstance(_cv, int) and not isinstance(_cv, bool)
-                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF)
+    _cvp: list = _comptime_bindings_plain_int(node, bindings)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_plain_fold node_ident=' + str(isinstance(node, IdentExpr))
+             + ' node_call=' + str(isinstance(node, CallExpr)) + ' folded=' + str(_cvp[0]) + ' in_range=' + str(_cvp[1]))
+    if _cvp[0] == 1:
+        return _cvp[1] == 1
     if isinstance(node, IdentExpr):
         _n = _as_str(node.name)
         return _n == cand or _n in params
@@ -7871,6 +7909,32 @@ def _comptime_bindings_fold(node, bindings):
     never sees. None-hook: calls decline, as they must at scan time."""
     from mojo.middle import comptime as _comptime_eval
     return _comptime_eval.eval_const_int(node, bindings)
+
+
+def _comptime_bindings_fold_flagged(node, bindings) -> list:
+    """`_comptime_bindings_fold` as `[ok, value]` (see `_comptime_bindings_plain_int`)."""
+    from mojo.middle import comptime as _comptime_eval
+    return _comptime_eval.eval_const_int_flagged(node, bindings, None, None, 0)
+
+
+def _comptime_bindings_plain_int(node, bindings) -> list:
+    """`_comptime_bindings_fold` as `[ok, in_int64_range]`: `ok` is 1 when `node` folds
+    against the scan's bindings, and then the second slot says whether the folded value is
+    a plain int64 word.
+
+    The flag, not `_cv is not None`: compiled, a DECLINED fold (None) and a folded 0 are the
+    same word, so `_comptime_bindings_fold(int(text), ...) is not None` held for every
+    expression the scan could not fold, and the plain-value predicates answered True for
+    them -- `n = int(text)` was then census-proven fixed-width and `n * 2` went native
+    (flow_14). Same `[ok, value]` contract as `eval_const_int_flagged`."""
+    from mojo.middle import comptime as _comptime_eval
+    _cf: list = _comptime_eval.eval_const_int_flagged(node, bindings, None, None, 0)
+    if _cf[0] == 0:
+        return [0, 0]
+    _v: int = _cf[1]
+    if -0x8000000000000000 <= _v <= 0x7FFFFFFFFFFFFFFF:
+        return [1, 1]
+    return [1, 0]
 
 
 def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
@@ -8082,8 +8146,9 @@ def _fw_scan_module_globals(gen, stmts, mod) -> None:
                 _bn = _as_str(_s.target.name)
                 _bv = _s.value
         if _bn is not None and _bv is not None:
-            _cv = _comptime_bindings_fold(_bv, _bindings)
-            if _cv is not None and isinstance(_cv, int) and not isinstance(_cv, bool):
+            _cvf: list = _comptime_bindings_fold_flagged(_bv, _bindings)
+            if _cvf[0] == 1:
+                _cv: int = _cvf[1]
                 _bindings[_bn] = _cv
     _empty_params: set = set()
     for _s in stmts:
@@ -8125,10 +8190,12 @@ def _fwl_plain_nc(gen, node, cand, params, bindings, lists=()) -> bool:
     census, where the annotation/cast itself supplies the contract the
     conjunct would otherwise demand -- `var acc: Int64 = 5 + 3` is a plain
     store whatever `_fwg_contract` says about constants."""
-    _cv = _comptime_bindings_fold(node, bindings)
-    if _cv is not None:
-        return (isinstance(_cv, int) and not isinstance(_cv, bool)
-                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF)
+    _cvp: list = _comptime_bindings_plain_int(node, bindings)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_plain_fold node_ident=' + str(isinstance(node, IdentExpr))
+             + ' node_call=' + str(isinstance(node, CallExpr)) + ' folded=' + str(_cvp[0]) + ' in_range=' + str(_cvp[1]))
+    if _cvp[0] == 1:
+        return _cvp[1] == 1
     if isinstance(node, IdentExpr):
         _n = _as_str(node.name)
         return _n == cand or _n in params
@@ -8227,10 +8294,12 @@ def _fwl_list_plain(gen, node, scalars, lists, bindings) -> bool:
     an int cast is plain only when its argument is (the cast preserves a
     bignum value as a bignum -- measured, `Int64(2**64 + 5)` prints the
     full value -- so it is no boundary conversion)."""
-    _cv = _comptime_bindings_fold(node, bindings)
-    if _cv is not None:
-        return (isinstance(_cv, int) and not isinstance(_cv, bool)
-                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF)
+    _cvp: list = _comptime_bindings_plain_int(node, bindings)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_plain_fold node_ident=' + str(isinstance(node, IdentExpr))
+             + ' node_call=' + str(isinstance(node, CallExpr)) + ' folded=' + str(_cvp[0]) + ' in_range=' + str(_cvp[1]))
+    if _cvp[0] == 1:
+        return _cvp[1] == 1
     if isinstance(node, IdentExpr):
         return _as_str(node.name) in scalars
     if isinstance(node, SubscriptExpr):
@@ -8564,9 +8633,9 @@ def _fw_annotated_locals(gen) -> set:
         if isinstance(_bv, int) and not isinstance(_bv, bool):
             _bindings[_as_str(_bn)] = _bv
     for _cn, _cv_node in _comptimes:
-        _folded = _comptime_bindings_fold(_cv_node, _bindings)
-        if (_folded is not None and isinstance(_folded, int)
-                and not isinstance(_folded, bool)):
+        _foldedf: list = _comptime_bindings_fold_flagged(_cv_node, _bindings)
+        if _foldedf[0] == 1:
+            _folded: int = _foldedf[1]
             _bindings[_cn] = _folded
     _candidates = []
     for _nm, _rec in _decls.items():
@@ -8616,6 +8685,19 @@ def _fw_annotated_locals(gen) -> set:
                                    _qualified_lists, _bindings):
                 _qualified_lists.add(_nm)
                 _changed = True
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3d = []
+        for _t3x in _decls:
+            _t3r = _decls[_t3x]
+            _t3d.append(str(_t3x) + ':' + str(_t3r[0]) + '/' + str(_t3r[1]) + '/' + str(_t3r[2]))
+        _t3q = []
+        for _t3x in _qualified:
+            _t3q.append(str(_t3x))
+        _t3cd = []
+        for _t3x in _candidates:
+            _t3cd.append(str(_t3x))
+        _t3w('T3 fw_census.done func=' + _fname + ' decls=[' + ','.join(_t3d) + '] candidates=['
+             + ','.join(_t3cd) + '] qualified=[' + ','.join(_t3q) + ']')
     _cache[_fname] = _qualified
     _lc = getattr(gen, '_fw_list_census', None)
     if _lc is None:
@@ -8631,6 +8713,12 @@ def _fw_census_local(gen, name) -> bool:
     (`var_types` membership, so a block-shadow restore or an unbound
     name can never fire -- the same gate `_fw_locals` carries)?"""
     _n = _as_str(name)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3c = []
+        for _t3x in _fw_annotated_locals(gen):
+            _t3c.append(str(_t3x))
+        _t3w('T3 fw_census_local name=' + _n + ' census=[' + ','.join(_t3c) + '] func='
+             + str(getattr(gen, 'current_func_name', '')))
     return _n in _fw_annotated_locals(gen) and _n in gen.var_types
 
 
@@ -9198,6 +9286,10 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
 
     One arm of `_lower_binary_tail`, which tests the condition and calls this."""
     _on = right_node if _is_none_literal(left_node) else left_node
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 none_is.enter op=' + str(op) + ' left_none=' + str(_is_none_literal(left_node))
+             + ' on_call=' + str(isinstance(_on, gimple_ctypes.CallExpr))
+             + ' on_call_ident=' + str(isinstance(_on, gimple_ctypes.CallExpr) and isinstance(_on.func, gimple_ctypes.IdentExpr)))
     _ot = rt if _is_none_literal(left_node) else lt
     # An annotated parameter declared `= None` gets a BOXED None from its
     # caller (`Optional[Int] = None`), so it is not provably an integer for
@@ -9223,6 +9315,9 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
         from mojo.backend_gimple.emit_calls import _root_function_def
         from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
         _fd = _root_function_def(gen, _as_str(_on.func.name))
+        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+            _t3w('T3 none_is.callarm ' + _as_str(_on.func.name) + ' fd_found=' + str(_fd is not None)
+                 + ' ot=' + str(_ot) + ' ot_intword=' + str(gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot)))
         if _fd is not None:
             # `or ''`: a function with NO return annotation hands back None,
             # and `_as_str(None)` is None — the `.strip()` below then killed
@@ -9237,6 +9332,11 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
                 # / `-> bool` is the same declaration in the corpus's own
                 # spelling (params/33's `def get_count(flag: int) -> int`).
                 _fam = 'int'
+            if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+                _t3w('T3 none_is.ann ann=' + str(_ann) + ' fam=' + str(_fam) + ' fam_none=' + str(_fam is None)
+                     + ' ann_c_int=' + str(gimple_ctypes.TypeLattice.is_c_int(_ann.strip()))
+                     + ' fam_c_int=' + str(gimple_ctypes.TypeLattice.is_c_int(_fam))
+                     + ' fam_bool=' + str(gimple_ctypes.TypeLattice.is_cpp_bool(_fam)))
             if gimple_ctypes.TypeLattice.is_c_int(_fam) or gimple_ctypes.TypeLattice.is_cpp_bool(_fam):
                 _proven_int = True
     elif isinstance(_on, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot):
@@ -9279,6 +9379,9 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
             if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_cret_ct)
                     and gimple_exprtypes._nid(_cbody) not in gen._mixed_return_bodies):
                 _proven_int = True
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 none_is.result op=' + str(op) + ' proven_int=' + str(_proven_int)
+             + ' on_call=' + str(isinstance(_on, gimple_ctypes.CallExpr)))
     if _proven_int:
         _t = gen._new_temp('_Bool')
         _ans = 0 if op == 'is' else 1
@@ -9982,6 +10085,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # None" (pinned by `run_tagged_none_identity_tests`).
     if op in ('==', '!=', 'is', 'is not') and _is_none_literal(left_node) != _is_none_literal(right_node):
         _arm_r = _lbt_boxed_none_compare(gen, op, left_node, lt, lv, right_node, rt, rv)
+        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+            _t3w('T3 none_is.boxed_arm op=' + str(op) + ' returned=' + str(_arm_r is not None))
         if _arm_r is not None:
             return _arm_r
     # `x is True` / `x is False` where x is a TAGGED word (an untyped parameter the
@@ -10085,6 +10190,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # the wrong arm AND emitted a bare integer_cst into a `_Bool` temp that
     # -fgimple rejects once the function is large enough — the 2026-11-21
     # stdlib-dylib red (list/deque/interval/os/process fell back to source).
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 none_is.gate op=' + str(op) + ' op_in=' + str(op in ('is', 'is not'))
+             + ' lnone=' + str(_is_none_literal(left_node)) + ' rnone=' + str(_is_none_literal(right_node))
+             + ' ne=' + str(_is_none_literal(left_node) != _is_none_literal(right_node))
+             + ' lt=' + str(lt) + ' rt=' + str(rt))
     if op in ('is', 'is not') and (_is_none_literal(left_node) != _is_none_literal(right_node)):
         _arm_r = _lbt_proven_int_is_none(gen, op, left_node, lt, right_node, rt)
         if _arm_r is not None:
@@ -11504,6 +11614,17 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # dispatch. Wrapping on overflow IS the fixed-width dtypes' semantics,
     # and real Mojo refuses an out-of-dtype value at the call site, so the
     # annotation is the contract this arm trusts.
+    if os.environ.get('GIR_TRACE_T3') and c_op in ('+', '-', '*'):  # TEMP-TRACE
+        _t3w('T3 native_arith.gate op=' + str(c_op) + ' res=' + str(res_type) + ' lt=' + str(lt) + ' rt=' + str(rt)
+             + ' res_word=' + str(gimple_ctypes.TypeLattice.is_word(res_type))
+             + ' l_int=' + str(gimple_ctypes.TypeLattice.is_int_word(lt))
+             + ' r_int=' + str(gimple_ctypes.TypeLattice.is_int_word(rt))
+             + ' l_narrow=' + str(lt in gimple_ctypes._NARROW_INT_CTYPES)
+             + ' r_narrow=' + str(rt in gimple_ctypes._NARROW_INT_CTYPES)
+             + ' l_ev=' + str(_fw_evidenced_operand(gen, left_node, lt, lv))
+             + ' r_ev=' + str(_fw_evidenced_operand(gen, right_node, rt, rv))
+             + ' l_contract=' + str(_fw_fixed_width_evidence(gen, left_node, lt, lv))
+             + ' r_contract=' + str(_fw_fixed_width_evidence(gen, right_node, rt, rv)))
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
             and gimple_ctypes.TypeLattice.is_int_word(rt)
@@ -15072,7 +15193,15 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # enumerate(params))` declared every coroutine start function
             # `(void)`.
             _inner_it_val = gen._materialize_as_list(_inner_it_type, _inner_it_val)
+        # This arm parks no remainder (see the zip arm's note), but `_gen_compr_append` READS
+        # `gen._compr_pending_inner` for every element it appends. Nothing before this point
+        # may have assigned it, and a `getattr(gen, '_compr_pending_inner', None)` MISS is a
+        # truthy box in the compiled compiler: `_inner is not None` then held, the element was
+        # replaced by a `mojo_list_extend` of an unknown-expr `NoneType` (min_ptr_print
+        # `[(i, c) for i, c in enumerate("hi")]`). Assign the absent value explicitly.
+        gen._compr_pending_inner = None
         gen._compr_enumerate_loop(node, gen0, res, res_type, _inner_it_val, _start_val)
+        gen._compr_pending_inner = None
         return res_type, res
 
     # `[elt for ... in zip(seq_a, seq_b, ...)]` — the enumerate arm's twin,

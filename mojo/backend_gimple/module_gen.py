@@ -19297,6 +19297,12 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
             break
 
 
+# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
+def _t3w(msg: str):
+    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+        _tf.write(msg + '\n')
+
+
 def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: dict[str, dict[str, set]]) -> None:
     """Type unannotated parameters as scalars from what their callers pass.
 
@@ -19321,6 +19327,13 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
             types = _as_set(pmap[pname])   # typed view: `in`/`len` on an untyped word
             _has_dbl = 'double' in types
             _has_cs = 'char *' in types
+            if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+                _t3l = []
+                for _t3x in types:
+                    _t3l.append(str(_t3x))
+                _t3w('T3 scalar_params ' + str(callee) + '.' + str(pname) + ' n=' + str(len(types))
+                     + ' types=[' + ','.join(_t3l) + '] has_dbl=' + str(_has_dbl) + ' has_cs=' + str(_has_cs)
+                     + ' void_in=' + str('void *' in types) + ' annotated=' + str(pname in ann))
             if len(types) != 1 or not (_has_dbl or _has_cs):
                 # Disagreeing call sites (or evidence for nothing) → left at
                 # the `int64_t` default. If one of the observers was a `char *`
@@ -27518,6 +27531,10 @@ def gen_module_impl(self, stmts: list):
                     _so_inner = _scalar_obs.setdefault(callee, {})
                     _so_set = _so_inner.setdefault(pname, set())
                     _so_set.add(_gmi_as_str(st))
+                if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+                    _t3w('T3 scalar_obs.add caller=' + str(caller_name) + ' callee=' + str(callee)
+                         + ' pname=' + str(pname) + ' st=' + str(st) + ' has_st=' + str(bool(st))
+                         + ' pc_none=' + str(_pc is None) + ' n_pnames=' + str(len(pnames)))
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
                 # A bare identifier of unknown type is "not known YET", not
