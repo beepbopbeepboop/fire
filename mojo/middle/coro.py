@@ -35,7 +35,7 @@ import dataclasses
 import os
 
 import fire_compiler as N
-from fire_compiler import _ast_field_names, for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
+from fire_compiler import _ast_field_names, for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list, _as_ident_node, _as_member_node
 
 
 def _cm_as_str(x) -> str:
@@ -8168,9 +8168,13 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         if callee:
             gname = _cm_as_str(callee)
         elif isinstance(fn, N.IdentExpr):
-            gname = _cm_as_str(fn.name)
+            # typed view: `fn` is the untyped `node.func`, so `fn.name` was a dynamic getattr
+            # word (a box pointer: T5 `gname=` printed non-UTF8 garbage in sh28)
+            _vc_id: N.IdentExpr = _as_ident_node(fn)
+            gname = _cm_as_str(_vc_id.name)
         elif isinstance(fn, N.MemberExpr):
-            gname = _cm_as_str(fn.member)
+            _vc_mem: N.MemberExpr = _as_member_node(fn)
+            gname = _cm_as_str(_vc_mem.member)
         # `_have_*` flags, not `x is None` on a local initialised `= None`: an
         # untyped None is the word 0 in the self-hosted compiler, which
         # `is None` (compared against the shared None box) never matches, so
@@ -8195,7 +8199,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # evidence went to the wrong slot, and the real callee's
             # parameters kept the `int64_t` default -- the string printed
             # as its decimal address.
-            _r = _scan_fnref(caller_env, _FNFACT_KEY, _cm_as_str(fn.name))
+            _vc_id2: N.IdentExpr = _as_ident_node(fn)
+            _r = _scan_fnref(caller_env, _FNFACT_KEY, _cm_as_str(_vc_id2.name))
             if _r:
                 gname = _cm_as_str(_r)
         if gname in gen_names:
