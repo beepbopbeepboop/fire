@@ -2197,3 +2197,40 @@ so the `skip` count was NOT measured (0 printed only because no module ran). `te
   difference: ci `Report_add (Report *, int64_t, int64_t)`, ref `(Report *, char *, int64_t)`, for `r.add("", 0)`.
   Not traced.
 **test_gimple.py (final, this tree):** `Results: 539 passed, 0 failed` (log: gir-artifacts/sh15/h1_test_gimple.log).
+
+## Status 2026-12-19 (lane gir-s2): two compiled-word root causes for the big family; fixes landed, NOT build-verified
+
+Method: shrank classes_07 with `gir-artifacts/s2/run.sh <name>` (ref and binary run in SEPARATE dirs: running both on one
+`.ci` path lets the second overwrite the first and shows a false "identical"; a `.ci` also embeds the directory name in closure
+symbols, so compare in same-named dirs). `GMH_PARAM_CHAIN=<Struct_method>:<param>` on both sides localised the first one.
+
+**Root cause A (classes_07, 11?, 29, 32, and anything whose first hunk is an unannotated METHOD param typed `int64_t` where the
+reference says `char *`/`double`):** minimal repro `class P: def render(self, text): return text` + `p.render("hi")`; ref
+`PARAM-CHAIN P_render.text inferred='char *'`, binary `inferred=None`. `_apply_method_scalar_obs` (module_gen.py, "respect
+explicit annotation") built `ann` with `if _at is not None:`; compiled, an absent annotation is the word 0 and `0 is not None` is
+true, so EVERY method param read as annotated and every call-site `char *`/`double` observation was skipped. Fix: `if not
+_ann_absent(_at)` (the rule `_gmp_scalar_params_from_observations` already uses).
+
+**Root cause B (funcs_04/07/32/34, params_11/19/22/27/28, flow_06, min_none_print ... the "temps shifted, `_t3 = (int64_t)0` and
+the post-loop `_t != 0` copy block missing" family):** minimal repro `def run_all(values): out=[]; for v in values: out.append(v)`.
+The generic-dispatch loop (`_gen_for_iter`, int-word iterable) mints one canonical post-loop word per target leaf. Compiled it
+minted none: the block was guarded by `isinstance(var, str)` with `var = node.target` an untyped word (the runtime
+`mojo_isinstance_p(word, 4)` answers False for a bare `char *`; a single-module compile of emit_loops.py shows exactly
+`mojo_isinstance_p (_t, 4)`), and the consumers walked `{leaf: temp}` with `for var, canon in canons.items()` (tuple-unpack
+slots box). Fix (emit_loops.py): guard dropped (the other `for_target_names(var)` sites in the function are unguarded; Python
+differs only for a non-str target node, which now also gets canonical words), the dict replaced by two parallel lists
+(`_canon_names`/`_canon_temps`) read by index, `_emit_canon_copies(gen, names, temps, ran_len)` updated at all 7 call sites.
+
+Python reference output is byte-identical on all 314 probe programs (compared with the sh17 `.ref`s, directory names
+normalised; one ordering difference in funcs_34's `_funcptr_` statics is unrelated to these edits - it also varies with the
+directory name). `compile_stdlib.py` FAILED: 0 (0 expected, 0 unexpected); `build_stdlib_dylib.py` 0 skips; suite
+`method-none-default-boxed reg-codegen-enumerate-unpack-shadow-store-cast itcursor-cursor-for tuple-enumerate-var-refinement`
+pass (gimple/gimplerunner/linked-list-iteration are DISABLED by their own docs).
+
+**Expected to flip after the next self-host build:** root cause A: classes_07, classes_29, classes_32 (the `Basket_add` /
+`QueryBuilder_where` `char *` params), plausibly classes_11/12/25/30. Root cause B: funcs_04, 07, 32, 34, params_11, 14, 19, 20,
+22, 27, 28, 30, flow_06, min_none_print, min_ptr_print. Not covered / unknown: classes_09 and classes_28 (extra
+`_mojo_dispatch_repr` / `_mojo_at_int64_t` statics: a different first hunk), funcs_24 and flow_30 (`__mgco___genexp_0_value`
+return type), flow_19, params_33, min_big_int_bitwise (temp decl types, not diagnosed). Other `x is None` on annotation slots
+remain in `mojo/middle/coro.py` (4728 `pa is not None`, 9732/9742/9928/9931 `_pa2 is None`) - same word-0 hazard, left alone
+because they decide generator eligibility and would change which generators stack-switch.
