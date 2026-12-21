@@ -81,6 +81,20 @@ complementary, label-gated approach for a *specific decision*.
   `isinstance(v, gir_types.Type)` is False (use `type_spelling_of`).
 - Helpers whose parameters are only forwarded into identity views (`_as_str`, ...) must
   not make the caller box the argument (`infra_infer.forwarded_param_names` skips them).
+- **`for a, b in pairs` / `for x in untyped_list` then `x == 'lit'`, `'.' in name`, `!=`**
+  are all boxed compares in the compiled compiler (classes_12: a skipped `'.' in name`
+  listed every `Struct.method` body twice and OR-ed an `unknown` bit into the
+  param-value table; `_found[i][0]` read by index through a typed str works).
+- **`d.get(k) != d2[k]` as a fixed-point test stops a round early**; test `k in d` and compare
+  `_as_int(d[k])` through typed ints.
+- **An untyped value read out of a dict (`d[k]`) handed to a str-taking helper arrives as an
+  address**: pass it through `_elem_name` / a typed `str` local first. In Python `_as_str` is
+  an identity, so a `Type` stored in `var_types` makes `' ' + _as_str(v)` THROW there: never
+  concatenate it, call `_elem_name`.
+- **A bool/int flag assigned inside a nested if/for block read back as its initial value**:
+  move the block into a function returning an int code (`_lbt_struct_store_arm`).
+- **`selfhost_gate_trace.py` diffs trace lines as a SET**: a line the reference writes twice and
+  the binary once (or with an identical twin) does not show. Put the receiver/key in every line.
 
 ## Landing and worktrees
 
