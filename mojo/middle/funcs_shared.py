@@ -1039,9 +1039,19 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
         return types
     out: dict = dict(types)
+    # A local the program ANNOTATES (`_is: IfStmt = _st`) keeps its annotation as its declaration:
+    # adopting the solver's pointer type ahead of the store makes the annotated store look like a
+    # tagged generator word reaching a container-declared name, which the backend refuses
+    # (`_gmi_collect_return_values`, module_shared.py: the whole module is dropped).
+    _annotated: dict = {}
+    for _vn in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
+        if isinstance(_vn, gimple_ctypes.VarDecl):
+            _vd: gimple_ctypes.VarDecl = _vn
+            if not _ann_absent(_vd.type_ann):
+                _annotated[_as_str(_vd.name)] = True
     for lname in sol.local_names(apath, key):
         ln = _as_str(lname)
-        if ln in pnames or ln not in out:
+        if ln in pnames or ln not in out or ln in _annotated:
             continue
         if not _str_eq(_as_str(out[ln]), 'int64_t'):
             continue
