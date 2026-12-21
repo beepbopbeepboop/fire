@@ -298,7 +298,7 @@ preserved); locus-D warnings pin still 3/3 (per-file TU gcc-clean);
 table 1351/1352, same 1 lazy undefined as the eighth entry).
 
 **Measured and left — next locus, external (compiled-output family,
-`GIR_selfhost_compiled_output_diverges`):** probe of the trivial
+`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`):** probe of the trivial
 program on the new binary is `DIFFERENT` (29 diff lines, rc0,
 utf8-ok): the binary's dump omits exactly the registration-ctor
 family (`__mojo_register_getattr_<mod>`, `__mojo_register_str_pool_`,

@@ -950,7 +950,7 @@ tree until this round. The `TypeError: int has no len()`,
 recorded verbatim and unattributed here (separate or
 downstream of the `_fwg_children` locus is for its owner to
 discriminate). Owner doc for compiled-output probe identity:
-`bugs/focus/GIR_selfhost_compiled_output_diverges.md` (its
+the fresh-operand free census (commit history, 2026-12-08) (its
 last Status is a20n470's, pre-merge-base probes) — not edited
 in this lane.
 
@@ -1914,7 +1914,7 @@ decision (verdicts unchanged):
   `ca1272479`).
 - a20n493 tip beyond `f33b2f55b`: **exactly one commit**,
   `b691a7ea9` — a doc-only Status on the owner doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md`
+  the fresh-operand free census (commit history, 2026-12-08)
   (150 insertions, 1 file; `git log f33b2f55b..b691a7ea9` is
   that commit alone). It is an ancestor of HEAD/master (its
   branch name no longer resolves locally; the object is
@@ -2057,7 +2057,7 @@ decision (verdicts unchanged):
   `f33b2f55b` (locus5, landed via the `2f5f7fa28` interim) and
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`).
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `ca1272479f166f73064014ec8c147a331d00bf7a` — **not beyond
   `ca1272479`** (`git log ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
@@ -2196,7 +2196,7 @@ decision (verdicts unchanged):
   `f33b2f55b` (locus5, landed via the `2f5f7fa28` interim) and
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`).
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `ca1272479f166f73064014ec8c147a331d00bf7a` — **not beyond
   `ca1272479`** (`git log ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
@@ -2336,7 +2336,7 @@ decision (verdicts on master unchanged, see the tip move below):
   `f33b2f55b` (locus5, landed via the `2f5f7fa28` interim) and
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`).
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip at the first check this round was still exactly
   `ca1272479f166f73064014ec8c147a331d00bf7a` — **not beyond
   `ca1272479`** (`git log ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
@@ -2488,7 +2488,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and now `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -2646,7 +2646,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -2800,7 +2800,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` \u2014 **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -2957,7 +2957,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -3121,7 +3121,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -3284,7 +3284,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -3447,7 +3447,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -3612,7 +3612,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -3777,7 +3777,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -3947,7 +3947,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — **not beyond
   `0eb929bdb`** (`git log 0eb929bdb..work/a20n542-gir-selfhost-compiled-output-d`
@@ -4121,7 +4121,7 @@ decision (verdicts on master unchanged):
   `b691a7ea9` (the a20n493 final Status, landed `ca1272479`),
   `d61a6751a` and `0eb929bdb`.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   at the first check and again at the pre-decision re-check the
   tip was exactly
   `0eb929bdb54bd28a5b6491150914d00965434135` — not beyond
@@ -4347,7 +4347,7 @@ Binary half, measured on that sole binary:
   DIFFERENT verbatim: `m1 rc=0 (35 diff lines)`, `m2 rc=0 (89)`,
   `m4 rc=0 (80)`, `m5 rc=0 (31)`, `q1 rc=0 (9)`, `t5 rc=0 (15)`,
   `tc rc=0 (103)` — the rc0 BinOp LEFT-operand-drop class per
-  the owner doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md`
+  the owner doc the fresh-operand free census (commit history, 2026-12-08)
   (its fixed5 Status: same 7 rc0-DIFFERENT with the same diff-line
   counts, "binary drops the BinaryOp LEFT operand in returns");
   and `q4 rc=139 (1469 diff lines)` with
@@ -4407,7 +4407,7 @@ changed, so no stdlib/`test_gimple` delta is owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining compiled-output
 families land on master under their owner doc
-(`bugs/focus/GIR_selfhost_compiled_output_diverges.md`) —
+(the fresh-operand free census (commit history, 2026-12-08)) —
 concretely the BinOp LEFT-operand-drop rc0 class and the tsolve
 q4 segfault (and the subscriptable/unpack remainders that doc
 names) with a successor probe verdict recorded on a master tree;
@@ -4457,7 +4457,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
   ancestor.
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -4560,7 +4560,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -4611,7 +4611,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
   ancestor.
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -4720,7 +4720,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -4768,7 +4768,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
   ancestor.
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -4878,7 +4878,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -4930,7 +4930,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
   ancestor.
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -5047,7 +5047,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -5099,7 +5099,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
   ancestor.
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -5219,7 +5219,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -5269,7 +5269,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   an ancestor. `_fwg_children` **landed**: `1bc63a1c6` is an
   ancestor (as are `38352a9bb`, `576045936`, `85bff83a3`).
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -5384,7 +5384,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -5435,7 +5435,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   ancestor (as are `38352a9bb`, `576045936`, `85bff83a3`,
   `f33b2f55b`).
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -5543,7 +5543,7 @@ owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and
@@ -5608,7 +5608,7 @@ Ancestry FIRST, with `git merge-base --is-ancestor <h> master`
   ancestor (as are `38352a9bb`, `576045936`, `85bff83a3`,
   `f33b2f55b`).
 - Successor a20n542 (`work/a20n542-gir-selfhost-compiled-output-d`,
-  owner of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`):
+  owner of the fresh-operand free census (commit history, 2026-12-08)):
   tip is still exactly
   `dc2381982b5ebe3d5723e47668a71eb24facee3c` — **0 commits
   beyond `dc2381982`**, 0 unique vs master
@@ -5730,7 +5730,7 @@ is owed or claimed.
 
 Exact closing sequence, updated: (a) the remaining
 a20n542 compiled-output families land on master under their
-owner doc (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`)
+owner doc (the fresh-operand free census (commit history, 2026-12-08))
 — concretely the `_eci` presence fix (BinOp LEFT-operand-drop
 rc0 class), the coro refuse-multi-slot misfire, the
 print-separator/`_slit` family, the tsolve q4 segfault and

@@ -600,7 +600,7 @@ until then each stage has its own acceptance, in order:
 
 ### 2026-12-10
 `mojo/tsolve/*` now compiles module by module like the rest of the closure (see
-`bugs/focus/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-10). The `AttributeError: key`
+the fresh-operand free census (commit history, 2026-12-08) Status 2026-12-10). The `AttributeError: key`
 crash in the self-hosted binary is believed to come from importers not knowing `STy`'s fields;
 `py_class_init_fields` now gives them the layout. Not re-run in a built binary yet. S3 erased rows and
 S4-S6 unchanged.
@@ -1462,7 +1462,7 @@ S4-S6 unchanged.
 
 - 2026-12-20: **No solver work this round; status unchanged.** S1/S2 stand as recorded above; S4/S5/S6 remain default-off and
   open with the blockers named in the disposition above. The self-host corpus work of this period (311 of 314 programs identical
-  between the self-hosted binary and the Python reference, see `GIR_selfhost_compiled_output_diverges`) ran with the solver flags at
+  between the self-hosted binary and the Python reference, see `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`) ran with the solver flags at
   their default (off), so it neither depends on nor validates S4/S5/S6. What works: the solver, the shadow report, the flag-gated
   loci. What does not: the re-flip (needs a linkable base, then the per-flag closure fixes, then the fleet build and an `identical`
   probe). One caution for the re-flip: the compiled compiler's quirks (None as word 0, module-level constants, untyped `.attr`, boxed

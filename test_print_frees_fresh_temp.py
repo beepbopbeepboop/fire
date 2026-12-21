@@ -7,7 +7,7 @@ was a fresh allocation whose only consumer is the print: a string slice, a
 `str(...)` conversion, an f-string's final `mojo_str_cat`, a `str.replace`
 result, a list literal. Strings were 135M of the live set at the
 2026-12-08c census of the self-hosted compile ("print(x) frees a fresh
-argument temp", GIR_selfhost_compiled_output_diverges part 5).
+argument temp", the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md) part 5).
 
 The slice producers were also never MARKED fresh (`mojo_cstr_slice_cp` /
 `mojo_cstr_slice_step` / `mojo_cstr_slice_n` were absent from

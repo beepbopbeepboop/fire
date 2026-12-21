@@ -723,7 +723,7 @@ was probed.
     word/`void *` importer slot only when the parameter
     annotation is a string naming a struct declared in the home
     module. The 2026-12-14 gir-hr entry in
-    `GIR_selfhost_compiled_output_diverges` fixed two symbols of
+    `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)` fixed two symbols of
     this class (`push_emit_frame`/`restore_func_state`) through
     that same function; the remaining 233 are that family's
     residue, owned by the self-host-build machinery, not by the
@@ -1048,7 +1048,7 @@ brief. Read-only git only on the sibling tree/branch.
     (sole dirty path in its read-only status at census).
   - Corroboration: diff `dc2381982..FETCH` over
     comptime/coro/tsolve is 0 lines; compiled-output doc
-    (`GIR_selfhost_compiled_output_diverges.md`) has 0
+    (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has 0
     commits in `dc2381982..FETCH`.
 
 Disposition at census: doc STAYS; walls stand on this
@@ -1341,7 +1341,7 @@ touched).
   re-measure plan; ratchet rc0 pre/post zero-NEW"),
   1 unique vs FETCH/HEAD, 17 behind FETCH, ancestor of
   NEITHER. Its sole commit diff is census-only
-  (`GIR_selfhost_compiled_output_diverges.md`, +38, no
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`, +38, no
   production file). Commits since `7489e4820` touching
   `mojo/middle/coro.py` / `gimple_codegen.py` /
   `myinterpreter.py` / `mojo/middle/loops_shared.py`:

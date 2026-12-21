@@ -5,7 +5,7 @@ string temp that exists only to be sliced. The slice reads the temp and
 returns a NEW string (`mojo_cstr_slice_cp` / `mojo_cstr_slice_step` always
 malloc their result, never their receiver), so the receiver temp was leaked
 on every evaluation -- the containers-and-strings live set of the 2026-12-08c
-census (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`, design (1)).
+census (the fresh-operand free census (commit history, 2026-12-08), design (1)).
 
 The list twin (a20n456): `[1, 2, 3, 4, 5][1:4][1:2]` leaked its inner slice
 temp the same way (`mojo_list_slice` copies the element words into a new

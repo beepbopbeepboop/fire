@@ -1373,7 +1373,7 @@ build decision, against both `ca1272479` and `36012b3c9`):**
   the same tip (`work/a20n542-gir-selfhost-compiled-output-d`
   tip was `ca1272479`, 0-unique vs master at spawn, doc-only
   beyond `b691a7ea9`). Lane a20n542 now owns
-  `GIR_selfhost_compiled_output_diverges.md` incl. the
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md` incl. the
   merged-master regressions — not duplicated here. The wall
   STANDS unaddressed; a master gb30 build on this base would
   be expected to die at the same gcc stage before any probe.

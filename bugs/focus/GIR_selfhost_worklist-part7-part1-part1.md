@@ -800,7 +800,7 @@ a20n542/n493 trees and processes never touched):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`); its branch
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`); its branch
   tip beyond `ca1272479` is EMPTY (count 0) — the tip IS
   `ca1272479` exactly, 0 unique commits vs master, and that
   doc has 0 commits in `ca1272479..master`. `git log
@@ -896,7 +896,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`); its branch
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`); its branch
   tip beyond `ca1272479` is EMPTY (count 0) — the tip IS
   `ca1272479` exactly, 0 unique commits vs master, and that
   doc has 0 commits in `ca1272479..master`. `git log
@@ -995,7 +995,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`); its branch
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`); its branch
   tip beyond `ca1272479` is EMPTY (count 0) — the tip IS
   `ca1272479` exactly, 0 unique commits vs master, and that
   doc has 0 commits in `ca1272479..master`. `git log
@@ -1092,7 +1092,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip at
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip at
   round start was `d61a6751a` exactly (1 beyond `ca1272479`,
   code-only: `emit_calls.py`/`emit_infra.py`/`emit_stmts.py`,
   no `emit_loops.py`), now an ancestor of master via the
@@ -1203,7 +1203,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   `0eb929bdb` exactly (code-only `d61a6751a` plus the doc-only
   `0eb929bdb` deleting two unrelated CODEGEN docs), an
   ancestor of master with 0 unique commits vs master, and
@@ -1308,7 +1308,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   `0eb929bdb` exactly (code-only `d61a6751a` plus the doc-only
   `0eb929bdb` deleting two unrelated CODEGEN docs), an
   ancestor of master with 0 unique commits vs master and
@@ -1417,7 +1417,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   `0eb929bdb` exactly (code-only `d61a6751a` plus the doc-only
   `0eb929bdb` deleting two unrelated CODEGEN docs), an
   ancestor of master with 0 unique commits vs master and
@@ -1527,7 +1527,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   `0eb929bdb` exactly (code-only `d61a6751a` plus the doc-only
   `0eb929bdb` deleting two unrelated CODEGEN docs), an
   ancestor of master with 0 unique commits vs master and
@@ -1639,7 +1639,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   still `0eb929bdb` exactly (code-only `d61a6751a` plus the
   doc-only `0eb929bdb` deleting two unrelated CODEGEN docs),
   an ancestor of master with 0 unique commits vs master and
@@ -1754,7 +1754,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   still `0eb929bdb` exactly (code-only `d61a6751a` plus the
   doc-only `0eb929bdb` deleting two unrelated CODEGEN docs),
   an ancestor of master with 0 unique commits vs master and
@@ -1869,7 +1869,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   still `0eb929bdb` exactly (code-only `d61a6751a` plus the
   doc-only `0eb929bdb` deleting two unrelated CODEGEN docs),
   an ancestor of master with 0 unique commits vs master and
@@ -1984,7 +1984,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   still `0eb929bdb` exactly (code-only `d61a6751a` plus the
   doc-only `0eb929bdb` deleting two unrelated CODEGEN docs),
   an ancestor of master with 0 unique commits vs master and
@@ -2098,7 +2098,7 @@ round start and again immediately before the build decision):
 - emit_loops x13 `char *`<-`int64_t` Wint-conversion wall
   (a20n499 measured at `b44d5772e`, 13 sites, `f4fc6cec1`):
   successor lane a20n542 owns the compiled-output doc
-  (`GIR_selfhost_compiled_output_diverges.md`). Its tip is
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`). Its tip is
   still `0eb929bdb` exactly (code-only `d61a6751a` plus the
   doc-only `0eb929bdb` deleting two unrelated CODEGEN docs),
   an ancestor of master with 0 unique commits vs master and
@@ -2378,7 +2378,7 @@ re-check, master unmoved at `a75047586` at both):
   from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits
@@ -2489,7 +2489,7 @@ re-check, master unmoved at `6d90ae1df` at both):
   from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits
@@ -2612,7 +2612,7 @@ re-check):
   measured sole gb30 builds rc0 linked from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits
@@ -2739,7 +2739,7 @@ re-check):
   measured sole gb30 builds rc0 linked from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits
@@ -2863,7 +2863,7 @@ re-check, master unmoved at `de2a14ad6` at both):
   measured sole gb30 builds rc0 linked from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits
@@ -2982,7 +2982,7 @@ re-check, master unmoved at `a71c5f4c8` at both):
   measured sole gb30 builds rc0 linked from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits
@@ -3101,7 +3101,7 @@ re-check, master unmoved at `a91a55c35` at both):
   measured sole gb30 builds rc0 linked from master trees.
 - Successor lane a20n542 (`work/a20n542-gir-selfhost-
   compiled-output-d`, owner of the compiled-output doc
-  `GIR_selfhost_compiled_output_diverges.md`) has NO
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has NO
   follow-ons beyond `dc2381982`: `git rev-list --count
   dc2381982..work/a20n542-gir-selfhost-compiled-output-d`
   = 0 and its tip IS `dc2381982` exactly (0 unique commits

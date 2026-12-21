@@ -1713,7 +1713,7 @@ this round.
   `ca1272479` itself IS an ancestor of HEAD (doc-only land of
   `b691a7ea9`), but it does not touch the emit_loops family.
   The compiled-output doc has 0 commits `ca1272479..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -1855,7 +1855,7 @@ this round.
   `ca1272479` itself IS an ancestor of HEAD (doc-only land of
   `b691a7ea9`), but it does not touch the emit_loops family.
   The compiled-output doc has 0 commits `ca1272479..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -1995,7 +1995,7 @@ this round.
   `ca1272479` itself IS an ancestor of HEAD (doc-only land of
   `b691a7ea9`), but it does not touch the emit_loops family.
   The compiled-output doc has 0 commits `ca1272479..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -2140,7 +2140,7 @@ part2 descendant). No production code touched this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -2294,7 +2294,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -2445,7 +2445,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -2597,7 +2597,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -2755,7 +2755,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -2917,7 +2917,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -3085,7 +3085,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -3244,7 +3244,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -3403,7 +3403,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -3572,7 +3572,7 @@ part2 descendant). No production code touched this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -3737,7 +3737,7 @@ this round.
   other bug docs (int-dispatch, chained-str-factory). The
   compiled-output doc has 0 commits `ca1272479..master` and
   0 commits `0eb929bdb..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -3906,7 +3906,7 @@ this round.
   compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `0eb929bdb..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
 - `gen_module` int-len shape / fixed5 corpus verdict —
   **recorded but RED; no successor verdict commits (read-only
   git only)**. Loci 1-5
@@ -4065,7 +4065,7 @@ this round.
   `master..` that branch = 0 commits), so no NEW commit beyond
   `dc2381982` exists there. The compiled-output doc has 0 commits
   `ca1272479..master` and 0 commits `dc2381982..master`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -4219,7 +4219,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -4375,7 +4375,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -4538,7 +4538,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -4702,7 +4702,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -4870,7 +4870,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -5033,7 +5033,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -5196,7 +5196,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
@@ -5359,7 +5359,7 @@ this round.
   The compiled-output doc has 0 commits `ca1272479..master`,
   0 commits `dc2381982..master`, and 0 commits
   `ca1272479..work/a20n542-gir-selfhost-compiled-output-d`
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`).
+  (the fresh-operand free census (commit history, 2026-12-08)).
   This lane used read-only git only — it did not touch any
   sibling tree or process.
 - Remaining binary walls — **STAND in a20n542 scope** (master-tree
