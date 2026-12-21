@@ -9679,9 +9679,16 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         if _recv_name_sb == 'self':
             _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
         elif _recv_name_sb:
-            _vt_sb = (getattr(gen, 'var_types', {}) or {}).get(_recv_name_sb)
-            if _vt_sb:
-                _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
+            # Presence test, not `.get()`: a miss (and, compiled, a hit read through
+            # `.get`) is a boxed word there, so `ll.head` never found `ll`'s struct and
+            # the receiver-known arm was skipped (classes_12).
+            _vts_sb: dict = _as_dict(getattr(gen, 'var_types', None) or {})
+            if _recv_name_sb in _vts_sb:
+                _vt_sb = _vts_sb[_recv_name_sb]
+                if _vt_sb:
+                    _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
+        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+            _t3w('T9 recv_struct recv=' + _recv_name_sb + ' sn=[' + _sn_sb + ']')
         if _sn_sb:
             _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb)
             if _sst_sb is not None:
