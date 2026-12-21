@@ -4224,6 +4224,10 @@ class GimpleGen:
         self._tsolve_frozen: dict = {}
         self._tsolve_ledger: list = []
         # Keys already written to the ledger (one line per decision, not per read).
+        # lifted closure name -> the first usage-inferred parameter ctypes an emission of it saw
+        # (`emit_loops._gen_lifted_closure_body`): a retry pass re-discovers the closure with a fresh
+        # ClosureInfo, so the answer cannot live there.
+        self._lifted_param_memo: dict = {}
         self._tsolve_logged: dict = {}
         # module name -> (path, source_text, parsed stmts), parsed once.
         self._imported_src_cache: dict = {}
