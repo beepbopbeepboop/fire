@@ -936,6 +936,15 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
         return measured
     if _str_eq(_as_str(sol.param_kind(apath, key, idx)), 'tuple'):
         return measured
+    # A `= None` default is never refined: the definition's boxing analysis also reads its OWN
+    # call sites (`callsite_tagged_literal_params`), which an importer's snapshot cannot see, so
+    # the two units disagreed on whether the parameter is the tagged word (the closure's
+    # `jit_compile_and_execute(..., gcc_extra_flags=None)`: definition `MojoList *`, every
+    # importer's prototype `int64_t`). A decision read off the FunctionDef alone is the same on
+    # both sides.
+    from mojo.middle.infra_infer import param_default_is_none as _default_is_none
+    if _default_is_none(node, pname):
+        return measured
     _pb_tbl = getattr(gen, '_param_box_names', None) or {}
     _pb_keys = [_as_str(node.name)]
     _hint = _solver_struct_hint(gen, struct_name)
