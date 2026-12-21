@@ -4342,6 +4342,44 @@ def test_a_relative_reexport_spelling_composes_by_path(tmpdir, _shared):
           "rather than fabricate `...impl`")
 
 
+def test_a_reexport_through_a_plain_module_resolves_beside_it(tmpdir,
+                                                              _shared):
+    """`from pkg import f` through a MODULE that re-exports relatively.
+
+    `std/algorithm/__init__.mojo` says `from .functional import vectorize`,
+    `functional.mojo` says `from .backend import vectorize`, and `backend` is
+    the package beside it. The reader appended `.backend` to the module's own
+    name as if the module were a package, and `std/collections/bitset.mojo`
+    was refused for importing `std.algorithm.functional.backend.vectorize`,
+    which is no file.
+    """
+    import formal.imports as I
+    root = os.path.join(tmpdir, "modreexport")
+    for sub in ("pkg/backend", "pkg/other"):
+        os.makedirs(os.path.join(root, sub))
+    write_tree(root, {
+        "pkg/__init__.mojo": "from .functional import twice\n",
+        "pkg/functional.mojo": "from .backend import twice\n",
+        "pkg/backend/__init__.mojo": "from .impl import twice\n",
+        "pkg/backend/impl.mojo":
+            "def twice(x: Int) -> Int:\n  return x * 2\n",
+        "pkg/other/climb.mojo": "from ..backend import twice\n",
+        "prog.mojo": "from pkg import twice\n"
+                     "def main():\n  print(twice(21))\n"})
+    consumer = os.path.join(root, "prog.mojo")
+    for spelled in ("pkg", "pkg.functional", "pkg.other.climb"):
+        got = I._reexport_defining_module(spelled, "twice", root,
+                                          _from_path=consumer)
+        check(got == "pkg.backend.impl",
+              f"`from {spelled} import twice` is defined in {got!r}, want "
+              f"'pkg.backend.impl'")
+    for arch in ("arm64", "x86_64"):
+        fresh_cas()
+        _result, out = build(root, "prog.aout", arch=arch)
+        ran = run(out)
+        check(ran == (0, "42\n"), f"[{arch}] ran to {ran!r}")
+
+
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -5967,6 +6005,8 @@ TESTS = [
       test_a_reexported_name_is_not_reported_absent),
     ("a relative re-export spelling composes by path",
      test_a_relative_reexport_spelling_composes_by_path),
+    ("a re-export through a plain module resolves beside it",
+     test_a_reexport_through_a_plain_module_resolves_beside_it),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",
