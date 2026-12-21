@@ -1048,6 +1048,12 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
             _vd: gimple_ctypes.VarDecl = _vn
             if not _ann_absent(_vd.type_ann):
                 _annotated[_as_str(_vd.name)] = True
+        elif isinstance(_vn, gimple_ctypes.AssignStmt):
+            # `x: T = v` parses as an AssignStmt carrying `type_ann`, not as a VarDecl.
+            _as: gimple_ctypes.AssignStmt = _vn
+            if isinstance(_as.target, gimple_ctypes.IdentExpr) and not _ann_absent(_as.type_ann):
+                _ai: gimple_ctypes.IdentExpr = _as.target
+                _annotated[_as_str(_ai.name)] = True
     for lname in sol.local_names(apath, key):
         ln = _as_str(lname)
         if ln in pnames or ln not in out or ln in _annotated:
