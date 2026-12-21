@@ -953,6 +953,27 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     return solver
 
 
+def _solver_field_class_pointer(gen, cname: str, fname: str) -> str:
+    """`Cls *` when the solver types field `cname.fname` as an instance of ONE closure class
+    `Cls` (the class is seen once in the closure, so its C name is its source name), else ''.
+    Off unless FIRE_TSOLVE_FIELDS=1 and a solver exists. The solver's own `field_ctype` spells a
+    class through `gen._resolve_type`, which answers the boxed word until the class's unit has
+    registered it; a caller that runs before that (`gimple_codegen`'s seed adoption of the
+    `GimpleGen` table) uses this instead."""
+    if not _tsolve_fields_enabled():
+        return ''
+    sol = getattr(gen, '_tsolve', None)
+    if not sol:
+        return ''
+    t = sol.field_sty(cname, fname)
+    if t is None or not _str_eq(_as_str(t.kind), 'struct'):
+        return ''
+    _cls = _as_str(t.name)
+    if not _cls or not sol.prog.class_is_unique(_cls):
+        return ''
+    return _cls + ' *'
+
+
 def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
     """The S5 decision for one unannotated field of closure class `cname`: the solver's pointer
     ctype when the backend declared the field the boxed word `measured` (`int64_t`), else
