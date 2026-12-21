@@ -5517,6 +5517,17 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     node = ci.inner_def
     # Infer parameter types from usage before seeding var_types
     inferred_params = gen._infer_param_types(node)
+    # A SECOND emission of the same lifted closure (a retry pass, reached with the type solver's
+    # local switch) must declare each parameter exactly as the first did: the forward declaration
+    # (Phase 2b) was written from `ci.inferred_params` of the first emission, and a usage
+    # inference that comes back thinner on the later pass (its callee's row lost the slot)
+    # declared `int64_t` against the prototype's `MojoList *` (`find_re_sub_callbacks`,
+    # `conflicting types`). The first answer wins; with a single emission this is a no-op.
+    _prev_ip = getattr(ci, 'inferred_params', None)
+    if isinstance(_prev_ip, dict):
+        for _pp_name in _prev_ip:
+            if _prev_ip[_pp_name]:
+                inferred_params[_pp_name] = _prev_ip[_pp_name]
     # A lambda's own default-value params (`lambda e, self=self: ...`,
     # the standard tkinter-callback idiom for binding an outer-scope
     # value without relying on closures) are lifted as ordinary formal
