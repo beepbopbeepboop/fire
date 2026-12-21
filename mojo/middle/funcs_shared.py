@@ -4523,21 +4523,27 @@ def _selfhost_parsed_source(_f: str) -> list:
     _ck = ''
     try:
         _mtime = os.path.getmtime(_f)
+        if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
+            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf16:  # TEMP-TRACE
+                _tf16.write('T11 step mtime ok f=' + _f + '\n')  # TEMP-TRACE
         _ck = _f + '@' + str(_mtime)
         if _ck in _SELFHOST_PARSE_CACHE:
             _entry = _SELFHOST_PARSE_CACHE[_ck]
         else:
             with open(_f) as _fh:
                 _src = _fh.read()
+            if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
+                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf17:  # TEMP-TRACE
+                    _tf17.write('T11 step read ok srclen=' + str(len(_src)) + '\n')  # TEMP-TRACE
             _entry = parse_module_source(_src, _f)
             if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
                 with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf14:  # TEMP-TRACE
                     _tf14.write('T11 parse f=' + _f + ' srclen=' + str(len(_src)) + ' n=' + str(len(_entry)) + '\n')  # TEMP-TRACE
             _SELFHOST_PARSE_CACHE[_ck] = _entry
-    except Exception:
+    except Exception as _e15:
         if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
             with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf15:  # TEMP-TRACE
-                _tf15.write('T11 parse EXC f=' + _f + '\n')  # TEMP-TRACE
+                _tf15.write('T11 parse EXC f=' + _f + ' e=' + str(_e15) + '\n')  # TEMP-TRACE
         _entry = _PARSE_FAILED
         if _ck:
             _SELFHOST_PARSE_CACHE[_ck] = _entry
