@@ -9642,7 +9642,7 @@ def _provably_bool_expr(expr, enc, mod_index, enc_idx_cache) -> bool:
         return True
     if not isinstance(expr, N.IdentExpr):
         return False
-    if enc is not None:
+    if isinstance(enc, N.FunctionDef):
         _idx = enc_idx_cache.get(id(enc))
         if _idx is None:
             _idx = scope_index(enc)

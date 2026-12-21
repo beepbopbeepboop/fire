@@ -340,7 +340,9 @@ def _gmi_apply_call_site_param_evidence(gen, stmts: list):
             # defaulted param, a *args call) is not trustworthy here.
             continue
         enc_idx: dict = {}
-        if enc is not None:
+        # isinstance, not `is not None`: `enc` arrives through a `(call, enc)` tuple slot, where a
+        # compiled None is not the None `is not None` recognises (see `_xenc` below).
+        if isinstance(enc, FunctionDef):
             _ek_scope = id(enc)
             if _ek_scope not in scope_cache:
                 scope_cache[_ek_scope] = _gmi_scope_index(enc)
@@ -27398,7 +27400,7 @@ def gen_module_impl(self, stmts: list):
         _cfd = None
         if caller_name in _caller_fd_by_name:
             _cfd = _caller_fd_by_name[caller_name]
-        if _cfd is not None:
+        if isinstance(_cfd, FunctionDef):
             _cix = _gmi_scope_index(_cfd)
         else:
             _cix = {}
