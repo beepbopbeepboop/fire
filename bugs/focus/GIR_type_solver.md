@@ -1468,3 +1468,39 @@ S4-S6 unchanged.
   probe). One caution for the re-flip: the compiled compiler's quirks (None as word 0, module-level constants, untyped `.attr`, boxed
   tuple-unpack targets) are listed in `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`; any new solver-fed table read in `mojo/middle` or
   `mojo/backend_gimple` should be written to avoid them.
+
+### 2026-12-21 (S4/S5 closure-clean; S6 has one measured residue; defaults still OFF)
+Method: `tools/tsolve_closure_bisect.py <dir> off|all|params|fields|locals` (reference dump of the self-host
+closure with the switch set, then `gcc -fgimple -fsyntax-only`, one verdict line per config; run it under
+`tools/memslot.py`, ~10 min and ~15 GB per config) and `tools/ref_ci_regress.py <probe_dir>` (re-dumps the
+314 probe programs on the reference path and requires byte-identity with the stored `.ref`).
+Gcc errors in the closure at this tree: `off` 0 · `fields` **0** · `params` **0** (was 2) ·
+`locals` 1 · `all` **1** (was 17 on 2026-12-20 morning). Reference output with every switch OFF is
+byte-identical on all 314 programs; `compile_stdlib.py` `FAILED: 0 (0 expected, 0 unexpected)`.
+What landed (each found by trace, not guess):
+- **S5, field layout across units.** `_selfhost_register_gimplegen` pre-seeds `struct_field_types['GimpleGen']`
+  as `int64_t` BEFORE the solver exists; every unit compiled nested under `gimple_codegen`'s import
+  (emit_funcs, funcs_shared, emit_resolve) typed `gen._tsolve` as the word while the root typedef got
+  `Solution *` 100 units later (unit-start trace, `GG._tsolve=int64_t` at the first unit, adoption at
+  unit 126). `gimple_codegen._selfhost_adopt_seeded_gimplegen_fields` now adopts right after the solver is
+  built; a class-typed field is spelled `Cls *` by `funcs_shared._solver_field_class_pointer` because
+  `value_ctype` -> `_resolve_type` answers the word for a class whose unit has not registered yet.
+- **S4, importer vs definer.** (1) `_home_signature_ctypes` and the import-registration snapshot now seed the
+  definer's boxed-parameter set (`_seed_home_boxed_params`), and `_solver_param_adoption` never refines a
+  `= None` default (the definition's boxing analysis reads its own call sites, an importer cannot) — the
+  `jit_compile_and_execute(..., gcc_extra_flags=None)` prototype/definition conflict.
+**What remains (S6, one gcc error):** `closures.py:336` `find_re_sub_callbacks`: prototype says
+`MojoList *`, definition `int64_t`. Measured: with `FIRE_TSOLVE_LOCALS=1` the lifted closure is emitted a
+second time and `_infer_param_types(_find_re_sub_callbacks)` returns `{}` on that pass, because its
+call-evidence lookup `gen._inferred_param_types['_walk_ast']['node']` is `None` (row present, slot gone)
+though the first pass read `MojoList *`. NOT a fix: falling back to `func_param_types[callee]` changed
+nothing; falling back to `emit_funcs._effective_param_types` (the callee as this unit calls it) fixed
+nothing and added four overload-suffix mismatches (`scope_walk`, `register_named`,
+`gmi_check_scalar_rebind`, `restore_home_boxed_params`) because it gives importer and definer different
+evidence — do not retry either. Next step: find who removes the `node` slot of the imported callee's row
+between the two emissions (the second emission itself is only reached with the locals switch; trace
+`_inferred_param_types['_walk_ast']` writes with `GIR_TRACE_T10`), or make the lifted-closure definition and
+prototype read ONE recorded answer (`ci.inferred_params`, written at `emit_loops.py` ~5609 when the first
+emission declares it) instead of recomputing on the second emission.
+Then, in order: flip nothing until `all` is 0 here, then the fleet build (`tools/selfhost_probe.py build`) with
+the switches on by default, probe `identical` over the 314 corpus, then the default flip.
