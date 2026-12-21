@@ -600,7 +600,7 @@ until then each stage has its own acceptance, in order:
 
 ### 2026-12-10
 `mojo/tsolve/*` now compiles module by module like the rest of the closure (see
-the fresh-operand free census (commit history, 2026-12-08) Status 2026-12-10). The `AttributeError: key`
+`bugs/focus/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-10). The `AttributeError: key`
 crash in the self-hosted binary is believed to come from importers not knowing `STy`'s fields;
 `py_class_init_fields` now gives them the layout. Not re-run in a built binary yet. S3 erased rows and
 S4-S6 unchanged.
@@ -1462,80 +1462,9 @@ S4-S6 unchanged.
 
 - 2026-12-20: **No solver work this round; status unchanged.** S1/S2 stand as recorded above; S4/S5/S6 remain default-off and
   open with the blockers named in the disposition above. The self-host corpus work of this period (311 of 314 programs identical
-  between the self-hosted binary and the Python reference, see `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`) ran with the solver flags at
+  between the self-hosted binary and the Python reference, see `GIR_selfhost_compiled_output_diverges`) ran with the solver flags at
   their default (off), so it neither depends on nor validates S4/S5/S6. What works: the solver, the shadow report, the flag-gated
   loci. What does not: the re-flip (needs a linkable base, then the per-flag closure fixes, then the fleet build and an `identical`
   probe). One caution for the re-flip: the compiled compiler's quirks (None as word 0, module-level constants, untyped `.attr`, boxed
   tuple-unpack targets) are listed in `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`; any new solver-fed table read in `mojo/middle` or
   `mojo/backend_gimple` should be written to avoid them.
-
-### 2026-12-21 (S4/S5 closure-clean; S6 has one measured residue; defaults still OFF)
-Method: `tools/tsolve_closure_bisect.py <dir> off|all|params|fields|locals` (reference dump of the self-host
-closure with the switch set, then `gcc -fgimple -fsyntax-only`, one verdict line per config; run it under
-`tools/memslot.py`, ~10 min and ~15 GB per config) and `tools/ref_ci_regress.py <probe_dir>` (re-dumps the
-314 probe programs on the reference path and requires byte-identity with the stored `.ref`).
-Gcc errors in the closure at this tree: `off` 0 · `fields` **0** · `params` **0** (was 2) ·
-`locals` 1 · `all` **1** (was 17 on 2026-12-20 morning). Reference output with every switch OFF is
-byte-identical on all 314 programs; `compile_stdlib.py` `FAILED: 0 (0 expected, 0 unexpected)`.
-What landed (each found by trace, not guess):
-- **S5, field layout across units.** `_selfhost_register_gimplegen` pre-seeds `struct_field_types['GimpleGen']`
-  as `int64_t` BEFORE the solver exists; every unit compiled nested under `gimple_codegen`'s import
-  (emit_funcs, funcs_shared, emit_resolve) typed `gen._tsolve` as the word while the root typedef got
-  `Solution *` 100 units later (unit-start trace, `GG._tsolve=int64_t` at the first unit, adoption at
-  unit 126). `gimple_codegen._selfhost_adopt_seeded_gimplegen_fields` now adopts right after the solver is
-  built; a class-typed field is spelled `Cls *` by `funcs_shared._solver_field_class_pointer` because
-  `value_ctype` -> `_resolve_type` answers the word for a class whose unit has not registered yet.
-- **S4, importer vs definer.** (1) `_home_signature_ctypes` and the import-registration snapshot now seed the
-  definer's boxed-parameter set (`_seed_home_boxed_params`), and `_solver_param_adoption` never refines a
-  `= None` default (the definition's boxing analysis reads its own call sites, an importer cannot) — the
-  `jit_compile_and_execute(..., gcc_extra_flags=None)` prototype/definition conflict.
-**What remains (S6, one gcc error):** `closures.py:336` `find_re_sub_callbacks`: prototype says
-`MojoList *`, definition `int64_t`. Measured: with `FIRE_TSOLVE_LOCALS=1` the lifted closure is emitted a
-second time and `_infer_param_types(_find_re_sub_callbacks)` returns `{}` on that pass, because its
-call-evidence lookup `gen._inferred_param_types['_walk_ast']['node']` is `None` (row present, slot gone)
-though the first pass read `MojoList *`. NOT a fix: falling back to `func_param_types[callee]` changed
-nothing; falling back to `emit_funcs._effective_param_types` (the callee as this unit calls it) fixed
-nothing and added four overload-suffix mismatches (`scope_walk`, `register_named`,
-`gmi_check_scalar_rebind`, `restore_home_boxed_params`) because it gives importer and definer different
-evidence — do not retry either. Next step: find who removes the `node` slot of the imported callee's row
-between the two emissions (the second emission itself is only reached with the locals switch; trace
-`_inferred_param_types['_walk_ast']` writes with `GIR_TRACE_T10`), or make the lifted-closure definition and
-prototype read ONE recorded answer (`ci.inferred_params`, written at `emit_loops.py` ~5609 when the first
-emission declares it) instead of recomputing on the second emission.
-Then, in order: flip nothing until `all` is 0 here, then the fleet build (`tools/selfhost_probe.py build`) with
-the switches on by default, probe `identical` over the 314 corpus, then the default flip.
-
-### 2026-12-21, later (closure bisect is blind to refusals; default flip measured on the self-host binary: NOT greener yet)
-**Closure bisect was wrong, now fixed.** `gcc -fsyntax-only` cannot see a REFUSED unit: the compiler prints
-`# ERROR: compiling imported module ...` and the dump keeps only an `extern` stub, which type-checks.
-`tools/tsolve_closure_bisect.py` now counts those lines (`errors=N (refused units: M)`). With it, `all` first
-showed one refusal that the earlier "0 errors" had hidden: `module_shared._gmi_collect_return_values`,
-`'_is' ... a name bound to a container or pointer value (IfStmt *) ... also to a tagged generator word`.
-Cause: S6 adopted a pointer for the ANNOTATED local `_is: IfStmt = _st` ahead of the annotated store. Fixed on
-master (`_solver_local_adoption` skips a local the function annotates, as `VarDecl` or as
-`AssignStmt.type_ann`). Reproduces only in LINK mode with P+L together (`fire.py build` of an importer of
-`mojo.middle.module_shared`, 17 min, `--gb 20`); a single-file `--dump-full` does not, which is why the closure
-bisect missed it. After both fixes `all` is `errors=0 (refused units: 0)`.
-**Default flip, measured (branch `gir-r6`, commit 1df6f278f, NOT on master).** `_tsolve_flag` ON unless `=0`,
-`cas._tsolve_params_key` names the OFF switches, tests use an explicit `0`; `test_tsolve.py` 220/220,
-`compile_stdlib.py` `FAILED: 0`, corpus pydiff (297 programs) OK 297 with the switches off AND on. Fleet build + probe:
-- sh54 (flip + annotated fixes): 169 identical, 144 DIFFERENT, mostly SIGSEGV in
-  `literal_bindings.scope_index(fd=0)`: callers `module_gen.py:346` / `:27402` and `coro.py:9648` tested the
-  `(call, enc)` tuple-slot enclosing def with `is not None` (a compiled None is not the None `is not None`
-  recognises; line 14006 already documents it).
-- sh55 (+ `isinstance(enc, FunctionDef)` at those sites, commit 42013b46e on `gir-r6`): **249 identical, 63
-  DIFFERENT, 0 crashes** (master flags-off: 312 + 2 refused). First divergence, smallest program
-  (`funcs_13_sort_objects_key`): the lifted lambda `main_lambda_8 (Item * it)` is `int64_t it` in the binary
-  (`sorted(items, key=lambda it: it.name)`; its siblings `.weight` are fine).
-  **It is not a runtime flag effect**: the sh55 binary run with `FIRE_TSOLVE_{PARAMS,FIELDS,LOCALS}=0` in every
-  combination still emits `int64_t`, and the reference gives `Item *` with every combination. So the binary was
-  COMPILED differently by the adoption (some compiler function's parameter/field/local type changed and now
-  misreads a value), exactly the self-host class `doc/SELFHOST_DIVERGENCE_WORKFLOW.md` describes.
-**Next step (do not guess; two untraced guesses cost two builds):** (1) bisect WHICH switch at BUILD time causes
-it: three fleet builds (`FIRE_TSOLVE_PARAMS=1` only, `..._FIELDS=1` only, `..._LOCALS=1` only, the others
-`=0`), probe each on `funcs_13_sort_objects_key`, one at a time; (2) with the guilty switch known, diff the
-closure dump flags-off vs flags-on (`tools/tsolve_closure_bisect.py` writes `off.ci`/`all.ci`; the ledger
-`FIRE_TSOLVE_LEDGER=<file>` lists each adoption) for the compiler function whose parameter/field/local ctype
-changed and that the lambda-parameter decision in `emit_calls._lower_LambdaExpr` /
-`infra_infer._infer_param_types` reads; (3) trace that decision with `GIR_TRACE_T*` and `selfhost_gate_trace.py`.
-The `gir-r6` branch holds the flip and the `scope_index` fix; merge it only when the fleet probe is 312 + 2.

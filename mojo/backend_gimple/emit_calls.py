@@ -17800,7 +17800,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     _ptypes_raw = ptypes_override
     if _ptypes_raw is None:
         _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
-    if not _ptypes_raw:
+    if _ptypes_raw is None or len(_ptypes_raw) == 0:
         return None
     _ptypes: list = []
     for _pp in _ptypes_raw:

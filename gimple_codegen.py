@@ -1030,7 +1030,6 @@ import mojo.backend_gimple.cpp_core as gcc_
 import mojo.backend_gimple.emit_exprs as gex
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.backend_gimple.emit_resolve as grsl
-import mojo.middle.funcs_shared as funcs_shared
 class GimpleGen:
     # Map Python builtin names to their C/runtime equivalents when used as values
     BUILTIN_VALUE_MAP: dict[str, str] = {
@@ -4224,10 +4223,6 @@ class GimpleGen:
         self._tsolve_frozen: dict = {}
         self._tsolve_ledger: list = []
         # Keys already written to the ledger (one line per decision, not per read).
-        # lifted closure name -> the first usage-inferred parameter ctypes an emission of it saw
-        # (`emit_loops._gen_lifted_closure_body`): a retry pass re-discovers the closure with a fresh
-        # ClosureInfo, so the answer cannot live there.
-        self._lifted_param_memo: dict = {}
         self._tsolve_logged: dict = {}
         # module name -> (path, source_text, parsed stmts), parsed once.
         self._imported_src_cache: dict = {}
@@ -6352,7 +6347,7 @@ class GimpleGen:
     @staticmethod
     def _abs_module(ref: str, base: str) -> str:
         return gfn._abs_module(ref, base)
-    def _find_generic_source(self, module: str, name: str, kind: str='fn', depth: int=0):
+    def _find_generic_source(self, module: str, name: str, kind: str='fn', depth: int=0) -> str | None:
         return gfn._find_generic_source(self, module, name, kind, depth)
     def _register_imported_generics(self, stmts) -> None:
         return gfn._register_imported_generics(self, stmts)
@@ -7492,41 +7487,6 @@ def _selfhost_entry_src_dir(filename: str) -> str:
         os.path.join(_sh_dir, 'gimple_codegen.py'))) else _SELFHOST_DIR
 
 
-def _selfhost_adopt_seeded_gimplegen_fields(gen) -> None:
-    """S5: give the PRE-SEEDED `GimpleGen` field table the solver's pointer types, before any unit
-    is compiled (FIRE_TSOLVE_FIELDS=1; off otherwise, and a no-op when nothing was seeded).
-
-    `_selfhost_register_gimplegen` seeds `struct_field_types['GimpleGen']` at the top of the
-    compile, BEFORE the solver exists, with every field the extraction scan measured as the word
-    `int64_t`. Every unit of the closure that compiles before `class GimpleGen`'s own unit (the
-    `gen`-first-parameter helper modules, nested under that import) then reads `gen._tsolve` as
-    `int64_t` and types its locals and temps so, while the root's typedef gets the field adopted
-    later by `_gmp_adopt_solver_fields` as `Solution *`: `assignment to 'int64_t' from
-    'Solution *'` at every read (measured 2026-12-20, closure bisect: 14 gcc errors for the
-    `fields` switch alone, all `GimpleGen._tsolve` / `_selfhost_gimplegen_sigs`; the unit-start
-    trace shows `GG._tsolve=int64_t` at the first unit and the adoption 100 units later). The
-    decision is the same function the later pass uses, so a field both would adopt agrees."""
-    if not gen._selfhost_gimplegen_registered:
-        return
-    seed = gen.struct_field_types.get('GimpleGen')
-    if not seed:
-        return
-    for fk in list(seed.keys()):
-        cur: str = _as_str(seed[fk])
-        adopted: str = _as_str(funcs_shared._solver_field_adoption(gen, 'GimpleGen', _as_str(fk), cur))
-        if adopted == cur and cur == 'int64_t':
-            # A field the solver types as an instance of a closure CLASS (`_tsolve: Solution`):
-            # `ctype` above spelled it through `_resolve_type`, which answers the word for a class
-            # whose unit has not registered yet, and the seed runs before any unit has. The class's
-            # C name is its source name when the solver sees it once in the closure, so spell it
-            # directly; the later per-unit pass (`_gmp_adopt_solver_fields`) reaches the same.
-            adopted = _as_str(funcs_shared._solver_field_class_pointer(gen, 'GimpleGen', _as_str(fk)))
-            if not adopted:
-                adopted = cur
-        if adopted != cur:
-            seed[fk] = adopted
-
-
 def _selfhost_register_gimplegen(gen):
     """One-time (per top-level compile) GimpleGen self-host registry seed.
 
@@ -8182,7 +8142,6 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
         gen._tsolve_on = True
-        _selfhost_adopt_seeded_gimplegen_fields(gen)
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)
     if do_imports or link_mode:

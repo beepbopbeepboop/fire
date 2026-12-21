@@ -30,7 +30,7 @@ from fire_compiler import (
     YieldExpr, YieldFromExpr, AwaitExpr,
     Parser, py_tokenize,
     _as_str, _signed_int64, _signed_int64_c_literal, _float_c_literal,
-    for_target_is_tuple, _as_ident_node,
+    for_target_is_tuple,
 )
 import regex_compile
 import mlir
@@ -7049,22 +7049,6 @@ def _cpp_builtin_open_call_ex(gen, e, args) -> Ex:
     return _cpp_call_ex('mojo_open_file_ex', [_path, _mode, _nl])
 
 
-def _cpp_declared_type_of_ident(gen, node):
-    """`gen._cpp_declared`'s C type for `node` when it is a plain identifier, else None.
-
-    The name goes through a typed IdentExpr view: read untyped (`node.name`), the compiled
-    compiler's dynamic getattr handed back a boxed word and the dict lookup hashed the
-    integer 2 as a string (SIGSEGV in `_str_hash`, funcs_22 `len(items)` in a generator
-    body, where the reference compiles and then refuses)."""
-    if gen._cpp_declared is None:
-        return None
-    if not isinstance(node, gimple_ctypes.IdentExpr):
-        return None
-    _id: IdentExpr = _as_ident_node(node)
-    _nm: str = _as_str(_id.name)
-    return gen._cpp_declared.get(_nm)
-
-
 def _cpx_call_ident(gen, e) -> Ex:
     """The IdentExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
@@ -7180,7 +7164,9 @@ def _cpx_call_ident(gen, e) -> Ex:
         # `_actual_types`, so guessing list-vs-string there
         # could misroute a string through mojo_list_len.
         _len_arg = e.args[0]
-        _lct = _cpp_declared_type_of_ident(gen, _len_arg)
+        _lct = (gen._cpp_declared.get(_len_arg.name)
+                if gen._cpp_declared is not None
+                and isinstance(_len_arg, gimple_ctypes.IdentExpr) else None)
         if _lct is None and not isinstance(_len_arg, gimple_ctypes.IdentExpr):
             # A non-identifier argument (a property read, a
             # slice, a string-method call): consult this file's
@@ -7277,7 +7263,9 @@ def _cpx_call_ident(gen, e) -> Ex:
                 # argument (`Value___int__(v, )`), which is not C++.
                 return _cpp_call_ex(_sym,
                                     [gen._cpp_expr(_int_arg)] + list(_int_args))
-        _ict = _cpp_declared_type_of_ident(gen, _int_arg)
+        _ict = (gen._cpp_declared.get(_int_arg.name)
+                if gen._cpp_declared is not None
+                and isinstance(_int_arg, gimple_ctypes.IdentExpr) else None)
         if gimple_ctypes.TypeLattice.is_cstr(_ict):
             return _cpp_call_ex('mojo_make_int', [_cpp_cast_ex('char *', _paren_ex(args[0]))])
         return _paren_ex(_cpp_cast_ex('int64_t', _paren_ex(args[0])))
@@ -7287,7 +7275,9 @@ def _cpx_call_ident(gen, e) -> Ex:
         # the ordinary path's analogous `float(x)` direct-cast
         # special case.
         _flt_arg = e.args[0]
-        _fct = _cpp_declared_type_of_ident(gen, _flt_arg)
+        _fct = (gen._cpp_declared.get(_flt_arg.name)
+                if gen._cpp_declared is not None
+                and isinstance(_flt_arg, gimple_ctypes.IdentExpr) else None)
         if gimple_ctypes.TypeLattice.is_cstr(_fct):
             return _cpp_call_ex('mojo_make_float', [_cpp_cast_ex('char *', _paren_ex(args[0]))])
         return _paren_ex(_cpp_cast_ex('double', _paren_ex(args[0])))

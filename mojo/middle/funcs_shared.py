@@ -936,15 +936,6 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
         return measured
     if _str_eq(_as_str(sol.param_kind(apath, key, idx)), 'tuple'):
         return measured
-    # A `= None` default is never refined: the definition's boxing analysis also reads its OWN
-    # call sites (`callsite_tagged_literal_params`), which an importer's snapshot cannot see, so
-    # the two units disagreed on whether the parameter is the tagged word (the closure's
-    # `jit_compile_and_execute(..., gcc_extra_flags=None)`: definition `MojoList *`, every
-    # importer's prototype `int64_t`). A decision read off the FunctionDef alone is the same on
-    # both sides.
-    from mojo.middle.infra_infer import param_default_is_none as _default_is_none
-    if _default_is_none(node, pname):
-        return measured
     _pb_tbl = getattr(gen, '_param_box_names', None) or {}
     _pb_keys = [_as_str(node.name)]
     _hint = _solver_struct_hint(gen, struct_name)
@@ -960,27 +951,6 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
         gen._tsolve_logged[_lk] = True
         gen._tsolve_ledger.append('adopted ' + key + '#' + str(idx) + ' solver=' + solver + ' measured=' + measured)
     return solver
-
-
-def _solver_field_class_pointer(gen, cname: str, fname: str) -> str:
-    """`Cls *` when the solver types field `cname.fname` as an instance of ONE closure class
-    `Cls` (the class is seen once in the closure, so its C name is its source name), else ''.
-    Off unless FIRE_TSOLVE_FIELDS=1 and a solver exists. The solver's own `field_ctype` spells a
-    class through `gen._resolve_type`, which answers the boxed word until the class's unit has
-    registered it; a caller that runs before that (`gimple_codegen`'s seed adoption of the
-    `GimpleGen` table) uses this instead."""
-    if not _tsolve_fields_enabled():
-        return ''
-    sol = getattr(gen, '_tsolve', None)
-    if not sol:
-        return ''
-    t = sol.field_sty(cname, fname)
-    if t is None or not _str_eq(_as_str(t.kind), 'struct'):
-        return ''
-    _cls = _as_str(t.name)
-    if not _cls or not sol.prog.class_is_unique(_cls):
-        return ''
-    return _cls + ' *'
 
 
 def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
@@ -1038,25 +1008,9 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
         return types
     out: dict = dict(types)
-    # A local the program ANNOTATES (`_is: IfStmt = _st`) keeps its annotation as its declaration:
-    # adopting the solver's pointer type ahead of the store makes the annotated store look like a
-    # tagged generator word reaching a container-declared name, which the backend refuses
-    # (`_gmi_collect_return_values`, module_shared.py: the whole module is dropped).
-    _annotated: dict = {}
-    for _vn in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
-        if isinstance(_vn, gimple_ctypes.VarDecl):
-            _vd: gimple_ctypes.VarDecl = _vn
-            if not _ann_absent(_vd.type_ann):
-                _annotated[_as_str(_vd.name)] = True
-        elif isinstance(_vn, gimple_ctypes.AssignStmt):
-            # `x: T = v` parses as an AssignStmt carrying `type_ann`, not as a VarDecl.
-            _as: gimple_ctypes.AssignStmt = _vn
-            if isinstance(_as.target, gimple_ctypes.IdentExpr) and not _ann_absent(_as.type_ann):
-                _ai: gimple_ctypes.IdentExpr = _as.target
-                _annotated[_as_str(_ai.name)] = True
     for lname in sol.local_names(apath, key):
         ln = _as_str(lname)
-        if ln in pnames or ln not in out or ln in _annotated:
+        if ln in pnames or ln not in out:
             continue
         if not _str_eq(_as_str(out[ln]), 'int64_t'):
             continue
@@ -1691,20 +1645,8 @@ def register_imported_symbol(gen, name: str, info: dict,
         _fn_params = _info.get('fn_params')
         _fn_node = _info.get('fn_node')
         if _fn_params is not None:
-            _home_mod = _as_str(_info.get('module') or '')
-            # S4: this registration is an importer-side snapshot of the DEFINER's signature, so it
-            # names the definer's file for the solver and applies the definer's own boxed set (the
-            # same two things `_home_signature_ctypes` does), or it adopted `MojoList *` where the
-            # definition keeps the tagged word.
-            _reg_tok = None
-            _reg_name = _as_str(getattr(_fn_node, 'name', '') or '')
-            if _home_mod and _fn_node is not None:
-                gen._tsolve_param_path = _as_str(gen._parsed_import(_home_mod)[0] or '')
-                _reg_tok = _seed_home_boxed_params(gen, _fn_node, _reg_name)
             _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
-            if _home_mod and _fn_node is not None:
-                _restore_home_boxed_params(gen, _reg_name, _reg_tok)
-                gen._tsolve_param_path = ''
+            _home_mod = _as_str(_info.get('module') or '')
             if _home_mod:
                 # A class of the DEFINER's module this unit never imported must not fall to the
                 # `int64_t` word, or the overload suffix names a symbol the definer does not
@@ -3258,47 +3200,6 @@ def _home_struct_field_table(gen, module: str) -> dict:
     return _out
 
 
-def _seed_home_boxed_params(gen, fs, fname: str):
-    """S4: put the DEFINER's own boxed-parameter set into `gen._param_box_names[fname]` for one
-    importer-side signature snapshot, and return the token `_restore_home_boxed_params` takes.
-
-    The definition declines the solver's refinement of a parameter its own analysis boxes
-    (`= None` default, a kind test, a body contradiction; `gen._param_box_names`, see
-    `_solver_param_adoption`). That table is per-compile and an importer never ran the definer's
-    analysis, so it adopted `MojoList *` for a parameter the definition keeps as the tagged
-    `int64_t` word: `conflicting types for 'jit_compile_and_execute'`, and an overload hash that
-    differs between the two units. Off unless FIRE_TSOLVE_PARAMS=1 (None = nothing seeded)."""
-    if not _tsolve_params_enabled() or not fname:
-        return None
-    pbn = getattr(gen, '_param_box_names', None)
-    if not isinstance(pbn, dict):
-        return None
-    from mojo.middle.infra_infer import param_boxed_names as _home_boxed_names
-    home: set = _home_boxed_names(gen, fs, fname, False)
-    if not home:
-        return None
-    had: bool = fname in pbn
-    prev = pbn[fname] if had else None
-    merged: set = set(home)
-    if had and prev:
-        merged = merged | set(prev)
-    pbn[fname] = merged
-    return (had, prev)
-
-
-def _restore_home_boxed_params(gen, fname: str, token) -> None:
-    """Undo `_seed_home_boxed_params`: put back what `gen` held for `fname` (or remove the row)."""
-    if token is None:
-        return
-    pbn = getattr(gen, '_param_box_names', None)
-    if not isinstance(pbn, dict):
-        return
-    if token[0]:
-        pbn[fname] = token[1]
-    elif fname in pbn:
-        del pbn[fname]
-
-
 def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
@@ -3375,17 +3276,7 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
                 _prev = _ipt[_fname]
             _ipt[_fname] = _inferred
             _seeded = True
-    # S4: the definition declines the solver's refinement of a parameter its own analysis boxes
-    # (`= None` default, a kind test, a body contradiction: `gen._param_box_names`, see
-    # `_solver_param_adoption`). That table is per-compile, and this importer never ran the
-    # definer's analysis, so it adopted `MojoList *` for a parameter the definition keeps the
-    # tagged `int64_t` word: `conflicting types for 'jit_compile_and_execute'` and a symbol hash
-    # (`overload_suffix_for`) that differs between the two units. Seed the DEFINER's own boxed
-    # set for the duration of the snapshot, restoring what this gen held, exactly as the
-    # inferred types above are seeded.
-    _pb_tok = _seed_home_boxed_params(gen, fs, _fname) if not _own_node else None
     pts = gen._signature_ctypes(fs.params, fs)
-    _restore_home_boxed_params(gen, _fname, _pb_tok)
     if _seeded:
         if _have_prev:
             _ipt[_fname] = _prev
@@ -3694,7 +3585,7 @@ def _local_sibling_module_exports(gen, module: str):
     qualifier = _mlmod.module_name_for_path(path)
     return exports, (qualifier or None)
 
-def _find_generic_source(gen, module: str, name: str, kind: str = 'fn', depth: int = 0):
+def _find_generic_source(gen, module: str, name: str, kind: str = 'fn', depth: int = 0) -> str | None:
     """Source path of the module that DEFINES generic `name` (a free
     function when kind='fn', a struct when kind='struct'), reachable from
     `module` by following `from X import (...)` re-export hops (e.g.

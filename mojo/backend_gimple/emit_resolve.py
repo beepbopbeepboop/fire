@@ -1317,10 +1317,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # compile.
                 temp_gen._emitted_sym_sigs = gen._emitted_sym_sigs
                 # The type solver's state, shared by reference (see GimpleGen.__init__).
-                # The first parameter inference per lifted closure name, shared so a unit that is
-                # compiled AGAIN (a retry builds a fresh temp_gen) declares the closure as the first
-                # compile did (see `emit_loops._gen_lifted_closure_body`).
-                temp_gen._lifted_param_memo = gen._lifted_param_memo
                 temp_gen._tsolve = gen._tsolve
                 temp_gen._tsolve_on = gen._tsolve_on
                 temp_gen._qualifier_paths = gen._qualifier_paths

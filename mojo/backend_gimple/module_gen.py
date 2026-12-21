@@ -15616,7 +15616,7 @@ def _gmh_resolve_param_containers(self):
             else:
                 # Ambiguous or non-container: do not store a type guess.
                 # An empty string would propagate to _inferred_param_types and
-                # cause _param_ctype to return an empty string (see doc/SELFHOST_DIVERGENCE_WORKFLOW.md).
+                # cause _param_ctype to return an empty string (GIR_selfhost_compiled_output_diverges.md item 1).
                 _dst.pop(_pname, None)
 
 
