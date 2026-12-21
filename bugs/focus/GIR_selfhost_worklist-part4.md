@@ -1240,7 +1240,7 @@ future build):
   the a20n493 owner lane — measured here by git reads of
   the branch tip only (sibling tree and processes untouched,
   never touched, waited on, or killed): the tip doc
-  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md` at
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)` at
   `85bff83a3`) carries no follow-on verdict Status (its last
   entry is the pre-code census; locus commits 1-4 touched no
   doc), and the a20n519 entry in
@@ -1339,7 +1339,7 @@ future build):
   `fixed5` commit on master is the interim land `2f5f7fa28`
   whose message records the lane as continuing with fixed5
   building, `git log 2f5f7fa28..master` on the a20n493 doc
-  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) is empty, the
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`) is empty, the
   tip doc at `f33b2f55b` carries no follow-on verdict Status
   (its last entry is the pre-code census; locus commits 1-5
   touched no doc), and there are 0 commits beyond `f33b2f55b`
@@ -1754,7 +1754,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is now RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86 identical of 314 (296-program pydiff corpus;
   the land subject reads `86/296 recount`), with remainders
@@ -1855,7 +1855,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -1957,7 +1957,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2062,7 +2062,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2171,7 +2171,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2281,7 +2281,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2398,7 +2398,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2519,7 +2519,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2641,7 +2641,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2760,7 +2760,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -2881,7 +2881,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -3003,7 +3003,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -3123,7 +3123,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),
@@ -3240,7 +3240,7 @@ future build):
   `_is_instance` and `ac0b60267` ctor), and the fixed5 verdict
   is RECORDED — `b691a7ea9` landed as `ca1272479`
   (ancestor YES), Status at
-  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md:1750` — but it is
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md):1750` — but it is
   RED, not cleared for this doc: corpus 10/18 identical,
   recount 86/296 in the `ca1272479` land subject (86/314 in
   `b691a7ea9`'s message/doc text; 296-program pydiff corpus),

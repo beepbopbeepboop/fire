@@ -1645,8 +1645,20 @@ def register_imported_symbol(gen, name: str, info: dict,
         _fn_params = _info.get('fn_params')
         _fn_node = _info.get('fn_node')
         if _fn_params is not None:
-            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
             _home_mod = _as_str(_info.get('module') or '')
+            # S4: this registration is an importer-side snapshot of the DEFINER's signature, so it
+            # names the definer's file for the solver and applies the definer's own boxed set (the
+            # same two things `_home_signature_ctypes` does), or it adopted `MojoList *` where the
+            # definition keeps the tagged word.
+            _reg_tok = None
+            _reg_name = _as_str(getattr(_fn_node, 'name', '') or '')
+            if _home_mod and _fn_node is not None:
+                gen._tsolve_param_path = _as_str(gen._parsed_import(_home_mod)[0] or '')
+                _reg_tok = _seed_home_boxed_params(gen, _fn_node, _reg_name)
+            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
+            if _home_mod and _fn_node is not None:
+                _restore_home_boxed_params(gen, _reg_name, _reg_tok)
+                gen._tsolve_param_path = ''
             if _home_mod:
                 # A class of the DEFINER's module this unit never imported must not fall to the
                 # `int64_t` word, or the overload suffix names a symbol the definer does not
@@ -3200,6 +3212,47 @@ def _home_struct_field_table(gen, module: str) -> dict:
     return _out
 
 
+def _seed_home_boxed_params(gen, fs, fname: str):
+    """S4: put the DEFINER's own boxed-parameter set into `gen._param_box_names[fname]` for one
+    importer-side signature snapshot, and return the token `_restore_home_boxed_params` takes.
+
+    The definition declines the solver's refinement of a parameter its own analysis boxes
+    (`= None` default, a kind test, a body contradiction; `gen._param_box_names`, see
+    `_solver_param_adoption`). That table is per-compile and an importer never ran the definer's
+    analysis, so it adopted `MojoList *` for a parameter the definition keeps as the tagged
+    `int64_t` word: `conflicting types for 'jit_compile_and_execute'`, and an overload hash that
+    differs between the two units. Off unless FIRE_TSOLVE_PARAMS=1 (None = nothing seeded)."""
+    if not _tsolve_params_enabled() or not fname:
+        return None
+    pbn = getattr(gen, '_param_box_names', None)
+    if not isinstance(pbn, dict):
+        return None
+    from mojo.middle.infra_infer import param_boxed_names as _home_boxed_names
+    home: set = _home_boxed_names(gen, fs, fname, False)
+    if not home:
+        return None
+    had: bool = fname in pbn
+    prev = pbn[fname] if had else None
+    merged: set = set(home)
+    if had and prev:
+        merged = merged | set(prev)
+    pbn[fname] = merged
+    return (had, prev)
+
+
+def _restore_home_boxed_params(gen, fname: str, token) -> None:
+    """Undo `_seed_home_boxed_params`: put back what `gen` held for `fname` (or remove the row)."""
+    if token is None:
+        return
+    pbn = getattr(gen, '_param_box_names', None)
+    if not isinstance(pbn, dict):
+        return
+    if token[0]:
+        pbn[fname] = token[1]
+    elif fname in pbn:
+        del pbn[fname]
+
+
 def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
@@ -3276,7 +3329,17 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
                 _prev = _ipt[_fname]
             _ipt[_fname] = _inferred
             _seeded = True
+    # S4: the definition declines the solver's refinement of a parameter its own analysis boxes
+    # (`= None` default, a kind test, a body contradiction: `gen._param_box_names`, see
+    # `_solver_param_adoption`). That table is per-compile, and this importer never ran the
+    # definer's analysis, so it adopted `MojoList *` for a parameter the definition keeps the
+    # tagged `int64_t` word: `conflicting types for 'jit_compile_and_execute'` and a symbol hash
+    # (`overload_suffix_for`) that differs between the two units. Seed the DEFINER's own boxed
+    # set for the duration of the snapshot, restoring what this gen held, exactly as the
+    # inferred types above are seeded.
+    _pb_tok = _seed_home_boxed_params(gen, fs, _fname) if not _own_node else None
     pts = gen._signature_ctypes(fs.params, fs)
+    _restore_home_boxed_params(gen, _fname, _pb_tok)
     if _seeded:
         if _have_prev:
             _ipt[_fname] = _prev

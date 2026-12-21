@@ -1048,7 +1048,7 @@ brief. Read-only git only on the sibling tree/branch.
     (sole dirty path in its read-only status at census).
   - Corroboration: diff `dc2381982..FETCH` over
     comptime/coro/tsolve is 0 lines; compiled-output doc
-    (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`) has 0
+    (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`) has 0
     commits in `dc2381982..FETCH`.
 
 Disposition at census: doc STAYS; walls stand on this
@@ -1341,7 +1341,7 @@ touched).
   re-measure plan; ratchet rc0 pre/post zero-NEW"),
   1 unique vs FETCH/HEAD, 17 behind FETCH, ancestor of
   NEITHER. Its sole commit diff is census-only
-  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).md`, +38, no
+  (`the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`, +38, no
   production file). Commits since `7489e4820` touching
   `mojo/middle/coro.py` / `gimple_codegen.py` /
   `myinterpreter.py` / `mojo/middle/loops_shared.py`:
