@@ -9684,9 +9684,12 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
             # the receiver-known arm was skipped (classes_12).
             _vts_sb: dict = _as_dict(getattr(gen, 'var_types', None) or {})
             if _recv_name_sb in _vts_sb:
-                _vt_sb = _vts_sb[_recv_name_sb]
-                if _vt_sb:
-                    _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_sb))
+                # `_elem_name` first, into a typed str: the stored value is a Type or a
+                # spelling, and read untyped out of the dict it arrived as an address
+                # (classes_12: `sn=[508770623808]`).
+                _vt_name: str = _elem_name(_vts_sb[_recv_name_sb])
+                if _vt_name:
+                    _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_name))
         if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
             _t3w('T9 recv_struct recv=' + _recv_name_sb + ' sn=[' + _sn_sb + ']')
         if _sn_sb:
