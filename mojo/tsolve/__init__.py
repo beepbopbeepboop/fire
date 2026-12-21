@@ -248,6 +248,17 @@ class Solution:
             return None
         return t
 
+    def local_kind(self, path: str, name: str, local: str) -> str:
+        """The STy KIND of a local (`''` when `local_sty` has no answer). The S6 adoption reads it
+        to leave tuple-kind locals at the measured word, as S4 does for parameters: a runtime
+        tuple lowers to `MojoList *`, but declaring the local that pointer changes its subscript
+        readers to the plain element accessors (`_lambda_param_names:_lp`, a `(pname, default)`
+        pair, made the self-hosted binary read its slots wrong)."""
+        t = self.local_sty(path, name, local)
+        if t is None:
+            return ''
+        return _sty._kind_of(t)
+
     def local_ctype(self, gen, path: str, name: str, local: str) -> str:
         """The C type of a local, or '' when `local_sty` has no answer (see `lower.value_ctype`)."""
         t = self.local_sty(path, name, local)

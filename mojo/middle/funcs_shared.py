@@ -1064,6 +1064,8 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
         solver = _as_str(sol.local_ctype(gen, apath, key, ln))
         if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
             continue
+        if _str_eq(_as_str(sol.local_kind(apath, key, ln)), 'tuple'):
+            continue
         out[ln] = solver
         _lk = 'adopted-local:' + apath + ':' + key + ':' + ln
         if _lk not in gen._tsolve_logged:
@@ -1119,6 +1121,8 @@ def _solver_loop_target_ctype(gen, varname: str) -> str:
         return ''
     solver = _as_str(sol.local_ctype(gen, apath, key, vn))
     if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return ''
+    if _str_eq(_as_str(sol.local_kind(apath, key, vn)), 'tuple'):
         return ''
     _lk = 'adopted-loop:' + apath + ':' + key + ':' + vn
     if _lk not in gen._tsolve_logged:

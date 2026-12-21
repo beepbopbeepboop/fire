@@ -1971,6 +1971,9 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             return ['a', 'x', 'y']
         def local_ctype(self, gen, path, name, local):
             return {'x': self.answer, 'y': 'double', 'a': 'MojoList *'}[local]
+        tuple_locals = ()
+        def local_kind(self, path, name, local):
+            return 'tuple' if local in self.tuple_locals else ''
 
     class _Gen:
         def __init__(self, sol):
@@ -2016,6 +2019,17 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         # `a` is a parameter (never a local), `y`'s answer is a double (not adopted), `z` is unknown to the solver.
         self.assertEqual(got, {'a': 'int64_t', 'x': 'Node *', 'y': 'int64_t', 'z': 'int64_t'})
         self.assertEqual(ledger, ['adopted-local f:x solver=Node * measured=int64_t'])
+
+    def test_tuple_kind_local_keeps_the_word(self):
+        # A runtime tuple lowers to `MojoList *`, but declaring the local that pointer changes its
+        # subscript readers (`_lambda_param_names:_lp`, a `(pname, default)` pair): not adopted.
+        gen = self._Gen(self._Sol('Node *'))
+        gen._tsolve.tuple_locals = ('x',)
+        from mojo.middle import funcs_shared
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got, {'a': 'int64_t', 'x': 'int64_t'})
+        self.assertEqual(gen._tsolve_ledger, [])
 
     def test_local_keeps_a_concrete_backend_type_and_flag_off(self):
         got, _ = self._locals({'x': 'char *'})
@@ -2335,6 +2349,11 @@ class AdoptLoopLocals(unittest.TestCase):
         def local_ctype(self, gen, path, name, local):
             return 'char *' if local == 'k' else ''
 
+        tuple_locals = ()
+
+        def local_kind(self, path, name, local):
+            return 'tuple' if local in self.tuple_locals else ''
+
         def path_of(self, name):
             return ''
 
@@ -2364,6 +2383,16 @@ class AdoptLoopLocals(unittest.TestCase):
         self.assertEqual(ledger, ['adopted-loop show:k solver=char * measured=int64_t'])
         got, ledger = self._loop()
         self.assertEqual(got, 'char *')
+
+    def test_tuple_kind_loop_target_keeps_the_word(self):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(['table']))
+        gen._tsolve.tuple_locals = ('k',)
+        gen._current_func_node = self._Fn
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_loop_target_ctype(gen, 'k'))
+        self.assertEqual(got, '')
+        self.assertEqual(gen._tsolve_ledger, [])
 
     def test_flag_off_a_parameter_and_other_parameters_keep_the_word(self):
         self.assertEqual(self._loop(flag='')[0], '')
