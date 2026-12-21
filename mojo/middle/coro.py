@@ -7676,6 +7676,48 @@ def _list_narrowed_recursive_args(fn: N.FunctionDef) -> set:
     return out
 
 
+def _kind_text(v) -> str:
+    """A content text for one registry value (a kind str, a `('list', k)` tuple or a name)."""
+    if isinstance(v, tuple):
+        return 'T' + str(v)
+    if not v:
+        return '?'
+    return _cm_as_str(v)
+
+
+def _callsite_tables_signature() -> str:
+    """A canonical TEXT of the four call-site registries, for the fixpoint test.
+
+    The loop used to compare `{k: dict(v) ...}` structures with `==`. Compiled, that
+    compares dicts of sets of TUPLES by address, so it was never equal, the driver always
+    hit `_CALLSITE_MAX_PASSES`, and its documented "not trusted" fallback recorded EVERY
+    unannotated generator parameter as a conflict (funcs_22: `n_conflict_gens=3` where the
+    reference has 1, so no generator was refused). Keys and members are sorted so the text
+    does not depend on set order."""
+    out: str = ''
+    kn: list = sorted(_CALLSITE_PARAM_KINDS)
+    for g in kn:
+        row: dict = _CALLSITE_PARAM_KINDS[g]
+        for p in sorted(row):
+            out = out + 'K:' + _cm_as_str(g) + '.' + _cm_as_str(p) + '=' + _kind_text(row[p]) + ';'
+    cn: list = sorted(_CALLSITE_PARAM_CONFLICTS)
+    for g in cn:
+        names: set = _CALLSITE_PARAM_CONFLICTS[g]
+        for p in sorted(names):
+            out = out + 'C:' + _cm_as_str(g) + '.' + _cm_as_str(p) + ';'
+    hn: list = sorted(_CALLSITE_PARAM_HOLE_ONLY)
+    for g in hn:
+        hnames: set = _CALLSITE_PARAM_HOLE_ONLY[g]
+        for p in sorted(hnames):
+            out = out + 'H:' + _cm_as_str(g) + '.' + _cm_as_str(p) + ';'
+    pn: list = sorted(_PLAIN_CALLSITE_PARAM_KINDS)
+    for g in pn:
+        prow: dict = _PLAIN_CALLSITE_PARAM_KINDS[g]
+        for p in sorted(prow):
+            out = out + 'P:' + _cm_as_str(g) + '.' + _cm_as_str(p) + '=' + _kind_text(prow[p]) + ';'
+    return out
+
+
 def _is_list_hole_key(key: str) -> bool:
     """`key` (from `_kind_key`) names the `('list', None)` hole; a compiled None prints as 0."""
     return key == "T('list', None)" or key == "T('list', 0)"
@@ -9205,7 +9247,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
     # recorded as a conflict instead, so a yielded one is refused, the safe
     # direction. A stable pass is the only answer that is used as is.
     _CALLSITE_MAX_PASSES = 6
-    _prev_tables = None
+    _prev_sig: str = ''
     _converged = False
     for _pass in range(_CALLSITE_MAX_PASSES):
         _one_pass()
@@ -9214,16 +9256,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # this classification; recompute them against what it resolved
         _PTR_RET_KINDS.clear()
         _LIST_RET_KINDS.clear()
-        _tables = (
-            {k: dict(v) for k, v in _CALLSITE_PARAM_KINDS.items()},
-            {k: set(v) for k, v in _CALLSITE_PARAM_CONFLICTS.items()},
-            {k: set(v) for k, v in _CALLSITE_PARAM_HOLE_ONLY.items()},
-            {k: dict(v) for k, v in _PLAIN_CALLSITE_PARAM_KINDS.items()},
-        )
-        if _prev_tables is not None and _tables == _prev_tables:
+        _tables_sig: str = _callsite_tables_signature()
+        if _pass > 0 and _tables_sig == _prev_sig:
             _converged = True
             break
-        _prev_tables = _tables
+        _prev_sig = _tables_sig
     if not _converged:
         _CALLSITE_PARAM_KINDS.clear()
         _PLAIN_CALLSITE_PARAM_KINDS.clear()
