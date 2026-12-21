@@ -5099,8 +5099,14 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
         try:
             from mojo.middle.resolve_shared import _infer_local_var_types as _lt_scan
             _lt_table = _lt_scan(gen, func_def)
-        except Exception:
+        except Exception as _e12:
+            if os.environ.get('GIR_TRACE_T12'):  # TEMP-TRACE
+                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf18:  # TEMP-TRACE
+                    _tf18.write('T12 lt EXC fn=' + _as_str(func_def.name) + ' e=' + str(_e12) + '\n')  # TEMP-TRACE
             _lt_table = None
+        if os.environ.get('GIR_TRACE_T12'):  # TEMP-TRACE
+            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf19:  # TEMP-TRACE
+                _tf19.write('T12 lt fn=' + _as_str(func_def.name) + ' tbl=' + str(len(_as_dict(_lt_table)) if _lt_table else -1) + '\n')  # TEMP-TRACE
         if _lt_table:
             for _ln, _lt in _as_dict(_lt_table).items():
                 _lt_s = _as_str(_lt)
@@ -5194,7 +5200,11 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     _saved_cfb = getattr(gen, '_cur_func_body', None)
     gen._cur_func_body = body
     try:
-        return _infer_return_type_core(gen, body)
+        _rt12 = _infer_return_type_core(gen, body)
+        if os.environ.get('GIR_TRACE_T12') and func_def is not None:  # TEMP-TRACE
+            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf20:  # TEMP-TRACE
+                _tf20.write('T12 ret fn=' + _as_str(func_def.name) + ' rt=' + _as_str(_rt12) + '\n')  # TEMP-TRACE
+        return _rt12
     finally:
         gen._cur_func_body = _saved_cfb
         gen._cur_untyped_params = _saved_up

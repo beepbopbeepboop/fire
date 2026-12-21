@@ -19827,11 +19827,17 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
     for s in all_functions:
         if _gmh_is_foreign_main(stmts, s):
             continue
+        if os.environ.get('GIR_TRACE_T13') and isinstance(s, FunctionDef):  # TEMP-TRACE
+            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf21:  # TEMP-TRACE
+                _tf21.write('T13 fn=' + _as_str(s.name) + ' has_rt=' + str(bool(s.return_type)) + ' rt=' + _as_str(s.return_type) + '\n')  # TEMP-TRACE
         if isinstance(s, FunctionDef) and s.return_type:
             funcs_shared.record_annotated_tuple_slots(self, s.name, s.return_type)
             # One routine for the annotated return (funcs_shared.annotated_return_ctype): the
             # body-sensitive rule lives there, once. A struct-tuple body also registers its typedef.
             _fn_ret_ct = funcs_shared.annotated_return_ctype(self, s)
+            if os.environ.get('GIR_TRACE_T13'):  # TEMP-TRACE
+                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf22:  # TEMP-TRACE
+                    _tf22.write('T13 ret fn=' + _as_str(s.name) + ' ct=' + _as_str(_fn_ret_ct) + '\n')  # TEMP-TRACE
             if (isinstance(_fn_ret_ct, str) and _fn_ret_ct.startswith('MojoTuple_')
                     and _body_builds_struct_tuple(getattr(s, 'body', None))):
                 self._ensure_tuple_struct(s.return_type)

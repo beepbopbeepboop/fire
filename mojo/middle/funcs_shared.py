@@ -1965,6 +1965,9 @@ def annotated_return_ctype(gen, fn_node) -> str:
                 if _pname == _m.group(1) and isinstance(_pann, str) and _pann:
                     return gen._resolve_type(_pann)
     ret = gen._resolve_type(fn_node.return_type)
+    if os.environ.get('GIR_TRACE_T13'):  # TEMP-TRACE
+        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf23:  # TEMP-TRACE
+            _tf23.write('T13 arc fn=' + _as_str(fn_node.name) + ' ann=' + _as_str(fn_node.return_type) + ' resolved=' + _as_str(ret) + ' is_str=' + str(isinstance(ret, str)) + '\n')  # TEMP-TRACE
     if (isinstance(ret, str) and ret.startswith('MojoTuple_')
             and not _body_builds_struct_tuple(getattr(fn_node, 'body', None))):
         return 'MojoList *'
