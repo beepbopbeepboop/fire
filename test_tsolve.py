@@ -1768,7 +1768,7 @@ class ParameterAndLayoutReports(unittest.TestCase):
 
 
 class AdoptParameters(unittest.TestCase):
-    """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
+    """S4: behind FIRE_TSOLVE_PARAMS (default ON since 2026-12-21; `=0` is off) an unannotated parameter the backend boxed to
     the word takes the solver's pointer (`funcs_shared._solver_param_adoption`)."""
 
     class _Sol:
@@ -1840,7 +1840,8 @@ class AdoptParameters(unittest.TestCase):
 
     def test_flag_off_is_the_measured_type(self):
         self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
-        self.assertEqual(self._adopt('char *', flag='')[0], 'int64_t')
+        # only an explicit `0` turns it off: an empty value is the default, which is ON
+        self.assertEqual(self._adopt('char *', flag='')[0], 'char *')
 
     def test_only_a_boxed_word_is_refined(self):
         self.assertEqual(self._adopt('char *', measured='MojoList *')[0], 'MojoList *')
@@ -1865,10 +1866,7 @@ class AdoptParameters(unittest.TestCase):
         import gimple_codegen
         import tempfile
         old = os.environ.get('FIRE_TSOLVE_PARAMS')
-        if flag:
-            os.environ['FIRE_TSOLVE_PARAMS'] = '1'
-        else:
-            os.environ.pop('FIRE_TSOLVE_PARAMS', None)
+        os.environ['FIRE_TSOLVE_PARAMS'] = '1' if flag else '0'  # default ON: off is explicit
         try:
             with tempfile.TemporaryDirectory() as d:
                 src = os.path.join(d, 'main.py')
@@ -1941,6 +1939,9 @@ def _with_flag(name, value, fn):
     old = os.environ.get(name)
     if value:
         os.environ[name] = value
+    elif name.startswith('FIRE_TSOLVE_') and name in ('FIRE_TSOLVE_PARAMS', 'FIRE_TSOLVE_FIELDS', 'FIRE_TSOLVE_LOCALS'):
+        # The S4-S6 switches default ON (2026-12-21): "off" is an explicit `0`, not an absent variable.
+        os.environ[name] = '0'
     else:
         os.environ.pop(name, None)
     try:
@@ -1953,7 +1954,7 @@ def _with_flag(name, value, fn):
 
 
 class AdoptFieldsAndLocals(unittest.TestCase):
-    """S5/S6: behind FIRE_TSOLVE_FIELDS=1 / FIRE_TSOLVE_LOCALS=1 (default off) a field or a local
+    """S5/S6: behind FIRE_TSOLVE_FIELDS / FIRE_TSOLVE_LOCALS (default ON since 2026-12-21; `=0` is off) a field or a local
     the backend boxed to the word takes the solver's pointer type
     (`funcs_shared._solver_field_adoption`, `_solver_local_adoption`)."""
 

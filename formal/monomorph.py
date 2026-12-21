@@ -77,7 +77,6 @@ records what that leaves.
 import hashlib
 import re
 import copy
-import textwrap
 
 import fire_compiler as F
 
@@ -253,8 +252,9 @@ def _fn_template_defs_of(src: str) -> tuple:
     returns them: measured on `std/builtin/_format_float.mojo`, only
     `FP` — `_write_float` is `private`).  One parse per source text
     through the same memo as every other derived answer."""
+    from formal.build import parse_module
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     return tuple(sorted({st.name for st in stmts
@@ -334,10 +334,11 @@ def _template_names_of(src: str) -> tuple:
 
 def _declaration_facts_of(src: str) -> tuple:
     """`((variadic (name, fixed params), …), (struct name, …))` from ONE parse."""
+    from formal.build import parse_module
     variadics: dict = {}
     structs: set = set()
     try:
-        for st in _consumer_statements(src):
+        for st in parse_module(src):
             if isinstance(st, F.StructDef):
                 structs.add(st.name)
             elif isinstance(st, F.FunctionDef):
@@ -396,25 +397,31 @@ def variadic_demands(consumer_src: str, arities: dict, skip=()) -> dict:
     names the caller's own unit compiles — a call to those is answered by the
     local-specialization machinery, exactly as `demands` skips `own`.
 
-    The calls come out of `_consumer_facts`' index, so asking about the next
-    module of a closure is a lookup of that module's names and not a walk of the
-    consumer.  Before this helper existed each caller re-parsed the consumer per
-    module of the closure and re-implemented the arity scan.
+    The parse of `consumer_src` is `_consumer_statements`, so a caller that
+    already asked `all_instantiation_calls` about the same text pays nothing for
+    this walk.  Before this helper existed each caller re-parsed the consumer
+    per module of the closure and re-implemented the arity scan.
     """
     wanted = {n for n in (arities or ()) if n} - set(skip or ())
     if not wanted:
         return {}
+    from formal import model as M                  # lazy — cycle
     out: dict = {}
-    for _seq, node in _consumer_facts(consumer_src).bare_calls(wanted):
-        name = node.func.name
-        fixed = arities[name]
-        extras = len(getattr(node, "args", None) or []) - fixed
-        if extras < 0:
-            continue
-        arity_args = (f"__variadic_{extras}_{fixed}__",)
-        got = out.setdefault(name, [])
-        if arity_args not in got:
-            got.append(arity_args)
+    for st in _consumer_statements(consumer_src):
+        for node in M.iter_nodes(st):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.IdentExpr) or func.name not in wanted:
+                continue
+            fixed = arities[func.name]
+            extras = len(getattr(node, "args", None) or []) - fixed
+            if extras < 0:
+                continue
+            arity_args = (f"__variadic_{extras}_{fixed}__",)
+            got = out.setdefault(func.name, [])
+            if arity_args not in got:
+                got.append(arity_args)
     return out
 
 
@@ -456,48 +463,63 @@ def joint_variadic_demands(consumer_src: str, module_src: str, templates,
                if n in wanted}
     if not arities:
         return {}
-    facts = _consumer_facts(consumer_src)
-    defining = facts.defining_names()
+    from formal import model as M                  # lazy — cycle
+    from formal.build import _names_bound_in       # lazy — cycle
+    stmts = _consumer_statements(consumer_src)
+    defining = local_defining_names(stmts)
+    syms = M.collect_module_symbols(stmts) or {}
+    module_level = {name for name, sym in syms.items()
+                    if not (getattr(sym, "site", None) == "comptime"
+                            and getattr(sym, "literal", None) is None)}
     trailing_by_name: dict = {}
     seen: set = set()
     out: dict = {}
-    for _seq, enclosing, in_fn, node in facts.scoped_bracketed_calls(arities):
-        base = _callee_base(node)
-        base = defining.get(base, base)
+    for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
+        values = _names_bound_in(enclosing) if in_fn else module_level
         # The display-scope guard (round 9, W2-d), as in the bracket
         # derive: a display element naming this scope's own template
         # parameter states no closed demand from generic source.
-        bracket_args = tuple(_bracket_all_args(
-            node.func, facts.scope_values(enclosing, in_fn),
-            facts.display_scope(enclosing)))
-        if not bracket_args:
-            continue
-        if base not in trailing_by_name:
-            trailing_by_name[base] = variadic_trailing_params(
-                module_src, base)
-        trailing = trailing_by_name[base]
-        kw_names = [kw[0] for kw in (getattr(node, "kwargs", None) or [])
-                    if isinstance(kw, (list, tuple)) and len(kw) >= 2]
-        if any(k not in trailing for k in kw_names):
-            continue
-        trailing_kw = sum(1 for k in kw_names if k in trailing)
-        extras = len(getattr(node, "args", None) or []) \
-            - arities[base] - (len(trailing) - trailing_kw)
-        if extras < 0:
-            continue
-        tag = (f"__variadic_{extras}_{arities[base]}"
-               f"_{len(trailing)}__")
-        joint = bracket_args + (tag,)
-        if (base, joint) in seen:
-            continue
-        seen.add((base, joint))
-        try:
-            instantiate(module_src, base, joint)
-        except MonomorphError:
-            continue
-        got = out.setdefault(base, [])
-        if joint not in got:
-            got.append(joint)
+        display_scope = _enclosing_template_params(
+            stmts, enclosing, consumer_src) if in_fn else set()
+        for node in scope_nodes:
+            if not isinstance(node, F.CallExpr):
+                continue
+            base = _callee_base(node)
+            if base is None:
+                continue
+            base = defining.get(base, base)
+            if base not in arities:
+                continue
+            bracket_args = tuple(_bracket_all_args(
+                node.func, values, display_scope))
+            if not bracket_args:
+                continue
+            if base not in trailing_by_name:
+                trailing_by_name[base] = variadic_trailing_params(
+                    module_src, base)
+            trailing = trailing_by_name[base]
+            kw_names = [kw[0] for kw in (getattr(node, "kwargs", None) or [])
+                        if isinstance(kw, (list, tuple)) and len(kw) >= 2]
+            if any(k not in trailing for k in kw_names):
+                continue
+            trailing_kw = sum(1 for k in kw_names if k in trailing)
+            extras = len(getattr(node, "args", None) or []) \
+                - arities[base] - (len(trailing) - trailing_kw)
+            if extras < 0:
+                continue
+            tag = (f"__variadic_{extras}_{arities[base]}"
+                   f"_{len(trailing)}__")
+            joint = bracket_args + (tag,)
+            if (base, joint) in seen:
+                continue
+            seen.add((base, joint))
+            try:
+                instantiate(module_src, base, joint)
+            except MonomorphError:
+                continue
+            got = out.setdefault(base, [])
+            if joint not in got:
+                got.append(joint)
     return out
 
 
@@ -655,8 +677,7 @@ def _layout_independent_struct(src: str, name: str) -> bool:
 def _instantiation_dependent_shape(fn) -> bool:
     """True when `fn`'s own node says no single concrete body exists for it
     in an image: it declares bracket (comptime) parameters, a variadic
-    runtime parameter, a `Some[…]` existential parameter, or a parameter
-    whose type leaves its own parameters unbound (`val: Scalar`).
+    runtime parameter, or a `Some[…]` existential parameter.
 
     Read off the NODE, for the population round 10's drop could not see
     (step-22-c round 11): `template_names` is the EXPORT rule's answer,
@@ -671,99 +692,22 @@ def _instantiation_dependent_shape(fn) -> bool:
     parameters were substituted), so clones appended to the image are
     never candidates — they are concrete roots here, as they must be.
     """
-    return _parameter_template_shape(fn) or any(
-        isinstance(pentry, (list, tuple)) and pentry
-        and isinstance(pentry[0], str)
-        and pentry[0].startswith("*") and not pentry[0].startswith("**")
-        for pentry in getattr(fn, "params", None) or [])
-
-
-def _without_convention(ann: str) -> str:
-    """A parameter annotation with its passing convention taken off."""
-    return re.sub(
-        r"^(?:(?:mut|inout|owned|deinit)\s+|ref\b\s*(?:\[[^\]]*\])?\s*)",
-        "", ann.strip())
-
-
-def annotation_is_existential(ann) -> bool:
-    """True for a `Some[Trait]` parameter annotation."""
-    return isinstance(ann, str) and _without_convention(ann).startswith("Some[")
-
-
-def _annotation_is_unbound(ann) -> bool:
-    """True when a parameter annotation leaves a type parameter for the CALL
-    to supply without the declaration naming it: an existential
-    (`Some[Writer]`), or a parametric type written unbound (`Scalar`, `SIMD`,
-    `SIMD[dtype, _]`, `SIMD[...]`) -- the language's own shorthand for an
-    extra bracket parameter on the function.
-
-    The bare spellings are the two parametric scalars of `std/simd.mojo`; a
-    bare name of any other struct is not read as unbound, because the
-    annotation alone does not say whether that struct takes parameters."""
-    if not isinstance(ann, str):
-        return False
-    if annotation_is_existential(ann):
-        return True
-    ann = _without_convention(ann)
-    if ann in ("Scalar", "SIMD"):
-        return True
-    m = re.fullmatch(r"[A-Za-z_][\w.]*\s*\[(.*)\]", ann, re.S)
-    if not m:
-        return False
-    import elaborate                                # lazy — module docstring
-    return any(part.strip() in ("_", "...")
-               for part in elaborate.split_top_level_commas(m.group(1)))
-
-
-def _parameter_template_shape(fn) -> bool:
-    """True when `fn` is a template by its PARAMETERS: a written bracket list,
-    or an annotation that implies one (`_annotation_is_unbound`).
-
-    The library half of `_instantiation_dependent_shape`: a `*rest` function
-    is instantiation-dependent too, but its original body does compile (with
-    the extras empty) and is still published under its plain name, so a
-    library keeps it."""
     if getattr(fn, "comptime_params", None):
         return True
-    return any(isinstance(pentry, (list, tuple)) and len(pentry) > 1
-               and _annotation_is_unbound(pentry[1])
-               for pentry in getattr(fn, "params", None) or [])
-
-
-def _is_dunder(name) -> bool:
-    return (isinstance(name, str) and len(name) > 4
-            and name.startswith("__") and name.endswith("__"))
-
-
-def _interpolated_nodes(nodes) -> list:
-    """The nodes spelled inside the `{…}` fields of the interpolated literals
-    among `nodes`.  The parser keeps an f-string as one token, so a call in a
-    field is no node of the tree; `rewrite_interpolated_literals_to_printf`
-    makes it one after the liveness questions here have been answered."""
-    from formal import model as M                    # lazy — cycle
-    out: list = []
-    for node in nodes:
-        if not M.is_interpolated_literal(node):
+    for pentry in getattr(fn, "params", None) or []:
+        if not (isinstance(pentry, (list, tuple)) and pentry
+                and isinstance(pentry[0], str)):
             continue
-        try:
-            segments = M.interpolated_literal_segments(node.value)
-        except M.CodegenError:
-            continue                    # refused by name where it is lowered
-        for seg in segments:
-            if seg[0] != "field":
-                continue
-            try:
-                parsed = F.Parser(F.py_tokenize(seg[1] + "\n")).parse_module()
-            except SyntaxError:
-                continue
-            inner = list(M.iter_nodes(parsed))
-            out += inner + _interpolated_nodes(inner)
-    return out
+        pname = pentry[0]
+        if pname.startswith("*") and not pname.startswith("**"):
+            return True
+        ann = pentry[1] if len(pentry) > 1 else None
+        if isinstance(ann, str) and ann.strip().startswith("Some["):
+            return True
+    return False
 
 
-def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
-                                       library: bool = False,
-                                       struct_bases: dict = None):
+def _dead_instantiation_dependent_defs(stmts: list, src: str):
     """`(dead_fn_names, dead_method_keys)` — the instantiation-dependent
     originals in `stmts` that no statement left in the image binds: the
     dead originals of step-22-c round 10, generalised in round 11 to the
@@ -799,37 +743,21 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
     member (a method call, bracketed or not).  Overloads share a name
     and share its verdict: the name is what a call site binds.
 
-    **A DUNDER method has one spelling channel a free function does not:**
-    an operator, a subscript, a `with` or a construction reaches it with no
-    `MemberExpr` in the source.  So a struct's NAME spelt in a live unit —
-    a constructor call (`IdentExpr`) or an annotation (`type_ann`, a
-    parameter annotation) — keeps every candidate dunder of that struct
-    alive.  Every other method is reachable only by its spelled name:
-    neither backend performs `Writable` dispatch, so `print(obj)` never
-    reaches `write_to` — it is refused by name, for a framed struct
-    (`frame_receiver_escape_refusal`) and for a one-field one
-    (`one_word_formatting_refusal`) alike, whether or not the body is in
-    the image.
-
-    A method also has its LIFTED spelling, `Pair_combine[6](p, 7)`: the symbol
-    it compiles to, written as a free function's name.
-
-    `library` asks the question of a module LIBRARY, where three things
-    differ.  `stmts` is then every source of the compile unit.  A definition
-    is a candidate by its own shape (`_parameter_template_shape`) and never
-    because it shares a template's name, since a concrete overload is
-    exported.  And a dunder is never a candidate, because the operator that
-    reaches it may be in an importer.  `roots` are the originals an importer
-    demanded (`original_demands`): function names and `"Struct.method"`;
-    `struct_bases` maps an instantiated struct (`Layout_1_T_3_Int`) to the
-    template those demands name.
+    **A method has one spelling channel a free function does not:**
+    trait dispatch the backends perform without a `MemberExpr` in the
+    user's source (`print(obj)` reaching `write_to`).  So a struct's
+    NAME spelt in a live unit — a constructor call (`IdentExpr`) or an
+    annotation (`type_ann`, a parameter annotation) — keeps every
+    candidate method of that struct alive.  That over-keeps (a struct
+    used only as a field type keeps its generic methods), and
+    over-keeping costs a wasted body, never a stranded dispatch; the
+    alternative, reading the value flow into every print-like sink, is
+    the dispatch programme itself and not a liveness walk.
     """
     import fire_compiler as F                        # lazy — the AST classes
     from formal import model as M                    # lazy — cycle
-    roots = set(roots or ())
-    bases = struct_bases or {}
     fn_cands: set = set()
-    for name in (() if library else template_names(src)):
+    for name in template_names(src):
         try:
             if template_kind(src, name) == KIND_FN:
                 fn_cands.add(name)
@@ -840,20 +768,17 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
     units: list = []                 # (key | None, node); None = root unit
     for s in stmts or ():
         if isinstance(s, F.FunctionDef):
-            if (_parameter_template_shape(s) if library else
-                    s.name in fn_cands or _instantiation_dependent_shape(s)):
+            if s.name in fn_cands or _instantiation_dependent_shape(s):
                 fn_cands.add(s.name)
                 units.append((("fn", s.name), s))
             else:
                 units.append((None, s))
         elif isinstance(s, F.StructDef):
             for m in (getattr(s, "methods", None) or []):
-                if isinstance(m, F.FunctionDef) and (
-                        _library_droppable_method(m) if library
-                        else _instantiation_dependent_shape(m)):
+                if isinstance(m, F.FunctionDef) \
+                        and _instantiation_dependent_shape(m):
                     meth_cands.add((s.name, m.name))
-                    if _is_dunder(m.name):
-                        structs_with_cands.add(s.name)
+                    structs_with_cands.add(s.name)
                     units.append((("meth", s.name, m.name), m))
                 else:
                     units.append((None, m))
@@ -869,23 +794,15 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
         return {sn for sn in structs_with_cands
                 if re.search(rf"\b{re.escape(sn)}\b", text)}
 
-    lifted: dict = {}                # `Pair_combine` -> {("Pair", "combine")}
-    for sn, mn in meth_cands:
-        lifted.setdefault(f"{sn}_{mn}", set()).add((sn, mn))
-
-    # per unit: (fn names, meth names, structs, methods by lifted name)
-    hits: list = []
+    hits: list = []                  # per unit: (fn names, meth names, structs)
     for _key, node in units:
         fns: set = set()
         meths: set = set()
         structs: set = set()
-        lifted_here: set = set()
-        nodes = list(M.iter_nodes(node))
-        for n in nodes + _interpolated_nodes(nodes):
+        for n in M.iter_nodes(node):
             if isinstance(n, F.IdentExpr):
                 if n.name in fn_cands:
                     fns.add(n.name)
-                lifted_here |= lifted.get(n.name, frozenset())
                 if n.name in structs_with_cands:
                     structs.add(n.name)
             elif isinstance(n, F.MemberExpr) \
@@ -899,18 +816,16 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
             ret = getattr(node, "return_type", None)
             if isinstance(ret, str):
                 structs |= _struct_named(ret)
-        hits.append((fns, meths, structs, lifted_here))
-    live_fn: set = fn_cands & roots
-    live_meth: set = {(sn, mn) for sn, mn in meth_cands
-                      if f"{bases.get(sn, sn)}.{mn}" in roots}
+        hits.append((fns, meths, structs))
+    live_fn: set = set()
+    live_meth: set = set()
 
     def _seed(unit_hits) -> bool:
-        fns, meths, structs, lifted_here = unit_hits
+        fns, meths, structs = unit_hits
         before = (len(live_fn), len(live_meth))
         live_fn.update(fns)
-        live_meth.update(lifted_here)
         for sn, mn in meth_cands:
-            if mn in meths or (sn in structs and _is_dunder(mn)):
+            if mn in meths or sn in structs:
                 live_meth.add((sn, mn))
         return (len(live_fn), len(live_meth)) != before
 
@@ -928,74 +843,6 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
                 if _seed(unit_hits):
                     changed = True
     return fn_cands - live_fn, meth_cands - live_meth
-
-
-def _library_droppable_method(m) -> bool:
-    """A method a library leaves out when nothing in it reaches it and no
-    importer demanded it: a template by its parameters, and not a dunder."""
-    return _parameter_template_shape(m) and not _is_dunder(m.name)
-
-
-def _without_dead_methods(st, dead: set, shape):
-    """`st` with the overloads `shape` accepts of its `dead` methods filtered
-    out, as a shallow COPY when anything leaves: the node is shared with the
-    memoised parse, so filtering it in place would poison every later reader
-    in the process."""
-    methods = getattr(st, "methods", None) or []
-    kept = [m for m in methods
-            if not ((st.name, getattr(m, "name", None)) in dead
-                    and shape(m))]
-    if len(kept) == len(methods):
-        return st
-    # The declaration still says the method exists, and a reader that decides
-    # by that (`model.one_word_formatting_refusal`) must not take the missing
-    # body for a missing declaration.
-    kept_ids = {id(m) for m in kept}
-    dropped = frozenset(getattr(m, "name", None) for m in methods
-                        if id(m) not in kept_ids)
-    st = copy.copy(st)
-    st.methods = kept
-    st._undemanded_methods = (
-        getattr(st, "_undemanded_methods", frozenset()) | dropped)
-    return st
-
-
-def without_undemanded_originals(sources: dict, roots=(),
-                                 struct_bases: dict = None) -> dict:
-    """`{path: stmts}` for the sources of ONE library that lose a definition:
-    the uninstantiated templates nothing in the library reaches.
-
-    A function that takes `Some[Writer]` (or an unbound `Scalar`, or a written
-    bracket list) is a template: `doc/ABI.md`'s generics rule gives the
-    original no boundary symbol, and its body cannot be compiled without the
-    type the call supplies.  Compiling it anyway refused the whole module --
-    `Allocation.write_to`'s `FormatStruct(writer, …)` took every importer of
-    `std.memory` down for a method none of them called.  So a library carries
-    an original only when its own concrete code reaches it or an importer
-    demanded it (`roots`, from `original_demands`); then the body is compiled
-    and answers, or refuses, for itself."""
-    import fire_compiler as F                        # lazy — the AST classes
-    everything = [s for stmts in sources.values() for s in stmts]
-    dead_fn, dead_meth = _dead_instantiation_dependent_defs(
-        everything, "", roots=roots, library=True, struct_bases=struct_bases)
-    if not dead_fn and not dead_meth:
-        return {}
-    out = {}
-    for path, stmts in sources.items():
-        kept, changed = [], False
-        for s in stmts:
-            if isinstance(s, F.FunctionDef) and s.name in dead_fn \
-                    and _parameter_template_shape(s):
-                changed = True
-                continue
-            if isinstance(s, F.StructDef) and dead_meth:
-                was, s = s, _without_dead_methods(s, dead_meth,
-                                                  _library_droppable_method)
-                changed = changed or s is not was
-            kept.append(s)
-        if changed:
-            out[path] = kept
-    return out
 
 
 def _dead_fn_template_names(stmts: list, src: str) -> set:
@@ -1107,12 +954,7 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     # `build_module_dylib` (round 8's W1); an undemanded original there
     # is a later importer's question, not this source's silence.
     if drop_dead_fn_templates:
-        # A struct template this very call removes is in no image, so what its
-        # generic methods spell keeps nothing alive.
-        _fn_dead, meth_dead = _dead_instantiation_dependent_defs(
-            [s for s in stmts if not (isinstance(s, F.StructDef)
-                                      and getattr(s, "name", None) in drop)],
-            src)
+        _fn_dead, meth_dead = _dead_instantiation_dependent_defs(stmts, src)
         fn_drop = _fn_dead - set(keep or ())
     else:
         meth_dead = set()
@@ -1127,8 +969,13 @@ def without_template_bodies(stmts: list, src: str, keep=(),
                 and getattr(s, "name", None) in fn_drop:
             continue
         if isinstance(s, F.StructDef) and meth_dead:
-            s = _without_dead_methods(s, meth_dead,
-                                      _instantiation_dependent_shape)
+            kept_methods = [
+                m for m in (getattr(s, "methods", None) or [])
+                if not ((s.name, getattr(m, "name", None)) in meth_dead
+                        and _instantiation_dependent_shape(m))]
+            if len(kept_methods) != len(getattr(s, "methods", None) or []):
+                s = copy.copy(s)
+                s.methods = kept_methods
         out.append(s)
     return out
 
@@ -1225,28 +1072,6 @@ def _kind_of(src: str, name: str) -> str:
         f"template, and only a top-level one is instantiable")
 
 
-def _fn_template_source(src: str, name: str):
-    """The declaration of the function template `name`: the FIRST module-level
-    definition of that name that is a template.
-
-    `elaborate.extract_fn_source` answers with the first definition of any
-    kind, which for `def f()` beside `def f[n: Int]()` is the concrete one, and
-    for a name that is also a method can be the method. A call that means a
-    LATER template of the same name is refused before it gets here
-    (`formal/overloads.py::_Resolver._template_call`)."""
-    import elaborate
-    candidates = elaborate.extract_fn_sources(src, name)
-    if len(candidates) < 2:
-        return candidates[0] if candidates else None
-    top = [c for c in candidates if not c[:1].isspace()] or candidates
-    for text in top:
-        parsed = F.Parser(F.py_tokenize(textwrap.dedent(text))).parse_module()
-        if any(isinstance(s, F.FunctionDef) and s.name == name
-               and _instantiation_dependent_shape(s) for s in parsed):
-            return text
-    return top[0]
-
-
 def _template_source(src: str, name: str, kind: str) -> str:
     """`name`'s own declaration text, read out of `src`.
 
@@ -1262,7 +1087,7 @@ def _template_source(src: str, name: str, kind: str) -> str:
         "_template_source", src,
         lambda: (elaborate.extract_struct_source(src, name)
                  if kind == KIND_STRUCT
-                 else _fn_template_source(src, name)),
+                 else elaborate.extract_fn_source(src, name)),
         subkey=(name, kind))
     if got is None:
         raise MonomorphError(f"no {kind} template {name!r} in this module")
@@ -1323,61 +1148,6 @@ def split_variadic_params(params):
     if params and params[-1].startswith("*"):
         return params[:-1], ("*", params[-1][1:])
     return params, None
-
-
-def _bind_inner_pack(template_src: str, name: str, params, args):
-    """`{param: argument}` for a head whose `*pack` is not its last parameter,
-    or None when the head has no such pack.
-
-    `f[A, *types, flag: Bool = True]`: the parameters after a `*` parameter are
-    keyword-only, as they are after `*args` in a call, so the positional
-    arguments past the fixed ones all belong to the pack and only a default
-    can fill what follows it. The pack binds as a trailing one does
-    (`_variadic_binding`). A trailing pack is `split_variadic_params`' case
-    and a deduced (`//`) prefix is the completion's; neither is read here."""
-    import elaborate                               # lazy — module docstring
-    at = next((i for i, p in enumerate(params[:-1])
-               if p.startswith("*") and not p.startswith("**")), None)
-    if at is None or elaborate.deduced_param_count(template_src):
-        return None
-    if len(args) < at:
-        return None
-    bound = dict(zip(params[:at], args))
-    pack = params[at][1:]
-    bound[pack] = _variadic_binding(pack, args[at:])
-    defaults = elaborate.type_param_defaults(template_src)
-    for p in params[at + 1:]:
-        value = elaborate._default_type_arg(defaults.get(p, ""))
-        if value is None:
-            raise MonomorphError(
-                f"{name}[{', '.join(args)}] leaves `{p}` unbound: it follows "
-                f"`{params[at]}`, so only a keyword or its default can bind "
-                f"it, and its default (`{defaults.get(p, '')}`) is not a "
-                f"compile-time value this reader can prove")
-        bound[p] = value
-    return bound
-
-
-def _unstated_pack(template_src: str, params, args) -> str | None:
-    """The `*pack` this bracket leaves to be inferred from the call's own
-    arguments and that the template's code READS, or None.
-
-    `def f[R: AnyType, *types: AnyType](*args: *types)` at `f[Int](1, "a")`:
-    the omitted pack is not empty, its elements are the argument types. A body
-    that never names it is the same function whatever it is, so nothing is
-    lost by leaving it empty there. A body that does (`len(types)`) would be
-    instantiated as a different function."""
-    import elaborate                               # lazy — module docstring
-    at = next((i for i, p in enumerate(params)
-               if p.startswith("*") and not p.startswith("**")), None)
-    if at is None or len(args) > at:
-        return None
-    pack = re.escape(params[at][1:])
-    code = elaborate._code_only(template_src)
-    rest, typed = re.subn(rf"(\*\s*\w+\s*:\s*)\*\s*{pack}\b", r"\1", code)
-    if typed and re.search(rf"(?<![\w.]){pack}\b", rest):
-        return params[at]
-    return None
 
 
 def _variadic_binding(name, args):
@@ -1595,38 +1365,7 @@ def _expand_variadic_fn(source_text: str, fn_name: str, extras: int,
         raise MonomorphError(str(e))
 
 
-def instantiate(src: str, name: str, args, bare_inferred: bool = False,
-                variadic_extras: int | None = None) -> tuple:
-    """`_instantiate(…)` of the same arguments, once per question.
-
-    An instantiation is a function of the declaring module's TEXT, the name, the
-    argument spellings, the provenance and the call's variadic arity (all of
-    them in the key: `variadic_extras` decides a refusal), and it is the
-    ADMISSION TEST every demand reader asks — so one (consumer, module) pair asks it once per route
-    the module is reached by, and each ask re-parsed the module's traits for the
-    conformance check.  A refusal is an answer too, and the commoner one here,
-    so it is stored as its sentence and raised afresh each time (a stored
-    exception would accumulate the traceback of every caller that met it).
-    """
-    args = tuple(str(a) for a in args)
-
-    def compute():
-        try:
-            return True, _instantiate(src, name, args, bare_inferred,
-                                      variadic_extras)
-        except MonomorphError as e:
-            return False, str(e)
-
-    ok, answer = _derived_from_source(
-        "instantiate", src, compute,
-        subkey=(name, args, bool(bare_inferred), variadic_extras))
-    if not ok:
-        raise MonomorphError(answer)
-    return answer
-
-
-def _instantiate(src: str, name: str, args, bare_inferred: bool,
-                 variadic_extras: int | None) -> tuple:
+def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
     `args` is the consumer's own spelling of the type arguments, in bracket
@@ -1695,8 +1434,7 @@ def _instantiate(src: str, name: str, args, bare_inferred: bool,
     if _joint is not None:
         _extras, _fixed_tag, _trailing_tag = _joint
         _b_mangled, _b_concrete = instantiate(
-            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred,
-            variadic_extras=_extras)
+            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred)
         _mangled = monomorphize.mangle(
             _b_mangled, {"__variadic_arity": str(_extras)})
         _concrete = _expand_variadic_fn(
@@ -1757,21 +1495,9 @@ def _instantiate(src: str, name: str, args, bare_inferred: bool,
     # its internal callers -- a source bracket's short spelling means
     # post-`//` parameters, and guessing otherwise binds the wrong
     # instantiation under the caller's name.
-    # `variadic_extras` is how many arguments the call passes to the value
-    # variadic, when the demand states it. Zero means a pack left to be
-    # inferred really is empty.
-    unstated = (None if variadic_extras == 0
-                else _unstated_pack(template_src, params, args))
-    if unstated is not None:
-        raise MonomorphError(
-            f"{name}[{', '.join(args)}] leaves `{unstated}` to be inferred "
-            f"from the call's arguments and `{name}` reads it, but the demand "
-            f"does not state the argument types; an empty pack would be a "
-            f"different function")
+    completed_targs = None
     supplied_offset = 0
-    completed_targs = _bind_inner_pack(template_src, name, params, args)
-    if completed_targs is None and variadic is None \
-            and len(args) < len(params):
+    if variadic is None and len(args) < len(params):
         _k = elaborate.deduced_param_count(template_src)
         _ded = (elaborate._deduce_prefix_from_rest(
             template_src, params, list(args), _k) if _k else None)
@@ -2020,19 +1746,6 @@ def type_arg_text(expr, values=(), display_scope=()) -> str:
         obj = type_arg_text(expr.obj, values, display_scope)
         return f"{obj}.{expr.member}" if obj and expr.member else ""
     if isinstance(expr, F.SubscriptExpr):
-        if isinstance(expr.obj, (F.ListExpr, F.TupleExpr)):
-            # An index into a display, which is what `Ts[0]` becomes once a
-            # pack is bound: it names that ELEMENT, not a type application.
-            # Mangled as one, `(Int,)[i]` read `(Int,)_i`, which was
-            # substituted into a body and did not parse. An index that is not
-            # a literal in range names no element.
-            index = expr.index
-            elements = expr.obj.elements or ()
-            if isinstance(index, F.IntLiteral) \
-                    and 0 <= index.value < len(elements):
-                return type_arg_text(elements[index.value], values,
-                                     display_scope)
-            return ""
         obj = type_arg_text(expr.obj, values, display_scope)
         inner = type_arg_text(expr.index, values, display_scope)
         if not obj or not inner:
@@ -2060,10 +1773,9 @@ def _display_element_text(expr, values, display_scope=()) -> str:
     a function whose whole job is to name one.
 
     **Scope guard (step-22-c round 9, locus W2-d):** an element naming
-    one of the READING scope's own compile-time names (`display_scope`,
-    a `_DisplayScope`) is spelled by that name's VALUE, and one of its
-    template parameters (type or value) spells NOTHING here.  Such a
-    name is not a closed
+    one of the READING scope's own template parameters
+    (`display_scope` — the enclosing function's bracket parameters,
+    type or value) spells NOTHING here.  Such a name is not a closed
     spelling: `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `w` as
     if it were a type name nothing binds, published a clone with free
     `w` in the defining library, and refused there (`'w' has no
@@ -2076,8 +1788,8 @@ def _display_element_text(expr, values, display_scope=()) -> str:
     and demands the closed display there.
     """
     if isinstance(expr, F.IdentExpr) \
-            and expr.name in display_scope:
-        return display_scope[expr.name]
+            and expr.name in (display_scope or ()):
+        return ""
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
         return _display_text(expr, values, display_scope)
     spelled = type_arg_text(expr, values, display_scope)
@@ -2198,23 +1910,34 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
     bound are documented above `_DERIVED`).
     """
     def derive():
-        facts = _consumer_facts(consumer_src)
-        stmts = facts.stmts
+        from formal import model as M                  # lazy — cycle
+        from formal.build import _names_bound_in       # lazy — cycle
+        stmts = _consumer_statements(consumer_src)
         # The call site spells the name AS BOUND in this unit (`P` for
         # `from pairlib import Pair as P`), and the demand has to name the
         # template the DEFINING module gave it — see `local_defining_names`.
-        defining = facts.defining_names()
-        module_level = facts.module_level()
+        defining = local_defining_names(stmts)
+        syms = M.collect_module_symbols(stmts) or {}
+        module_level = set()
+        for name, sym in syms.items():
+            # Module-level comptime aliases with no literal (e.g. ImmStaticOrigin)
+            # must remain passable as value arguments when the declaration expects
+            # a value parameter; do not treat them as bound values.
+            if getattr(sym, "site", None) == "comptime" and getattr(sym, "literal", None) is None:
+                continue
+            module_level.add(name)
         typed: dict = {}
         permissive: dict = {}
         bare_inferred: dict = {}
         tnames = set(demandable_template_names(consumer_src))    # once, not per call node
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
-            values = facts.scope_values(enclosing, in_fn)
+            values = _names_bound_in(enclosing) \
+                if in_fn else module_level
             # The display-scope guard (round 9, W2-d): a display element
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
-            display_scope = facts.display_scope(enclosing)
+            display_scope = _enclosing_template_params(
+                stmts, enclosing, consumer_src) if in_fn else set()
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
@@ -2238,7 +1961,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
                             consumer_src, bname, stmts,
                             enclosing,
                             node, module_level, tolerate_unreadable=False,
-                            consumer_src=consumer_src, facts=facts)
+                            consumer_src=consumer_src)
                         if inferred:
                             typed.setdefault(bname, set()).add(inferred)
                             # The bare-INFERRED subset of `typed`, kept apart
@@ -2352,15 +2075,7 @@ def _function_type_return(ann) -> str:
     return ret.strip()
 
 
-def _constructible_structs(stmts) -> set:
-    """Every struct name declared anywhere in `stmts`, nested ones included."""
-    from formal import model as M                  # lazy — cycle
-    return {getattr(n, "name", None) for n in M.iter_nodes(stmts or ())
-            if isinstance(n, F.StructDef)} - {None}
-
-
-def _declared_types_in_scope(stmts, enclosing_stmt=None,
-                             ctor_structs=None) -> dict:
+def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
     """`{name: annotation string}` for the names a bare call's arguments can be
     read against: the enclosing function's parameters and `VarDecl`
     annotations, or — at module level — every annotated `VarDecl` in `stmts`.
@@ -2384,10 +2099,6 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None,
     explicit annotation resolves through the operator-result rule in
     `_declared_type_of_expr` (step-22 row 39: `var range = max - min` over
     two `Float64` parameters is itself read as `Float64`).
-
-    `ctor_structs` is `_constructible_structs(stmts)` for a caller that asks
-    about many scopes of one module and has it already; it is a walk of the
-    WHOLE module, so re-deriving it per scope is quadratic in the module.
     """
     from formal import model as M
     declared: dict = {}
@@ -2419,8 +2130,9 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None,
     # reader's ctor-var rule (`_existential_ctor_vars`), now the shared
     # table's.  Bare constructor names only: a bracketed `Pair[Int]()`
     # spells its type arguments and goes through the call rules).
-    if ctor_structs is None:
-        ctor_structs = _constructible_structs(stmts)
+    _ctor_structs = {getattr(n, "name", None)
+                     for n in M.iter_nodes(stmts or ())
+                     if isinstance(n, F.StructDef)} - {None}
     for n in M.iter_nodes(scope):
         if not isinstance(n, F.VarDecl) or not getattr(n, "name", None):
             continue
@@ -2434,7 +2146,7 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None,
                 )
                 if callee_name:
                     ann = declared.get(_return_type_key(callee_name))
-                    if ann is None and callee_name in ctor_structs:
+                    if ann is None and callee_name in _ctor_structs:
                         ann = callee_name
             elif isinstance(value, (F.BinaryOp, F.UnaryOp)):
                 ann = _declared_type_of_expr(value, declared)
@@ -2634,16 +2346,18 @@ def _default_text_is_type_spelling(default: str) -> bool:
 
 
 def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> set:
-    """Type-parameter names of the enclosing template (defect #3).
-
-    Read off the declaration itself: a lookup by name answers for the first
-    OVERLOAD, and std's second `tile_middle_unswitch_boundaries` declares
-    `tile_size` where its first does not."""
+    """Type-parameter names of the enclosing template (defect #3)."""
     if not isinstance(enclosing_stmt, F.FunctionDef):
         return set()
     import elaborate
-    out: set = set(getattr(enclosing_stmt, "comptime_params", None) or ())
+    out: set = set()
     if isinstance(consumer_src, str) and consumer_src:
+        try:
+            tmpl = elaborate.extract_fn_source(consumer_src, enclosing_stmt.name)
+            if tmpl:
+                out.update(elaborate.type_param_names(tmpl))
+        except Exception:
+            pass
         # A METHOD's enclosing template is also its STRUCT: a method of
         # `struct Box[T]` binding `T` for a bare call claims a concrete
         # spelling for the struct's own parameter, which the method's
@@ -2665,96 +2379,6 @@ def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> 
             except Exception:
                 pass
     return out
-
-
-class _DisplayScope:
-    """`{name: closed spelling or ""}` for the names a literal display inside
-    `enclosing_stmt` (None at module level) cannot spell as themselves.
-
-    The display's text is substituted into ANOTHER module's template, where
-    nothing of this scope exists. A template parameter has no closed spelling
-    until its template is instantiated, so it maps to "". A `comptime` name
-    does have one when its value folds or is itself a spelling: `comptime r =
-    7 % 4` makes `tile[[4, r]]` the instantiation `tile[[4, 3]]`.
-
-    Built on the first lookup: every callable scope of a module is walked for
-    demands and almost none of them writes a display."""
-
-    def __init__(self, consumer_stmts, enclosing_stmt, consumer_src):
-        self._of = (consumer_stmts, enclosing_stmt, consumer_src)
-        self._names = None
-
-    def __contains__(self, name):
-        return name in self._table()
-
-    def __getitem__(self, name):
-        return self._table()[name]
-
-    def _table(self):
-        if self._names is None:
-            self._names = self._build(*self._of)
-        return self._names
-
-    @staticmethod
-    def _build(consumer_stmts, enclosing_stmt, consumer_src) -> dict:
-        from formal.build import _names_bound_in    # lazy — cycle
-        out: dict = {}
-        known: dict = {}
-        _bind_comptime_spellings(
-            [st for st in consumer_stmts or []
-             if isinstance(st, F.ComptimeVarStmt)], out, known)
-        # A module-level alias that is not a value keeps its own name, which a
-        # demand on this module's own templates can read.
-        out = {name: text for name, text in out.items() if name in known}
-        if not isinstance(enclosing_stmt, F.FunctionDef):
-            return out
-        params = _enclosing_template_params(
-            consumer_stmts, enclosing_stmt, consumer_src)
-        for name in params | _names_bound_in(enclosing_stmt):
-            out.pop(name, None)
-            known.pop(name, None)
-        out.update((name, "") for name in params)
-        from formal import model as M               # lazy — cycle
-        _bind_comptime_spellings(
-            M.iter_nodes(enclosing_stmt.body or []), out, known)
-        return out
-
-
-def _bind_comptime_spellings(nodes, out: dict, known: dict) -> None:
-    """Add one scope's `comptime` names to `_DisplayScope`'s table, in source
-    order; `known` carries the folded values later ones may read."""
-    import mojo.middle.comptime as comptime_eval    # lazy — module docstring
-    from formal import model as M                   # lazy — cycle
-    seen: set = set()
-    for node in nodes:
-        if isinstance(node, F.ComptimeForStmt):
-            names = [node.target] if isinstance(node.target, str) else [
-                n.name for n in M.iter_nodes(node.target)
-                if isinstance(n, F.IdentExpr)]
-        elif isinstance(node, F.ComptimeVarStmt) \
-                and isinstance(node.target, str):
-            names = [node.target]
-        else:
-            continue
-        if isinstance(node, F.ComptimeForStmt) or names[0] in seen \
-                or node.value is None:
-            # A loop's name has one value per iteration, and a name bound
-            # twice (the arms of a `comptime if`) has one per arm.
-            for name in names:
-                out[name] = ""
-                known.pop(name, None)
-            seen.update(names)
-            continue
-        name = names[0]
-        seen.add(name)
-        known.pop(name, None)
-        got = comptime_eval.resolve_var(node, known)
-        value = got[1] if got and got[0] == "value" else None
-        if isinstance(value, (bool, int, float, str)):
-            known[name] = value
-            out[name] = repr(value)
-        else:
-            out[name] = _display_element_text(node.value, (), out)
 
 
 def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
@@ -3028,15 +2652,11 @@ def _bind_from_annotations(call, declared, tmpl, params,
             # else comptime-value default: leave unset (16c)
     return binding
 
-def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, module_level_values=None, consumer_src=None, facts=None):
+def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, module_level_values=None, consumer_src=None):
     """Concrete type-argument tuple for a BARE call, or None (16b/16c).
     16c: kwargs matched by name (unknown -> None), type-spelled defaults may
     settle uninferred params, comptime-value defaults refuse, result that is
     the enclosing template's own parameter or Self.T -> None.
-
-    `facts` is `consumer_src`'s `_ConsumerFacts` when `consumer_stmts` IS its
-    cached parse; a caller holding another tree leaves it out and the scope is
-    read from the tree it passed.
     """
     import elaborate
     func = getattr(call, "func", None)
@@ -3044,12 +2664,9 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
         return None
     if _call_has_unknown_keyword(call, template_src, kind):
         return None
-    declared = facts.declared_types(enclosing_stmt) if facts is not None \
-        else _declared_types_in_scope(consumer_stmts, enclosing_stmt)
+    declared = _declared_types_in_scope(consumer_stmts, enclosing_stmt)
     arg_ctypes, has_literal = _bare_call_arg_annotations(call, declared, declared)
-    enclosing_tparams = facts.template_params(enclosing_stmt) \
-        if facts is not None else _enclosing_template_params(
-            consumer_stmts, enclosing_stmt, consumer_src)
+    enclosing_tparams = _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src)
 
     if kind == KIND_FN:
         if not template_src:
@@ -3113,7 +2730,7 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
 
 
 def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_level,
-                      *, tolerate_unreadable, consumer_src=None, facts=None):
+                      *, tolerate_unreadable, consumer_src=None):
     """The validated type-argument tuple for the bare call `call` to `base`, a
     template of `module_src`, or `None`.
 
@@ -3137,8 +2754,7 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
             return None
         tmpl = None
     call._module_src = module_src
-    inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src,
-                               facts=facts)
+    inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src)
     if not inferred:
         return None
     # The admission test can raise MonomorphError for a comptime specialization
@@ -3807,29 +3423,14 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
                                 line=getattr(call.func, "line", 0),
                                 col=getattr(call.func, "col", 0))
         n += 1
-    # The module's own names, collected at the first statement that needs them
-    # and not once per statement: the rewrites below replace a callee and a
-    # member's receiver, and neither one binds or unbinds a module-level name,
-    # which is all that is read here (which names, and which are imports).
-    module_values = None
-    module_shadowed: set = set()
     for st in stmts:
         if isinstance(st, F.FunctionDef):
             values = _names_bound_in(st)
             shadowed = values
         else:
-            if module_values is None:
-                syms = M.collect_module_symbols(stmts) or {}
-                module_values = set(syms)
-                module_shadowed = _shadowed_here(syms)
-            values = module_values
-            shadowed = module_shadowed
-        # Displays are read in the scope the demand reader read them in, or
-        # the key computed here is not the one the demand was filed under.
-        scope_of = {id(n): scope for enclosing, nodes, _fn
-                    in _scoped_node_walks([st])
-                    for scope in [_DisplayScope(stmts, enclosing, "")]
-                    for n in nodes if isinstance(n, F.CallExpr)}
+            syms = M.collect_module_symbols(stmts) or {}
+            values = set(syms)
+            shadowed = _shadowed_here(syms)
         for node in M.iter_nodes(st):
             if isinstance(node, F.MemberExpr) \
                     and isinstance(node.obj, F.IdentExpr):
@@ -3859,8 +3460,7 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
             base = _callee_base(node)
             if base is not None:
                 base = defining.get(base, base)
-                args = tuple(_bracket_all_args(
-                    node.func, values, scope_of.get(id(node), ())))
+                args = tuple(_bracket_all_args(node.func, values))
                 mangled = demap.get((base, args))
                 if mangled is None:
                     # The JOINT form (step-22-c round 9): the demap key
@@ -3990,252 +3590,6 @@ def _consumer_statements(consumer_src: str) -> list:
     return list(_derived_from_source(
         "_consumer_statements", consumer_src,
         lambda: parse_module(consumer_src)))
-
-
-class _ConsumerFacts:
-    """What every demand reader asks about ONE consumer text, derived once.
-
-    The demand readers are asked once per (consumer x module of a dependency's
-    re-export closure), and what they read about the CONSUMER does not depend on
-    the module: its call sites, the scope each is written in, the types that
-    scope declares.  Each reader used to re-walk the whole consumer tree for
-    itself on every ask, so one consumer over a 170-module closure reached
-    through sixteen imports paid thousands of whole-tree walks to find the
-    handful of calls that name a template of the module in hand
-    (`std/math/math.mojo`, 2026-12-21: 71M `iter_nodes` resumptions in the
-    first minute, none of them finding a new fact).
-
-    So the call sites are INDEXED BY CALLEE NAME here, and a reader looks up the
-    names its module declares.  Every entry carries its position in the walk the
-    reader used to make, and `_in_walk_order` merges several names' entries by
-    it, so demands are discovered in exactly the order the walk found them.
-
-    Sound for `_consumer_statements`' reason: a function of the text alone, over
-    a parse that callers only read.  Every table is built on first use, so an
-    exception a derivation raises surfaces where the walk raised it and nothing
-    is stored for it.  Nothing handed out may be mutated.
-    """
-
-    def __init__(self, src: str):
-        self.src = src
-        self.stmts = _consumer_statements(src)
-        self._module_level = None
-        self._module_symbols = None
-        self._defining = None
-        self._struct_names = None
-        self._ctor_structs = None
-        self._annotated = None
-        self._scoped_bare = None
-        self._scoped_bracketed = None
-        self._flat_bare = None
-        self._flat_bracketed = None
-        self._unit_bare = None
-        self._unit_member = None
-        self._ctor_inits: dict = {}
-        self._declared: dict = {}
-        self._template_params: dict = {}
-        self._display_scopes: dict = {}
-        self._values: dict = {}
-
-    def module_symbols(self) -> dict:
-        """`collect_module_symbols` of the consumer."""
-        if self._module_symbols is None:
-            from formal import model as M              # lazy — cycle
-            self._module_symbols = M.collect_module_symbols(self.stmts) or {}
-        return self._module_symbols
-
-    def module_level(self) -> set:
-        """The module-level names bound to a VALUE.
-
-        A module-level comptime alias with no literal (`ImmStaticOrigin`) is
-        left out: it must remain passable as a value argument when the
-        declaration expects a value parameter."""
-        if self._module_level is None:
-            self._module_level = {
-                name for name, sym in self.module_symbols().items()
-                if not (getattr(sym, "site", None) == "comptime"
-                        and getattr(sym, "literal", None) is None)}
-        return self._module_level
-
-    def defining_names(self) -> dict:
-        if self._defining is None:
-            self._defining = local_defining_names(self.stmts)
-        return self._defining
-
-    def struct_names(self) -> set:
-        """The names of the consumer's TOP-LEVEL structs."""
-        if self._struct_names is None:
-            self._struct_names = {
-                getattr(st, "name", None) for st in self.stmts
-                if isinstance(st, F.StructDef)} - {None}
-        return self._struct_names
-
-    def annotated_constructions(self) -> list:
-        """`annotated_construction_demands` of the consumer, unfiltered."""
-        if self._annotated is None:
-            self._annotated = annotated_construction_demands(self.stmts)
-        return self._annotated
-
-    def scope_values(self, enclosing, in_fn: bool) -> set:
-        """The names the scope a call is written in binds as values."""
-        if not in_fn:
-            return self.module_level()
-        got = self._values.get(id(enclosing))
-        if got is None:
-            from formal.build import _names_bound_in   # lazy — cycle
-            got = self._values[id(enclosing)] = _names_bound_in(enclosing)
-        return got
-
-    def declared_types(self, enclosing) -> dict:
-        got = self._declared.get(id(enclosing))
-        if got is None:
-            if self._ctor_structs is None:
-                self._ctor_structs = _constructible_structs(self.stmts)
-            got = self._declared[id(enclosing)] = _declared_types_in_scope(
-                self.stmts, enclosing, ctor_structs=self._ctor_structs)
-        return got
-
-    def template_params(self, enclosing) -> set:
-        got = self._template_params.get(id(enclosing))
-        if got is None:
-            got = self._template_params[id(enclosing)] = \
-                _enclosing_template_params(self.stmts, enclosing, self.src)
-        return got
-
-    def display_scope(self, enclosing) -> "_DisplayScope":
-        """What a literal display in this scope spells its names as."""
-        got = self._display_scopes.get(id(enclosing))
-        if got is None:
-            got = self._display_scopes[id(enclosing)] = _DisplayScope(
-                self.stmts, enclosing, self.src)
-        return got
-
-    def ctor_vars(self, unit, known_structs) -> dict:
-        got = self._ctor_inits.get(id(unit))
-        if got is None:
-            got = self._ctor_inits[id(unit)] = _constructor_inits(unit)
-        return _ctor_vars_of(got, known_structs)
-
-    def _index_scopes(self) -> None:
-        bare: dict = {}
-        bracketed: dict = {}
-        defining = self.defining_names()
-        seq = 0
-        for enclosing, nodes, in_fn in _scoped_node_walks(self.stmts):
-            for node in nodes:
-                if not isinstance(node, F.CallExpr):
-                    continue
-                seq += 1
-                base = _callee_base(node)
-                if base is not None:
-                    bracketed.setdefault(defining.get(base, base), []).append(
-                        (seq, enclosing, in_fn, node))
-                elif isinstance(node.func, F.IdentExpr):
-                    bare.setdefault(node.func.name, []).append(
-                        (seq, enclosing, in_fn, node))
-        self._scoped_bare = bare
-        self._scoped_bracketed = bracketed
-
-    def scoped_bare_calls(self, names) -> list:
-        """`[(seq, enclosing, in_fn, call)]` of the bare calls to `names`."""
-        if self._scoped_bare is None:
-            self._index_scopes()
-        return _in_walk_order(self._scoped_bare, names)
-
-    def scoped_bracketed_calls(self, names) -> list:
-        """The same for `f[…](…)`, named by the DEFINING module's name."""
-        if self._scoped_bracketed is None:
-            self._index_scopes()
-        return _in_walk_order(self._scoped_bracketed, names)
-
-    def _index_flat(self) -> None:
-        from formal import model as M                  # lazy — cycle
-        bare: dict = {}
-        bracketed: dict = {}
-        seq = 0
-        for node in M.iter_nodes(self.stmts):
-            if not isinstance(node, F.CallExpr):
-                continue
-            seq += 1
-            func = getattr(node, "func", None)
-            if isinstance(func, F.IdentExpr):
-                bare.setdefault(func.name, []).append((seq, node))
-            elif isinstance(func, F.SubscriptExpr) \
-                    and isinstance(func.obj, F.IdentExpr):
-                bracketed.setdefault(func.obj.name, []).append((seq, node))
-        self._flat_bare = bare
-        self._flat_bracketed = bracketed
-
-    def bare_calls(self, names) -> list:
-        """`[(seq, call)]` of every `name(…)`, whatever scope it is in."""
-        if self._flat_bare is None:
-            self._index_flat()
-        return _in_walk_order(self._flat_bare, names)
-
-    def subscript_calls(self, names) -> list:
-        """`[(seq, call)]` of every `name[…](…)`, by the name AS WRITTEN."""
-        if self._flat_bracketed is None:
-            self._index_flat()
-        return _in_walk_order(self._flat_bracketed, names)
-
-    def _index_units(self) -> None:
-        from formal import model as M                  # lazy — cycle
-        bare: dict = {}
-        member: dict = {}
-        seq = 0
-        for unit, enclosing in _existential_units(self.stmts):
-            for node in M.iter_nodes(unit):
-                if not isinstance(node, F.CallExpr):
-                    continue
-                seq += 1
-                func = getattr(node, "func", None)
-                if isinstance(func, F.IdentExpr):
-                    bare.setdefault(func.name, []).append(
-                        (seq, unit, enclosing, node))
-                elif isinstance(func, F.MemberExpr) and func.member:
-                    member.setdefault(func.member, []).append(
-                        (seq, unit, enclosing, node))
-        self._unit_bare = bare
-        self._unit_member = member
-
-    def unit_bare_calls(self, names) -> list:
-        """`[(seq, unit, enclosing, call)]` over `_existential_units`."""
-        if self._unit_bare is None:
-            self._index_units()
-        return _in_walk_order(self._unit_bare, names)
-
-    def unit_member_calls(self, names) -> list:
-        """The same for `recv.name(…)`, by the member name."""
-        if self._unit_member is None:
-            self._index_units()
-        return _in_walk_order(self._unit_member, names)
-
-
-def _in_walk_order(index: dict, names) -> list:
-    """The entries of `index` under any of `names`, in walk order.
-
-    An entry's first element is its position in the walk and is unique, so the
-    sort never compares anything after it."""
-    hits = [index[n] for n in set(names) if n in index]
-    if not hits:
-        return []
-    if len(hits) == 1:
-        return hits[0]
-    out: list = []
-    for h in hits:
-        out.extend(h)
-    out.sort(key=_walk_position)
-    return out
-
-
-def _walk_position(entry) -> int:
-    return entry[0]
-
-
-def _consumer_facts(consumer_src: str) -> _ConsumerFacts:
-    """The one `_ConsumerFacts` for this text."""
-    return _derived_from_source("_consumer_facts", consumer_src,
-                                lambda: _ConsumerFacts(consumer_src))
 
 
 def _callee_base(call):
@@ -4490,16 +3844,30 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
     wanted = {n for n in (templates or ()) if n} - {n for n in (own or ()) if n}
     if not wanted:
         return {}
+    from formal import model as M
+
     out: dict = {}
-    facts = _consumer_facts(consumer_src)
-    module_level = facts.module_level()
-    for _seq, enclosing, _in_fn, node in facts.scoped_bare_calls(wanted):
-        name = node.func.name
-        inferred = _bare_call_demand(module_src, name, facts.stmts, enclosing,
-                                     node, module_level, tolerate_unreadable=True,
-                                     consumer_src=consumer_src, facts=facts)
-        if inferred:
-            out.setdefault(name, []).append(inferred)
+    stmts = _consumer_statements(consumer_src)
+
+    syms = M.collect_module_symbols(stmts) or {}
+    module_level = set()
+    for name, sym in syms.items():
+        if getattr(sym, "site", None) == "comptime" and getattr(sym, "literal", None) is None:
+            continue
+        module_level.add(name)
+
+    for enclosing, scope_nodes, _in_fn in _scoped_node_walks(stmts):
+        for node in scope_nodes:
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = node.func
+            if not isinstance(func, F.IdentExpr) or func.name not in wanted:
+                continue
+            inferred = _bare_call_demand(module_src, func.name, stmts, enclosing,
+                                         node, module_level, tolerate_unreadable=True,
+                                         consumer_src=consumer_src)
+            if inferred:
+                out.setdefault(func.name, []).append(inferred)
     # The annotation half: a bare construction whose type argument is written
     # in a NON-CALL position — `x: Base[…] = Base(…)` or `self.f = Base(…)`
     # under `var f: Base[…]` — which the argument walk above cannot see (the
@@ -4515,10 +3883,10 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
     # a spelling the declaration does not admit is no demand, exactly as a
     # bracketed call the declaration refuses is dropped by `demands`.
     try:
-        defining_names = facts.defining_names()
+        defining_names = local_defining_names(stmts)
     except Exception:
         defining_names = {}
-    for base, args, _call in facts.annotated_constructions():
+    for base, args, _call in annotated_construction_demands(stmts):
         defining = defining_names.get(base, base)
         if defining not in wanted:
             continue
@@ -4581,10 +3949,11 @@ def _existential_defs_of(src: str) -> tuple:
     the bracket/bare-inferred machinery, and an existential spelling on one
     of its parameters is that machinery's business, not a second publisher
     for the same body.  A `*`/`**` parameter names no positional witness."""
+    from formal.build import parse_module
     templates = set(template_names(src))
     out = []
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     for st in stmts:
@@ -4640,40 +4009,25 @@ def _existential_units(stmts):
             yield st, None
 
 
-def _constructor_inits(unit) -> list:
-    """`[(local, callee), …]` for every `var w = Name(…)` in `unit` that has no
-    written annotation (the annotation reader has the ones that do)."""
-    from formal import model as M
-    out: list = []
-    for node in M.iter_nodes(unit):
-        if not isinstance(node, F.VarDecl) or not getattr(node, "name", None):
-            continue
-        ann = getattr(node, "type_ann", None)
-        if isinstance(ann, str) and ann.strip():
-            continue
-        value = getattr(node, "value", None)
-        if isinstance(value, F.CallExpr):
-            func = getattr(value, "func", None)
-            if isinstance(func, F.IdentExpr):
-                out.append((node.name, func.name))
-    return out
-
-
-def _ctor_vars_of(inits: list, known_structs) -> dict:
-    """The first constructor of a KNOWN struct each local is initialised by."""
-    out: dict = {}
-    for local, callee in inits:
-        if callee in known_structs:
-            out.setdefault(local, callee)
-    return out
-
-
 def _existential_ctor_vars(unit, known_structs) -> dict:
     """`{local: struct name}` for `var w = W(…)` locals in `unit` — a
     constructor-initialised local with no written annotation names its
     witness by the constructor it calls, exactly as `_declared_types_in_scope`
     reads a call-initialised local through a declared `->`."""
-    return _ctor_vars_of(_constructor_inits(unit), known_structs)
+    from formal import model as M
+    out: dict = {}
+    for node in M.iter_nodes(unit):
+        if not isinstance(node, F.VarDecl) or not getattr(node, "name", None):
+            continue
+        ann = getattr(node, "type_ann", None)
+        if isinstance(ann, str) and ann.strip():
+            continue                       # the annotation reader has it
+        value = getattr(node, "value", None)
+        if isinstance(value, F.CallExpr):
+            func = getattr(value, "func", None)
+            if isinstance(func, F.IdentExpr) and func.name in known_structs:
+                out.setdefault(node.name, func.name)
+    return out
 
 
 def _existential_witness_for_call(call, param_names, some, declared,
@@ -4734,25 +4088,38 @@ def existential_witness_demands(consumer_src: str, module_src: str) -> dict:
                 lambda: _existential_defs_of(module_src))}
     if not defs:
         return {}
-    facts = _consumer_facts(consumer_src)
-    known = facts.struct_names() | declared_struct_names(module_src)
+    from formal import model as M
+    stmts = _consumer_statements(consumer_src)
+    known = set()
+    for st in stmts or []:
+        if isinstance(st, F.StructDef):
+            known.add(st.name)
+    known |= declared_struct_names(module_src)
     out: dict = {}
-    for _seq, unit, enclosing, node in facts.unit_bare_calls(defs):
-        name = node.func.name
-        names, some = defs[name]
-        wit = _existential_witness_for_call(
-            node, names, some, facts.declared_types(enclosing),
-            facts.ctor_vars(unit, known), facts.template_params(enclosing),
-            known)
-        if wit is None:
-            continue
-        try:
-            instantiate_existential(module_src, name, wit)
-        except MonomorphError:
-            continue
-        got = out.setdefault(name, [])
-        if wit not in got:
-            got.append(wit)
+    for unit, enclosing in _existential_units(stmts):
+        declared = _declared_types_in_scope(stmts, enclosing)
+        ctor_vars = _existential_ctor_vars(unit, known)
+        enclosing_tparams = _enclosing_template_params(
+            stmts, enclosing, consumer_src)
+        for node in M.iter_nodes(unit):
+            if not isinstance(node, F.CallExpr):
+                continue
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.IdentExpr) or func.name not in defs:
+                continue
+            names, some = defs[func.name]
+            wit = _existential_witness_for_call(
+                node, names, some, declared, ctor_vars,
+                enclosing_tparams, known)
+            if wit is None:
+                continue
+            try:
+                instantiate_existential(module_src, func.name, wit)
+            except MonomorphError:
+                continue
+            got = out.setdefault(func.name, [])
+            if wit not in got:
+                got.append(wit)
     return out
 
 
@@ -4767,8 +4134,7 @@ def instantiate_existential(src: str, name: str, witnesses) -> tuple:
     is NOT used: measured, it drops the `mut` conversion and a body
     statement, and a clone rebuilt from it would be a different function."""
     witnesses = tuple(str(w) for w in witnesses or ())
-    defs = {n: (names, some) for n, names, some in _derived_from_source(
-                "existential_defs", src, lambda: _existential_defs_of(src))}
+    defs = {n: (names, some) for n, names, some in _existential_defs_of(src)}
     if name not in defs:
         raise MonomorphError(
             f"{name!r} declares no `Some[…]` parameter to instantiate per "
@@ -4786,7 +4152,7 @@ def instantiate_existential(src: str, name: str, witnesses) -> tuple:
                 f"{name}: witness `{wit}` is not a concrete type spelling")
     import elaborate
     import monomorphize
-    fn_src = _fn_template_source(src, name) or ""
+    fn_src = elaborate.extract_fn_source(src, name) or ""
     if not fn_src.strip():
         raise MonomorphError(f"no readable definition of `{name}` to clone")
     header_end = fn_src.find(":\n")
@@ -4880,9 +4246,10 @@ def _trait_bound_defs_of(src: str) -> tuple:
     definition in the tree.  `AnyType`-only bounds dispatch nothing
     (every type is one), so they name no consumer publication."""
     from formal import model as M
+    from formal.build import parse_module
     out = []
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     for st in stmts or []:
@@ -4976,40 +4343,53 @@ def trait_bound_demands(consumer_src: str, module_src: str) -> tuple:
     # witness is the whole bracket tuple.
     single = {n: d for n, d in defs.items() if d[2] == 1 and d[5] is not None}
     if single:
-        facts = _consumer_facts(consumer_src)
-        known = facts.struct_names() | declared_struct_names(module_src)
-        for _seq, unit, enclosing, node in facts.unit_bare_calls(single):
-            declared = facts.declared_types(enclosing)
-            ctor_vars = facts.ctor_vars(unit, known)
-            enclosing_tparams = facts.template_params(enclosing)
-            _idx, _bound, _ncps, _tp, pnames, ridx = single[node.func.name]
-            eff = _effective_fn_args(node, list(pnames))
-            if ridx >= len(eff):
-                continue
-            arg = eff[ridx]
-            ann = None
-            if isinstance(arg, F.IdentExpr):
-                ann = declared.get(arg.name) or ctor_vars.get(arg.name)
-            elif isinstance(arg, F.UnaryOp) and isinstance(
-                    getattr(arg, "operand", None), F.IdentExpr):
-                ann = declared.get(arg.operand.name) \
-                    or ctor_vars.get(arg.operand.name)
-            if not isinstance(ann, str) or not ann.strip():
-                continue
-            wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?",
-                         "", ann.strip())
-            if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
-                continue
-            if not _inferred_binding_ok({str(ridx): wit},
-                                        enclosing_tparams):
-                continue
-            if (known and wit not in known
-                    and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
-                    and "." not in wit):
-                continue
-            got = bare.setdefault(node.func.name, [])
-            if (wit,) not in got:
-                got.append((wit,))
+        from formal import model as M
+        stmts = _consumer_statements(consumer_src)
+        known = set()
+        for st in stmts or []:
+            if isinstance(st, F.StructDef):
+                known.add(st.name)
+        known |= declared_struct_names(module_src)
+        for unit, enclosing in _existential_units(stmts):
+            declared = _declared_types_in_scope(stmts, enclosing)
+            ctor_vars = _existential_ctor_vars(unit, known)
+            enclosing_tparams = _enclosing_template_params(
+                stmts, enclosing, consumer_src)
+            for node in M.iter_nodes(unit):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = getattr(node, "func", None)
+                if not isinstance(func, F.IdentExpr) \
+                        or func.name not in single:
+                    continue
+                _idx, _bound, _ncps, _tp, pnames, ridx = single[func.name]
+                eff = _effective_fn_args(node, list(pnames))
+                if ridx >= len(eff):
+                    continue
+                arg = eff[ridx]
+                ann = None
+                if isinstance(arg, F.IdentExpr):
+                    ann = declared.get(arg.name) or ctor_vars.get(arg.name)
+                elif isinstance(arg, F.UnaryOp) and isinstance(
+                        getattr(arg, "operand", None), F.IdentExpr):
+                    ann = declared.get(arg.operand.name) \
+                        or ctor_vars.get(arg.operand.name)
+                if not isinstance(ann, str) or not ann.strip():
+                    continue
+                wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?",
+                             "", ann.strip())
+                if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
+                    continue
+                if not _inferred_binding_ok({str(ridx): wit},
+                                            enclosing_tparams):
+                    continue
+                if (known and wit not in known
+                        and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
+                        and "." not in wit):
+                    continue
+                got = bare.setdefault(func.name, [])
+                if (wit,) not in got:
+                    got.append((wit,))
     out: dict = {}
     for src_table in (bracketed or {}, bare):
         for n, aa in src_table.items():
@@ -5076,17 +4456,12 @@ def trait_bound_instantiate_all(module_src: str, wanted: dict,
 
 
 def _declared_function_names(src: str) -> frozenset:
-    """`_declared_function_names_of(src)`, computed once per source text."""
-    return _derived_from_source("declared_function_names", src,
-                                lambda: _declared_function_names_of(src))
-
-
-def _declared_function_names_of(src: str) -> frozenset:
     """Every function name `src` itself declares or imports a name for --
     the carrier set a function-valued bracket element may name."""
+    from formal.build import parse_module
     out = set()
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — unparsable declares nothing
         return frozenset()
     for st in stmts or []:
@@ -5107,9 +4482,10 @@ def _function_valued_defs_of(src: str) -> tuple:
     """`((name, comptime_param_names, fnval_indices), …)` for the
     top-level function templates of `src` declaring a FUNCTION-valued
     comptime parameter (annotation spelling `def[…]`)."""
+    from formal.build import parse_module
     out = []
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — unparsable declares nothing
         return ()
     for st in stmts or []:
@@ -5198,10 +4574,18 @@ def function_valued_demands(consumer_src: str, module_src: str) -> dict:
     defs = function_valued_definitions(module_src)
     if not defs:
         return {}
+    from formal import model as M
     fnames = _declared_function_names(consumer_src)
     out: dict = {}
-    for _seq, node in _consumer_facts(consumer_src).subscript_calls(defs):
-        base = node.func.obj.name
+    for node in M.iter_nodes(_consumer_statements(consumer_src)):
+        if not isinstance(node, F.CallExpr):
+            continue
+        func = getattr(node, "func", None)
+        if not isinstance(func, F.SubscriptExpr):
+            continue
+        base = getattr(func.obj, "name", None)
+        if not isinstance(func.obj, F.IdentExpr) or base not in defs:
+            continue
         args = _fnval_call_args(node, defs[base], fnames)
         if args is None:
             continue
@@ -5314,10 +4698,11 @@ def _existential_method_defs_of(src: str) -> tuple:
     struct methods `src` declares with an existential parameter, indices in
     the FULL parameter list (`self` at 0).  A method whose name is a
     template name is excluded for the free-function reason."""
+    from formal.build import parse_module
     templates = set(template_names(src))
     out = []
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     for st in stmts:
@@ -5389,27 +4774,39 @@ def existential_method_witness_demands(consumer_src: str,
                 lambda: _existential_method_defs_of(module_src))}
     if not defs:
         return {}
-    facts = _consumer_facts(consumer_src)
-    known = facts.struct_names() | declared_struct_names(module_src)
+    from formal import model as M
+    stmts = _consumer_statements(consumer_src)
+    known = {getattr(st, "name", None) for st in stmts or []
+             if isinstance(st, F.StructDef)} - {None}
+    known |= declared_struct_names(module_src)
     out: dict = {}
-    for _seq, unit, enclosing, node in facts.unit_member_calls(
-            {m for _s, m in defs}):
-        for (sname, mname), (names, some) in defs.items():
-            if node.func.member != mname:
+    for unit, enclosing in _existential_units(stmts):
+        declared = _declared_types_in_scope(stmts, enclosing)
+        ctor_vars = _existential_ctor_vars(unit, known)
+        enclosing_tparams = _enclosing_template_params(
+            stmts, enclosing, consumer_src)
+        for node in M.iter_nodes(unit):
+            if not isinstance(node, F.CallExpr):
                 continue
-            wit = _existential_method_witness(
-                node, names, some, facts.declared_types(enclosing),
-                facts.ctor_vars(unit, known),
-                facts.template_params(enclosing), known, sname)
-            if wit is None:
+            func = getattr(node, "func", None)
+            if not isinstance(func, F.MemberExpr) or not func.member:
                 continue
-            try:
-                instantiate_existential_method(module_src, sname, mname, wit)
-            except MonomorphError:
-                continue
-            got = out.setdefault(f"{sname}.{mname}", [])
-            if wit not in got:
-                got.append(wit)
+            for (sname, mname), (names, some) in defs.items():
+                if func.member != mname:
+                    continue
+                wit = _existential_method_witness(
+                    node, names, some, declared, ctor_vars,
+                    enclosing_tparams, known, sname)
+                if wit is None:
+                    continue
+                try:
+                    instantiate_existential_method(module_src, sname,
+                                                   mname, wit)
+                except MonomorphError:
+                    continue
+                got = out.setdefault(f"{sname}.{mname}", [])
+                if wit not in got:
+                    got.append(wit)
     return out
 
 
@@ -5421,9 +4818,7 @@ def instantiate_existential_method(src: str, struct_name: str, method: str,
     occurrence-wise by its witness, renamed `Struct_method__existential_…`."""
     witnesses = tuple(str(w) for w in witnesses or ())
     defs = {(s, m): (names, some) for s, m, names, some
-            in _derived_from_source(
-                "existential_method_defs", src,
-                lambda: _existential_method_defs_of(src))}
+            in _existential_method_defs_of(src)}
     if (struct_name, method) not in defs:
         raise MonomorphError(
             f"{struct_name}.{method} declares no `Some[…]` parameter to "
@@ -5469,7 +4864,8 @@ def instantiate_existential_method(src: str, struct_name: str, method: str,
     # anything.  An already-annotated `self` keeps its annotation.
     _stmts = None
     try:
-        _stmts = _consumer_statements(src)
+        from formal.build import parse_module
+        _stmts = parse_module(src)
     except Exception:                                    # noqa: BLE001
         _stmts = None
     self_ann = None
@@ -5564,233 +4960,15 @@ def rewrite_existential_method_uses(stmts, consumer_src: str, defs: dict,
     return n
 
 
-# ── demands for an ORIGINAL (2026-12-21) ─────────────────────────────────
-#
-# A library leaves out the uninstantiated templates nothing in it reaches
-# (`without_undemanded_originals`).  A bracket template has no plain symbol,
-# so no importer can miss it; but a definition that is a template only by an
-# UNBOUND annotation (`x: Some[Intable]`, `val: Scalar`) or a generic METHOD
-# does have one, and an importer's call that names no witness binds it
-# (`g(3)`, `x.m(y)`).  That call is a demand for the original itself, and it
-# is stated like every other demand: read off the importer's live code, handed
-# down in the existential table under `ORIGINAL_DEMAND`, and part of the
-# library's identity.  The library then compiles the original, which either
-# works as it always did or refuses naming the construct in it.
-
-#: The demand tuple that asks for a definition's own body rather than for an
-#: instantiation.  Not an identifier, so no witness spells it.
-ORIGINAL_DEMAND = ("<original>",)
-
-
-def demanded_originals(wanted: dict) -> set:
-    """The names in one module's demand table that ask for the original."""
-    return {n for n, ws in (wanted or {}).items()
-            if ORIGINAL_DEMAND in {tuple(w) for w in ws}}
-
-
-def _plain_symbol_templates_of(src: str) -> tuple:
-    """`({function name}, {(struct, method)})` — `src`'s droppable templates
-    that do have a plain boundary symbol an importer could bind."""
-    from formal.build import parse_module
-    try:
-        stmts = parse_module(src)
-    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
-        return frozenset(), frozenset()
-    fns, meths = set(), set()
-    for st in stmts:
-        if isinstance(st, F.FunctionDef):
-            if _parameter_template_shape(st) \
-                    and not getattr(st, "comptime_params", None):
-                fns.add(st.name)
-        elif isinstance(st, F.StructDef):
-            meths |= {(st.name, m.name)
-                      for m in (getattr(st, "methods", None) or [])
-                      if isinstance(m, F.FunctionDef)
-                      and _library_droppable_method(m)}
-    return frozenset(fns), frozenset(meths)
-
-
-def _import_alias_map(src: str) -> dict:
-    """`{local name: defining name}` for `src`'s renaming from-imports."""
-    out = {}
-    for st in _consumer_statements(src):
-        if isinstance(st, F.FromImportStmt):
-            for pair in (getattr(st, "names", None) or []):
-                if isinstance(pair, (tuple, list)) and len(pair) > 1 \
-                        and pair[1] and pair[1] != pair[0]:
-                    out[pair[1]] = pair[0]
-    return out
-
-
-def live_spellings(texts, roots=(), library: bool = False) -> tuple:
-    """`({name: [site, …]}, {member: [site, …]}, {})` — what the LIVE units of
-    one image's source `texts` spell, as `original_demands` reads it; the last
-    is that reader's per-unit scope table, shared by every module it asks.
-
-    `texts` is `[(source text, the module whose imports it was written
-    under), …]`: the consumer's own source first, then the concrete bodies
-    compiled into its image.  A unit is live by the walk the image's own drop
-    uses, so a call in a body that is not compiled demands nothing.  An own
-    template whose calls are rewritten to its instantiations is skipped too:
-    those bodies are among `texts`.
-
-    A site is `(call or None, unit, enclosing function, owning struct, text)`;
-    the call is None for a name used other than as a callee."""
-    from formal import model as M
-    parsed = []
-    for text, home in texts:
-        structs = set(template_struct_names(text)) \
-            - concrete_struct_templates(text)
-        parsed.append((text, home,
-                       [s for s in _consumer_statements(text)
-                        if not (isinstance(s, F.StructDef)
-                                and s.name in structs)]))
-    if not parsed:
-        return {}, {}, {}
-    own = parsed[0][0]
-    rewritten = set(own_demands(own)) & set(demandable_template_names(own))
-    everything = [s for _t, _h, stmts in parsed for s in stmts
-                  if not (isinstance(s, F.FunctionDef)
-                          and s.name in rewritten)]
-    dead_fn, dead_meth = _dead_instantiation_dependent_defs(
-        everything, own, roots=roots, library=library)
-
-    def _fn_shape(fn):
-        return (_parameter_template_shape(fn) if library
-                else fn.name in dead_fn)
-
-    def _meth_shape(m):
-        return (_library_droppable_method(m) if library
-                else _instantiation_dependent_shape(m))
-
-    names: dict = {}
-    members: dict = {}
-    for text, home, stmts in parsed:
-        aliases = {**_import_alias_map(home), **_import_alias_map(text)}
-        units = []
-        for st in stmts:
-            if isinstance(st, F.StructDef):
-                units += [(m, m, st.name)
-                          for m in (getattr(st, "methods", None) or [])
-                          if not (isinstance(m, F.FunctionDef)
-                                  and (st.name, m.name) in dead_meth
-                                  and _meth_shape(m))]
-            elif isinstance(st, F.FunctionDef):
-                if st.name not in rewritten and not (
-                        st.name in dead_fn and _fn_shape(st)):
-                    units.append((st, st, None))
-            else:
-                units.append((st, None, None))
-        for unit, enclosing, owner in units:
-            callees = {}
-            nodes = list(M.iter_nodes(unit))
-            for node in nodes:
-                if isinstance(node, F.CallExpr):
-                    callees[id(getattr(node, "func", None))] = node
-            # A call in an f-string field is rewritten to no clone, so it is a
-            # site with no call: it needs the original.
-            for node in nodes + _interpolated_nodes(nodes):
-                site = (callees.get(id(node)), unit, enclosing, owner, text)
-                if isinstance(node, F.IdentExpr):
-                    names.setdefault(aliases.get(node.name, node.name),
-                                     []).append(site)
-                elif isinstance(node, F.MemberExpr) and node.member:
-                    members.setdefault(node.member, []).append(site + (node,))
-    return names, members, {}
-
-
-def original_demands(spelled: tuple, module_src: str) -> set:
-    """`{"fn", "Struct.method", …}` — the templates of `module_src` whose
-    ORIGINAL the live code in `spelled` (`live_spellings`) needs: every
-    spelling of one that is not a call its witness clone answers.
-
-    A method is asked for by member name, so a receiver whose type this
-    reader cannot name asks every struct that declares the method, and a
-    receiver declared as another struct asks nothing.  Asking for too much
-    costs the refusal the original always gave; asking for too little would
-    leave the call with no definition."""
-    names, members, scopes = spelled
-    fns, meths = _derived_from_source(
-        "plain_symbol_templates", module_src,
-        lambda: _plain_symbol_templates_of(module_src))
-    out: set = set()
-    fn_defs = {n: (ps, some) for n, ps, some in _derived_from_source(
-        "existential_defs", module_src,
-        lambda: _existential_defs_of(module_src))} if fns else {}
-    meth_defs = {(s, m): (ps, some) for s, m, ps, some in _derived_from_source(
-        "existential_method_defs", module_src,
-        lambda: _existential_method_defs_of(module_src))} if meths else {}
-    module_structs = declared_struct_names(module_src)
-
-    def _context(site):
-        _call, unit, enclosing, _owner, text = site[:5]
-        scope = scopes.get(id(unit))
-        if scope is None:
-            stmts = _consumer_statements(text)
-            scope = scopes[id(unit)] = (
-                _declared_types_in_scope(stmts, enclosing),
-                _enclosing_template_params(stmts, enclosing, text),
-                {st.name for st in stmts if isinstance(st, F.StructDef)})
-        known = scope[2] | module_structs
-        return (scope[0], _existential_ctor_vars(unit, known), scope[1],
-                known)
-
-    def _instantiates(make, *key) -> bool:
-        try:
-            make(module_src, *key)
-        except MonomorphError:
-            return False
-        return True
-
-    for name in fns & set(names):
-        for site in names[name]:
-            if site[0] is not None and name in fn_defs:
-                wit = _existential_witness_for_call(
-                    site[0], *fn_defs[name], *_context(site))
-                if wit is not None and _instantiates(
-                        instantiate_existential, name, wit):
-                    continue
-            out.add(name)
-            break
-    # `module.fn(…)` spells the function as a member.
-    out |= fns & set(members)
-    for sname, mname in meths:
-        if f"{sname}_{mname}" in names:         # its lifted spelling
-            out.add(f"{sname}.{mname}")
-            continue
-        for site in members.get(mname, ()):
-            call, _unit, _enclosing, owner, _text, node = site
-            declared, ctor_vars, tparams, known = _context(site)
-            obj = getattr(node, "obj", None)
-            if isinstance(obj, F.IdentExpr):
-                if obj.name == "self" and owner and owner != sname:
-                    continue
-                recv = declared.get(obj.name) or ctor_vars.get(obj.name)
-                m = re.match(r"\s*([A-Za-z_]\w*)", recv or "")
-                if m and m.group(1) != sname and (
-                        m.group(1) in known
-                        or m.group(1) in _EXISTENTIAL_BUILTIN_WITNESSES):
-                    continue
-            if call is not None and (sname, mname) in meth_defs:
-                wit = _existential_method_witness(
-                    call, *meth_defs[(sname, mname)], declared, ctor_vars,
-                    tparams, known, sname)
-                if wit is not None and _instantiates(
-                        instantiate_existential_method, sname, mname, wit):
-                    continue
-            out.add(f"{sname}.{mname}")
-            break
-    return out
-
-
 def variadic_trailing_params(src: str, name: str) -> list:
     """`[param, …]` declared AFTER the `*variadic` parameter of `name` in
     `src` — the parameters a variadic clone carries past its extras
     (`tile2`'s `wg`).  Named by keyword at call sites, and bound by name
     there; the clone's signature is positional, so the rewrite that binds
     the mangled name also positionalizes them (below)."""
+    from formal.build import parse_module
     try:
-        stmts = _consumer_statements(src)
+        stmts = parse_module(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares none
         return []
     for st in stmts:

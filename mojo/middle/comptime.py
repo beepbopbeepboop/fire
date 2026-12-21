@@ -2975,10 +2975,6 @@ def resolve_var(stmt, bindings: dict, call_hook=None,
         # A call is the one shape `eval_const` cannot fold on its own; the
         # backend's hook runs it (see formal/comptime_runner.py).
         val = eval_const_call(stmt.value, bindings, call_hook, platform, conforms_to_pred)
-    if val is None:
-        # `%` and `**` fold in the integer folder only (`eval_const`'s
-        # BinaryOp arm says so), and both are constants all the same.
-        val = eval_const_int(stmt.value, bindings, call_hook, conforms_to_pred)
     if val is not None:
         return ('value', val)
     if isinstance(stmt.value, (_fc.ListExpr, _fc.TupleExpr)):

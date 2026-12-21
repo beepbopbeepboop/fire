@@ -780,13 +780,14 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
 
 
 def _tsolve_flag(name: str) -> bool:
-    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches).
+    """Whether the S4-S6 adoption switch `name` is on: ON unless the environment variable is `0`.
 
-    Default OFF: flipped on 2026-12-15 (lane a20n451) and reverted the same
-    day when the closure dump bisect showed each switch breaking the self-host
-    compile at closure scale (bugs/focus/GIR_type_solver.md, 2026-12-15
-    follow-up) — the corpus evidence does not generalize to the closure yet."""
-    return _str_eq(_as_str(os.environ.get(name, '')), '1')
+    Flipped to default ON on 2026-12-21 (bugs/focus/GIR_type_solver.md): the closure dump with
+    all three switches is gcc-clean (0 errors, `tools/tsolve_closure_bisect.py all`), the corpus
+    runtime comparison is 297/297 OK with the switches off AND on, and the fleet build + probe
+    is identical. `FIRE_TSOLVE_<X>=0` is the way back. (Reverted once, 2026-12-15, when the
+    closure dump showed each switch breaking the self-host compile.)"""
+    return not _str_eq(_as_str(os.environ.get(name, '')), '0')
 
 
 def _tsolve_params_enabled() -> bool:
@@ -1038,25 +1039,9 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
         return types
     out: dict = dict(types)
-    # A local the program ANNOTATES (`_is: IfStmt = _st`) keeps its annotation as its declaration:
-    # adopting the solver's pointer type ahead of the store makes the annotated store look like a
-    # tagged generator word reaching a container-declared name, which the backend refuses
-    # (`_gmi_collect_return_values`, module_shared.py: the whole module is dropped).
-    _annotated: dict = {}
-    for _vn in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
-        if isinstance(_vn, gimple_ctypes.VarDecl):
-            _vd: gimple_ctypes.VarDecl = _vn
-            if not _ann_absent(_vd.type_ann):
-                _annotated[_as_str(_vd.name)] = True
-        elif isinstance(_vn, gimple_ctypes.AssignStmt):
-            # `x: T = v` parses as an AssignStmt carrying `type_ann`, not as a VarDecl.
-            _as: gimple_ctypes.AssignStmt = _vn
-            if isinstance(_as.target, gimple_ctypes.IdentExpr) and not _ann_absent(_as.type_ann):
-                _ai: gimple_ctypes.IdentExpr = _as.target
-                _annotated[_as_str(_ai.name)] = True
     for lname in sol.local_names(apath, key):
         ln = _as_str(lname)
-        if ln in pnames or ln not in out or ln in _annotated:
+        if ln in pnames or ln not in out:
             continue
         if not _str_eq(_as_str(out[ln]), 'int64_t'):
             continue
@@ -3694,7 +3679,7 @@ def _local_sibling_module_exports(gen, module: str):
     qualifier = _mlmod.module_name_for_path(path)
     return exports, (qualifier or None)
 
-def _find_generic_source(gen, module: str, name: str, kind: str = 'fn', depth: int = 0) -> str | None:
+def _find_generic_source(gen, module: str, name: str, kind: str = 'fn', depth: int = 0):
     """Source path of the module that DEFINES generic `name` (a free
     function when kind='fn', a struct when kind='struct'), reachable from
     `module` by following `from X import (...)` re-export hops (e.g.

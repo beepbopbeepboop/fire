@@ -6352,7 +6352,7 @@ class GimpleGen:
     @staticmethod
     def _abs_module(ref: str, base: str) -> str:
         return gfn._abs_module(ref, base)
-    def _find_generic_source(self, module: str, name: str, kind: str='fn', depth: int=0) -> str | None:
+    def _find_generic_source(self, module: str, name: str, kind: str='fn', depth: int=0):
         return gfn._find_generic_source(self, module, name, kind, depth)
     def _register_imported_generics(self, stmts) -> None:
         return gfn._register_imported_generics(self, stmts)

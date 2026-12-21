@@ -1504,38 +1504,3 @@ prototype read ONE recorded answer (`ci.inferred_params`, written at `emit_loops
 emission declares it) instead of recomputing on the second emission.
 Then, in order: flip nothing until `all` is 0 here, then the fleet build (`tools/selfhost_probe.py build`) with
 the switches on by default, probe `identical` over the 314 corpus, then the default flip.
-
-### 2026-12-21, later (closure bisect is blind to refusals; default flip measured on the self-host binary: NOT greener yet)
-**Closure bisect was wrong, now fixed.** `gcc -fsyntax-only` cannot see a REFUSED unit: the compiler prints
-`# ERROR: compiling imported module ...` and the dump keeps only an `extern` stub, which type-checks.
-`tools/tsolve_closure_bisect.py` now counts those lines (`errors=N (refused units: M)`). With it, `all` first
-showed one refusal that the earlier "0 errors" had hidden: `module_shared._gmi_collect_return_values`,
-`'_is' ... a name bound to a container or pointer value (IfStmt *) ... also to a tagged generator word`.
-Cause: S6 adopted a pointer for the ANNOTATED local `_is: IfStmt = _st` ahead of the annotated store. Fixed on
-master (`_solver_local_adoption` skips a local the function annotates, as `VarDecl` or as
-`AssignStmt.type_ann`). Reproduces only in LINK mode with P+L together (`fire.py build` of an importer of
-`mojo.middle.module_shared`, 17 min, `--gb 20`); a single-file `--dump-full` does not, which is why the closure
-bisect missed it. After both fixes `all` is `errors=0 (refused units: 0)`.
-**Default flip, measured (branch `gir-r6`, commit 1df6f278f, NOT on master).** `_tsolve_flag` ON unless `=0`,
-`cas._tsolve_params_key` names the OFF switches, tests use an explicit `0`; `test_tsolve.py` 220/220,
-`compile_stdlib.py` `FAILED: 0`, corpus pydiff (297 programs) OK 297 with the switches off AND on. Fleet build + probe:
-- sh54 (flip + annotated fixes): 169 identical, 144 DIFFERENT, mostly SIGSEGV in
-  `literal_bindings.scope_index(fd=0)`: callers `module_gen.py:346` / `:27402` and `coro.py:9648` tested the
-  `(call, enc)` tuple-slot enclosing def with `is not None` (a compiled None is not the None `is not None`
-  recognises; line 14006 already documents it).
-- sh55 (+ `isinstance(enc, FunctionDef)` at those sites, commit 42013b46e on `gir-r6`): **249 identical, 63
-  DIFFERENT, 0 crashes** (master flags-off: 312 + 2 refused). First divergence, smallest program
-  (`funcs_13_sort_objects_key`): the lifted lambda `main_lambda_8 (Item * it)` is `int64_t it` in the binary
-  (`sorted(items, key=lambda it: it.name)`; its siblings `.weight` are fine).
-  **It is not a runtime flag effect**: the sh55 binary run with `FIRE_TSOLVE_{PARAMS,FIELDS,LOCALS}=0` in every
-  combination still emits `int64_t`, and the reference gives `Item *` with every combination. So the binary was
-  COMPILED differently by the adoption (some compiler function's parameter/field/local type changed and now
-  misreads a value), exactly the self-host class `doc/SELFHOST_DIVERGENCE_WORKFLOW.md` describes.
-**Next step (do not guess; two untraced guesses cost two builds):** (1) bisect WHICH switch at BUILD time causes
-it: three fleet builds (`FIRE_TSOLVE_PARAMS=1` only, `..._FIELDS=1` only, `..._LOCALS=1` only, the others
-`=0`), probe each on `funcs_13_sort_objects_key`, one at a time; (2) with the guilty switch known, diff the
-closure dump flags-off vs flags-on (`tools/tsolve_closure_bisect.py` writes `off.ci`/`all.ci`; the ledger
-`FIRE_TSOLVE_LEDGER=<file>` lists each adoption) for the compiler function whose parameter/field/local ctype
-changed and that the lambda-parameter decision in `emit_calls._lower_LambdaExpr` /
-`infra_infer._infer_param_types` reads; (3) trace that decision with `GIR_TRACE_T*` and `selfhost_gate_trace.py`.
-The `gir-r6` branch holds the flip and the `scope_index` fix; merge it only when the fleet probe is 312 + 2.

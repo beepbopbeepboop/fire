@@ -415,19 +415,20 @@ group(
          ["var xs = []", "printf(\"L%lld\\n\", max(xs, default=0))"],
          "refuse:`max(...)` is not lowered on this path"),
         # The rewrite's own GUARD, which is a decision rather than an accident:
-        # every operand has to be shown to be a number. A name whose every
-        # binding is one is, with no literal among the operands.
+        # an integer literal has to be a BARE one. `a - 1` and `b + 1` say
+        # nothing about either operand holding a number, so the rewrite declines
+        # — and the run case beside it is the same program with a literal added,
+        # which is the whole of the difference between the two answers.
         ("two_arithmetic_expressions_with_no_literal",
-         ["var a = 3", "var b = 9", "printf(\"L%lld\\n\", max(a - 1, b + 1))"]),
+         ["var a = 3", "var b = 9", "printf(\"L%lld\\n\", max(a - 1, b + 1))"],
+         "refuse:`max(...)` is not lowered on this path"),
         ("the_same_program_with_a_literal_lowers",
          ["var a = 3", "var b = 9", "printf(\"L%lld\\n\", max(a - 1, b + 1, 0))"]),
+        # Two names and no literal anywhere: the blob table declines rather than
+        # comparing two ADDRESSES, which would answer a different number on each
+        # architecture.
         ("two_names_with_no_literal",
-         ["var a = 3", "var b = 9", "printf(\"L%lld\\n\", max(a, b))"]),
-        # Two names bound to containers are not: comparing them would compare
-        # two ADDRESSES and answer a different one on each architecture.
-        ("two_containers",
-         ["var a = [3, 1]", "var b = [9]",
-          "printf(\"L%lld\\n\", len(max(a, b)))"],
+         ["var a = 3", "var b = 9", "printf(\"L%lld\\n\", max(a, b))"],
          "refuse:`max(...)` is not lowered on this path"),
         ("a_container_and_a_literal",
          ["var a = [1, 2]", "printf(\"L%lld\\n\", len(max(a, 0)))"],

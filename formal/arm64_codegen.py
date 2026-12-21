@@ -14254,7 +14254,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             # above, by the same `is_extern_call` flag every other arm in this
             # function is gated on. Measured: 9 of `test_formal_external_call.py`'s
             # 29 cases, on both architectures, before this guard.
-            raise CodegenError(M.bracketed_callee_refusal(e.func, name))
+            raise CodegenError(M.specialization_call_refusal(name))
         # Flatten `*star` / reject `**dst` before the arity check so a
         # single list literal expands to its elements (common: f(*[a,b])).
         flat: list = []

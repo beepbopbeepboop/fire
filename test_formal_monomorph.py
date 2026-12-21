@@ -1724,15 +1724,13 @@ def test_a_private_template_demand_forms_but_the_chain_refuses(tmpdir):
     (round 6 locus 3's walk).
 
     Build half, held as the programme: the concrete chain still
-    refuses, at the bare `probe_nan` call.  `fmtlib` itself builds
-    now (2026-12-21: it leaves out the uninstantiated original),
-    and the clone of `_write_float` this image publishes for its own
-    `W` carries the call, which states no demand on `nanlib`.  Two
-    stacked walls: (i) the consumer-struct filter in
+    refuses in `fmtlib`'s own build at the generic body's bare
+    `probe_nan` call.  Measured cause, two stacked walls behind
+    this pin's refusal: (i) the consumer-struct filter in
     `instantiation_demands` drops a demand whose type argument is
-    a consumer-declared struct (`W`), and a consumer-image clone's
-    body is not read for template demands on the modules its
-    DEFINING module imports; (ii) with a builtin writer (`Int`) the demand
+    a consumer-declared struct (`W`), so the defining library is
+    built with no `mine` demand and compiles the generic original
+    uninstantiated; (ii) with a builtin writer (`Int`) the demand
     reaches the defining library but the executable's rewritten
     call binds a mangled symbol nothing on the link line provides
     (private-template publishing).  Closing sequence: publish a
@@ -1774,9 +1772,9 @@ def test_a_private_template_demand_forms_but_the_chain_refuses(tmpdir):
             tmpdir, arch, "mm_priv_chain", fmtlib, prog, "",
             expect_ok=False, libname="fmtlib.mojo",
             extra={"nanlib.mojo": nanlib})
-        check("nothing provides, so it could not be loaded: probe_nan." in text,
+        check("`probe_nan` is called" in text and "fmtlib" in text,
               f"[{arch}] the concrete private chain no longer refuses "
-              f"at the clone's probe_nan call: {text.strip()[:600]}")
+              f"in the defining build: {text.strip()[-400:]}")
 
 
 def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
@@ -1788,11 +1786,9 @@ def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
     never names a method, so round 10's drop could not reach it.
     The generalised liveness walk names generic/existential
     methods by node shape and drops the unbound original
-    executable-only.  A struct NAME spelt in a live unit (a
-    constructor, an annotation) keeps its candidate DUNDER methods
-    alive, because an operator or a subscript reaches one without
-    spelling it; `write_to` is reached only by name, since neither
-    backend performs `Writable` dispatch (unit half)."""
+    executable-only; a struct NAME spelt in a live unit (a
+    constructor, an annotation) keeps its candidate methods alive
+    for trait dispatch paths that spell no member (unit half)."""
     import fire_compiler as FC
     from formal import monomorph as MM
     src = ("trait WriterLike:\n"
@@ -1813,199 +1809,16 @@ def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
                        "    var n = NT(5)\n    print(1)\n")
     stmts = FC.Parser(FC.py_tokenize(used)).parse_module()
     _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, used)
-    check(("NT", "write_to") in dead_meth,
-          f"constructing an NT kept write_to, which only a call that "
-          f"spells it can reach: {sorted(dead_meth)}")
-    dunder = used.replace("write_to", "__contains__")
-    stmts = FC.Parser(FC.py_tokenize(dunder)).parse_module()
-    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, dunder)
-    check(("NT", "__contains__") not in dead_meth,
-          f"a struct named in a live unit lost a dunder an operator may "
-          f"reach: {sorted(dead_meth)}")
-    called = used.replace("    print(1)\n", "    print(f\"{n.write_to(n)}\")\n")
-    stmts = FC.Parser(FC.py_tokenize(called)).parse_module()
-    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, called)
     check(("NT", "write_to") not in dead_meth,
-          f"a call inside an f-string field is not read: {sorted(dead_meth)}")
+          f"a struct named in a live unit lost its methods: "
+          f"{sorted(dead_meth)} — trait dispatch may reach write_to "
+          f"without a member spelling")
     prog = (src[src.index("trait WriterLike"):])
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_exist_dead", None, prog,
                             "def main():\n    print(1)\n")
         check(got == "1\n", f"[{arch}] printed {got!r}, expected '1\\n'")
-
-
-#: A module every importer of which was refused for `Box.write_to`: its body
-#: constructs an imported struct template from an existential, which no build
-#: without a concrete writer can instantiate (`Allocation.write_to` and
-#: `Slice.write_to` in `std`).
-UNDEMANDED_LIB = """\
-from fmtlib import Fmt
-
-trait WriterLike:
-    def write_string(mut self, s: String):
-        ...
-
-struct Box:
-    var a: Int
-    def __init__(out self, a: Int):
-        self.a = a
-    def write_to(self, mut writer: Some[WriterLike]):
-        Fmt(writer, "Box").fields(self.a)
-    def tag(self, mut writer: Some[WriterLike]) -> Int:
-        writer.write_string("tag")
-        return self.a
-    def get(self) -> Int:
-        return self.a
-
-struct Pair:
-    var a: Int
-    var b: Int
-    def add(self, x: Some[Intable]) -> Int:
-        return self.a + x
-
-def bump(x: Some[Intable]) -> Int:
-    return x + 1
-
-def plain(a: Int) -> Int:
-    return a + 1
-"""
-
-UNDEMANDED_EXTRA = {"fmtlib.mojo": """\
-struct Fmt[T: AnyType]:
-    var w: T
-    def __init__(out self, w: T, name: String):
-        self.w = w
-    def fields(self, a: Int):
-        print(a)
-"""}
-
-UNDEMANDED_WRITER = """\
-struct W(WriterLike):
-    var n: Int
-    var m: Int
-    def write_string(mut self, s: String):
-        self.n += 1
-
-"""
-
-
-def test_an_undemanded_existential_original_stays_out_of_its_library(tmpdir):
-    """2026-12-21.  A definition with an existential parameter is a template
-    by its parameter, so a library leaves its uninstantiated body out unless
-    its own concrete code reaches it or an importer demands it, and an
-    importer that calls neither `write_to` builds and runs.  The demand half
-    is held by the same library: a concrete witness clones the method into
-    the program, and a call whose argument names no type (`bump(3)`, an
-    f-string field, a renamed import, the lifted `Pair_add(p, 7)`) binds the
-    original, which the library
-    then carries."""
-    uses = ("from boxlib import Box, plain\n\ndef main():\n"
-            "    var b = Box(4)\n    print(b.get())\n    print(plain(1))\n")
-    uses_py = "def main():\n    print(4)\n    print(2)\n"
-    calls = ("from boxlib import Box, Pair, WriterLike, bump, bump as up\n\n"
-             + UNDEMANDED_WRITER +
-             "def main():\n"
-             "    var b = Box(4)\n"
-             "    var w = W(10, 0)\n"
-             "    print(b.tag(w))\n"
-             "    var n: Int = w.n\n"
-             "    print(n)\n"
-             "    var k: Int = 6\n"
-             "    print(bump(k))\n"
-             "    print(bump(3))\n"
-             "    print(up(4))\n"
-             "    print(f\"v{bump(8)}\")\n"
-             "    var p = Pair()\n"
-             "    p.a = 4\n"
-             "    p.b = 5\n"
-             "    print(Pair_add(p, 7))\n")
-    calls_py = ("def main():\n    print(4)\n    print(11)\n    print(7)\n"
-                "    print(4)\n    print(5)\n    print('v9')\n"
-                "    print(11)\n")
-    for arch in ARCHES:
-        for tag, prog, ref in (("uses", uses, uses_py),
-                               ("calls", calls, calls_py)):
-            fresh_cas()
-            run_pair_case(tmpdir, arch, f"mm_undemanded_{tag}",
-                          UNDEMANDED_LIB, prog, ref, extra=UNDEMANDED_EXTRA,
-                          libname="boxlib.mojo")
-
-
-def test_a_demanded_original_that_cannot_compile_is_still_refused(tmpdir):
-    """The other half of the rule above: a method left out of a library is
-    never missing from a program that uses it.  A call through the program's
-    own existential names no witness, so it demands the original, and the
-    library's build refuses at the construct in that body.  Formatting a
-    one-field struct that declares `write_to` is refused as well: its value is
-    the field's word, so `print(b)` would have printed `4`."""
-    forward = ("from boxlib import Box, WriterLike\n\n" + UNDEMANDED_WRITER +
-               "def show(b: Box, mut w: Some[WriterLike]):\n"
-               "    b.write_to(w)\n\n"
-               "def main():\n"
-               "    var b = Box(4)\n    var w = W(10, 0)\n"
-               "    show(b, w)\n    print(w.n)\n")
-    formats = ("from boxlib import Box\n\ndef main():\n"
-               "    var b = Box(4)\n    print({})\n")
-    for arch in ARCHES:
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_undemanded_forward",
-                             UNDEMANDED_LIB, forward, "", expect_ok=False,
-                             extra=UNDEMANDED_EXTRA, libname="boxlib.mojo")
-        check("Box.write_to: `Fmt` is called" in text,
-              f"[{arch}] the demanded original does not refuse by name: "
-              f"{text.strip()[:600]}")
-        for tag, arg in (("name", "b"), ("call", "Box(4)"),
-                         ("fstring", "f\"v{b}\"")):
-            fresh_cas()
-            text = run_pair_case(tmpdir, arch, f"mm_undemanded_{tag}",
-                                 UNDEMANDED_LIB, formats.format(arg), "",
-                                 expect_ok=False, extra=UNDEMANDED_EXTRA,
-                                 libname="boxlib.mojo")
-            check("Box declares `write_to`" in text,
-                  f"[{arch}/{tag}] formatting a Box did not refuse: "
-                  f"{text.strip()[:600]}")
-
-
-def test_an_unbound_scalar_parameter_makes_a_template(tmpdir):
-    """`def ceil2(val: Scalar)` leaves `Scalar`'s dtype for the call to
-    supply, so it is a template with no bracket written, and its body's bare
-    call to one (`std/bit/bit.mojo`'s `log2_ceil` over `log2_floor` over
-    `is_negative`) has no type to infer from.  A library carries neither
-    uninstantiated body; a declared argument type instantiates the bracket
-    template through both modules; and a call to `ceil2` itself demands its
-    original, which refuses at the call it cannot infer."""
-    lib = ("from masklib import is_neg\n\n"
-           "def floor2[dtype: DType, width: Int, //]"
-           "(val: SIMD[dtype, width]) -> Int:\n"
-           "    return 10 + is_neg(val)\n\n"
-           "def ceil2(val: Scalar) -> Int:\n"
-           "    return floor2(val) + 1\n\n"
-           "def plain(a: Int) -> Int:\n"
-           "    return a + 1\n")
-    extra = {"masklib.mojo": "def is_neg[dtype: DType, //]"
-                             "(value: SIMD[dtype, _]) -> Int:\n    return 1\n"}
-    prog = ("from bitlib import floor2, plain\n\ndef main():\n"
-            "    var x: Int32 = 5\n"
-            "    print(floor2(x))\n    print(plain(3))\n")
-    unused = ("from bitlib import plain\n\ndef main():\n"
-              "    print(plain(3))\n")
-    demanded = prog.replace("floor2", "ceil2")
-    for arch in ARCHES:
-        for tag, text, ref in (
-                ("unused", unused, "def main():\n    print(4)\n"),
-                ("inferred", prog,
-                 "def main():\n    print(11)\n    print(4)\n")):
-            fresh_cas()
-            run_pair_case(tmpdir, arch, f"mm_unbound_{tag}", lib, text, ref,
-                          extra=extra, libname="bitlib.mojo")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_unbound_demanded", lib,
-                             demanded, "", expect_ok=False, extra=extra,
-                             libname="bitlib.mojo")
-        check("floor2: `is_neg` is called" in text,
-              f"[{arch}] the demanded original does not refuse by name: "
-              f"{text.strip()[:600]}")
 
 
 def test_an_unbound_generic_method_is_dropped_in_the_executable(tmpdir):
@@ -4714,7 +4527,6 @@ def test_a_source_derived_answer_is_made_once_per_source_and_never_shared(tmpdir
       * the value handed back is a FRESH container every call, so a caller that
         mutates what it got cannot reach into the next caller's answer.
     """
-    from formal import build as FB
     from formal import monomorph as MM
     import reflect
 
@@ -4762,26 +4574,24 @@ def test_a_source_derived_answer_is_made_once_per_source_and_never_shared(tmpdir
           f"a caller mutating the list it got back reached into the cached "
           f"answer: {MM.template_names(lib)}")
 
-    # The PARSE is what is counted, not `_consumer_statements`: that is the
-    # memo in front of it, and every reader of a source goes through it.
     parsed = {"n": 0}
-    real_parse = FB.parse_module
+    real_statements = MM._consumer_statements
 
-    def counted_parse(*args, **kwargs):
+    def counted_statements(src):
         parsed["n"] += 1
-        return real_parse(*args, **kwargs)
+        return real_statements(src)
 
     prog = ("def main():\n"
             "    var a = Pair[Int]()\n"
             "    var b = Pair[Float64]()\n")
     other_prog = ("def main():\n"
                   "    var c = Box[Bool]()\n")
-    FB.parse_module = counted_parse
+    MM._consumer_statements = counted_statements
     try:
         found = [MM.all_instantiation_calls(prog) for _ in range(5)]
         other_found = [MM.all_instantiation_calls(other_prog) for _ in range(3)]
     finally:
-        FB.parse_module = real_parse
+        MM._consumer_statements = real_statements
     check(parsed["n"] == 2,
           f"the consumer source was parsed {parsed['n']} times for eight asks "
           f"over two sources; `formal/imports.py::instantiation_demands` asks "
@@ -6922,184 +6732,6 @@ def test_the_census_reads_the_measured_shapes_out_of_the_corpus(_tmpdir):
           f"{sorted(set(kinds) - set(T.BUCKETS))}")
 
 
-def test_a_pack_the_bracket_omits_is_empty_or_unstated(tmpdir):
-    """`f[Int](...)` for `def f[R, *types, flag: Bool = True](*args: *types)`,
-    the shape of std's `llvm_intrinsic`.
-
-    The pack is not the last bracket parameter, so the binding came from
-    `bind_type_args` as an empty list and `monomorphize._sub_variadic` read its
-    first element: `IndexError` out of the build driver. An omitted pack binds
-    `()`, as a trailing one does, and what follows it takes its default.
-
-    It is empty only when the call passes nothing to `*args`. A body that reads
-    `types` at a call that does pass arguments is a different function, and it
-    answered 1 for `cnt[Int](1, 2, 3)` (3 in Mojo) before it was refused."""
-    import formal.monomorph as MM
-    pick = ("def pick[R: AnyType, *types: AnyType, flag: Bool = True]"
-            "(x: R, *args: *types) -> Int:\n"
-            "    if flag:\n"
-            "        return 40 + x\n"
-            "    return x\n")
-    cntf = ("def cntf[R: AnyType, *types: AnyType, flag: Bool = True]"
-            "(x: Int, *args: *types) -> Int:\n"
-            "    return x + len(types)\n")
-    cnt = ("def cnt[R: AnyType, *types: AnyType](x: Int, *args: *types)"
-           " -> Int:\n"
-           "    return x + len(types)\n")
-    _name, text = MM.instantiate(
-        cntf, "cntf", ("Int", "Bool", "Int", "__variadic_0_1_0__"))
-    check("len((Bool, Int))" in text,
-          f"arguments past the fixed ones must bind the pack: {text!r}")
-    for lib, name in ((cntf, "cntf"), (cnt, "cnt")):
-        try:
-            MM.instantiate(lib, name, ("Int", "__variadic_2_1_0__"))
-        except MM.MonomorphError as e:
-            check("to be inferred from the call's arguments" in str(e),
-                  f"{name}: refused for the wrong reason: {e}")
-        else:
-            raise TestFailure(f"{name}: a pack the call fills was "
-                              "instantiated as empty")
-    unprovable = pick.replace("flag: Bool = True", "flag: Bool = choose()")
-    try:
-        MM.instantiate(unprovable, "pick", ("Int",))
-    except MM.MonomorphError as e:
-        check("leaves `flag` unbound" in str(e), f"wrong refusal: {e}")
-    else:
-        raise TestFailure("an unprovable default after the pack was bound")
-    for arch in ARCHES:
-        for tag, lib, call, want in (
-                ("none", pick, "pick[Int](1)", 41),
-                ("some", pick, "pick[Int](1, 2, 3)", 41),
-                ("read", cntf, "cntf[Int](1)", 1),
-                ("last", cnt, "cnt[Int](1)", 1)):
-            fresh_cas()
-            fn = call.split("[")[0]
-            run_pair_case(tmpdir, arch, f"mm_omitted_pack_{tag}", lib,
-                          f"from packlib import {fn}\n\n"
-                          f"def main():\n    print({call})\n",
-                          f"def main():\n    print({want})\n",
-                          libname="packlib.mojo")
-        fresh_cas()
-        said = run_pair_case(tmpdir, arch, "mm_omitted_pack_filled", cnt,
-                             "from packlib import cnt\n\n"
-                             "def main():\n    print(cnt[Int](1, 2, 3))\n",
-                             "", expect_ok=False, libname="packlib.mojo")
-        check("Traceback" not in said and "GENERIC template (cnt)" in said,
-              f"[{arch}] a filled pack read by the body was not refused: "
-              f"{said[-300:]}")
-
-
-def test_an_element_of_a_bound_pack_is_that_type(tmpdir):
-    """`width[Ts[0]]()` once `*Ts` is bound names the ELEMENT.
-
-    The pack is substituted as a display, `(Int,)[0]`, and the reader of a
-    bracket argument took the subscript for a type application like
-    `List[Int]` and mangled it: std's `TypeNames` demanded
-    `_unqualified_type_name[(Self.element_type,)_i]`, whose body
-    (`comptime name = reflect[(Self.element_type,)_i].name()`) does not parse.
-    The build driver died on it for `std/builtin/anytype.mojo` and three
-    others. An index that is no literal names no element, so no demand."""
-    import formal.monomorph as MM
-    from formal.build import parse_module
-
-    def spelled(text):
-        call = parse_module(f"def f():\n    g[{text}]()\n")[0].body[0].value
-        return MM.type_arg_text(call.func.index)
-
-    for text, want in (("(Int, Bool)[1]", "Bool"), ("(Int,)[0]", "Int"),
-                       ("(List[Int],)[0]", "List_Int"),
-                       ("[Int, Bool][0]", "Int"), ("(Int,)[i]", ""),
-                       ("(Int,)[1]", ""), ("(0,)[i]", ""),
-                       ("List[Int]", "List_Int")):
-        check(spelled(text) == want,
-              f"`{text}` as a bracket argument spells {spelled(text)!r}, "
-              f"want {want!r}")
-    width = ("def width[T: AnyType]() -> Int:\n"
-             "    return 8\n\n")
-    lib = (width + "def second[*Ts: AnyType]() -> Int:\n"
-           "    return width[Ts[1]]() + 1\n")
-    loop = (width + "def every[*Ts: AnyType]() -> Int:\n"
-            "    var n: Int = 0\n"
-            "    comptime for i in range(len(Ts)):\n"
-            "        n = n * 10 + width[Ts[i]]()\n"
-            "    return n\n")
-    for arch in ARCHES:
-        fresh_cas()
-        run_pair_case(tmpdir, arch, "mm_pack_element", lib,
-                      "from packlib import second\n\n"
-                      "def main():\n    print(second[Int, Bool]())\n",
-                      "def main():\n    print(9)\n", libname="packlib.mojo")
-        fresh_cas()
-        said = run_pair_case(tmpdir, arch, "mm_pack_loop", loop,
-                             "from packlib import every\n\n"
-                             "def main():\n    print(every[Int, Bool]())\n",
-                             "", expect_ok=False, libname="packlib.mojo")
-        check("Traceback" not in said and "width[" in said,
-              f"[{arch}] a pack indexed by a loop variable must be refused at "
-              f"the call that indexes it: {said[-300:]}")
-
-
-def test_a_display_spells_comptime_names_by_value(tmpdir):
-    """`tile[[size, rest]]` demands `tile[[4, 3]]`, not a free `rest`.
-
-    A display is substituted into the module that defines the template, where
-    no name of the caller's scope exists. `std/algorithm/backend/unswitch.mojo`
-    writes `tile[[tile_size, tile_size_remainder]]` over its own parameter and
-    a local `comptime`, and `tile.mojo` was refused: 'tile_size_remainder' has
-    no home. Two misses made that: a local `comptime` was read as a type name,
-    and the enclosing template's parameters were looked up by function NAME,
-    which answers for the first overload."""
-    import formal.monomorph as MM
-    lib = ("def tile[sizes: List[Int]](v: Int) -> Int:\n"
-           "    var acc: Int = v\n"
-           "    comptime for s in sizes:\n"
-           "        acc = acc * 10 + s\n"
-           "    return acc\n")
-    overloaded = ("from tl import tile\n\n"
-                  "def mid[sizes: List[Int]](x: Int) -> Int:\n"
-                  "    return x\n\n"
-                  "def mid[size: Int, total: Int](x: Int) -> Int:\n"
-                  "    comptime rest = total % size\n"
-                  "    return tile[[size, rest]](x)\n")
-    check(MM.demands(overloaded, ["tile"]) == {},
-          f"an open display stated a demand: "
-          f"{MM.demands(overloaded, ['tile'])!r}")
-    for body, want in (("    comptime r = 7 % 4\n", {"tile": [("[4, 3]",)]}),
-                       ("    comptime if 1 > 0:\n        comptime r = 1\n"
-                        "    else:\n        comptime r = 2\n", {}),
-                       ("    comptime r = unknown()\n", {})):
-        prog = f"def main():\n{body}    print(tile[[4, r]](1))\n"
-        check(MM.demands(prog, ["tile"]) == want,
-              f"{body!r}: demanded {MM.demands(prog, ['tile'])!r}, "
-              f"want {want!r}")
-    prog = ("from tl import tile\n\n"
-            "comptime W = 5\n"
-            "comptime Z = W % 3\n\n"
-            "struct Box:\n"
-            "    var v: Int\n"
-            "    def __init__(out self, v: Int):\n"
-            "        self.v = v\n"
-            "    def go(self) -> Int:\n"
-            "        comptime k = 9 % 7\n"
-            "        return tile[[k, W]](self.v)\n\n"
-            "def shadow(W: Int) -> Int:\n"
-            "    return tile[[Z, 8]](W)\n\n"
-            "def mid[size: Int, total: Int](x: Int) -> Int:\n"
-            "    comptime rest = total % size\n"
-            "    comptime last = rest if rest > 0 else 1\n"
-            "    return tile[[size, last]](x)\n\n"
-            "def main():\n"
-            "    var b = Box(1)\n"
-            "    print(b.go())\n"
-            "    print(shadow(3))\n"
-            "    print(mid[4, 7](1))\n")
-    for arch in ARCHES:
-        fresh_cas()
-        run_pair_case(tmpdir, arch, "mm_display_names", lib, prog,
-                      "def main():\n    print(125)\n    print(328)\n"
-                      "    print(143)\n", libname="tl.mojo")
-
-
 def test_a_variadic_bracket_parameter_takes_the_extra_arguments(tmpdir):
     """`*values: T` is one declaration with an ARITY, and it was read as one
     NAME — so a use site written the way the stdlib writes it was refused for
@@ -7863,221 +7495,6 @@ def test_every_run_is_cpu_bounded(tmpdir):
           f"run through exec_budget.run_captured")
 
 
-def _counting(owner, name, counts):
-    """Wrap `owner.name` to count its calls; returns the undo."""
-    real = getattr(owner, name)
-
-    def counted(*args, **kwargs):
-        counts[name] = counts.get(name, 0) + 1
-        return real(*args, **kwargs)
-    setattr(owner, name, counted)
-
-    def undo():
-        setattr(owner, name, real)
-    return undo
-
-
-DEMAND_COST_CONSUMER = """\
-from hub0 import sink
-
-struct Mine:
-    var v: Int
-    def __init__(out self, v: Int):
-        self.v = v
-
-struct Host:
-    var n: Int
-    def bump(self, w: Mine) -> Int:
-        return sink0(w)
-
-def first(a: Int) -> Int:
-    var m = Mine(a)
-    return sink0(m) + pick1(a) + Box2[Int](a).v
-
-def second(b: Float64, w: Mine) -> Int:
-    return pick0(b) + pick0(1, 2) + sink0(w)
-"""
-
-
-def _demand_cost_module(i):
-    """One module declaring every shape a demand reader looks for."""
-    return (f"trait Has{i}:\n    def get(self) -> Int: ...\n\n"
-            f"struct Box{i}[T: AnyType]:\n    var v: Int\n\n"
-            f"def pick{i}[T: AnyType](x: T) -> Int:\n    return {i}\n\n"
-            f"def show{i}[T: Has{i}](x: T) -> Int:\n    return x.get()\n\n"
-            f"def many{i}(a: Int, *rest: Int) -> Int:\n    return a\n\n"
-            f"def sink{i}(x: Some[Has{i}]) -> Int:\n    return {i}\n")
-
-
-def test_a_demand_reader_walks_its_consumer_once_not_once_per_module(tmpdir):
-    """The cost of a demand set is a SUM over the closure and not a product.
-
-    Every demand reader is asked once per module of a re-export closure, and
-    each used to walk the whole consumer again on every ask, which put 59 of
-    the stdlib files a sweep had reached on 2026-12-21 past its 300 s bound.
-    The counts are the claim: asking about forty modules walks this consumer
-    exactly as often as asking about one does.
-    """
-    from formal import model as M
-    from formal import monomorph as MM
-    counts_by_size = {}
-    for size in (1, 40):
-        MM._DERIVED.clear()
-        counts: dict = {}
-        undo = [_counting(MM, n, counts) for n in (
-            "_scoped_node_walks", "_existential_units",
-            "_declared_types_in_scope", "_enclosing_template_params",
-            "_constructor_inits", "annotated_construction_demands",
-            "local_defining_names")]
-        undo.append(_counting(M, "collect_module_symbols", counts))
-        try:
-            for i in range(size):
-                src = _demand_cost_module(i)
-                names = MM.demandable_template_names(src)
-                MM.inferred_demands_for(DEMAND_COST_CONSUMER, src, names)
-                MM.value_demands_for(DEMAND_COST_CONSUMER, src, names)
-                MM.variadic_demands(DEMAND_COST_CONSUMER,
-                                    MM.variadic_arities(src))
-                MM.joint_variadic_demands(DEMAND_COST_CONSUMER, src, names)
-                MM.existential_witness_demands(DEMAND_COST_CONSUMER, src)
-                MM.existential_method_witness_demands(
-                    DEMAND_COST_CONSUMER, src)
-                MM.trait_bound_demands(DEMAND_COST_CONSUMER, src)
-                MM.function_valued_demands(DEMAND_COST_CONSUMER, src)
-        finally:
-            for u in undo:
-                u()
-        counts_by_size[size] = counts
-    for name, n in counts_by_size[40].items():
-        # `pick1` and `Box2` are only declared once their module is in the
-        # closure, so a scope nothing asked about at size 1 may be read at 40;
-        # the bound is the consumer's own scopes (three functions, one method,
-        # module level), never the module count.
-        check(n <= counts_by_size[1].get(name, 0) + 5,
-              f"{name} ran {n} times over forty modules against "
-              f"{counts_by_size[1].get(name, 0)} over one: the consumer is "
-              f"being re-walked per module again")
-
-
-def test_indexed_demands_are_found_in_walk_order(tmpdir):
-    """The call-site index answers in the order the walk it replaced did.
-
-    `imported_instantiations` keeps the first owner it meets, so the order of a
-    demand table is part of its answer."""
-    from formal import monomorph as MM
-    lib = ("def zed[T: AnyType](x: T) -> Int:\n    return 1\n\n"
-           "def abc[T: AnyType](x: T) -> Int:\n    return 2\n")
-    prog = ("from lib import zed, abc\n"
-            "def main(a: Int, b: Float64) -> Int:\n"
-            "    return zed(b) + abc(a) + zed(a) + abc(b) + zed(b)\n")
-    got = MM.inferred_demands_for(prog, lib, ["abc", "zed"])
-    check(list(got.items()) == [("zed", [("Float64",), ("Int",)]),
-                                ("abc", [("Int",), ("Float64",)])],
-          f"the demands came back out of walk order: {got}")
-
-
-def test_a_module_reached_by_two_imports_is_asked_once(tmpdir):
-    """Imports that reach the same modules share the answers.
-
-    Eight packages re-exporting one leaf: the leaf is asked about once, and the
-    rewrite table is the one a single import of it produces."""
-    from formal import imports as I
-    from formal import monomorph as MM
-    root = os.path.join(tmpdir, "shared_leaf")
-    os.makedirs(root)
-    hubs = [f"hub{i}" for i in range(8)]
-    files = {f"{h}.mojo": "from leaf import pick, Box\n" for h in hubs}
-    files["leaf.mojo"] = ("struct Box[T: AnyType]:\n    var v: Int\n\n"
-                          "def pick[T: AnyType](x: T) -> Int:\n"
-                          "    return 1\n")
-    files["main.mojo"] = ("def main(n: Int) -> Int:\n"
-                          "    return pick(n) + Box[Int](n).v\n")
-    write_tree(root, files)
-    with open(os.path.join(root, "main.mojo")) as f:
-        consumer = f.read()
-    paths = [os.path.join(root, f"{h}.mojo") for h in hubs]
-    counts: dict = {}
-    undo = _counting(MM, "inferred_demands_for", counts)
-    try:
-        many, _decls = I._demap_for_consumer_text(consumer, paths,
-                                                  project_root=root)
-    finally:
-        undo()
-    check(counts.get("inferred_demands_for", 0) == 1,
-          f"the one module that declares a template was asked about {counts} "
-          f"times, once per route to it")
-    one, _decls = I._demap_for_consumer_text(consumer, paths[:1],
-                                             project_root=root)
-    check(many == one and set(many) == {("pick", ("Int",)),
-                                        ("Box", ("Int",))},
-          f"eight routes to one leaf answered {many}, one route {one}")
-
-
-def test_the_use_rewrite_collects_the_module_symbols_once(tmpdir):
-    """One symbol table per rewritten module, not one per top-level statement,
-    and the shadow rule it feeds still answers: a module-level name bound to a
-    value keeps its own member read, an imported template's is rewritten."""
-    import fire_compiler as F
-    from formal import build as FB
-    from formal import model as M
-    from formal import monomorph as MM
-    src = ("from lib import Box\n"
-           "Mine = 3\n"
-           + "".join(f"k{i} = Box.width + Mine.width\n" for i in range(12)))
-    stmts = FB.parse_module(src)
-    counts: dict = {}
-    undo = _counting(M, "collect_module_symbols", counts)
-    try:
-        n = MM.rewrite_instantiation_uses(
-            stmts, {("Box", ("Int",)): "Box__Int",
-                    ("Mine", ("Int",)): "Mine__Int"})
-    finally:
-        undo()
-    # One for the rewrite, one for `annotated_construction_demands` before it.
-    check(counts == {"collect_module_symbols": 2},
-          f"fourteen module-level statements asked for the module's symbols "
-          f"{counts} times")
-    check(n == 12, f"{n} uses were rewritten, not the twelve `Box.width` reads")
-    reads = [m.obj.name for m in M.iter_nodes(stmts)
-             if isinstance(m, F.MemberExpr)]
-    check(reads == ["Box__Int", "Mine"] * 12,
-          f"the shadow rule answered differently: {reads}")
-
-
-def test_a_refused_instantiation_is_refused_again_from_the_memo(tmpdir):
-    """`instantiate` is memoised with its refusals, and a refusal still raises."""
-    from formal import monomorph as MM
-    lib = "def widen[n: Int](x: Int) -> Int:\n    return x + n\n"
-    said = []
-    for _ in range(2):
-        try:
-            MM.instantiate(lib, "widen", ("3",))
-        except MM.MonomorphError as e:
-            said.append(str(e))
-    check(len(said) == 2 and said[0] == said[1],
-          f"the second ask did not repeat the refusal: {said}")
-    mangled, body = MM.instantiate(lib, "widen", ("3",), bare_inferred=True)
-    check("x + 3" in body,
-          f"the bare-inferred ask read the bracketed ask's refusal: {body}")
-
-
-def test_extract_fn_sources_reads_the_header_index(tmpdir):
-    """Every same-named block, indented ones included, and a nested same-named
-    definition stays inside the block that contains it."""
-    import elaborate
-    src = ("struct S:\n    def f(self) -> Int:\n        return 1\n\n"
-           "def f[T: AnyType](\n    x: T\n) -> Int:\n"
-           "    def f(y: Int) -> Int:\n        return y\n"
-           "    return f(2)\n\n"
-           "def ff(x: Int) -> Int:\n    return x\n")
-    got = elaborate.extract_fn_sources(src, "f")
-    check(len(got) == 2 and got[0].startswith("    def f(self)")
-          and got[1].startswith("def f[T") and "return f(2)" in got[1],
-          f"the blocks read out are not the two outer ones: {got}")
-    check(elaborate.extract_fn_sources(src, "absent") == [],
-          "a name nothing declares has no source")
-
-
 TESTS = [
     ("every child run is CPU-bounded, not wall-clock",
      test_every_run_is_cpu_bounded),
@@ -8171,12 +7588,6 @@ TESTS = [
      test_a_private_template_demand_forms_but_the_chain_refuses),
     ("unbound existential method dropped (step-22-c r11 locus B)",
      test_an_unbound_existential_method_is_dropped_in_the_executable),
-    ("an undemanded existential original stays out of its library",
-     test_an_undemanded_existential_original_stays_out_of_its_library),
-    ("a demanded original that cannot compile is still refused",
-     test_a_demanded_original_that_cannot_compile_is_still_refused),
-    ("an unbound Scalar parameter makes a template",
-     test_an_unbound_scalar_parameter_makes_a_template),
     ("unbound generic method dropped (step-22-c r11 locus C)",
      test_an_unbound_generic_method_is_dropped_in_the_executable),
     ("existential-witness demands and instantiation (step-22-c locus 5)",
@@ -8291,12 +7702,6 @@ TESTS = [
      test_the_census_reads_the_measured_shapes_out_of_the_corpus),
     ("the census does not count this worktree's scratch",
      test_the_census_does_not_count_this_worktrees_scratch),
-    ("an element of a bound pack is that type",
-     test_an_element_of_a_bound_pack_is_that_type),
-    ("a display spells comptime names by value",
-     test_a_display_spells_comptime_names_by_value),
-    ("a pack the bracket omits is empty or unstated",
-     test_a_pack_the_bracket_omits_is_empty_or_unstated),
     ("a variadic bracket parameter takes the extra arguments",
      test_a_variadic_bracket_parameter_takes_the_extra_arguments),
     ("a one-field struct from an imported bare call reads through its field",
@@ -8305,18 +7710,6 @@ TESTS = [
      test_a_one_field_struct_from_a_module_qualified_call_reads_through_its_field),
     ("a module called through its `import … as` alias loweres to that module",
      test_a_module_called_through_its_import_alias_loweres_to_that_module),
-    ("a demand reader walks its consumer once, not once per module",
-     test_a_demand_reader_walks_its_consumer_once_not_once_per_module),
-    ("indexed demands are found in walk order",
-     test_indexed_demands_are_found_in_walk_order),
-    ("the use rewrite collects the module symbols once",
-     test_the_use_rewrite_collects_the_module_symbols_once),
-    ("a module reached by two imports is asked once",
-     test_a_module_reached_by_two_imports_is_asked_once),
-    ("a refused instantiation is refused again from the memo",
-     test_a_refused_instantiation_is_refused_again_from_the_memo),
-    ("extract_fn_sources reads the header index",
-     test_extract_fn_sources_reads_the_header_index),
 ]
 
 EXPECTED_FAILURES: dict = {}

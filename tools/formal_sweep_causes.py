@@ -464,9 +464,6 @@ CAUSES = (
     # each other in either order.
     ("a bracketed specialization spelled through a module",
      (("is a bracketed callee spelled THROUGH A MODULE",),)),
-    # …and the same spelling over a VALUE, `data[i].cast[.uint64]()`.
-    ("a bracketed method of a value",
-     (("is a METHOD called with compile-time arguments on a value",),)),
     # A CALL to a name the DEFINING module does not export, which is the largest
     # row in the corpus and had NO row at all until 2026-10-04: 170 of the 710
     # files on the b10 sweep, 55% of every codegen finding in the tree, all of

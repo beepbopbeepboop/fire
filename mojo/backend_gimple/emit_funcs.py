@@ -6882,13 +6882,13 @@ def _register_imported_generics(gen, stmts: list) -> None:
             if (local in gen._imported_generics or local in gen.struct_field_types
                     or nm != local):   # aliased: elaborator looks up the source name
                 continue
-            src = _find_generic_source(gen, st.module, nm)
+            src = gen._find_generic_source(st.module, nm)
             if src:
                 gen._imported_generics.setdefault(local, src)
     for name, module in gen._PRELUDE_GENERICS.items():
         if name in gen._imported_generics or name in gen.struct_field_types:
             continue
-        src = _find_generic_source(gen, module, name)
+        src = gen._find_generic_source(module, name)
         if src:
             gen._imported_generics.setdefault(name, src)
 
@@ -6925,7 +6925,7 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
             if (local in gen._imported_generic_structs or local in gen.struct_field_types
                     or nm != local):
                 continue
-            src = _find_generic_source(gen, st.module, nm, kind='struct')
+            src = gen._find_generic_source(st.module, nm, kind='struct')
             if src:
                 gen._imported_generic_structs.setdefault(local, src)
     # A generic struct DEFINED IN THIS SAME FILE (`struct MoveOnlyList[T:

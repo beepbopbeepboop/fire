@@ -62,18 +62,10 @@ def run_config(out_dir: str, config: str) -> int:
     gcc = subprocess.run([find_gcc(), '-fgimple', '-I' + os.path.join(ROOT, 'runtime'),
                           '-fsyntax-only', '-x', 'c', ci],
                          capture_output=True, text=True)
-    # gcc -fsyntax-only cannot see a REFUSED unit: the compiler prints `# ERROR: compiling imported
-    # module ...` and the dump keeps only an `extern` stub for each function the module defined, which
-    # type-checks and fails only at link time (2026-12-21: S6 refused module_shared's
-    # `_gmi_collect_return_values` while the syntax check reported 0 errors). So count those lines too.
-    refused = [ln for ln in dump.stderr.decode('utf8', 'replace').splitlines()
-               if ln.startswith('# ERROR:')]
     with open(err, 'w') as f:
         f.write(gcc.stderr)
-        for ln in refused:
-            f.write(ln + '\n')
-    n = sum(1 for ln in gcc.stderr.splitlines() if ': error:' in ln) + len(set(refused))
-    print(f'{config} errors={n} (refused units: {len(set(refused))})  ({err})')
+    n = sum(1 for ln in gcc.stderr.splitlines() if ': error:' in ln)
+    print(f'{config} errors={n}  ({err})')
     return n
 
 

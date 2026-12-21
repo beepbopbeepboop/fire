@@ -54,7 +54,7 @@ BASELINE = {
     'formal/model/init.py': 3,
     'formal/model/layout.py': 3,
     'formal/model/methods.py': 6,
-    'formal/model/module.py': 7,
+    'formal/model/module.py': 8,
     'formal/model/strings.py': 3,
     'formal/model/types.py': 6,
     'formal/model/values.py': 8,

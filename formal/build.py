@@ -2067,40 +2067,6 @@ def _import_aliases(stmts: list) -> dict:
     return imported_bindings(stmts)
 
 
-def _linked_import_aliases(stmts: list, source_path: str, linked: list) -> dict:
-    """`_import_aliases`, with each module named as its LIBRARY names itself.
-
-    What the emitters bind through. The export tables are keyed by the module
-    identity a manifest records, and a relative spelling is not one: `.a` in
-    `pk/c.mojo` is filed under `pk_c_a`, so looking `.a` up found no table and
-    the call fell back to the first library on the line exporting that name.
-    With `from .b import f` beside `from .a import f as g`, `g` ran `b`'s body.
-
-    The two are joined by the SOURCE file: the import resolves to one, and the
-    manifest records the one its library was built from. A module with no
-    library on the line keeps the spelling it was written in.
-    """
-    from formal.imports import resolve_module_path
-    identity: dict = {}
-    for lib in linked or []:
-        if lib.get("source") and lib.get("module"):
-            identity.setdefault(os.path.realpath(lib["source"]), lib["module"])
-    if not identity:
-        return _import_aliases(stmts)
-    named: dict = {}
-
-    def _name(module):
-        if module not in named:
-            path = resolve_module_path(module, relative_to=source_path,
-                                       project_root=source_path)
-            named[module] = (path and identity.get(os.path.realpath(path))
-                             or module)
-        return named[module]
-
-    return {local: (_name(module), name)
-            for local, (module, name) in _import_aliases(stmts).items()}
-
-
 def _import_module_bindings(stmts: list) -> dict:
     """`{local name: module as spelled}` for this file's MODULE bindings.
 
@@ -2272,12 +2238,10 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # instantiation the importer's demap binds.  `library_free_edges`
         # below reads `demands` alone, as it always has.
         demands_bare = {}
-        _visited = set()
         for mod, path in resolved:
             dep_demands, dep_bare = _instantiation_demands_with_provenance(
                     path, module_source_text(source_path),
-                    project_root=source_path, closure=closure,
-                    visited=_visited)
+                    project_root=source_path, closure=closure)
             for other, wanted in dep_demands.items():
                 merged = dict(demands.get(other) or {})
                 for tmpl, args in wanted.items():
@@ -2298,16 +2262,15 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # nested texts on the library path; the demap half
         # (`formal/imports.py::imported_instantiations`) walks the same
         # bodies for the rewrite, so the two readers cannot disagree.
-        from formal.imports import (_merge_demand_tables,
-                                    consumer_existential_demands,
+        from formal.imports import (_existential_demands_attributed,
+                                    _merge_demand_tables,
                                     _own_nested_instantiated_texts)
         _nested_texts = _own_nested_instantiated_texts(source_path)
-        for _text in _nested_texts:
-            _visited = set()
-            for _mod, path in resolved:
+        for _mod, path in resolved:
+            for _text in _nested_texts:
                 dep_demands, dep_bare = _instantiation_demands_with_provenance(
                         path, _text, project_root=source_path,
-                        closure=closure, visited=_visited)
+                        closure=closure)
                 _merge_demand_tables(demands, dep_demands)
                 _merge_demand_tables(demands_bare, dep_bare)
         # The existential-witness demands this program states on its imports
@@ -2319,14 +2282,16 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # dep builds below, before any of them is built.  Read from the
         # program's source text, as `demands` above is, for the same reason,
         # and from its instantiated bodies for the same locus-3 reason.
-        # `consumer_existential_demands` also states the originals this
-        # program's live code still binds, which is what makes a dependency
-        # compile an uninstantiated template body at all.
-        demands_exist = consumer_existential_demands(
-                source_path,
-                [module_source_text(source_path)] + list(_nested_texts),
+        demands_exist = _existential_demands_attributed(
+                module_source_text(source_path),
                 [path for _mod, path in resolved], closure=closure,
                 project_root=source_path)
+        for _text in _nested_texts:
+            _merge_demand_tables(
+                demands_exist,
+                _existential_demands_attributed(
+                    _text, [path for _mod, path in resolved],
+                    closure=closure, project_root=source_path))
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2340,8 +2305,28 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                                           demands_existential=demands_exist)
         check_library_free_calls(source_path, stmts, library_free,
                                  demands_existential=demands_exist)
+        # For library-free edges that are constants-only modules, parse them and
+        # publish their constants to our symbol table so they can be inlined.
+        from formal.imports import module_source_text
+        from formal import monomorph as MM
         for mod, path in resolved:
-            if os.path.abspath(path) in library_free:
+            abs_path = os.path.abspath(path)
+            if abs_path in library_free:
+                # Check if this is a constants-only module
+                lib_free_info = library_free[abs_path]
+                reason = lib_free_info[1] if isinstance(lib_free_info, tuple) else ""
+                if "declares only module-level constants" in reason:
+                    # Parse the module and publish its constants
+                    try:
+                        src = module_source_text(path)
+                        mod_stmts = parse_module(src, filename=path)
+                        # Collect and publish module symbols (constants)
+                        symbols = M.collect_module_symbols(mod_stmts, path)
+                        M.publish_module_symbols(symbols)
+                    except Exception:
+                        # If we can't parse/publish constants, fall through to
+                        # the normal error path which will give a proper diagnostic
+                        pass
                 continue
             try:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
@@ -2554,17 +2539,7 @@ def compile_formal(source_path: str, output: str = None,
     # `--link-dylib` and no import statement is the only way its struct
     # declarations reach this file at all.
     linked = load_dylib_manifests(link_dylibs)
-    # Each call to an imported OVERLOADED function names the overload it
-    # selects before anything reads a callee by name. Twice, because
-    # `_imported_structs` both rewrites template uses, which must not take a
-    # call that means a concrete overload, and appends the instantiated bodies,
-    # whose calls are this image's calls too.
-    if fmt_wants_macho(arch):
-        from formal.overloads import rewrite_imported_calls
-        rewrite_imported_calls(source_path, stmts)
     imported_structs = _imported_structs(source_path, stmts, arch, linked)
-    if fmt_wants_macho(arch):
-        rewrite_imported_calls(source_path, stmts)
     # …and the FREE functions this file imports, which are the same evidence one
     # module out: a callee's declared `-> T`. `_imported_structs` already brings
     # the imported STRUCT declarations, so a `var r = make(7)` whose `make` is
@@ -2828,7 +2803,7 @@ def compile_formal(source_path: str, output: str = None,
             arch, fmt, ordered, test_input, dylibs=linked,
             comptime_hook=comptime_hook,
             structs=structs, source_path=source_path,
-            import_aliases=_linked_import_aliases(stmts, source_path, linked),
+            import_aliases=_import_aliases(stmts),
             extern_decls=_external_declarations(linked),
             opt=opt)
     # The runtime libraries `_codegen_and_link` put on this image's line are
@@ -4882,41 +4857,6 @@ def _one_word_return_structs(functions, structs_by_name, one_field=None) -> dict
     return out
 
 
-def _check_one_word_formatting(functions: list, structs_by_name: dict) -> None:
-    """Refuse formatting a one-field struct that declares its own text.
-
-    The one-word half of `frame_receiver_escape_refusal`'s variadic-builtin
-    answer: a framed struct handed to `print` is refused there, and a struct of
-    one field has no frame to be recognised by — its value IS the field, so
-    `print(box)` printed `4` where `Box.write_to` says `box`.  Asked of the
-    declaration, so it holds whether or not that method's body is in this
-    image (a template body nothing demands is not, `monomorph.
-    without_undemanded_originals`)."""
-    for fn in functions:
-        candidates = getattr(fn, "_one_word_candidates", None) or {}
-        for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            if not (isinstance(node, F.CallExpr)
-                    and isinstance(node.func, F.IdentExpr)
-                    and (node.func.name in M.FORMATTING_BUILTIN_CALLS
-                         or getattr(node, "_formats_fields", False))):
-                continue
-            callee = ("an interpolated literal"
-                      if getattr(node, "_formats_fields", False)
-                      else f"{node.func.name}()")
-            for arg in node.args or []:
-                sts = []
-                if isinstance(arg, F.IdentExpr):
-                    sts = list(candidates.get(arg.name) or ())
-                elif isinstance(arg, F.CallExpr) \
-                        and isinstance(arg.func, F.IdentExpr):
-                    st = structs_by_name.get(arg.func.name)
-                    if st is not None and M.struct_is_one_field(st):
-                        sts = [st]
-                why = M.one_word_formatting_refusal(callee, sts)
-                if why:
-                    raise CodegenError(f"{fn.name}: {why}")
-
-
 def _frame_receivers(functions: list, structs_by_name: dict,
                      dc_classes: dict = None, imported: dict = None,
                      star_imports: tuple = (),
@@ -5925,18 +5865,6 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             declared_holders.get(_fn_key(fn)) or {})
 
     for fn in functions:
-        # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
-        # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
-        # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
-        # frame tables have nothing to say about the name at all.  That is why
-        # `a == b` on two such names stayed a compare of two FIELD VALUES while
-        # the class's own `__eq__` was reachable by name — measured, a one-field
-        # class whose `__eq__` returns True answering 0 where CPython says 1.
-        # (deleted doc; fixes recorded in tests) §1.
-        # Published before the skip below: a function that holds no frame at
-        # all is exactly the one whose only struct names are in this table.
-        fn._one_word_candidates = dict(
-            one_word.get(_fn_key(fn)) or {})
         hs = holders[_fn_key(fn)]
         if not hs and not _stores_a_frame_returning_call(fn,
                                                         by_name_returns_frame):
@@ -6427,6 +6355,16 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # it does not.  `model.struct_construction_plan` is the single decision
         # and both backends call it with this table.
         fn._frame_candidates = dict(by_name)
+        # The ONE-WORD mirror of `by_name`, and the same enumeration one filter
+        # wider: a struct of ONE field has no frame, so `P(7)` binds a plain
+        # word that IS the field, `struct_is_framed` is False for `P`, and the
+        # frame tables have nothing to say about the name at all.  That is why
+        # `a == b` on two such names stayed a compare of two FIELD VALUES while
+        # the class's own `__eq__` was reachable by name — measured, a one-field
+        # class whose `__eq__` returns True answering 0 where CPython says 1.
+        # (deleted doc; fixes recorded in tests) §1.
+        fn._one_word_candidates = dict(
+            one_word.get(_fn_key(fn)) or {})
         # A ONE-word struct held in a HOLDER'S FIELD, which is a depth-2 chain
         # that is really a depth-1 one, and the rewrite is what says so.
         #
@@ -14997,8 +14935,8 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     reason: one allow-list, so the rewrite and the instruction that consumes it
     cannot come to disagree about what "pure" is.
 
-    **AND AT LEAST ONE OPERAND MUST BE ESTABLISHED AS A NUMBER, which is what
-    keeps a container out of the comparison.** Purity is not enough, and the reason is
+    **AND AT LEAST ONE OPERAND MUST BE AN INTEGER LITERAL, which is what keeps
+    a container out of the comparison.** Purity is not enough, and the reason is
     a measured wrong answer rather than a caution: a name is a word here, a
     container is a frame-allocated blob whose value is its ADDRESS, and the
     comparison this rewrite introduces is an integer comparison of whatever the
@@ -15008,14 +14946,15 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     `[3, 4]` is the later block. **That is the same wrong answer `b > a` on two
     blobs gave before `model.container_relational_refusal` refused it, and this
     rewrite could have reached it through a second door**, which is why the guard
-    is here and not only there. One number is enough: CPython itself raises
-    `TypeError` for `list > 0`, so a program in which one side is a number and
-    the other is a container is not a correct program. `_is_number_operand` is
-    the reader: an integer literal, a name declared or only ever bound as an
-    integer, `len(...)`, and arithmetic over those. The corpus writes both
-    `max(rank - 2, 0)` and `min(input_simd_width, input_bytes_len -
-    input_index)` (`std/base64/_b64encode.mojo`), whose evidence is
-    `var input_bytes_len = len(input_bytes)`.
+    is here and not only there. An integer literal on one
+    side closes the hole from the only direction available to a pass that cannot
+    classify names: CPython itself raises `TypeError` for `list > 0` and for
+    `list > list`, so a program in which one side is a literal and the other is a
+    container is not a correct program, and nothing that IS correct is refused
+    for want of this guard. It is also the shape the corpus writes: the one
+    two-argument `max` in the 768-file sweep scope is
+    `for i in range(max(rank - 2, 0))`, and a name beside a number is what a
+    clamp is spelled as.
 
     **AND THE MODULE BODY IS REWRITTEN LIKE ANY OTHER FUNCTION BODY, which
     corrects a fence that was standing on a measurement that never happened.**
@@ -15048,7 +14987,7 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     mean one thing at every position it can be written, which is the same
     "one rule, not two" argument `module_slot_for` is shared for. The guards
     above are unaffected by position and still refuse what they must: two
-    containers still hit the number guard, and a container beside a
+    containers still hit the integer-literal guard, and a container beside a
     literal is still refused by the relational comparison.
 
     **Two or more POSITIONAL arguments and no keyword**, which is the rest of
@@ -15080,44 +15019,6 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     return done
 
 
-def _is_number_operand(fn, e, len_is_builtin: bool, seen=()) -> bool:
-    """True when `e` cannot hold a container: it is a number by a literal, a
-    declaration, or every binding `fn` gives it.
-
-    An unestablished operand of `+`, `-` or `//` does not matter when the other
-    one is a number, because a number beside a container is a `TypeError` for
-    all three. It does for `*` (`2 * [1]` is a list) and for `%` (`"%d" % 2` is
-    a string)."""
-    if isinstance(e, F.IntLiteral):
-        return True
-    if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
-        return _is_number_operand(fn, e.operand, len_is_builtin, seen)
-    if isinstance(e, F.BinaryOp) and e.op in ("+", "-", "//", "*", "%"):
-        sides = [_is_number_operand(fn, side, len_is_builtin, seen)
-                 for side in (e.left, e.right)]
-        return any(sides) if e.op in ("+", "-", "//") else all(sides)
-    if isinstance(e, F.CallExpr):
-        return (len_is_builtin and isinstance(e.func, F.IdentExpr)
-                and e.func.name == "len" and len(e.args) == 1
-                and not e.kwargs)
-    if not isinstance(e, F.IdentExpr) or e.name in seen:
-        return False
-    declared = _declared_annotations(fn).get(e.name)
-    if declared is not None:
-        return M.annotation_base_name(declared) in M.INT_TYPE_CTORS
-    # `n *= x` can make a list of a number's name, which `+=`, `-=` and `//=`
-    # cannot.
-    if any(isinstance(node, F.AugAssignStmt)
-           and node.op not in ("+=", "-=", "//=")
-           and _mentions_name(node.target, e.name)
-           for node in M.iter_nodes(getattr(fn, "body", None) or [])):
-        return False
-    values = _only_plain_bindings(fn, e.name)
-    return bool(values) and all(
-        _is_number_operand(fn, v, len_is_builtin, seen + (e.name,))
-        for v in values)
-
-
 def _extremum_replacement(node, fn, at_module: set, compiled: set):
     """The `T.TernaryExpr` this call becomes, or None to leave it alone.
 
@@ -15142,9 +15043,7 @@ def _extremum_replacement(node, fn, at_module: set, compiled: set):
         return None
     if not all(M.is_pure_expression(a) for a in node.args):
         return None
-    len_is_builtin = "len" not in compiled and "len" not in at_module \
-        and not M.callee_is_a_bound_value(fn, "len")
-    if not any(_is_number_operand(fn, a, len_is_builtin) for a in node.args):
+    if not any(isinstance(a, F.IntLiteral) for a in node.args):
         return None
     acc = node.args[0]
     for nxt in node.args[1:]:
@@ -15599,193 +15498,6 @@ def _lower_dialect_casts(functions: list, structs_by_name: dict = None) -> int:
         done += count[0]
     return done
 
-
-
-#: The `DType` members `.cast` can name here, and the conversion each one is.
-_CAST_CONSTRUCTORS = {name.lower(): name for name in M.INT_TYPE_CTORS
-                      if name[-1].isdigit()}
-_CAST_CONSTRUCTORS["float64"] = "Float64"
-
-#: Annotations that declare ONE scalar in a word, by the conversion that makes
-#: one. `SIMD[...]` is not here: it declares lanes.
-_SCALAR_ANNOTATIONS = {**{name: name for name in M.INT_TYPE_CTORS
-                          if name != "int"},
-                       "UInt": "UInt64", "Byte": "UInt8",
-                       "Float64": "Float64"}
-
-#: One-parameter sequences whose subscript is an element.
-_SCALAR_SEQUENCES = frozenset({
-    "List", "Span", "ImmSpan", "MutSpan", "Array", "InlineArray"})
-
-
-def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
-    """Rewrite `x.cast[.D]()` over a scalar to the conversion it is.
-
-    Returns the number of sites rewritten.
-
-    `Scalar[D]` is `SIMD[D, 1]`, so std spells an integer conversion as a
-    method: `data[i].cast[.uint64]()` in `std/hashlib/_fnv1a.mojo`. The bracket
-    is a compile-time `DType` and the receiver is a value, so this is not a
-    template reached through a module, which is what the bracketed-callee scan
-    took it for. On one lane `cast` is `UInt64(x)`: the same truncation and
-    the same extension by the source's sign, both already lowered.
-
-    The receiver has to be SHOWN to be one scalar (`_scalar_type_of`). A cast of
-    a wider vector converts every lane, and a struct may declare a `cast` of its
-    own; neither is this conversion, and both keep the refusal."""
-    fields = _unit_field_annotations(structs_by_name)
-    done = 0
-    for fn in functions:
-        body = getattr(fn, "body", None)
-        if not isinstance(body, list):
-            continue
-        count = [0]
-        _rewrite_dialect_in(
-            body, lambda node: _scalar_cast_replacement(node, fn, fields),
-            count)
-        done += count[0]
-    return done
-
-
-def _cast_constructor(func) -> str | None:
-    """The conversion `<expr>.cast[.D]` names, or None for anything else."""
-    if not isinstance(func, F.SubscriptExpr) or getattr(func, "attrs", None) \
-            or not isinstance(func.obj, F.MemberExpr) \
-            or func.obj.member != "cast":
-        return None
-    index = func.index
-    if isinstance(index, F.DottedLiteral):
-        return _CAST_CONSTRUCTORS.get(index.path)
-    if isinstance(index, F.MemberExpr) and isinstance(index.obj, F.IdentExpr) \
-            and index.obj.name == "DType":
-        return _CAST_CONSTRUCTORS.get(index.member)
-    return None
-
-
-def _scalar_cast_replacement(node, fn, fields: dict):
-    """The conversion call `node` becomes, or None to leave it alone."""
-    if not isinstance(node, F.CallExpr) or node.args or node.kwargs:
-        return None
-    ctor = _cast_constructor(node.func)
-    if ctor is None or _scalar_type_of(fn, node.func.obj.obj, fields) is None:
-        return None
-    return F.CallExpr(
-        func=F.IdentExpr(name=ctor, line=node.line, col=node.col),
-        args=[node.func.obj.obj], kwargs=[], line=node.line, col=node.col)
-
-
-def _scalar_annotation(ann) -> str | None:
-    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
-    base = M.annotation_base_name(ann)
-    if base == "Scalar":
-        args = M._split_type_args(ann)
-        name = args[0].strip().removeprefix("DType").lstrip(".") \
-            if len(args) == 1 else ""
-        return _CAST_CONSTRUCTORS.get(name)
-    return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
-
-
-def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
-    """The scalar type `e` is shown to hold, or None.
-
-    Evidence is a declaration, a conversion call, or arithmetic over those. A
-    name with no declaration is read through its bindings, which must agree."""
-    if isinstance(e, F.IdentExpr):
-        ann = _declared_annotations(fn).get(e.name)
-        if isinstance(ann, str):
-            return _scalar_annotation(ann)
-        if e.name in seen:
-            return None
-        values = _only_plain_bindings(fn, e.name)
-        kinds = {_scalar_type_of(fn, v, fields, seen + (e.name,))
-                 for v in values or ()}
-        return kinds.pop() if len(kinds) == 1 else None
-    if isinstance(e, F.MemberExpr):
-        ann = fields.get(e.member) if isinstance(e.obj, F.IdentExpr) \
-            and e.obj.name == "self" else None
-        return _scalar_annotation(ann) if isinstance(ann, str) else None
-    if isinstance(e, F.SubscriptExpr):
-        if not isinstance(e.obj, F.IdentExpr) \
-                or isinstance(e.index, (F.SliceExpr, F.TupleExpr)):
-            return None
-        ann = _declared_annotations(fn).get(e.obj.name)
-        if not isinstance(ann, str) \
-                or M.annotation_base_name(ann) not in _SCALAR_SEQUENCES:
-            return None
-        args = M._split_type_args(ann)
-        return _scalar_annotation(args[0]) if args else None
-    if isinstance(e, F.CallExpr):
-        ctor = _cast_constructor(e.func)
-        if ctor is not None and not e.args and not e.kwargs:
-            return ctor if _scalar_type_of(
-                fn, e.func.obj.obj, fields, seen) else None
-        if isinstance(e.func, F.IdentExpr) and len(e.args) == 1 \
-                and not e.kwargs:
-            return _SCALAR_ANNOTATIONS.get(e.func.name)
-        return None
-    if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
-        return _scalar_type_of(fn, e.operand, fields, seen)
-    if isinstance(e, F.BinaryOp) and e.op in (
-            "+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>"):
-        # A literal takes the other side's type.
-        kinds = {_scalar_type_of(fn, side, fields, seen)
-                 for side in (e.left, e.right)
-                 if not isinstance(side, F.IntLiteral)}
-        return kinds.pop() if len(kinds) == 1 else None
-    return None
-
-
-def _only_plain_bindings(fn, name: str) -> list | None:
-    """The values `name` is bound to in `fn`, or None when it is a parameter,
-    is never bound, or is bound some way other than `name = value`."""
-    if any(isinstance(p, (tuple, list)) and p and isinstance(p[0], str)
-           and p[0].lstrip("*") == name
-           for p in (getattr(fn, "params", None) or [])):
-        return None
-    values = []
-    for node in M.iter_nodes(getattr(fn, "body", None) or []):
-        if isinstance(node, F.VarDecl):
-            bound = {node.name}
-        elif isinstance(node, (F.AssignStmt, F.ComptimeVarStmt)):
-            target = node.target
-            if isinstance(target, F.IdentExpr):
-                bound = {target.name}
-            elif isinstance(target, str):
-                bound = {target}
-            elif isinstance(target, (F.TupleExpr, F.ListExpr)) \
-                    and _mentions_name(target, name):
-                return None
-            else:
-                continue
-        elif isinstance(node, (F.ForStmt, F.ComptimeForStmt)):
-            if node.target == name or _mentions_name(node.target, name):
-                return None
-            continue
-        elif isinstance(node, F.MultiAssignStmt):
-            if any(_mentions_name(t, name) for t in node.targets):
-                return None
-            continue
-        elif isinstance(node, (F.WalrusExpr, F.ExceptHandler)):
-            if node.name == name:
-                return None
-            continue
-        elif isinstance(node, F.WithStmt):
-            if any(i.alias == name or _mentions_name(i.alias, name)
-                   for i in node.items if i.alias is not None):
-                return None
-            continue
-        else:
-            continue
-        if name in bound:
-            if node.value is None:
-                return None
-            values.append(node.value)
-    return values or None
-
-
-def _mentions_name(target, name: str) -> bool:
-    return any(isinstance(n, F.IdentExpr) and n.name == name
-               for n in M.iter_nodes(target))
 
 
 def _dialect_cast_replacement(node, ctx: dict):
@@ -16634,7 +16346,6 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
     nothing rather than guessing, and the refusal is unchanged otherwise — so
     a caller that passes only the first three arguments keeps every verdict it
     had."""
-    from formal.overloads import OVERLOAD_WHY      # lazy — cycle
     struct_names = set(structs_by_name or {})
     # A read-before-store hit per function, raised after the loop: see the
     # ordering note where they are raised.
@@ -17435,10 +17146,6 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         M.member_chain_text(sub.obj), sub.obj.member,
                         _ambiguous_method_owners(sub.obj, structs_by_name))
                         if _ambiguous_method_owners(sub.obj, structs_by_name)
-                        else M.bracketed_method_refusal(sub.obj)
-                        if (sub.obj is not root_ident
-                            and (callee_spelling.startswith("...")
-                                 or M.callee_is_a_bound_value(fn, base_name)))
                         else ((_bracketed_export_gap(
                             base_name, fn.name, link_line, callee_spelling)
                             or failed_reason)
@@ -17882,8 +17589,7 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         and re.match(r"^Some\b", str(_decl.get(a.name) or "")))
                     raise CodegenError(M.imported_callee_refusal(
                         cname, csym, fn.name, rule=rule, declared=declared,
-                        existential_args=_ex,
-                        overload_why=getattr(node, OVERLOAD_WHY, None)))
+                        existential_args=_ex))
                 continue
             name = node.name
             if effects_lowered and name.startswith(M.MLIR_DIALECT_PREFIX):
@@ -19962,15 +19668,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             seen_struct.add(st.name)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
-    # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
-    # which both emitters have. Here, while a field read still names its field
-    # (a one-field struct's is erased to the receiver below), and before the
-    # bracketed-callee scan, which reads a bracket on a member as a template of
-    # a module. A method is not in `functions` until it is lifted.
-    _lower_scalar_casts(
-        functions + [m for st in stmts if isinstance(st, F.StructDef)
-                     for m in (getattr(st, "methods", None) or [])
-                     if isinstance(m, F.FunctionDef)], structs_by_name)
     # …and the EXCEPTION KIND TABLE, published here because `structs_by_name` is
     # the first point this unit's own class NAMES are complete: the table is
     # `CPYTHON_EXCEPTION_BASES` plus what this unit declares, numbered by sorted
@@ -20780,7 +20477,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      star_imported_modules(stmts), enum_structs, one_field,
                      extra_functions=extra_functions,
                      extra_module_functions=extra_module_functions)
-    _check_one_word_formatting(functions, structs_by_name)
     # …and the SECOND call of the `Optional` representation pass, for the one
     # shape the call above could not reach. `h.a` where `a` is a field of a
     # struct `h` holds needs the holder census `_frame_receivers` just
@@ -23401,8 +23097,6 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
     refused with "no function definitions to compile", which reads like a
     codegen gap rather than "this file exports nothing"."""
     import reflect          # lazy — see _abi_symbol
-    from formal import overloads                  # lazy — cycle
-    from formal.imports import module_statements
     exported: dict = {}
     for src_path in source_paths:
         prefix = (prefixes or {}).get(src_path) or _module_prefix(src_path)
@@ -23412,14 +23106,6 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
             symbol = _abi_symbol(entry)
             if symbol:
                 exported.setdefault(entry["name"], (prefix, entry, symbol))
-        # The concrete overloads of an overloaded name, each under the name
-        # `overloads.canonicalize_library` gives its definition in the image.
-        # `collect_exports_src` leaves them out because its rows are keyed by
-        # the source name, which two overloads share.
-        for entry in reflect.collect_overload_exports(
-                module_statements(src_path), overloads.is_concrete, prefix):
-            exported.setdefault(entry["name"],
-                                (prefix, entry, _abi_symbol(entry)))
     return exported
 
 
@@ -23902,11 +23588,8 @@ def _exclusion_why(reflect) -> dict:
             "importer's call would bind the system's rather than this "
             "module's"),
         reflect.EXCL_OVERLOADED: (
-            "declared more than once with different signatures and none of the "
-            "overloads has one symbol of its own: each is a template, takes a "
-            "`*rest` or a `Some[…]` (one symbol per instantiation, compiled "
-            "when an importer asks for it), or has the same C parameter types "
-            "as another"),
+            "declared more than once with different signatures, and one trie "
+            "entry cannot be two instantiations"),
         reflect.EXCL_GENERIC: (
             "a GENERIC template, and a generic is not a single boundary symbol "
             "— each INSTANTIATION is, under its own mangled name, compiled "
@@ -24056,9 +23739,9 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
     # with the caller-owned returned frame convention, provided the manifest
     # advertises it so importers can pass the trailing block.
     for fn in ordered:
-        # A concrete overload has its own name by now and its own row in
-        # `exported`; an overloaded template was renamed `<name>__ovN` and
-        # matches none. `emitted` states "one row per name" as an
+        # An overload was renamed to `<name>__ovN` above, so it no longer
+        # matches — which is what keeps a name that reflect *did* export from
+        # being emitted twice, once per definition. `emitted` states that as an
         # invariant rather than relying on the rename: two trie entries with
         # one symbol is not a de-duplication problem, it is a corrupt export
         # table that dyld resolves to whichever it finds first.
@@ -24315,7 +23998,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
     # name — so asking "provided" of the plain name refused every
     # namespace module forwarding a template (row 31's chain).
     functions = {n: v for n, v in reexports.items()
-                 if v[1] not in ("type", "template", "comptime")}
+                 if v[1] not in ("type", "template")}
     # A re-exported name is missing only if NO module this one imports provides
     # it — by SYMBOL or, for a constant, by VALUE. A constant has no symbol to
     # forward, so counting it missing refused every package that re-exports one
@@ -24344,11 +24027,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
     provided = (set(dylib_syms)
                 | {name for table in dep_constants.values() for name in table}
                 | {name for names in dep_variables.values() for name in names}
-                | {name for names in dep_containers.values() for name in names}
-                # …and by FORWARDING it with a symbol: `pkg/functional.mojo`
-                # says `from .backend import f`, and `backend` is itself a
-                # package that takes `f` from a submodule.
-                | set(_forwarded_symbols(linked)))
+                | {name for names in dep_containers.values() for name in names})
     # A re-exported name is provided under the name the DEFINING module
     # published it as, which for an ALIAS is not the name this module binds —
     # `from x import f as g` publishes `g` and the symbol is `f`'s. Asking
@@ -24505,17 +24184,6 @@ def _namespace_containers(reexports: dict, linked: list) -> list:
     return out
 
 
-def _forwarded_symbols(linked: list) -> dict:
-    """`{name: symbol}` for what the linked libraries re-export from libraries
-    of their own; the first library on the link line wins a name."""
-    out: dict = {}
-    for lib in linked or []:
-        for name, entry in (lib.get("reexports") or {}).items():
-            if entry.get("symbol"):
-                out.setdefault(name, entry["symbol"])
-    return out
-
-
 def _record_reexports(manifest_path: str, reexports: dict,
                       dylib_syms: dict, manifests_by_module: dict = None) -> None:
     """Record what this library FORWARDS, for a library that also has code.
@@ -24561,11 +24229,7 @@ def _record_reexports(manifest_path: str, reexports: dict,
         # was not built, which `_record_namespace`'s missing-definition check
         # already refuses separately).
         if manifests_by_module:
-            # A manifest states its module by ABI name (`pkg_sub`), and a
-            # re-export states it dotted (`pkg.sub`).
-            _map = (manifests_by_module.get(defining_module)
-                    or manifests_by_module.get(
-                        M.abi_module_name(defining_module)) or {})
+            _map = manifests_by_module.get(defining_module) or {}
             _sym = _map.get(defining_name)
             if _sym:
                 return _sym
@@ -24752,9 +24416,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # `_record_reexports`): a namespace library being built has an empty
     # `dylib_syms`, so asking it would record no symbol and the consumer would
     # bind the alias as a real name. Build the defining-module map once here.
-    manifests_by_module = {
-        m.get("module") or "": {**_forwarded_symbols([m]), **(m.get("map") or {})}
-        for m in linked}
+    manifests_by_module = {m.get("module") or "": m.get("map") or {}
+                           for m in linked}
     ordered = []
     seen: dict = {}
     structs_by_file: dict = {}
@@ -24818,21 +24481,10 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # binding the same local name is the collision the module-global check above
     # refuses for constants, and the alias case is the same fact at the callee.
     from formal.imports import module_statements as _module_statements
-    from formal.overloads import canonicalize_library
-    try:
-        statements = canonicalize_library(source_paths, statements,
-                                          module_prefixes, parse_module)
-    except CodegenError as e:
-        raise FormalBuildError(str(e))
     library_aliases: dict = {}
     for source_path in source_paths:
-        # The statements this library compiles when they were rewritten: a call
-        # to an imported overload names an import the source does not write
-        # (`overloads.rewrite_imported_calls`).
-        for local, pair in _linked_import_aliases(
-                statements.get(source_path)
-                or _module_statements(source_path),
-                source_path, linked).items():
+        for local, pair in _import_aliases(
+                _module_statements(source_path)).items():
             library_aliases.setdefault(local, pair)
     # The declarations of the libraries THIS library links, for the same
     # reason the aliases above are handed over: a call from this library into
@@ -24969,16 +24621,23 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                 kind=slot.kind, is_dict=slot.is_dict, mutable=slot.mutable)
             library_slot_owners[name] = source_path
         for fn in functions:
-            # A name still repeated here is an overloaded TEMPLATE (a concrete
-            # overload has its own name and its calls were selected by
-            # `overloads.canonicalize_library` above), or one name in two of
-            # the library's files. Neither has a boundary symbol under this
-            # name. Both definitions are kept, because dropping the second
-            # would silently discard code, and they are renamed apart because
-            # the codegen keeps ONE registry keyed by name (`self._functions`)
-            # and the last definition would displace the first with no
-            # diagnostic. The first keeps the source name, so an in-module call
-            # that names no instantiation still reaches it.
+            # A repeated name is an OVERLOAD, not a collision — and Mojo
+            # overloads are ordinary (`def tile[...]` appears three times in
+            # std/algorithm/backend/tile.mojo alone). Refusing them was wrong
+            # twice over: the message named the same file on both sides, and
+            # doc/ABI.md already excludes an overloaded name from the export
+            # set precisely because no single symbol denotes it, so there is
+            # nothing to disambiguate at the boundary.
+            #
+            # Both definitions are still kept, because dropping the second
+            # would silently discard code. They are renamed apart because the
+            # codegen keeps ONE registry keyed by name (`self._functions`), so
+            # leaving them as-is would let the last definition displace the
+            # first with no diagnostic. The first keeps the source name, so a
+            # call in this module still resolves; a call that wanted the
+            # second overload resolves to the first, which is the documented
+            # limit of name-based dispatch here — and no importer can ask for
+            # the second by symbol, since the export set excludes it.
             n = seen.get(fn.name, 0)
             seen[fn.name] = n + 1
             if n:

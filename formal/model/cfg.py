@@ -2726,47 +2726,6 @@ def specialization_call_refusal(name: str) -> str:
     )
 
 
-def bracketed_callee_refusal(func, name: str) -> str:
-    """An emitter's refusal for the bracketed callee `func`, whose bare name is
-    `name`. A member of an EXPRESSION (`(v >> 8).cast[.uint64]()`) has no name
-    at its root, so it is a method of a value and cannot be a generic of
-    another module."""
-    callee = func.obj
-    root = callee
-    while isinstance(root, (F.MemberExpr, F.SubscriptExpr)):
-        root = root.obj
-    if isinstance(callee, F.MemberExpr) and not isinstance(root, F.IdentExpr):
-        return bracketed_method_refusal(callee)
-    return specialization_call_refusal(name)
-
-
-def bracketed_method_refusal(callee) -> str:
-    """The refusal for `<value>.m[…](…)`, `callee` being the `<value>.m` member.
-
-    The value half of the dotted spelling, whose module half is
-    `dotted_specialization_refusal`. `data[i].cast[.uint64]()` was told that
-    `...` is a module and to import `cast` from it; the receiver is a value and
-    the bracket holds the METHOD's compile-time arguments."""
-    receiver = receiver_shape_text(callee.obj)
-    if receiver == type(callee.obj).__name__:
-        receiver = "<expression>"
-    method = callee.member
-    advice = (
-        f" `cast` over ONE scalar is lowered as the conversion it is "
-        f"(`UInt64(x)`), so what is missing here is evidence that "
-        f"`{receiver}` is one: declare it (`var x: UInt32 = …`), or name a "
-        f"target among the 8 to 64-bit integers and `float64`."
-        if method == "cast" else "")
-    return (
-        f"{receiver}.{method}[…](…) is a METHOD called with compile-time "
-        f"arguments on a value, and this unit has no definition of `{method}` "
-        f"to bind the brackets to: `{receiver}` is not of a struct compiled "
-        f"here that declares it.{advice} Refused rather than emitted with the "
-        f"brackets dropped: that builds, runs, and returns a number the source "
-        f"never wrote"
-    )
-
-
 def dotted_specialization_refusal(name: str) -> str:
     """The refusal for a bracketed callee spelled THROUGH A MODULE.
 

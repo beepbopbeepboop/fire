@@ -417,20 +417,6 @@ table above.
   from the C parameter types (`_func_csym`/`overload_suffix_for` in
   gimple_codegen.py) — e.g. `abs_a1b2c3`. Non-overloaded names, entry points,
   `@export`-decorated functions, and libc names are never mangled this way.
-  An overload has no symbol of its own when it is a template, takes a `*rest`
-  or takes a `Some[…]` (one symbol per instantiation, see Generics), or when
-  another overload has the same C parameter types.
-  - **Formal module dylibs** publish each public overload that does have one. The
-    export table's row is named `<name>__ov<suffix>` (`__ov0` for the
-    zero-parameter overload, whose symbol is the bare one) and its `symbol` is
-    the ABI symbol above. The bare name is never a row, so a call that selects
-    no overload binds nothing. Library and importer compute the name with one
-    function over the defining module's source (`reflect.overload_rows`).
-  - **Selection** (`formal/overloads.py`): a call binds an overload when its
-    argument count, keywords and literal kinds fit no other, or when on every
-    argument that overload is declared like each other candidate or matches the
-    argument's known type exactly where that one does not. Any other call is
-    refused.
 - **Struct method** `Struct.method(self, args…)` →
   `R Struct_method (Struct *self, args…);` (self first, by pointer), plus the
   same overload-hash suffix as above when the method is overloaded within its
@@ -729,25 +715,6 @@ mode in each case is a program that builds and computes the wrong answer:
   symbol it did not ask for.
 * **A template is never exported under its base name.** One trie entry cannot be
   two instantiations.
-
-**A template need not be written with a bracket list** (2026-12-21). A
-parameter annotated `Some[Writer]`, or with a parametric type left unbound
-(`Scalar`, `SIMD`, `SIMD[dtype, _]`), leaves a type for the CALL to supply, so
-its function or method is a template too. A module library leaves out the
-uninstantiated original of a function or non-dunder method that is a template,
-in either spelling, unless the library's own concrete code reaches it. What an
-importer gets depends on its call:
-
-* a call with a concrete witness publishes the instantiation in the importer's
-  own image, since the witness may be the importer's own type;
-* a call that states none (`g(3)`, or a forwarder whose own parameter is an
-  existential) demands the ORIGINAL (`formal/monomorph.py::original_demands`).
-  That demand is part of the library's identity like any other, and the
-  library then compiles the body, which either works or refuses naming the
-  construct in it.
-
-A method left out is therefore never silently missing from a program that calls
-it: the call is what brings the body, or its refusal, back.
 
 The mangling is `monomorphize.mangle`, and `Pair[Int]` is `Pair_1_T_3_Int` — not
 `Pair_Int`, and the difference is load-bearing: `mangle` is INJECTIVE, each
