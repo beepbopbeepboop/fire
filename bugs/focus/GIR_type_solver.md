@@ -1459,3 +1459,12 @@ S4-S6 unchanged.
   base), then (2)–(4) the per-flag closure fixes named in the revert entry,
   each proven by dump+gcc, then the fleet build + `identical` probe. This doc
   stays open with those named blockers; nothing here is deleted.
+
+- 2026-12-20: **No solver work this round; status unchanged.** S1/S2 stand as recorded above; S4/S5/S6 remain default-off and
+  open with the blockers named in the disposition above. The self-host corpus work of this period (311 of 314 programs identical
+  between the self-hosted binary and the Python reference, see `GIR_selfhost_compiled_output_diverges`) ran with the solver flags at
+  their default (off), so it neither depends on nor validates S4/S5/S6. What works: the solver, the shadow report, the flag-gated
+  loci. What does not: the re-flip (needs a linkable base, then the per-flag closure fixes, then the fleet build and an `identical`
+  probe). One caution for the re-flip: the compiled compiler's quirks (None as word 0, module-level constants, untyped `.attr`, boxed
+  tuple-unpack targets) are listed in `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`; any new solver-fed table read in `mojo/middle` or
+  `mojo/backend_gimple` should be written to avoid them.
