@@ -3,7 +3,7 @@ SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part4, GIR_selfhost_wo
 # GIR self-hosted compiler: per-program worklist
 
 One line per failing class. Fix one, check it, delete the line. Delete this file when empty.
-Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/cmp_one.sh`
+Context: `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)`. Harness: `/tmp/gcdev/prog/cmp_one.sh`
 (MOJOC=binary), corpus `tools/pydiff_corpus`, 293 programs.
 Measured with mojoc77 (HEAD, 2026-12-12): 267 SAME, 25 DIFF, 1 crash of 293 (mojoc76 246/46/1; mojoc75 228/64/1; mojoc51 before master's large merge 232/60/1). The only crash is params/41, which BOTH engines refuse alike (needs the `_mojo_dflt_` cell feature, patches/c4.md) — not a divergence. Second bootstrap (tools/bootstrap_dylib.py): 93/93 dylibs build, stage-A link ~24 min; stage A's python-level exceptions inside the compiled compiler were removed by the typed-read fixes, the remaining stage-A divergences are output diffs (re-measure with `python3 tools/bootstrap_dylib.py use`). [mojoc79: 276 SAME, no regressions vs mojoc77; full self-hosted --dump-full now reaches import compilation and dies in exprtypes._gmi_nested_struct_defs (list read of boxed element) while compiling fire_compiler] [mojoc104 (after upstream churn broke self-host to 0 SAME): 276 SAME of 293; 3 baseline programs strings/32, flow/14, params/33 still DIFF; see /tmp/gcdev/patches/stab.md]
 
@@ -141,7 +141,7 @@ form here, since scratch is not a bug queue.
 - Line 25 (master-tip build break, mojoc56) is superseded: mojoc104 recovered the self-host to
   276 SAME of 293 (commit `a6ab8d09e`), past the refusals it lists. A later self-host build on
   checkpoint `36610b9c4` also completed and linked (recorded 2026-12-13 in the parked
-  `GIR_selfhost_compiled_output_diverges` record). No build from current master was run or
+  `the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)` record). No build from current master was run or
   claimed this round; that measurement is still owed by whoever builds next.
 - mojoc104's non-SAME set (17 of 293: 16 DIFF + the params/41 refusal) is: classes/07,
   flow/14, flow/24, flow/35, funcs/09, funcs/14, funcs/22, funcs/26, funcs/27, funcs/40,
@@ -2720,7 +2720,7 @@ waited on, or killed.
   commit in that range; the only since-`ca1272479` message hits
   on master are sibling Status rounds repeating this RED) and
   the compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in
   `ca1272479..0eb929bdb`, and in `ca1272479..<n542 branch>`.
   That is not a cleared verdict for current master, and the
@@ -2918,7 +2918,7 @@ waited on, or killed.
   range; the only since-`ca1272479` message hits on master are
   sibling Status rounds repeating this RED) and the
   compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
   in `ca1272479..<n542 branch>`. That is not a cleared verdict
   for current master, and the standing emit_loops wall keeps this
@@ -3127,7 +3127,7 @@ waited on, or killed.
   range; the only since-`ca1272479` message hits on master are
   sibling Status rounds repeating this RED) and the
   compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
   in `ca1272479..<n542 branch>`. That is not a cleared verdict
   for current master, and the standing emit_loops wall keeps this
@@ -3305,7 +3305,7 @@ waited on, or killed.
   range; the only since-`ca1272479` message hits on master are
   sibling Status rounds repeating this RED) and the
   compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
   in `ca1272479..<n542 branch>`. That is not a cleared verdict
   for current master, and the standing emit_loops wall keeps this
@@ -3482,7 +3482,7 @@ waited on, or killed.
   range; the only since-`ca1272479` message hits on master are
   sibling Status rounds repeating this RED) and the
   compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
   in `ca1272479..<n542 branch>`. That is not a cleared verdict
   for current master, and the standing emit_loops wall keeps this
@@ -3662,7 +3662,7 @@ waited on, or killed.
   range; the only since-`ca1272479` message hits on master are
   sibling Status rounds repeating this RED) and the
   compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
   in `ca1272479..<n542 branch>`. That is not a cleared verdict
   for current master, and the standing emit_loops wall keeps this
@@ -3842,7 +3842,7 @@ waited on, or killed.
   range; the only since-`ca1272479` message hits on master are
   sibling Status rounds repeating this RED) and the
   compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master`, in `ca1272479..0eb929bdb`, and
   in `ca1272479..<n542 branch>`. That is not a cleared verdict
   for current master, and the standing emit_loops wall keeps this
@@ -4020,7 +4020,7 @@ waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` — no successor verdict has been
   recorded on master since the RED fixed5 verdict at its
   pre-wall base. The a20n619/a20n620 gb30 rc0 builds do not
@@ -4227,7 +4227,7 @@ processes were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` — no successor verdict has been
   recorded on master since the RED fixed5 verdict at its
   pre-wall base. The a20n619/a20n620 gb30 rc0 builds do not
@@ -4448,7 +4448,7 @@ were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` — no successor verdict has been
   recorded on master since the RED fixed5 verdict at its
   pre-wall base. The a20n619/a20n620 gb30 rc0 builds do not
@@ -4675,7 +4675,7 @@ were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` and in `dc2381982..master` — no
   successor verdict has been recorded on master since the RED
   fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30
@@ -4898,7 +4898,7 @@ were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` and in `dc2381982..master` — no
   successor verdict has been recorded on master since the RED
   fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30
@@ -5131,7 +5131,7 @@ were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` and in `dc2381982..master` — no
   successor verdict has been recorded on master since the RED
   fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30
@@ -5359,7 +5359,7 @@ were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` and in `dc2381982..master` — no
   successor verdict has been recorded on master since the RED
   fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30
@@ -5583,7 +5583,7 @@ processes were never touched, waited on, or killed.
   funcs/43 87; extended 135/1862rc1/464/72/312, all DIFFERENT)
   (`f6eb5c681` a20n620); subscriptable/unpack remainders remain
   in the same a20n542 compiled-output scope. The compiled-output
-  doc `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  doc the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` and in `dc2381982..master` — no
   successor verdict has been recorded on master since the RED
   fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30
@@ -5825,7 +5825,7 @@ were never touched, waited on, or killed.
   (byte-identical at HEAD, on the n542 tip and on master,
   re-verified pre-decision; its queued fix is not a commit on
   any ref checked). The compiled-output doc
-  `bugs/focus/GIR_selfhost_compiled_output_diverges.md` has 0
+  the fresh-operand free census (commit history, 2026-12-08) has 0
   commits in `ca1272479..master` and in `dc2381982..master` — no
   successor verdict has been recorded on master since the RED
   fixed5 verdict at its pre-wall base. The a20n619/a20n620 gb30

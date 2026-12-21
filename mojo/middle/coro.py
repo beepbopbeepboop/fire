@@ -547,7 +547,12 @@ def _ann_kind(ann) -> str | None:
 def _literal_kind(expr) -> str | None:
     """Kind of a bare literal expression, or ('list', elem_kind) for a list
     display of homogeneous literal elements. None when not a literal."""
-    if isinstance(expr, (N.StringLiteral, N.TstringLiteral)):
+    if isinstance(expr, N.StringLiteral):
+        _sl: N.StringLiteral = N._as_strlit_node(expr)
+        if _sl.is_bytes:
+            return 'w'
+        return 'p'
+    if isinstance(expr, N.TstringLiteral):
         if getattr(expr, 'is_bytes', False):
             return 'w'
         return 'p'
@@ -4019,9 +4024,13 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     # compiler, so no `ident.name in names` below ever matched, `out` stayed
     # empty and a generator whose call sites DISAGREE (funcs/22 `take_every`,
     # `g(1)` beside `g("a")`) was never refused the stack-switch path.
+    # Unpacked as `(name, annotation)`: the index read `params[_pi][0]` answered an empty
+    # string for every parameter compiled, so two parameters collapsed into ONE name
+    # (T3 `ambiguous.exit take_every names=1`, reference 2) and the conflicted `items`
+    # was never matched against the yield (funcs_22).
     names = set()
-    for _pi in range(len(params)):
-        names.add(_cm_as_str(params[_pi][0]))
+    for _pn0, _pa0 in params:
+        names.add(_cm_as_str(_pn0))
     # A `for` loop over a conflicted parameter yields that parameter's
     # ELEMENTS: `for x in xs: yield x` reads `xs` through the loop target `x`,
     # so a yield of `x` is a yield of `xs` for this rule. Without this the
@@ -7671,6 +7680,70 @@ def _list_narrowed_recursive_args(fn: N.FunctionDef) -> set:
     return out
 
 
+def _kind_text(v) -> str:
+    """A content text for one registry value (a kind str, a `('list', k)` tuple or a name)."""
+    if isinstance(v, tuple):
+        return 'T' + str(v)
+    if not v:
+        return '?'
+    return _cm_as_str(v)
+
+
+def _callsite_tables_signature() -> str:
+    """A canonical TEXT of the four call-site registries, for the fixpoint test.
+
+    The loop used to compare `{k: dict(v) ...}` structures with `==`. Compiled, that
+    compares dicts of sets of TUPLES by address, so it was never equal, the driver always
+    hit `_CALLSITE_MAX_PASSES`, and its documented "not trusted" fallback recorded EVERY
+    unannotated generator parameter as a conflict (funcs_22: `n_conflict_gens=3` where the
+    reference has 1, so no generator was refused). Keys and members are sorted so the text
+    does not depend on set order."""
+    out: str = ''
+    kn: list = sorted(_CALLSITE_PARAM_KINDS)
+    for g in kn:
+        row: dict = _CALLSITE_PARAM_KINDS[g]
+        for p in sorted(row):
+            out = out + 'K:' + _cm_as_str(g) + '.' + _cm_as_str(p) + '=' + _kind_text(row[p]) + ';'
+    cn: list = sorted(_CALLSITE_PARAM_CONFLICTS)
+    for g in cn:
+        names: set = _CALLSITE_PARAM_CONFLICTS[g]
+        for p in sorted(names):
+            out = out + 'C:' + _cm_as_str(g) + '.' + _cm_as_str(p) + ';'
+    hn: list = sorted(_CALLSITE_PARAM_HOLE_ONLY)
+    for g in hn:
+        hnames: set = _CALLSITE_PARAM_HOLE_ONLY[g]
+        for p in sorted(hnames):
+            out = out + 'H:' + _cm_as_str(g) + '.' + _cm_as_str(p) + ';'
+    pn: list = sorted(_PLAIN_CALLSITE_PARAM_KINDS)
+    for g in pn:
+        prow: dict = _PLAIN_CALLSITE_PARAM_KINDS[g]
+        for p in sorted(prow):
+            out = out + 'P:' + _cm_as_str(g) + '.' + _cm_as_str(p) + '=' + _kind_text(prow[p]) + ';'
+    return out
+
+
+def _is_list_hole_key(key: str) -> bool:
+    """`key` (from `_kind_key`) names the `('list', None)` hole; a compiled None prints as 0."""
+    return key == "T('list', None)" or key == "T('list', 0)"
+
+
+def _kind_key(k) -> str:
+    """A content key for one call-site kind, computed where the kind is FRESH (at the
+    point it is recorded). Elements read back out of a compiled `set` are boxed words:
+    `isinstance(k, tuple)` is False for them and a tuple hashes by address, so two equal
+    `('list', 'i')` observations counted twice and a `('list', None)` hole was never
+    recognised beside a concrete list kind (funcs_22 `windows.seq`: reference n=2, binary
+    n=3, so a unanimous slot looked conflicted and the generator was judged eligible)."""
+    if isinstance(k, tuple):
+        # The tuple's REPR, not `k[0]`/`k[1]`: compiled, an index read of an untyped tuple
+        # answers an empty string, so every tuple kind keyed as ':' and `('list', 'p')`
+        # merged into `('list', 'i')` (funcs_22 `take_every.items`, T9 slot_add key=:).
+        return 'T' + str(k)
+    if not k:
+        return '?'
+    return _cm_as_str(k)
+
+
 def _merge_list_holes(kinds: set) -> set:
     """Fold a `('list', None)` observation (a list of unknown element kind,
     from `_list_narrowed_recursive_args`) into a concrete `('list', k)` that
@@ -7678,15 +7751,20 @@ def _merge_list_holes(kinds: set) -> set:
     word, and the concrete element kind is the one the parameter's body is
     typed by. With no concrete list observation the `('list', None)` stays
     and the slot is refused as before."""
+    # The hole test is truthiness, not `is not None`, and the tag test is a content test
+    # (`startswith`), not `==`: compiled, a `None` element is the word 0 and `==` on two
+    # runtime strings compares addresses, so the `('list', None)` hole was never recognised,
+    # survived beside the concrete `('list', 'i')`, and the slot looked conflicted
+    # (funcs_22 `windows.seq`: reference n=2, binary n=3).
     concrete = False
     for k in kinds:
-        if isinstance(k, tuple) and k[0] == 'list' and k[1] is not None:
+        if isinstance(k, tuple) and _cm_as_str(k[0]).startswith('list') and k[1]:
             concrete = True
     if not concrete:
         return kinds
     out = set()
     for k in kinds:
-        if isinstance(k, tuple) and k[0] == 'list' and k[1] is None:
+        if isinstance(k, tuple) and _cm_as_str(k[0]).startswith('list') and not k[1]:
             continue
         out.add(k)
     return out
@@ -8342,8 +8420,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                         _has_kwargs_spread = True
                     continue
                 _ek = _argkind(a, cenv)
-                slot.setdefault(pname, set()).add(
-                    ('list', _ek) if isinstance(_ek, str) else None)
+                _slot_add(gname, slot, pname,
+                          ('list', _ek) if (_ek and not isinstance(_ek, tuple)) else None)
                 # Per-position element kind, for a covered `*that *args`
                 # spread at an inner call through a callable value.
                 _star_elem_kinds.setdefault((gname, pname), {}).setdefault(
@@ -8361,7 +8439,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     _has_kwargs_spread = True
                 continue
             if id(a) not in _forward_args[0]:
-                slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+                _slot_add(gname, slot, pname, _call_observation(a, cenv))
                 _cf = _container_facts_of(a, cenv)
                 if _cf is not None:
                     cslot.setdefault(pname, set()).add(_cf)
@@ -8395,10 +8473,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                             if _j == _star_pi:
                                 # The callee's own `*args` slot: the covered
                                 # elements ARE its elements, in list form.
-                                slot.setdefault(_pn, set()).add(
-                                    ('list', _k) if isinstance(_k, str) else None)
+                                _slot_add(gname, slot, _pn,
+                                          ('list', _k) if (_k and not isinstance(_k, tuple)) else None)
                             else:
-                                slot.setdefault(_pn, set()).add(_k)
+                                _slot_add(gname, slot, _pn, _k)
                 if not _ek_ok:
                     slot.setdefault(_pn, set()).add(None)
         elif _star_i >= 0:
@@ -8420,7 +8498,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         for pname, a in kw.items():
             if pname in by_name and _unannotated(by_name[pname]):
                 if id(a) not in _forward_args[0]:
-                    slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+                    _slot_add(gname, slot, pname, _call_observation(a, cenv))
                     _cf = _container_facts_of(a, cenv)
                     if _cf is not None:
                         cslot.setdefault(pname, set()).add(_cf)
@@ -8504,6 +8582,34 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
 
     # per callee: param name -> set of kinds seen (a None poisons the slot)
     seen: dict = {}
+    # callee|param -> {content key -> kind}: the keyed half of `seen` (see `_kind_key`).
+    kmaps: dict = {}
+
+    def _slot_add(gname: str, slot: dict, pname, kind) -> None:
+        """`slot.setdefault(pname, set()).add(kind)` with content-keyed dedupe, and a
+        `('list', None)` hole dropped while a concrete list kind is present."""
+        _gp: str = gname + '|' + _cm_as_str(pname)
+        if _gp not in kmaps:
+            kmaps[_gp] = {}
+        km: dict = kmaps[_gp]
+        key: str = _kind_key(kind)
+        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+            _t3w('T9 slot_add ' + gname + '.' + _cm_as_str(pname) + ' key=' + key
+                 + ' is_tuple=' + str(isinstance(kind, tuple)) + ' truthy=' + str(bool(kind))
+                 + ' dup=' + str(key in km) + ' n_before=' + str(len(km)))
+        if key in km:
+            return
+        km[key] = kind
+        concrete: bool = False
+        for _kk in km:
+            if _kk.startswith("T('list', ") and not _is_list_hole_key(_kk):
+                concrete = True
+        out: set = set()
+        for _kk in km:
+            if concrete and _is_list_hole_key(_kk):
+                continue
+            out.add(km[_kk])
+        slot[pname] = out
     # callee -> param -> {container C types observed at its call sites}, the
     # container half of `seen` (see `_CALLSITE_PARAM_CONTAINERS`). Filled by
     # the same `_visit_call`, resolved by the same `_classify`.
@@ -8540,6 +8646,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                    + list(_foreign_plain_params.keys())):
             seen[_n] = {}
             cseen[_n] = {}
+        kmaps.clear()
         _collect()
 
     # What the closure module currently being walked binds to THIS module's
@@ -8989,17 +9096,38 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 # into an explicit flag and a hole-free remainder, once, here.
                 has_none: bool = False
                 rest: set = set()
+                # Tuple kinds (`('list', 'i')`) are deduplicated by CONTENT here: a compiled
+                # set hashes a tuple by address, so the same kind recorded from two call sites
+                # counted twice and a unanimous slot looked conflicted (funcs_22 `windows.seq`:
+                # reference n=2, binary n=3 -> resolved=1 conflicted=1 instead of 2/0).
+                _tuple_keys: set = set()
                 for _kk in kinds:
                     if not _kk:
                         has_none = True
                     elif isinstance(_kk, tuple):
-                        rest.add(_kk)
+                        _tk_a: str = _cm_as_str(_kk[0])
+                        _tk_b: str = '?'
+                        if _kk[1]:
+                            if isinstance(_kk[1], tuple):
+                                _tk_b = '(tuple)'
+                            else:
+                                _tk_b = _cm_as_str(_kk[1])
+                        _tk: str = _tk_a + ':' + _tk_b
+                        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+                            _t3w('T9 kindkey ' + str(gname) + '.' + str(pname) + ' key=' + _tk
+                                 + ' len0=' + str(len(_tk_a)) + ' second_truthy=' + str(bool(_kk[1]))
+                                 + ' second_is_tuple=' + str(isinstance(_kk[1], tuple)))
+                        if _tk not in _tuple_keys:
+                            _tuple_keys.add(_tk)
+                            rest.add(_kk)
                     else:
                         _kks: str = _cm_as_str(_kk)
                         if len(_kks) == 0:
                             has_none = True
                         else:
                             rest.add(_kk)
+                if not has_none:
+                    kinds = rest
                 if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
                     _t3k = []
                     for _t3x in kinds:
@@ -9123,7 +9251,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
     # recorded as a conflict instead, so a yielded one is refused, the safe
     # direction. A stable pass is the only answer that is used as is.
     _CALLSITE_MAX_PASSES = 6
-    _prev_tables = None
+    _prev_sig: str = ''
     _converged = False
     for _pass in range(_CALLSITE_MAX_PASSES):
         _one_pass()
@@ -9132,16 +9260,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # this classification; recompute them against what it resolved
         _PTR_RET_KINDS.clear()
         _LIST_RET_KINDS.clear()
-        _tables = (
-            {k: dict(v) for k, v in _CALLSITE_PARAM_KINDS.items()},
-            {k: set(v) for k, v in _CALLSITE_PARAM_CONFLICTS.items()},
-            {k: set(v) for k, v in _CALLSITE_PARAM_HOLE_ONLY.items()},
-            {k: dict(v) for k, v in _PLAIN_CALLSITE_PARAM_KINDS.items()},
-        )
-        if _prev_tables is not None and _tables == _prev_tables:
+        _tables_sig: str = _callsite_tables_signature()
+        if _pass > 0 and _tables_sig == _prev_sig:
             _converged = True
             break
-        _prev_tables = _tables
+        _prev_sig = _tables_sig
     if not _converged:
         _CALLSITE_PARAM_KINDS.clear()
         _PLAIN_CALLSITE_PARAM_KINDS.clear()

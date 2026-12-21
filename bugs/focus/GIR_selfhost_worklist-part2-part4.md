@@ -1215,7 +1215,7 @@ processes never touched, waited on, killed, or built from):**
   HEAD/master, tip is an ancestor of HEAD. No NEW follow-on
   commits exist. `git log dc2381982..HEAD` on the
   compiled-output doc
-  (`bugs/focus/GIR_selfhost_compiled_output_diverges.md`) is
+  (the fresh-operand free census (commit history, 2026-12-08)) is
   empty (count 0), and `git diff dc2381982..HEAD` over
   `mojo/middle/comptime.py`, `mojo/middle/coro.py` and
   `mojo/tsolve/solve.py` is 0 lines; the same diff range

@@ -1634,7 +1634,7 @@ def test_gate_doc_refs_b11f1eed_gains_are_retargeted():
             f'the {stem} filing doc is back in the queue after its fix'
     # The unpark retargets, one per shape: parked -> hard, parked -> root,
     # and root -> hard.
-    diverges = 'GIR_selfhost_compiled_output_diverges'
+    diverges = 'the GIR self-host divergence work (doc/SELFHOST_DIVERGENCE_WORKFLOW.md)'
     assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', diverges + '.md')), \
         f'{diverges} left bugs/hard/; its work is still open, so the ' \
         f'citations should have been retargeted, not the doc deleted'

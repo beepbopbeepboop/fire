@@ -6,7 +6,7 @@ neither, so a slice temp that only the format read was dead the moment the
 cat returned -- but nothing released it, and it leaked on every evaluation.
 That is the same class as the `+` operator's fresh operands (which
 `_emit_str_cat` already frees) and the f-string parts (test_gimple's
-f-string cat), design (1) of `bugs/focus/GIR_selfhost_compiled_output_diverges.md`.
+f-string cat), design (1) of the fresh-operand free census (commit history, 2026-12-08).
 
 The `%` lowering (`emit_exprs._lower_percent_format`) now hands each piece's
 freshness to `_emit_str_cat`, using the same predicate every other consumer
