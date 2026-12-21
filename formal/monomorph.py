@@ -1150,6 +1150,61 @@ def split_variadic_params(params):
     return params, None
 
 
+def _bind_inner_pack(template_src: str, name: str, params, args):
+    """`{param: argument}` for a head whose `*pack` is not its last parameter,
+    or None when the head has no such pack.
+
+    `f[A, *types, flag: Bool = True]`: the parameters after a `*` parameter are
+    keyword-only, as they are after `*args` in a call, so the positional
+    arguments past the fixed ones all belong to the pack and only a default
+    can fill what follows it. The pack binds as a trailing one does
+    (`_variadic_binding`). A trailing pack is `split_variadic_params`' case
+    and a deduced (`//`) prefix is the completion's; neither is read here."""
+    import elaborate                               # lazy — module docstring
+    at = next((i for i, p in enumerate(params[:-1])
+               if p.startswith("*") and not p.startswith("**")), None)
+    if at is None or elaborate.deduced_param_count(template_src):
+        return None
+    if len(args) < at:
+        return None
+    bound = dict(zip(params[:at], args))
+    pack = params[at][1:]
+    bound[pack] = _variadic_binding(pack, args[at:])
+    defaults = elaborate.type_param_defaults(template_src)
+    for p in params[at + 1:]:
+        value = elaborate._default_type_arg(defaults.get(p, ""))
+        if value is None:
+            raise MonomorphError(
+                f"{name}[{', '.join(args)}] leaves `{p}` unbound: it follows "
+                f"`{params[at]}`, so only a keyword or its default can bind "
+                f"it, and its default (`{defaults.get(p, '')}`) is not a "
+                f"compile-time value this reader can prove")
+        bound[p] = value
+    return bound
+
+
+def _unstated_pack(template_src: str, params, args) -> str | None:
+    """The `*pack` this bracket leaves to be inferred from the call's own
+    arguments and that the template's code READS, or None.
+
+    `def f[R: AnyType, *types: AnyType](*args: *types)` at `f[Int](1, "a")`:
+    the omitted pack is not empty, its elements are the argument types. A body
+    that never names it is the same function whatever it is, so nothing is
+    lost by leaving it empty there. A body that does (`len(types)`) would be
+    instantiated as a different function."""
+    import elaborate                               # lazy — module docstring
+    at = next((i for i, p in enumerate(params)
+               if p.startswith("*") and not p.startswith("**")), None)
+    if at is None or len(args) > at:
+        return None
+    pack = re.escape(params[at][1:])
+    code = elaborate._code_only(template_src)
+    rest, typed = re.subn(rf"(\*\s*\w+\s*:\s*)\*\s*{pack}\b", r"\1", code)
+    if typed and re.search(rf"(?<![\w.]){pack}\b", rest):
+        return params[at]
+    return None
+
+
 def _variadic_binding(name, args):
     """The substitution text for a `*name` parameter bound to `args`.
 
@@ -1365,7 +1420,8 @@ def _expand_variadic_fn(source_text: str, fn_name: str, extras: int,
         raise MonomorphError(str(e))
 
 
-def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
+def instantiate(src: str, name: str, args, bare_inferred: bool = False,
+                variadic_extras: int | None = None) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
     `args` is the consumer's own spelling of the type arguments, in bracket
@@ -1434,7 +1490,8 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
     if _joint is not None:
         _extras, _fixed_tag, _trailing_tag = _joint
         _b_mangled, _b_concrete = instantiate(
-            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred)
+            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred,
+            variadic_extras=_extras)
         _mangled = monomorphize.mangle(
             _b_mangled, {"__variadic_arity": str(_extras)})
         _concrete = _expand_variadic_fn(
@@ -1495,9 +1552,21 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
     # its internal callers -- a source bracket's short spelling means
     # post-`//` parameters, and guessing otherwise binds the wrong
     # instantiation under the caller's name.
-    completed_targs = None
+    # `variadic_extras` is how many arguments the call passes to the value
+    # variadic, when the demand states it. Zero means a pack left to be
+    # inferred really is empty.
+    unstated = (None if variadic_extras == 0
+                else _unstated_pack(template_src, params, args))
+    if unstated is not None:
+        raise MonomorphError(
+            f"{name}[{', '.join(args)}] leaves `{unstated}` to be inferred "
+            f"from the call's arguments and `{name}` reads it, but the demand "
+            f"does not state the argument types; an empty pack would be a "
+            f"different function")
     supplied_offset = 0
-    if variadic is None and len(args) < len(params):
+    completed_targs = _bind_inner_pack(template_src, name, params, args)
+    if completed_targs is None and variadic is None \
+            and len(args) < len(params):
         _k = elaborate.deduced_param_count(template_src)
         _ded = (elaborate._deduce_prefix_from_rest(
             template_src, params, list(args), _k) if _k else None)

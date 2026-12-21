@@ -6732,6 +6732,73 @@ def test_the_census_reads_the_measured_shapes_out_of_the_corpus(_tmpdir):
           f"{sorted(set(kinds) - set(T.BUCKETS))}")
 
 
+def test_a_pack_the_bracket_omits_is_empty_or_unstated(tmpdir):
+    """`f[Int](...)` for `def f[R, *types, flag: Bool = True](*args: *types)`,
+    the shape of std's `llvm_intrinsic`.
+
+    The pack is not the last bracket parameter, so the binding came from
+    `bind_type_args` as an empty list and `monomorphize._sub_variadic` read its
+    first element: `IndexError` out of the build driver. An omitted pack binds
+    `()`, as a trailing one does, and what follows it takes its default.
+
+    It is empty only when the call passes nothing to `*args`. A body that reads
+    `types` at a call that does pass arguments is a different function, and it
+    answered 1 for `cnt[Int](1, 2, 3)` (3 in Mojo) before it was refused."""
+    import formal.monomorph as MM
+    pick = ("def pick[R: AnyType, *types: AnyType, flag: Bool = True]"
+            "(x: R, *args: *types) -> Int:\n"
+            "    if flag:\n"
+            "        return 40 + x\n"
+            "    return x\n")
+    cntf = ("def cntf[R: AnyType, *types: AnyType, flag: Bool = True]"
+            "(x: Int, *args: *types) -> Int:\n"
+            "    return x + len(types)\n")
+    cnt = ("def cnt[R: AnyType, *types: AnyType](x: Int, *args: *types)"
+           " -> Int:\n"
+           "    return x + len(types)\n")
+    _name, text = MM.instantiate(
+        cntf, "cntf", ("Int", "Bool", "Int", "__variadic_0_1_0__"))
+    check("len((Bool, Int))" in text,
+          f"arguments past the fixed ones must bind the pack: {text!r}")
+    for lib, name in ((cntf, "cntf"), (cnt, "cnt")):
+        try:
+            MM.instantiate(lib, name, ("Int", "__variadic_2_1_0__"))
+        except MM.MonomorphError as e:
+            check("to be inferred from the call's arguments" in str(e),
+                  f"{name}: refused for the wrong reason: {e}")
+        else:
+            raise TestFailure(f"{name}: a pack the call fills was "
+                              "instantiated as empty")
+    unprovable = pick.replace("flag: Bool = True", "flag: Bool = choose()")
+    try:
+        MM.instantiate(unprovable, "pick", ("Int",))
+    except MM.MonomorphError as e:
+        check("leaves `flag` unbound" in str(e), f"wrong refusal: {e}")
+    else:
+        raise TestFailure("an unprovable default after the pack was bound")
+    for arch in ARCHES:
+        for tag, lib, call, want in (
+                ("none", pick, "pick[Int](1)", 41),
+                ("some", pick, "pick[Int](1, 2, 3)", 41),
+                ("read", cntf, "cntf[Int](1)", 1),
+                ("last", cnt, "cnt[Int](1)", 1)):
+            fresh_cas()
+            fn = call.split("[")[0]
+            run_pair_case(tmpdir, arch, f"mm_omitted_pack_{tag}", lib,
+                          f"from packlib import {fn}\n\n"
+                          f"def main():\n    print({call})\n",
+                          f"def main():\n    print({want})\n",
+                          libname="packlib.mojo")
+        fresh_cas()
+        said = run_pair_case(tmpdir, arch, "mm_omitted_pack_filled", cnt,
+                             "from packlib import cnt\n\n"
+                             "def main():\n    print(cnt[Int](1, 2, 3))\n",
+                             "", expect_ok=False, libname="packlib.mojo")
+        check("Traceback" not in said and "GENERIC template (cnt)" in said,
+              f"[{arch}] a filled pack read by the body was not refused: "
+              f"{said[-300:]}")
+
+
 def test_a_variadic_bracket_parameter_takes_the_extra_arguments(tmpdir):
     """`*values: T` is one declaration with an ARITY, and it was read as one
     NAME — so a use site written the way the stdlib writes it was refused for
@@ -7702,6 +7769,8 @@ TESTS = [
      test_the_census_reads_the_measured_shapes_out_of_the_corpus),
     ("the census does not count this worktree's scratch",
      test_the_census_does_not_count_this_worktrees_scratch),
+    ("a pack the bracket omits is empty or unstated",
+     test_a_pack_the_bracket_omits_is_empty_or_unstated),
     ("a variadic bracket parameter takes the extra arguments",
      test_a_variadic_bracket_parameter_takes_the_extra_arguments),
     ("a one-field struct from an imported bare call reads through its field",
