@@ -7019,6 +7019,26 @@ _PV_REFS = 1       # a struct pointer, str, list, dict, set, bytes, ...
 _PV_SCALAR = 2     # an int, float or bool
 _PV_UNKNOWN = 4    # an argument whose kind nothing here proves
 _PV_SEP = '\x1f'
+
+
+# The four constants above as FUNCTIONS: a module-level int / str is not reliably readable in
+# the self-hosted compiler, so `bits == _PV_REFS` never held there and `param_value_class`
+# answered 'unknown' for every parameter (classes_12: `Node.next`'s `=None` parameter lost its
+# refs-only evidence).
+def _pv_refs() -> int:
+    return 1
+
+
+def _pv_scalar() -> int:
+    return 2
+
+
+def _pv_unknown() -> int:
+    return 4
+
+
+def _pv_sep() -> str:
+    return '\x1f'
 # Builtins whose RESULT is always a number or bool, whatever the argument is.
 # `value_class_of` uses these so `return len(xs)` beside `return None` proves
 # the scalar half of the slot (GIR stage 5c's "next, in order" item 1).
@@ -7058,7 +7078,7 @@ _PV_REF_CALLS = frozenset({
 
 def param_value_key(func_name, param_name) -> str:
     """The flat key of one parameter in `gen._param_value_obs`."""
-    return _as_str(func_name) + _PV_SEP + _as_str(param_name)
+    return _as_str(func_name) + _pv_sep() + _as_str(param_name)
 
 
 def param_value_class(gen, func_name, param_name) -> str:
@@ -7081,14 +7101,17 @@ def param_value_class(gen, func_name, param_name) -> str:
     bits: int = 0
     if _pvk in obs:
         bits = _as_int(obs[_pvk])
-    if bits == _PV_REFS:
+    if os.environ.get('GIR_TRACE_T9') and 'Node' in _as_str(func_name):  # TEMP-TRACE
+        _t6w('T9 pvc key=' + _as_str(func_name) + '/' + _as_str(param_name) + ' n_obs=' + str(len(obs))
+             + ' in=' + str(_pvk in obs) + ' bits=' + str(bits) + ' refs=' + str(_pv_refs()))
+    if bits == _pv_refs():
         return 'refs'
-    if bits == _PV_SCALAR:
+    if bits == _pv_scalar():
         return 'scalar'
     # BOTH kinds at the call sites (`push(1)` and `push("x")`): the slot is
     # the DynWord/box, not "no evidence". Rule 3's silence is for a parameter
     # with NO informative argument, which is the `_PV_UNKNOWN`-only case below.
-    if (bits & _PV_REFS) and (bits & _PV_SCALAR):
+    if (bits & _pv_refs()) and (bits & _pv_scalar()):
         return 'mixed'
     return 'unknown'
 
@@ -7534,13 +7557,16 @@ def member_may_be_none_box(gen, field_name) -> bool:
         if _sn_s in _field_maps and _fname not in (_field_maps.get(_sn_s) or {}):
             continue
         _code = struct_member_none_store(gen, _sst, _fname)
+        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+            _t6w('T8 may_box field=' + _fname + ' struct=' + _sn_s + ' code=' + str(_code))
         if _code == 2:
             # A `=None`-parameter store writes the box bits themselves,
             # whatever this field's non-None value class: qualifies
             # outright (see struct_member_none_store).
             return True
         if _code == 1:
-            if field_value_class(gen, _sn_s, _fname, 0) == 'refs':
+            _fvc_mb: str = _as_str(field_value_class(gen, _sn_s, _fname, 0))
+            if _fvc_mb == 'refs':
                 _saw_refs = True
             else:
                 _ans = True
@@ -7589,27 +7615,39 @@ def member_word_none_param_obs(gen, field_name) -> bool:
         for _m in (getattr(_sst, 'methods', None) or []):
             _found: list = []
             _self_field_stores(getattr(_m, 'body', []), _found)
-            for _f, _v in _found:
-                if _as_str(_f) != _fname:
+            # Indexed reads, never `for _f, _v in _found`: a tuple-unpack loop
+            # target is boxed in the compiled compiler (the same shape
+            # `struct_member_none_store` reads; classes_12 dispatch reads lost
+            # their refs-none mark through it).
+            for _fi in range(len(_found)):
+                if _as_str(_found[_fi][0]) != _fname:
                     continue
-                if not (isinstance(_v, gimple_ctypes.IdentExpr)
-                        and param_default_is_none(_m, _as_str(_v.name))):
+                _v = _found[_fi][1]
+                _is_param: bool = (isinstance(_v, gimple_ctypes.IdentExpr)
+                                   and param_default_is_none(_m, _as_str(_v.name)))
+                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+                    _t6w('T8 word_param_obs field=' + _fname + ' struct=' + _sn_s
+                         + ' m=' + _as_str(_m.name) + ' is_param=' + str(_is_param))
+                if not _is_param:
                     continue
                 _ckey = _sn_s + '_' + _as_str(_m.name)
-                if param_value_class(gen, _ckey, _as_str(_v.name)) == 'refs':
+                _pvc: str = _as_str(param_value_class(gen, _ckey, _as_str(_v.name)))
+                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+                    _t6w('T8 word_param_obs pvc=' + _pvc)
+                if _pvc == 'refs':
                     return True
     return False
 
 
 def _pv_bits(cls) -> int:
     if cls == 'refs':
-        return _PV_REFS
+        return _pv_refs()
     if cls == 'scalar':
-        return _PV_SCALAR
+        return _pv_scalar()
     if cls == 'mixed':
-        return _PV_REFS | _PV_SCALAR
+        return _pv_refs() | _pv_scalar()
     if cls == 'unknown':
-        return _PV_UNKNOWN
+        return _pv_unknown()
     return 0
 
 
@@ -8009,7 +8047,7 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
                 # receive anything, which is "no informative evidence".
                 for n in names:
                     if n not in _ann:
-                        _pv_note(table, callee, n, _PV_UNKNOWN)
+                        _pv_note(table, callee, n, _pv_unknown())
                 continue
             for i in range(len(call.args)):
                 if i >= len(names):
@@ -8018,6 +8056,9 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
                 if names[i] in _ann:
                     continue
                 cls = value_class_of(gen, call.args[i], caller_name, caller_struct, 0)
+                if os.environ.get('GIR_TRACE_T9') and 'Node' in _as_str(callee):  # TEMP-TRACE
+                    _t6w('T9 callsite callee=' + _as_str(callee) + ' caller=' + caller_name + ' i=' + str(i)
+                         + ' p=' + _as_str(names[i]) + ' cls=' + _as_str(cls) + ' bits=' + str(_pv_bits(cls)))
                 _pv_note(table, callee, names[i], _pv_bits(cls))
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
@@ -8179,10 +8220,22 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
         prev = gen._param_value_obs
         same = len(table) == len(prev)
         if same:
+            # Presence test + typed int reads, never `prev.get(key) != table[key]`: a
+            # `.get` miss / untyped value compare is a boxed word in the compiled
+            # compiler, and the fixed point stopped a round early there (classes_12:
+            # the first round's `unknown` bit survived into the final table).
             for key in table:
-                if prev.get(key) != table[key]:
+                if key not in prev:
                     same = False
                     break
+                _pa: int = _as_int(prev[key])
+                _pb: int = _as_int(table[key])
+                if _pa != _pb:
+                    same = False
+                    break
+        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+            _t6w('T9 round=' + str(_round) + ' n_table=' + str(len(table)) + ' n_prev=' + str(len(prev))
+                 + ' same=' + str(same))
         gen._param_value_obs = table
         if same:
             break
@@ -8219,9 +8272,9 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
                 _bits = 0
                 for _kind in _ks:
                     if _kind == 'p' or _kind == 'w':
-                        _bits = _bits | _PV_REFS
+                        _bits = _bits | _pv_refs()
                     elif _kind == 'i' or _kind == 'b' or _kind == 'd':
-                        _bits = _bits | _PV_SCALAR
+                        _bits = _bits | _pv_scalar()
                 if _bits:
                     _pk = param_value_key(_k, _pn)
                     _pub_tbl[_pk] = _as_int(_pub_tbl.get(_pk, 0)) | _bits
@@ -8396,7 +8449,7 @@ def collect_mixed_field_param_names(gen, all_structs) -> dict:
     # `'unknown'`), it is evidence of more than one kind.
     _pobs = _as_dict(getattr(gen, '_param_value_obs', None) or {})
     for _pk in _pobs:
-        if (_as_int(_pobs[_pk]) & _PV_REFS) and (_as_int(_pobs[_pk]) & _PV_SCALAR):
+        if (_as_int(_pobs[_pk]) & _pv_refs()) and (_as_int(_pobs[_pk]) & _pv_scalar()):
             out[_as_str(_pk)] = 1
     _do_fields = len(own) > 0 and len(_pobs) > 0
     for st in all_structs or []:
@@ -8441,7 +8494,7 @@ def collect_mixed_field_param_names(gen, all_structs) -> dict:
                     continue
                 if _as_str(param_value_class(gen, ckey, vn)) != 'scalar':
                     continue
-                out[ckey + _PV_SEP + vn] = 1
+                out[ckey + _pv_sep() + vn] = 1
     # Literal-kind evidence from every method call site (`push(None)`,
     # `push(False)`): the argument must be boxed by its kind even when the
     # parameter's non-None values are one scalar kind, or the callee cannot
@@ -8464,7 +8517,7 @@ def param_none_literal_names(gen, callee_key) -> set:
     parameter's own non-None class is `'scalar'` (that classification
     deliberately ignores `None` arguments)."""
     tbl = _as_dict(getattr(gen, '_pv_param_none_literal', None) or {})
-    pre = _as_str(callee_key) + _PV_SEP
+    pre = _as_str(callee_key) + _pv_sep()
     got: set = set()
     for k in tbl:
         _k = _as_str(k)
@@ -8478,7 +8531,7 @@ def param_mixed_field_names(gen, callee_key) -> set:
     parameters of `callee_key` stored into a mixed field, as a fresh set (the
     stored flat dict is never handed out, so no caller can mutate it)."""
     tbl = _as_dict(getattr(gen, '_param_mixed_field_names', None) or {})
-    pre = _as_str(callee_key) + _PV_SEP
+    pre = _as_str(callee_key) + _pv_sep()
     got: set = set()
     for k in tbl:
         _k = _as_str(k)
@@ -8494,7 +8547,7 @@ def param_bigint_names(gen, callee_key) -> set:
     them may-be-box so an ordering comparison dispatches on the box instead
     of comparing its limb-vector pointer as an integer."""
     tbl = _as_dict(getattr(gen, '_pv_param_bigint_obs', None) or {})
-    pre = _as_str(callee_key) + _PV_SEP
+    pre = _as_str(callee_key) + _pv_sep()
     got: set = set()
     for k in tbl:
         _k = _as_str(k)
