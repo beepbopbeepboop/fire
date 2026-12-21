@@ -1006,6 +1006,18 @@ def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
     return solver
 
 
+def _solver_container_kind(kind: str) -> bool:
+    """A solver kind whose C type is a container pointer (`MojoList *` / `MojoDict *` / `MojoSet *`).
+    Not adopted for a LOCAL: the adoption names the pointer only, so the element/value types the
+    backend tracks beside the name are not there, and a `for` over the adopted local reads every
+    element through the int accessor -- `_infer_param_types`'s `_evidence_fields = _struct_evidence_list`
+    adopted `MojoList *`, `_f0 not in sfields` then compared a pointer, and the self-hosted binary typed
+    `lambda it: it.name`'s parameter `int64_t` where the reference says `Item *`. A tuple is the same
+    (its slots are boxed per slot), as S4 already decides for a parameter."""
+    return (_str_eq(kind, 'tuple') or _str_eq(kind, 'list') or _str_eq(kind, 'dict')
+            or _str_eq(kind, 'set'))
+
+
 def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) -> dict:
     """The S6 decision for the unannotated locals of `func`: `types` (the backend's inferred
     local ctypes) with every local it boxed to `int64_t` replaced by the solver's pointer ctype
@@ -1064,7 +1076,7 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
         solver = _as_str(sol.local_ctype(gen, apath, key, ln))
         if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
             continue
-        if _str_eq(_as_str(sol.local_kind(apath, key, ln)), 'tuple'):
+        if _solver_container_kind(_as_str(sol.local_kind(apath, key, ln))):
             continue
         out[ln] = solver
         _lk = 'adopted-local:' + apath + ':' + key + ':' + ln
@@ -1122,7 +1134,7 @@ def _solver_loop_target_ctype(gen, varname: str) -> str:
     solver = _as_str(sol.local_ctype(gen, apath, key, vn))
     if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
         return ''
-    if _str_eq(_as_str(sol.local_kind(apath, key, vn)), 'tuple'):
+    if _solver_container_kind(_as_str(sol.local_kind(apath, key, vn))):
         return ''
     _lk = 'adopted-loop:' + apath + ':' + key + ':' + vn
     if _lk not in gen._tsolve_logged:

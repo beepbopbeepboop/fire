@@ -1973,7 +1973,8 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             return {'x': self.answer, 'y': 'double', 'a': 'MojoList *'}[local]
         tuple_locals = ()
         def local_kind(self, path, name, local):
-            return 'tuple' if local in self.tuple_locals else ''
+            return self.kinds.get(local, 'tuple' if local in self.tuple_locals else '')
+        kinds = {}
 
     class _Gen:
         def __init__(self, sol):
@@ -2019,6 +2020,20 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         # `a` is a parameter (never a local), `y`'s answer is a double (not adopted), `z` is unknown to the solver.
         self.assertEqual(got, {'a': 'int64_t', 'x': 'Node *', 'y': 'int64_t', 'z': 'int64_t'})
         self.assertEqual(ledger, ['adopted-local f:x solver=Node * measured=int64_t'])
+
+    def test_container_kind_local_keeps_the_word(self):
+        from mojo.middle import funcs_shared
+        for kind in ('list', 'dict', 'set', 'tuple'):
+            gen = self._Gen(self._Sol('Node *'))
+            gen._tsolve.kinds = {'x': kind}
+            got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                             lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+            self.assertEqual(got['x'], 'int64_t', kind)
+        gen = self._Gen(self._Sol('Node *'))
+        gen._tsolve.kinds = {'x': 'struct'}
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got['x'], 'Node *')
 
     def test_tuple_kind_local_keeps_the_word(self):
         # A runtime tuple lowers to `MojoList *`, but declaring the local that pointer changes its
@@ -2352,7 +2367,8 @@ class AdoptLoopLocals(unittest.TestCase):
         tuple_locals = ()
 
         def local_kind(self, path, name, local):
-            return 'tuple' if local in self.tuple_locals else ''
+            return self.kinds.get(local, 'tuple' if local in self.tuple_locals else '')
+        kinds = {}
 
         def path_of(self, name):
             return ''
