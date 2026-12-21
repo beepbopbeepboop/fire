@@ -4527,6 +4527,7 @@ def test_a_source_derived_answer_is_made_once_per_source_and_never_shared(tmpdir
       * the value handed back is a FRESH container every call, so a caller that
         mutates what it got cannot reach into the next caller's answer.
     """
+    from formal import build as FB
     from formal import monomorph as MM
     import reflect
 
@@ -4574,24 +4575,26 @@ def test_a_source_derived_answer_is_made_once_per_source_and_never_shared(tmpdir
           f"a caller mutating the list it got back reached into the cached "
           f"answer: {MM.template_names(lib)}")
 
+    # The PARSE is what is counted, not `_consumer_statements`: that is the
+    # memo in front of it, and every reader of a source goes through it.
     parsed = {"n": 0}
-    real_statements = MM._consumer_statements
+    real_parse = FB.parse_module
 
-    def counted_statements(src):
+    def counted_parse(*args, **kwargs):
         parsed["n"] += 1
-        return real_statements(src)
+        return real_parse(*args, **kwargs)
 
     prog = ("def main():\n"
             "    var a = Pair[Int]()\n"
             "    var b = Pair[Float64]()\n")
     other_prog = ("def main():\n"
                   "    var c = Box[Bool]()\n")
-    MM._consumer_statements = counted_statements
+    FB.parse_module = counted_parse
     try:
         found = [MM.all_instantiation_calls(prog) for _ in range(5)]
         other_found = [MM.all_instantiation_calls(other_prog) for _ in range(3)]
     finally:
-        MM._consumer_statements = real_statements
+        FB.parse_module = real_parse
     check(parsed["n"] == 2,
           f"the consumer source was parsed {parsed['n']} times for eight asks "
           f"over two sources; `formal/imports.py::instantiation_demands` asks "
@@ -7495,6 +7498,190 @@ def test_every_run_is_cpu_bounded(tmpdir):
           f"run through exec_budget.run_captured")
 
 
+def _counting(owner, name, counts):
+    """Wrap `owner.name` to count its calls; returns the undo."""
+    real = getattr(owner, name)
+
+    def counted(*args, **kwargs):
+        counts[name] = counts.get(name, 0) + 1
+        return real(*args, **kwargs)
+    setattr(owner, name, counted)
+
+    def undo():
+        setattr(owner, name, real)
+    return undo
+
+
+DEMAND_COST_CONSUMER = """\
+from hub0 import sink
+
+struct Mine:
+    var v: Int
+    def __init__(out self, v: Int):
+        self.v = v
+
+struct Host:
+    var n: Int
+    def bump(self, w: Mine) -> Int:
+        return sink0(w)
+
+def first(a: Int) -> Int:
+    var m = Mine(a)
+    return sink0(m) + pick1(a) + Box2[Int](a).v
+
+def second(b: Float64, w: Mine) -> Int:
+    return pick0(b) + pick0(1, 2) + sink0(w)
+"""
+
+
+def _demand_cost_module(i):
+    """One module declaring every shape a demand reader looks for."""
+    return (f"trait Has{i}:\n    def get(self) -> Int: ...\n\n"
+            f"struct Box{i}[T: AnyType]:\n    var v: Int\n\n"
+            f"def pick{i}[T: AnyType](x: T) -> Int:\n    return {i}\n\n"
+            f"def show{i}[T: Has{i}](x: T) -> Int:\n    return x.get()\n\n"
+            f"def many{i}(a: Int, *rest: Int) -> Int:\n    return a\n\n"
+            f"def sink{i}(x: Some[Has{i}]) -> Int:\n    return {i}\n")
+
+
+def test_a_demand_reader_walks_its_consumer_once_not_once_per_module(tmpdir):
+    """The cost of a demand set is a SUM over the closure and not a product.
+
+    Every demand reader is asked once per module of a re-export closure, and
+    each used to walk the whole consumer again on every ask, which put 59 of
+    the stdlib files a sweep had reached on 2026-12-21 past its 300 s bound.
+    The counts are the claim: asking about forty modules walks this consumer
+    exactly as often as asking about one does.
+    """
+    from formal import model as M
+    from formal import monomorph as MM
+    counts_by_size = {}
+    for size in (1, 40):
+        MM._DERIVED.clear()
+        counts: dict = {}
+        undo = [_counting(MM, n, counts) for n in (
+            "_scoped_node_walks", "_existential_units",
+            "_declared_types_in_scope", "_enclosing_template_params",
+            "_constructor_inits", "annotated_construction_demands",
+            "local_defining_names")]
+        undo.append(_counting(M, "collect_module_symbols", counts))
+        try:
+            for i in range(size):
+                src = _demand_cost_module(i)
+                names = MM.demandable_template_names(src)
+                MM.inferred_demands_for(DEMAND_COST_CONSUMER, src, names)
+                MM.value_demands_for(DEMAND_COST_CONSUMER, src, names)
+                MM.variadic_demands(DEMAND_COST_CONSUMER,
+                                    MM.variadic_arities(src))
+                MM.joint_variadic_demands(DEMAND_COST_CONSUMER, src, names)
+                MM.existential_witness_demands(DEMAND_COST_CONSUMER, src)
+                MM.existential_method_witness_demands(
+                    DEMAND_COST_CONSUMER, src)
+                MM.trait_bound_demands(DEMAND_COST_CONSUMER, src)
+                MM.function_valued_demands(DEMAND_COST_CONSUMER, src)
+        finally:
+            for u in undo:
+                u()
+        counts_by_size[size] = counts
+    for name, n in counts_by_size[40].items():
+        # `pick1` and `Box2` are only declared once their module is in the
+        # closure, so a scope nothing asked about at size 1 may be read at 40;
+        # the bound is the consumer's own scopes (three functions, one method,
+        # module level), never the module count.
+        check(n <= counts_by_size[1].get(name, 0) + 5,
+              f"{name} ran {n} times over forty modules against "
+              f"{counts_by_size[1].get(name, 0)} over one: the consumer is "
+              f"being re-walked per module again")
+
+
+def test_indexed_demands_are_found_in_walk_order(tmpdir):
+    """The call-site index answers in the order the walk it replaced did.
+
+    `imported_instantiations` keeps the first owner it meets, so the order of a
+    demand table is part of its answer."""
+    from formal import monomorph as MM
+    lib = ("def zed[T: AnyType](x: T) -> Int:\n    return 1\n\n"
+           "def abc[T: AnyType](x: T) -> Int:\n    return 2\n")
+    prog = ("from lib import zed, abc\n"
+            "def main(a: Int, b: Float64) -> Int:\n"
+            "    return zed(b) + abc(a) + zed(a) + abc(b) + zed(b)\n")
+    got = MM.inferred_demands_for(prog, lib, ["abc", "zed"])
+    check(list(got.items()) == [("zed", [("Float64",), ("Int",)]),
+                                ("abc", [("Int",), ("Float64",)])],
+          f"the demands came back out of walk order: {got}")
+
+
+def test_a_module_reached_by_two_imports_is_asked_once(tmpdir):
+    """Imports that reach the same modules share the answers.
+
+    Eight packages re-exporting one leaf: the leaf is asked about once, and the
+    rewrite table is the one a single import of it produces."""
+    from formal import imports as I
+    from formal import monomorph as MM
+    root = os.path.join(tmpdir, "shared_leaf")
+    os.makedirs(root)
+    hubs = [f"hub{i}" for i in range(8)]
+    files = {f"{h}.mojo": "from leaf import pick, Box\n" for h in hubs}
+    files["leaf.mojo"] = ("struct Box[T: AnyType]:\n    var v: Int\n\n"
+                          "def pick[T: AnyType](x: T) -> Int:\n"
+                          "    return 1\n")
+    files["main.mojo"] = ("def main(n: Int) -> Int:\n"
+                          "    return pick(n) + Box[Int](n).v\n")
+    write_tree(root, files)
+    with open(os.path.join(root, "main.mojo")) as f:
+        consumer = f.read()
+    paths = [os.path.join(root, f"{h}.mojo") for h in hubs]
+    counts: dict = {}
+    undo = _counting(MM, "inferred_demands_for", counts)
+    try:
+        many, _decls = I._demap_for_consumer_text(consumer, paths,
+                                                  project_root=root)
+    finally:
+        undo()
+    check(counts.get("inferred_demands_for", 0) == 1,
+          f"the one module that declares a template was asked about {counts} "
+          f"times, once per route to it")
+    one, _decls = I._demap_for_consumer_text(consumer, paths[:1],
+                                             project_root=root)
+    check(many == one and set(many) == {("pick", ("Int",)),
+                                        ("Box", ("Int",))},
+          f"eight routes to one leaf answered {many}, one route {one}")
+
+
+def test_a_refused_instantiation_is_refused_again_from_the_memo(tmpdir):
+    """`instantiate` is memoised with its refusals, and a refusal still raises."""
+    from formal import monomorph as MM
+    lib = "def widen[n: Int](x: Int) -> Int:\n    return x + n\n"
+    said = []
+    for _ in range(2):
+        try:
+            MM.instantiate(lib, "widen", ("3",))
+        except MM.MonomorphError as e:
+            said.append(str(e))
+    check(len(said) == 2 and said[0] == said[1],
+          f"the second ask did not repeat the refusal: {said}")
+    mangled, body = MM.instantiate(lib, "widen", ("3",), bare_inferred=True)
+    check("x + 3" in body,
+          f"the bare-inferred ask read the bracketed ask's refusal: {body}")
+
+
+def test_extract_fn_sources_reads_the_header_index(tmpdir):
+    """Every same-named block, indented ones included, and a nested same-named
+    definition stays inside the block that contains it."""
+    import elaborate
+    src = ("struct S:\n    def f(self) -> Int:\n        return 1\n\n"
+           "def f[T: AnyType](\n    x: T\n) -> Int:\n"
+           "    def f(y: Int) -> Int:\n        return y\n"
+           "    return f(2)\n\n"
+           "def ff(x: Int) -> Int:\n    return x\n")
+    got = elaborate.extract_fn_sources(src, "f")
+    check(len(got) == 2 and got[0].startswith("    def f(self)")
+          and got[1].startswith("def f[T") and "return f(2)" in got[1],
+          f"the blocks read out are not the two outer ones: {got}")
+    check(elaborate.extract_fn_sources(src, "absent") == [],
+          "a name nothing declares has no source")
+
+
 TESTS = [
     ("every child run is CPU-bounded, not wall-clock",
      test_every_run_is_cpu_bounded),
@@ -7710,6 +7897,16 @@ TESTS = [
      test_a_one_field_struct_from_a_module_qualified_call_reads_through_its_field),
     ("a module called through its `import … as` alias loweres to that module",
      test_a_module_called_through_its_import_alias_loweres_to_that_module),
+    ("a demand reader walks its consumer once, not once per module",
+     test_a_demand_reader_walks_its_consumer_once_not_once_per_module),
+    ("indexed demands are found in walk order",
+     test_indexed_demands_are_found_in_walk_order),
+    ("a module reached by two imports is asked once",
+     test_a_module_reached_by_two_imports_is_asked_once),
+    ("a refused instantiation is refused again from the memo",
+     test_a_refused_instantiation_is_refused_again_from_the_memo),
+    ("extract_fn_sources reads the header index",
+     test_extract_fn_sources_reads_the_header_index),
 ]
 
 EXPECTED_FAILURES: dict = {}

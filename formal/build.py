@@ -2238,10 +2238,12 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # instantiation the importer's demap binds.  `library_free_edges`
         # below reads `demands` alone, as it always has.
         demands_bare = {}
+        _visited = set()
         for mod, path in resolved:
             dep_demands, dep_bare = _instantiation_demands_with_provenance(
                     path, module_source_text(source_path),
-                    project_root=source_path, closure=closure)
+                    project_root=source_path, closure=closure,
+                    visited=_visited)
             for other, wanted in dep_demands.items():
                 merged = dict(demands.get(other) or {})
                 for tmpl, args in wanted.items():
@@ -2266,11 +2268,12 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                                     _merge_demand_tables,
                                     _own_nested_instantiated_texts)
         _nested_texts = _own_nested_instantiated_texts(source_path)
-        for _mod, path in resolved:
-            for _text in _nested_texts:
+        for _text in _nested_texts:
+            _visited = set()
+            for _mod, path in resolved:
                 dep_demands, dep_bare = _instantiation_demands_with_provenance(
                         path, _text, project_root=source_path,
-                        closure=closure)
+                        closure=closure, visited=_visited)
                 _merge_demand_tables(demands, dep_demands)
                 _merge_demand_tables(demands_bare, dep_bare)
         # The existential-witness demands this program states on its imports

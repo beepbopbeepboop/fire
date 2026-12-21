@@ -252,9 +252,8 @@ def _fn_template_defs_of(src: str) -> tuple:
     returns them: measured on `std/builtin/_format_float.mojo`, only
     `FP` — `_write_float` is `private`).  One parse per source text
     through the same memo as every other derived answer."""
-    from formal.build import parse_module
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     return tuple(sorted({st.name for st in stmts
@@ -334,11 +333,10 @@ def _template_names_of(src: str) -> tuple:
 
 def _declaration_facts_of(src: str) -> tuple:
     """`((variadic (name, fixed params), …), (struct name, …))` from ONE parse."""
-    from formal.build import parse_module
     variadics: dict = {}
     structs: set = set()
     try:
-        for st in parse_module(src):
+        for st in _consumer_statements(src):
             if isinstance(st, F.StructDef):
                 structs.add(st.name)
             elif isinstance(st, F.FunctionDef):
@@ -397,31 +395,25 @@ def variadic_demands(consumer_src: str, arities: dict, skip=()) -> dict:
     names the caller's own unit compiles — a call to those is answered by the
     local-specialization machinery, exactly as `demands` skips `own`.
 
-    The parse of `consumer_src` is `_consumer_statements`, so a caller that
-    already asked `all_instantiation_calls` about the same text pays nothing for
-    this walk.  Before this helper existed each caller re-parsed the consumer
-    per module of the closure and re-implemented the arity scan.
+    The calls come out of `_consumer_facts`' index, so asking about the next
+    module of a closure is a lookup of that module's names and not a walk of the
+    consumer.  Before this helper existed each caller re-parsed the consumer per
+    module of the closure and re-implemented the arity scan.
     """
     wanted = {n for n in (arities or ()) if n} - set(skip or ())
     if not wanted:
         return {}
-    from formal import model as M                  # lazy — cycle
     out: dict = {}
-    for st in _consumer_statements(consumer_src):
-        for node in M.iter_nodes(st):
-            if not isinstance(node, F.CallExpr):
-                continue
-            func = getattr(node, "func", None)
-            if not isinstance(func, F.IdentExpr) or func.name not in wanted:
-                continue
-            fixed = arities[func.name]
-            extras = len(getattr(node, "args", None) or []) - fixed
-            if extras < 0:
-                continue
-            arity_args = (f"__variadic_{extras}_{fixed}__",)
-            got = out.setdefault(func.name, [])
-            if arity_args not in got:
-                got.append(arity_args)
+    for _seq, node in _consumer_facts(consumer_src).bare_calls(wanted):
+        name = node.func.name
+        fixed = arities[name]
+        extras = len(getattr(node, "args", None) or []) - fixed
+        if extras < 0:
+            continue
+        arity_args = (f"__variadic_{extras}_{fixed}__",)
+        got = out.setdefault(name, [])
+        if arity_args not in got:
+            got.append(arity_args)
     return out
 
 
@@ -463,63 +455,48 @@ def joint_variadic_demands(consumer_src: str, module_src: str, templates,
                if n in wanted}
     if not arities:
         return {}
-    from formal import model as M                  # lazy — cycle
-    from formal.build import _names_bound_in       # lazy — cycle
-    stmts = _consumer_statements(consumer_src)
-    defining = local_defining_names(stmts)
-    syms = M.collect_module_symbols(stmts) or {}
-    module_level = {name for name, sym in syms.items()
-                    if not (getattr(sym, "site", None) == "comptime"
-                            and getattr(sym, "literal", None) is None)}
+    facts = _consumer_facts(consumer_src)
+    defining = facts.defining_names()
     trailing_by_name: dict = {}
     seen: set = set()
     out: dict = {}
-    for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
-        values = _names_bound_in(enclosing) if in_fn else module_level
+    for _seq, enclosing, in_fn, node in facts.scoped_bracketed_calls(arities):
+        base = _callee_base(node)
+        base = defining.get(base, base)
         # The display-scope guard (round 9, W2-d), as in the bracket
         # derive: a display element naming this scope's own template
         # parameter states no closed demand from generic source.
-        display_scope = _enclosing_template_params(
-            stmts, enclosing, consumer_src) if in_fn else set()
-        for node in scope_nodes:
-            if not isinstance(node, F.CallExpr):
-                continue
-            base = _callee_base(node)
-            if base is None:
-                continue
-            base = defining.get(base, base)
-            if base not in arities:
-                continue
-            bracket_args = tuple(_bracket_all_args(
-                node.func, values, display_scope))
-            if not bracket_args:
-                continue
-            if base not in trailing_by_name:
-                trailing_by_name[base] = variadic_trailing_params(
-                    module_src, base)
-            trailing = trailing_by_name[base]
-            kw_names = [kw[0] for kw in (getattr(node, "kwargs", None) or [])
-                        if isinstance(kw, (list, tuple)) and len(kw) >= 2]
-            if any(k not in trailing for k in kw_names):
-                continue
-            trailing_kw = sum(1 for k in kw_names if k in trailing)
-            extras = len(getattr(node, "args", None) or []) \
-                - arities[base] - (len(trailing) - trailing_kw)
-            if extras < 0:
-                continue
-            tag = (f"__variadic_{extras}_{arities[base]}"
-                   f"_{len(trailing)}__")
-            joint = bracket_args + (tag,)
-            if (base, joint) in seen:
-                continue
-            seen.add((base, joint))
-            try:
-                instantiate(module_src, base, joint)
-            except MonomorphError:
-                continue
-            got = out.setdefault(base, [])
-            if joint not in got:
-                got.append(joint)
+        bracket_args = tuple(_bracket_all_args(
+            node.func, facts.scope_values(enclosing, in_fn),
+            facts.template_params(enclosing) if in_fn else set()))
+        if not bracket_args:
+            continue
+        if base not in trailing_by_name:
+            trailing_by_name[base] = variadic_trailing_params(
+                module_src, base)
+        trailing = trailing_by_name[base]
+        kw_names = [kw[0] for kw in (getattr(node, "kwargs", None) or [])
+                    if isinstance(kw, (list, tuple)) and len(kw) >= 2]
+        if any(k not in trailing for k in kw_names):
+            continue
+        trailing_kw = sum(1 for k in kw_names if k in trailing)
+        extras = len(getattr(node, "args", None) or []) \
+            - arities[base] - (len(trailing) - trailing_kw)
+        if extras < 0:
+            continue
+        tag = (f"__variadic_{extras}_{arities[base]}"
+               f"_{len(trailing)}__")
+        joint = bracket_args + (tag,)
+        if (base, joint) in seen:
+            continue
+        seen.add((base, joint))
+        try:
+            instantiate(module_src, base, joint)
+        except MonomorphError:
+            continue
+        got = out.setdefault(base, [])
+        if joint not in got:
+            got.append(joint)
     return out
 
 
@@ -1366,6 +1343,32 @@ def _expand_variadic_fn(source_text: str, fn_name: str, extras: int,
 
 
 def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
+    """`_instantiate(src, name, args, bare_inferred)`, once per question.
+
+    An instantiation is a function of the declaring module's TEXT, the name, the
+    argument spellings and the provenance, and it is the ADMISSION TEST every
+    demand reader asks — so one (consumer, module) pair asks it once per route
+    the module is reached by, and each ask re-parsed the module's traits for the
+    conformance check.  A refusal is an answer too, and the commoner one here,
+    so it is stored as its sentence and raised afresh each time (a stored
+    exception would accumulate the traceback of every caller that met it).
+    """
+    args = tuple(str(a) for a in args)
+
+    def compute():
+        try:
+            return True, _instantiate(src, name, args, bare_inferred)
+        except MonomorphError as e:
+            return False, str(e)
+
+    ok, answer = _derived_from_source(
+        "instantiate", src, compute, subkey=(name, args, bool(bare_inferred)))
+    if not ok:
+        raise MonomorphError(answer)
+    return answer
+
+
+def _instantiate(src: str, name: str, args, bare_inferred: bool) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
     `args` is the consumer's own spelling of the type arguments, in bracket
@@ -1910,34 +1913,24 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
     bound are documented above `_DERIVED`).
     """
     def derive():
-        from formal import model as M                  # lazy — cycle
-        from formal.build import _names_bound_in       # lazy — cycle
-        stmts = _consumer_statements(consumer_src)
+        facts = _consumer_facts(consumer_src)
+        stmts = facts.stmts
         # The call site spells the name AS BOUND in this unit (`P` for
         # `from pairlib import Pair as P`), and the demand has to name the
         # template the DEFINING module gave it — see `local_defining_names`.
-        defining = local_defining_names(stmts)
-        syms = M.collect_module_symbols(stmts) or {}
-        module_level = set()
-        for name, sym in syms.items():
-            # Module-level comptime aliases with no literal (e.g. ImmStaticOrigin)
-            # must remain passable as value arguments when the declaration expects
-            # a value parameter; do not treat them as bound values.
-            if getattr(sym, "site", None) == "comptime" and getattr(sym, "literal", None) is None:
-                continue
-            module_level.add(name)
+        defining = facts.defining_names()
+        module_level = facts.module_level()
         typed: dict = {}
         permissive: dict = {}
         bare_inferred: dict = {}
         tnames = set(demandable_template_names(consumer_src))    # once, not per call node
         for enclosing, scope_nodes, in_fn in _scoped_node_walks(stmts):
-            values = _names_bound_in(enclosing) \
-                if in_fn else module_level
+            values = facts.scope_values(enclosing, in_fn)
             # The display-scope guard (round 9, W2-d): a display element
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
-            display_scope = _enclosing_template_params(
-                stmts, enclosing, consumer_src) if in_fn else set()
+            display_scope = facts.template_params(enclosing) \
+                if in_fn else set()
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
@@ -1961,7 +1954,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
                             consumer_src, bname, stmts,
                             enclosing,
                             node, module_level, tolerate_unreadable=False,
-                            consumer_src=consumer_src)
+                            consumer_src=consumer_src, facts=facts)
                         if inferred:
                             typed.setdefault(bname, set()).add(inferred)
                             # The bare-INFERRED subset of `typed`, kept apart
@@ -2075,7 +2068,15 @@ def _function_type_return(ann) -> str:
     return ret.strip()
 
 
-def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
+def _constructible_structs(stmts) -> set:
+    """Every struct name declared anywhere in `stmts`, nested ones included."""
+    from formal import model as M                  # lazy — cycle
+    return {getattr(n, "name", None) for n in M.iter_nodes(stmts or ())
+            if isinstance(n, F.StructDef)} - {None}
+
+
+def _declared_types_in_scope(stmts, enclosing_stmt=None,
+                             ctor_structs=None) -> dict:
     """`{name: annotation string}` for the names a bare call's arguments can be
     read against: the enclosing function's parameters and `VarDecl`
     annotations, or — at module level — every annotated `VarDecl` in `stmts`.
@@ -2099,6 +2100,10 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
     explicit annotation resolves through the operator-result rule in
     `_declared_type_of_expr` (step-22 row 39: `var range = max - min` over
     two `Float64` parameters is itself read as `Float64`).
+
+    `ctor_structs` is `_constructible_structs(stmts)` for a caller that asks
+    about many scopes of one module and has it already; it is a walk of the
+    WHOLE module, so re-deriving it per scope is quadratic in the module.
     """
     from formal import model as M
     declared: dict = {}
@@ -2130,9 +2135,8 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
     # reader's ctor-var rule (`_existential_ctor_vars`), now the shared
     # table's.  Bare constructor names only: a bracketed `Pair[Int]()`
     # spells its type arguments and goes through the call rules).
-    _ctor_structs = {getattr(n, "name", None)
-                     for n in M.iter_nodes(stmts or ())
-                     if isinstance(n, F.StructDef)} - {None}
+    if ctor_structs is None:
+        ctor_structs = _constructible_structs(stmts)
     for n in M.iter_nodes(scope):
         if not isinstance(n, F.VarDecl) or not getattr(n, "name", None):
             continue
@@ -2146,7 +2150,7 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None) -> dict:
                 )
                 if callee_name:
                     ann = declared.get(_return_type_key(callee_name))
-                    if ann is None and callee_name in _ctor_structs:
+                    if ann is None and callee_name in ctor_structs:
                         ann = callee_name
             elif isinstance(value, (F.BinaryOp, F.UnaryOp)):
                 ann = _declared_type_of_expr(value, declared)
@@ -2652,11 +2656,15 @@ def _bind_from_annotations(call, declared, tmpl, params,
             # else comptime-value default: leave unset (16c)
     return binding
 
-def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, module_level_values=None, consumer_src=None):
+def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, module_level_values=None, consumer_src=None, facts=None):
     """Concrete type-argument tuple for a BARE call, or None (16b/16c).
     16c: kwargs matched by name (unknown -> None), type-spelled defaults may
     settle uninferred params, comptime-value defaults refuse, result that is
     the enclosing template's own parameter or Self.T -> None.
+
+    `facts` is `consumer_src`'s `_ConsumerFacts` when `consumer_stmts` IS its
+    cached parse; a caller holding another tree leaves it out and the scope is
+    read from the tree it passed.
     """
     import elaborate
     func = getattr(call, "func", None)
@@ -2664,9 +2672,12 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
         return None
     if _call_has_unknown_keyword(call, template_src, kind):
         return None
-    declared = _declared_types_in_scope(consumer_stmts, enclosing_stmt)
+    declared = facts.declared_types(enclosing_stmt) if facts is not None \
+        else _declared_types_in_scope(consumer_stmts, enclosing_stmt)
     arg_ctypes, has_literal = _bare_call_arg_annotations(call, declared, declared)
-    enclosing_tparams = _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src)
+    enclosing_tparams = facts.template_params(enclosing_stmt) \
+        if facts is not None else _enclosing_template_params(
+            consumer_stmts, enclosing_stmt, consumer_src)
 
     if kind == KIND_FN:
         if not template_src:
@@ -2730,7 +2741,7 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
 
 
 def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_level,
-                      *, tolerate_unreadable, consumer_src=None):
+                      *, tolerate_unreadable, consumer_src=None, facts=None):
     """The validated type-argument tuple for the bare call `call` to `base`, a
     template of `module_src`, or `None`.
 
@@ -2754,7 +2765,8 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
             return None
         tmpl = None
     call._module_src = module_src
-    inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src)
+    inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src,
+                               facts=facts)
     if not inferred:
         return None
     # The admission test can raise MonomorphError for a comptime specialization
@@ -3592,6 +3604,243 @@ def _consumer_statements(consumer_src: str) -> list:
         lambda: parse_module(consumer_src)))
 
 
+class _ConsumerFacts:
+    """What every demand reader asks about ONE consumer text, derived once.
+
+    The demand readers are asked once per (consumer x module of a dependency's
+    re-export closure), and what they read about the CONSUMER does not depend on
+    the module: its call sites, the scope each is written in, the types that
+    scope declares.  Each reader used to re-walk the whole consumer tree for
+    itself on every ask, so one consumer over a 170-module closure reached
+    through sixteen imports paid thousands of whole-tree walks to find the
+    handful of calls that name a template of the module in hand
+    (`std/math/math.mojo`, 2026-12-21: 71M `iter_nodes` resumptions in the
+    first minute, none of them finding a new fact).
+
+    So the call sites are INDEXED BY CALLEE NAME here, and a reader looks up the
+    names its module declares.  Every entry carries its position in the walk the
+    reader used to make, and `_in_walk_order` merges several names' entries by
+    it, so demands are discovered in exactly the order the walk found them.
+
+    Sound for `_consumer_statements`' reason: a function of the text alone, over
+    a parse that callers only read.  Every table is built on first use, so an
+    exception a derivation raises surfaces where the walk raised it and nothing
+    is stored for it.  Nothing handed out may be mutated.
+    """
+
+    def __init__(self, src: str):
+        self.src = src
+        self.stmts = _consumer_statements(src)
+        self._module_level = None
+        self._module_symbols = None
+        self._defining = None
+        self._struct_names = None
+        self._ctor_structs = None
+        self._annotated = None
+        self._scoped_bare = None
+        self._scoped_bracketed = None
+        self._flat_bare = None
+        self._flat_bracketed = None
+        self._unit_bare = None
+        self._unit_member = None
+        self._ctor_inits: dict = {}
+        self._declared: dict = {}
+        self._template_params: dict = {}
+        self._values: dict = {}
+
+    def module_symbols(self) -> dict:
+        """`collect_module_symbols` of the consumer."""
+        if self._module_symbols is None:
+            from formal import model as M              # lazy — cycle
+            self._module_symbols = M.collect_module_symbols(self.stmts) or {}
+        return self._module_symbols
+
+    def module_level(self) -> set:
+        """The module-level names bound to a VALUE.
+
+        A module-level comptime alias with no literal (`ImmStaticOrigin`) is
+        left out: it must remain passable as a value argument when the
+        declaration expects a value parameter."""
+        if self._module_level is None:
+            self._module_level = {
+                name for name, sym in self.module_symbols().items()
+                if not (getattr(sym, "site", None) == "comptime"
+                        and getattr(sym, "literal", None) is None)}
+        return self._module_level
+
+    def defining_names(self) -> dict:
+        if self._defining is None:
+            self._defining = local_defining_names(self.stmts)
+        return self._defining
+
+    def struct_names(self) -> set:
+        """The names of the consumer's TOP-LEVEL structs."""
+        if self._struct_names is None:
+            self._struct_names = {
+                getattr(st, "name", None) for st in self.stmts
+                if isinstance(st, F.StructDef)} - {None}
+        return self._struct_names
+
+    def annotated_constructions(self) -> list:
+        """`annotated_construction_demands` of the consumer, unfiltered."""
+        if self._annotated is None:
+            self._annotated = annotated_construction_demands(self.stmts)
+        return self._annotated
+
+    def scope_values(self, enclosing, in_fn: bool) -> set:
+        """The names the scope a call is written in binds as values."""
+        if not in_fn:
+            return self.module_level()
+        got = self._values.get(id(enclosing))
+        if got is None:
+            from formal.build import _names_bound_in   # lazy — cycle
+            got = self._values[id(enclosing)] = _names_bound_in(enclosing)
+        return got
+
+    def declared_types(self, enclosing) -> dict:
+        got = self._declared.get(id(enclosing))
+        if got is None:
+            if self._ctor_structs is None:
+                self._ctor_structs = _constructible_structs(self.stmts)
+            got = self._declared[id(enclosing)] = _declared_types_in_scope(
+                self.stmts, enclosing, ctor_structs=self._ctor_structs)
+        return got
+
+    def template_params(self, enclosing) -> set:
+        got = self._template_params.get(id(enclosing))
+        if got is None:
+            got = self._template_params[id(enclosing)] = \
+                _enclosing_template_params(self.stmts, enclosing, self.src)
+        return got
+
+    def ctor_vars(self, unit, known_structs) -> dict:
+        got = self._ctor_inits.get(id(unit))
+        if got is None:
+            got = self._ctor_inits[id(unit)] = _constructor_inits(unit)
+        return _ctor_vars_of(got, known_structs)
+
+    def _index_scopes(self) -> None:
+        bare: dict = {}
+        bracketed: dict = {}
+        defining = self.defining_names()
+        seq = 0
+        for enclosing, nodes, in_fn in _scoped_node_walks(self.stmts):
+            for node in nodes:
+                if not isinstance(node, F.CallExpr):
+                    continue
+                seq += 1
+                base = _callee_base(node)
+                if base is not None:
+                    bracketed.setdefault(defining.get(base, base), []).append(
+                        (seq, enclosing, in_fn, node))
+                elif isinstance(node.func, F.IdentExpr):
+                    bare.setdefault(node.func.name, []).append(
+                        (seq, enclosing, in_fn, node))
+        self._scoped_bare = bare
+        self._scoped_bracketed = bracketed
+
+    def scoped_bare_calls(self, names) -> list:
+        """`[(seq, enclosing, in_fn, call)]` of the bare calls to `names`."""
+        if self._scoped_bare is None:
+            self._index_scopes()
+        return _in_walk_order(self._scoped_bare, names)
+
+    def scoped_bracketed_calls(self, names) -> list:
+        """The same for `f[…](…)`, named by the DEFINING module's name."""
+        if self._scoped_bracketed is None:
+            self._index_scopes()
+        return _in_walk_order(self._scoped_bracketed, names)
+
+    def _index_flat(self) -> None:
+        from formal import model as M                  # lazy — cycle
+        bare: dict = {}
+        bracketed: dict = {}
+        seq = 0
+        for node in M.iter_nodes(self.stmts):
+            if not isinstance(node, F.CallExpr):
+                continue
+            seq += 1
+            func = getattr(node, "func", None)
+            if isinstance(func, F.IdentExpr):
+                bare.setdefault(func.name, []).append((seq, node))
+            elif isinstance(func, F.SubscriptExpr) \
+                    and isinstance(func.obj, F.IdentExpr):
+                bracketed.setdefault(func.obj.name, []).append((seq, node))
+        self._flat_bare = bare
+        self._flat_bracketed = bracketed
+
+    def bare_calls(self, names) -> list:
+        """`[(seq, call)]` of every `name(…)`, whatever scope it is in."""
+        if self._flat_bare is None:
+            self._index_flat()
+        return _in_walk_order(self._flat_bare, names)
+
+    def subscript_calls(self, names) -> list:
+        """`[(seq, call)]` of every `name[…](…)`, by the name AS WRITTEN."""
+        if self._flat_bracketed is None:
+            self._index_flat()
+        return _in_walk_order(self._flat_bracketed, names)
+
+    def _index_units(self) -> None:
+        from formal import model as M                  # lazy — cycle
+        bare: dict = {}
+        member: dict = {}
+        seq = 0
+        for unit, enclosing in _existential_units(self.stmts):
+            for node in M.iter_nodes(unit):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                seq += 1
+                func = getattr(node, "func", None)
+                if isinstance(func, F.IdentExpr):
+                    bare.setdefault(func.name, []).append(
+                        (seq, unit, enclosing, node))
+                elif isinstance(func, F.MemberExpr) and func.member:
+                    member.setdefault(func.member, []).append(
+                        (seq, unit, enclosing, node))
+        self._unit_bare = bare
+        self._unit_member = member
+
+    def unit_bare_calls(self, names) -> list:
+        """`[(seq, unit, enclosing, call)]` over `_existential_units`."""
+        if self._unit_bare is None:
+            self._index_units()
+        return _in_walk_order(self._unit_bare, names)
+
+    def unit_member_calls(self, names) -> list:
+        """The same for `recv.name(…)`, by the member name."""
+        if self._unit_member is None:
+            self._index_units()
+        return _in_walk_order(self._unit_member, names)
+
+
+def _in_walk_order(index: dict, names) -> list:
+    """The entries of `index` under any of `names`, in walk order.
+
+    An entry's first element is its position in the walk and is unique, so the
+    sort never compares anything after it."""
+    hits = [index[n] for n in set(names) if n in index]
+    if not hits:
+        return []
+    if len(hits) == 1:
+        return hits[0]
+    out: list = []
+    for h in hits:
+        out.extend(h)
+    out.sort(key=_walk_position)
+    return out
+
+
+def _walk_position(entry) -> int:
+    return entry[0]
+
+
+def _consumer_facts(consumer_src: str) -> _ConsumerFacts:
+    """The one `_ConsumerFacts` for this text."""
+    return _derived_from_source("_consumer_facts", consumer_src,
+                                lambda: _ConsumerFacts(consumer_src))
+
+
 def _callee_base(call):
     """The bare name a call's SUBSCRIPT callee applies to, or None.
 
@@ -3844,30 +4093,16 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
     wanted = {n for n in (templates or ()) if n} - {n for n in (own or ()) if n}
     if not wanted:
         return {}
-    from formal import model as M
-
     out: dict = {}
-    stmts = _consumer_statements(consumer_src)
-
-    syms = M.collect_module_symbols(stmts) or {}
-    module_level = set()
-    for name, sym in syms.items():
-        if getattr(sym, "site", None) == "comptime" and getattr(sym, "literal", None) is None:
-            continue
-        module_level.add(name)
-
-    for enclosing, scope_nodes, _in_fn in _scoped_node_walks(stmts):
-        for node in scope_nodes:
-            if not isinstance(node, F.CallExpr):
-                continue
-            func = node.func
-            if not isinstance(func, F.IdentExpr) or func.name not in wanted:
-                continue
-            inferred = _bare_call_demand(module_src, func.name, stmts, enclosing,
-                                         node, module_level, tolerate_unreadable=True,
-                                         consumer_src=consumer_src)
-            if inferred:
-                out.setdefault(func.name, []).append(inferred)
+    facts = _consumer_facts(consumer_src)
+    module_level = facts.module_level()
+    for _seq, enclosing, _in_fn, node in facts.scoped_bare_calls(wanted):
+        name = node.func.name
+        inferred = _bare_call_demand(module_src, name, facts.stmts, enclosing,
+                                     node, module_level, tolerate_unreadable=True,
+                                     consumer_src=consumer_src, facts=facts)
+        if inferred:
+            out.setdefault(name, []).append(inferred)
     # The annotation half: a bare construction whose type argument is written
     # in a NON-CALL position — `x: Base[…] = Base(…)` or `self.f = Base(…)`
     # under `var f: Base[…]` — which the argument walk above cannot see (the
@@ -3883,10 +4118,10 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
     # a spelling the declaration does not admit is no demand, exactly as a
     # bracketed call the declaration refuses is dropped by `demands`.
     try:
-        defining_names = local_defining_names(stmts)
+        defining_names = facts.defining_names()
     except Exception:
         defining_names = {}
-    for base, args, _call in annotated_construction_demands(stmts):
+    for base, args, _call in facts.annotated_constructions():
         defining = defining_names.get(base, base)
         if defining not in wanted:
             continue
@@ -3949,11 +4184,10 @@ def _existential_defs_of(src: str) -> tuple:
     the bracket/bare-inferred machinery, and an existential spelling on one
     of its parameters is that machinery's business, not a second publisher
     for the same body.  A `*`/`**` parameter names no positional witness."""
-    from formal.build import parse_module
     templates = set(template_names(src))
     out = []
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     for st in stmts:
@@ -4009,25 +4243,40 @@ def _existential_units(stmts):
             yield st, None
 
 
-def _existential_ctor_vars(unit, known_structs) -> dict:
-    """`{local: struct name}` for `var w = W(…)` locals in `unit` — a
-    constructor-initialised local with no written annotation names its
-    witness by the constructor it calls, exactly as `_declared_types_in_scope`
-    reads a call-initialised local through a declared `->`."""
+def _constructor_inits(unit) -> list:
+    """`[(local, callee), …]` for every `var w = Name(…)` in `unit` that has no
+    written annotation (the annotation reader has the ones that do)."""
     from formal import model as M
-    out: dict = {}
+    out: list = []
     for node in M.iter_nodes(unit):
         if not isinstance(node, F.VarDecl) or not getattr(node, "name", None):
             continue
         ann = getattr(node, "type_ann", None)
         if isinstance(ann, str) and ann.strip():
-            continue                       # the annotation reader has it
+            continue
         value = getattr(node, "value", None)
         if isinstance(value, F.CallExpr):
             func = getattr(value, "func", None)
-            if isinstance(func, F.IdentExpr) and func.name in known_structs:
-                out.setdefault(node.name, func.name)
+            if isinstance(func, F.IdentExpr):
+                out.append((node.name, func.name))
     return out
+
+
+def _ctor_vars_of(inits: list, known_structs) -> dict:
+    """The first constructor of a KNOWN struct each local is initialised by."""
+    out: dict = {}
+    for local, callee in inits:
+        if callee in known_structs:
+            out.setdefault(local, callee)
+    return out
+
+
+def _existential_ctor_vars(unit, known_structs) -> dict:
+    """`{local: struct name}` for `var w = W(…)` locals in `unit` — a
+    constructor-initialised local with no written annotation names its
+    witness by the constructor it calls, exactly as `_declared_types_in_scope`
+    reads a call-initialised local through a declared `->`."""
+    return _ctor_vars_of(_constructor_inits(unit), known_structs)
 
 
 def _existential_witness_for_call(call, param_names, some, declared,
@@ -4088,38 +4337,25 @@ def existential_witness_demands(consumer_src: str, module_src: str) -> dict:
                 lambda: _existential_defs_of(module_src))}
     if not defs:
         return {}
-    from formal import model as M
-    stmts = _consumer_statements(consumer_src)
-    known = set()
-    for st in stmts or []:
-        if isinstance(st, F.StructDef):
-            known.add(st.name)
-    known |= declared_struct_names(module_src)
+    facts = _consumer_facts(consumer_src)
+    known = facts.struct_names() | declared_struct_names(module_src)
     out: dict = {}
-    for unit, enclosing in _existential_units(stmts):
-        declared = _declared_types_in_scope(stmts, enclosing)
-        ctor_vars = _existential_ctor_vars(unit, known)
-        enclosing_tparams = _enclosing_template_params(
-            stmts, enclosing, consumer_src)
-        for node in M.iter_nodes(unit):
-            if not isinstance(node, F.CallExpr):
-                continue
-            func = getattr(node, "func", None)
-            if not isinstance(func, F.IdentExpr) or func.name not in defs:
-                continue
-            names, some = defs[func.name]
-            wit = _existential_witness_for_call(
-                node, names, some, declared, ctor_vars,
-                enclosing_tparams, known)
-            if wit is None:
-                continue
-            try:
-                instantiate_existential(module_src, func.name, wit)
-            except MonomorphError:
-                continue
-            got = out.setdefault(func.name, [])
-            if wit not in got:
-                got.append(wit)
+    for _seq, unit, enclosing, node in facts.unit_bare_calls(defs):
+        name = node.func.name
+        names, some = defs[name]
+        wit = _existential_witness_for_call(
+            node, names, some, facts.declared_types(enclosing),
+            facts.ctor_vars(unit, known), facts.template_params(enclosing),
+            known)
+        if wit is None:
+            continue
+        try:
+            instantiate_existential(module_src, name, wit)
+        except MonomorphError:
+            continue
+        got = out.setdefault(name, [])
+        if wit not in got:
+            got.append(wit)
     return out
 
 
@@ -4134,7 +4370,8 @@ def instantiate_existential(src: str, name: str, witnesses) -> tuple:
     is NOT used: measured, it drops the `mut` conversion and a body
     statement, and a clone rebuilt from it would be a different function."""
     witnesses = tuple(str(w) for w in witnesses or ())
-    defs = {n: (names, some) for n, names, some in _existential_defs_of(src)}
+    defs = {n: (names, some) for n, names, some in _derived_from_source(
+                "existential_defs", src, lambda: _existential_defs_of(src))}
     if name not in defs:
         raise MonomorphError(
             f"{name!r} declares no `Some[…]` parameter to instantiate per "
@@ -4246,10 +4483,9 @@ def _trait_bound_defs_of(src: str) -> tuple:
     definition in the tree.  `AnyType`-only bounds dispatch nothing
     (every type is one), so they name no consumer publication."""
     from formal import model as M
-    from formal.build import parse_module
     out = []
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     for st in stmts or []:
@@ -4343,53 +4579,40 @@ def trait_bound_demands(consumer_src: str, module_src: str) -> tuple:
     # witness is the whole bracket tuple.
     single = {n: d for n, d in defs.items() if d[2] == 1 and d[5] is not None}
     if single:
-        from formal import model as M
-        stmts = _consumer_statements(consumer_src)
-        known = set()
-        for st in stmts or []:
-            if isinstance(st, F.StructDef):
-                known.add(st.name)
-        known |= declared_struct_names(module_src)
-        for unit, enclosing in _existential_units(stmts):
-            declared = _declared_types_in_scope(stmts, enclosing)
-            ctor_vars = _existential_ctor_vars(unit, known)
-            enclosing_tparams = _enclosing_template_params(
-                stmts, enclosing, consumer_src)
-            for node in M.iter_nodes(unit):
-                if not isinstance(node, F.CallExpr):
-                    continue
-                func = getattr(node, "func", None)
-                if not isinstance(func, F.IdentExpr) \
-                        or func.name not in single:
-                    continue
-                _idx, _bound, _ncps, _tp, pnames, ridx = single[func.name]
-                eff = _effective_fn_args(node, list(pnames))
-                if ridx >= len(eff):
-                    continue
-                arg = eff[ridx]
-                ann = None
-                if isinstance(arg, F.IdentExpr):
-                    ann = declared.get(arg.name) or ctor_vars.get(arg.name)
-                elif isinstance(arg, F.UnaryOp) and isinstance(
-                        getattr(arg, "operand", None), F.IdentExpr):
-                    ann = declared.get(arg.operand.name) \
-                        or ctor_vars.get(arg.operand.name)
-                if not isinstance(ann, str) or not ann.strip():
-                    continue
-                wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?",
-                             "", ann.strip())
-                if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
-                    continue
-                if not _inferred_binding_ok({str(ridx): wit},
-                                            enclosing_tparams):
-                    continue
-                if (known and wit not in known
-                        and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
-                        and "." not in wit):
-                    continue
-                got = bare.setdefault(func.name, [])
-                if (wit,) not in got:
-                    got.append((wit,))
+        facts = _consumer_facts(consumer_src)
+        known = facts.struct_names() | declared_struct_names(module_src)
+        for _seq, unit, enclosing, node in facts.unit_bare_calls(single):
+            declared = facts.declared_types(enclosing)
+            ctor_vars = facts.ctor_vars(unit, known)
+            enclosing_tparams = facts.template_params(enclosing)
+            _idx, _bound, _ncps, _tp, pnames, ridx = single[node.func.name]
+            eff = _effective_fn_args(node, list(pnames))
+            if ridx >= len(eff):
+                continue
+            arg = eff[ridx]
+            ann = None
+            if isinstance(arg, F.IdentExpr):
+                ann = declared.get(arg.name) or ctor_vars.get(arg.name)
+            elif isinstance(arg, F.UnaryOp) and isinstance(
+                    getattr(arg, "operand", None), F.IdentExpr):
+                ann = declared.get(arg.operand.name) \
+                    or ctor_vars.get(arg.operand.name)
+            if not isinstance(ann, str) or not ann.strip():
+                continue
+            wit = re.sub(r"^(?:ref|mut|inout|owned)\s*(?:\[[^\]]*\]\s*)?",
+                         "", ann.strip())
+            if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", wit):
+                continue
+            if not _inferred_binding_ok({str(ridx): wit},
+                                        enclosing_tparams):
+                continue
+            if (known and wit not in known
+                    and wit not in _EXISTENTIAL_BUILTIN_WITNESSES
+                    and "." not in wit):
+                continue
+            got = bare.setdefault(node.func.name, [])
+            if (wit,) not in got:
+                got.append((wit,))
     out: dict = {}
     for src_table in (bracketed or {}, bare):
         for n, aa in src_table.items():
@@ -4456,12 +4679,17 @@ def trait_bound_instantiate_all(module_src: str, wanted: dict,
 
 
 def _declared_function_names(src: str) -> frozenset:
+    """`_declared_function_names_of(src)`, computed once per source text."""
+    return _derived_from_source("declared_function_names", src,
+                                lambda: _declared_function_names_of(src))
+
+
+def _declared_function_names_of(src: str) -> frozenset:
     """Every function name `src` itself declares or imports a name for --
     the carrier set a function-valued bracket element may name."""
-    from formal.build import parse_module
     out = set()
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — unparsable declares nothing
         return frozenset()
     for st in stmts or []:
@@ -4482,10 +4710,9 @@ def _function_valued_defs_of(src: str) -> tuple:
     """`((name, comptime_param_names, fnval_indices), …)` for the
     top-level function templates of `src` declaring a FUNCTION-valued
     comptime parameter (annotation spelling `def[…]`)."""
-    from formal.build import parse_module
     out = []
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — unparsable declares nothing
         return ()
     for st in stmts or []:
@@ -4574,18 +4801,10 @@ def function_valued_demands(consumer_src: str, module_src: str) -> dict:
     defs = function_valued_definitions(module_src)
     if not defs:
         return {}
-    from formal import model as M
     fnames = _declared_function_names(consumer_src)
     out: dict = {}
-    for node in M.iter_nodes(_consumer_statements(consumer_src)):
-        if not isinstance(node, F.CallExpr):
-            continue
-        func = getattr(node, "func", None)
-        if not isinstance(func, F.SubscriptExpr):
-            continue
-        base = getattr(func.obj, "name", None)
-        if not isinstance(func.obj, F.IdentExpr) or base not in defs:
-            continue
+    for _seq, node in _consumer_facts(consumer_src).subscript_calls(defs):
+        base = node.func.obj.name
         args = _fnval_call_args(node, defs[base], fnames)
         if args is None:
             continue
@@ -4698,11 +4917,10 @@ def _existential_method_defs_of(src: str) -> tuple:
     struct methods `src` declares with an existential parameter, indices in
     the FULL parameter list (`self` at 0).  A method whose name is a
     template name is excluded for the free-function reason."""
-    from formal.build import parse_module
     templates = set(template_names(src))
     out = []
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     for st in stmts:
@@ -4774,39 +4992,27 @@ def existential_method_witness_demands(consumer_src: str,
                 lambda: _existential_method_defs_of(module_src))}
     if not defs:
         return {}
-    from formal import model as M
-    stmts = _consumer_statements(consumer_src)
-    known = {getattr(st, "name", None) for st in stmts or []
-             if isinstance(st, F.StructDef)} - {None}
-    known |= declared_struct_names(module_src)
+    facts = _consumer_facts(consumer_src)
+    known = facts.struct_names() | declared_struct_names(module_src)
     out: dict = {}
-    for unit, enclosing in _existential_units(stmts):
-        declared = _declared_types_in_scope(stmts, enclosing)
-        ctor_vars = _existential_ctor_vars(unit, known)
-        enclosing_tparams = _enclosing_template_params(
-            stmts, enclosing, consumer_src)
-        for node in M.iter_nodes(unit):
-            if not isinstance(node, F.CallExpr):
+    for _seq, unit, enclosing, node in facts.unit_member_calls(
+            {m for _s, m in defs}):
+        for (sname, mname), (names, some) in defs.items():
+            if node.func.member != mname:
                 continue
-            func = getattr(node, "func", None)
-            if not isinstance(func, F.MemberExpr) or not func.member:
+            wit = _existential_method_witness(
+                node, names, some, facts.declared_types(enclosing),
+                facts.ctor_vars(unit, known),
+                facts.template_params(enclosing), known, sname)
+            if wit is None:
                 continue
-            for (sname, mname), (names, some) in defs.items():
-                if func.member != mname:
-                    continue
-                wit = _existential_method_witness(
-                    node, names, some, declared, ctor_vars,
-                    enclosing_tparams, known, sname)
-                if wit is None:
-                    continue
-                try:
-                    instantiate_existential_method(module_src, sname,
-                                                   mname, wit)
-                except MonomorphError:
-                    continue
-                got = out.setdefault(f"{sname}.{mname}", [])
-                if wit not in got:
-                    got.append(wit)
+            try:
+                instantiate_existential_method(module_src, sname, mname, wit)
+            except MonomorphError:
+                continue
+            got = out.setdefault(f"{sname}.{mname}", [])
+            if wit not in got:
+                got.append(wit)
     return out
 
 
@@ -4818,7 +5024,9 @@ def instantiate_existential_method(src: str, struct_name: str, method: str,
     occurrence-wise by its witness, renamed `Struct_method__existential_…`."""
     witnesses = tuple(str(w) for w in witnesses or ())
     defs = {(s, m): (names, some) for s, m, names, some
-            in _existential_method_defs_of(src)}
+            in _derived_from_source(
+                "existential_method_defs", src,
+                lambda: _existential_method_defs_of(src))}
     if (struct_name, method) not in defs:
         raise MonomorphError(
             f"{struct_name}.{method} declares no `Some[…]` parameter to "
@@ -4864,8 +5072,7 @@ def instantiate_existential_method(src: str, struct_name: str, method: str,
     # anything.  An already-annotated `self` keeps its annotation.
     _stmts = None
     try:
-        from formal.build import parse_module
-        _stmts = parse_module(src)
+        _stmts = _consumer_statements(src)
     except Exception:                                    # noqa: BLE001
         _stmts = None
     self_ann = None
@@ -4966,9 +5173,8 @@ def variadic_trailing_params(src: str, name: str) -> list:
     (`tile2`'s `wg`).  Named by keyword at call sites, and bound by name
     there; the clone's signature is positional, so the rewrite that binds
     the mangled name also positionalizes them (below)."""
-    from formal.build import parse_module
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares none
         return []
     for st in stmts:

@@ -2836,7 +2836,8 @@ def module_templates_by_path(path: str, project_root: str = None) -> dict:
 
 def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                            project_root: str = None,
-                           own_templates=(), closure=None) -> tuple:
+                           own_templates=(), closure=None,
+                           visited: set = None) -> tuple:
     """`{module path: {template: [(type arg, …), …]}}` — what `consumer_src`
     asks of `module_path`'s re-export closure.
 
@@ -2863,6 +2864,15 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
     2026-10-04: 16 calls, 1.56 s of a 4.6 s build — 34%). `None` keeps the
     standalone walk, which is what the three single-module callers want and what
     makes this a keyword a caller can leave alone.
+
+    **`visited` is the modules already answered for THIS consumer text**, for a
+    caller that asks once per import and merges the answers.  Two imports of one
+    file reach largely the same modules, and a module's answer does not depend
+    on which import reached it, so the second ask can only repeat what the
+    caller has merged.  The one thing that varies by route is `own_templates`,
+    which removes names from the answer of the root itself: a module answered
+    WITHOUT that exclusion covers every later ask, one answered with it covers
+    only another like it.
 
     Returns `(demands, bare_inferred)` (step-22-c round 5): `demands` is the
     table `instantiation_demands` has always returned, and `bare_inferred`
@@ -2895,6 +2905,11 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
     for p, names in templates.items():
         own_here = (own_templates
                     if os.path.abspath(p) == os.path.abspath(module_path) else ())
+        if visited is not None:
+            if (p, False) in visited or (p, bool(own_here)) in visited:
+                continue
+            visited.add((p, bool(own_here)))
+        module_src = module_source_text(p)
         bare_here: dict = {}
         got = MM.demands_from_calls(found, names, own=own_here)
         value_names = {n for n in names
@@ -2902,7 +2917,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                               for a in loose.get(n, ()))}
         if value_names:
             for name, args in MM.value_demands_for(
-                    consumer_src, module_source_text(p), names,
+                    consumer_src, module_src, names,
                     own=own_here).items():
                 got.setdefault(name, [])
                 for a in args:
@@ -2914,7 +2929,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         # per-module parse this block used to do is the ONE parse every reader of
         # that module shares — see the measurement beside that helper.
         for name, args in MM.variadic_demands(
-                consumer_src, MM.variadic_arities(module_source_text(p)),
+                consumer_src, MM.variadic_arities(module_src),
                 skip=own_here).items():
             got.setdefault(name, [])
             for a in args:
@@ -2923,7 +2938,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         # Also try inferred bare calls
         try:
             res = MM.inferred_demands_for(
-                    consumer_src, module_source_text(p), names,
+                    consumer_src, module_src, names,
                     own=own_here)
             for name, args in res.items():
                 got.setdefault(name, [])
@@ -2954,7 +2969,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         # for the same prefix — the plain clone is still-variadic and
         # refuses in this module's library for want of a home.
         for name, args in MM.joint_variadic_demands(
-                consumer_src, module_source_text(p), names,
+                consumer_src, module_src, names,
                 own=own_here).items():
             got.setdefault(name, [])
             for a in args:
@@ -2968,7 +2983,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         # here was 7 047 calls on `std/python/bindings.mojo`.
         try:
             consumer_structs = MM.declared_struct_names(consumer_src)
-            module_structs = MM.declared_struct_names(module_source_text(p))
+            module_structs = MM.declared_struct_names(module_src)
             # Builtins are fine
             builtins = {'Int', 'Bool', 'String', 'Float64', 'Float32', 'UInt', 'UInt64', 'Int64'}
             failed_list = []
@@ -5045,6 +5060,24 @@ def _closure_path_slice(edges: dict, root: str) -> list:
     return out
 
 
+def _closure_paths_once(edges: dict, dep_paths) -> list:
+    """Every module the re-export closures of `dep_paths` reach, once each, in
+    the order the per-dep slices first reach it.
+
+    For the FIRST-OWNER readers below.  Asking a module a second time because a
+    second import reaches it too is always a no-op there: its answer is the
+    same, each name in it was attributed on the first ask, and the merge
+    dedupes."""
+    out: list = []
+    seen: set = set()
+    for dep in dep_paths or ():
+        for p in _closure_path_slice(edges, dep):
+            if p not in seen:
+                seen.add(p)
+                out.append(p)
+    return out
+
+
 def _existential_demands_attributed(consumer_src: str, dep_paths: list,
                                     closure=None,
                                     project_root: str = None) -> dict:
@@ -5067,32 +5100,31 @@ def _existential_demands_attributed(consumer_src: str, dep_paths: list,
     edges = closure[1]
     out: dict = {}
     attributed: dict = {}
-    for dep in dep_paths or ():
-        for p in _closure_path_slice(edges, dep):
-            module_src = module_source_text(p)
-            if not (MM.existential_definitions(module_src)
-                    or MM.existential_method_definitions(module_src)):
+    for p in _closure_paths_once(edges, dep_paths):
+        module_src = module_source_text(p)
+        if not (MM.existential_definitions(module_src)
+                or MM.existential_method_definitions(module_src)):
+            continue
+        got = MM.existential_witness_demands(consumer_src, module_src)
+        # The method form rides the same table under compound keys
+        # (`"Struct.method"`, round 7 locus 5 second slice: row 33's
+        # `NoneType.write_to` shape).
+        for compound, wits in MM.existential_method_witness_demands(
+                consumer_src, module_src).items():
+            got = dict(got)
+            merged_m = got.setdefault(compound, [])
+            for w in wits:
+                if w not in merged_m:
+                    merged_m.append(w)
+        for name, wits in got.items():
+            owner = attributed.get(name)
+            if owner is not None and owner != p:
                 continue
-            got = MM.existential_witness_demands(consumer_src, module_src)
-            # The method form rides the same table under compound keys
-            # (`"Struct.method"`, round 7 locus 5 second slice: row 33's
-            # `NoneType.write_to` shape).
-            for compound, wits in MM.existential_method_witness_demands(
-                    consumer_src, module_src).items():
-                got = dict(got)
-                merged_m = got.setdefault(compound, [])
-                for w in wits:
-                    if w not in merged_m:
-                        merged_m.append(w)
-            for name, wits in got.items():
-                owner = attributed.get(name)
-                if owner is not None and owner != p:
-                    continue
-                attributed[name] = p
-                merged = out.setdefault(p, {}).setdefault(name, [])
-                for w in wits:
-                    if w not in merged:
-                        merged.append(w)
+            attributed[name] = p
+            merged = out.setdefault(p, {}).setdefault(name, [])
+            for w in wits:
+                if w not in merged:
+                    merged.append(w)
     return out
 
 
@@ -5194,25 +5226,24 @@ def _trait_bound_demands_attributed(consumer_src: str,
     out: dict = {}
     bare_out: dict = {}
     attributed: dict = {}
-    for dep in dep_paths or ():
-        for p in _closure_path_slice(edges, dep):
-            module_src = module_source_text(p)
-            if not MM.trait_bound_definitions(module_src):
+    for p in _closure_paths_once(edges, dep_paths):
+        module_src = module_source_text(p)
+        if not MM.trait_bound_definitions(module_src):
+            continue
+        got, got_bare = MM.trait_bound_demands(consumer_src, module_src)
+        for name, argss in got.items():
+            owner = attributed.get(name)
+            if owner is not None and owner != p:
                 continue
-            got, got_bare = MM.trait_bound_demands(consumer_src, module_src)
-            for name, argss in got.items():
-                owner = attributed.get(name)
-                if owner is not None and owner != p:
-                    continue
-                attributed[name] = p
-                merged = out.setdefault(p, {}).setdefault(name, [])
-                for a in argss:
-                    if tuple(a) not in merged:
-                        merged.append(tuple(a))
-                merged_bare = bare_out.setdefault(p, {}).setdefault(name, [])
-                for a in got_bare.get(name, ()):
-                    if tuple(a) not in merged_bare:
-                        merged_bare.append(tuple(a))
+            attributed[name] = p
+            merged = out.setdefault(p, {}).setdefault(name, [])
+            for a in argss:
+                if tuple(a) not in merged:
+                    merged.append(tuple(a))
+            merged_bare = bare_out.setdefault(p, {}).setdefault(name, [])
+            for a in got_bare.get(name, ()):
+                if tuple(a) not in merged_bare:
+                    merged_bare.append(tuple(a))
     return out, bare_out
 
 
@@ -5302,11 +5333,15 @@ def _function_valued_demands_attributed(scope_src: str,
     edges = closure[1]
     out: dict = {}
     attributed: dict = {}
+    visited: set = set()
     for dep in dep_paths or ():
         slice_paths = list(_closure_path_slice(edges, dep))
         if dep not in slice_paths:
             slice_paths.append(dep)
         for p in slice_paths:
+            if p in visited:        # reached through an earlier dep
+                continue
+            visited.add(p)
             module_src = module_source_text(p)
             if not MM.function_valued_definitions(module_src):
                 continue
@@ -5831,14 +5866,15 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     # has no exempt bare call to refuse in the generic body either — the
     # generic body is in no image (its template declaration is dropped at
     # compile), and the concrete body that IS compiled now binds.
-    for _mod, _dep_path in depends:
-        for _text in _nested_texts:
+    _own_names = MM.demandable_template_names(module_source_text(source_path))
+    for _text in _nested_texts:
+        _visited: set = set()
+        for _mod, _dep_path in depends:
             _nd, _nb = _instantiation_demands_with_provenance(
                     _dep_path, _text,
                     project_root=project_root or source_path,
-                    own_templates=MM.demandable_template_names(
-                        module_source_text(source_path)),
-                    closure=closure)
+                    own_templates=_own_names,
+                    closure=closure, visited=_visited)
             _merge_demand_tables(below, _nd)
             _merge_demand_tables(below_bare, _nb)
     # The existential-witness half of the same level merge (round 7,
@@ -6742,9 +6778,11 @@ def _demap_for_consumer_text(consumer_src: str, paths: list,
         closure = template_closure(paths, project_root=root)
     demap: dict = {}
     out: dict = {}
+    visited: set = set()
     for dep in paths:
         dep_demands, dep_bare = _instantiation_demands_with_provenance(
-                dep, consumer_src, project_root=root, closure=closure)
+                dep, consumer_src, project_root=root, closure=closure,
+                visited=visited)
         for owner, wanted in dep_demands.items():
             # Bare-inferred provenance (step-22-c round 5): the subset of
             # this owner's demands a bare call inferred, handed beside the
