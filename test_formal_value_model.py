@@ -2740,6 +2740,74 @@ BUILTIN_EXTREMUM_REFUSALS = [
 ]
 
 
+# ── `x.cast[.uint64]()` over one scalar is the conversion `UInt64(x)` ─────────
+#
+# `Scalar[D]` is `SIMD[D, 1]`, so std converts integers with a method:
+# `data[i].cast[.uint64]()` in `std/hashlib/_fnv1a.mojo`. The bracketed-callee
+# scan read the bracket as a template of a module and refused `...` as the
+# module's name. Fixed answers rather than CPython's: an `int` has no `cast`.
+SCALAR_CAST_CASES = [
+    ("a_cast_of_an_element_is_a_conversion",
+     "struct H:\n"
+     "    var _value: UInt64\n"
+     "    def __init__(out self):\n"
+     "        self._value = 7\n"
+     "    def update(mut self, data: List[Int]):\n"
+     "        for i in range(len(data)):\n"
+     "            self._value ^= data[i].cast[.uint64]()\n"
+     "            self._value *= 3\n"
+     "\n"
+     "def main():\n"
+     "    var h = H()\n"
+     "    var xs = [1, 2, 3]\n"
+     "    h.update(xs)\n"
+     "    print(h._value)\n",
+     "153\n"),
+    ("a_cast_truncates_and_extends_as_the_conversion_does",
+     "struct Vec:\n"
+     "    var a: Int8\n"
+     "    def __init__(out self, a: Int8):\n"
+     "        self.a = a\n"
+     "    def wide(self) -> UInt64:\n"
+     "        return self.a.cast[.uint64]()\n"
+     "\n"
+     "def f(v: UInt64) -> UInt8:\n"
+     "    return v.cast[.uint8]()\n"
+     "def g(v: Int) -> UInt8:\n"
+     "    return v.cast[DType.uint8]()\n"
+     "def h(v: UInt32, r: Int) -> UInt64:\n"
+     "    var w = v >> 4\n"
+     "    return (w ^ 3).cast[.uint64]()\n"
+     "def k(v: Scalar[DType.int8]) -> Int32:\n"
+     "    return v.cast[DType.int32]()\n"
+     "def m(v: Int32) -> Float64:\n"
+     "    return v.cast[.float64]()\n"
+     "def main():\n"
+     "    print(f(800))\n"
+     "    print(g(801))\n"
+     "    print(h(800, 1))\n"
+     "    print(k(Int8(-5)))\n"
+     "    print(m(3))\n"
+     "    var x = Vec(Int8(-1))\n"
+     "    print(x.wide())\n",
+     "32\n33\n49\n-5\n3.0\n18446744073709551615\n"),
+]
+SCALAR_CAST_REFUSALS = [
+    ("a_cast_of_a_wider_vector_is_not_one_conversion",
+     "def f(v: SIMD[DType.uint8, 4]) -> UInt64:\n"
+     "    return v.cast[.uint64]()\n"
+     "def main():\n"
+     "    print(1)\n",
+     "v.cast[…](…) is a METHOD called with compile-time arguments on a value"),
+    ("a_cast_of_an_undeclared_name_is_refused",
+     "def f(v):\n"
+     "    return v.cast[.uint64]()\n"
+     "def main():\n"
+     "    print(f(3))\n",
+     "declare it (`var x: UInt32 = …`)"),
+]
+
+
 def run_cpython(source, tmpdir, verbose):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
@@ -3074,6 +3142,8 @@ def main():
                   + [(c, False) for c in BUILTIN_EXTREMUM_CASES]
                   + [(c, True) for c in BUILTIN_EXTREMUM_REFUSALS]
                   + [(c, "fixed") for c in FIXED_CASES]
+                  + [(c, "fixed") for c in SCALAR_CAST_CASES]
+                  + [(c, True) for c in SCALAR_CAST_REFUSALS]
 + [(c, True) for c in REFUSALS]
                   + [(c, True) for c in BUILTIN_REFUSALS]
                   + [(c, "model") for c in MODEL_RULES]

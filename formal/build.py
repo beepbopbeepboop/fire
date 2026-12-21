@@ -15539,6 +15539,140 @@ def _lower_dialect_casts(functions: list, structs_by_name: dict = None) -> int:
 
 
 
+#: The `DType` members `.cast` can name here, and the conversion each one is.
+_CAST_CONSTRUCTORS = {name.lower(): name for name in M.INT_TYPE_CTORS
+                      if name[-1].isdigit()}
+_CAST_CONSTRUCTORS["float64"] = "Float64"
+
+#: Annotations that declare ONE scalar in a word, by the conversion that makes
+#: one. `SIMD[...]` is not here: it declares lanes.
+_SCALAR_ANNOTATIONS = {**{name: name for name in M.INT_TYPE_CTORS
+                          if name != "int"},
+                       "UInt": "UInt64", "Byte": "UInt8",
+                       "Float64": "Float64"}
+
+#: One-parameter sequences whose subscript is an element.
+_SCALAR_SEQUENCES = frozenset({
+    "List", "Span", "ImmSpan", "MutSpan", "Array", "InlineArray"})
+
+
+def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
+    """Rewrite `x.cast[.D]()` over a scalar to the conversion it is.
+
+    Returns the number of sites rewritten.
+
+    `Scalar[D]` is `SIMD[D, 1]`, so std spells an integer conversion as a
+    method: `data[i].cast[.uint64]()` in `std/hashlib/_fnv1a.mojo`. The bracket
+    is a compile-time `DType` and the receiver is a value, so this is not a
+    template reached through a module, which is what the bracketed-callee scan
+    took it for. On one lane `cast` is `UInt64(x)`: the same truncation and
+    the same extension by the source's sign, both already lowered.
+
+    The receiver has to be SHOWN to be one scalar (`_scalar_type_of`). A cast of
+    a wider vector converts every lane, and a struct may declare a `cast` of its
+    own; neither is this conversion, and both keep the refusal."""
+    fields = _unit_field_annotations(structs_by_name)
+    done = 0
+    for fn in functions:
+        body = getattr(fn, "body", None)
+        if not isinstance(body, list):
+            continue
+        count = [0]
+        _rewrite_dialect_in(
+            body, lambda node: _scalar_cast_replacement(node, fn, fields),
+            count)
+        done += count[0]
+    return done
+
+
+def _cast_constructor(func) -> str | None:
+    """The conversion `<expr>.cast[.D]` names, or None for anything else."""
+    if not isinstance(func, F.SubscriptExpr) or getattr(func, "attrs", None) \
+            or not isinstance(func.obj, F.MemberExpr) \
+            or func.obj.member != "cast":
+        return None
+    index = func.index
+    if isinstance(index, F.DottedLiteral):
+        return _CAST_CONSTRUCTORS.get(index.path)
+    if isinstance(index, F.MemberExpr) and isinstance(index.obj, F.IdentExpr) \
+            and index.obj.name == "DType":
+        return _CAST_CONSTRUCTORS.get(index.member)
+    return None
+
+
+def _scalar_cast_replacement(node, fn, fields: dict):
+    """The conversion call `node` becomes, or None to leave it alone."""
+    if not isinstance(node, F.CallExpr) or node.args or node.kwargs:
+        return None
+    ctor = _cast_constructor(node.func)
+    if ctor is None or _scalar_type_of(fn, node.func.obj.obj, fields) is None:
+        return None
+    return F.CallExpr(
+        func=F.IdentExpr(name=ctor, line=node.line, col=node.col),
+        args=[node.func.obj.obj], kwargs=[], line=node.line, col=node.col)
+
+
+def _scalar_annotation(ann) -> str | None:
+    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
+    base = M.annotation_base_name(ann)
+    if base == "Scalar":
+        args = M._split_type_args(ann)
+        name = args[0].strip().removeprefix("DType").lstrip(".") \
+            if len(args) == 1 else ""
+        return _CAST_CONSTRUCTORS.get(name)
+    return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
+
+
+def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
+    """The scalar type `e` is shown to hold, or None.
+
+    Evidence is a declaration, a conversion call, or arithmetic over those. A
+    name with no declaration is read through its bindings, which must agree."""
+    if isinstance(e, F.IdentExpr):
+        ann = _declared_annotations(fn).get(e.name)
+        if isinstance(ann, str):
+            return _scalar_annotation(ann)
+        if e.name in seen:
+            return None
+        values = _only_plain_bindings(fn, e.name)
+        kinds = {_scalar_type_of(fn, v, fields, seen + (e.name,))
+                 for v in values or ()}
+        return kinds.pop() if len(kinds) == 1 else None
+    if isinstance(e, F.MemberExpr):
+        ann = fields.get(e.member) if isinstance(e.obj, F.IdentExpr) \
+            and e.obj.name == "self" else None
+        return _scalar_annotation(ann) if isinstance(ann, str) else None
+    if isinstance(e, F.SubscriptExpr):
+        if not isinstance(e.obj, F.IdentExpr) \
+                or isinstance(e.index, (F.SliceExpr, F.TupleExpr)):
+            return None
+        ann = _declared_annotations(fn).get(e.obj.name)
+        if not isinstance(ann, str) \
+                or M.annotation_base_name(ann) not in _SCALAR_SEQUENCES:
+            return None
+        args = M._split_type_args(ann)
+        return _scalar_annotation(args[0]) if args else None
+    if isinstance(e, F.CallExpr):
+        ctor = _cast_constructor(e.func)
+        if ctor is not None and not e.args and not e.kwargs:
+            return ctor if _scalar_type_of(
+                fn, e.func.obj.obj, fields, seen) else None
+        if isinstance(e.func, F.IdentExpr) and len(e.args) == 1 \
+                and not e.kwargs:
+            return _SCALAR_ANNOTATIONS.get(e.func.name)
+        return None
+    if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
+        return _scalar_type_of(fn, e.operand, fields, seen)
+    if isinstance(e, F.BinaryOp) and e.op in (
+            "+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>"):
+        # A literal takes the other side's type.
+        kinds = {_scalar_type_of(fn, side, fields, seen)
+                 for side in (e.left, e.right)
+                 if not isinstance(side, F.IntLiteral)}
+        return kinds.pop() if len(kinds) == 1 else None
+    return None
+
+
 def _only_plain_bindings(fn, name: str) -> list | None:
     """The values `name` is bound to in `fn`, or None when it is a parameter,
     is never bound, or is bound some way other than `name = value`."""
@@ -17238,6 +17372,10 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         M.member_chain_text(sub.obj), sub.obj.member,
                         _ambiguous_method_owners(sub.obj, structs_by_name))
                         if _ambiguous_method_owners(sub.obj, structs_by_name)
+                        else M.bracketed_method_refusal(sub.obj)
+                        if (sub.obj is not root_ident
+                            and (callee_spelling.startswith("...")
+                                 or M.callee_is_a_bound_value(fn, base_name)))
                         else ((_bracketed_export_gap(
                             base_name, fn.name, link_line, callee_spelling)
                             or failed_reason)
@@ -19760,6 +19898,15 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             seen_struct.add(st.name)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
+    # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
+    # which both emitters have. Here, while a field read still names its field
+    # (a one-field struct's is erased to the receiver below), and before the
+    # bracketed-callee scan, which reads a bracket on a member as a template of
+    # a module. A method is not in `functions` until it is lifted.
+    _lower_scalar_casts(
+        functions + [m for st in stmts if isinstance(st, F.StructDef)
+                     for m in (getattr(st, "methods", None) or [])
+                     if isinstance(m, F.FunctionDef)], structs_by_name)
     # …and the EXCEPTION KIND TABLE, published here because `structs_by_name` is
     # the first point this unit's own class NAMES are complete: the table is
     # `CPYTHON_EXCEPTION_BASES` plus what this unit declares, numbered by sorted
