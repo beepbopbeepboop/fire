@@ -6799,6 +6799,56 @@ def test_a_pack_the_bracket_omits_is_empty_or_unstated(tmpdir):
               f"{said[-300:]}")
 
 
+def test_an_element_of_a_bound_pack_is_that_type(tmpdir):
+    """`width[Ts[0]]()` once `*Ts` is bound names the ELEMENT.
+
+    The pack is substituted as a display, `(Int,)[0]`, and the reader of a
+    bracket argument took the subscript for a type application like
+    `List[Int]` and mangled it: std's `TypeNames` demanded
+    `_unqualified_type_name[(Self.element_type,)_i]`, whose body
+    (`comptime name = reflect[(Self.element_type,)_i].name()`) does not parse.
+    The build driver died on it for `std/builtin/anytype.mojo` and three
+    others. An index that is no literal names no element, so no demand."""
+    import formal.monomorph as MM
+    from formal.build import parse_module
+
+    def spelled(text):
+        call = parse_module(f"def f():\n    g[{text}]()\n")[0].body[0].value
+        return MM.type_arg_text(call.func.index)
+
+    for text, want in (("(Int, Bool)[1]", "Bool"), ("(Int,)[0]", "Int"),
+                       ("(List[Int],)[0]", "List_Int"),
+                       ("[Int, Bool][0]", "Int"), ("(Int,)[i]", ""),
+                       ("(Int,)[1]", ""), ("(0,)[i]", ""),
+                       ("List[Int]", "List_Int")):
+        check(spelled(text) == want,
+              f"`{text}` as a bracket argument spells {spelled(text)!r}, "
+              f"want {want!r}")
+    width = ("def width[T: AnyType]() -> Int:\n"
+             "    return 8\n\n")
+    lib = (width + "def second[*Ts: AnyType]() -> Int:\n"
+           "    return width[Ts[1]]() + 1\n")
+    loop = (width + "def every[*Ts: AnyType]() -> Int:\n"
+            "    var n: Int = 0\n"
+            "    comptime for i in range(len(Ts)):\n"
+            "        n = n * 10 + width[Ts[i]]()\n"
+            "    return n\n")
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_pack_element", lib,
+                      "from packlib import second\n\n"
+                      "def main():\n    print(second[Int, Bool]())\n",
+                      "def main():\n    print(9)\n", libname="packlib.mojo")
+        fresh_cas()
+        said = run_pair_case(tmpdir, arch, "mm_pack_loop", loop,
+                             "from packlib import every\n\n"
+                             "def main():\n    print(every[Int, Bool]())\n",
+                             "", expect_ok=False, libname="packlib.mojo")
+        check("Traceback" not in said and "width[" in said,
+              f"[{arch}] a pack indexed by a loop variable must be refused at "
+              f"the call that indexes it: {said[-300:]}")
+
+
 def test_a_variadic_bracket_parameter_takes_the_extra_arguments(tmpdir):
     """`*values: T` is one declaration with an ARITY, and it was read as one
     NAME — so a use site written the way the stdlib writes it was refused for
@@ -7769,6 +7819,8 @@ TESTS = [
      test_the_census_reads_the_measured_shapes_out_of_the_corpus),
     ("the census does not count this worktree's scratch",
      test_the_census_does_not_count_this_worktrees_scratch),
+    ("an element of a bound pack is that type",
+     test_an_element_of_a_bound_pack_is_that_type),
     ("a pack the bracket omits is empty or unstated",
      test_a_pack_the_bracket_omits_is_empty_or_unstated),
     ("a variadic bracket parameter takes the extra arguments",

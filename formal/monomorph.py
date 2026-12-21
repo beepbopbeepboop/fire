@@ -1815,6 +1815,19 @@ def type_arg_text(expr, values=(), display_scope=()) -> str:
         obj = type_arg_text(expr.obj, values, display_scope)
         return f"{obj}.{expr.member}" if obj and expr.member else ""
     if isinstance(expr, F.SubscriptExpr):
+        if isinstance(expr.obj, (F.ListExpr, F.TupleExpr)):
+            # An index into a display, which is what `Ts[0]` becomes once a
+            # pack is bound: it names that ELEMENT, not a type application.
+            # Mangled as one, `(Int,)[i]` read `(Int,)_i`, which was
+            # substituted into a body and did not parse. An index that is not
+            # a literal in range names no element.
+            index = expr.index
+            elements = expr.obj.elements or ()
+            if isinstance(index, F.IntLiteral) \
+                    and 0 <= index.value < len(elements):
+                return type_arg_text(elements[index.value], values,
+                                     display_scope)
+            return ""
         obj = type_arg_text(expr.obj, values, display_scope)
         inner = type_arg_text(expr.index, values, display_scope)
         if not obj or not inner:
