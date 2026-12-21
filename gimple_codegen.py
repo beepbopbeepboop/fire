@@ -6945,6 +6945,18 @@ class GimpleGen:
     def _infer_param_types(self, func: FunctionDef,
                            owner_struct: str | None = None) -> dict[str, str]:
         return ginf._infer_param_types(self, func, owner_struct)
+    def _callee_signature_ctype(self, callee: str, idx: int) -> str:
+        """The C type of positional parameter `idx` of `callee` as THIS unit calls it
+        (`emit_funcs._effective_param_types`: its own definition, else the definer's committed
+        signature, else the importer's home snapshot), or '' when none resolves. The middle
+        layer's usage inference asks through the gen rather than importing the backend."""
+        pts = gfn._effective_param_types(self, callee)
+        if not pts:
+            return ''
+        row: list = list(pts)
+        if idx < 0 or idx >= len(row):
+            return ''
+        return _as_str(row[idx])
     def _declare_var(self, name: str, ctype: str, elem: str | None=None, force: bool=False):
         return ginf._declare_var(self, name, ctype, elem, force)
     def _write_dest(self, name: str) -> str:
