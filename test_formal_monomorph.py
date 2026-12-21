@@ -6849,6 +6849,67 @@ def test_an_element_of_a_bound_pack_is_that_type(tmpdir):
               f"the call that indexes it: {said[-300:]}")
 
 
+def test_a_display_spells_comptime_names_by_value(tmpdir):
+    """`tile[[size, rest]]` demands `tile[[4, 3]]`, not a free `rest`.
+
+    A display is substituted into the module that defines the template, where
+    no name of the caller's scope exists. `std/algorithm/backend/unswitch.mojo`
+    writes `tile[[tile_size, tile_size_remainder]]` over its own parameter and
+    a local `comptime`, and `tile.mojo` was refused: 'tile_size_remainder' has
+    no home. Two misses made that: a local `comptime` was read as a type name,
+    and the enclosing template's parameters were looked up by function NAME,
+    which answers for the first overload."""
+    import formal.monomorph as MM
+    lib = ("def tile[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc = acc * 10 + s\n"
+           "    return acc\n")
+    overloaded = ("from tl import tile\n\n"
+                  "def mid[sizes: List[Int]](x: Int) -> Int:\n"
+                  "    return x\n\n"
+                  "def mid[size: Int, total: Int](x: Int) -> Int:\n"
+                  "    comptime rest = total % size\n"
+                  "    return tile[[size, rest]](x)\n")
+    check(MM.demands(overloaded, ["tile"]) == {},
+          f"an open display stated a demand: "
+          f"{MM.demands(overloaded, ['tile'])!r}")
+    for body, want in (("    comptime r = 7 % 4\n", {"tile": [("[4, 3]",)]}),
+                       ("    comptime if 1 > 0:\n        comptime r = 1\n"
+                        "    else:\n        comptime r = 2\n", {}),
+                       ("    comptime r = unknown()\n", {})):
+        prog = f"def main():\n{body}    print(tile[[4, r]](1))\n"
+        check(MM.demands(prog, ["tile"]) == want,
+              f"{body!r}: demanded {MM.demands(prog, ['tile'])!r}, "
+              f"want {want!r}")
+    prog = ("from tl import tile\n\n"
+            "comptime W = 5\n"
+            "comptime Z = W % 3\n\n"
+            "struct Box:\n"
+            "    var v: Int\n"
+            "    def __init__(out self, v: Int):\n"
+            "        self.v = v\n"
+            "    def go(self) -> Int:\n"
+            "        comptime k = 9 % 7\n"
+            "        return tile[[k, W]](self.v)\n\n"
+            "def shadow(W: Int) -> Int:\n"
+            "    return tile[[Z, 8]](W)\n\n"
+            "def mid[size: Int, total: Int](x: Int) -> Int:\n"
+            "    comptime rest = total % size\n"
+            "    comptime last = rest if rest > 0 else 1\n"
+            "    return tile[[size, last]](x)\n\n"
+            "def main():\n"
+            "    var b = Box(1)\n"
+            "    print(b.go())\n"
+            "    print(shadow(3))\n"
+            "    print(mid[4, 7](1))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_display_names", lib, prog,
+                      "def main():\n    print(125)\n    print(328)\n"
+                      "    print(143)\n", libname="tl.mojo")
+
+
 def test_a_variadic_bracket_parameter_takes_the_extra_arguments(tmpdir):
     """`*values: T` is one declaration with an ARITY, and it was read as one
     NAME — so a use site written the way the stdlib writes it was refused for
@@ -7821,6 +7882,8 @@ TESTS = [
      test_the_census_does_not_count_this_worktrees_scratch),
     ("an element of a bound pack is that type",
      test_an_element_of_a_bound_pack_is_that_type),
+    ("a display spells comptime names by value",
+     test_a_display_spells_comptime_names_by_value),
     ("a pack the bracket omits is empty or unstated",
      test_a_pack_the_bracket_omits_is_empty_or_unstated),
     ("a variadic bracket parameter takes the extra arguments",

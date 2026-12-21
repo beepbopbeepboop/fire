@@ -1879,3 +1879,24 @@ compares removed after): `test_formal_run` 1481/1 (sole FAIL
 pre-existing on clean base), `test_formal_monomorph` 100/2 same names,
 `test_formal_imports` 89/13 identical names. No code touched this
 census commit.
+
+## 2026-12-21: row 27 through `unswitch.mojo` — the open display demand is gone; next wall is `tile`'s overload set
+
+`std/algorithm/backend/unswitch.mojo` imports `tile`, and its build refused
+`tile.mojo` with `'tile_size_remainder' has no home`. The demand
+`tile[[tile_size, tile_size_remainder]]` was formed from the generic body of the
+SECOND `tile_middle_unswitch_boundaries` overload, with both names open. Two
+misses: the enclosing template's parameters were looked up by function name,
+which answers for the first overload, and a local `comptime` was read as a type
+name. `formal/monomorph.py::_DisplayScope` now spells a display's `comptime`
+names by value and forms no demand from an open one; `comptime r = total % size`
+folds (`mojo/middle/comptime.py::resolve_var`).
+
+Measured: `tile[[size, rest]]` from a closed instantiation, a method and a
+module-level alias builds and runs on arm64 and x86_64
+(`test_a_display_spells_comptime_names_by_value`).
+
+Remaining: `unswitch.mojo` is still CODEGEN. It now stops at `tile.mojo ...
+exports nothing`, because `tile` is declared more than once with different
+signatures. Next step: publish an overloaded template's clones under
+per-signature symbols, then rebuild `unswitch.mojo`.

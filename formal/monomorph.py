@@ -479,8 +479,7 @@ def joint_variadic_demands(consumer_src: str, module_src: str, templates,
         # The display-scope guard (round 9, W2-d), as in the bracket
         # derive: a display element naming this scope's own template
         # parameter states no closed demand from generic source.
-        display_scope = _enclosing_template_params(
-            stmts, enclosing, consumer_src) if in_fn else set()
+        display_scope = _DisplayScope(stmts, enclosing, consumer_src)
         for node in scope_nodes:
             if not isinstance(node, F.CallExpr):
                 continue
@@ -1855,9 +1854,10 @@ def _display_element_text(expr, values, display_scope=()) -> str:
     a function whose whole job is to name one.
 
     **Scope guard (step-22-c round 9, locus W2-d):** an element naming
-    one of the READING scope's own template parameters
-    (`display_scope` — the enclosing function's bracket parameters,
-    type or value) spells NOTHING here.  Such a name is not a closed
+    one of the READING scope's own compile-time names (`display_scope`,
+    a `_DisplayScope`) is spelled by that name's VALUE, and one of its
+    template parameters (type or value) spells NOTHING here.  Such a
+    name is not a closed
     spelling: `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `w` as
     if it were a type name nothing binds, published a clone with free
     `w` in the defining library, and refused there (`'w' has no
@@ -1870,8 +1870,8 @@ def _display_element_text(expr, values, display_scope=()) -> str:
     and demands the closed display there.
     """
     if isinstance(expr, F.IdentExpr) \
-            and expr.name in (display_scope or ()):
-        return ""
+            and expr.name in display_scope:
+        return display_scope[expr.name]
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
         return _display_text(expr, values, display_scope)
     spelled = type_arg_text(expr, values, display_scope)
@@ -2018,8 +2018,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
             # The display-scope guard (round 9, W2-d): a display element
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
-            display_scope = _enclosing_template_params(
-                stmts, enclosing, consumer_src) if in_fn else set()
+            display_scope = _DisplayScope(stmts, enclosing, consumer_src)
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
@@ -2428,18 +2427,16 @@ def _default_text_is_type_spelling(default: str) -> bool:
 
 
 def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> set:
-    """Type-parameter names of the enclosing template (defect #3)."""
+    """Type-parameter names of the enclosing template (defect #3).
+
+    Read off the declaration itself: a lookup by name answers for the first
+    OVERLOAD, and std's second `tile_middle_unswitch_boundaries` declares
+    `tile_size` where its first does not."""
     if not isinstance(enclosing_stmt, F.FunctionDef):
         return set()
     import elaborate
-    out: set = set()
+    out: set = set(getattr(enclosing_stmt, "comptime_params", None) or ())
     if isinstance(consumer_src, str) and consumer_src:
-        try:
-            tmpl = elaborate.extract_fn_source(consumer_src, enclosing_stmt.name)
-            if tmpl:
-                out.update(elaborate.type_param_names(tmpl))
-        except Exception:
-            pass
         # A METHOD's enclosing template is also its STRUCT: a method of
         # `struct Box[T]` binding `T` for a bare call claims a concrete
         # spelling for the struct's own parameter, which the method's
@@ -2461,6 +2458,96 @@ def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> 
             except Exception:
                 pass
     return out
+
+
+class _DisplayScope:
+    """`{name: closed spelling or ""}` for the names a literal display inside
+    `enclosing_stmt` (None at module level) cannot spell as themselves.
+
+    The display's text is substituted into ANOTHER module's template, where
+    nothing of this scope exists. A template parameter has no closed spelling
+    until its template is instantiated, so it maps to "". A `comptime` name
+    does have one when its value folds or is itself a spelling: `comptime r =
+    7 % 4` makes `tile[[4, r]]` the instantiation `tile[[4, 3]]`.
+
+    Built on the first lookup: every callable scope of a module is walked for
+    demands and almost none of them writes a display."""
+
+    def __init__(self, consumer_stmts, enclosing_stmt, consumer_src):
+        self._of = (consumer_stmts, enclosing_stmt, consumer_src)
+        self._names = None
+
+    def __contains__(self, name):
+        return name in self._table()
+
+    def __getitem__(self, name):
+        return self._table()[name]
+
+    def _table(self):
+        if self._names is None:
+            self._names = self._build(*self._of)
+        return self._names
+
+    @staticmethod
+    def _build(consumer_stmts, enclosing_stmt, consumer_src) -> dict:
+        from formal.build import _names_bound_in    # lazy — cycle
+        out: dict = {}
+        known: dict = {}
+        _bind_comptime_spellings(
+            [st for st in consumer_stmts or []
+             if isinstance(st, F.ComptimeVarStmt)], out, known)
+        # A module-level alias that is not a value keeps its own name, which a
+        # demand on this module's own templates can read.
+        out = {name: text for name, text in out.items() if name in known}
+        if not isinstance(enclosing_stmt, F.FunctionDef):
+            return out
+        params = _enclosing_template_params(
+            consumer_stmts, enclosing_stmt, consumer_src)
+        for name in params | _names_bound_in(enclosing_stmt):
+            out.pop(name, None)
+            known.pop(name, None)
+        out.update((name, "") for name in params)
+        from formal import model as M               # lazy — cycle
+        _bind_comptime_spellings(
+            M.iter_nodes(enclosing_stmt.body or []), out, known)
+        return out
+
+
+def _bind_comptime_spellings(nodes, out: dict, known: dict) -> None:
+    """Add one scope's `comptime` names to `_DisplayScope`'s table, in source
+    order; `known` carries the folded values later ones may read."""
+    import mojo.middle.comptime as comptime_eval    # lazy — module docstring
+    from formal import model as M                   # lazy — cycle
+    seen: set = set()
+    for node in nodes:
+        if isinstance(node, F.ComptimeForStmt):
+            names = [node.target] if isinstance(node.target, str) else [
+                n.name for n in M.iter_nodes(node.target)
+                if isinstance(n, F.IdentExpr)]
+        elif isinstance(node, F.ComptimeVarStmt) \
+                and isinstance(node.target, str):
+            names = [node.target]
+        else:
+            continue
+        if isinstance(node, F.ComptimeForStmt) or names[0] in seen \
+                or node.value is None:
+            # A loop's name has one value per iteration, and a name bound
+            # twice (the arms of a `comptime if`) has one per arm.
+            for name in names:
+                out[name] = ""
+                known.pop(name, None)
+            seen.update(names)
+            continue
+        name = names[0]
+        seen.add(name)
+        known.pop(name, None)
+        got = comptime_eval.resolve_var(node, known)
+        value = got[1] if got and got[0] == "value" else None
+        if isinstance(value, (bool, int, float, str)):
+            known[name] = value
+            out[name] = repr(value)
+        else:
+            out[name] = _display_element_text(node.value, (), out)
 
 
 def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
@@ -3513,6 +3600,12 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
             syms = M.collect_module_symbols(stmts) or {}
             values = set(syms)
             shadowed = _shadowed_here(syms)
+        # Displays are read in the scope the demand reader read them in, or
+        # the key computed here is not the one the demand was filed under.
+        scope_of = {id(n): scope for enclosing, nodes, _fn
+                    in _scoped_node_walks([st])
+                    for scope in [_DisplayScope(stmts, enclosing, "")]
+                    for n in nodes if isinstance(n, F.CallExpr)}
         for node in M.iter_nodes(st):
             if isinstance(node, F.MemberExpr) \
                     and isinstance(node.obj, F.IdentExpr):
@@ -3542,7 +3635,8 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
             base = _callee_base(node)
             if base is not None:
                 base = defining.get(base, base)
-                args = tuple(_bracket_all_args(node.func, values))
+                args = tuple(_bracket_all_args(
+                    node.func, values, scope_of.get(id(node), ())))
                 mangled = demap.get((base, args))
                 if mangled is None:
                     # The JOINT form (step-22-c round 9): the demap key
