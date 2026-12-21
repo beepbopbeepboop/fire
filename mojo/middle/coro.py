@@ -7676,6 +7676,11 @@ def _list_narrowed_recursive_args(fn: N.FunctionDef) -> set:
     return out
 
 
+def _is_list_hole_key(key: str) -> bool:
+    """`key` (from `_kind_key`) names the `('list', None)` hole; a compiled None prints as 0."""
+    return key == "T('list', None)" or key == "T('list', 0)"
+
+
 def _kind_key(k) -> str:
     """A content key for one call-site kind, computed where the kind is FRESH (at the
     point it is recorded). Elements read back out of a compiled `set` are boxed words:
@@ -7684,14 +7689,10 @@ def _kind_key(k) -> str:
     recognised beside a concrete list kind (funcs_22 `windows.seq`: reference n=2, binary
     n=3, so a unanimous slot looked conflicted and the generator was judged eligible)."""
     if isinstance(k, tuple):
-        a: str = _cm_as_str(k[0])
-        b: str = '?'
-        if k[1]:
-            if isinstance(k[1], tuple):
-                b = '(tuple)'
-            else:
-                b = _cm_as_str(k[1])
-        return a + ':' + b
+        # The tuple's REPR, not `k[0]`/`k[1]`: compiled, an index read of an untyped tuple
+        # answers an empty string, so every tuple kind keyed as ':' and `('list', 'p')`
+        # merged into `('list', 'i')` (funcs_22 `take_every.items`, T9 slot_add key=:).
+        return 'T' + str(k)
     if not k:
         return '?'
     return _cm_as_str(k)
@@ -8555,11 +8556,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         km[key] = kind
         concrete: bool = False
         for _kk in km:
-            if _kk.startswith('list:') and _kk != 'list:?':
+            if _kk.startswith("T('list', ") and not _is_list_hole_key(_kk):
                 concrete = True
         out: set = set()
         for _kk in km:
-            if concrete and _kk == 'list:?':
+            if concrete and _is_list_hole_key(_kk):
                 continue
             out.add(km[_kk])
         slot[pname] = out
