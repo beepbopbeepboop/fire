@@ -1051,7 +1051,8 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
         return types
     out: dict = dict(types)
-    # A local the program ANNOTATES (`_is: IfStmt = _st`) keeps its annotation as its declaration:
+    # A local the program ANNOTATES (`_is: IfStmt = _st`), or binds to `None` somewhere, keeps the measured
+    # word (the dict below is named for the first case). An annotation is its declaration:
     # adopting the solver's pointer type ahead of the store makes the annotated store look like a
     # tagged generator word reaching a container-declared name, which the backend refuses
     # (`_gmi_collect_return_values`, module_shared.py: the whole module is dropped).
@@ -1067,6 +1068,24 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
             if isinstance(_as.target, gimple_ctypes.IdentExpr) and not _ann_absent(_as.type_ann):
                 _ai: gimple_ctypes.IdentExpr = _as.target
                 _annotated[_as_str(_ai.name)] = True
+            # A local bound to `None` anywhere (`in_str = None` ... `in_str = c`) holds the tagged
+            # None box word on that path; declared `char *` the store casts the box to a non-null
+            # pointer, `if in_str:` is true from the first character, and `_split_on_separators`
+            # never split a statement again (the self-hosted parser: `Unexpected SEMICOLON`).
+            if isinstance(_as.target, gimple_ctypes.IdentExpr) and gimple_exprtypes.is_none_literal_expr(_as.value):
+                _an: gimple_ctypes.IdentExpr = _as.target
+                _annotated[_as_str(_an.name)] = True
+            elif isinstance(_as.target, gimple_ctypes.TupleExpr) and isinstance(_as.value, gimple_ctypes.TupleExpr):
+                # `parts, buf, in_str, depth = [], [], None, 0`: pair the targets with the values.
+                _tt: gimple_ctypes.TupleExpr = _as.target
+                _tv: gimple_ctypes.TupleExpr = _as.value
+                _tte: list = _as_list(_tt.elements)
+                _tve: list = _as_list(_tv.elements)
+                if len(_tte) == len(_tve):
+                    for _ti in range(len(_tte)):
+                        if isinstance(_tte[_ti], gimple_ctypes.IdentExpr) and gimple_exprtypes.is_none_literal_expr(_tve[_ti]):
+                            _tn: gimple_ctypes.IdentExpr = _tte[_ti]
+                            _annotated[_as_str(_tn.name)] = True
     for lname in sol.local_names(apath, key):
         ln = _as_str(lname)
         if ln in pnames or ln not in out or ln in _annotated:

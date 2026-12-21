@@ -2021,6 +2021,30 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         self.assertEqual(got, {'a': 'int64_t', 'x': 'Node *', 'y': 'int64_t', 'z': 'int64_t'})
         self.assertEqual(ledger, ['adopted-local f:x solver=Node * measured=int64_t'])
 
+    def test_local_bound_to_none_keeps_the_word(self):
+        # `parts, buf, in_str, depth = [], [], None, 0` then `in_str = c` (fire_compiler's
+        # `_split_on_separators`): declared `char *` the None store casts the tagged box word to a
+        # non-null pointer, `if in_str:` is true from the first character and the compiled parser
+        # never split `a; b` again. Neither the tuple form nor the plain `x = None` form is adopted.
+        from mojo.middle import funcs_shared
+        from mojo.middle.module_parse import parse_module_source
+        fn = parse_module_source(
+            'def f(s):\n    parts, in_str, depth = [], None, 0\n    y = None\n    z = 1\n', 'x.py')[0]
+
+        class _S(self._Sol):
+            def local_names(self, path, name):
+                return ['in_str', 'y', 'z']
+            def local_ctype(self, gen, path, name, local):
+                return 'char *'
+            def param_names(self, path, name):
+                return ['s']
+
+        gen = self._Gen(_S('char *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(
+                             gen, fn, {'in_str': 'int64_t', 'y': 'int64_t', 'z': 'int64_t'}))
+        self.assertEqual(got, {'in_str': 'int64_t', 'y': 'int64_t', 'z': 'char *'})
+
     def test_container_kind_local_keeps_the_word(self):
         from mojo.middle import funcs_shared
         for kind in ('list', 'dict', 'set', 'tuple'):
