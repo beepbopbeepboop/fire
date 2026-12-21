@@ -1575,6 +1575,18 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                 except (ValueError, IndexError):
                     continue
                 _pt2 = gen._inferred_param_types.get(_fcp2[0], {}).get(_pname2)
+                if not _pt2:
+                    # The callee's REGISTERED signature is evidence too. A later population pass
+                    # of the usage-inference table (the one a second emission of this unit runs,
+                    # as with FIRE_TSOLVE_LOCALS=1) can hold the callee's row without this slot,
+                    # which dropped the `for x in walk(param)` evidence: the lifted closure's
+                    # definition then declared `int64_t` where its prototype said `MojoList *`.
+                    _sig_tbl: dict = _as_dict(gen.func_param_types)
+                    if _fcp2[0] in _sig_tbl:
+                        _sig_row: list = _as_list(_sig_tbl[_fcp2[0]])
+                        _sig_i: int = int(_fcp2[1])
+                        if _sig_i < len(_sig_row):
+                            _pt2 = _as_str(_sig_row[_sig_i])
                 if (gimple_ctypes.TypeLattice.is_set(_pt2) or gimple_ctypes.TypeLattice.is_dict(_pt2) or gimple_ctypes.TypeLattice.is_list(_pt2)):
                     is_iterated = True
                     break
