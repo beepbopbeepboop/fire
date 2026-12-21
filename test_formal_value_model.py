@@ -2653,16 +2653,42 @@ BUILTIN_EXTREMUM_CASES = [
      "    print(\"v:\", max(a - 1, b + 1, 0))\n"
      "    return 0\n",
      "v: 10\n"),
+    # No literal among the operands. What says one of them is a number is the
+    # name's own bindings, a declaration, or `len` — the last being
+    # `std/base64/_b64encode.mojo`'s `min(width, input_len - index)`.
+    ("an_extremum_of_two_names_bound_to_integers",
+     "def main(n):\n"
+     "    var a = 3\n"
+     "    var b = 9\n"
+     "    b += 1\n"
+     "    print(\"v:\", max(a, b), min(a, b), max(a - 1, b + 1))\n"
+     "    return 0\n",
+     "v: 10 3 11\n"),
+    ("an_extremum_over_a_length_and_an_unestablished_name",
+     "def chunk(xs, width, at):\n"
+     "    var total = len(xs)\n"
+     "    return min(width, total - at)\n"
+     "def main(n):\n"
+     "    var xs = [1, 2, 3, 4, 5]\n"
+     "    print(\"v:\", chunk(xs, 4, 0), chunk(xs, 4, 3))\n"
+     "    return 0\n",
+     "v: 4 2\n"),
+    ("an_extremum_of_declared_integers",
+     "def low(a: Int, b: Int) -> Int:\n"
+     "    return min(a, b)\n"
+     "def main(n):\n"
+     "    print(\"v:\", low(4, 0 - 2), low(0 - 7, 2))\n"
+     "    return 0\n",
+     "v: -2 -7\n"),
 ]
 
-# The three shapes the rewrite DECLINES, and each one's needle says which
-# refusal answered it. The first two are the table row's own sentence; the third
-# is the blob refusal, and it is here rather than only in
-# `test_formal_run.py`'s operator group because it is the shape this guard
-# exists for: with no integer literal on either side there is nothing in the
-# source that says the operands are numbers, and comparing a blob's address
-# answers a different number on each architecture (measured, and the message
-# quotes it).
+# The shapes the rewrite DECLINES, and each one's needle says which refusal
+# answered it. Most are the table row's own sentence; one is the blob refusal,
+# and it is here rather than only in `test_formal_run.py`'s operator group
+# because it is the shape this guard exists for: with nothing in the source that
+# says one operand is a number, the compare could be of two blobs' addresses,
+# and that answers a different number on each architecture (measured, and the
+# message quotes it).
 BUILTIN_EXTREMUM_REFUSALS = [
     ("max_of_one_argument_is_refused_rather_than_folded_over_a_sequence",
      "def main(n):\n"
@@ -2677,11 +2703,32 @@ BUILTIN_EXTREMUM_REFUSALS = [
      "    print(\"v:\", max(a, b, key=lambda v: 0 - v))\n"
      "    return 0\n",
      "`max(...)` is not lowered on this path"),
-    ("max_of_two_names_is_refused_rather_than_comparing_two_addresses",
+    ("max_of_two_containers_is_refused_rather_than_comparing_two_addresses",
+     "def main(n):\n"
+     "    var a = [9]\n"
+     "    var b = [1]\n"
+     "    print(\"v:\", len(max(a, b)))\n"
+     "    return 0\n",
+     "`max(...)` is not lowered on this path"),
+    ("max_of_two_undeclared_parameters_is_refused",
+     "def top(a, b):\n"
+     "    return max(a, b)\n"
+     "def main(n):\n"
+     "    print(\"v:\", top(3, 9))\n"
+     "    return 0\n",
+     "`max(...)` is not lowered on this path"),
+    ("max_of_a_name_rebound_to_a_container_is_refused",
      "def main(n):\n"
      "    var a = 3\n"
-     "    var b = 9\n"
-     "    print(\"v:\", max(a, b))\n"
+     "    a = [9]\n"
+     "    var b = [1]\n"
+     "    print(\"v:\", len(max(a, b)))\n"
+     "    return 0\n",
+     "`max(...)` is not lowered on this path"),
+    ("max_of_a_repeated_list_is_refused",
+     "def main(n):\n"
+     "    var b = [1]\n"
+     "    print(\"v:\", len(max(2 * b, b)))\n"
      "    return 0\n",
      "`max(...)` is not lowered on this path"),
     ("an_extremum_of_a_container_and_a_literal_is_refused_by_the_blob_table",
@@ -2690,19 +2737,6 @@ BUILTIN_EXTREMUM_REFUSALS = [
      "    print(\"v:\", len(max(a, 0)))\n"
      "    return 0\n",
      "'>' is refused when the right operand is a list"),
-    # The GUARD's own boundary, and the row that makes it a decision rather
-    # than an accident: an integer literal has to be a BARE one. `a - 1` and
-    # `b + 1` are arithmetic over names, which says nothing about either
-    # operand holding a number, so the rewrite declines and the refusal is the
-    # table row's. The row above it is the same program with `, 0` added, which
-    # is the whole of the difference between the two answers.
-    ("an_extremum_of_two_arithmetic_expressions_with_no_literal_is_refused",
-     "def main(n):\n"
-     "    var a = 3\n"
-     "    var b = 9\n"
-     "    print(\"v:\", max(a - 1, b + 1))\n"
-     "    return 0\n",
-     "`max(...)` is not lowered on this path"),
 ]
 
 

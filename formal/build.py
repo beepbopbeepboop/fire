@@ -14935,8 +14935,8 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     reason: one allow-list, so the rewrite and the instruction that consumes it
     cannot come to disagree about what "pure" is.
 
-    **AND AT LEAST ONE OPERAND MUST BE AN INTEGER LITERAL, which is what keeps
-    a container out of the comparison.** Purity is not enough, and the reason is
+    **AND AT LEAST ONE OPERAND MUST BE ESTABLISHED AS A NUMBER, which is what
+    keeps a container out of the comparison.** Purity is not enough, and the reason is
     a measured wrong answer rather than a caution: a name is a word here, a
     container is a frame-allocated blob whose value is its ADDRESS, and the
     comparison this rewrite introduces is an integer comparison of whatever the
@@ -14946,15 +14946,14 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     `[3, 4]` is the later block. **That is the same wrong answer `b > a` on two
     blobs gave before `model.container_relational_refusal` refused it, and this
     rewrite could have reached it through a second door**, which is why the guard
-    is here and not only there. An integer literal on one
-    side closes the hole from the only direction available to a pass that cannot
-    classify names: CPython itself raises `TypeError` for `list > 0` and for
-    `list > list`, so a program in which one side is a literal and the other is a
-    container is not a correct program, and nothing that IS correct is refused
-    for want of this guard. It is also the shape the corpus writes: the one
-    two-argument `max` in the 768-file sweep scope is
-    `for i in range(max(rank - 2, 0))`, and a name beside a number is what a
-    clamp is spelled as.
+    is here and not only there. One number is enough: CPython itself raises
+    `TypeError` for `list > 0`, so a program in which one side is a number and
+    the other is a container is not a correct program. `_is_number_operand` is
+    the reader: an integer literal, a name declared or only ever bound as an
+    integer, `len(...)`, and arithmetic over those. The corpus writes both
+    `max(rank - 2, 0)` and `min(input_simd_width, input_bytes_len -
+    input_index)` (`std/base64/_b64encode.mojo`), whose evidence is
+    `var input_bytes_len = len(input_bytes)`.
 
     **AND THE MODULE BODY IS REWRITTEN LIKE ANY OTHER FUNCTION BODY, which
     corrects a fence that was standing on a measurement that never happened.**
@@ -14987,7 +14986,7 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     mean one thing at every position it can be written, which is the same
     "one rule, not two" argument `module_slot_for` is shared for. The guards
     above are unaffected by position and still refuse what they must: two
-    containers still hit the integer-literal guard, and a container beside a
+    containers still hit the number guard, and a container beside a
     literal is still refused by the relational comparison.
 
     **Two or more POSITIONAL arguments and no keyword**, which is the rest of
@@ -15019,6 +15018,44 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     return done
 
 
+def _is_number_operand(fn, e, len_is_builtin: bool, seen=()) -> bool:
+    """True when `e` cannot hold a container: it is a number by a literal, a
+    declaration, or every binding `fn` gives it.
+
+    An unestablished operand of `+`, `-` or `//` does not matter when the other
+    one is a number, because a number beside a container is a `TypeError` for
+    all three. It does for `*` (`2 * [1]` is a list) and for `%` (`"%d" % 2` is
+    a string)."""
+    if isinstance(e, F.IntLiteral):
+        return True
+    if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
+        return _is_number_operand(fn, e.operand, len_is_builtin, seen)
+    if isinstance(e, F.BinaryOp) and e.op in ("+", "-", "//", "*", "%"):
+        sides = [_is_number_operand(fn, side, len_is_builtin, seen)
+                 for side in (e.left, e.right)]
+        return any(sides) if e.op in ("+", "-", "//") else all(sides)
+    if isinstance(e, F.CallExpr):
+        return (len_is_builtin and isinstance(e.func, F.IdentExpr)
+                and e.func.name == "len" and len(e.args) == 1
+                and not e.kwargs)
+    if not isinstance(e, F.IdentExpr) or e.name in seen:
+        return False
+    declared = _declared_annotations(fn).get(e.name)
+    if declared is not None:
+        return M.annotation_base_name(declared) in M.INT_TYPE_CTORS
+    # `n *= x` can make a list of a number's name, which `+=`, `-=` and `//=`
+    # cannot.
+    if any(isinstance(node, F.AugAssignStmt)
+           and node.op not in ("+=", "-=", "//=")
+           and _mentions_name(node.target, e.name)
+           for node in M.iter_nodes(getattr(fn, "body", None) or [])):
+        return False
+    values = _only_plain_bindings(fn, e.name)
+    return bool(values) and all(
+        _is_number_operand(fn, v, len_is_builtin, seen + (e.name,))
+        for v in values)
+
+
 def _extremum_replacement(node, fn, at_module: set, compiled: set):
     """The `T.TernaryExpr` this call becomes, or None to leave it alone.
 
@@ -15043,7 +15080,9 @@ def _extremum_replacement(node, fn, at_module: set, compiled: set):
         return None
     if not all(M.is_pure_expression(a) for a in node.args):
         return None
-    if not any(isinstance(a, F.IntLiteral) for a in node.args):
+    len_is_builtin = "len" not in compiled and "len" not in at_module \
+        and not M.callee_is_a_bound_value(fn, "len")
+    if not any(_is_number_operand(fn, a, len_is_builtin) for a in node.args):
         return None
     acc = node.args[0]
     for nxt in node.args[1:]:
@@ -15498,6 +15537,59 @@ def _lower_dialect_casts(functions: list, structs_by_name: dict = None) -> int:
         done += count[0]
     return done
 
+
+
+def _only_plain_bindings(fn, name: str) -> list | None:
+    """The values `name` is bound to in `fn`, or None when it is a parameter,
+    is never bound, or is bound some way other than `name = value`."""
+    if any(isinstance(p, (tuple, list)) and p and isinstance(p[0], str)
+           and p[0].lstrip("*") == name
+           for p in (getattr(fn, "params", None) or [])):
+        return None
+    values = []
+    for node in M.iter_nodes(getattr(fn, "body", None) or []):
+        if isinstance(node, F.VarDecl):
+            bound = {node.name}
+        elif isinstance(node, (F.AssignStmt, F.ComptimeVarStmt)):
+            target = node.target
+            if isinstance(target, F.IdentExpr):
+                bound = {target.name}
+            elif isinstance(target, str):
+                bound = {target}
+            elif isinstance(target, (F.TupleExpr, F.ListExpr)) \
+                    and _mentions_name(target, name):
+                return None
+            else:
+                continue
+        elif isinstance(node, (F.ForStmt, F.ComptimeForStmt)):
+            if node.target == name or _mentions_name(node.target, name):
+                return None
+            continue
+        elif isinstance(node, F.MultiAssignStmt):
+            if any(_mentions_name(t, name) for t in node.targets):
+                return None
+            continue
+        elif isinstance(node, (F.WalrusExpr, F.ExceptHandler)):
+            if node.name == name:
+                return None
+            continue
+        elif isinstance(node, F.WithStmt):
+            if any(i.alias == name or _mentions_name(i.alias, name)
+                   for i in node.items if i.alias is not None):
+                return None
+            continue
+        else:
+            continue
+        if name in bound:
+            if node.value is None:
+                return None
+            values.append(node.value)
+    return values or None
+
+
+def _mentions_name(target, name: str) -> bool:
+    return any(isinstance(n, F.IdentExpr) and n.name == name
+               for n in M.iter_nodes(target))
 
 
 def _dialect_cast_replacement(node, ctx: dict):
