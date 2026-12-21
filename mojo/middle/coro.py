@@ -8546,6 +8546,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             kmaps[_gp] = {}
         km: dict = kmaps[_gp]
         key: str = _kind_key(kind)
+        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+            _t3w('T9 slot_add ' + gname + '.' + _cm_as_str(pname) + ' key=' + key
+                 + ' is_tuple=' + str(isinstance(kind, tuple)) + ' truthy=' + str(bool(kind))
+                 + ' dup=' + str(key in km) + ' n_before=' + str(len(km)))
         if key in km:
             return
         km[key] = kind
