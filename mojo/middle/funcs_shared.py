@@ -3699,7 +3699,7 @@ def _local_sibling_module_exports(gen, module: str):
     qualifier = _mlmod.module_name_for_path(path)
     return exports, (qualifier or None)
 
-def _find_generic_source(gen, module: str, name: str, kind: str = 'fn', depth: int = 0):
+def _find_generic_source(gen, module: str, name: str, kind: str = 'fn', depth: int = 0) -> str | None:
     """Source path of the module that DEFINES generic `name` (a free
     function when kind='fn', a struct when kind='struct'), reachable from
     `module` by following `from X import (...)` re-export hops (e.g.
