@@ -4024,9 +4024,13 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     # compiler, so no `ident.name in names` below ever matched, `out` stayed
     # empty and a generator whose call sites DISAGREE (funcs/22 `take_every`,
     # `g(1)` beside `g("a")`) was never refused the stack-switch path.
+    # Unpacked as `(name, annotation)`: the index read `params[_pi][0]` answered an empty
+    # string for every parameter compiled, so two parameters collapsed into ONE name
+    # (T3 `ambiguous.exit take_every names=1`, reference 2) and the conflicted `items`
+    # was never matched against the yield (funcs_22).
     names = set()
-    for _pi in range(len(params)):
-        names.add(_cm_as_str(params[_pi][0]))
+    for _pn0, _pa0 in params:
+        names.add(_cm_as_str(_pn0))
     # A `for` loop over a conflicted parameter yields that parameter's
     # ELEMENTS: `for x in xs: yield x` reads `xs` through the loop target `x`,
     # so a yield of `x` is a yield of `xs` for this rule. Without this the
