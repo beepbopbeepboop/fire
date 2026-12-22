@@ -6214,199 +6214,200 @@ def _rewrite_variadic_node(node, var_name, arity):
 
 
 def _render_function(fn):
-    """Render a FunctionDef back to source code (simple renderer)."""
-    try:
-        # Try to use a simple string representation
-        params = []
-        _convs = getattr(fn, 'param_convs', None) or {}
-        for p in getattr(fn, 'params', []) or []:
-            if isinstance(p, (list, tuple)):
-                _conv = _convs.get(p[0]) if p else None
-                _pre = f"{_conv} " if _conv else ""
-                if len(p) == 2 and p[1] is not None:
-                    params.append(f"{_pre}{p[0]}: {p[1]}")
-                elif len(p) == 2 and p[1] is None:
-                    params.append(f"{_pre}{p[0]}")
-                elif len(p) == 1:
-                    params.append(f"{_pre}{p[0]}")
-                else:
-                    params.append(str(p[0]))
-            else:
-                params.append(str(p))
-        params_str = ', '.join(params)
-        ret = ''
-        rt = getattr(fn, 'return_type', None)
-        if rt is not None:
-            ret = f' -> {rt}'
-        out = []
-        out.append(f"def {fn.name}({params_str}){ret}:")
-        for stmt in getattr(fn, 'body', []) or []:
-            out.append(_render_stmt(stmt, 1))
-        return '\n'.join(out) + '\n'
-    except Exception as e:
-        # Fallback: try to reconstruct from template
-        return f"def {fn.name}():\n    pass\n"
+    """The source text of `fn`, or `MonomorphError` when it cannot be written.
+
+    The clone is published as SOURCE, so a construct written wrongly is a
+    program that builds and answers something else: `(a + b) * 2` written
+    without its parentheses, or a `with` written as `pass`. The text is
+    therefore read back and compared with `fn`'s own body, and what the renderer
+    has no spelling for is refused by name."""
+    convs = getattr(fn, "param_convs", None) or {}
+    params = []
+    for entry in fn.params or []:
+        name, ann = (tuple(entry) + (None,))[:2] \
+            if isinstance(entry, (list, tuple)) else (entry, None)
+        text = f"{convs[name]} {name}" if convs.get(name) else str(name)
+        params.append(text if ann is None else f"{text}: {ann}")
+    ret = f" -> {fn.return_type}" if fn.return_type is not None else ""
+    text = "\n".join([f"def {fn.name}({', '.join(params)}){ret}:"]
+                     + (_render_block(fn.body, 1) or ["    pass"])) + "\n"
+    again = next((s for s in _consumer_statements(text)
+                  if isinstance(s, F.FunctionDef)), None)
+    if again is None or _tree_shape(again.body) != _tree_shape(
+            fn.body or [F.PassStmt()]):
+        raise MonomorphError(
+            f"{fn.name}: the specialized body does not read back as the "
+            f"statements it was written from, so publishing it would compile a "
+            f"different program")
+    return text
 
 
-def _render_stmt(stmt, indent=0):
-    try:
-        sp = '    ' * indent
-        import fire_compiler as F
-        if isinstance(stmt, F.ReturnStmt):
-            if getattr(stmt, 'value') is None:
-                return sp + 'return'
-            return sp + f'return {_render_expr(stmt.value)}'
-        if isinstance(stmt, F.ExprStmt):
-            # The field is `value` (measured): `expr` named nothing and
-            # every expression statement in a variadic clone rendered as
-            # `pass` — a call silently dropped from the published body.
-            _v = getattr(stmt, 'value', None)
-            if _v is None:
-                _v = getattr(stmt, 'expr', None)
-            return sp + _render_expr(_v)
-        if isinstance(stmt, F.AssignStmt):
-            target = _render_expr(getattr(stmt, 'target'))
-            value = _render_expr(getattr(stmt, 'value'))
-            return sp + f'{target} = {value}'
-        if isinstance(stmt, F.IfStmt):
-            # Real fields are `condition`/`then_body` (measured): the old
-            # `test`/`body`/`orelse` names raised AttributeError inside the
-            # renderer's blanket except and every `if` in a variadic clone
-            # rendered as `pass`.
-            _cond = getattr(stmt, 'condition', None)
-            if _cond is None:
-                _cond = getattr(stmt, 'test', None)
-            lines = [sp + f'if {_render_expr(_cond)}:']
-            _then = getattr(stmt, 'then_body', None)
-            if _then is None:
-                _then = getattr(stmt, 'body', None) or []
-            for s in _then or []:
-                lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'elifs'):
-                for _econd, _ebody, *_rest in stmt.elifs:
-                    lines.append(sp + f'elif {_render_expr(_econd)}:')
-                    for s in _ebody or []:
-                        lines.append(_render_stmt(s, indent+1))
-            _elseb = getattr(stmt, 'else_body', None)
-            if _elseb is None:
-                _elseb = getattr(stmt, 'orelse', None)
-            if _elseb:
-                lines.append(sp + 'else:')
-                for s in _elseb:
-                    lines.append(_render_stmt(s, indent+1))
-            return '\n'.join(lines)
-        # The loop / declaration shapes (step-22-c round 7, row 27): the
-        # variadic specialization renders its body through here, and a
-        # `for`/`while`/`var` rendered as `pass` published a clone whose
-        # locals had no home — the refusal named the local, not the loop.
-        # Shapes still unhandled fall through to `pass` as before.
-        if isinstance(stmt, F.ComptimeVarStmt):
-            # `comptime n = len(sec)` (tile overload 3's shape): the node
-            # carries `target`/`value`/`type_ann` and no renderer arm —
-            # every such statement in a variadic clone rendered as
-            # `pass`, silently dropping the binding the loop below it
-            # reads (step-22-c round 9, locus W2-a; measured).
-            _tgt = stmt.target if isinstance(
-                getattr(stmt, 'target', None), str) \
-                else _render_expr(getattr(stmt, 'target', None))
-            _ann = getattr(stmt, 'type_ann', None)
-            _head = f"comptime {_tgt}"
-            if isinstance(_ann, str) and _ann.strip():
-                _head += f": {_ann}"
-            if getattr(stmt, 'value', None) is None:
-                return sp + _head
-            return sp + f"{_head} = {_render_expr(stmt.value)}"
+#: Where a node came from, not what it says.
+_POSITION_FIELDS = frozenset(("line", "col", "raw", "is_raw"))
+
+
+def _tree_shape(node):
+    """`node` without its source positions, for comparing two trees."""
+    if isinstance(node, (list, tuple)):
+        return [_tree_shape(n) for n in node]
+    names = getattr(node, "__dataclass_fields__", None)
+    if names is None:
+        return node
+    return (type(node).__name__,
+            [(n, _tree_shape(getattr(node, n)) or None) for n in names
+             if n not in _POSITION_FIELDS])
+
+
+def _render_block(stmts, indent: int) -> list:
+    return [line for s in stmts or [] for line in _render_stmt(s, indent)]
+
+
+def _render_suite(head: str, stmts, indent: int) -> list:
+    pad = "    " * indent
+    return [f"{pad}{head}:"] + (_render_block(stmts, indent + 1)
+                                or [pad + "    pass"])
+
+
+def _render_stmt(stmt, indent: int) -> list:
+    """The source lines of one statement."""
+    pad = "    " * indent
+    ex = _render_expr
+
+    def typed(name):
+        ann = getattr(stmt, "type_ann", None)
+        return f"{name}: {ann}" if ann else name
+
+    if isinstance(stmt, (F.PassStmt, F.BreakStmt, F.ContinueStmt)):
+        return [pad + type(stmt).__name__[:-len("Stmt")].lower()]
+    if isinstance(stmt, (F.ReturnStmt, F.RaiseStmt)):
+        word = "return" if isinstance(stmt, F.ReturnStmt) else "raise"
+        return [pad + (word if stmt.value is None
+                       else f"{word} {ex(stmt.value)}")]
+    if isinstance(stmt, F.ExprStmt):
+        return [pad + ex(stmt.value)]
+    if isinstance(stmt, F.AssignStmt) and not stmt.is_alias \
+            and not stmt.is_type_stmt:
+        return [f"{pad}{typed(ex(stmt.target))} = {ex(stmt.value)}"]
+    if isinstance(stmt, F.MultiAssignStmt):
+        return [pad + " = ".join([ex(t) for t in stmt.targets]
+                                 + [ex(stmt.value)])]
+    if isinstance(stmt, F.AugAssignStmt):
+        return [f"{pad}{ex(stmt.target)} {stmt.op} {ex(stmt.value)}"]
+    if isinstance(stmt, (F.VarDecl, F.ComptimeVarStmt)):
         if isinstance(stmt, F.VarDecl):
-            ann = getattr(stmt, 'type_ann', None)
-            head = f"var {stmt.name}"
-            if isinstance(ann, str) and ann.strip():
-                head += f": {ann}"
-            if getattr(stmt, 'value', None) is None:
-                return sp + head
-            return sp + f"{head} = {_render_expr(stmt.value)}"
-        if isinstance(stmt, F.AugAssignStmt):
-            return sp + (f"{_render_expr(stmt.target)} {stmt.op} "
-                         f"{_render_expr(stmt.value)}")
-        if isinstance(stmt, (F.ForStmt, F.ComptimeForStmt)):
-            kw = 'comptime for' if isinstance(stmt, F.ComptimeForStmt) else 'for'
-            lines = [sp + f"{kw} {_render_expr(stmt.target)} in "
-                     f"{_render_expr(stmt.iterable)}:"]
-            for s in getattr(stmt, 'body') or []:
-                lines.append(_render_stmt(s, indent+1))
-            # `ComptimeForStmt` carries no `else_body` attribute (measured:
-            # the bare getattr raised AttributeError, the blanket except
-            # rendered the whole loop as `pass` — step-22-c round 9).
-            if getattr(stmt, 'else_body', None):
-                lines.append(sp + 'else:')
-                for s in stmt.else_body:
-                    lines.append(_render_stmt(s, indent+1))
-            return '\n'.join(lines)
-        if isinstance(stmt, F.WhileStmt):
-            lines = [sp + f"while {_render_expr(stmt.condition)}:"]
-            for s in getattr(stmt, 'body') or []:
-                lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'else_body', None):
-                lines.append(sp + 'else:')
-                for s in stmt.else_body:
-                    lines.append(_render_stmt(s, indent+1))
-            return '\n'.join(lines)
-        if isinstance(stmt, F.BreakStmt):
-            return sp + 'break'
-        if isinstance(stmt, F.ContinueStmt):
-            return sp + 'continue'
-        # default
-        return sp + 'pass'
-    except Exception:
-        return '    ' * indent + 'pass'
+            head = f"var {typed(stmt.name)}"
+        else:
+            head = "comptime " + typed(
+                stmt.target if isinstance(stmt.target, str)
+                else ex(stmt.target))
+        return [pad + head + ("" if stmt.value is None
+                              else f" = {ex(stmt.value)}")]
+    if isinstance(stmt, F.AssertStmt):
+        head = "comptime assert" if stmt.is_comptime else "assert"
+        message = "" if stmt.msg is None else f", {ex(stmt.msg)}"
+        return [f"{pad}{head} {ex(stmt.value)}{message}"]
+    if isinstance(stmt, (F.IfStmt, F.ComptimeIfStmt)):
+        head = "comptime if" if isinstance(stmt, F.ComptimeIfStmt) else "if"
+        lines = _render_suite(f"{head} {ex(stmt.condition)}", stmt.then_body,
+                              indent)
+        for condition, body, *_rest in stmt.elifs or []:
+            lines += _render_suite(f"elif {ex(condition)}", body, indent)
+    elif isinstance(stmt, (F.ForStmt, F.ComptimeForStmt)) \
+            and not getattr(stmt, "is_async", False):
+        head = ("comptime for" if isinstance(stmt, F.ComptimeForStmt)
+                else "for")
+        target = stmt.target if isinstance(stmt.target, str) \
+            else ex(stmt.target)
+        lines = _render_suite(f"{head} {target} in {ex(stmt.iterable)}",
+                              stmt.body, indent)
+    elif isinstance(stmt, F.WhileStmt):
+        lines = _render_suite(f"while {ex(stmt.condition)}", stmt.body, indent)
+    else:
+        raise MonomorphError(
+            f"a specialized variadic body holds a {type(stmt).__name__}, which "
+            f"this path cannot write back as source")
+    if getattr(stmt, "else_body", None):
+        lines += _render_suite("else", stmt.else_body, indent)
+    return lines
 
 
-def _render_expr(expr):
-    try:
-        import fire_compiler as F
-        if expr is None:
-            return 'None'
-        # Try to match by class name too
-        clsname = type(expr).__name__
-        if isinstance(expr, F.IdentExpr) or clsname == 'IdentExpr':
-            return getattr(expr, 'name')
-        if isinstance(expr, F.IntLiteral) or clsname == 'IntLiteral':
-            return str(getattr(expr, 'value'))
-        if isinstance(expr, F.StringLiteral) or clsname == 'StringLiteral':
-            return repr(getattr(expr, 'value'))
-        if isinstance(expr, F.BoolLiteral) or clsname == 'BoolLiteral':
-            return 'True' if getattr(expr, 'value') else 'False'
-        if isinstance(expr, F.FloatLiteral) or clsname == 'FloatLiteral':
-            return str(getattr(expr, 'value'))
-        if isinstance(expr, F.MemberExpr) or clsname == 'MemberExpr':
-            return f"{_render_expr(getattr(expr, 'obj'))}.{expr.member}"
-        if isinstance(expr, F.TupleExpr) or clsname == 'TupleExpr':
-            elems = [_render_expr(e) for e in (getattr(expr, 'elements') or [])]
-            if len(elems) == 1:
-                return f'({elems[0]},)'
-            return '(' + ', '.join(elems) + ')'
-        if isinstance(expr, F.ListExpr) or clsname == 'ListExpr':
-            return '[' + ', '.join(
-                _render_expr(e) for e in (getattr(expr, 'elements') or [])) + ']'
-        if isinstance(expr, F.CallExpr) or clsname == 'CallExpr':
-            func = _render_expr(getattr(expr, 'func'))
-            args = ', '.join(_render_expr(a) for a in (getattr(expr, 'args') or []))
-            for _kw in (getattr(expr, 'kwargs', None) or []):
-                if isinstance(_kw, (list, tuple)) and len(_kw) >= 2:
-                    args += f", {_kw[0]}={_render_expr(_kw[1])}"
-            return f'{func}({args})'
-        if isinstance(expr, F.SubscriptExpr) or clsname == 'SubscriptExpr':
-            obj = _render_expr(getattr(expr, 'obj'))
-            idx = _render_expr(getattr(expr, 'index'))
-            return f'{obj}[{idx}]'
-        if isinstance(expr, F.BinaryOp) or clsname == 'BinaryOp' or isinstance(expr, getattr(F, 'BinOp', None)) or clsname == 'BinOp':
-            left = _render_expr(getattr(expr, 'left'))
-            right = _render_expr(getattr(expr, 'right'))
-            op = getattr(expr, 'op', '+')
-            return f'{left} {op} {right}'
-        if isinstance(expr, getattr(F, 'UnaryOp', None)) or clsname == 'UnaryOp':
-            op = getattr(expr, 'op', '-')
-            operand = _render_expr(getattr(expr, 'operand'))
-            return f'{op}{operand}'
-        return str(expr)
-    except Exception:
-        return str(expr)
+def _render_expr(expr) -> str:
+    """The source of one expression. An operand that is itself an operation is
+    parenthesized always: the tree has settled the grouping already."""
+    ex = _render_expr
+
+    def operand(node):
+        text = ex(node)
+        return f"({text})" if isinstance(node, (
+            F.BinaryOp, F.UnaryOp, F.TernaryExpr, F.CompareChain)) else text
+
+    if isinstance(expr, F.IdentExpr):
+        return expr.name
+    if isinstance(expr, F.NoneLiteral):
+        return "None"
+    if isinstance(expr, F.IntLiteral):
+        return str(expr.value)
+    if isinstance(expr, F.FloatLiteral):
+        return repr(expr.value)
+    if isinstance(expr, F.BoolLiteral):
+        return "True" if expr.value else "False"
+    if isinstance(expr, F.StringLiteral) and not expr.is_interpolated \
+            and not expr.is_tstring:
+        # The value keeps the source's own escapes, so it goes back as written.
+        quote = next((q for q in ('"', "'") if q not in expr.value), '"""')
+        if "\n" in expr.value:
+            quote = '"""'
+        return ("b" if expr.is_bytes else "") + quote + expr.value + quote
+    if isinstance(expr, F.DottedLiteral):
+        return f".{expr.path}"
+    if isinstance(expr, F.MemberExpr):
+        return f"{operand(expr.obj)}.{expr.member}"
+    if isinstance(expr, F.TupleExpr):
+        elems = [ex(e) for e in expr.elements or []]
+        return f"({elems[0]},)" if len(elems) == 1 else f"({', '.join(elems)})"
+    if isinstance(expr, F.ListExpr):
+        return f"[{', '.join(ex(e) for e in expr.elements or [])}]"
+    if isinstance(expr, F.CallExpr):
+        parts = [f"{a.op}{operand(a.operand)}"
+                 if isinstance(a, F.UnaryOp) and a.op in ("*", "**") else ex(a)
+                 for a in expr.args or []]
+        parts += [f"{kw[0]}={ex(kw[1])}" for kw in expr.kwargs or []]
+        return f"{operand(expr.func)}({', '.join(parts)})"
+    if isinstance(expr, F.SubscriptExpr) and not expr.attrs:
+        names = expr.kw_names or []
+        if names:
+            elems = expr.index.elements \
+                if isinstance(expr.index, F.TupleExpr) else [expr.index]
+            index = ", ".join(f"{n}={ex(e)}" if n else ex(e)
+                              for n, e in zip(names, elems))
+        elif isinstance(expr.index, F.TupleExpr) \
+                and len(expr.index.elements or []) > 1:
+            index = ", ".join(ex(e) for e in expr.index.elements)
+        else:
+            index = ex(expr.index)
+        return f"{operand(expr.obj)}[{index}]"
+    if isinstance(expr, F.SliceExpr):
+        bounds = [("" if b is None else ex(b))
+                  for b in (expr.start, expr.stop, expr.step)]
+        if expr.step is None:
+            bounds.pop()
+        span = ":".join(bounds)
+        return span if expr.obj is None else f"{operand(expr.obj)}[{span}]"
+    if isinstance(expr, F.BinaryOp):
+        return f"{operand(expr.left)} {expr.op} {operand(expr.right)}"
+    if isinstance(expr, F.CompareChain):
+        text = operand(expr.operands[0])
+        for op, right in zip(expr.ops, expr.operands[1:]):
+            text += f" {op} {operand(right)}"
+        return text
+    if isinstance(expr, F.UnaryOp):
+        if expr.op == "^":                      # the transfer `x^`
+            return f"{operand(expr.operand)}^"
+        gap = " " if expr.op.isalpha() else ""
+        return f"{expr.op}{gap}{operand(expr.operand)}"
+    if isinstance(expr, F.TernaryExpr):
+        return (f"{operand(expr.then_val)} if {operand(expr.condition)} "
+                f"else {operand(expr.else_val)}")
+    raise MonomorphError(
+        f"a specialized variadic body holds a {type(expr).__name__}, which "
+        f"this path cannot write back as source")

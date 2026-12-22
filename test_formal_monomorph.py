@@ -1192,6 +1192,52 @@ def main():
                       "def main():\n    print(5, 0)\n")
 
 
+def test_a_variadic_clone_keeps_its_bodys_grouping_and_statements(tmpdir):
+    """A variadic template's clone is published as SOURCE. It was written
+    without parentheses, so `(3 + 4) * 2` printed 11, and a statement the
+    writer did not know became `pass`: both built and exited 0."""
+    prog = """\
+def g(n: Int) -> Int:
+    return n
+
+def f[*Ts: AnyType](*values: *Ts, a: Int, b: Int) -> Int:
+    var t = (a + b) * 2
+    var u = a - (b - 1)
+    var v = 5 if a > b else 6
+    assert a > 0
+    comptime if True:
+        t = t + 100
+    print("it's\\t\\"so\\"")
+    return t * 1000 + u * 10 + v + g(n=b)
+
+def main():
+    print(f(1, 2, a=3, b=4))
+"""
+    cpython = """\
+def main():
+    print("it's\\t\\"so\\"")
+    print(((3 + 4) * 2 + 100) * 1000 + (3 - (4 - 1)) * 10 + 6 + 4)
+"""
+    lost = """\
+def f[*Ts: AnyType](*values: *Ts, a: Int) -> Int:
+    var t = 1
+    with open("/dev/null") as fh:
+        t = 2
+    return t
+
+def main():
+    print(f(1, 2, a=3))
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_varbody", None, prog, cpython)
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_varlost", None, lost, "",
+                             expect_ok=False)
+        check("Built:" not in text,
+              f"[{arch}] a clone that cannot carry its `with` built")
+
+
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -8333,6 +8379,8 @@ TESTS = [
      test_a_bare_call_whose_arguments_disagree_is_refused),
     ("a method argument is checked against its own parameter",
      test_a_method_argument_is_checked_against_its_own_parameter),
+    ("a variadic clone keeps its body's grouping and statements",
+     test_a_variadic_clone_keeps_its_bodys_grouping_and_statements),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
