@@ -13710,6 +13710,10 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
         # this line stood alone.
         arg_pairs = _bind_closure_kwargs(gen, ci, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, ci, node, arg_pairs)
+        # The same tagged-word boxing the direct path does (see
+        # `_box_lifted_closure_call_args`): a sibling call binds the same
+        # slots of the same callee, so it must hand the same tagged words.
+        arg_pairs = _box_lifted_closure_call_args(gen, ci, node, arg_pairs)
     fname_c   = gimple_ctypes._safe_name(lifted)
     if ci.env_struct:
         full_arg_pairs = [(f'{ci.env_struct} *', _build_outer_closure_env(gen, ci))] + arg_pairs
@@ -13913,6 +13917,62 @@ def _pack_closure_star_slots(gen, ci, node: gimple_ctypes.CallExpr, arg_pairs: l
     return _tail
 
 
+def _box_lifted_closure_call_args(gen, ci, node: gimple_ctypes.CallExpr,
+                                  arg_pairs: list) -> list:
+    """Box a lifted-closure call's arguments for its tagged-word parameters.
+
+    The closure counterpart of `_box_generator_start_args`'s explicit
+    `boxed_names`/`boxed_defaults` pass: the boxed set is computed from the
+    ORIGINAL nested `FunctionDef` (`ci.inner_def`) under the LIFTED name --
+    the same key the callee's body was reset with
+    (`emit_loops._gen_lifted_closure_body`'s `param_default_none_names`) and
+    the key the call-site evidence is recorded under
+    (`module_gen._gmi_closure_callsite_tagged_params`) -- so the call boxes
+    exactly what the body reads by kind. Without it a nested
+    `def g(a, b): print(a, b)` called `g(True, None)` passed the raw words
+    and printed `1 0` where CPython prints `True None`
+    (`CODEGEN_closure_float_param_evidence`'s tagged half).
+
+    Deliberately does NOT consult or register a `_param_box_names` row:
+    `_try_expand_closure_star_args` DECLINES a static spread whose callee
+    has a boxed parameter in that table (the element reads it does not
+    model), and a decline hands the call's raw spread container to param 0
+    -- worse than the expansion's element reads. The boxed set is therefore
+    computed here, per call, from the source node.
+
+    `slot_ctypes` is the callee's DECLARED parameter types with the env slot
+    stripped: a box only fits a slot declared the plain word
+    (`_box_param_call_args`'s own gate), so a usage-inferred `char *` or a
+    call-site-grounded `double` slot keeps its type instead of receiving a
+    box's pointer bits.
+
+    Both closure-call paths use it (`_lower_closure_call`, the direct call,
+    and `_lower_outer_closure_call`, the sibling call) -- the same pairing
+    `_bind_closure_kwargs` documents, so the two cannot drift."""
+    lifted = _as_str(ci.lifted_name)
+    try:
+        _bnames = ginf.param_boxed_names(gen, ci.inner_def, lifted)
+    except Exception:
+        _bnames = set()
+    try:
+        _bdefs = ginf.param_tagged_defaults(
+            ci.inner_def, ginf.param_default_none_names(
+                gen, ci.inner_def, lifted))
+    except Exception:
+        _bdefs = {}
+    _slot_types: list = list(
+        (getattr(gen, 'func_param_types', None) or {}).get(lifted) or [])
+    if ci.env_struct and _slot_types:
+        _slot_types = _slot_types[1:]
+    return ginf._box_param_call_args(gen, lifted, arg_pairs,
+                                     getattr(node, 'args', None),
+                                     getattr(node, 'kwargs', None),
+                                     pnames=_closure_param_names(ci),
+                                     boxed_names=_bnames,
+                                     boxed_defaults=_bdefs,
+                                     slot_ctypes=_slot_types)
+
+
 def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # The REGISTERED closure's lifted name, not a fresh composition: the name
     # now carries its DEFINING module's tag (`closures.closure_lift_tag`), so
@@ -13961,6 +14021,10 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     if _ci_here is not None and _spread_pairs is None:
         arg_pairs = _bind_closure_kwargs(gen, _ci_here, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, _ci_here, node, arg_pairs)
+        # The tagged-word half of the closure call: box each argument the
+        # callee's body reads by kind (see the helper's docstring).
+        arg_pairs = _box_lifted_closure_call_args(gen, _ci_here, node,
+                                                   arg_pairs)
     fname_c  = gimple_ctypes._safe_name(lifted)
     if _has_env:
         # No slice inside the f-string: the self-hosted f-string parser
