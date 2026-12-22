@@ -32,7 +32,12 @@ raised where CPython prints `1|1|1`), and the `**kwargs` slot received
 the WHOLE spread dict instead of the keys no fixed parameter consumed
 (`len(kw)` printed 2 for CPython's 1). Defaults are now found BY NAME,
 and the slot's copy deletes the consumed names from the leftover it is
-given.
+given. The same round's static-check shapes: a required keyword-only
+parameter the `**` mapping supplies was refused by `_lnc_keyword_only_check`
+before the mapping could bind its own key (`g(*args, **{"b": 5})` raised
+where CPython prints `1|5`), and the run-time raise for a name the mapping
+genuinely lacks now carries CPython's keyword-only wording ("missing 1
+required keyword-only argument: 'b'", not the positional one).
 
 Three halves, as in `test_gir_selfhost_worklist_part2_part4.py`:
 
@@ -267,6 +272,28 @@ DECLINE_PROGRAMS = {
         'print(g2(*args, **{"z": 1}))\n'
         'print(g2(*empty, **{"a": 2}))\n'
         'print(g2(*args, **{"b": 7}))\n'
+    ),
+    # The static keyword-only check stood down for a `**` spread: a
+    # required keyword-only parameter the mapping supplies used to be
+    # refused before the mapping could bind its own key (the compiled call
+    # raised "missing required keyword-only argument: 'b'" where CPython
+    # prints `1|5`). The absent twin pins the run-time raise's CPython
+    # keyword-only WORDING ("missing 1 required ...", not the positional
+    # one) for a name the mapping genuinely lacks.
+    'star_kwonly_from_dict': (
+        'def g(a, *, b):\n'
+        '    return str(a) + "|" + str(b)\n'
+        'args = [1]\n'
+        'print(g(*args, **{"b": 5}))\n'
+    ),
+    'star_kwonly_dict_missing': (
+        'def g(a, *, b):\n'
+        '    return str(a) + "|" + str(b)\n'
+        'args = [1]\n'
+        'try:\n'
+        '    print(g(*args, **{}))\n'
+        'except TypeError as e:\n'
+        '    print("TypeError:", e)\n'
     ),
     'surplus_pure_dstar_raises': (
         'def add3(a, b, c):\n'
