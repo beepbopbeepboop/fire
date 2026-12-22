@@ -13470,10 +13470,29 @@ def _try_lower_closure_spread(gen, ci, fname_raw: str, node: gimple_ctypes.CallE
     _kwslot: int = _layout[2]
     _kwonly = _layout[4]
     _star: int = _layout[3]
-    return _try_lower_call_with_dict_spreads(
+    _bound = _try_lower_call_with_dict_spreads(
         gen, node, lifted, fname_raw, _user_slots,
         _pdefs_for(gen, lifted, fname_raw), _names,
         kwslot=_kwslot, kwonly=_kwonly, star_slot=_star)
+    if _bound is not None:
+        return _bound
+    # The binder declines a `*spread` of run-time arity. For a fixed-arity closure the
+    # free-function expander owns that shape (`inner(*args, **d)`); without it the `**`
+    # dict was lowered as one more positional argument. Every condition under which the
+    # expander would hand its input back is tested BEFORE anything is lowered, so a
+    # decline still evaluates each argument once. The lifted name is passed as both
+    # names: the source name may also be an unrelated module-level function's.
+    if _kwslot >= 0 or _star >= 0 or getattr(node, 'kwargs', None) or not _user_slots:
+        return None
+    if not _has_spread_of(node, '*'):
+        return None
+    for _us in _user_slots:
+        if '...' in _as_str(_us):
+            return None
+    _pk = lower_call_arg_pairs(gen, node.args)
+    return _expand_sole_spread_into_fixed_slots(
+        gen, node, lifted, lifted, _as_list(_pk[0]), _user_slots, _as_list(_pk[1]),
+        hint_names=_names, hint_star=-1)
 
 
 def _closure_call_layout(gen, ci):

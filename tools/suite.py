@@ -6822,6 +6822,11 @@ test('gir-part4-part3-part3-bool-valued',
      desc='the _bool_valued record and lookup sides key by the name text '
           '(modelled compiled path flips i->b; reference path unchanged)')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
+test('gir-closure-decline-dict-spread',
+     [PY, 'test_gir_dict_spread_closure_decline_callsites.py'], mem='tiny',
+     desc='a closure call with a run-time `*spread` beside `**d` binds the dict by name '
+          '(compiled and interpreted output against CPython)')
+BUCKETS['check'].append('gir-closure-decline-dict-spread')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it
