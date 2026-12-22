@@ -5416,13 +5416,17 @@ def _gen_lifted_closure(gen, ci, outer_name: str = None) -> str:
 def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     """`_gen_lifted_closure` without the ownership-state save/restore around
     it (see there). `ci` unannotated for the same reason as there."""
+    # The evidence key is the LIFTED name, the closure's own key everywhere
+    # else in the pipeline (`func_param_types`, `func_return_types`,
+    # `_closure_call_site_types`, and the call-site boxed set
+    # `_box_lifted_closure_call_args`): a BARE key would read a module-level
+    # function's same-named rows (its `_callsite_tagged_params` evidence, its
+    # `func_param_types` signature in `_plain_word_slot`) as this closure's.
     gen._reset_func(ci.inner_def.body, ci.inner_def.params,
                     default_none_params=ginf.param_default_none_names(
-                        gen, ci.inner_def,
-                        _as_str(getattr(ci.inner_def, 'name', ''))),
+                        gen, ci.inner_def, _as_str(ci.lifted_name)),
                     none_default_params=ginf.param_none_default_word_names(
-                        gen, ci.inner_def,
-                        _as_str(getattr(ci.inner_def, 'name', ''))))
+                        gen, ci.inner_def, _as_str(ci.lifted_name)))
     # Set module context for global field access -- same fix, same reason
     # as _gen_struct_method's identical line just above: a lifted closure
     # is emitted BEFORE its owning gen_func/_gen_struct_method call sets

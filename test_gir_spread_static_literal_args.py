@@ -95,6 +95,29 @@ PROGRAMS = {
     # rewrite, so its evidence comes only from the collectors.
     'fstring_float_spread': 'def g(a, b):\n    return a + b\n\n'
                             'def main():\n    print(f"{g(*[1.5, 2.5])}")\nmain()\n',
+    # An unannotated parameter of a NESTED def takes its type from the float
+    # its caller passes (`module_gen._gmi_closure_literal_ctype`). Measured
+    # before that fix: `a` and `b` were `int64_t`, so the doubles truncated at
+    # the call and the sum printed `3` where CPython prints `4.0`. The spread
+    # spelling was wrong the same way; the top-level def was already correct.
+    'nested_float_arg': 'def main():\n    def g(a, b):\n        return a + b\n'
+                        '    print(g(1.5, 2.5))\nmain()\n',
+    'nested_float_spread': 'def main():\n    def g(a, b):\n        return a + b\n'
+                           '    print(g(*[1.5, 2.5]))\nmain()\n',
+    # The TAGGED-word half of the same root cause: a nested def's parameters
+    # are not in `all_functions`, so `callsite_tagged_literal_params` (keyed
+    # by bare name) never saw `g(True, None)` and the lifted callee received
+    # the raw words — printing `1 0` where CPython prints `True None`. The
+    # closure twin (`_gmi_closure_callsite_tagged_params`) records the
+    # evidence under the LIFTED name, the body reads it by kind
+    # (`_gen_lifted_closure_body`'s reset key), and the call sites box
+    # (`_box_lifted_closure_call_args`). The `= None` default sibling pins
+    # the omitted-argument pad (the flat `_param_none_defaults` flag).
+    'nested_tagged_arg': 'def main():\n    def g(a, b):\n        print(a, b)\n'
+                         '    g(True, None)\nmain()\n',
+    'nested_tagged_none_default': 'def main():\n    def g(a, b=None):\n'
+                                  '        print(a, b)\n'
+                                  '    g(True)\nmain()\n',
     # A BUILTIN METHOD callee (`MemberExpr`) is skipped by the AST pass, and
     # its lowerings (`_lower_str_method`, the list/dict/set families) take
     # `node.args` straight to `gen.lower_expr` instead of through
