@@ -592,6 +592,61 @@ def run_case(name, source, want_exit, want_stdout, tmpdir, verbose):
     return True, ""
 
 
+# `KGEN_CompilerRT_GetArgV` fills a span of (pointer, byte length) pairs, the
+# layout of the `Span[StaticString]` that `std.sys.arg.argv` hands it. The
+# bytes go out through write(2), after a flush, so the test reads the pointer
+# and the length and nothing else.
+GET_ARGV = """\
+struct ArgList:
+    var data: Int
+    var size: Int
+    def __init__(out self, data: Int, size: Int):
+        self.data = data
+        self.size = size
+
+struct Ref:
+    var text: Int
+    var size: Int
+    def __init__(out self, text: Int, size: Int):
+        self.text = text
+        self.size = size
+
+def main():
+    var raw = ArgList(0, 0)
+    external_call["KGEN_CompilerRT_GetArgV", NoneType](Pointer(to=raw))
+    print(raw.size)
+    external_call["fflush", Int](0)
+    for i in range(1, raw.size):
+        var ref_ = Ref(0, 0)
+        external_call["memcpy", Int](Pointer(to=ref_), raw.data + 16 * i, 16)
+        external_call["write", Int](1, ref_.text, ref_.size)
+        external_call["write", Int](1, "|", 1)
+"""
+
+# (name, source, arguments, stdout) -- built and RUN on both architectures.
+BOTH_ARCH_CASES = [
+    ("compiler_rt_get_argv", GET_ARGV, ["one", "two words", "", "\u00e9"],
+     "5\none|two words||\u00e9|"),
+    ("compiler_rt_get_argv_no_arguments", GET_ARGV, [], "1\n"),
+]
+
+
+def run_both_arches(name, source, argv, want_stdout, tmpdir, verbose):
+    src = os.path.join(tmpdir, name + ".mojo")
+    with open(src, "w") as f:
+        f.write(source)
+    for backend in ("arm64", "x86_64"):
+        out = os.path.join(tmpdir, f"{name}.{backend}")
+        rc, text = build_formal(src, out, backend=backend)
+        if rc != 0:
+            return False, f"[{backend}] {text.strip()[-400:]}"
+        run = run_captured([out] + argv)
+        if run.returncode != 0 or run.stdout != want_stdout:
+            return False, (f"[{backend}] exit {run.returncode}, stdout "
+                           f"{run.stdout!r}, expected {want_stdout!r}")
+    return True, ""
+
+
 def run_refusal(name, source, needle, tmpdir, verbose):
     src = os.path.join(tmpdir, name + ".mojo")
     with open(src, "w") as f:
@@ -1118,6 +1173,7 @@ def main():
     passed = failed = 0
     everything = ([(c[0], "run") for c in CASES]
                   + [(c[0], "refuse") for c in REFUSALS]
+                  + [(c[0], "both") for c in BOTH_ARCH_CASES]
                   + [(name, "model") for name, _a, _e in model])
     known = {c[0] for c in everything}
     selected = [c for c in everything if not args.cases or c[0] in args.cases]
@@ -1135,6 +1191,9 @@ def main():
                                             if n == name)
                     ok = actual == expected
                     detail = "" if ok else f"got {actual!r}, expected {expected!r}"
+                elif kind == "both":
+                    case = next(c for c in BOTH_ARCH_CASES if c[0] == name)
+                    ok, detail = run_both_arches(*case, tmpdir, args.verbose)
                 elif kind == "refuse":
                     src, needle = next((c[1], c[2]) for c in REFUSALS
                                        if c[0] == name)

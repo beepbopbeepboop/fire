@@ -15430,6 +15430,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         # A callee that a linked formal dylib provides is emitted against the
         # spelling that dylib exports, not the name the source used.
         symbol = self._extern_symbol(name)
+        if is_extern:
+            refusal = M.imported_frame_return_refusal(
+                name, M.dylib_callee_export(
+                    self._dylib_by_name, self._dylib_by_module,
+                    self._dylib_forwarded, self._import_aliases, name))
+            if refusal:
+                raise CodegenError(refusal)
         # An unknown signature has no place for keyword arguments on a raw
         # call, so an extern call passes positionals only; those kwargs are
         # almost always literals like `flush=True`. A known callee gets them

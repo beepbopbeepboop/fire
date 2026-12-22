@@ -3343,7 +3343,8 @@ def optional_runtime_dylib(unit: str, arch: str = None) -> str:
 # and a bind audit that does not know about `mojo_box_*`/`mojo_future_*` reports
 # them as symbols nothing provides, which is the same false claim in the other
 # direction.
-_RUNTIME_HEADERS = ('fire_runtime.h', 'fire_async_runtime.h', 'fire_coro_ctx.h')
+_RUNTIME_HEADERS = ('fire_runtime.h', 'fire_async_runtime.h', 'fire_coro_ctx.h',
+                    'fire_compiler_rt.h')
 
 
 def runtime_export_entries(gcc: str, objs: list) -> tuple:

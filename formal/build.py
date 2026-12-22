@@ -1359,7 +1359,7 @@ def _audit_link_line_containers(linked, fmt: str, where: str,
                 f"{default_format(arch)!r}, the HOST's container, while this "
                 f"image was asked for {fmt!r}.")
 def _audit_bound_symbols(external_syms, dylib_syms, where: str,
-                          dylib_exports=None) -> list:
+                          dylib_exports=None, runtime_object=False) -> list:
     """Every extern must be accounted for: a C library, or a linked dependency.
 
     An image that binds a symbol nothing provides is not a working image — it
@@ -1393,6 +1393,10 @@ def _audit_bound_symbols(external_syms, dylib_syms, where: str,
     a perfectly good program from building. Everything the link line really
     provides is accounted for, whoever it belongs to.
 
+    `runtime_object` says the linker is also handed `fire_runtime.o`, as
+    `formal/link.py` does for every Mach-O image: a compiler-runtime entry that
+    file defines is then in the image itself.
+
     Returns the unaccounted names, which is empty when the image is sound. The
     caller decides how to report, because the two paths have different names to
     report it against.
@@ -1404,6 +1408,9 @@ def _audit_bound_symbols(external_syms, dylib_syms, where: str,
             name = entry.get("symbol") or entry.get("name")
             if name:
                 provided.add(name.lstrip("_"))
+    if runtime_object:
+        provided |= {n for n in M.runtime_abi()
+                     if n.startswith(M.COMPILER_RT_PREFIX)}
     return [sym for sym in sorted(set(external_syms or []))
             if sym.lstrip("_") not in provided
             and not _is_libsystem(sym)]
@@ -1812,7 +1819,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
 
     # Use all_external_syms for audit
     unaccounted = _audit_bound_symbols(all_external_syms, dylib_syms,
-                                        "image", dylib_exports)
+                                        "image", dylib_exports,
+                                        runtime_object=True)
     if unaccounted:
         raise FormalBuildError(
             _unaccounted_report(source_path or "<program>", unaccounted,
@@ -23170,6 +23178,14 @@ def _runtime_word_calls(ordered: list) -> list:
                 # the conjunction at the end of this function asks for
                 # this half exactly as it asks for the `print` half.
                 saw_template_text_call.append(True)
+            if M.is_external_call_template(fn):
+                # `external_call["KGEN_CompilerRT_GetArgV", NoneType](…)`:
+                # Modular's compiler runtime, as far as this one defines it.
+                sym = (M.external_call_spec(fn) or (None,))[0]
+                if isinstance(sym, str) \
+                        and sym.startswith(M.COMPILER_RT_PREFIX) \
+                        and (abi.get(sym) or {}).get("word"):
+                    found.add(sym)
             if isinstance(fn, F.IdentExpr) and fn.name not in local \
                     and fn.name.startswith(M.GIMPLE_RUNTIME_PREFIX):
                 entry = abi.get(fn.name)
@@ -23274,10 +23290,14 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1253 entry points, 617 of them word-shaped,
+    §3.1 for the word-shaped surface (1254 entry points, 618 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
+    if fmt == "macho":
+        # The compiler-runtime entries are in the image already
+        # (`_audit_bound_symbols`'s `runtime_object`).
+        named = [n for n in named if not n.startswith(M.COMPILER_RT_PREFIX)]
 
     # Also check for capturing lambdas that need heap_malloc
     has_captures = any(
@@ -25479,7 +25499,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # import work exists to remove, just moved later. Checking here says it
     # where the library is built, and names the symbols.
     unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
-                                        "library", dylib_exports)
+                                        "library", dylib_exports,
+                                        runtime_object=True)
     if unaccounted:
         raise FormalBuildError(
             _unaccounted_report(source_paths[0], unaccounted, "library",

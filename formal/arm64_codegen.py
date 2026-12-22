@@ -14521,6 +14521,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             # the BL, the GOT slot and the bind stream all name the symbol the
             # library actually defines.
             symbol = self._extern_symbol(name)
+            refusal = M.imported_frame_return_refusal(
+                name, M.dylib_callee_export(
+                    self._dylib_by_name, self._dylib_by_module,
+                    self._dylib_forwarded, self._import_aliases, name))
+            if refusal:
+                raise CodegenError(refusal)
             # A VARIADIC callee whose arguments overflow the registers is
             # refused rather than guessed at, and the gate is
             # `variadic_named_args` and NOT `is_extern`: an ordinary dylib

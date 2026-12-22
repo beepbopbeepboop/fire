@@ -989,19 +989,14 @@ def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
 
 
 def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
-    """Step-22-d row 40 tail, measured as a library import: a consumer
-    calling `argv()` from `std.sys.arg` does NOT meet the standalone
-    entry-frame wall -- the arg library builds to the bind audit,
-    which formerly named two symbols nothing provides:
-    `unsafe_dangling` (Span.__init__'s inlined default store) and
-    `KGEN_CompilerRT_GetArgV`.  The first is lowered now
-    (`model.unsafe_dangling_is_call`: the well-aligned dangling word
-    0, both backends, beside debug_assert); the second is the Mojo
-    compiler-rt provider this link line does not have, a provider
-    decision rather than a lowering, so it stands named alone.  The
-    same-module `Self._Ptr` Holder shape still refuses at the
-    class-constant walk (locus ii's recorded remainder) and is not
-    this pin."""
+    """A consumer calling `argv()` from `std.sys.arg`: the arg library builds
+    and links. Its two former unprovided binds are answered, `unsafe_dangling`
+    by a lowering (`model.unsafe_dangling_is_call`) and
+    `KGEN_CompilerRT_GetArgV` by fire_runtime.c.
+
+    The CALL is refused by name, and that is the pin: `argv()` returns a
+    two-field struct, which a function in another image writes into a block its
+    caller must reserve. Before the refusal this image was a SIGSEGV."""
     prog = ("from std.sys.arg import argv\n"
             "\n"
             "def main():\n"
@@ -1011,15 +1006,13 @@ def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
         fresh_cas()
         text = run_pair_case(tmpdir, arch, "mm_row40_lib", None,
                              prog, "", expect_ok=False)
-        check("KGEN_CompilerRT_GetArgV" in text,
-              f"[{arch}] the compiler-rt provider is no longer the "
-              f"named bind: {text.strip()[-400:]}")
-        check("unsafe_dangling" not in text,
-              f"[{arch}] unsafe_dangling is back on the bind audit: "
+        check("argv() is imported and returns a Span_" in text,
+              f"[{arch}] the call is not refused by its result: "
               f"{text.strip()[-400:]}")
-        check("frame address" not in text,
-              f"[{arch}] the entry-frame wall fires for a library "
-              f"import: {text.strip()[-400:]}")
+        for gone in ("KGEN_CompilerRT_GetArgV", "unsafe_dangling"):
+            check(gone not in text,
+                  f"[{arch}] {gone} is back on the bind audit: "
+                  f"{text.strip()[-400:]}")
 
 
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):

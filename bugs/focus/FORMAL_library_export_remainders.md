@@ -49,23 +49,28 @@ Next step: make the demand key `(name, overload)`, with the overload chosen from
 the bracket parameters' kinds as well as the arguments, and mangle it into the
 instantiation's symbol. `std/algorithm/backend/tile.mojo` needs the same.
 
-## 3. `KGEN_CompilerRT_GetArgV` has no provider (owner's decision)
+## 3. A struct returned across a module boundary
 
-`std/sys/arg.mojo::argv` calls it to fill a `Span[StaticString]`. It is Modular's
-compiler runtime; nothing on a formal link line defines it
-(`step-22-verdicts-d.md`, row 40).
+A function whose result is a struct of two or more fields copies it into a
+block its caller passes as a hidden trailing word. The manifest publishes that
+(`returns_frame`), and no importer reserves the block, so every such call
+crashed or wrote through a stale register. It is refused by name since
+2026-12-21 (`model.imported_frame_return_refusal`, both emitters).
+`std.sys.arg.argv()` is the call that needs it: `KGEN_CompilerRT_GetArgV` is
+defined in `runtime/fire_runtime.c` now, and the module builds as a library, but
+no program can call `argv()`.
 
-It is no longer one file's problem. Measured 2026-12-21, arm64:
-`std/atomic/atomic.mojo` gets past its `is_apple_gpu` calls and stops here,
-because its `std.memory.unsafe` import reaches `std/sys/arg.mojo` as a library.
+The missing fact is the struct's layout in the importing image. Next step:
 
-| option | what it takes | cost |
-|---|---|---|
-| A. Define it in `runtime/fire_runtime.c` | the runtime dylib is already put on a formal link line for `mojo_*` calls (`build.py::runtime_library`); admit this name too, and read `_NSGetArgc`/`_NSGetArgv` on Darwin and the process arguments on Linux, since a formal entry stub never calls `mojo_set_argv` | pins the `Span`/`StringSlice` layout in C; the proof treats it as an external call |
-| B. Entry stub saves argc/argv and the backend emits the function | both backends' stubs, the start-state model and every example proof | largest; nothing external to trust |
-| C. Link Modular's own runtime library | a binary dependency on the link line | not self-contained |
-| D. Keep refusing | nothing | `std.sys` as a whole stays unbuildable as an entry file |
+1. Publish the layout beside `returns_frame["struct"]`: the block size
+   (`struct_frame_block_bytes`) and each slot's name and declared type.
+2. Rebuild a `StructDef` from it and seed the holder fixpoint's
+   `by_name_returns_frame` (`build.py`, "The by-name view of `returns_frame`")
+   with the imported callee. That one table drives the caller's reservation,
+   `return imported()` and the field reads, so nothing else reserves a block.
+3. A method call on the result needs the exported method symbol; keep refusing
+   it until the holder's struct resolves to the exporting module.
 
-A is the smallest change that gives a correct answer. Not checked: whether this
-path lays `Span[StaticString]` out as the pointer/length pairs the callee
-writes. That has to be measured before A is written.
+Proof: `from lib import mk; var p = mk(5); print(p.x, p.y)`, the same value
+returned through a local wrapper, and an `argv()` whose elements print, on both
+architectures.

@@ -6,6 +6,7 @@
 
 #define HEAP_MALLOC_USED __attribute__((used))
 #include "fire_runtime.h"
+#include "fire_compiler_rt.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -83,7 +84,9 @@ __attribute__((constructor)) static void _bm_install(void) {
 #include <sys/wait.h>
 #include <errno.h>
 #include <dirent.h>
+#include <pthread.h>
 #if defined(__APPLE__)
+#include <crt_externs.h>
 #include <malloc/malloc.h>
 #elif defined(__linux__)
 #include <link.h>
@@ -1177,6 +1180,79 @@ MojoList *mojo_get_argv(void) {
 char *mojo_argv0(void) {
     if (_mojo_argv && _mojo_argc > 0 && _mojo_argv[0]) return (char *)_mojo_argv[0];
     return "<bootstrap>";
+}
+
+/* The operating system's own record of this process's arguments, for an image
+ * that never called mojo_set_argv: a formal image's entry stub does not. */
+static int _os_argv(char ***out) {
+#if defined(__APPLE__)
+    *out = *_NSGetArgv();
+    return *out ? *_NSGetArgc() : 0;
+#elif defined(__linux__)
+    static char **args;
+    static int count = -1;
+    if (count < 0) {
+        count = 0;
+        FILE *f = fopen("/proc/self/cmdline", "rb");
+        char *line = NULL;
+        size_t cap = 0;
+        while (f && getdelim(&line, &cap, 0, f) > 0) {
+            char **grown = realloc(args, (size_t)(count + 1) * sizeof(char *));
+            char *copy = strdup(line);
+            if (!grown || !copy) {
+                fputs("fire: out of memory reading the arguments\n", stderr);
+                abort();
+            }
+            args = grown;
+            args[count++] = copy;
+        }
+        free(line);
+        if (f) fclose(f);
+    }
+    *out = args;
+    return count;
+#else
+    *out = NULL;
+    return 0;
+#endif
+}
+
+/* std/sys/arg.mojo's `argv()`; the layout is in fire_compiler_rt.h. A table
+ * already handed out may still be read, so a later mojo_set_argv makes a new
+ * one and the old one stays. With no arguments known the answer is one empty
+ * string, which is Modular's (System.cpp's ArgVList) and CPython's. */
+void KGEN_CompilerRT_GetArgV(void *result) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static FireArgVList table;
+    static const char **made_from;
+    static int made_count = -1;
+    pthread_mutex_lock(&lock);
+    const char **argv = _mojo_argv;
+    int argc = _mojo_argc;
+    if (!argv) {
+        char **os = NULL;
+        argc = _os_argv(&os);
+        argv = (const char **)os;
+    }
+    if (made_from != argv || made_count != argc) {
+        int n = argc > 0 ? argc : 1;
+        FireStringRef *refs = malloc((size_t)n * sizeof *refs);
+        if (!refs) {
+            fputs("fire: out of memory reading the arguments\n", stderr);
+            abort();
+        }
+        for (int i = 0; i < n; i++) {
+            const char *arg = i < argc && argv[i] ? argv[i] : "";
+            refs[i].data = arg;
+            refs[i].len = (int64_t)strlen(arg);
+        }
+        table.data = refs;
+        table.len = n;
+        made_from = argv;
+        made_count = argc;
+    }
+    memcpy(result, &table, sizeof table);
+    pthread_mutex_unlock(&lock);
 }
 
 /* `sys.argv = [...]` — a REBIND of the whole list, which real Python programs
