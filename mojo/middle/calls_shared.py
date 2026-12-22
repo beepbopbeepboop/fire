@@ -37,6 +37,45 @@ import mojo.middle.exprtypes as gimple_exprtypes
 # same-named class or def.
 from mojo.middle.funcs_shared import register_module_member_value
 
+def _static_star_elements(node):
+    """The element NODES a `*` spread of a list/tuple LITERAL contributes, or
+    None when the operand's arity is not a compile-time fact here.
+
+    A literal that itself contains a `*` element (`f(*[1, *xs])`) is
+    equivalent to writing `f(1, *xs)`; the nested spread is returned as an
+    element and flattened recursively by the caller."""
+    if not isinstance(node, UnaryOp) or _as_str(node.op) != '*':
+        return None
+    _op = node.operand
+    if not isinstance(_op, (ListExpr, TupleExpr)):
+        return None
+    return getattr(_op, 'elements', None)
+
+
+def expand_static_star_call_args(args: list) -> list:
+    """`args` with every statically sized `*` spread replaced in place by its
+    element NODES (`f(*[1, *[2, 3]])` becomes `[1, 2, 3]`). A spread whose
+    arity is a runtime fact is returned as-is. Returns `args` itself when
+    nothing expanded.
+
+    The one implementation of the expansion: the container-method lowerings
+    (`emit_methods._method_call_args`) call it, because a method callee takes
+    a path the free-function entry points do not cover and would otherwise
+    lower the spread NODE as a single argument (`"-".join(*[["a", "b"]])`,
+    `xs.append(*[2])`)."""
+    out = []
+    _changed = False
+    for a in args:
+        els = _static_star_elements(a)
+        if els is None:
+            out.append(a)
+            continue
+        _changed = True
+        for el in expand_static_star_call_args(els):
+            out.append(el)
+    return out if _changed else args
+
+
 def _ident_call_name(gen, func_node) -> str:
     """`func_node.name` for a call whose callee is an IdentExpr, forced to
     `char *` by the return annotation. `CallExpr.func` is polymorphic
