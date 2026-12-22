@@ -57,6 +57,7 @@ def _is_none_literal(e) -> bool:
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
 import mojo.middle.cross_module as _cross_module
+import mojo.middle.funcs_shared as _gfs
 import gimple_codegen
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -2863,6 +2864,9 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
                 _rc.add(_rk + '|refs')
             if _param_box == 1:
                 _rc.add(_rk + '|box')
+        if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(node.member)) == 'null':
+            _is_refs = 1
+            _param_box = 1
         if _is_refs:
             gen._word_mark_refs_none(t)
             if _param_box:
@@ -9669,6 +9673,11 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                     _maybe_none = True
             except Exception:
                 pass
+        if (not _maybe_none and not _mixed_none and _sn_sb
+                and _gfs.dataclass_def(gen, _sn_sb) is not None):
+            # A constructor argument of a dataclass is stored as it is, so a `None` read from
+            # another field arrives here as the box, whatever the annotation says.
+            _get_bound = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word

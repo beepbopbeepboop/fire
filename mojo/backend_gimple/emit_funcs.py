@@ -6163,7 +6163,12 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # is stated that way the layout is complete here; otherwise it stays as it was, no
         # fields, and the class's layout is the definer's alone (see `py_class_init_fields`).
         _decl_fields = py_class_init_fields(sdef) or []
-    elif _py_home:
+    if _py_home and ast_rewriter._struct_is_dataclass(sdef):
+        gen._imported_dataclass_defs[local] = sdef
+        for _dd in dataclass_defaults(sdef):
+            if _dd[1] == 'class':
+                # Its definer's allocator copies the value from the class attribute.
+                gen._opaque_imported_classes.add(local)
         # `y: float = 2.5` in the class body is a field of the definer's struct as well.
         _decl_fields = []
         for _f0 in sdef.fields:

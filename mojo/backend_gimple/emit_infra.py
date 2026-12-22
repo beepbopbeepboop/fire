@@ -65,6 +65,7 @@ import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
 import mojo.ir.types as gir_types
+import mojo.middle.funcs_shared as _gfs
 from mojo.ir.instr import AsmOperand, render_lines
 from build_config import find_gxx, runtime_dir as _bc_runtime_dir
 import mojo.backend_gimple.emit_methods as gmp
@@ -8274,6 +8275,10 @@ def mixed_field_read(gen, struct_name, member) -> bool:
     own compile sees, so an imported struct (whose defining module made its
     own decision from its own call sites) is left as it was rather than read
     with a representation its stores may not use."""
+    # A dataclass field whose default is None: decided by the class source, so an importer
+    # reads it as its definer does.
+    if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(member)) == 'box':
+        return True
     own: set = _as_set(getattr(gen, '_pv_own_structs', None) or set())
     if len(own) == 0 or _as_str(struct_name) not in own:
         return False

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
-from fire_compiler import split_top_level_commas, _ann_absent
+from fire_compiler import split_top_level_commas, _ann_absent, is_fstring_literal, _float_c_literal
 import ast_rewriter
 import regex_compile
 import mlir
@@ -2005,6 +2005,145 @@ def py_layout_is_stated(sdef, names: list) -> bool:
                         and _tg.obj.name == 'self' and _as_str(_tg.member) not in names:
                     return False
     return True
+
+
+def dataclass_defaults(sdef) -> list:
+    """`[(field, kind, value, plain)]` for the fields of the `@dataclass` `sdef` (merged with its
+    bases, an override last) that state a default. The kinds:
+
+      * 'value': an expression of constants, the same whenever it is evaluated;
+      * 'list' / 'dict' / 'set': `field(default_factory=...)`, a new container each time;
+      * 'class': anything else. It was evaluated once, by the class statement, and only the
+        class attribute of the defining unit holds the result.
+
+    `plain` is False when the value was written `field(default=value)`: the class attribute
+    was then declared from the `field` call and holds nothing."""
+    rows: list = []
+    names: list = []
+    if not ast_rewriter._struct_is_dataclass(sdef):
+        return rows
+    for _f in (sdef.fields or []):
+        if isinstance(_f, AssignStmt) and isinstance(_f.target, IdentExpr):
+            _name = _as_str(_f.target.name)
+        elif isinstance(_f, VarDecl):
+            _name = _as_str(_f.name)
+        else:
+            continue
+        _ann = _as_str(_f.type_ann) if _f.type_ann else ''
+        if not _ann or 'ClassVar' in _ann or 'InitVar' in _ann:
+            continue
+        _kind = ''
+        _value = _f.value
+        _res = ast_rewriter._field_call_default(_value)
+        if _res is not None:
+            _kind = _as_str(_res[0])
+            _value = _res[1]
+        elif _value is None and isinstance(_f, AssignStmt):
+            # A desugared `default_factory` (`ast_rewriter.desugar_field_defaults`).
+            for _c in ('list', 'dict', 'set'):
+                if _ann.lower().startswith(_c):
+                    _kind = _c
+        if _kind == '' or _kind == 'value':
+            if _value is None:
+                _kind = ''
+            else:
+                _kind = 'value' if _is_constant_expr(_value) else 'class'
+        if _name in names:
+            rows[names.index(_name)] = (_name, _kind, _value, _res is None)
+        else:
+            names.append(_name)
+            rows.append((_name, _kind, _value, _res is None))
+    return [_r for _r in rows if _r[1] != '']
+
+
+def dataclass_def(gen, struct_name: str):
+    """The StructDef of the `@dataclass` this unit knows as `struct_name`, or None."""
+    if struct_name in gen._imported_dataclass_defs:
+        return gen._imported_dataclass_defs[struct_name]
+    _sd = (gen._struct_name_owner or {}).get(struct_name)
+    if _sd is not None and ast_rewriter._struct_is_dataclass(_sd):
+        return _sd
+    return None
+
+
+def dataclass_none_kind(gen, struct_name: str, field: str) -> str:
+    """How the dataclass field `field` with the default `None` holds it, from the class source
+    alone, so that every unit that reads the field answers the same:
+
+      * 'box': the slot is a word that can also be a number (`int | None`, `object`): `None`
+        is the shared box, or it would be the integer 0;
+      * 'null': the slot holds a reference, and `None` is 0;
+      * '': no such default, or a slot (`double`) that has no None."""
+    sdef = dataclass_def(gen, struct_name)
+    if sdef is None:
+        return ''
+    for _r in dataclass_defaults(sdef):
+        if _r[0] != field:
+            continue
+        if not (_r[1] == 'value' and _is_none_value(_r[2])):
+            return ''
+        _ct = _as_str(gen.struct_field_types.get(struct_name, {}).get(field) or '')
+        if gimple_ctypes.TypeLattice.ends_in_star(_ct):
+            return 'null'
+        if not gimple_ctypes.TypeLattice.is_word(_ct):
+            return ''
+        for _f in sdef.fields:
+            if isinstance(_f, AssignStmt) and isinstance(_f.target, IdentExpr) \
+                    and _as_str(_f.target.name) == field:
+                for _w in re.split(r'[^A-Za-z0-9_]+', _as_str(_f.type_ann or '')):
+                    if _w in ('int', 'bool', 'float', 'object', 'Any', 'Int', 'Bool'):
+                        return 'box'
+        return 'null'
+    return ''
+
+
+def _is_none_value(node) -> bool:
+    return isinstance(node, NoneLiteral) or (
+        isinstance(node, IdentExpr) and _as_str(node.name) == 'None')
+
+
+def dataclass_default_text(gen, struct_name: str, field: str, value) -> str:
+    """The C value `_init_<S>` stores for a number, bool or None default, or ''."""
+    if _is_none_value(value):
+        return 'mojo_box_none ()' if dataclass_none_kind(gen, struct_name, field) == 'box' else ''
+    _ct = _as_str(gen.struct_field_types.get(struct_name, {}).get(field) or '')
+    if gimple_ctypes.TypeLattice.ends_in_star(_ct) or '[' in _ct:
+        return ''
+    _neg = False
+    if isinstance(value, UnaryOp) and _as_str(value.op) == '-':
+        _neg = True
+        value = value.operand
+    if isinstance(value, BoolLiteral):
+        _txt = '1' if value.value else '0'
+    elif isinstance(value, IntLiteral):
+        if abs(value.value) >= (1 << 63):
+            return ''
+        _txt = str(value.value) + 'LL'
+    elif isinstance(value, FloatLiteral) and gimple_ctypes.TypeLattice.is_double(_ct):
+        _txt = _float_c_literal(value.value)
+    else:
+        return ''
+    return '(' + _ct + ')' + ('-' if _neg else '') + _txt
+
+
+def _is_constant_expr(node) -> bool:
+    """Is `node` built from literals alone?"""
+    if isinstance(node, (IntLiteral, FloatLiteral, BoolLiteral, NoneLiteral)):
+        return True
+    if isinstance(node, StringLiteral):
+        return not is_fstring_literal(node)
+    if isinstance(node, IdentExpr):
+        return _as_str(node.name) == 'None'
+    if isinstance(node, UnaryOp):
+        return _as_str(node.op) in ('-', '+', '~', 'not') and _is_constant_expr(node.operand)
+    if isinstance(node, BinaryOp):
+        return _is_constant_expr(node.left) and _is_constant_expr(node.right)
+    if isinstance(node, TupleExpr):
+        for _e in node.elements:
+            if not _is_constant_expr(_e):
+                return False
+        return True
+    return False
 
 
 def annotated_return_ctype(gen, fn_node: gimple_ctypes.FunctionDef) -> str:

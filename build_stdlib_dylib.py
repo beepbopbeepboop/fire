@@ -851,6 +851,8 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             import mojo.middle.cross_module as _xm_types
             _xm_types.type_module(_stmts, path)
             if path.endswith('.py'):
+                import ast_rewriter as _ast_rewriter
+                _ast_rewriter._record_dataclass_noninit(_stmts)
                 # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
                 # stack-switch lowering turns each eligible generator into plain C in THIS
                 # module's own `.c`. Without it the generator goes to the C++20 emitter, whose

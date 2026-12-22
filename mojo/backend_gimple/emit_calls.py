@@ -30,6 +30,7 @@ from fire_compiler import (
     YieldExpr, YieldFromExpr, AwaitExpr,
     _as_str, _sms_key, _as_ident_node,
 )
+import ast_rewriter
 import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
@@ -21051,6 +21052,71 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
 
 
 
+def _class_attr_rebound(gen, struct_name: str, attr: str) -> bool:
+    """Does this unit assign `<struct_name>.<attr>` after the class statement?"""
+    if gen._class_attr_rebinds is None:
+        found: dict = {}
+        for _n in gimple_exprtypes._walk_ast(gen._stmts or []):
+            if isinstance(_n, (gimple_ctypes.AssignStmt, gimple_ctypes.AugAssignStmt)):
+                _tg = _n.target
+                if (isinstance(_tg, gimple_ctypes.MemberExpr)
+                        and isinstance(_tg.obj, gimple_ctypes.IdentExpr)):
+                    found[_as_str(_tg.obj.name) + '\x1f' + _as_str(_tg.member)] = True
+        gen._class_attr_rebinds = found
+    return struct_name + '\x1f' + attr in gen._class_attr_rebinds
+
+
+def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> None:
+    """Store the declared default of every field of the dataclass `struct_name` that the
+    constructor call did not state (`given`), as the generated `__init__` does.
+
+    `_init_<S>` has stored the numbers, bools and None (`module_gen._dataclass_default_seeds`),
+    and in the defining unit the strings and containers it copies from the class attribute. What
+    is left needs an expression: any other constant, a new container, a string of an imported
+    class."""
+    imported = struct_name in gen._imported_dataclass_defs
+    sdef = _gfs.dataclass_def(gen, struct_name)
+    if sdef is None:
+        return
+    fields = gen.struct_field_types.get(struct_name, {})
+    for row in _gfs.dataclass_defaults(sdef):
+        name = _as_str(row[0])
+        kind = _as_str(row[1])
+        value = row[2]
+        if name in given or name not in fields or kind == 'class':
+            continue
+        ftype = _as_str(fields[name])
+        if not imported and row[3] and class_attr_seeds_default(gen, struct_name, name, kind, value, ftype):
+            continue
+        if kind == 'list':
+            value = gimple_ctypes.ListExpr(elements=[])
+        elif kind == 'dict':
+            value = gimple_ctypes.DictExpr(pairs=[])
+        elif kind == 'set':
+            value = gimple_ctypes.CallExpr(func=gimple_ctypes.IdentExpr(name='set'), args=[], kwargs=[])
+        elif (gex._is_none_literal(value)
+                or _gfs.dataclass_default_text(gen, struct_name, name, value) != ''):
+            continue        # `_init_<S>` stores it (`module_gen._dataclass_default_seeds`)
+        at, av = gen.lower_expr(value)
+        gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
+
+
+def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
+    """Does `_init_<S>` of this unit copy the field's default from its class attribute?"""
+    attrs = gen._class_attrs.get(struct_name) or {}
+    if name not in attrs or _class_attr_rebound(gen, struct_name, name):
+        return False
+    glob = _as_str(attrs[name])
+    if _as_str(gen._global_var_types.get(glob) or '') != ftype:
+        return False
+    if kind != 'value':
+        return glob in (getattr(gen, '_fresh_field_cattrs', None) or {})
+    if isinstance(value, gimple_ctypes.UnaryOp):
+        return _as_str(value.op) == '-' and isinstance(value.operand, gimple_ctypes.IntLiteral)
+    return isinstance(value, (gimple_ctypes.IntLiteral, gimple_ctypes.StringLiteral,
+                              gimple_ctypes.TupleExpr))
+
+
 def _lower_struct_constructor(gen, struct_name: str,
                               args: list, kwargs: list = None) -> tuple[str, str]:
     """
@@ -21321,6 +21387,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         _sat, _sav = gen.lower_expr((kwargs or [('', '')])[0][1])
         if gimple_ctypes.TypeLattice.is_list(gen._get_actual_type(_sat, _sav)):
             _span_list = _sav
+    _given: list = []       # the fields this call states
     if (not _did_init_call) and (_span_list is None) and (_n_kw > 0 or _n_args > 0):
         # Positional args + keyword args — assign fields by position then by
         # name. Iterate `gen.struct_field_types[struct_name]` (a real dict)
@@ -21351,8 +21418,12 @@ def _lower_struct_constructor(gen, struct_name: str,
         # cross-module collision the capture could not see) keeps the
         # legacy full-layout mapping.
         _nif = getattr(gen, '_struct_noninit_fields', None)
+        _excl = None
         if _nif is not None and struct_name in _nif:
             _excl = _nif[struct_name]
+        elif struct_name in gen._imported_dataclass_defs:
+            _excl = ast_rewriter.dataclass_noninit_names(gen._imported_dataclass_defs[struct_name])
+        if _excl is not None:
             if _excl:
                 _excl_set = set()
                 for _en in _excl:
@@ -21366,6 +21437,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         for i, arg in enumerate(args):
             if i < len(_fnames):
                 _fnm = _fnames[i]
+                _given.append(_fnm)
                 _ft = _sft[_fnm]
                 at, av = gen.lower_expr(arg)
                 gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
@@ -21378,10 +21450,13 @@ def _lower_struct_constructor(gen, struct_name: str,
         for kname, kexpr in (kwargs or []):
             _kn = _as_str(kname)
             if _kn in _sft:
+                _given.append(_kn)
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
+    if not _did_init_call:
+        _store_dataclass_defaults(gen, struct_name, t, _given)
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types

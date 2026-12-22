@@ -9690,6 +9690,31 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
         parts.append('#endif')
 
 
+def _dataclass_default_seeds(self, sn: str) -> str:
+    """The `_init_<S>` lines for the number, bool and None defaults of the dataclass `sn`.
+
+    A default is the value the class statement saw, so it is stored as a constant. An int whose
+    class attribute this unit never reassigns is left to the copy from that attribute."""
+    sdef = funcs_shared.dataclass_def(self, sn)
+    if sdef is None:
+        return ''
+    out = ''
+    fields = self.struct_field_types.get(sn, {})
+    for row in funcs_shared.dataclass_defaults(sdef):
+        name = _as_str(row[0])
+        if row[1] != 'value' or name not in fields:
+            continue
+        if (sn not in self._imported_dataclass_defs and row[3]
+                and not funcs_shared._is_none_value(row[2])
+                and _gmi_emit_calls.class_attr_seeds_default(
+                    self, sn, name, 'value', row[2], _as_str(fields[name]))):
+            continue
+        text = funcs_shared.dataclass_default_text(self, sn, name, row[2])
+        if text:
+            out += f"  _p->{_safe_field(name)} = {text};\n"
+    return out
+
+
 def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> None:
     """Emit the per-struct accessor helpers.
 
@@ -9840,6 +9865,7 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"{_tag_lines}"
             f"{_dsub_init}"
             f"{_sys_attr_inits}"
+            f"{'' if _is_system_struct else _dataclass_default_seeds(self, sn)}"
             f"{_dcf_seed}"
             f"}}"
         )
@@ -21284,6 +21310,15 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             if not has_toplevel_code:
                 func_parts.append(f"void {sub_fn} (void)")
                 func_parts.append("{")
+                if (self.emit_struct_defs
+                        and _as_str(self._current_filename or '').endswith('.py')):
+                    # A module of class definitions alone: importers allocate its instances
+                    # here (`mojo_struct_alloc_by_tag`), and `_init_<S>` copies the class
+                    # attributes, so they need their values as much as with top-level code.
+                    func_parts.append("  static int _ran = 0;")
+                    func_parts.append("  if (_ran) return;")
+                    func_parts.append("  _ran = 1;")
+                    func_parts.append("  _mojo_classattr_init ();")
                 func_parts.append("}")
                 func_parts.append('')
             init_fn = _module_init_name(self.module_name)

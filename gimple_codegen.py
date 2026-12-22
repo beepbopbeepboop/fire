@@ -3333,6 +3333,10 @@ class GimpleGen:
         # Imported Python classes whose field layout only their own compile knows: this unit
         # must allocate them through the home unit's registered allocator.
         self._opaque_imported_classes: set = set()
+        # C name -> StructDef of a `@dataclass` this unit imports from a Python file.
+        self._imported_dataclass_defs: dict = {}
+        # {'Cls\x1fattr'} for every `Cls.attr = ...` of this unit, or None before the scan.
+        self._class_attr_rebinds = None
         # method C symbol -> its C signature `[ret, param, ...]`, for the methods whose
         # signature has a `double`, and the same symbols -> the static function that
         # calls each one in int64_t words (`module_gen._word_entry`).
