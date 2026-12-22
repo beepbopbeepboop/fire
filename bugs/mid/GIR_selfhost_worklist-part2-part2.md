@@ -118,7 +118,8 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"), `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
-`CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
+`SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
+`work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
 Check each against master before working it.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
@@ -633,7 +634,8 @@ Still open:
 - `print(*xs)` for a runtime-sized `xs` still prints the list repr:
   `bugs/CODEGEN_print_runtime_list_spread.md`.
 - `print` in VALUE position (`r = print(1, 2, 3)`) prints one argument and
-  yields 0: `bugs/CODEGEN_print_value_position_loses_arguments.md`.
+  yields 0: fixed (`emit_infra.lower_print_value_call`, pinned by
+  `test_gir_print_value_position.py`).
 - Unknown-arity `*xs` float/bool binding is still wrong (`xs = [1.5, 2.5];
   f(*xs)` prints raw bits) — that is part 1's arm
   (`GIR_selfhost_worklist-part2-part1.md`), not the literal arm.
