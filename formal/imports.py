@@ -23,6 +23,7 @@ that imports it.
 """
 
 import contextlib
+import functools
 import os
 import re
 import sys
@@ -4317,7 +4318,11 @@ def _existential_edge_is_free(key: str, bindings: list,
     as the bounded first-slice limit it is."""
     if not bindings or not demands_existential:
         return False
-    demanded = set((demands_existential.get(key) or {}).keys())
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    wanted = demands_existential.get(key) or {}
+    if MM.demanded_originals(wanted):
+        return False            # that body is compiled into `key`'s library
+    demanded = set(wanted)
     if not demanded:
         return False
     try:
@@ -5128,6 +5133,39 @@ def _existential_demands_attributed(consumer_src: str, dep_paths: list,
     return out
 
 
+_CLONE_FIXPOINTS: dict = {}
+_CLONE_FIXPOINTS_CAP = 256
+
+
+def _once_per_image(fixpoint):
+    """`fixpoint(texts, dep_paths, …)` computed once per distinct input.
+
+    A program asks each clone fixpoint twice, once for the clones it appends
+    (`imported_instantiations`) and once for the demands its dependencies are
+    built under (`consumer_existential_demands`), and one ask walks every
+    module of the import closure.  The key is the content of that closure, so
+    an edited module is a new question."""
+    @functools.wraps(fixpoint)
+    def asked(texts, dep_paths, closure=None, project_root=None):
+        if closure is None:
+            closure = template_closure(dep_paths, project_root=project_root)
+        paths = tuple(os.path.abspath(p) for p in dep_paths or ())
+        key = (fixpoint.__name__, tuple(texts or ()), paths, project_root,
+               tuple(sorted((p, module_source_text(p)) for p in closure[1])))
+        hit = _CLONE_FIXPOINTS.get(key)
+        # The clones are files in the artifact cache, which may be emptied
+        # under a long-lived process.
+        if hit is None or not all(os.path.exists(m[-1]) for m in hit[0]):
+            hit = fixpoint(texts, dep_paths, closure=closure,
+                           project_root=project_root)
+            if len(_CLONE_FIXPOINTS) >= _CLONE_FIXPOINTS_CAP:
+                del _CLONE_FIXPOINTS[next(iter(_CLONE_FIXPOINTS))]
+            _CLONE_FIXPOINTS[key] = hit
+        return hit
+    return asked
+
+
+@_once_per_image
 def _existential_clone_fixpoint(texts: list, dep_paths: list,
                                 closure=None,
                                 project_root: str = None) -> tuple:
@@ -5204,6 +5242,56 @@ def _existential_clone_fixpoint(texts: list, dep_paths: list,
     return made, demands
 
 
+def consumer_existential_demands(source_path: str, texts: list,
+                                 dep_paths: list, closure=None,
+                                 project_root: str = None, roots=(),
+                                 library: bool = False, clones=None) -> dict:
+    """`{declaring path: {name: [demand, …]}}` — everything one image asks of
+    its dependencies' implicit templates: the witnesses its calls state, and
+    `MM.ORIGINAL_DEMAND` for each original its live code still needs.
+
+    The one table both front ends hand down (`_resolve_imports` for a program,
+    `build_module_dylib` for a library), so the two cannot disagree about
+    which originals a dependency has to carry.  `texts` is the image's own
+    source followed by its instantiated bodies; the clones it publishes are
+    consumers as well and are read beside them.  `clones` is `(existential
+    fixpoint, trait-bound made, function-valued made)` when the caller has
+    already computed them.  `roots`/`library` describe the image's own
+    liveness (`MM.live_spellings`)."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    if closure is None:
+        closure = template_closure(dep_paths, project_root=project_root)
+    if clones is None:
+        clones = (
+            _existential_clone_fixpoint(texts, dep_paths, closure=closure,
+                                        project_root=project_root),
+            _trait_bound_clone_fixpoint(texts, dep_paths, closure=closure,
+                                        project_root=project_root)[0],
+            _function_valued_clone_fixpoint(texts, dep_paths, closure=closure,
+                                            project_root=project_root)[0])
+    (exist_made, demands), bound_made, valued_made = clones
+    out = _merge_demand_tables({}, demands)
+    own = module_source_text(source_path)
+    bodies = [(text, own) for text in texts]
+    for decl_path, _name, _args, _mangled, clone_path in (
+            list(exist_made) + list(bound_made) + list(valued_made)):
+        with open(clone_path) as f:
+            bodies.append((f.read(), module_source_text(decl_path)))
+    spelled = MM.live_spellings(bodies, roots=roots, library=library)
+    here = os.path.abspath(source_path)
+    seen: set = set()
+    for dep in dep_paths or ():
+        for p in _closure_path_slice(closure[1], dep):
+            if p in seen or p == here:
+                continue
+            seen.add(p)
+            wanted = MM.original_demands(spelled, module_source_text(p))
+            if wanted:
+                _merge_demand_tables(
+                    out, {p: {n: [MM.ORIGINAL_DEMAND] for n in wanted}})
+    return out
+
+
 def _trait_bound_demands_attributed(consumer_src: str,
                                     dep_paths: list,
                                     closure=None,
@@ -5247,6 +5335,7 @@ def _trait_bound_demands_attributed(consumer_src: str,
     return out, bare_out
 
 
+@_once_per_image
 def _trait_bound_clone_fixpoint(texts: list, dep_paths: list,
                                 closure=None,
                                 project_root: str = None) -> tuple:
@@ -5358,6 +5447,7 @@ def _function_valued_demands_attributed(scope_src: str,
     return out
 
 
+@_once_per_image
 def _function_valued_clone_fixpoint(texts: list, dep_paths: list,
                                     closure=None,
                                     project_root: str = None) -> tuple:
@@ -5782,6 +5872,10 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     mine_exist = {n: sorted({tuple(w) for w in ws})
                   for n, ws in ((demands_existential or {}).get(here)
                                 or {}).items()}
+    # The originals an importer's live code still binds under their plain names
+    # (`MM.original_demands`): kept in this library's compile below, and roots
+    # of its liveness walk here and there.
+    mine_originals = MM.demanded_originals(mine_exist)
     dkey = MM.demands_key(mine) + MM.demands_key(mine_exist)
     key = (arch, here, dkey)
     if key in _BUILT:
@@ -5890,7 +5984,6 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
         [module_source_text(source_path)] + list(_nested_texts),
         [p for _m, p in depends], closure=closure,
         project_root=project_root or source_path)
-    _merge_demand_tables(below_exist, _exist_demands)
     # The trait-bound half of the same level merge (step-22-d locus
     # iii-2): this module's concrete calls to a trait-bound template
     # demand clones published in THIS library's compile (the consumer
@@ -5910,6 +6003,12 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
         [module_source_text(source_path)] + list(_nested_texts),
         [p for _m, p in depends], closure=closure,
         project_root=project_root or source_path)
+    _merge_demand_tables(below_exist, consumer_existential_demands(
+        source_path, [module_source_text(source_path)] + list(_nested_texts),
+        [p for _m, p in depends], closure=closure,
+        project_root=project_root or source_path,
+        roots=mine_originals, library=True,
+        clones=((_exist_made, _exist_demands), _tb_made, _fv_made)))
     dep_dylibs = []
     # PER EDGE (`library_free_edges`): an import that binds nothing the
     # dependency could publish as one symbol needs no library, and asking for one
@@ -5931,8 +6030,16 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                                       demands_existential=below_exist)
     # The refusal the exemption owes, asked BEFORE the loop so a module whose
     # own body calls one of these names bare fails with the sentence that names
-    # the construct rather than with the link-time bind audit's.
-    check_library_free_calls(source_path, stmts, library_free,
+    # the construct rather than with the link-time bind audit's.  Asked of the
+    # bodies this compile will carry: a call inside a template nothing demands
+    # is in no image, and refusing it refused `std.memory` for the
+    # `FormatStruct(writer, …)` in an `Allocation.write_to` nobody called.
+    _own_text = module_source_text(source_path)
+    _carried = MM.without_template_bodies(stmts, _own_text)
+    _carried = MM.without_undemanded_originals(
+        {source_path: _carried}, roots=mine_originals).get(source_path,
+                                                           _carried)
+    check_library_free_calls(source_path, _carried, library_free,
                              demands_existential=below_exist)
     for _mod, dep_path in depends:
         if os.path.abspath(dep_path) in library_free:
@@ -6221,11 +6328,13 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 from formal.build import parse_module as _pm
                 _src_text_here = module_source_text(source_path)
                 _drop = {n for n in mine_exist
-                         if n in MM.existential_definitions(_src_text_here)}
+                         if n not in mine_originals
+                         and n in MM.existential_definitions(_src_text_here)}
                 _drop |= _drop_var
                 _drop |= _drop_fn
                 _drop_meth = {n for n in mine_exist
-                              if "." in n and n in {
+                              if "." in n and n not in mine_originals
+                              and n in {
                                   f"{s}.{m}" for s, m in
                                   MM.existential_method_definitions(
                                       _src_text_here)}}
@@ -6364,9 +6473,29 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     for _stmts_here in list(_rewritten.values()):
                         MM.positionalize_variadic_kwargs(
                             _stmts_here, _trailing_map)
+            # The uninstantiated templates nothing here reaches and no importer
+            # demanded leave the compile (`MM.without_undemanded_originals`),
+            # asked last: the calls above name their clones by now.
+            from formal.build import parse_module as _parse_source
+            _sources = ([source_path] + [p for _t, _m, _a, p in extra_sources]
+                        + _exist_clone_paths)
+            _lists = {p: (_rewritten[p] if p in _rewritten
+                          else _parse_source(module_source_text(p),
+                                             filename=p))
+                      for p in _sources}
+            _lists[source_path] = MM.without_template_bodies(
+                _lists[source_path], module_source_text(source_path))
+            _rewritten.update(MM.without_undemanded_originals(
+                _lists,
+                # An instantiation IS the demand for it, even when a
+                # parameter it leaves unbound (`SIMD[DType.int32, _]`) gives
+                # the published body the shape of a template.
+                roots=mine_originals | {
+                    s.name for p in _sources[1:] for s in _lists[p]
+                    if isinstance(s, F.FunctionDef)},
+                struct_bases={m: t for t, m, _a, _p in extra_sources}))
             result = compile_formal_dylib(
-                [source_path] + [p for _t, _m, _a, p in extra_sources]
-                + _exist_clone_paths,
+                _sources,
                 output=out, prove=False, check=False,
                 statements=_rewritten,
                 borrowed_structs=list(borrowed.values()) + [

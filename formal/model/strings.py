@@ -5056,12 +5056,16 @@ def rewrite_interpolated_literals_to_printf(stmts) -> int:
             # Use the original expression directly as the printf argument
             # This works for identifiers, calls, subscripts, etc.
             args.append(arg_expr)
-        return F.CallExpr(
+        call = F.CallExpr(
             func=F.IdentExpr(name="printf", line=0, col=0),
             args=args,
             line=line,
             col=col
         )
+        # The source asked for each field's TEXT, which a `printf` the source
+        # wrote itself does not (`one_word_formatting_refusal`).
+        call._formats_fields = True
+        return call
     
     # First pass: rewrite print(f"...") calls to printf(...) directly
     for node in iter_nodes(stmts):

@@ -654,7 +654,8 @@ def _layout_independent_struct(src: str, name: str) -> bool:
 def _instantiation_dependent_shape(fn) -> bool:
     """True when `fn`'s own node says no single concrete body exists for it
     in an image: it declares bracket (comptime) parameters, a variadic
-    runtime parameter, or a `Some[…]` existential parameter.
+    runtime parameter, a `Some[…]` existential parameter, or a parameter
+    whose type leaves its own parameters unbound (`val: Scalar`).
 
     Read off the NODE, for the population round 10's drop could not see
     (step-22-c round 11): `template_names` is the EXPORT rule's answer,
@@ -669,22 +670,86 @@ def _instantiation_dependent_shape(fn) -> bool:
     parameters were substituted), so clones appended to the image are
     never candidates — they are concrete roots here, as they must be.
     """
+    return _parameter_template_shape(fn) or any(
+        isinstance(pentry, (list, tuple)) and pentry
+        and isinstance(pentry[0], str)
+        and pentry[0].startswith("*") and not pentry[0].startswith("**")
+        for pentry in getattr(fn, "params", None) or [])
+
+
+def _annotation_is_unbound(ann) -> bool:
+    """True when a parameter annotation leaves a type parameter for the CALL
+    to supply without the declaration naming it: an existential
+    (`Some[Writer]`), or a parametric type written unbound (`Scalar`, `SIMD`,
+    `SIMD[dtype, _]`, `SIMD[...]`) -- the language's own shorthand for an
+    extra bracket parameter on the function.
+
+    The bare spellings are the two parametric scalars of `std/simd.mojo`; a
+    bare name of any other struct is not read as unbound, because the
+    annotation alone does not say whether that struct takes parameters."""
+    if not isinstance(ann, str):
+        return False
+    ann = re.sub(r"^(?:(?:mut|inout|owned|deinit)\s+|ref\b\s*(?:\[[^\]]*\])?\s*)",
+                 "", ann.strip())
+    if ann.startswith("Some[") or ann in ("Scalar", "SIMD"):
+        return True
+    m = re.fullmatch(r"[A-Za-z_][\w.]*\s*\[(.*)\]", ann, re.S)
+    if not m:
+        return False
+    import elaborate                                # lazy — module docstring
+    return any(part.strip() in ("_", "...")
+               for part in elaborate.split_top_level_commas(m.group(1)))
+
+
+def _parameter_template_shape(fn) -> bool:
+    """True when `fn` is a template by its PARAMETERS: a written bracket list,
+    or an annotation that implies one (`_annotation_is_unbound`).
+
+    The library half of `_instantiation_dependent_shape`: a `*rest` function
+    is instantiation-dependent too, but its original body does compile (with
+    the extras empty) and is still published under its plain name, so a
+    library keeps it."""
     if getattr(fn, "comptime_params", None):
         return True
-    for pentry in getattr(fn, "params", None) or []:
-        if not (isinstance(pentry, (list, tuple)) and pentry
-                and isinstance(pentry[0], str)):
+    return any(isinstance(pentry, (list, tuple)) and len(pentry) > 1
+               and _annotation_is_unbound(pentry[1])
+               for pentry in getattr(fn, "params", None) or [])
+
+
+def _is_dunder(name) -> bool:
+    return (isinstance(name, str) and len(name) > 4
+            and name.startswith("__") and name.endswith("__"))
+
+
+def _interpolated_nodes(nodes) -> list:
+    """The nodes spelled inside the `{…}` fields of the interpolated literals
+    among `nodes`.  The parser keeps an f-string as one token, so a call in a
+    field is no node of the tree; `rewrite_interpolated_literals_to_printf`
+    makes it one after the liveness questions here have been answered."""
+    from formal import model as M                    # lazy — cycle
+    out: list = []
+    for node in nodes:
+        if not M.is_interpolated_literal(node):
             continue
-        pname = pentry[0]
-        if pname.startswith("*") and not pname.startswith("**"):
-            return True
-        ann = pentry[1] if len(pentry) > 1 else None
-        if isinstance(ann, str) and ann.strip().startswith("Some["):
-            return True
-    return False
+        try:
+            segments = M.interpolated_literal_segments(node.value)
+        except M.CodegenError:
+            continue                    # refused by name where it is lowered
+        for seg in segments:
+            if seg[0] != "field":
+                continue
+            try:
+                parsed = F.Parser(F.py_tokenize(seg[1] + "\n")).parse_module()
+            except SyntaxError:
+                continue
+            inner = list(M.iter_nodes(parsed))
+            out += inner + _interpolated_nodes(inner)
+    return out
 
 
-def _dead_instantiation_dependent_defs(stmts: list, src: str):
+def _dead_instantiation_dependent_defs(stmts: list, src: str, roots=(),
+                                       library: bool = False,
+                                       struct_bases: dict = None):
     """`(dead_fn_names, dead_method_keys)` — the instantiation-dependent
     originals in `stmts` that no statement left in the image binds: the
     dead originals of step-22-c round 10, generalised in round 11 to the
@@ -720,21 +785,37 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str):
     member (a method call, bracketed or not).  Overloads share a name
     and share its verdict: the name is what a call site binds.
 
-    **A method has one spelling channel a free function does not:**
-    trait dispatch the backends perform without a `MemberExpr` in the
-    user's source (`print(obj)` reaching `write_to`).  So a struct's
-    NAME spelt in a live unit — a constructor call (`IdentExpr`) or an
-    annotation (`type_ann`, a parameter annotation) — keeps every
-    candidate method of that struct alive.  That over-keeps (a struct
-    used only as a field type keeps its generic methods), and
-    over-keeping costs a wasted body, never a stranded dispatch; the
-    alternative, reading the value flow into every print-like sink, is
-    the dispatch programme itself and not a liveness walk.
+    **A DUNDER method has one spelling channel a free function does not:**
+    an operator, a subscript, a `with` or a construction reaches it with no
+    `MemberExpr` in the source.  So a struct's NAME spelt in a live unit —
+    a constructor call (`IdentExpr`) or an annotation (`type_ann`, a
+    parameter annotation) — keeps every candidate dunder of that struct
+    alive.  Every other method is reachable only by its spelled name:
+    neither backend performs `Writable` dispatch, so `print(obj)` never
+    reaches `write_to` — it is refused by name, for a framed struct
+    (`frame_receiver_escape_refusal`) and for a one-field one
+    (`one_word_formatting_refusal`) alike, whether or not the body is in
+    the image.
+
+    A method also has its LIFTED spelling, `Pair_combine[6](p, 7)`: the symbol
+    it compiles to, written as a free function's name.
+
+    `library` asks the question of a module LIBRARY, where three things
+    differ.  `stmts` is then every source of the compile unit.  A definition
+    is a candidate by its own shape (`_parameter_template_shape`) and never
+    because it shares a template's name, since a concrete overload is
+    exported.  And a dunder is never a candidate, because the operator that
+    reaches it may be in an importer.  `roots` are the originals an importer
+    demanded (`original_demands`): function names and `"Struct.method"`;
+    `struct_bases` maps an instantiated struct (`Layout_1_T_3_Int`) to the
+    template those demands name.
     """
     import fire_compiler as F                        # lazy — the AST classes
     from formal import model as M                    # lazy — cycle
+    roots = set(roots or ())
+    bases = struct_bases or {}
     fn_cands: set = set()
-    for name in template_names(src):
+    for name in (() if library else template_names(src)):
         try:
             if template_kind(src, name) == KIND_FN:
                 fn_cands.add(name)
@@ -745,17 +826,20 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str):
     units: list = []                 # (key | None, node); None = root unit
     for s in stmts or ():
         if isinstance(s, F.FunctionDef):
-            if s.name in fn_cands or _instantiation_dependent_shape(s):
+            if (_parameter_template_shape(s) if library else
+                    s.name in fn_cands or _instantiation_dependent_shape(s)):
                 fn_cands.add(s.name)
                 units.append((("fn", s.name), s))
             else:
                 units.append((None, s))
         elif isinstance(s, F.StructDef):
             for m in (getattr(s, "methods", None) or []):
-                if isinstance(m, F.FunctionDef) \
-                        and _instantiation_dependent_shape(m):
+                if isinstance(m, F.FunctionDef) and (
+                        _library_droppable_method(m) if library
+                        else _instantiation_dependent_shape(m)):
                     meth_cands.add((s.name, m.name))
-                    structs_with_cands.add(s.name)
+                    if _is_dunder(m.name):
+                        structs_with_cands.add(s.name)
                     units.append((("meth", s.name, m.name), m))
                 else:
                     units.append((None, m))
@@ -771,15 +855,23 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str):
         return {sn for sn in structs_with_cands
                 if re.search(rf"\b{re.escape(sn)}\b", text)}
 
-    hits: list = []                  # per unit: (fn names, meth names, structs)
+    lifted: dict = {}                # `Pair_combine` -> {("Pair", "combine")}
+    for sn, mn in meth_cands:
+        lifted.setdefault(f"{sn}_{mn}", set()).add((sn, mn))
+
+    # per unit: (fn names, meth names, structs, methods by lifted name)
+    hits: list = []
     for _key, node in units:
         fns: set = set()
         meths: set = set()
         structs: set = set()
-        for n in M.iter_nodes(node):
+        lifted_here: set = set()
+        nodes = list(M.iter_nodes(node))
+        for n in nodes + _interpolated_nodes(nodes):
             if isinstance(n, F.IdentExpr):
                 if n.name in fn_cands:
                     fns.add(n.name)
+                lifted_here |= lifted.get(n.name, frozenset())
                 if n.name in structs_with_cands:
                     structs.add(n.name)
             elif isinstance(n, F.MemberExpr) \
@@ -793,16 +885,18 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str):
             ret = getattr(node, "return_type", None)
             if isinstance(ret, str):
                 structs |= _struct_named(ret)
-        hits.append((fns, meths, structs))
-    live_fn: set = set()
-    live_meth: set = set()
+        hits.append((fns, meths, structs, lifted_here))
+    live_fn: set = fn_cands & roots
+    live_meth: set = {(sn, mn) for sn, mn in meth_cands
+                      if f"{bases.get(sn, sn)}.{mn}" in roots}
 
     def _seed(unit_hits) -> bool:
-        fns, meths, structs = unit_hits
+        fns, meths, structs, lifted_here = unit_hits
         before = (len(live_fn), len(live_meth))
         live_fn.update(fns)
+        live_meth.update(lifted_here)
         for sn, mn in meth_cands:
-            if mn in meths or sn in structs:
+            if mn in meths or (sn in structs and _is_dunder(mn)):
                 live_meth.add((sn, mn))
         return (len(live_fn), len(live_meth)) != before
 
@@ -820,6 +914,74 @@ def _dead_instantiation_dependent_defs(stmts: list, src: str):
                 if _seed(unit_hits):
                     changed = True
     return fn_cands - live_fn, meth_cands - live_meth
+
+
+def _library_droppable_method(m) -> bool:
+    """A method a library leaves out when nothing in it reaches it and no
+    importer demanded it: a template by its parameters, and not a dunder."""
+    return _parameter_template_shape(m) and not _is_dunder(m.name)
+
+
+def _without_dead_methods(st, dead: set, shape):
+    """`st` with the overloads `shape` accepts of its `dead` methods filtered
+    out, as a shallow COPY when anything leaves: the node is shared with the
+    memoised parse, so filtering it in place would poison every later reader
+    in the process."""
+    methods = getattr(st, "methods", None) or []
+    kept = [m for m in methods
+            if not ((st.name, getattr(m, "name", None)) in dead
+                    and shape(m))]
+    if len(kept) == len(methods):
+        return st
+    # The declaration still says the method exists, and a reader that decides
+    # by that (`model.one_word_formatting_refusal`) must not take the missing
+    # body for a missing declaration.
+    kept_ids = {id(m) for m in kept}
+    dropped = frozenset(getattr(m, "name", None) for m in methods
+                        if id(m) not in kept_ids)
+    st = copy.copy(st)
+    st.methods = kept
+    st._undemanded_methods = (
+        getattr(st, "_undemanded_methods", frozenset()) | dropped)
+    return st
+
+
+def without_undemanded_originals(sources: dict, roots=(),
+                                 struct_bases: dict = None) -> dict:
+    """`{path: stmts}` for the sources of ONE library that lose a definition:
+    the uninstantiated templates nothing in the library reaches.
+
+    A function that takes `Some[Writer]` (or an unbound `Scalar`, or a written
+    bracket list) is a template: `doc/ABI.md`'s generics rule gives the
+    original no boundary symbol, and its body cannot be compiled without the
+    type the call supplies.  Compiling it anyway refused the whole module --
+    `Allocation.write_to`'s `FormatStruct(writer, …)` took every importer of
+    `std.memory` down for a method none of them called.  So a library carries
+    an original only when its own concrete code reaches it or an importer
+    demanded it (`roots`, from `original_demands`); then the body is compiled
+    and answers, or refuses, for itself."""
+    import fire_compiler as F                        # lazy — the AST classes
+    everything = [s for stmts in sources.values() for s in stmts]
+    dead_fn, dead_meth = _dead_instantiation_dependent_defs(
+        everything, "", roots=roots, library=True, struct_bases=struct_bases)
+    if not dead_fn and not dead_meth:
+        return {}
+    out = {}
+    for path, stmts in sources.items():
+        kept, changed = [], False
+        for s in stmts:
+            if isinstance(s, F.FunctionDef) and s.name in dead_fn \
+                    and _parameter_template_shape(s):
+                changed = True
+                continue
+            if isinstance(s, F.StructDef) and dead_meth:
+                was, s = s, _without_dead_methods(s, dead_meth,
+                                                  _library_droppable_method)
+                changed = changed or s is not was
+            kept.append(s)
+        if changed:
+            out[path] = kept
+    return out
 
 
 def _dead_fn_template_names(stmts: list, src: str) -> set:
@@ -931,7 +1093,12 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     # `build_module_dylib` (round 8's W1); an undemanded original there
     # is a later importer's question, not this source's silence.
     if drop_dead_fn_templates:
-        _fn_dead, meth_dead = _dead_instantiation_dependent_defs(stmts, src)
+        # A struct template this very call removes is in no image, so what its
+        # generic methods spell keeps nothing alive.
+        _fn_dead, meth_dead = _dead_instantiation_dependent_defs(
+            [s for s in stmts if not (isinstance(s, F.StructDef)
+                                      and getattr(s, "name", None) in drop)],
+            src)
         fn_drop = _fn_dead - set(keep or ())
     else:
         meth_dead = set()
@@ -946,13 +1113,8 @@ def without_template_bodies(stmts: list, src: str, keep=(),
                 and getattr(s, "name", None) in fn_drop:
             continue
         if isinstance(s, F.StructDef) and meth_dead:
-            kept_methods = [
-                m for m in (getattr(s, "methods", None) or [])
-                if not ((s.name, getattr(m, "name", None)) in meth_dead
-                        and _instantiation_dependent_shape(m))]
-            if len(kept_methods) != len(getattr(s, "methods", None) or []):
-                s = copy.copy(s)
-                s.methods = kept_methods
+            s = _without_dead_methods(s, meth_dead,
+                                      _instantiation_dependent_shape)
         out.append(s)
     return out
 
@@ -5174,6 +5336,225 @@ def rewrite_existential_method_uses(stmts, consumer_src: str, defs: dict,
                 n += 1
                 break
     return n
+
+
+# ── demands for an ORIGINAL (2026-12-21) ─────────────────────────────────
+#
+# A library leaves out the uninstantiated templates nothing in it reaches
+# (`without_undemanded_originals`).  A bracket template has no plain symbol,
+# so no importer can miss it; but a definition that is a template only by an
+# UNBOUND annotation (`x: Some[Intable]`, `val: Scalar`) or a generic METHOD
+# does have one, and an importer's call that names no witness binds it
+# (`g(3)`, `x.m(y)`).  That call is a demand for the original itself, and it
+# is stated like every other demand: read off the importer's live code, handed
+# down in the existential table under `ORIGINAL_DEMAND`, and part of the
+# library's identity.  The library then compiles the original, which either
+# works as it always did or refuses naming the construct in it.
+
+#: The demand tuple that asks for a definition's own body rather than for an
+#: instantiation.  Not an identifier, so no witness spells it.
+ORIGINAL_DEMAND = ("<original>",)
+
+
+def demanded_originals(wanted: dict) -> set:
+    """The names in one module's demand table that ask for the original."""
+    return {n for n, ws in (wanted or {}).items()
+            if ORIGINAL_DEMAND in {tuple(w) for w in ws}}
+
+
+def _plain_symbol_templates_of(src: str) -> tuple:
+    """`({function name}, {(struct, method)})` — `src`'s droppable templates
+    that do have a plain boundary symbol an importer could bind."""
+    from formal.build import parse_module
+    try:
+        stmts = parse_module(src)
+    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
+        return frozenset(), frozenset()
+    fns, meths = set(), set()
+    for st in stmts:
+        if isinstance(st, F.FunctionDef):
+            if _parameter_template_shape(st) \
+                    and not getattr(st, "comptime_params", None):
+                fns.add(st.name)
+        elif isinstance(st, F.StructDef):
+            meths |= {(st.name, m.name)
+                      for m in (getattr(st, "methods", None) or [])
+                      if isinstance(m, F.FunctionDef)
+                      and _library_droppable_method(m)}
+    return frozenset(fns), frozenset(meths)
+
+
+def _import_alias_map(src: str) -> dict:
+    """`{local name: defining name}` for `src`'s renaming from-imports."""
+    out = {}
+    for st in _consumer_statements(src):
+        if isinstance(st, F.FromImportStmt):
+            for pair in (getattr(st, "names", None) or []):
+                if isinstance(pair, (tuple, list)) and len(pair) > 1 \
+                        and pair[1] and pair[1] != pair[0]:
+                    out[pair[1]] = pair[0]
+    return out
+
+
+def live_spellings(texts, roots=(), library: bool = False) -> tuple:
+    """`({name: [site, …]}, {member: [site, …]}, {})` — what the LIVE units of
+    one image's source `texts` spell, as `original_demands` reads it; the last
+    is that reader's per-unit scope table, shared by every module it asks.
+
+    `texts` is `[(source text, the module whose imports it was written
+    under), …]`: the consumer's own source first, then the concrete bodies
+    compiled into its image.  A unit is live by the walk the image's own drop
+    uses, so a call in a body that is not compiled demands nothing.  An own
+    template whose calls are rewritten to its instantiations is skipped too:
+    those bodies are among `texts`.
+
+    A site is `(call or None, unit, enclosing function, owning struct, text)`;
+    the call is None for a name used other than as a callee."""
+    from formal import model as M
+    parsed = []
+    for text, home in texts:
+        structs = set(template_struct_names(text)) \
+            - concrete_struct_templates(text)
+        parsed.append((text, home,
+                       [s for s in _consumer_statements(text)
+                        if not (isinstance(s, F.StructDef)
+                                and s.name in structs)]))
+    if not parsed:
+        return {}, {}, {}
+    own = parsed[0][0]
+    rewritten = set(own_demands(own)) & set(demandable_template_names(own))
+    everything = [s for _t, _h, stmts in parsed for s in stmts
+                  if not (isinstance(s, F.FunctionDef)
+                          and s.name in rewritten)]
+    dead_fn, dead_meth = _dead_instantiation_dependent_defs(
+        everything, own, roots=roots, library=library)
+
+    def _fn_shape(fn):
+        return (_parameter_template_shape(fn) if library
+                else fn.name in dead_fn)
+
+    def _meth_shape(m):
+        return (_library_droppable_method(m) if library
+                else _instantiation_dependent_shape(m))
+
+    names: dict = {}
+    members: dict = {}
+    for text, home, stmts in parsed:
+        aliases = {**_import_alias_map(home), **_import_alias_map(text)}
+        units = []
+        for st in stmts:
+            if isinstance(st, F.StructDef):
+                units += [(m, m, st.name)
+                          for m in (getattr(st, "methods", None) or [])
+                          if not (isinstance(m, F.FunctionDef)
+                                  and (st.name, m.name) in dead_meth
+                                  and _meth_shape(m))]
+            elif isinstance(st, F.FunctionDef):
+                if st.name not in rewritten and not (
+                        st.name in dead_fn and _fn_shape(st)):
+                    units.append((st, st, None))
+            else:
+                units.append((st, None, None))
+        for unit, enclosing, owner in units:
+            callees = {}
+            nodes = list(M.iter_nodes(unit))
+            for node in nodes:
+                if isinstance(node, F.CallExpr):
+                    callees[id(getattr(node, "func", None))] = node
+            # A call in an f-string field is rewritten to no clone, so it is a
+            # site with no call: it needs the original.
+            for node in nodes + _interpolated_nodes(nodes):
+                site = (callees.get(id(node)), unit, enclosing, owner, text)
+                if isinstance(node, F.IdentExpr):
+                    names.setdefault(aliases.get(node.name, node.name),
+                                     []).append(site)
+                elif isinstance(node, F.MemberExpr) and node.member:
+                    members.setdefault(node.member, []).append(site + (node,))
+    return names, members, {}
+
+
+def original_demands(spelled: tuple, module_src: str) -> set:
+    """`{"fn", "Struct.method", …}` — the templates of `module_src` whose
+    ORIGINAL the live code in `spelled` (`live_spellings`) needs: every
+    spelling of one that is not a call its witness clone answers.
+
+    A method is asked for by member name, so a receiver whose type this
+    reader cannot name asks every struct that declares the method, and a
+    receiver declared as another struct asks nothing.  Asking for too much
+    costs the refusal the original always gave; asking for too little would
+    leave the call with no definition."""
+    names, members, scopes = spelled
+    fns, meths = _derived_from_source(
+        "plain_symbol_templates", module_src,
+        lambda: _plain_symbol_templates_of(module_src))
+    out: set = set()
+    fn_defs = {n: (ps, some) for n, ps, some in _derived_from_source(
+        "existential_defs", module_src,
+        lambda: _existential_defs_of(module_src))} if fns else {}
+    meth_defs = {(s, m): (ps, some) for s, m, ps, some in _derived_from_source(
+        "existential_method_defs", module_src,
+        lambda: _existential_method_defs_of(module_src))} if meths else {}
+    module_structs = declared_struct_names(module_src)
+
+    def _context(site):
+        _call, unit, enclosing, _owner, text = site[:5]
+        scope = scopes.get(id(unit))
+        if scope is None:
+            stmts = _consumer_statements(text)
+            scope = scopes[id(unit)] = (
+                _declared_types_in_scope(stmts, enclosing),
+                _enclosing_template_params(stmts, enclosing, text),
+                {st.name for st in stmts if isinstance(st, F.StructDef)})
+        known = scope[2] | module_structs
+        return (scope[0], _existential_ctor_vars(unit, known), scope[1],
+                known)
+
+    def _instantiates(make, *key) -> bool:
+        try:
+            make(module_src, *key)
+        except MonomorphError:
+            return False
+        return True
+
+    for name in fns & set(names):
+        for site in names[name]:
+            if site[0] is not None and name in fn_defs:
+                wit = _existential_witness_for_call(
+                    site[0], *fn_defs[name], *_context(site))
+                if wit is not None and _instantiates(
+                        instantiate_existential, name, wit):
+                    continue
+            out.add(name)
+            break
+    # `module.fn(…)` spells the function as a member.
+    out |= fns & set(members)
+    for sname, mname in meths:
+        if f"{sname}_{mname}" in names:         # its lifted spelling
+            out.add(f"{sname}.{mname}")
+            continue
+        for site in members.get(mname, ()):
+            call, _unit, _enclosing, owner, _text, node = site
+            declared, ctor_vars, tparams, known = _context(site)
+            obj = getattr(node, "obj", None)
+            if isinstance(obj, F.IdentExpr):
+                if obj.name == "self" and owner and owner != sname:
+                    continue
+                recv = declared.get(obj.name) or ctor_vars.get(obj.name)
+                m = re.match(r"\s*([A-Za-z_]\w*)", recv or "")
+                if m and m.group(1) != sname and (
+                        m.group(1) in known
+                        or m.group(1) in _EXISTENTIAL_BUILTIN_WITNESSES):
+                    continue
+            if call is not None and (sname, mname) in meth_defs:
+                wit = _existential_method_witness(
+                    call, *meth_defs[(sname, mname)], declared, ctor_vars,
+                    tparams, known, sname)
+                if wit is not None and _instantiates(
+                        instantiate_existential_method, sname, mname, wit):
+                    continue
+            out.add(f"{sname}.{mname}")
+            break
+    return out
 
 
 def variadic_trailing_params(src: str, name: str) -> list:

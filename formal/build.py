@@ -2264,8 +2264,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # nested texts on the library path; the demap half
         # (`formal/imports.py::imported_instantiations`) walks the same
         # bodies for the rewrite, so the two readers cannot disagree.
-        from formal.imports import (_existential_demands_attributed,
-                                    _merge_demand_tables,
+        from formal.imports import (_merge_demand_tables,
+                                    consumer_existential_demands,
                                     _own_nested_instantiated_texts)
         _nested_texts = _own_nested_instantiated_texts(source_path)
         for _text in _nested_texts:
@@ -2285,16 +2285,14 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # dep builds below, before any of them is built.  Read from the
         # program's source text, as `demands` above is, for the same reason,
         # and from its instantiated bodies for the same locus-3 reason.
-        demands_exist = _existential_demands_attributed(
-                module_source_text(source_path),
+        # `consumer_existential_demands` also states the originals this
+        # program's live code still binds, which is what makes a dependency
+        # compile an uninstantiated template body at all.
+        demands_exist = consumer_existential_demands(
+                source_path,
+                [module_source_text(source_path)] + list(_nested_texts),
                 [path for _mod, path in resolved], closure=closure,
                 project_root=source_path)
-        for _text in _nested_texts:
-            _merge_demand_tables(
-                demands_exist,
-                _existential_demands_attributed(
-                    _text, [path for _mod, path in resolved],
-                    closure=closure, project_root=source_path))
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -4860,6 +4858,41 @@ def _one_word_return_structs(functions, structs_by_name, one_field=None) -> dict
     return out
 
 
+def _check_one_word_formatting(functions: list, structs_by_name: dict) -> None:
+    """Refuse formatting a one-field struct that declares its own text.
+
+    The one-word half of `frame_receiver_escape_refusal`'s variadic-builtin
+    answer: a framed struct handed to `print` is refused there, and a struct of
+    one field has no frame to be recognised by — its value IS the field, so
+    `print(box)` printed `4` where `Box.write_to` says `box`.  Asked of the
+    declaration, so it holds whether or not that method's body is in this
+    image (a template body nothing demands is not, `monomorph.
+    without_undemanded_originals`)."""
+    for fn in functions:
+        candidates = getattr(fn, "_one_word_candidates", None) or {}
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if not (isinstance(node, F.CallExpr)
+                    and isinstance(node.func, F.IdentExpr)
+                    and (node.func.name in M.FORMATTING_BUILTIN_CALLS
+                         or getattr(node, "_formats_fields", False))):
+                continue
+            callee = ("an interpolated literal"
+                      if getattr(node, "_formats_fields", False)
+                      else f"{node.func.name}()")
+            for arg in node.args or []:
+                sts = []
+                if isinstance(arg, F.IdentExpr):
+                    sts = list(candidates.get(arg.name) or ())
+                elif isinstance(arg, F.CallExpr) \
+                        and isinstance(arg.func, F.IdentExpr):
+                    st = structs_by_name.get(arg.func.name)
+                    if st is not None and M.struct_is_one_field(st):
+                        sts = [st]
+                why = M.one_word_formatting_refusal(callee, sts)
+                if why:
+                    raise CodegenError(f"{fn.name}: {why}")
+
+
 def _frame_receivers(functions: list, structs_by_name: dict,
                      dc_classes: dict = None, imported: dict = None,
                      star_imports: tuple = (),
@@ -5868,6 +5901,18 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             declared_holders.get(_fn_key(fn)) or {})
 
     for fn in functions:
+        # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
+        # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
+        # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
+        # frame tables have nothing to say about the name at all.  That is why
+        # `a == b` on two such names stayed a compare of two FIELD VALUES while
+        # the class's own `__eq__` was reachable by name — measured, a one-field
+        # class whose `__eq__` returns True answering 0 where CPython says 1.
+        # (deleted doc; fixes recorded in tests) §1.
+        # Published before the skip below: a function that holds no frame at
+        # all is exactly the one whose only struct names are in this table.
+        fn._one_word_candidates = dict(
+            one_word.get(_fn_key(fn)) or {})
         hs = holders[_fn_key(fn)]
         if not hs and not _stores_a_frame_returning_call(fn,
                                                         by_name_returns_frame):
@@ -6358,16 +6403,6 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # it does not.  `model.struct_construction_plan` is the single decision
         # and both backends call it with this table.
         fn._frame_candidates = dict(by_name)
-        # The ONE-WORD mirror of `by_name`, and the same enumeration one filter
-        # wider: a struct of ONE field has no frame, so `P(7)` binds a plain
-        # word that IS the field, `struct_is_framed` is False for `P`, and the
-        # frame tables have nothing to say about the name at all.  That is why
-        # `a == b` on two such names stayed a compare of two FIELD VALUES while
-        # the class's own `__eq__` was reachable by name — measured, a one-field
-        # class whose `__eq__` returns True answering 0 where CPython says 1.
-        # (deleted doc; fixes recorded in tests) §1.
-        fn._one_word_candidates = dict(
-            one_word.get(_fn_key(fn)) or {})
         # A ONE-word struct held in a HOLDER'S FIELD, which is a depth-2 chain
         # that is really a depth-1 one, and the rewrite is what says so.
         #
@@ -20480,6 +20515,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      star_imported_modules(stmts), enum_structs, one_field,
                      extra_functions=extra_functions,
                      extra_module_functions=extra_module_functions)
+    _check_one_word_formatting(functions, structs_by_name)
     # …and the SECOND call of the `Optional` representation pass, for the one
     # shape the call above could not reach. `h.a` where `a` is a field of a
     # struct `h` holds needs the holder census `_frame_receivers` just
