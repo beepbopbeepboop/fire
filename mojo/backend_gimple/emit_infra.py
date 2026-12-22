@@ -97,7 +97,7 @@ from mojo.middle.boundnames import _lbn_compr_targets
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
 # this object to describe itself" cannot disagree about which dunder wins.
-from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner
+from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner, ident_receiver_struct
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import mojo.middle.rt_call as rt_call
@@ -7684,12 +7684,9 @@ def _pv_resolve_callee(gen, call, caller_name, caller_struct, structs, defs):
     recv = f.obj
     owner = None
     if isinstance(recv, gimple_ctypes.IdentExpr):
-        if _as_str(recv.name) == 'self':
-            owner = caller_struct
-        else:
-            t = _pv_var_type(gen, caller_name, recv.name)
-            if t and gimple_ctypes.TypeLattice.ends_in_star(t):
-                owner = t[:-2]
+        owner = ident_receiver_struct(
+            recv.name, caller_struct,
+            _pv_var_type(gen, caller_name, recv.name), structs)
     elif isinstance(recv, gimple_ctypes.MemberExpr) \
             and isinstance(recv.obj, gimple_ctypes.IdentExpr) \
             and _as_str(recv.obj.name) == 'self' and caller_struct:
