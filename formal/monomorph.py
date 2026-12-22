@@ -74,6 +74,7 @@ answer for a template this unit compiles.  `bugs/FORMAL_generic_monomorph_scope.
 records what that leaves.
 """
 
+import functools
 import hashlib
 import os
 import re
@@ -192,6 +193,13 @@ _DERIVED: dict = {}
 _DERIVED_CAP = 4096
 
 
+@functools.lru_cache(maxsize=512)
+def _source_digest(src: str) -> bytes:
+    """A `std.math` build asks 1.7 million questions about 1,500 sources."""
+    return hashlib.blake2b(src.encode("utf-8", "surrogatepass"),
+                           digest_size=16).digest()
+
+
 def _derived_from_source(tag: str, src: str, compute, subkey=None):
     """`compute()` for `(tag, src, subkey)`, once per distinct triple.
 
@@ -205,9 +213,7 @@ def _derived_from_source(tag: str, src: str, compute, subkey=None):
     per-name question about a source (`template_kind` and `_template_source`,
     which `instantiate` asks in a row).
     """
-    key = (tag, subkey,
-           hashlib.blake2b(src.encode("utf-8", "surrogatepass"),
-                           digest_size=16).digest())
+    key = (tag, subkey, _source_digest(src))
     hit = _DERIVED.get(key)
     if hit is not None:
         return hit

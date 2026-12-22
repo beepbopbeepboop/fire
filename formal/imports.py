@@ -2189,6 +2189,24 @@ def imported_module_bindings(stmts) -> dict:
     return out
 
 
+_CONTENTS: dict = {}
+
+
+def _module_contents(path: str) -> tuple:
+    """`(digest, bytes)` of the file at `path`; raises OSError.
+
+    Read again only when its stat changed, in any of the fields a rewrite moves
+    (the change time is the kernel's, so a restored mtime does not hide one)."""
+    st = os.stat(path)
+    stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    hit = _CONTENTS.get(path)
+    if hit is None or hit[0] != stamp:
+        with open(path, "rb") as f:
+            raw = f.read()
+        hit = _CONTENTS[path] = (stamp, cas.hash_parts(raw), raw)
+    return hit[1], hit[2]
+
+
 def module_statements(path: str) -> list:
     """The parsed top-level statements of the module at `path`, or [].
 
@@ -2205,11 +2223,9 @@ def module_statements(path: str) -> list:
     three callers already did: a module whose source has gone is a module with
     no declarations, and each caller has a better message for its own case."""
     try:
-        with open(path, "rb") as f:
-            raw = f.read()
+        digest, raw = _module_contents(path)
     except OSError:
         return []
-    digest = cas.hash_parts(raw)
     key = (os.path.abspath(path), digest)
     _PARSED_DIGEST[key[0]] = digest
     hit = _PARSED.get(key)
@@ -2533,11 +2549,9 @@ _SOURCE_TEXT: dict = {}
 def module_source_text(path: str) -> str:
     """The text of the module at `path`, or "" — cached per (path, content)."""
     try:
-        with open(path, "rb") as f:
-            raw = f.read()
+        digest, raw = _module_contents(path)
     except OSError:
         return ""
-    digest = cas.hash_parts(raw)
     key = (os.path.abspath(path), digest)
     hit = _SOURCE_TEXT.get(key)
     if hit is None:
@@ -6293,7 +6307,7 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     _carried = MM.without_undemanded_originals(
         {source_path: _carried}, roots=mine_originals).get(source_path,
                                                            _carried)
-    left_out: dict = {}
+    left_out = UC.LeftOut()
     _compile_what_compiles(
         lambda without: check_library_free_calls(
             source_path, UC.without({source_path: _carried}, without)[
@@ -6854,7 +6868,10 @@ def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
             if cells:
                 raise FormalBuildError(cells) from e
             left_out.update(found)
+            left_out.suspects = UC.refusing_sources(e)
             note(left_out)
+        except UC.SuspectsPass:
+            left_out.suspects = ()
 
 
 class _UncompiledMemo:

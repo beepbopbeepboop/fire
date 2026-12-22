@@ -24,6 +24,7 @@ The file being BUILT is not a library, and every refusal in it stands.
 """
 
 import copy
+import functools
 import re
 
 import fire_compiler as F
@@ -39,13 +40,29 @@ class UncompiledUse(M.CodegenError):
         self.because = why
 
 
+class LeftOut(dict):
+    """`{name: why}` for the definitions a library is compiled without.
+
+    `suspects` are the sources that refused something in the last try. They are
+    asked first and alone, because most of a library with 300 instantiated
+    bodies refuses nothing: `SuspectsPass` when none refuses again, and the next
+    try compiles everything."""
+
+    suspects: tuple = ()
+
+
+class SuspectsPass(Exception):
+    pass
+
+
 class Refusals(M.CodegenError):
     """Several refusals of one library: `refused` is `{name: why}`, the text is
     the first one's."""
 
-    def __init__(self, first, refused):
+    def __init__(self, first, refused, sources=()):
         super().__init__(str(first))
         self.refused = dict(refused)
+        self.sources = tuple(sources)
 
 
 def _chain(exc):
@@ -124,6 +141,11 @@ def refused_among(exc, known) -> dict:
         if name and known(name):
             return {name: _attribute(exc, "because") or str(exc)}
     return {}
+
+
+def refusing_sources(exc) -> tuple:
+    """The library sources `exc` is about, if it was asked of each of them."""
+    return _attribute(exc, "sources") or ()
 
 
 def refusals_in(exc) -> dict:
@@ -225,16 +247,21 @@ def without(statements, left_out) -> dict:
     return out
 
 
-def _type_words(annotation) -> set:
-    return set(re.findall(r"[A-Za-z_]\w*", annotation or "")) \
-        if annotation is None or isinstance(annotation, str) \
-        else {n.name for n in M.iter_nodes([annotation])
-              if isinstance(n, F.IdentExpr)}
+@functools.lru_cache(maxsize=None)
+def _words(text: str) -> frozenset:
+    return frozenset(re.findall(r"[A-Za-z_]\w*", text))
+
+
+def _type_words(annotation) -> frozenset:
+    if annotation is None or isinstance(annotation, str):
+        return _words(annotation or "")
+    return frozenset(n.name for n in M.iter_nodes([annotation])
+                     if isinstance(n, F.IdentExpr))
 
 
 def names_used(fn) -> set:
     """The names `fn` reads, and those its annotations are written with."""
-    names = _type_words(fn.return_type)
+    names = set(_type_words(fn.return_type))
     for _name, annotation in fn.params or ():
         names |= _type_words(annotation)
     for node in M.iter_nodes(fn.body):

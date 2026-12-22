@@ -13711,12 +13711,14 @@ def _constant_read_sites(fn, structs_by_name: dict, owner=None,
     # Both filters are supersets of what the rewrite can match — `iter_nodes`
     # descends into every dataclass field, and a constant is by definition a
     # declared name — which is the direction that cannot lose a site.
-    spelled, members = set(), set()
+    spelled, members, through = set(), set(), {}
     for node in M.iter_nodes(getattr(fn, "body", None) or []):
         if isinstance(node, F.IdentExpr):
             spelled.add(node.name)
         elif isinstance(node, F.MemberExpr):
             members.add(node.member)
+            if isinstance(node.obj, F.IdentExpr):
+                through.setdefault(node.obj.name, set()).add(node.member)
     for st in structs_by_name.values():
         if st.name in bound or st.name not in spelled:
             continue
@@ -13751,7 +13753,10 @@ def _constant_read_sites(fn, structs_by_name: dict, owner=None,
         # once per receiver spelling of the function's OWN struct, for every
         # function in the module, which is 2,948 full walks of `ARM64Codegen` on
         # `formal/arm64_codegen.py`.
-        if not M.class_constant_candidates(st) & members:
+        # A site is looked up by the path that reads it, so a holder that is one
+        # name needs only the members this body reads through that name.
+        read = members if "." in holder else through.get(holder, ())
+        if not M.class_constant_candidates(st).intersection(read):
             return
         for name, _default in M.struct_class_constants(st):
             kind = _constant_kind(st, name)
@@ -16203,8 +16208,12 @@ def _refuse_withheld_originals(functions: list, structs_by_name: dict,
     # mangle, which no import binds.
     instances = {name for lib in manifests
                  for name in lib.get("uncompiled_instances") or ()}
-    layouts = {M.method_function_name(st.name, m.name): UC.field_type_names(st)
-               for st in structs_by_name.values() for m in M.struct_methods(st)}
+    layouts = {}
+    for st in structs_by_name.values():
+        methods = {M.method_function_name(st.name, m.name)
+                   for m in M.struct_methods(st)} & own
+        if methods:
+            layouts.update(dict.fromkeys(methods, UC.field_type_names(st)))
     together = UC.Together(left_out)
     for fn in together.each(functions):
         with together:
@@ -20755,12 +20764,15 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # `attach_field_evidence` puts the evidence on the struct. The framed HALF
     # is `framed`'s key set read off the table above, which is what it was: a
     # third derivation of the same predicate over the same structs.
-    M.attach_placed_frame_callees(
-        [st for st in structs if id(st) in own],
-        set(framed)
-        | {child.name for st in structs_by_name.values()
-           for _f, _s, child in M.struct_nested_frame_fields(
-               st, structs_by_name)})
+    # A unit with no struct of its own (each instantiated function of a library)
+    # has nothing to attach it to.
+    if own:
+        M.attach_placed_frame_callees(
+            [st for st in structs if id(st) in own],
+            set(framed)
+            | {child.name for st in structs_by_name.values()
+               for _f, _s, child in M.struct_nested_frame_fields(
+                   st, structs_by_name)})
     # …and the same premise's other half: a call to a function of THIS module
     # whose declaration says it returns a plain word cannot hand back a blob,
     # so a method may store one in a frame field. Attached to this unit's own
@@ -25627,7 +25639,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # one's text.
     dylib_functions_by_source: dict = {}
     files_refused: list = []
-    for source_path in source_paths:
+    suspects = getattr(left_out, "suspects", ())
+    for source_path in suspects or source_paths:
         try:
             module, functions, module_source, file_structs, file_slots, \
                 file_constants = \
@@ -25641,7 +25654,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             refused = UC.refusals_in(e) if left_out is not None else {}
             if not refused:
                 raise
-            files_refused.append((e, refused))
+            files_refused.append((source_path, e, refused))
             continue
         if library_declared:
             file_structs = [st for st in file_structs
@@ -25702,9 +25715,12 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                 fn.name = f"{fn.name}__ov{n + 1}"
             ordered.append(fn)
     if files_refused:
-        raise UC.Refusals(files_refused[0][0], {
-            name: why for _e, refused in files_refused
-            for name, why in refused.items()})
+        raise UC.Refusals(files_refused[0][1], {
+            name: why for _path, _e, refused in files_refused
+            for name, why in refused.items()},
+            [path for path, _e, _refused in files_refused])
+    if suspects:
+        raise UC.SuspectsPass
 
     # The ONE rule that splits a library's merged slot table three ways —
     # CONSTANT (folded, and so in the manifest's `constants`), VARIABLE (a
