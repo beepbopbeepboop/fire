@@ -144,6 +144,22 @@ ROWS = [
      '    out = ""\n    for p in parts:\n        out = out + p\n    return out\n'
      '\n\ndef main():\n    print(label("ann"), join(["a", "b"]))\n\n\nmain()\n',
      ("value",)),
+    # A function that hands an argument back returns what was passed, so two
+    # calls of one function can be text and a number.
+    ("argument_handed_back",
+     "def ident(s):\n    return s\n\n\ndef outer(s):\n    return ident(s)\n\n\n"
+     "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
+     'def main():\n    y = outer("ab")\n    print(ident("x"), ident(3), y)\n'
+     '    print(outer("z"), pick(1, "x", "y"), pick(0, 3, 4))\n\n\nmain()\n',
+     ("value",)),
+    ("text_or_number_handed_back_refused",
+     "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
+     'def main():\n    print(pick(1, "x", 4))\n\n\nmain()\n',
+     ("refuse", "cannot tell whether")),
+    ("text_or_number_handed_back_to_a_name_refused",
+     "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
+     'def main():\n    v = pick(1, "x", 4)\n    print(v)\n\n\nmain()\n',
+     ("refuse", "cannot tell whether")),
     ("value_or_none_refused",
      "def f(n):\n    if n > 3:\n        return n\n    return None\n\n\n"
      "def main():\n    print(f(1))\n\n\nmain()\n",

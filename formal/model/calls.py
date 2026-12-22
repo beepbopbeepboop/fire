@@ -288,6 +288,33 @@ def function_return_statements(fn) -> list:
     return out
 
 
+def _text_accumulators(fn) -> set:
+    """The locals of `fn` that start as `""` and are otherwise only added to.
+
+    `out = ""` then `out = out + p`. A name some statement sets to anything
+    else (`tail = path + i`) may be an address into a buffer."""
+    def leaves(e):
+        return (leaves(e.left) + leaves(e.right)
+                if isinstance(e, F.BinaryOp) and e.op == "+" else [e])
+
+    empty, other = set(), set()
+    for node in iter_nodes(getattr(fn, "body", None) or [],
+                           skip=(("FunctionDef", "body"),)):
+        if isinstance(node, F.VarDecl):
+            name = node.name
+        elif isinstance(node, F.AssignStmt) \
+                and isinstance(node.target, F.IdentExpr):
+            name = node.target.name
+        else:
+            continue
+        if isinstance(node.value, F.StringLiteral) and not node.value.value:
+            empty.add(name)
+        elif not any(isinstance(leaf, F.IdentExpr) and leaf.name == name
+                     for leaf in leaves(node.value)):
+            other.add(name)
+    return empty - other
+
+
 def function_may_return_none(fn) -> bool:
     """Whether undeclared `fn` returns a value on one path and None on another.
 
@@ -603,6 +630,7 @@ class ValueKinds:
                  float_names=(), bool_names=(),
                  callee_is_bool=None, deref_kind=None,
                  pointer_pointee_kind=None, callee_returned_parameter=None,
+                 callee_handed_back=None,
                  functions=None):
         self._int_names = frozenset(int_names)
         self._fn = fn
@@ -672,6 +700,8 @@ class ValueKinds:
         # result is forced to be the argument's provenance.
         self._callee_returned_parameter = callee_returned_parameter or (
             lambda name: None)
+        # `model.handed_back_arguments` of an undeclared callee, or None.
+        self._callee_handed_back = callee_handed_back or (lambda name: None)
         self._dict_names_vocab = frozenset(dict_names)
         self.locals: dict = {}
         self._conflicts: set = set()
@@ -808,6 +838,7 @@ class ValueKinds:
         self._param_names: set = set()
         # …and those of them the signature gives a type.
         self._typed_params = {p for p, ann in _param_list(fn) if ann}
+        self._accumulators = _text_accumulators(fn)
         for pname, pann in _param_list(fn):
             self._param_names.add(pname)
             # An unannotated parameter is a word arriving from the caller, and
@@ -1195,7 +1226,9 @@ class ValueKinds:
         frame address."""
         kind = self.kind_of(value)
         if kind is None:
-            if not _is_container_literal(value):
+            if not _is_container_literal(value) and not (
+                    isinstance(value, F.CallExpr) and self._handed_back_text(
+                        value, _flat_callee(value)) is False):
                 return INT_KIND
         return kind
 
@@ -2167,22 +2200,56 @@ class ValueKinds:
             self._appended_names = frozenset(out)
         return self._appended_names
 
-    def concatenates_strings(self, e, kind_of=None) -> bool:
-        """Whether `e` is `+` building text, rather than adding two words.
+    def _handed_back_text(self, e, callee):
+        """True when call `e` returns a text argument, None when it cannot.
 
-        Two strings do. So does a string and an operand nothing in the source
-        calls an integer: `"[" + p + "]"` with an unannotated `p` can only be
-        text, and adding the two ADDRESSES printed garbage. A string plus an
-        operand that IS an integer (`s + 1`) is C pointer arithmetic, which
-        this path supports, and is not claimed. `kind_of` is the emitter's
-        flow-sensitive reader where there is one."""
+        False when it may return one and may return something that is not text:
+        the word is then an address or a number and nothing says which."""
+        handed = self._callee_handed_back(callee)
+        if handed is None:
+            return None
+        positions, other = handed
+        args = e.args or []
+        if any(isinstance(a, F.UnaryOp) and a.op in ("*", "**") for a in args):
+            return None
+        kinds = [self.kind_of(args[p]) for p in positions if p < len(args)]
+        if not any(is_non_pointer_string(k) for k in kinds):
+            return None
+        return not other and all(is_non_pointer_string(k) for k in kinds)
+
+    def concatenates_strings(self, e, kind_of=None) -> bool:
+        """Whether `e` is `+` building text, rather than offsetting an address.
+
+        Two strings do. A string and an operand of no stated type is either:
+        `dst + n` is how the host modules step through a buffer, with `n`
+        undeclared. So the string side has to say it is text being built
+        (`_is_text_being_built`), and `"[" + p + "]"` is then a concatenation,
+        where adding the two addresses printed garbage. `kind_of` is the
+        emitter's flow-sensitive reader where there is one."""
         if not isinstance(e, F.BinaryOp) or e.op != "+":
             return False
         kind_of = kind_of or self.kind_of
-        text = [is_non_pointer_string(kind_of(o)) for o in (e.left, e.right)]
-        return all(text) or (any(text) and all(
-            known or self._is_unsaid_word(o, kind_of(o))
-            for o, known in zip((e.left, e.right), text)))
+        kinds = [kind_of(o) for o in (e.left, e.right)]
+        text = [is_non_pointer_string(k) for k in kinds]
+        if all(text):
+            return True
+        for i, o in enumerate((e.left, e.right)):
+            other = (e.right, e.left)[i]
+            if text[i] and self._is_text_being_built(o) \
+                    and self._is_unsaid_word(other, kinds[1 - i]):
+                return True
+        return False
+
+    def _is_text_being_built(self, e) -> bool:
+        """A written string, a concatenation, or a text accumulator.
+
+        Nobody offsets into any of them; a string from anywhere else may be a
+        buffer."""
+        if isinstance(e, F.StringLiteral):
+            return True
+        if isinstance(e, F.IdentExpr):
+            return e.name in self._accumulators
+        return self.concatenates_strings(e)
 
     def _is_unsaid_word(self, e, kind) -> bool:
         """Whether `e` is a value whose type no part of the source states."""
@@ -2549,6 +2616,9 @@ class ValueKinds:
                 except Exception:
                     pass
             kind = _kind_of_call(callee, self._func_kind(callee))
+            handed = self._handed_back_text(e, callee)
+            if handed is not None and kind in (None, INT_KIND):
+                return STR_KIND if handed else None
             if kind is not None:
                 return kind
             if (self._func_kind(callee) is not None

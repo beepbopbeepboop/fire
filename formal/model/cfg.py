@@ -3476,6 +3476,61 @@ def returned_parameter_position(fn) -> int | None:
     return names.index(next(iter(found)))
 
 
+def handed_back_arguments(fn, function_named, _seen=()) -> tuple:
+    """`(positions, other)`: which arguments undeclared `fn` can hand back.
+
+    `other` is whether it can return anything else. An arm of a conditional or
+    of `and`/`or` counts, and so does a call to another undeclared function of
+    `function_named`. A parameter the body rebinds is not the argument any
+    more. This is `returned_parameter_position` for a caller that needs every
+    source of the result, not the one that is forced."""
+    own: frozenset = frozenset()
+    while True:
+        positions, other = _handed_back_once(fn, function_named, _seen, own)
+        if positions == own:
+            return positions, other
+        own = positions
+
+
+def _handed_back_once(fn, function_named, seen, own) -> tuple:
+    """One pass of `handed_back_arguments`, `own` being what a call of `fn` to
+    itself is known to hand back so far."""
+    names = _positional_parameter_names([fn])
+    rebound = stmt_bound_names(fn.body)
+    positions, other = set(), False
+    todo = [node.value for node in iter_nodes(
+                fn.body, skip=(("FunctionDef", "body"),))
+            if isinstance(node, F.ReturnStmt)]
+    if not todo:
+        return frozenset(), True
+    while todo:
+        value = todo.pop()
+        arms = selected_operands(value)
+        if arms is not None:
+            todo.extend(arms)
+            continue
+        if isinstance(value, F.IdentExpr) and value.name in names \
+                and value.name not in rebound:
+            positions.add(names.index(value.name))
+            continue
+        name = _flat_callee(value) if isinstance(value, F.CallExpr) else None
+        callee = function_named(name) if name and name not in seen else None
+        if callee is None or getattr(callee, "return_type", None):
+            other = True
+            continue
+        passed, more = (own, False) if callee is fn else \
+            handed_back_arguments(callee, function_named, (*seen, name))
+        other = other or more
+        for position in passed:
+            if position < len(value.args) and not any(
+                    isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+                    for a in value.args[:position + 1]):
+                todo.append(value.args[position])
+            else:
+                other = True
+    return frozenset(positions), other
+
+
 def foreign_bytes_into_text_parameter_refusal(fn_name, callee, args, kind_of,
                                               measured=None):
     """Why a call passing KERNEL BYTES into a text-measured parameter is refused.
