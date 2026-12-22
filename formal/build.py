@@ -8481,6 +8481,18 @@ def _replace_nodes(root, replacements: dict) -> None:
             _replace_nodes(child, replacements)
 
 
+def _one_word_candidates(expr, one_word) -> list:
+    """The one-field structs the name `expr` can hold a value of.
+
+    A name `_rewrite_self_fields` put for `x.f` is the FIELD: its struct is the
+    one `f` is declared to hold, and `x`'s own `__eq__` has no part in comparing
+    it. (`return self.v == other.v` in that `__eq__` called itself for ever.)"""
+    field = getattr(expr, "field_struct", _KEEP_WHOLE)
+    if field is not _KEEP_WHOLE:
+        return [] if field is None else [field]
+    return list((one_word or {}).get(expr.name) or ())
+
+
 def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
                       call_frame=None) -> object:
     """The call that answers `left op right`, or None to leave the operator be.
@@ -8544,8 +8556,10 @@ def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
         if one_word is None or left.name in hs or right.name in hs \
                 or left.name not in one_word or right.name not in one_word:
             return None
-        cands_l = one_word.get(left.name) or ()
-        cands_r = one_word.get(right.name) or ()
+        cands_l = _one_word_candidates(left, one_word)
+        cands_r = _one_word_candidates(right, one_word)
+        if not cands_l or not cands_r:
+            return None
     return _eq_dispatch_decide(node, op, left, right, cands_l, cands_r)
 
 
@@ -8587,7 +8601,7 @@ def _eq_dispatch_on_call_operand(node, op: str, left, right, by_name, hs,
             sides.append(list(by_name.get(expr.name) or ()))
         elif isinstance(expr, F.IdentExpr) and one_word is not None \
                 and expr.name in one_word and expr.name not in hs:
-            sides.append(list(one_word.get(expr.name) or ()))
+            sides.append(_one_word_candidates(expr, one_word))
         else:
             return None
     cands_l, cands_r = sides
@@ -13187,7 +13201,12 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             raise CodegenError(M.sole_field_call_refusal(
                 _member_chain(n), one_word[root].name, ".".join(sole), root,
                 getattr(fn, "name", None)))
-        return F.IdentExpr(name=root)
+        st = one_word[root]
+        for field in path.split("."):
+            st = M.one_word_field_struct(st, field, structs_by_name)[0]
+        word = F.IdentExpr(name=root)
+        word.field_struct = st
+        return word
 
     M.rewrite_tree(body, visit)
 
@@ -15995,6 +16014,66 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
             count)
         done += count[0]
     return done
+
+
+def _comptime_construction(structs_by_name: dict, name: str, member: str,
+                           seen=()):
+    """The construction `S(<literals>)` that `comptime member = …` of the struct
+    `name` binds, or None.
+
+    `comptime READ = PrefetchRW(0)` has no literal to put at a read of it, but
+    its arguments have no free names, so constructing it there gives the value
+    the binding has. `Self` is the struct it is written in, and a binding that
+    names another one of these is followed to it."""
+    st = structs_by_name.get(name)
+    value = M.struct_comptime_aliases(st).get(member) if st is not None else None
+    ref = M.class_constant_reference(value)
+    if ref is not None and (name, member) not in seen:
+        return _comptime_construction(
+            structs_by_name, name if ref[0] == "Self" else ref[0], ref[1],
+            (*seen, (name, member)))
+    if not isinstance(value, F.CallExpr) or not isinstance(value.func, F.IdentExpr):
+        return None
+    made = name if value.func.name == "Self" else value.func.name
+    args = [*(value.args or []), *(v for _k, v in value.kwargs or [])]
+    if made not in structs_by_name or any(
+            M.literal_default_word(a)[0] == M.DEFAULT_OPAQUE for a in args):
+        return None
+    out = copy.deepcopy(value)
+    out.func.name = made
+    return out
+
+
+def _construct_comptime_values(functions: list, stmts: list,
+                               structs_by_name: dict) -> None:
+    """`S.NAME` and `Self.NAME` -> the construction `comptime NAME` binds.
+
+    Before the constructions are lowered, so this one is lowered as any other.
+    A read this leaves alone is `_rewrite_class_constants`' to answer or
+    refuse."""
+    owned = [(m, st) for st in stmts if isinstance(st, F.StructDef)
+             for m in M.struct_methods(st)]
+    owners = {id(m): st for m, st in owned}
+    for fn in M.each_function([*functions, *(m for m, _st in owned)]):
+        owner = owners.get(id(fn))
+        reads = {n.obj.name for n in M.iter_nodes(getattr(fn, "body", None))
+                 if isinstance(n, F.MemberExpr) and isinstance(n.obj, F.IdentExpr)
+                 and (n.obj.name in structs_by_name or n.obj.name == "Self")}
+        reads -= _names_bound_in(fn) if reads else set()
+        if not reads:
+            continue
+
+        def construction(node):
+            if not isinstance(node, F.MemberExpr) \
+                    or not isinstance(node.obj, F.IdentExpr) \
+                    or node.obj.name not in reads:
+                return None
+            name = node.obj.name
+            if name == "Self" and owner is not None:
+                name = owner.name
+            return _comptime_construction(structs_by_name, name, node.member)
+
+        _rewrite_dialect_in(fn.body, construction, [0])
 
 
 def _cast_constructor(func) -> str | None:
@@ -20522,6 +20601,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                 st = copy.deepcopy(st)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
+    _construct_comptime_values(functions, stmts, structs_by_name)
     # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
     # which both emitters have. Here, while a field read still names its field
     # (a one-field struct's is erased to the receiver below), and before the
