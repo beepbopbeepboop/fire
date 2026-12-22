@@ -4124,6 +4124,14 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     _defining_u = _lmc_defining_struct(gen, struct_name, method)
     if _defining_u and _defining_u != _as_str(struct_name):
         struct_name = _defining_u
+    # A statically sized `*` spread (`A.m(*[True, None])`) is its element NODES,
+    # as in a written-out call, so each element has its own node for the
+    # tagged-argument boxing at the end of this function. Only when no runtime
+    # spread is left: the unknown-arity expansion below reads `node` itself.
+    _call_args_u = expand_static_star_call_args(node.args)
+    if any(isinstance(_sa, gimple_ctypes.UnaryOp) and _as_str(_sa.op) in ('*', '**')
+           for _sa in _call_args_u):
+        _call_args_u = node.args
     # _static_methods is keyed by the historical BARE mangled name
     # (populated elsewhere from source, never module-qualified), so
     # the membership check below must use that bare form even though
@@ -4154,7 +4162,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     arg_pairs: list = []
     if not getattr(node, 'kwargs', None) and _ptypes_u:
         _has_spread_u: int = 0
-        for _au in node.args:
+        for _au in _call_args_u:
             if isinstance(_au, gimple_ctypes.UnaryOp) and _as_str(_au.op) in ('*', '**'):
                 _has_spread_u = 1
         if _has_spread_u:
@@ -4162,7 +4170,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
             _cands_u = gen._struct_method_signatures.get(_gmm_sms_key(struct_name, method))
             if _cands_u is not None and len(_cands_u) == 1:
                 _cand_u = _cands_u[0]
-            _lcap_u = ggc.lower_call_arg_pairs(gen, node.args)
+            _lcap_u = ggc.lower_call_arg_pairs(gen, _call_args_u)
             _exp_u = _expand_method_unknown_spread(
                 gen, node, mangled, struct_name, method, _lcap_u[0],
                 _lcap_u[1], _ptypes_u, bool(_is_cm_u), _cand_u)
@@ -4173,7 +4181,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
                 for _eu in _exp_u:
                     arg_pairs.append(_eu)
     if not _have_exp_u:
-        actual_args = [gen.lower_expr(a) for a in node.args]
+        actual_args = [gen.lower_expr(a) for a in _call_args_u]
         # Keyword arguments (e.g. TestReport.skipped(name=...)) are real
         # parameters — append their values after the positional ones so the
         # call arity matches the definition.
@@ -4268,6 +4276,24 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
         # call", the c-analyzer `info.py` declaration family): call into a word
         # and cast, which is what the same call does on the class-value path.
         _mret_call_word = True
+    # A `None`/bool LITERAL bound for a TAGGED-word parameter is boxed by kind
+    # here exactly as the instance path boxes it (`_lower_struct_method_call`,
+    # `_box_param_call_args` over `_method_param_names`). Without this the
+    # argument reaches `_emit_call` as a bare word and its `mojo_unbox_plain`
+    # strips the box it was given, so `A.m(True, None)` printed `1 0`. Only
+    # the receiver-free shapes are boxed: a classmethod's prepended `cls` is
+    # skipped (pnames exclude it), a staticmethod has no receiver at all. An
+    # unbound instance call (`A.m(self, x)`) passes its explicit `self` as a
+    # positional, which pnames do not carry, so it stays as it was.
+    if _is_cm_u or bare_mangled in gen._static_methods:
+        _bx_mkey = f"{struct_name}_{method}"
+        _bx_mnames = (getattr(gen, '_method_param_names', None) or {}).get(_bx_mkey)
+        if _bx_mnames is not None:
+            _bx_head = arg_pairs[:1] if _is_cm_u else []
+            arg_pairs = _bx_head + ginf._box_param_call_args(
+                gen, _bx_mkey, arg_pairs[len(_bx_head):],
+                _call_args_u, getattr(node, 'kwargs', None),
+                _bx_mnames)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gen._void_call(mangled, arg_pairs)
     if _mret_call_word:

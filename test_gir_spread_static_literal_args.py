@@ -244,11 +244,10 @@ XMOD_EVIDENCE_PROGRAMS = {
 # where CPython prints `4.0`. A static spread through the class name must also
 # contribute its ELEMENTS as the evidence, not the spread node.
 #
-# Not here (still open, see bugs/CODEGEN_classmethod_through_class_param_evidence.md):
-# TAGGED literals (`A.m(True, None)`, `A.m(*[True, None])`) still print `1 0`.
-# That is call-site boxing of tagged arguments on method and constructor calls,
-# a different mechanism from the evidence this test pins; the instance
-# spread and constructor spread shapes fail the same way on unchanged master.
+# TAGGED literals through the class name (`A.m(True, None)`, `A.m(*[True, None])`)
+# are pinned too: the callee's tagged-word evidence must see a static spread's
+# elements, and the class-name call must box its tagged arguments by kind the
+# way the instance call does (both were missing; `1 0` before).
 CLASS_NAME_EVIDENCE_PROGRAMS = {
     'static_float_args': 'class A:\n    @staticmethod\n    def m(a, b):\n'
                          '        print(a + b)\n\n'
@@ -259,6 +258,12 @@ CLASS_NAME_EVIDENCE_PROGRAMS = {
     'classmethod_float_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
                                 '        print(a + b)\n\n'
                                 'def main():\n    A.m(*[1.5, 2.5])\nmain()\n',
+    'classmethod_tagged_plain': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                '        print(a, b)\n\n'
+                                'def main():\n    A.m(True, None)\nmain()\n',
+    'classmethod_tagged_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                 '        print(a, b)\n\n'
+                                 'def main():\n    A.m(*[True, None])\nmain()\n',
 }
 
 

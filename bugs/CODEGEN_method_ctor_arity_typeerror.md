@@ -64,7 +64,7 @@ raising through the same `_emit_binding_type_error`:
    method (reuse the receiver resolution the evidence collectors / Pass 1.3e
    already do — bare `self`, typed `<Struct> *` local, ctor-call receiver; the
    class-name receiver is a separate filed gap,
-   `bugs/CODEGEN_classmethod_through_class_param_evidence.md`). Compare the
+   the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence")). Compare the
    argument count against the method's parameter count INCLUDING `self`, and
    check required parameters the way the free-function path does.
 2. Constructor calls (ordinary spelling): same check against `__init__`'s
