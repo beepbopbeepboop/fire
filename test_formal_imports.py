@@ -4417,29 +4417,6 @@ def test_a_package_edge_that_binds_only_templates_needs_no_library(tmpdir,
           f"{(result.stdout + result.stderr)[-300:]}")
 
 
-def test_an_alias_with_parameters_is_no_missing_symbol(tmpdir, _shared):
-    """`std/traits/movable.mojo` imports `downcast`, and re-exports it.
-
-    `comptime downcast[T: AnyType, …] = …` is a parametric alias beside
-    `std/builtin/rebind.mojo`'s functions. It has no symbol and no value of its
-    own, and it was reported as a definition its module had left out.
-    """
-    root = os.path.join(tmpdir, "paramalias")
-    os.makedirs(root)
-    write_tree(root, {
-        "lib.mojo": "comptime Same[T: AnyType] = T\n\n"
-                    "def one() -> Int:\n  return 1\n",
-        "mid.mojo": "from lib import Same\n\n"
-                    "trait Named:\n  def name(self) -> Int: ...\n",
-        "both.mojo": "from lib import Same, one\n",
-        "prog.mojo": "import mid\nfrom both import one\n"
-                     "def main():\n  print(one())\n"})
-    fresh_cas()
-    _result, out = build(root, "prog.aout")
-    ran = run(out)
-    check(ran == (0, "1\n"), f"ran to {ran!r}")
-
-
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -4843,18 +4820,16 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # row is made of: `std/math/__init__.mojo` is not the module that
         # declares the constants, and a fixture that imported them from a
         # top-level module would not be exercising the failing edge.
-        "constlib/__init__.mojo": "from .constants import ALPHA, BETA, GAMMA\n"
+        "constlib/__init__.mojo": "from .constants import ALPHA, BETA\n"
                                   "\n"
                                   "def main():\n"
                                   "  print(ALPHA)\n"
-                                  "  print(BETA)\n"
-                                  "  print(GAMMA)\n",
+                                  "  print(BETA)\n",
         # `ALPHA` is written the way the stdlib writes one — folded from an
         # expression rather than spelled — and `BETA` is a plain literal, so the
         # two cover `fold_module_value`'s folder and `fold_literal_expr`'s.
         "constlib/constants.mojo": "comptime ALPHA: Int = 3 + 4\n"
-                                    "comptime BETA: String = \"beta\"\n"
-                                    "comptime GAMMA: Float64 = -2.5\n",
+                                    "comptime BETA: String = \"beta\"\n",
     }
     seen = {}
     for arch in ("arm64", "x86_64"):
@@ -4884,8 +4859,7 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # GATE_run_wall_budget_still_load_reachable (deleted)).
         oracle = run_captured(
             [sys.executable, "-c",
-             "ALPHA = 3 + 4\nBETA = 'beta'\nGAMMA = -2.5\n"
-             "print(ALPHA)\nprint(BETA)\nprint(GAMMA)\n"]
+             "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"]
         ).stdout.split()
         check(seen[arch] == oracle,
               f"{arch}: the values read across the boundary are {seen[arch]}, "
@@ -4906,10 +4880,9 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         check(payload.get("exports") == [],
               f"{arch}: a module with no declarations grew an export table: "
               f"{payload.get('exports')}")
-        check(sorted(payload.get("constants") or {})
-              == ["ALPHA", "BETA", "GAMMA"],
+        check(sorted(payload.get("constants") or {}) == ["ALPHA", "BETA"],
               f"{arch}: the manifest publishes "
-              f"{sorted(payload.get('constants') or {})}, not the three folded "
+              f"{sorted(payload.get('constants') or {})}, not the two folded "
               f"names — so the program above read them from somewhere else "
               f"and this is not the route it was meant to take")
         # …and not `__file__` beside them. It is in every module's folded
@@ -5920,202 +5893,6 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
         mod.RELEASE, mod._VERSION_CACHE = saved_release, saved_cache
 
 
-def test_a_float_from_a_python_library_is_read_as_one(tmpdir, _shared):
-    """An importer reads a library's declarations, and Python source need not
-    declare that `return n / 2` is a float. Each of these printed the double's
-    bits, or refused, until the declaration the importer is given said so."""
-    root = os.path.join(tmpdir, "pyfloat")
-    os.makedirs(root)
-    lib = """\
-HALF = 1 / 2
-
-def halve(n: int):
-    return n / 2
-
-def halves(n: int) -> list[float]:
-    return [n / 2, 1.5]
-
-class R:
-    def __init__(self, a: int):
-        self.a = a
-        self.last = 0.0
-    def go(self, k: int):
-        self.last = self.a / k
-        return self.last
-"""
-    prog = """\
-import pylib
-from pylib import R, halve, halves, HALF
-
-def main():
-    print(halve(9), halve(9) + 1, pylib.halve(9) / 2, HALF)
-    for x in halves(5):
-        print(x)
-    r = R(9)
-    print(r.go(2), r.last, r.last * 2)
-
-main()
-"""
-    mixed = """\
-best = 0
-
-def half(n):
-    return n / 2
-
-def quarter(n: float) -> float:
-    return half(half(n))
-
-def div(a, b=2):
-    return a / b if b else None
-
-def bigger(a, b):
-    if a > b:
-        return 1
-    return 0
-
-def twice(n):
-    return n * 2
-
-def total(xs):
-    t = 0
-    for x in xs:
-        t += x
-    return t
-
-def split(n):
-    return n / 4, n
-
-def put(n):
-    global best
-    if n / 2 > best:
-        best = n / 2
-    return best
-
-def shows(n):
-    print(n)
-
-def keeps(n):
-    global best
-    best = best + 1
-    print(n)
-
-class P:
-    def __init__(self, x, y):
-        self.x = x
-        self.y = y
-    def add(self, k):
-        self.x += k
-        return self.x
-
-class S:
-    def __init__(self, v, w):
-        self.v = v
-        self.w = w
-    def halve(self):
-        self.v = self.v / 2
-
-def unused(d, xs, g, n):
-    d[n / 2] = g(n / 2)
-    return n / 2 in xs, xs[n / 2], sorted([n / 2, 1])
-"""
-    uses = """\
-from mixed import (P, S, bigger, div, half, put, quarter, shows, split, total,
-                   twice)
-
-def main(n):
-    print(half(9), quarter(10), quarter(6), half(n / 2))
-    print(div(9), div(8, 4), div(8, 0), div(8, 0) is None, div(8) is None)
-    print(bigger(n / 2, 3), bigger(3, n / 2), int(twice(n / 2)))
-    print(int(total([n / 2, n / 4, 1])), total([1, 2]))
-    q, r = split(n)
-    print(q, r, put(9), put(4))
-    s = S(n, 3)
-    s.halve()
-    print(s.v, s.w)
-    s.v = 5
-    s.halve()
-    print(s.v)
-    t = S(n / 2, 1)
-    t.halve()
-    print(int(t.v), t.w)
-    print(half(9 / 2), twice(9 / 4))
-    shows(8 / 2)
-    p = P(1, 3)
-    print(p.add(9 / 2), p.x, p.y)
-    p.x = n / 16
-    print(p.x)
-
-main(8)
-"""
-    # A `.mojo` unit's own `/` divides integers as integers, and its `Int` holds
-    # one: a float that equals an integer enters it as that integer.
-    mojo = """\
-import mixed
-from mixed import P, S
-
-def twice(x: Int) -> Int:
-    return x * 2
-
-def main():
-    print(mixed.half(9), mixed.half(8) + 1, Int(mixed.half(9)), 9 / 2)
-    var n: Int = mixed.half(8)
-    print(n, n / 3, twice(mixed.half(6)))
-    var xs = [10, 20, 30]
-    print(xs[mixed.half(4)], mixed.div(8, 0) is None)
-    var t = 0
-    for i in range(mixed.half(8)):
-        t += mixed.half(i)
-    print(t, Int(t))
-    var s = S(8, 3)
-    s.halve()
-    print(Int(s.v), s.w)
-"""
-    fraction = """\
-import mixed
-def main():
-    var n: Int = mixed.half(9)
-    print(n)
-"""
-    write_tree(root, {"pylib.py": lib, "prog.py": prog, "mixed.py": mixed,
-                      "uses.py": uses,
-                      "unit.mojo": mojo, "fraction.mojo": fraction,
-                      "not_whole.py": "from mixed import put\n"
-                                      "print(put(9 / 2))\n",
-                      "not_shown.py": "from mixed import keeps\n"
-                                      "keeps(8 / 2)\n"})
-    for arch in ("arm64", "x86_64"):
-        def make(name, ext="py"):
-            out = os.path.join(root, f"{name}.{arch}")
-            r = run_fire(
-                ["build", "--formal", "--no-prove", "-o", out,
-                 f"--backend={arch}", os.path.join(root, f"{name}.{ext}")],
-                cwd=root)
-            check(r.returncode == 0,
-                  f"[{arch}] {name} did not build: {r.stderr[-400:]}")
-            return out
-        for name in ("prog", "uses"):
-            want = run_captured([sys.executable, "-B", os.path.join(
-                root, f"{name}.py")], cwd=root).stdout
-            got = run(make(name))
-            check(got == (0, want),
-                  f"[{arch}] {name} printed {got[1]!r}, CPython {want!r}")
-        got, want = run(make("unit", "mojo")), (
-            "4.5 5.0 4 4\n4 1 6\n30 True\n3.0 3\n4 3\n")
-        check(got == (0, want), f"[{arch}] unit printed {got[1]!r}, not {want!r}")
-        # A function that keeps something in its own unit is not copied here,
-        # and takes integers. A float that is none, or one it would print as an
-        # integer, stops the call and nothing else.
-        for name, ext, needle in (
-                ("not_whole", "py", "not a whole number"),
-                ("fraction", "mojo", "not a whole number"),
-                ("not_shown", "py", "prints it or asks its type")):
-            got = run_captured([make(name, ext)])
-            check(got.returncode == 1 and got.stdout == ""
-                  and needle in got.stderr,
-                  f"[{arch}] {name}: wanted a stop saying {needle!r}, got "
-                  f"{got!r}")
-
-
 def test_every_run_is_cpu_bounded(tmpdir, _shared):
     """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
 
@@ -6138,8 +5915,6 @@ def test_every_run_is_cpu_bounded(tmpdir, _shared):
 
 
 TESTS = [
-    ("a float from a Python library is read as one",
-     test_a_float_from_a_python_library_is_read_as_one),
     ("a memo replaces the decorator the corpus cannot climb",
      test_a_memo_replaces_the_decorator_the_corpus_cannot_climb),
     ("an import links the module and the program runs",
@@ -6286,8 +6061,6 @@ TESTS = [
      test_a_reexport_through_a_plain_module_resolves_beside_it),
     ("a package edge that binds only templates needs no library",
      test_a_package_edge_that_binds_only_templates_needs_no_library),
-    ("an alias with parameters is no missing symbol",
-     test_an_alias_with_parameters_is_no_missing_symbol),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",

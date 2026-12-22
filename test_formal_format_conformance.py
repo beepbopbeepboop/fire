@@ -133,85 +133,6 @@ ROWS = [
      ("value",)),
     ("int_expr", in_main('a = 6', 'b = 7', 'print(a * b)'), ("value",)),
 
-    # `and`/`or` yield an OPERAND, so the text is that operand's: a string
-    # printed as its address, and a bool as 0/1.
-    ("and_or_of_strings", in_main('s = ""', 't = "ab"',
-                                  'print(s or "dflt", t and "x", t or s)'),
-     ("value",)),
-    # Text built by a function that declares nothing is still text.
-    ("concat_returned_undeclared",
-     'def label(p):\n    return "[" + p + "]"\n\n\ndef join(parts):\n'
-     '    out = ""\n    for p in parts:\n        out = out + p\n    return out\n'
-     '\n\ndef main():\n    print(label("ann"), join(["a", "b"]))\n\n\nmain()\n',
-     ("value",)),
-    # A function that hands an argument back returns what was passed, so two
-    # calls of one function can be text and a number.
-    ("argument_handed_back",
-     "def ident(s):\n    return s\n\n\ndef outer(s):\n    return ident(s)\n\n\n"
-     "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
-     'def main():\n    y = outer("ab")\n    print(ident("x"), ident(3), y)\n'
-     '    print(outer("z"), pick(1, "x", "y"), pick(0, 3, 4))\n\n\nmain()\n',
-     ("value",)),
-    ("text_or_number_handed_back_refused",
-     "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
-     'def main():\n    print(pick(1, "x", 4))\n\n\nmain()\n',
-     ("refuse", "cannot tell whether")),
-    ("text_or_number_handed_back_to_a_name_refused",
-     "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
-     'def main():\n    v = pick(1, "x", 4)\n    print(v)\n\n\nmain()\n',
-     ("refuse", "cannot tell whether")),
-    # None is the word 0: a number that is not 0 is printed, and so is None
-    # when the other values are text.
-    ("value_or_none",
-     "def f(n):\n    if n > 3:\n        return n\n    return None\n\n\n"
-     'def g(n):\n    if n > 3:\n        return "big"\n\n\n'
-     "def main():\n    print(f(5), g(1), g(9))\n\n\nmain()\n", ("value",)),
-    ("zero_or_none_stops",
-     "def f(n):\n    if n > 3:\n        return n\n    return None\n\n\n"
-     "def main():\n    print(f(1))\n\n\nmain()\n",
-     ("stops", "the function returned None or 0")),
-    # The buffer holds both operands: `strdup` of the left had no room for the
-    # right, and the second concatenation wrote over the first one's bytes.
-    ("concat_results_do_not_overlap",
-     in_main('a = "x"', 'b = a + "0123456789012345678901234567890123456789"',
-             'c = a + "abcdefghijabcdefghijabcdefghijabcdefghij"',
-             'd = a + "ABCDEFGHIJABCDEFGHIJABCDEFGHIJABCDEFGHIJ"',
-             'print(b, c, d)'), ("value",)),
-    # A chain compares text by its characters, as a single comparison does.
-    ("compare_chain_of_strings",
-     in_main('a = "a"', 'b = "a" + ""', 'c = "b"',
-             'print(a == b == "a", a == b == c, a != c != a, 1 < 2 < 3)'),
-     ("value",)),
-    ("compare_chain_of_lists_refused",
-     in_main('a = [1, 2]', 'print(a == [1, 2] == [1, 2])'),
-     ("refuse", "ADDRESS")),
-    # A nested chain tests each operand by its own kind, and evaluates it once.
-    ("and_or_nested", in_main('s = ""', 't = "ab"', 'z = 0.0', 'x = 2.5',
-                              'print((s and t) or "z", (s or t) and "y")',
-                              'print((z or x) and 1.5, -z or 3.5)'),
-     ("value",)),
-    ("and_or_evaluates_once",
-     'def tick(s):\n    print("tick")\n    return s\n\n\ndef main():\n'
-     '    a = tick("") or tick("b")\n    print(a)\n    xs = [1, 2]\n'
-     '    for y in xs or [3]:\n        print(y)\n\n\nmain()\n', ("value",)),
-    ("and_or_of_ints", in_main('a = 0', 'b = 5', 'print(a or b, b and a)'),
-     ("value",)),
-    ("and_or_of_bools", in_main('a = 1', 'c = a > 0 and a < 9',
-                                'print(c, a > 3 or a > 2)'), ("value",)),
-    # A bool or a number: printed when the word can only be one of them.
-    ("and_or_of_a_bool_and_an_int",
-     in_main('a = 1', 'print(a < 3 and 5, a > 3 or 7)'), ("value",)),
-    ("and_of_a_bool_and_an_int_stops", in_main('a = 1', 'print(a > 3 and 5)'),
-     ("stops", "the value is a bool or a number")),
-    # A bool a function returns without declaring it. One that can fall off its
-    # end returns None as well, and is not claimed to be a bool.
-    ("bool_returned_undeclared",
-     "def small(n):\n    return n < 10\n\n\ndef flag(n):\n    if n > 3:\n"
-     "        return True\n    return False\n\n\ndef both(n):\n"
-     "    return small(n) and flag(n)\n\n\ndef main():\n"
-     "    x = flag(5)\n    print(small(3), flag(1), both(5), x)\n\n\nmain()\n",
-     ("value",)),
-
     # ── float: CPython's spelling is the SHORTEST decimal that round-trips,
     #    which is not a libc conversion, so the emitter computes it ─────────
     # The three rows that were the REFUSAL census for this shape, now that the
@@ -224,27 +145,6 @@ ROWS = [
     # an integer-valued float (the `.0` must survive) and a fraction.
     ("float_negative", prog('print(-1.5)'), ("value",)),
     ("float_int_val", prog('print(123.0)'), ("value",)),
-    # Every layout CPython has, on each side of both switch points. arm64 lost
-    # the exponent's last digit and never wrote a negative one; x86-64 wrote
-    # 100.0 as `1e+02`.
-    ("float_layouts_large", in_main(
-        'print(100.0, 123000.0, 1e15, 9999999999999998.0)',
-        'print(1e16, 1.5e18, 1e22, 1e100, -1e300)'), ("value",)),
-    ("float_layouts_small", in_main(
-        'print(0.1, 0.0001, 1e-5, 1.25e-7)',
-        'print(-2e-300, 5e-324, 1.7976931348623157e308)'), ("value",)),
-    # The seventh argument of the printf is x86-64's first stack argument, and
-    # the float's buffer was addressed as if there were none.
-    ("float_then_five_values", in_main(
-        'a = 2.5', 'print(a, a * 2.0, 1.0 - a, 7, a > 2.0, a == 2.5)'),
-     ("value",)),
-    # A MODULE-level float, which printed as the integer 3 when the folder
-    # still truncated one.
-    ("float_module_level", prog('x = 3.14159', 'y = -2.5', 'z = 96.0',
-                                'print(x, y, z, x > 3)'), ("value",)),
-    ("float_module_level_in_a_function",
-     "x = 0.5\n\n\ndef f():\n    return x\n\n\ndef main():\n    print(f(), x)\n"
-     "\n\nmain()\n", ("value",)),
     ("float_fraction", prog('print(0.1)'), ("value",)),
 
     # ── bool: CPython prints a WORD, and every one of these used to print the
@@ -417,47 +317,16 @@ ROWS = [
     # The formatting MINI-LANGUAGE: the format spec, `%`, `.format()`, the
     # conversions, `!r`/`!s`/`!a`, and `str()`/`repr()`/`format()` by name.
     # Each is a distinct missing thing and each row names its own.
-    # `print` writes an f-string's pieces one after another, so it needs no
-    # buffer. A literal's format spec is CPython's own `format`; any other
-    # value's is printf's, where the two agree.
-    ("fstring_int", prog('print(f"{1}")'), ("value",)),
-    ("fstring_literal_specs", prog(
-        'print(f"{1:5d}|{-3:^5}|{255:#x}|{1234567:,}|{2.5:8.2f}|{\'ab\':*^6}")'),
-     ("value",)),
-    ("fstring_conversions", prog('print(f"{1!r} {1!s} {1!a} {\'a\'!r}")'),
-     ("value",)),
-    ("fstring_kinds", in_main('s = "ab"', 'x = 2.5', 'n = -3', 'b = n < 0',
-                              'print(f"{s} {x} {n} {b} {None} {n + 1}")'),
-     ("value",)),
-    ("fstring_string_specs", in_main(
-        's = "ab"', 'print(f"[{s:<5}][{s:>5}][{s:5}][{s:.1}][{s:s}]")'),
-     ("value",)),
-    ("fstring_int_specs", in_main(
-        'n = -3', 'print(f"[{n:<5}][{n:>5}][{n:5}][{n:04d}][{n:+d}][{n: d}]")'),
-     ("value",)),
-    ("fstring_float_specs", in_main(
-        'x = 3.14159', 'print(f"[{x:.2f}][{x:8.3f}][{x:<8.1f}][{x:.3e}]")'),
-     ("value",)),
-    ("fstring_nested_spec", in_main('v = 7', 'print(f"{v:>{4}}|")'),
-     ("value",)),
-    ("fstring_beside_other_arguments", in_main(
-        'n = 3', 'print("a", f"{n}%", "b", f"x{n}", sep="-", end="!\\n")'),
-     ("value",)),
-    ("fstring_hex_of_a_signed_refused", in_main('n = -5', 'print(f"{n:x}")'),
-     ("refuse", "the value may be negative")),
-    ("fstring_centre_refused", in_main('s = "ab"', 'print(f"{s:^6}")'),
-     ("refuse", "printf has no `^` alignment")),
-    ("fstring_fill_refused", in_main('n = -3', 'print(f"{n:0>5}")'),
-     ("refuse", "printf pads with spaces")),
-    ("fstring_group_refused", in_main('n = 1234', 'print(f"{n:,}")'),
-     ("refuse", "printf does not group digits")),
-    ("fstring_repr_of_a_string_refused", in_main('s = "ab"', 'print(f"{s!r}")'),
-     ("refuse", "the repr of a string is quoted")),
-    # Not an argument of `print`: these printed the text and went on.
-    ("fstring_return_refused",
-     "def f(n):\n    return f\"n={n}\"\n\n\ndef main():\n    print(f(1))\n\n\n"
-     "main()\n",
-     ("refuse", "an f-string literal on line 2 is refused")),
+    ("fstring_refused", prog('print(f"{1}")'),
+     ("refuse", "an f-string literal on line 1 is refused")),
+    ("fstring_spec_refused", prog('print(f"{1:5d}")'),
+     ("refuse", "an f-string literal on line 1 is refused")),
+    ("fstring_repr_refused", prog('print(f"{1!r}")'),
+     ("refuse", "an f-string literal on line 1 is refused")),
+    ("fstring_str_refused", prog('print(f"{1!s}")'),
+     ("refuse", "an f-string literal on line 1 is refused")),
+    ("fstring_ascii_refused", prog('print(f"{1!a}")'),
+     ("refuse", "an f-string literal on line 1 is refused")),
     ("percent_refused", prog('print("%d" % 1)'),
      ("refuse", "print() cannot tell whether BinaryOp")),
     ("dot_format_refused", prog('print("{}".format(1))'),
@@ -481,166 +350,6 @@ ROWS = [
     # boundary and not a formatting question, so the row names that.
     ("file_sys_stdout", prog('import sys', 'print("a", file=sys.stdout)'),
      ("refuse", "a module is not a value this path can place")),
-
-    # ── `/` of two integers is a float (formal/true_division.py) ──────────
-    ("div_literals", prog("print(9 / 2, 8 / 2, 1 / 3, -7 / 2, 0 / 5, 0 / -5)"),
-     ("value",)),
-    ("div_names", prog("a = 9", "b = 2", "x = a / b", "print(x, a / b * b)",
-                       "print(int(x), int(-a / b), x > 4, x == 4.5, 1 < x < 5)",
-                       "a /= b", "print(a, f'{a:.3f}')"), ("value",)),
-    ("div_params_and_returns",
-     "SCALE = 1 / 4\n\n\ndef f(a, b=2):\n    return a / b\n\n\n"
-     "def g(n):\n    x = n\n    x = x / 2\n    return x + 1\n\n\n"
-     "def outer(n):\n    def inner(k):\n        return k / 2\n"
-     "    return inner(n)\n\n\ndef main():\n"
-     "    print(f(9), f(8, 4), g(5), outer(3), f(3) * SCALE)\n"
-     "    half = lambda n: n / 2\n    print(half(5), 3 if half(4) > 1 else 4)\n"
-     "    for v in [i / 2 for i in range(3)]:\n        print(v)\n\n\nmain()\n",
-     ("value",)),
-    ("div_fields_and_containers",
-     "class A:\n    def __init__(self):\n        self.t = 0\n"
-     "        self.last = 0.0\n\n    def add(self, v):\n        self.t += v\n"
-     "        self.last = v / 3\n\n    def mean(self, n):\n"
-     "        return self.t / n\n\n\ndef main():\n    a = A()\n    a.add(3)\n"
-     "    a.add(4)\n    print(a.mean(2), a.last)\n"
-     '    d = {"a": 1 / 2, "b": 3 / 2}\n    d["a"] += 1\n'
-     '    print(d["a"], d["b"])\n    p, q = 1 / 4, 3\n    p, q = q, p / 2\n    print(p, q)\n\n\n'
-     "main()\n", ("value",)),
-    ("div_mixed_with_floats",
-     in_main("n = 9", "print(n / 2.0, 2.5 / n, n + 0.5, 3 * 1.5, 2 - 0.5)",
-             "s = 0.0", "while n > 0:", "    s = s + 1 / n", "    n -= 1",
-             "print(s, +s)"), ("value",)),
-    # Correct rounding where an operand is not a double: dividing the two
-    # nearest doubles is wrong in the last place.
-    ("div_above_2_53",
-     "def f(a, b):\n    print(a / b, b / a, a / -b)\n\n\n"
-     "f(9007199254740993, 3)\nf(9223372036854775807, 9007199254740993)\n"
-     "f(9223372036854775807, 9223372036854775806)\n"
-     "f(1234567890123456789, 987654321)\nf(4611686018427387905, 7)\n"
-     "f(-9223372036854775807 - 1, 9007199254740995)\n"
-     "f(-9223372036854775807, -9223372036854775807)\n", ("value",)),
-    # A float and an integer compare exactly, not after rounding.
-    ("div_compared_with_large_ints",
-     "def f(a, b):\n    x = a / 1\n"
-     "    print(x == b, x != b, x < b, x <= b, x > b, x >= b)\n"
-     "    print(b == x, b != x, b < x, b <= x, b > x, b >= x)\n\n\n"
-     "f(9007199254740992, 9007199254740993)\n"
-     "f(9007199254740992, 9007199254740991)\n"
-     "f(9007199254740992, 9007199254740992)\n"
-     "f(9223372036854775807, 9223372036854775807)\n"
-     "f(-9223372036854775807 - 1, -9223372036854775807 - 1)\n"
-     "f(-9223372036854775807 - 1, -9223372036854775807)\nf(3, 4)\n",
-     ("value",)),
-    ("div_compared_with_inf_and_nan",
-     "def f(x, n):\n    print(x == n, x != n, x < n, x >= n, 0.5 < n)\n\n\n"
-     "inf = 1e308 * 10.0\nf(inf, 9223372036854775807)\nf(-inf, 5)\n"
-     "f(inf - inf, 5)\nf(1e19, 9223372036854775807)\nf(5e-324, 0)\n"
-     "f(0.0, 0)\n", ("value",)),
-    # A name that is an int on one path and a float on another prints as the one
-    # it is, and an int stays exact.
-    ("div_called_both_ways",
-     "def f(a, b):\n    return a / b\n\n\nprint(f(9, 2), f(9.5, 2))\n",
-     ("value",)),
-    ("div_accumulated_from_an_int",
-     "def f(n):\n    t = 0\n    for i in range(n):\n        t += i / 2\n"
-     "    print(t, t == 0, int(t), t or 7)\n\n\nf(0)\nf(4)\n"
-     "t = 0\nfor i in range(1, 4):\n    t += i * 4 / 2\nprint(int(t))\n",
-     ("value",)),
-    ("div_arms_differ",
-     "def f(a, b):\n    return a / b if b else 0\n\n\n"
-     "print(f(1, 2), f(1, 0), int(f(8, 2)))\n"
-     "g = lambda a, b: a / b if b else a\nprint(g(8, 2), g(3, 0))\n",
-     ("value",)),
-    ("div_int_kept_exact",
-     "def f(a, c):\n    if c:\n        return a\n    return a / 2\n\n\n"
-     "print(f(9007199254740993, 1), f(-9007199254740993, 1) - 1)\n"
-     "print(f(9007199254740993, 1) == 9007199254740992.0, f(5, 0) * 2)\n"
-     "print(f(9007199254740993, 1) > f(18014398509481984, 0))\n"
-     "print(f(7, 1) // 2, f(7, 0) // 2, f(-7, 0) % 2, f(3, 1) ** 2)\n",
-     ("value",)),
-    ("div_floor_mod_and_power",
-     "def f(a, b):\n    print(a / 2 // b, a / 2 % b, (a / 2) ** 2)\n\n\n"
-     "f(9, 2)\nf(-9, 2)\nf(9, -2)\nf(0, -3)\nf(12, 3)\n", ("value",)),
-    ("div_or_none",
-     "def f(n):\n    if n >= 0:\n        return n / 2\n\n\n"
-     "print(f(0) is None, f(-1) is None, f(0) == 0, f(-1) == None)\n"
-     "print(f(3), f(-1))\nx = f(0)\nif not x and x is not None:\n"
-     "    print('zero', x)\n"
-     "def best(xs):\n    m = None\n    for v in xs:\n"
-     "        if m is None or v / 2 < m:\n            m = v / 2\n"
-     "    return m\n\n\nprint(best([8, 3, 6]), best([]))\n", ("value",)),
-    ("div_or_text",
-     "def f(n):\n    return n / 2 if n else 'none'\n\n\n"
-     "print(f(0), f(3))\nprint(f(0) == 'none', f(3) == 'none')\n",
-     ("value",)),
-    ("div_mixed_in_a_list",
-     "def f(n):\n    xs = [1, n / 2, 3]\n    xs[0] = n\n    t = 0\n"
-     "    for x in xs:\n        t += x\n    print(xs, t, 3 in xs, 4 in xs)\n"
-     "    print((n / 2, 1, 2), len(xs), xs[2] + 1)\n\n\nf(8)\nf(9)\n",
-     ("value",)),
-    ("div_mixed_attribute",
-     "class S:\n    def __init__(self):\n        self.n = 0\n"
-     "        self.t = 0\n    def add(self, x):\n        self.n += 1\n"
-     "        self.t += x\n    def mean(self):\n        if self.n == 0:\n"
-     "            return 0\n        return self.t / self.n\n\n\n"
-     "def run():\n    s = S()\n    print(s.mean())\n    s.add(4)\n"
-     "    s.add(9)\n    print(s.mean(), s.n, s.t)\n    s.add(s.mean())\n"
-     "    print(s.t)\n\n\nrun()\n", ("value",)),
-    ("div_mixed_global",
-     "best = 0\ndef f(n):\n    global best\n    if n / 2 > best:\n"
-     "        best = n / 2\n\n\nprint(best)\nf(9)\nf(4)\nprint(best)\n",
-     ("value",)),
-    ("div_as_a_key",
-     "def f(n):\n    d = {4: 6, 9: 1}\n    print(d[n / 2], n / 2 in d, n / 3 in d)\n"
-     "    d[n / 4] = 8\n    d[4] = 7\n    print(len(d), d[2], d[n / 2])\n"
-     "    s = {n / 2, 4, 5}\n    s = s | {n / 8, 1}\n"
-     "    print(len(s), 4 in s, 1 in s)\n"
-     "    e = {n / 2: 1, 4: 2, n: 3}\n    print(len(e), e[4], e[8.0])\n"
-     "    del e[n / 2]\n    print(len(e))\n\n\nf(8)\n", ("value",)),
-    ("div_min_max_match_and_print_options",
-     "def f(n):\n    x = n / 2\n    print(max(x, 3), min(x, 3), max(n, x, 1))\n"
-     "    match x:\n        case 4:\n            print('four')\n"
-     "        case _:\n            print('other')\n"
-     "    y = n if n > 8 else x\n"
-     "    print('a', y, 'b', sep='-', end='!\\n')\n"
-     "    print(f'[{y}] {y:.2f} {n}')\n\n\nf(8)\nf(9)\n", ("value",)),
-    # What CPython raises for stops the run, and only where it is reached.
-    ("div_unreached_type_errors",
-     "def f(n):\n    xs = [1, 2, 3]\n    if n > 100:\n"
-     "        return xs[n / 2]\n    if n > 50:\n        return n / 2 & 1\n"
-     "    return xs[0]\ndef g(n):\n    for i in range(n / 2):\n"
-     "        print(i)\n\n\nprint(f(3))\n", ("value",)),
-    ("div_beside_a_contract",
-     "# requires: n / 2 > 0\ndef f(n: int) -> int:\n    return n\n\n\n"
-     "print(f(8))\n", ("value",)),
-    ("float_seventeen_digits",
-     prog("print(27021597764222976.0, 9999999999999998.0)",
-          "print(123456789012345680.0, -12345678901234568.0)"), ("value",)),
-    ("div_after_none", in_main("x = None", "x = 3 / 2",
-                               "if x is not None:", "    print(x)"),
-     ("value",)),
-    ("div_captured_and_nested_calls",
-     "def f(n):\n    x = n / 2\n    def g():\n        return x + 1\n"
-     "    return g()\n\n\ndef rec(n):\n    if n == 0:\n        return 1.0\n"
-     "    return rec(n - 1) / 2\n\n\ndef a(n):\n    return rec(n) + 1\n\n\n"
-     "def b(n):\n    return a(n) + 1\n\n\ndef c(n):\n    return b(n) + 1\n\n\n"
-     "def d(n):\n    t = (c(n) + 1, n)\n    return t\n\n\n"
-     "p, q = d(3)\nprint(f(9), p, q)\n", ("value",)),
-    ("div_as_an_index", in_main("xs = [1, 2]", "print(xs[2 / 2])"),
-     ("stops", "TypeError: a float is the index of a sequence")),
-    ("div_of_text",
-     'def f(s):\n    return s / 2\n\n\nprint(f("a"))\n',
-     ("stops", "`s` is a str")),
-    ("div_through_truediv",
-     "class P:\n    def __init__(self, x):\n        self.x = x\n\n"
-     "    def __truediv__(self, k):\n        return self.x / k\n\n\n"
-     "p = P(5)\nprint(p / 3, p / 5)\n", ("value",)),
-    # `zip` has no lowering here. Reading the kinds of the pair's two halves
-    # did not end, so the build did not get as far as saying so.
-    ("div_a_pair_walked_is_refused",
-     "def f(xs):\n    for p in zip([1, 2], xs):\n        for v in p:\n"
-     "            print(v)\n\n\nf([5 / 2, 1 / 2])\n",
-     ("refuse", "`zip(...)` is not lowered")),
 ]
 
 # ── the rows that PIN what is still wrong ───────────────────────────────────
@@ -811,10 +520,6 @@ def judge(row_name, backend, res, want, oracle=None):
     if want[0] == "refuse":
         return check(False, tag + " is refused, not answered",
                      "it printed %r and exited %d" % (out, rc))
-    if want[0] == "stops":
-        return check(rc == 1 and out == "" and want[1] in err,
-                     tag + " stops naming %r" % want[1],
-                     "exit %d, printed %r, stderr %r" % (rc, out, err))
     if rc != 0:
         return check(False, tag + " exits 0", "exit %d, stderr %r" % (rc, err))
     if want[0] == "value":
@@ -848,7 +553,7 @@ def run_table(tmpdir, rows, want_index):
         name, source = row[0], row[1]
         want = row[2] if want_index == 2 else row[3]
         oracle = cpython(source)
-        if want[0] not in ("refuse", "stops") and oracle[0] != 0:
+        if want[0] != "refuse" and oracle[0] != 0:
             check(False, "[oracle] %s runs under CPython" % name,
                   "exit %d" % oracle[0])
             continue

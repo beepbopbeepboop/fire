@@ -3,7 +3,6 @@
 and report every program whose compiled result differs.
 
     python3 tools/pydiff.py DIR_OR_FILE... [-j N] [--out DIR] [--show]
-                            [--formal [arm64|x86_64]]
 
 Each `.py` file is one program. It must be deterministic, print its results,
 read no input and no files, and finish in a few seconds.
@@ -19,10 +18,6 @@ Verdicts, one per program:
     ERROR     the compiler itself raised some other exception
     TIMEOUT   compile or run took too long
     PYFAIL    CPython itself failed: the program is not a valid test
-
-`--formal` compiles with the formal backend instead (`fire.py build --formal
---no-prove`, arm64 unless `x86_64` follows). GCC cannot occur there, and ERROR
-is a build that ended in a traceback rather than a `build:` refusal.
 
 `--out DIR` writes, for each program that is not OK, `NAME.txt` with both
 outputs and the compiler's message. `--show` prints them. The exit code is 0
@@ -84,46 +79,7 @@ ONE_TIMEOUT_S = COMPILE_TIMEOUT_S + 2 * RUN_WALL_BACKSTOP_S + 120
 BAD = ('WRONG', 'CRASH', 'GCC', 'ERROR', 'TIMEOUT')
 
 
-def compile_gimple(src: str, path: str) -> tuple:
-    """`(executable, None)`, or `(None, verdict)` when nothing was built."""
-    sys.path.insert(0, HERE)
-    import test_gimple_runner as R
-    try:
-        exe = R.compile_mojo_to_gimple_exe(src, filename=path)
-        return exe, None
-    except RuntimeError as e:
-        msg = str(e)
-        if 'gcc -fgimple compilation failed' in msg:
-            errs = [l for l in msg.splitlines() if 'error' in l]
-            return None, {'verdict': 'GCC', 'detail': '\n'.join(errs[:6]) or msg[-600:]}
-        if 'cannot compile' in msg:
-            return None, {'verdict': 'REFUSED', 'detail': msg[:600]}
-        return None, {'verdict': 'ERROR', 'detail': 'RuntimeError: ' + msg[:600]}
-    except SyntaxError as e:
-        return None, {'verdict': 'REFUSED', 'detail': 'SyntaxError: ' + str(e)[:600]}
-    except Exception as e:
-        return None, {'verdict': 'ERROR', 'detail': type(e).__name__ + ': ' + str(e)[:600]}
-
-
-def compile_formal(path: str, arch: str) -> tuple:
-    """`(executable, None)`, or `(None, verdict)` when nothing was built."""
-    fd, exe = tempfile.mkstemp(prefix='pydiff_')
-    os.close(fd)
-    os.unlink(exe)
-    r = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'fire.py'), 'build', '--formal',
-         '--no-prove', '--backend=' + arch, '-o', exe, path],
-        capture_output=True, text=True, cwd=HERE, timeout=COMPILE_TIMEOUT_S)
-    if r.returncode == 0 and os.path.isfile(exe):
-        return exe, None
-    said = (r.stderr + r.stdout).strip()
-    refusal = [l for l in said.splitlines() if l.startswith('build: ')]
-    if refusal and 'Traceback (most recent call last)' not in said:
-        return None, {'verdict': 'REFUSED', 'detail': refusal[-1][:600]}
-    return None, {'verdict': 'ERROR', 'detail': said[-600:]}
-
-
-def one(path: str, formal: str = None) -> dict:
+def one(path: str) -> dict:
     """Compile and run one program in THIS process's child; return its verdict."""
     src = open(path).read()
     try:
@@ -133,10 +89,22 @@ def one(path: str, formal: str = None) -> dict:
         return {'verdict': 'TIMEOUT', 'detail': 'CPython oracle: ' + str(e)}
     if py.returncode != 0:
         return {'verdict': 'PYFAIL', 'detail': py.stderr[-600:]}
-    exe, failed = (compile_formal(path, formal) if formal
-                   else compile_gimple(src, path))
-    if failed:
-        return failed
+    sys.path.insert(0, HERE)
+    import test_gimple_runner as R
+    try:
+        exe = R.compile_mojo_to_gimple_exe(src, filename=path)
+    except RuntimeError as e:
+        msg = str(e)
+        if 'gcc -fgimple compilation failed' in msg:
+            errs = [l for l in msg.splitlines() if 'error' in l]
+            return {'verdict': 'GCC', 'detail': '\n'.join(errs[:6]) or msg[-600:]}
+        if 'cannot compile' in msg:
+            return {'verdict': 'REFUSED', 'detail': msg[:600]}
+        return {'verdict': 'ERROR', 'detail': 'RuntimeError: ' + msg[:600]}
+    except SyntaxError as e:
+        return {'verdict': 'REFUSED', 'detail': 'SyntaxError: ' + str(e)[:600]}
+    except Exception as e:
+        return {'verdict': 'ERROR', 'detail': type(e).__name__ + ': ' + str(e)[:600]}
     try:
         got = run_captured([exe], subject='the compiled program')
     except BudgetExceeded as e:
@@ -155,12 +123,11 @@ def one(path: str, formal: str = None) -> dict:
     return {'verdict': 'OK'}
 
 
-def run_child(path: str, formal: str = None) -> dict:
+def run_child(path: str) -> dict:
     """Run `one(path)` in a separate interpreter, so one program's crash or
     leftover compiler state cannot touch the next."""
     try:
-        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--one', path]
-                           + ([formal] if formal else []),
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--one', path],
                            capture_output=True, text=True, timeout=ONE_TIMEOUT_S,
                            cwd=HERE)
     except subprocess.TimeoutExpired:
@@ -192,24 +159,20 @@ def report(name: str, res: dict) -> str:
 
 
 def main(argv: list) -> int:
-    if len(argv) in (2, 3) and argv[0] == '--one':
+    if len(argv) == 2 and argv[0] == '--one':
         try:
-            res = one(*argv[1:])
+            res = one(argv[1])
         except (subprocess.TimeoutExpired, BudgetExceeded) as e:
             res = {'verdict': 'TIMEOUT', 'detail': 'CPython or gcc did not finish: ' + str(e)}
         print('PYDIFF ' + json.dumps(res))
         return 0
-    jobs, out_dir, show, paths, formal = 8, None, False, [], None
+    jobs, out_dir, show, paths = 8, None, False, []
     i = 0
     while i < len(argv):
         if argv[i] == '-j':
             jobs = int(argv[i + 1]); i += 2
         elif argv[i] == '--out':
             out_dir = argv[i + 1]; i += 2
-        elif argv[i] == '--formal':
-            formal = 'arm64'; i += 1
-            if i < len(argv) and argv[i] in ('arm64', 'x86_64'):
-                formal = argv[i]; i += 1
         elif argv[i] == '--show':
             show = True; i += 1
         else:
@@ -227,7 +190,7 @@ def main(argv: list) -> int:
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     with ThreadPoolExecutor(max_workers=jobs) as ex:
-        results = list(ex.map(lambda f: run_child(f, formal), files))
+        results = list(ex.map(run_child, files))
     tally = {}
     for f, res in zip(files, results):
         v = res['verdict']

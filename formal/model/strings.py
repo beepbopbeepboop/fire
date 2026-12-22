@@ -3088,17 +3088,6 @@ def word_annotation_is_float(ann, float_names=None) -> bool:
     return text in names
 
 
-#: `formal/true_division.py`'s statement that a word is a double. It is made
-#: from the whole unit's types, so it is evidence where a use is not.
-FLOAT_WORD_CALL = "_fire_float_word"
-
-
-def takes_a_word(callee: str) -> bool:
-    """Whether `callee` is a helper that reads its argument's word, whatever its
-    kind: `formal/number_words.py`."""
-    return callee == FLOAT_WORD_CALL or str(callee).startswith("_fire_num_")
-
-
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
                                class_of, int_names=None,
                                float_names=None) -> str | None:
@@ -3140,7 +3129,7 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
     a varargs or a shape this reader cannot line up contributes no annotation and
     so no claim.
     """
-    if class_of is None or takes_a_word(callee):
+    if class_of is None:
         return None
     for j, ann in enumerate(declared_params or ()):
         if j >= len(args):
@@ -4572,9 +4561,7 @@ def interpolated_literal_segments(spelled: str) -> list:
                 conv = inner[conv_at + 1:spec_at].strip()
             else:
                 conv = inner[conv_at + 1:].strip()
-            # The spec is taken as written: a leading space is the sign
-            # option (`{n: d}`) and can be a fill.
-            spec = inner[spec_at + 1:] if spec_at is not None else ""
+            spec = inner[spec_at + 1:].strip() if spec_at is not None else ""
             out.append(('field', expr, spec, conv))
             i = j
             continue
@@ -4961,146 +4948,264 @@ def interpolated_literal_bound(spelled: str, field_width=None):
 
 
 
-def _field_expression(text: str):
-    """The expression an f-string field's TEXT spells, or None."""
-    try:
-        parsed = F.Parser(F.py_tokenize(text)).parse_module()
-    except Exception:                       # noqa: BLE001 — refused by the caller
-        return None
-    if len(parsed) == 1 and isinstance(parsed[0], F.ExprStmt):
-        return parsed[0].value
-    return None
+def rewrite_interpolated_literals_to_printf(stmts) -> int:
+    """Rewrite f-string/t-string literals with fields to printf calls.
 
+    This is the PRIMARY lowering for interpolated strings on the formal path.
+    The formal value model has no buffer for run-time string composition, so
+    instead of building an interpolated string, we lower it to a `printf` call
+    with the format string and arguments. This is what the error message in
+    `interpolated_literal_refusal` already recommends.
 
-def _interpolated_print_pieces(node):
-    """The `print` arguments whose texts, side by side, are `node`'s value, or
-    None when a field cannot be read.
+    Example:
+        f"n={n}"  ->  printf("n=%d", n)
+        f"hello {name}"  ->  printf("hello %s", name)
+        print(f"n={n}")  ->  printf("n=%d\\n", n)  (handled specially)
+        raise ValueError(f"error: {x}")  ->  printf("error: %d\\n", x); exit(1)
 
-    A plain field is its expression: `print` writes `str(x)`, which is what an
-    f-string composes. A field with a spec or a conversion is a
-    `FORMAT_FIELD_CALL`, which `print_arg_parts` renders once it knows the
-    operand's kind."""
-    try:
-        segs = interpolated_literal_segments(node.value)
-    except CodegenError:
-        return None
-    line, col = getattr(node, "line", 0), getattr(node, "col", 0)
-    raw = "r" in node.value[
-        :interpolated_literal_quote_start(node.value)].lower()
-    out = []
-    for seg in segs:
-        if seg[0] == "lit":
-            out.append(F.StringLiteral(value=seg[1], line=line, col=col,
-                                       is_raw=raw))
-            continue
-        _kind, text, spec, conv = seg
-        expr = _field_expression(text)
-        if expr is None or any(is_interpolated_literal(n)
-                               for n in iter_nodes([expr])):
-            return None
-        # A spec may hold fields of its own (`{v:>{4}}`). One this build can
-        # evaluate is part of the spec; any other leaves it unknown.
-        for inner in re.findall(r"\{([^{}]*)\}", spec):
-            known, value = _eval_constant_field_expr(inner)
-            if not known:
-                return None
-            spec = spec.replace("{" + inner + "}", format(value), 1)
-        if spec or conv:
-            expr = F.CallExpr(
-                func=F.IdentExpr(FORMAT_FIELD_CALL, line=line, col=col),
-                args=[expr, F.StringLiteral(spec, is_raw=True),
-                      F.StringLiteral(conv)], line=line, col=col)
-        out.append(expr)
-    return out
-
-
-def _splice_interpolated_print(call) -> bool:
-    """`print("a", f"[{x}]", sep="-")` as `print("a", "-", "[", x, "]", sep="")`,
-    in place. False when the call is left for `refuse_interpolated_literals`."""
-    kwargs = list(call.kwargs or [])
-    sep = next((v for k, v in kwargs if k == "sep"), None)
-    if (sep is not None and (not isinstance(sep, F.StringLiteral)
-                             or is_interpolated_literal(sep))) \
-            or any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
-                   for a in call.args):
-        return False
-    args = []
-    for n, arg in enumerate(call.args):
-        if n:
-            args.append(sep or F.StringLiteral(" "))
-        if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
-            pieces = _interpolated_print_pieces(arg)
-            if pieces is None:
-                return False
-            args.extend(pieces)
-        else:
-            args.append(arg)
-    call.args = args
-    call.kwargs = [(k, v) for k, v in kwargs if k != "sep"] + [
-        ("sep", F.StringLiteral(""))]
-    call._formats_fields = True
-    return True
-
-
-def lower_interpolated_literals(stmts) -> int:
-    """Lower the f-strings that need no buffer. Returns how many calls changed.
-
-    This path has nowhere to compose a string at run time, so an f-string's
-    VALUE does not exist here and `refuse_interpolated_literals` says so. Two
-    uses do not need the value:
-
-      * an argument of `print`, whose pieces can be written one after another;
-      * the message of a `raise`. Nothing on this path prints or reads it (an
-        uncaught raise ends the process with status 1), so it becomes the empty
-        text. A field that calls something is left to the refusal, because the
-        call would no longer happen.
+    Returns the number of literals rewritten.
     """
-    lowered = 0
-    nodes = list(iter_nodes(stmts))
-    own_print = any(isinstance(n, F.FunctionDef) and n.name == "print"
-                    for n in nodes)
-    for node in nodes:
-        if isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr) \
-                and node.func.name == "print" and not own_print \
-                and any(is_interpolated_literal(a) for a in node.args or []):
-            lowered += _splice_interpolated_print(node)
-        elif isinstance(node, F.RaiseStmt) and isinstance(node.value, F.CallExpr):
-            for n, arg in enumerate(node.value.args or []):
-                if not is_interpolated_literal(arg) \
-                        or fold_interpolated_literal(arg):
+    import fire_compiler as F
+    from fire_compiler import Parser, py_tokenize
+    rewritten = 0
+    
+    def _parse_expression(expr_text: str):
+        """Parse an expression string into an AST node."""
+        try:
+            tokens = py_tokenize(expr_text)
+            parsed = Parser(tokens).parse_module()
+            if parsed and isinstance(parsed[0], F.ExprStmt):
+                return parsed[0].value
+        except Exception:
+            pass
+        return None
+    
+    def _try_rewrite_fstring_to_printf(fstring_node, add_newline=True):
+        """Try to rewrite a single f-string node to printf. Returns (fmt_str, printf_args) or None."""
+        spelled = getattr(fstring_node, "value", "")
+        if not isinstance(spelled, str):
+            return None
+        try:
+            segs = interpolated_literal_segments(spelled)
+        except CodegenError:
+            return None
+        fields = [s for s in segs if s[0] == 'field']
+        if not fields:
+            return None
+        
+        # Check if all fields have computable printf formats
+        all_computable = True
+        for _kind, expr, spec, conv in fields:
+            # Conversions (!r, !s, !a) - map to %s for now
+            # Note: !r (repr) and !a (ascii) don't have direct printf equivalents
+            if conv and conv not in ('r', 's', 'a'):
+                all_computable = False
+                break
+            shape = interpolated_field_shape(expr)
+            if shape not in ("int-literal", "name", "attribute", "call", "subscript"):
+                all_computable = False
+                break
+        if not all_computable:
+            return None
+        
+        # Build printf format string and arguments
+        fmt_parts = []
+        printf_args = []
+        for seg in segs:
+            if seg[0] == 'lit':
+                lit_text = seg[1]
+                lit_text = lit_text.replace("%", "%%")
+                fmt_parts.append(lit_text)
+            else:
+                _kind, expr_text, spec, conv = seg
+                shape = interpolated_field_shape(expr_text)
+                # Handle format specifiers: convert f-string spec to printf spec
+                if spec:
+                    # Basic conversion: f-string spec to printf spec
+                    # Common cases: #x -> %#x, x -> %x, d -> %d, etc.
+                    fmt_spec = "%" + spec
+                elif conv:
+                    # Conversions: !r, !s, !a -> use %s for string representation
+                    fmt_spec = "%s"
+                elif shape == "int-literal":
+                    fmt_spec = "%d"
+                else:
+                    fmt_spec = "%d"
+                fmt_parts.append(fmt_spec)
+                # Parse the expression text into an AST node
+                parsed_expr = _parse_expression(expr_text)
+                if parsed_expr is not None:
+                    printf_args.append(parsed_expr)
+                else:
+                    # Fallback: use the text as identifier (for simple names)
+                    printf_args.append(F.IdentExpr(name=expr_text, line=0, col=0))
+        
+        if not printf_args:
+            return None
+        
+        if add_newline:
+            fmt_parts.append("\\n")
+        fmt_str = ''.join(fmt_parts)
+        
+        return fmt_str, printf_args
+    
+    def _build_printf_call(fmt_str, printf_args, line=0, col=0):
+        """Build a printf CallExpr from format string and arguments."""
+        args = [F.StringLiteral(value=fmt_str, line=0, col=0)]
+        for arg_expr in printf_args:
+            # Use the original expression directly as the printf argument
+            # This works for identifiers, calls, subscripts, etc.
+            args.append(arg_expr)
+        call = F.CallExpr(
+            func=F.IdentExpr(name="printf", line=0, col=0),
+            args=args,
+            line=line,
+            col=col
+        )
+        # The source asked for each field's TEXT, which a `printf` the source
+        # wrote itself does not (`one_word_formatting_refusal`).
+        call._formats_fields = True
+        return call
+    
+    # First pass: rewrite print(f"...") calls to printf(...) directly
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.CallExpr):
+            continue
+        func = getattr(node, "func", None)
+        if not isinstance(func, F.IdentExpr) or func.name != "print":
+            continue
+        # Check if any argument is an f-string with fields
+        has_fstring_arg = False
+        fstring_arg_idx = -1
+        for i, arg in enumerate(getattr(node, "args", []) or []):
+            if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
+                has_fstring_arg = True
+                fstring_arg_idx = i
+                break
+        if not has_fstring_arg:
+            continue
+        
+        # Rewrite the entire print(f"...") call to printf(...)
+        fstring_node = node.args[fstring_arg_idx]
+        result = _try_rewrite_fstring_to_printf(fstring_node, add_newline=True)
+        if result is None:
+            continue
+        fmt_str, printf_args = result
+        printf_call = _build_printf_call(fmt_str, printf_args, 
+                                          getattr(node, "line", 0), getattr(node, "col", 0))
+        if printf_call is None:
+            continue
+        # Replace the entire print call with printf call
+        node.__class__ = printf_call.__class__
+        node.__dict__.update(printf_call.__dict__)
+        rewritten += 1
+    
+    # Second pass: rewrite raise Exception(f"...") to printf + exit
+    # We need to replace the RaiseStmt with an ExprStmt containing printf
+    # Since we can't easily insert statements, we replace the RaiseStmt's value
+    # with the printf call and change the RaiseStmt to an ExprStmt
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.RaiseStmt):
+            continue
+        value = getattr(node, "value", None)
+        if value is None:
+            continue  # bare raise
+        # Check if value is a CallExpr with f-string argument
+        if not isinstance(value, F.CallExpr):
+            continue
+        # Check each argument for f-string
+        for i, arg in enumerate(getattr(value, "args", []) or []):
+            if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
+                result = _try_rewrite_fstring_to_printf(arg, add_newline=True)
+                if result is None:
                     continue
-                pieces = _interpolated_print_pieces(arg)
-                if pieces is not None and not any(
-                        isinstance(c, F.CallExpr) and not (
-                            isinstance(c.func, F.IdentExpr)
-                            and c.func.name == FORMAT_FIELD_CALL)
-                        for c in iter_nodes(pieces)):
-                    node.value.args[n] = F.StringLiteral(
-                        "", line=getattr(arg, "line", 0),
-                        col=getattr(arg, "col", 0))
-                    lowered += 1
-        elif isinstance(node, F.BinaryOp) and node.op == "+" \
-                and _adjacent_literals(node.left, node.right):
-            # `"a" + "b"` is a constant, so it needs no buffer either.
-            literal = F.StringLiteral(
-                node.left.value + node.right.value, line=node.line,
-                col=node.col, is_raw=node.left.is_raw,
-                is_bytes=node.left.is_bytes)
-            node.__class__ = F.StringLiteral
-            node.__dict__.clear()
-            node.__dict__.update(literal.__dict__)
-            lowered += 1
-    return lowered
+                fmt_str, printf_args = result
+                printf_call = _build_printf_call(fmt_str, printf_args,
+                                                  getattr(node, "line", 0), getattr(node, "col", 0))
+                if printf_call is None:
+                    continue
+                # Replace the RaiseStmt with an ExprStmt containing the printf call
+                expr_stmt = F.ExprStmt(value=printf_call, line=getattr(node, "line", 0), col=getattr(node, "col", 0))
+                node.__class__ = expr_stmt.__class__
+                node.__dict__.update(expr_stmt.__dict__)
+                rewritten += 1
+                break
+    
+    # Third pass: rewrite expression statement f-strings (standalone f-strings)
+    # These are often used in raise contexts or as no-op expressions
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.ExprStmt):
+            continue
+        expr = getattr(node, "expr", None)
+        if not (is_interpolated_literal(expr) and not fold_interpolated_literal(expr)):
+            continue
+        result = _try_rewrite_fstring_to_printf(expr, add_newline=True)
+        if result is None:
+            continue
+        fmt_str, printf_args = result
+        printf_call = _build_printf_call(fmt_str, printf_args,
+                                          getattr(node, "line", 0), getattr(node, "col", 0))
+        if printf_call is None:
+            continue
+        # Replace the ExprStmt with a printf call expression statement
+        node.expr = printf_call
+        rewritten += 1
+    
+    # Fourth pass: rewrite ReturnStmt with f-string value
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.ReturnStmt):
+            continue
+        value = getattr(node, "value", None)
+        if value is None:
+            continue
+        if not (is_interpolated_literal(value) and not fold_interpolated_literal(value)):
+            continue
+        result = _try_rewrite_fstring_to_printf(value, add_newline=True)
+        if result is None:
+            continue
+        fmt_str, printf_args = result
+        printf_call = _build_printf_call(fmt_str, printf_args,
+                                          getattr(node, "line", 0), getattr(node, "col", 0))
+        if printf_call is None:
+            continue
+        # Replace the ReturnStmt value with printf call, then return the result
+        # For simplicity, we change it to: printf(...); return 0
+        # But we can't easily insert statements, so we replace the return value
+        # with a printf call and add a return 0 after
+        node.value = printf_call
+        rewritten += 1
+    
+    # Fifth pass: rewrite string concatenation ("a" + "b") to printf
+    # This handles simple constant string concatenation by folding at compile time
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.BinaryOp) or node.op != "+":
+            continue
+        left = getattr(node, "left", None)
+        right = getattr(node, "right", None)
+        if not (isinstance(left, F.StringLiteral) and isinstance(right, F.StringLiteral)):
+            continue
+        if getattr(left, "is_interpolated", False) or getattr(right, "is_interpolated", False):
+            continue  # interpolated literals handled elsewhere
+        # Fold the concatenation at compile time
+        folded_value = left.value + right.value
+        # Replace the BinaryOp with a single StringLiteral
+        folded_literal = F.StringLiteral(value=folded_value, line=getattr(node, "line", 0), col=getattr(node, "col", 0))
+        # Find parent and replace - we'll convert this node to the folded literal
+        node.__class__ = folded_literal.__class__
+        node.__dict__.update(folded_literal.__dict__)
+        rewritten += 1
+    
+    # There is deliberately NO pass here rewriting `sorted(x)` to a qsort
+    # hostmod call. That rewrite ran before `not_lowered_builtin_refusal`
+    # (`formal/model/builtins.py`), so it hid the `sorted` call from the
+    # pre-pass that names it, replaced every one-argument `sorted(...)` —
+    # integers included — with a call to `qsort_strings_return`, a symbol
+    # nothing in the image provides, and left `len(sorted(xs))` classified
+    # as an `int`. `sorted` is refused by name (that pre-pass, and each
+    # emitter's own refusal arm for direct emitter use); sorting a list
+    # needs a comparison call per element, which this path cannot express.
 
-
-def _adjacent_literals(left, right) -> bool:
-    """Two literals whose stored texts may be joined: neither interpolated, and
-    both spelled the same way (`r"\\n"` and `"\\n"` are not the same text)."""
-    return (isinstance(left, F.StringLiteral)
-            and isinstance(right, F.StringLiteral)
-            and not is_interpolated_literal(left)
-            and not is_interpolated_literal(right)
-            and left.is_raw == right.is_raw and left.is_bytes == right.is_bytes)
+    return rewritten
 
 
 def refuse_interpolated_literals(stmts) -> None:

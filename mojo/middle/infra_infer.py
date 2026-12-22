@@ -2504,15 +2504,9 @@ def callsite_tagged_literal_params(module_stmts, all_functions,
     return out
 
 
-def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
+def _tag_literal_call_args(fd, cn, out: dict) -> None:
     """Record into `out` the parameters of `fd` that call `cn` binds a bool or
-    None literal to (positionally, then by keyword name).
-
-    `key` is the row the parameters are recorded under: the callee's own bare
-    name by default (the free-function collector's table), or the LIFTED name
-    for a nested def — a nested def has no bare-name row of its own, and a
-    module-level `def g` beside a nested `def g` must not share one row
-    (`module_gen._gmi_closure_callsite_tagged_params`)."""
+    None literal to (positionally, then by keyword name)."""
     for _a in (cn.args or []):
         if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
             return
@@ -2531,10 +2525,9 @@ def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
         _pairs.append((_pn, _a))
     for _kw in (cn.kwargs or []):
         _pairs.append((_as_str(_kw[0]), _kw[1]))
-    _rk = _as_str(fd.name) if key is None else _as_str(key)
     for _pn, _node in _pairs:
         if _is_bool_or_none_literal(_node):
-            out.setdefault(_rk, set()).add(_pn)
+            out.setdefault(_as_str(fd.name), set()).add(_pn)
 
 
 def param_tagged_defaults(func, names: set[str]) -> dict:
@@ -2606,13 +2599,6 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     # the comprehension, the `.get(_key) or ()` and `_pn in _calls` on the boxed
     # None were `mojo_list_contains_str` on a non-list in the compiled compiler.
     _ann_has: dict = {}      # parameter name -> True when it carries an annotation
-    _coro_fn = bool(getattr(func, 'is_generator', False)
-                    or getattr(func, 'is_async', False))
-    from mojo.middle.funcs_shared import number_params
-    _numbers: set = number_params(func)     # a float argument is a box
-    if _numbers:
-        gen._number_words = True
-        out |= _numbers
     _plist: list = _as_list(getattr(func, 'params', None) or [])
     for _pi in range(len(_plist)):
         _p: list = _as_list(_plist[_pi])
@@ -2620,6 +2606,8 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
         # tagged word exactly as an unannotated parameter does (decision rule 2).
         _ann_has[_as_str(_p[0])] = (len(_p) > 1 and not _ann_absent(_p[1])
                                     and _as_str(_p[1]).strip() != 'object')
+    _coro_fn = bool(getattr(func, 'is_generator', False)
+                    or getattr(func, 'is_async', False))
     _cst: dict = _as_dict(getattr(gen, '_callsite_tagged_params', None) or {})
     _calls: set = set()
     if _key in _cst:

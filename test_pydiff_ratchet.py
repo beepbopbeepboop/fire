@@ -5,18 +5,10 @@ tools/pydiff_ok.txt must keep printing exactly what CPython prints.
     python3 test_pydiff_ratchet.py            # check the listed programs
     python3 test_pydiff_ratchet.py --update   # also run the rest of the corpus
                                               # and ADD newly passing programs
-    python3 test_pydiff_ratchet.py --formal [--update]
-                                              # the same for the formal backend,
-                                              # over the whole corpus
 
 The list may only grow. A program that stops matching CPython is a
 regression, whoever's change it was; fix the change, or if the program itself
 was wrong, remove its line in the same commit and say why.
-
-`--formal` runs every program on both architectures, because that takes about
-a minute. Most are refused, which is allowed. What is not: a program in
-tools/pydiff_formal_ok.txt that no longer matches, and one outside
-`FORMAL_KNOWN` that is built and then prints the wrong thing or dies.
 
 Before any corpus program runs, `_budget_pin` checks the run budgets in
 `tools/pydiff.py` structurally (the `test_selfhost_run_budget_pin.py`
@@ -38,22 +30,6 @@ import pydiff  # noqa: E402
 
 CORPUS = os.path.join(HERE, 'tools', 'pydiff_corpus')
 OK_LIST = os.path.join(HERE, 'tools', 'pydiff_ok.txt')
-FORMAL_OK_LIST = os.path.join(HERE, 'tools', 'pydiff_formal_ok.txt')
-FORMAL_ARCHES = ('arm64', 'x86_64')
-
-# What the formal backend builds and does not get right, and why. A program
-# here that stops being wrong fails the run until its line is removed.
-_NO_UNWINDER = 'a runtime error exits 1: this path has no except edge'
-FORMAL_KNOWN = {
-    'min/try_except.py': _NO_UNWINDER,
-    'flow/13_try_except_builtin.py': _NO_UNWINDER,
-    'flow/15_try_finally_order.py': _NO_UNWINDER,
-    'flow/35_global_constants.py': 'returning `s.upper() + "!"` hands back a '
-                                   'dead buffer',
-    'min/none_vs_zero.py': 'None and 0 are the same word',
-    'params/11_return_int_or_none.py': 'None and 0 are the same word: '
-                                       'printing it stops',
-}
 
 # Programs still under active repair that must at least STOP CRASHING. They
 # are deliberately NOT in pydiff_ok.txt: their stdout still differs from
@@ -148,52 +124,6 @@ def run_all(rels: list) -> dict:
     return {r: res for r, res in zip(rels, results)}
 
 
-def _listed_in(path: str) -> list:
-    with open(path) as fh:
-        return [l.split() for l in fh if l.strip() and not l.startswith('#')]
-
-
-def formal_main(update: bool) -> int:
-    """The whole corpus on both architectures; see the module docstring."""
-    rels = corpus_files()
-    todo = [(arch, rel) for arch in FORMAL_ARCHES for rel in rels]
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
-        results = dict(zip(todo, ex.map(
-            lambda job: pydiff.run_child(os.path.join(CORPUS, job[1]), job[0]),
-            todo)))
-    want = {tuple(row) for row in _listed_in(FORMAL_OK_LIST)}
-    fails = [f'{arch} {rel}: listed but not in the corpus'
-             for arch, rel in sorted(want - set(todo))]
-    broken = set()
-    for (arch, rel), res in results.items():
-        verdict = res['verdict']
-        if verdict in ('WRONG', 'CRASH', 'TIMEOUT'):
-            broken.add(rel)
-        if (arch, rel) in want and verdict != 'OK' or (
-                rel in broken and rel not in FORMAL_KNOWN
-                and verdict not in ('OK', 'REFUSED', 'ERROR')):
-            fails.append(f'{arch} {rel}: {verdict}\n'
-                         + pydiff.report(rel, res))
-    fails += [f'{rel}: in FORMAL_KNOWN ({why}) but no longer wrong; '
-              f'remove its line' for rel, why in FORMAL_KNOWN.items()
-              if rel not in broken]
-    for f in fails:
-        print('  FAIL  ' + f.replace('\n', '\n        '))
-    fresh = {job for job, res in results.items()
-             if res['verdict'] == 'OK'} - want
-    if update and fresh and not fails:
-        with open(FORMAL_OK_LIST, 'w') as fh:
-            fh.write('# Programs in tools/pydiff_corpus the formal backend '
-                     'gets right. May only grow.\n')
-            for arch, rel in sorted(want | fresh):
-                fh.write(f'{arch} {rel}\n')
-    print('%d newly passing%s' % (len(fresh), ', added' if update and fresh
-                                  and not fails else ''))
-    print('%d listed, %d programs run on %d architectures, %d failure(s)' % (
-        len(want), len(rels), len(FORMAL_ARCHES), len(fails)))
-    return 1 if fails else 0
-
-
 def main(argv: list) -> int:
     pin_fails = _budget_pin()
     if pin_fails:
@@ -202,8 +132,6 @@ def main(argv: list) -> int:
         print('1 failure(s)')
         return 1
     update = '--update' in argv
-    if '--formal' in argv:
-        return formal_main(update)
     want = listed()
     missing = [r for r in want if not os.path.exists(os.path.join(CORPUS, r))]
     todo = corpus_files() if update else want

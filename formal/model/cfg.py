@@ -149,22 +149,7 @@ def _cfg_block_defs(stmts) -> tuple:
             #'s own per-block walk asks the same question and a second answer
             # here would be a graph that disagrees with the walk over it.
             defs |= _loop_target_defs(s)
-        elif kind == "ComptimeIfStmt":
-            defs |= _comptime_if_defs(s)
     return defs, kills
-
-
-def _comptime_if_defs(s) -> set:
-    """What a `comptime if` has stored when it is done: the names EVERY arm
-    stores, and nothing when there is no `else`.
-
-    The statement is not a branch of the image, so the graph keeps it whole:
-    the build picks one arm, and whichever it picks, these names are bound."""
-    if not getattr(s, "else_body", None):
-        return set()
-    arms = [s.then_body, *(body for _cond, body in (s.elifs or ())),
-            s.else_body]
-    return set.intersection(*(_cfg_block_defs(arm)[0] for arm in arms))
 
 
 
@@ -2296,7 +2281,6 @@ def read_before_store(fn, params: set = None, placed: set = None,
                 continue
             if kind == "ComptimeIfStmt":
                 walk_expr(getattr(s, "condition", None), live)
-                live |= _comptime_if_defs(s)
                 continue
             if kind == "WithStmt":
                 for it in (getattr(s, "items", None) or []):
@@ -2464,8 +2448,6 @@ def _stmt_store_names(s) -> set:
         return out
     if kind == "ComptimeVarStmt":
         return _store_names(getattr(s, "target", None))
-    if kind == "ComptimeIfStmt":
-        return _comptime_if_defs(s)
     return set()
 
 
@@ -3492,61 +3474,6 @@ def returned_parameter_position(fn) -> int | None:
     if len(found) != 1:
         return None
     return names.index(next(iter(found)))
-
-
-def handed_back_arguments(fn, function_named, _seen=()) -> tuple:
-    """`(positions, other)`: which arguments undeclared `fn` can hand back.
-
-    `other` is whether it can return anything else. An arm of a conditional or
-    of `and`/`or` counts, and so does a call to another undeclared function of
-    `function_named`. A parameter the body rebinds is not the argument any
-    more. This is `returned_parameter_position` for a caller that needs every
-    source of the result, not the one that is forced."""
-    own: frozenset = frozenset()
-    while True:
-        positions, other = _handed_back_once(fn, function_named, _seen, own)
-        if positions == own:
-            return positions, other
-        own = positions
-
-
-def _handed_back_once(fn, function_named, seen, own) -> tuple:
-    """One pass of `handed_back_arguments`, `own` being what a call of `fn` to
-    itself is known to hand back so far."""
-    names = _positional_parameter_names([fn])
-    rebound = stmt_bound_names(fn.body)
-    positions, other = set(), False
-    todo = [node.value for node in iter_nodes(
-                fn.body, skip=(("FunctionDef", "body"),))
-            if isinstance(node, F.ReturnStmt)]
-    if not todo:
-        return frozenset(), True
-    while todo:
-        value = todo.pop()
-        arms = selected_operands(value)
-        if arms is not None:
-            todo.extend(arms)
-            continue
-        if isinstance(value, F.IdentExpr) and value.name in names \
-                and value.name not in rebound:
-            positions.add(names.index(value.name))
-            continue
-        name = _flat_callee(value) if isinstance(value, F.CallExpr) else None
-        callee = function_named(name) if name and name not in seen else None
-        if callee is None or getattr(callee, "return_type", None):
-            other = True
-            continue
-        passed, more = (own, False) if callee is fn else \
-            handed_back_arguments(callee, function_named, (*seen, name))
-        other = other or more
-        for position in passed:
-            if position < len(value.args) and not any(
-                    isinstance(a, F.UnaryOp) and a.op in ("*", "**")
-                    for a in value.args[:position + 1]):
-                todo.append(value.args[position])
-            else:
-                other = True
-    return frozenset(positions), other
 
 
 def foreign_bytes_into_text_parameter_refusal(fn_name, callee, args, kind_of,

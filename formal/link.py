@@ -173,12 +173,9 @@ def get_runtime_object_path(arch: str = "arm64", for_dylib: bool = False) -> str
     runtime_dir = os.path.join(base, "runtime")
     runtime_c = os.path.join(runtime_dir, "fire_runtime.c")
 
-    # Every file the runtime includes is part of the object, so the key is the
-    # runtime's own fingerprint and not the one .c file.
-    import cas
-    source_hash = hashlib.sha256(
-        f"{cas.runtime_fingerprint()} {arch} {for_dylib}".encode()
-    ).hexdigest()[:16]
+    # Hash the source to detect changes (include arch and for_dylib in hash)
+    with open(runtime_c, "rb") as f:
+        source_hash = hashlib.sha256(f.read() + arch.encode() + str(for_dylib).encode()).hexdigest()[:16]
 
     # Cache in ~/.gmojo/runtime_objs/
     cache_dir = os.path.expanduser("~/.gmojo/runtime_objs")

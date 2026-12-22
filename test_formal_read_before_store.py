@@ -177,13 +177,6 @@ CASES = [
     ("if_elif_else_all_arms_ok",
      "    if n > 5:\n        p = 1\n    elif n > 2:\n        p = 2\n"
      "    else:\n        p = 3\n    return p\n", "ok"),
-    # A `comptime if` keeps one arm, so what every arm stores is stored.
-    ("comptime_if_else_both_arms_ok",
-     "    comptime if False:\n        p = 1\n    else:\n        p = 2\n"
-     "    return p\n", "ok", "CPython cannot parse `comptime if`"),
-    ("comptime_if_only_arm_refused",
-     "    comptime if False:\n        p = 1\n    return p\n", "refuse",
-     "CPython cannot parse `comptime if`"),
     # An `elif` chain with no `else`: the false edge falls through from the
     # LAST arm, and that arm's own condition can be false too, so the store in
     # it reaches no path. CPython raises at n == 0.

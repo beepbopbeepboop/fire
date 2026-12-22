@@ -51,7 +51,6 @@ ROUND_2026_11_21 = [
      'self, _device_kernels_meta: dict, _device_parts: list[str], '
      '_mg_introspected, parts: list[str]'),
     ('_gmp_emit_str_pool_registration', 'self, parts: list[str]'),
-    ('_gmp_emit_str_pool_globals', 'self, parts: list[str]'),
     ('_gmp_forward_selfhost_syms', 'self, _is_selfhost_file: bool, parts: list[str]'),
     ('_gmp_emit_generator_typedef', 'self, parts: list[str]'),
     ('_gmp_emit_imported_toplevel_decls',
@@ -128,7 +127,25 @@ ROUND_2026_12_11 = [
     ('_gmp_declare_module_globals', 'self, _declared_global_inits: dict, _declared_globals: dict, _phase17_mod: str, all_global_scan: list, current_mod_name: str, global_decls: list'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11]
+# 2026-12-22: `_gmp_emit_str_pool_globals` was deleted by 4f76c0391 (the
+# str-pool registration skip for generic instances) and its row was stale;
+# dropped here rather than pinned to a function that no longer exists.
+# The five statements below were moved whole out of `gen_module_impl` with
+# `tools/extract_arm.py --phase` (the bridge-group and copy-graph loops, the
+# method return inference, the constant seeding, and the virtual-dispatch
+# prototype loop among them). Their annotations are the parent's own
+# declarations where it has one; `_vdh`, `_boxed_word_types` and
+# `all_structs_for_methods` are annotated from how the parent builds them and
+# must be checked against `fire.py --dump` output.
+ROUND_2026_12_22 = [
+    ('_gmp_emit_virtual_dispatch_prototypes', 'self, _boxed_word_types: set, _vdh: dict, parts: list[str]'),
+    ('_gmp_resolve_bridge_groups', 'self, _bridge_group_owners: dict, _bridge_groups: dict, _bridge_pass: int, _bridge_pending: list'),
+    ('_gmp_collect_function_copy_graph', 'self, _calls: dict, _copies: dict, _fn_by_name: dict, _nested_lifted: dict, _params: dict, _rets: dict'),
+    ('_gmp_register_method_return_inference', 'self, all_structs_for_methods: list'),
+    ('_gmp_seed_constant_bindings_from_stmts', 'self, stmts: list, _seed_bad: set, _seeded_here: dict'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured

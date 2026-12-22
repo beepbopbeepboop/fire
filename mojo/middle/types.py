@@ -2625,53 +2625,6 @@ _PTR_OUT_PARAM_SCALAR_ELEMS = frozenset({'int8_t', 'uint8_t', 'int16_t', 'uint16
 _PY_SCALAR_ANNOTATIONS = frozenset({'int', 'float', 'bool'})
 
 
-# The annotation of a slot that holds an int at one time and a float at another. Its C type
-# is the word: an int is itself and a float is its 'd' box, so each prints as what it is.
-# `cross_module.type_module` writes it into the slots the exact solve proves to be one.
-NUMBER_UNION_ANN = 'int | float'
-
-
-def is_number_union(ann: object) -> bool:
-    """Is the annotation `ann` a union of `int` and `float` and nothing else?"""
-    return _number_union_members(ann) == 'if'
-
-
-def is_boxed_number_ann(ann: object) -> bool:
-    """Is `ann` a union that a C `double` cannot hold: `float` beside `int`, `None` or both?"""
-    m: str = _number_union_members(ann)
-    return 'f' in m and m != 'f'
-
-
-def _number_union_members(ann: object) -> str:
-    """The members of the union annotation `ann`, of 'i' int, 'f' float and 'n' None, in that
-    order; '' when it is no union or has another member."""
-    if not isinstance(ann, str):
-        return ''
-    text: str = _as_str(ann).strip()
-    if text.startswith('typing.'):
-        text = text[7:]
-    if text.startswith('Union[') and text.endswith(']'):
-        text = text[6:-1].replace(',', '|')
-    elif text.startswith('Optional[') and text.endswith(']'):
-        text = text[9:-1] + '|None'
-    if '|' not in text:
-        return ''
-    has_int = False
-    has_float = False
-    has_none = False
-    for part in text.split('|'):
-        p: str = part.strip()
-        if p == 'int':
-            has_int = True
-        elif p == 'float':
-            has_float = True
-        elif p == 'None':
-            has_none = True
-        else:
-            return ''
-    return ('i' if has_int else '') + ('f' if has_float else '') + ('n' if has_none else '')
-
-
 def is_scalar_annotation(ann: str) -> bool:
     """True when the annotation text `ann` is a plain scalar annotation: a
     Python scalar spelling (`_PY_SCALAR_ANNOTATIONS`), or a spelling that
