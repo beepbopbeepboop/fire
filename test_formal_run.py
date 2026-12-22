@@ -1334,20 +1334,28 @@ CASES = [
       "    printf(\"%d %d %d %d\", c.get_rank(), Coord.class_rank(), c.rank, "
       "c.rows + c.cols)\n"
       "    return 0\n", 0, "3 3 3 5"),
-     # The same attribute with a value this path CANNOT materialize, read
-     # through a receiver — refused by name, and the diagnostic quotes the VALUE
-     # (`Self(0)`), because "not a literal" sends the reader to look for a
-     # literal the file does not contain. This is the enum-like shape
-     # `logger/logger.mojo:75` writes 10 times over (`comptime NOTSET = Self(0)`).
-     ("comptime_attribute_with_a_call_value_is_refused_by_name",
+     # The same attribute with a value that constructs its struct, the enum-like
+     # shape `logger/logger.mojo` writes ten times over: the construction is made
+     # where it is read. One whose argument is no literal is refused by name, and
+     # the diagnostic quotes the VALUE.
+     ("comptime_attribute_with_a_call_value",
       "struct Level:\n"
       "    var value: Int\n"
       "    comptime NOTSET = Self(0)\n"
+      "    comptime INFO = Self(20)\n"
+      "\n"
+      "def main(n: Int) -> Int:\n"
+      "    printf(\"%d %d\", Level.NOTSET, Level.INFO)\n"
+      "    return 0\n", 0, "0 20"),
+     ("comptime_attribute_with_an_unknown_value_is_refused_by_name",
+      "struct Level:\n"
+      "    var value: Int\n"
+      "    comptime NOTSET = Self(size())\n"
       "\n"
       "def main(n: Int) -> Int:\n"
       "    return Level.NOTSET\n",
       "refuse:Level.NOTSET reads a `comptime` class attribute of Level, whose "
-      "value is `Self(0)`", None),
+      "value is `Self(size())`", None),
      # An MLIR TEMPLATE reached THROUGH the binding is refused as the MLIR
      # construct it is, not as "not a literal". The two questions meet on one
      # node — a `comptime` class attribute whose value is a template — and

@@ -45,6 +45,7 @@ from formal.macho_linker import (EXTERN_ENTRYOFF, EXTERN_GLOBALS_ENTRYOFF,
 from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
+from formal import operators as OPS
 from formal import optional_cells as OC
 from formal import uncompiled as UC
 from formal import true_division as TD
@@ -5170,7 +5171,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                      enum_structs=None, one_field=None,
                      extra_functions: dict = None,
                      extra_module_functions: dict = None,
-                     link: tuple = None, left_out: dict = None) -> None:
+                     link: tuple = None, left_out: dict = None,
+                     python: bool = False, library: bool = False) -> None:
     """Annotate every function with its frame-pointer receivers and field slots.
 
     Writes `fn._frame_holders` (the names holding a frame address) and
@@ -5254,6 +5256,16 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         functions_by_name.setdefault(_n, _f)
     imported_frames, imported_whys = _imported_frame_returns(
         functions, link, structs_by_name)
+
+    def operations(refuse=None):
+        """`formal/operators.py` over what the tables below say by now."""
+        return OPS.lower_held(
+            functions, structs_by_name, python,
+            lambda fn: hstruct.get(_fn_key(fn)) or {},
+            lambda fn: one_word.get(_fn_key(fn)) or {},
+            M.method_owner_names(structs), extra_functions,
+            extra_module_functions, dc_classes or (), refuse, library)
+
     for fn in M.each_function(functions):
         fn._imported_frame_whys = imported_whys
     if not framed:
@@ -5318,7 +5330,9 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                     grew = True
             moved = _rewrite_eq_on_frame_receivers(functions, holders, hstruct,
                                                     one_word, structs_by_name)
+            moved += operations()
             if not (grew or moved):
+                operations(UC.Together(left_out))
                 break
         else:
             raise CodegenError(
@@ -5939,7 +5953,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                  + _hoist_eq_chain_middle_calls(functions, structs_by_name)
                  + _rewrite_eq_on_frame_receivers(functions, holders,
                                                  hstruct, one_word,
-                                                 structs_by_name))
+                                                 structs_by_name)
+                 + operations())
         # A pass that hoisted a temporary has introduced a LOCAL into a body the
         # holder analysis has not read yet, so "no round moved anything" is not
         # the same condition as before the hoist existed and the loop has to run
@@ -5948,6 +5963,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # `_frame_receivers`: a pass that decides a dispatch must not introduce
         # a store, and this one introduces no dispatch.
         if not (grew or moved):
+            operations(UC.Together(left_out))
             break
     else:
         raise CodegenError(
@@ -8498,6 +8514,16 @@ def _one_word_candidates(expr, one_word) -> list:
     return list((one_word or {}).get(expr.name) or ())
 
 
+def _held_candidates(expr, by_name, one_word) -> list:
+    """The structs the name `expr` can be, for a name that holds a frame.
+
+    A one-field struct whose field is a frame holds that frame: `expr` is the
+    outer struct unless it stands for the field."""
+    if hasattr(expr, "field_struct") or (one_word or {}).get(expr.name):
+        return _one_word_candidates(expr, one_word)
+    return list(by_name.get(expr.name) or ())
+
+
 def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
                       call_frame=None) -> object:
     """The call that answers `left op right`, or None to leave the operator be.
@@ -8540,8 +8566,8 @@ def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
         # in by the caller: the call operand path below derives its own from the
         # same two tables, and a caller-supplied pair is a third thing to keep in
         # step with them.
-        cands_l = by_name.get(left.name) or ()
-        cands_r = by_name.get(right.name) or ()
+        cands_l, cands_r = (_held_candidates(side, by_name, one_word)
+                            for side in (left, right))
     else:
         # At least one operand is not a frame HOLDER.  A struct of ONE field has
         # no frame at all — its construction binds a plain word that IS the
@@ -8603,7 +8629,7 @@ def _eq_dispatch_on_call_operand(node, op: str, left, right, by_name, hs,
             st = call_frame.get(id(expr))
             sides.append([] if st is None else [st])
         elif isinstance(expr, F.IdentExpr) and expr.name in hs:
-            sides.append(list(by_name.get(expr.name) or ()))
+            sides.append(_held_candidates(expr, by_name, one_word))
         elif isinstance(expr, F.IdentExpr) and one_word is not None \
                 and expr.name in one_word and expr.name not in hs:
             sides.append(_one_word_candidates(expr, one_word))
@@ -13195,7 +13221,7 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                             getattr(fn, "name", None)))
                     if id(n) in store_targets:
                         return n
-                    return call_base
+                    return _field_word(call_base, st, path, structs_by_name)
                 else:
                     return n
             else:
@@ -13206,14 +13232,21 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             raise CodegenError(M.sole_field_call_refusal(
                 _member_chain(n), one_word[root].name, ".".join(sole), root,
                 getattr(fn, "name", None)))
-        st = one_word[root]
-        for field in path.split("."):
-            st = M.one_word_field_struct(st, field, structs_by_name)[0]
-        word = F.IdentExpr(name=root)
-        word.field_struct = st
-        return word
+        return _field_word(F.IdentExpr(name=root), one_word[root], path,
+                           structs_by_name)
 
     M.rewrite_tree(body, visit)
+
+
+def _field_word(word, st, path: str, structs_by_name: dict):
+    """`word`, which holds a value of `st`, marked as standing for its field at
+    `path`: it is the same word, and what an operator on it means is the
+    field's type to say."""
+    for field in path.split("."):
+        st = M.one_word_field_struct(st, field, structs_by_name)[0] \
+            if st is not None else None
+    word.field_struct = st
+    return word
 
 
 def _is_sole_field_prefix(path: str, sole: tuple) -> bool:
@@ -13351,7 +13384,8 @@ def _bound_receiver_structs(fn, framed, functions=(), owner=None,
     return out
 
 
-def _rewrite_list_element_sole_field(node, elems: dict, chains: dict):
+def _rewrite_list_element_sole_field(node, elems: dict, chains: dict,
+                                     structs_by_name=None):
     """`bs[0].f` → `bs[0]` when `f` is that element struct's ONLY field.
 
     The same identity `_rewrite_self_fields` applies to a local, for the one
@@ -13388,7 +13422,8 @@ def _rewrite_list_element_sole_field(node, elems: dict, chains: dict):
     """
     if isinstance(node, list):
         for i, x in enumerate(node):
-            node[i] = _rewrite_list_element_sole_field(x, elems, chains)
+            node[i] = _rewrite_list_element_sole_field(
+                x, elems, chains, structs_by_name)
         return node
     if isinstance(node, F.MemberExpr) and isinstance(node.obj, F.SubscriptExpr):
         recv = node.obj
@@ -13396,11 +13431,12 @@ def _rewrite_list_element_sole_field(node, elems: dict, chains: dict):
         if isinstance(base, F.IdentExpr) and base.name in (elems or {}):
             sole = (chains or {}).get(base.name)
             if sole and _is_sole_field_prefix(node.member, sole):
-                return recv
+                return _field_word(recv, elems[base.name], node.member,
+                                   structs_by_name)
     for name in getattr(node, "__dataclass_fields__", {}):
         setattr(node, name,
                 _rewrite_list_element_sole_field(getattr(node, name), elems,
-                                                  chains))
+                                                 chains, structs_by_name))
     return node
 
 
@@ -20299,6 +20335,14 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # where the statements are still the source's own: a module-level value is
     # folded or given a slot next, and nested functions, classes and call sites
     # are all in place for the one inference the rewrite is made from.
+    # An operation on a struct is its method's, and has to be that call first: a
+    # `/` between two objects is no division of numbers.
+    _declared = [s for s in stmts if isinstance(s, F.StructDef)]
+    OPS.lower(stmts, [*_declared, *(extra_structs or ())], source_path,
+              extra_functions, extra_module_functions,
+              {*DC.dataclass_classes(stmts, [*_declared, *(extra_structs or ())]),
+               *DC.namedtuple_classes([*_declared, *(extra_structs or ())])}
+              if _declared or extra_structs else (), as_dylib)
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)
@@ -21184,7 +21228,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # field reads and writes are left; after `_rewrite_self_fields`, so both
             # rewrites have read the one table.
             if elems:
-                _rewrite_list_element_sole_field(fn.body, elems, elem_chains)
+                _rewrite_list_element_sole_field(
+                    fn.body, elems, elem_chains, structs_by_name)
             # A class-level CONSTANT is not part of any value, so it is not
             # lowered as a field: it is materialized where it is read. Without
             # this a struct of nothing but constants — which the width rule now
@@ -21463,7 +21508,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      star_imported_modules(stmts), enum_structs, one_field,
                      extra_functions=extra_functions,
                      extra_module_functions=extra_module_functions,
-                     link=link, left_out=left_out)
+                     link=link, left_out=left_out,
+                     python=str(source_path or "").endswith(".py"),
+                     library=as_dylib)
     _check_one_word_formatting(functions, structs_by_name)
     # …and the SECOND call of the `Optional` representation pass, for the one
     # shape the call above could not reach. `h.a` where `a` is a field of a
@@ -21604,6 +21651,9 @@ def _method_call_target(call, owners: dict):
     bindings.
     """
     func = M.method_callee_base(call)
+    owner = getattr(call, "operator_struct", None)
+    if owner is not None and isinstance(func, F.MemberExpr):
+        return owner.name, func.member, func.obj      # formal/operators.py
     if not (isinstance(func, F.MemberExpr) and isinstance(func.obj, F.IdentExpr)):
         return None
     owner = owners.get(func.member)
