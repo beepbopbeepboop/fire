@@ -77,6 +77,28 @@ def install(snap) -> None:
     seed(snap)
 
 
+def evidence_text(snap, module: str) -> str:
+    """The part of `snap` that `module`'s own compile can read, as canonical
+    text for its cache key: the call kinds published FOR its callees, and every
+    return class (which of them it imports is the compile's question). '' when
+    there is none."""
+    if not isinstance(snap, dict):
+        return ''
+    lines: list = []
+    kinds = snap.get('kinds') or {}
+    for key in sorted(kinds):
+        if key.startswith(module + '.'):
+            row = kinds[key]
+            for pkey in sorted(row):
+                lines.append('kind ' + key + ' ' + pkey + ' ' + ','.join(sorted(row[pkey])))
+    classes = snap.get('ret_classes') or {}
+    for mod in sorted(classes):
+        row = classes[mod]
+        for callee in sorted(row):
+            lines.append('ret ' + mod + ' ' + callee + ' ' + _name(row[callee]))
+    return '\n'.join(lines)
+
+
 def publish_call_kinds(entries) -> None:
     for key, pkey, kind in entries or ():
         slot = CALL_KINDS.setdefault(key, {})

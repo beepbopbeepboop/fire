@@ -1952,6 +1952,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
                                  dep_fingerprint=dep_fingerprint,
+                                 evidence=_xm_cross.evidence_text(cross_snapshot, name),
                                  emit_registration_functions=_emit_registration_functions)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,

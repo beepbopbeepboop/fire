@@ -500,7 +500,8 @@ def toolchain_fingerprint(gcc: str, flags: tuple = ()) -> str:
 
 
 def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
-               dep_fingerprint: str = '', emit_registration_functions: bool = True) -> str:
+               dep_fingerprint: str = '', emit_registration_functions: bool = True,
+               evidence: str = '') -> str:
     """The content key for compiling one module to an object artifact.
 
     The returned key is `module/<hash>` — the `module/` segment domain-separates
@@ -518,7 +519,11 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
 
     `emit_registration_functions` controls whether registration functions
     (__mojo_register_classes, etc.) are emitted. This affects the generated C
-    and must be part of the cache key."""
+    and must be part of the cache key.
+
+    `evidence` is what the build's pre-pass read out of OTHER modules for this
+    one (`cross_module.evidence_text`): an importer's call sites decide how the
+    definer types a field, and importers are in none of the inputs above."""
     sigs = '\n'.join(sorted(imported_sigs or ()))
     parts = [
         'mojo-cas-v1-module',
@@ -535,6 +540,8 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
     # does not force a cold rebuild of the whole stdlib.
     if dep_fingerprint:
         parts.append(dep_fingerprint)
+    if evidence:
+        parts.append('evidence\n' + evidence)
     return 'module/' + _hash(*parts)
 
 

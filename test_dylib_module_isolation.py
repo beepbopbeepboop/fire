@@ -17,6 +17,10 @@ per-module job first, after its definer, and with foreign evidence in the
 process; every C text must be the same. Then `build()` itself, in process,
 must leave its caller's cross-module evidence as it found it.
 
+The object cache is the same leak across builds: an importer's call sites
+decide how the definer types a field, so that evidence has to be in the
+definer's key, or a changed importer replays the object the old one asked for.
+
 Run: python3 test_dylib_module_isolation.py
 """
 
@@ -26,6 +30,10 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+# The cache check below must miss for its own reasons, not hit an object an
+# earlier run published, so the store is private. Set before `cas` is imported.
+_STORE = tempfile.TemporaryDirectory(prefix='dylib_isolation_cas_')
+os.environ['GMOJO_HOME'] = _STORE.name
 
 import build_stdlib_dylib as bsd
 import mojo.middle.cross_module as cross_module
@@ -63,6 +71,18 @@ struct Library:
     def touch(self) -> Int:
         print(self.lib.borrow())
         return 1
+'''
+
+
+# `show` prints a field whose class only an importer's `put(...)` decides.
+LABEL = '''\
+class Label:
+    def __init__(self):
+        self.s = None
+    def put(self, s):
+        self.s = s
+    def show(self):
+        print(self.s)
 '''
 
 
@@ -148,6 +168,26 @@ with tempfile.TemporaryDirectory() as td:
           stopped and seen == ['isodefiner.mojo', 'isoimporter.mojo'], (stopped, seen))
     check("build() restores its caller's evidence", cross_module.snapshot() == held,
           cross_module.snapshot())
+
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, 'isolabel.py')
+    with open(path, 'w') as f:
+        f.write(LABEL)
+    texts, hits = [], []
+    for arg in ('"x"', '3', '3'):
+        cross_module.reset()
+        cross_module.scan_module_calls(
+            f'from isolabel import Label\n\ndef main():\n    a = Label()\n    a.put({arg})\n',
+            'isomain')
+        row = bsd._compile_module_job(path, td, True,
+                                      cross_snapshot=cross_module.snapshot())
+        check(f'cached job compiles for put({arg})', row[4] is None, row[4])
+        with open(os.path.join(td, row[1] + '.c')) as f:
+            texts.append(f.read())
+        hits.append(row[5])
+    check('the evidence changes the definer C', texts[0] != texts[1])
+    check('changed evidence misses the cache, the same evidence hits it',
+          hits == [False, False, True], hits)
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 sys.exit(1 if FAIL else 0)
