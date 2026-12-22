@@ -355,7 +355,8 @@ payload. `None` is a word `T` cannot produce.** That word is decided by
 | `String`, `Pointer[T]`, a container, a frame address, any struct of the module | `0` — an address, and no address a program can hold is 0 |
 | `Bool` | `2` — a `Bool` is a word holding 0 or 1 |
 | `Int8`/`Int16`/`Int32`, `UInt8`/`UInt16`/`UInt32` | `1 << w` — a `w`-bit value is sign-extended into a 64-bit register, so `2^w` is outside its range |
-| `Int`, `Int64`, `UInt`, `UInt64`, `Float64`, `Float32`, `DType`, an unstated payload, a struct of another module | **refused** — every word is a value of it, or nothing here says what a value of it is |
+| `Int`, `Int64`, `UInt`, `UInt64`, `Float64` | none: every word is a value. See "cells" below |
+| `Float32`, `DType`, an unstated payload, a struct of another module | **refused** — nothing here says what a value of it is |
 
 So the boundary spellings are:
 
@@ -373,10 +374,25 @@ So the boundary spellings are:
 the whole reason it is a niche and not a tagged pair: a `w`-bit scalar's niche
 is a word it cannot produce, so the value stays one word and crosses a
 function boundary, a module dylib and a frame slot in the return register like
-any other value. The two-word alternative — `Optional[T]` the ADDRESS of a
-`{tag, payload}` pair — is what a payload with no niche needs, it reuses the
-frame machinery this file's receiver section already documents, and its cost and
-its three measured obstacles are in `bugs/FORMAL_optional_needs_a_niche.md`.
+any other value.
+
+**Cells: a payload that fills the word.** A program that never needs a `None` of
+such a type keeps the plain payload word. One that does is built again with
+cells (`formal/optional_cells.py`), and so is every library it links:
+
+| Mojo | at the ABI, with cells |
+|---|---|
+| `Some(v)` | the address of an 8-byte cell holding `v`; it is never changed and never freed |
+| `None` | `0` |
+| `x.value()`, `x.unsafe_value()` | the word at `x`; the program aborts when `x` is 0 |
+
+The two forms cannot be mixed, because a payload read as an address is a wrong
+answer. A library built with cells is a separate file (`….cells.dylib`), its
+manifest says `"optional_words": "cell"` (otherwise `"payload"`), and a link of
+the two is refused. The conversions are made by type, so a value whose type is not
+stated is refused by name instead of being guessed at. In a `.py` file `if x:` and
+the operators follow CPython (a present 0 is false, `x + 1` uses the value and
+aborts on `None`); in a `.mojo` file they follow `std/collections/optional.mojo`.
 
 **`OptionalReg[T]` is NOT in that table and is refused by name.** It was, on the
 strength of the spelling, and that was a wrong answer rather than a missing one:

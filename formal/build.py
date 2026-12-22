@@ -10706,9 +10706,7 @@ def substitute_none_into_an_imported_optional(functions, link_line,
             anns = params_of.get(symbol)
             # A method call is `S_m(recv, …)` by now, and the indices above are
             # the source's: they do not count the receiver.
-            fdef = declarations.get(symbol)
-            receivers = int(fdef is not None and bool(node.args)
-                            and M.method_receiver_name(fdef) is not None)
+            receivers = M.imported_receiver_count(declarations.get(symbol))
             OC.check_boundary_call(node, returns_of.get(symbol), anns or {},
                                    name, receivers)
             if not anns:
@@ -20379,8 +20377,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # Both are asked before the two rewrites above materialize constants,
     # because both are about the `None` NAME and after them it is an
     # `IntLiteral(0)` that no longer says what it was. The pass also raises for
-    # the payload types that have no niche at all — `Optional[Int]` — where the
-    # old answer was `x == 0` and CPython says `Some(0)` is not empty.
+    # the payload types that have no niche at all — `Optional[Int]` — which is
+    # what makes the build start again with cells (`formal/optional_cells.py`).
     apply_optional_none_representation(functions, structs_by_name,
                                        method_owners)
     # The ONE-FIELD MUTATOR write-back, decided once for the whole module

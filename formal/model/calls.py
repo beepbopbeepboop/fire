@@ -4298,6 +4298,18 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
     return dylib_export_return_kind(entry)
 
 
+def imported_receiver_count(fdef) -> int:
+    """How many leading parameters `imported_optional_param_annotations` skips.
+
+    A lifted method call `S_m(recv, x)` carries its receiver as an argument, so
+    a reader of that table skips the same number of ARGUMENTS."""
+    shape = function_param_shape(fdef) if fdef is not None else None
+    if not shape or not shape.positional:
+        return 0
+    return int(shape.positional[0].split(":")[0].strip()
+               .split()[-1] in ("self", "cls", "Self", "this"))
+
+
 def imported_optional_param_annotations(fdef) -> dict:
     """`{argument index: the `Optional[T]` annotation}` an IMPORTED callee declares.
 
@@ -4336,8 +4348,7 @@ def imported_optional_param_annotations(fdef) -> dict:
     shape = function_param_shape(fdef)
     if not shape.positional:
         return out
-    offset = 1 if shape.positional[0].split(":")[0].strip() \
-        .split()[-1] in ("self", "cls", "Self", "this") else 0
+    offset = imported_receiver_count(fdef)
     for i, spelling in enumerate(shape.positional[offset:], start=offset):
         ann = param_annotation(fdef, spelling)
         if optional_payload_annotation(ann) is not None:
