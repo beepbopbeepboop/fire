@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part7 (part4 closed 2026-12-22: acceptance test PASS on the flipped tree) (part3 closed 273c9e9e8; part6 closed a20n441 a27cfa1e8; part9 closed a20n444 e8cda04ca)
+SPLIT: GIR_selfhost_worklist-part7 (part2 and part4 closed 2026-12-22: acceptance tests PASS on the flipped tree) (part3 closed 273c9e9e8; part6 closed a20n441 a27cfa1e8; part9 closed a20n444 e8cda04ca)
 
 # GIR self-hosted compiler: per-program worklist
 

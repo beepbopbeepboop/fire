@@ -2951,7 +2951,7 @@ and the extended shapes; (5) only on all-`identical`:
 zero-NEW.
 Disposition: doc STAYS, citers untouched (no live citation
 of this doc's path outside this doc itself and historical
-filename mentions in `GIR_selfhost_worklist-part2.md:4812`
+filename mentions in `the call-spread worklist doc (deleted, closed 2026-12-22)`
 and `GIR_selfhost_worklist-part4.md:2968,3326` found this
 round, and no `tools/suite.py` registration names this
 doc). This doc must not be deleted on reference-path
@@ -3070,7 +3070,7 @@ and the extended shapes; (5) only on all-`identical`:
 zero-NEW.
 Disposition: doc STAYS, citers untouched (no live citation
 of this doc's path outside this doc itself and historical
-filename mentions in `GIR_selfhost_worklist-part2.md:4812`
+filename mentions in `the call-spread worklist doc (deleted, closed 2026-12-22)`
 and `GIR_selfhost_worklist-part4.md:2968,3326` found this
 round, and no `tools/suite.py` registration names this
 doc). This doc must not be deleted on reference-path
@@ -3199,7 +3199,7 @@ and the extended shapes; (5) only on all-`identical`:
 zero-NEW.
 Disposition: doc STAYS, citers untouched (no live citation
 of this doc's path outside this doc itself and historical
-filename mentions in `GIR_selfhost_worklist-part2.md:4812`
+filename mentions in `the call-spread worklist doc (deleted, closed 2026-12-22)`
 and `GIR_selfhost_worklist-part4.md:2968,3326` found this
 round, and no `tools/suite.py` registration names this
 doc). This doc must not be deleted on reference-path
@@ -3322,7 +3322,7 @@ extended shapes; (5) only on all-`identical`: `git rm`
 this doc in the same commit and ratchet to zero-NEW.
 Disposition: doc STAYS, citers untouched (no live citation
 of this doc's path outside this doc itself and historical
-filename mentions in `GIR_selfhost_worklist-part2.md:4812`
+filename mentions in `the call-spread worklist doc (deleted, closed 2026-12-22)`
 and `GIR_selfhost_worklist-part4.md:2968,3326` found this
 round, and no `tools/suite.py` registration names this
 doc). This doc must not be deleted on reference-path
