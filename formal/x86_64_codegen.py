@@ -6937,6 +6937,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # R8=cursor, R9=c, R10=buf, R11=digits, RCX=n_sig, RDX=q,
         # RSI=p, RDI=n_dot_before/sign_e, RAX=E10, [rbp-56]=has_e
         a.label("fr_found")
+        # Seventeen digits below 1e17 are an integer to `%.17g`, and CPython
+        # writes an exponent from 1e16 up.
+        cpi(R12, 17)
+        jc("jne", "fr_layout")
+        mm64(RDX, RBP, -40)
+        for bound, past in ((1e16, "jb"), (1e17, "jae")):
+            a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(bound)))
+            cpr(RDX, RAX)
+            jc(past, "fr_layout")
+        a.emit(encode_movq_xmm_rm64(0, RDX))
+        lea64(RDI, RBP, -96)
+        mi(RSI, 32)
+        lea_rip(RDX, self._intern_string("%.16e"))
+        mi(RAX, 1)
+        self._float_repr_call_addrs.append(self._emit_extern_call("snprintf"))
+        jp("fr_parse_done")
+        a.label("fr_layout")
         lea64(R10, RBP, -96)
         lea64(R11, RBP, -64)
         m64(R8, R10)
