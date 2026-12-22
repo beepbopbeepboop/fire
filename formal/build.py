@@ -2573,7 +2573,17 @@ def compile_formal(source_path: str, output: str = None,
     # `--link-dylib` and no import statement is the only way its struct
     # declarations reach this file at all.
     linked = load_dylib_manifests(link_dylibs)
+    # Each call to an imported OVERLOADED function names the overload it
+    # selects before anything reads a callee by name. Twice, because
+    # `_imported_structs` both rewrites template uses, which must not take a
+    # call that means a concrete overload, and appends the instantiated bodies,
+    # whose calls are this image's calls too.
+    if fmt_wants_macho(arch):
+        from formal.overloads import rewrite_imported_calls
+        rewrite_imported_calls(source_path, stmts)
     imported_structs = _imported_structs(source_path, stmts, arch, linked)
+    if fmt_wants_macho(arch):
+        rewrite_imported_calls(source_path, stmts)
     # …and the FREE functions this file imports, which are the same evidence one
     # module out: a callee's declared `-> T`. `_imported_structs` already brings
     # the imported STRUCT declarations, so a `var r = make(7)` whose `make` is
@@ -16380,6 +16390,7 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
     nothing rather than guessing, and the refusal is unchanged otherwise — so
     a caller that passes only the first three arguments keeps every verdict it
     had."""
+    from formal.overloads import OVERLOAD_WHY      # lazy — cycle
     struct_names = set(structs_by_name or {})
     # A read-before-store hit per function, raised after the loop: see the
     # ordering note where they are raised.
@@ -17623,7 +17634,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         and re.match(r"^Some\b", str(_decl.get(a.name) or "")))
                     raise CodegenError(M.imported_callee_refusal(
                         cname, csym, fn.name, rule=rule, declared=declared,
-                        existential_args=_ex))
+                        existential_args=_ex,
+                        overload_why=getattr(node, OVERLOAD_WHY, None)))
                 continue
             name = node.name
             if effects_lowered and name.startswith(M.MLIR_DIALECT_PREFIX):
@@ -23131,6 +23143,8 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
     refused with "no function definitions to compile", which reads like a
     codegen gap rather than "this file exports nothing"."""
     import reflect          # lazy — see _abi_symbol
+    from formal import overloads                  # lazy — cycle
+    from formal.imports import module_statements
     exported: dict = {}
     for src_path in source_paths:
         prefix = (prefixes or {}).get(src_path) or _module_prefix(src_path)
@@ -23140,6 +23154,14 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
             symbol = _abi_symbol(entry)
             if symbol:
                 exported.setdefault(entry["name"], (prefix, entry, symbol))
+        # The concrete overloads of an overloaded name, each under the name
+        # `overloads.canonicalize_library` gives its definition in the image.
+        # `collect_exports_src` leaves them out because its rows are keyed by
+        # the source name, which two overloads share.
+        for entry in reflect.collect_overload_exports(
+                module_statements(src_path), overloads.is_concrete, prefix):
+            exported.setdefault(entry["name"],
+                                (prefix, entry, _abi_symbol(entry)))
     return exported
 
 
@@ -23622,8 +23644,11 @@ def _exclusion_why(reflect) -> dict:
             "importer's call would bind the system's rather than this "
             "module's"),
         reflect.EXCL_OVERLOADED: (
-            "declared more than once with different signatures, and one trie "
-            "entry cannot be two instantiations"),
+            "declared more than once with different signatures and none of the "
+            "overloads has one symbol of its own: each is a template, takes a "
+            "`*rest` or a `Some[…]` (one symbol per instantiation, compiled "
+            "when an importer asks for it), or has the same C parameter types "
+            "as another"),
         reflect.EXCL_GENERIC: (
             "a GENERIC template, and a generic is not a single boundary symbol "
             "— each INSTANTIATION is, under its own mangled name, compiled "
@@ -23773,9 +23798,9 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
     # with the caller-owned returned frame convention, provided the manifest
     # advertises it so importers can pass the trailing block.
     for fn in ordered:
-        # An overload was renamed to `<name>__ovN` above, so it no longer
-        # matches — which is what keeps a name that reflect *did* export from
-        # being emitted twice, once per definition. `emitted` states that as an
+        # A concrete overload has its own name by now and its own row in
+        # `exported`; an overloaded template was renamed `<name>__ovN` and
+        # matches none. `emitted` states "one row per name" as an
         # invariant rather than relying on the rename: two trie entries with
         # one symbol is not a de-duplication problem, it is a corrupt export
         # table that dyld resolves to whichever it finds first.
@@ -24515,10 +24540,21 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # binding the same local name is the collision the module-global check above
     # refuses for constants, and the alias case is the same fact at the callee.
     from formal.imports import module_statements as _module_statements
+    from formal.overloads import canonicalize_library
+    try:
+        statements = canonicalize_library(source_paths, statements,
+                                          module_prefixes, parse_module)
+    except CodegenError as e:
+        raise FormalBuildError(str(e))
     library_aliases: dict = {}
     for source_path in source_paths:
+        # The statements this library compiles when they were rewritten: a call
+        # to an imported overload names an import the source does not write
+        # (`overloads.rewrite_imported_calls`).
         for local, pair in _linked_import_aliases(
-                _module_statements(source_path), source_path, linked).items():
+                statements.get(source_path)
+                or _module_statements(source_path),
+                source_path, linked).items():
             library_aliases.setdefault(local, pair)
     # The declarations of the libraries THIS library links, for the same
     # reason the aliases above are handed over: a call from this library into
@@ -24655,23 +24691,16 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                 kind=slot.kind, is_dict=slot.is_dict, mutable=slot.mutable)
             library_slot_owners[name] = source_path
         for fn in functions:
-            # A repeated name is an OVERLOAD, not a collision — and Mojo
-            # overloads are ordinary (`def tile[...]` appears three times in
-            # std/algorithm/backend/tile.mojo alone). Refusing them was wrong
-            # twice over: the message named the same file on both sides, and
-            # doc/ABI.md already excludes an overloaded name from the export
-            # set precisely because no single symbol denotes it, so there is
-            # nothing to disambiguate at the boundary.
-            #
-            # Both definitions are still kept, because dropping the second
-            # would silently discard code. They are renamed apart because the
-            # codegen keeps ONE registry keyed by name (`self._functions`), so
-            # leaving them as-is would let the last definition displace the
-            # first with no diagnostic. The first keeps the source name, so a
-            # call in this module still resolves; a call that wanted the
-            # second overload resolves to the first, which is the documented
-            # limit of name-based dispatch here — and no importer can ask for
-            # the second by symbol, since the export set excludes it.
+            # A name still repeated here is an overloaded TEMPLATE (a concrete
+            # overload has its own name and its calls were selected by
+            # `overloads.canonicalize_library` above), or one name in two of
+            # the library's files. Neither has a boundary symbol under this
+            # name. Both definitions are kept, because dropping the second
+            # would silently discard code, and they are renamed apart because
+            # the codegen keeps ONE registry keyed by name (`self._functions`)
+            # and the last definition would displace the first with no
+            # diagnostic. The first keeps the source name, so an in-module call
+            # that names no instantiation still reaches it.
             n = seen.get(fn.name, 0)
             seen[fn.name] = n + 1
             if n:

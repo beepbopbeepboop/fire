@@ -2319,6 +2319,55 @@ def test_a_try_around_another_modules_raiser_is_refused(tmpdir, _):
               f"returns 1")
 
 
+# ── overloads: each has a symbol of its own, and the call selects one ────────
+#
+# CPython has no overloads, so the expected text is written out. Each overload
+# returns a number no other can produce from the same arguments.
+
+OVERLOAD_LIB = """\
+struct A:
+    var pad: Int
+    var src: Int
+
+struct B:
+    var src: Int
+    var pad: Int
+
+def zero() -> Int:
+    return 11
+
+def zero[T: Copyable](x: T) -> Int:
+    return 12
+
+def kind(x: Int) -> Int:
+    return 100 + x
+
+def kind(x: Float64) -> Int:
+    return 200
+
+def kind(x: Int, y: Int) -> Int:
+    return 300 + x + y
+
+def kind(x: String) -> Int:
+    return 400
+
+def pick(value: A) -> Int:
+    return value.src
+
+def pick(value: B) -> Int:
+    return value.src + 1000
+
+def dflt(a: Int, b: Int = 5) -> Int:
+    return a * b
+
+def dflt(s: String) -> Int:
+    return 77
+
+def inner() -> Int:
+    return kind(1) + kind(1, 2) + zero()
+"""
+
+
 def _overload_case(tmpdir, files, want):
     """Build and run `prog.mojo` on both architectures; its output is `want`."""
     for arch in ("arm64", "x86_64"):
@@ -2329,6 +2378,100 @@ def _overload_case(tmpdir, files, want):
         code, text = run(out)
         check((code, text) == (0, want),
               f"{arch}: exit {code}, printed {text!r}, expected {want!r}")
+
+
+def test_each_overload_is_reached_across_the_boundary(tmpdir, _):
+    """Overloads told apart by argument count, scalar type, struct type and a
+    default; called directly, through an `as`, and inside the library itself."""
+    _overload_case(tmpdir, {
+        "lib.mojo": OVERLOAD_LIB,
+        "prog.mojo": """\
+from lib import A, B, kind, pick, zero, inner, dflt as dd
+
+def through(v: Float64) -> Int:
+    return kind(v)
+
+def main() -> Int:
+    var a = A(7, 42)
+    var b = B(33, 2)
+    var f: Float64 = 2.5
+    printf("%d %d %d %d ", kind(1), kind(f), kind(1, 2), kind("s"))
+    printf("%d %d %d %d ", pick(a), pick(b), zero(), inner())
+    printf("%d %d %d", dd(3), dd("q"), through(1.5))
+    return 0
+"""}, "101 200 303 400 42 1033 11 415 15 77 200")
+
+
+def test_an_overload_is_reached_by_a_dotted_or_reexported_name(tmpdir, _):
+    _overload_case(tmpdir, {
+        "lib.mojo": OVERLOAD_LIB,
+        "pkg/__init__.mojo": "from .impl import kind\n",
+        "pkg/impl.mojo": "def kind(x: Int) -> Int:\n    return 1\n"
+                         "def kind(x: String) -> Int:\n    return 2\n",
+        "prog.mojo": """\
+import lib
+import lib as L
+from pkg import kind
+
+def main() -> Int:
+    printf("%d %d %d %d", lib.kind(4), L.kind(1, 2), kind(4), kind("x"))
+    return 0
+"""}, "104 303 1 2")
+
+
+def test_a_concrete_overload_beside_a_template(tmpdir, _):
+    """`f(x: Int)` beside `f[T](…)`: the concrete one is a boundary symbol, an
+    instantiation of the other is another, and neither takes the other's call —
+    in the program or inside an instantiated body of the library."""
+    _overload_case(tmpdir, {
+        "lib.mojo": """\
+def w(x: Int) -> Int:
+    return x + 1
+
+def w[T: Copyable](x: T, y: Int) -> Int:
+    return 10 + y
+
+def nested[T: Copyable](x: T) -> Int:
+    return w(5) * 1000
+""",
+        "prog.mojo": """\
+from lib import w, nested
+
+def main() -> Int:
+    printf("%d %d %d", w(4), w[Int](4, 6), nested[Int](3))
+    return 0
+"""}, "5 16 6000")
+
+
+def test_two_modules_overload_one_name(tmpdir, _):
+    """Two libraries overloading `f` alike differ only in the module prefix, so
+    each call has to be bound through the module it was imported from."""
+    def lib(n):
+        return (f"def f(x: Int) -> Int:\n    return {n}000 + x\n"
+                f"def f(x: String) -> Int:\n    return {n}\n")
+    _overload_case(tmpdir, {
+        "pk/__init__.mojo": "from .c import both, s\n",
+        "pk/a.mojo": lib(1),
+        "pk/b.mojo": lib(2),
+        "pk/c.mojo": """\
+from .b import f
+from .a import f as g
+
+def both(x: Int) -> Int:
+    return f(x) * 10000 + g(x)
+
+def s() -> Int:
+    return f("a") * 10 + g("b")
+""",
+        "prog.mojo": """\
+from pk import both, s
+from pk.a import f as fa
+from pk.b import f as fb
+
+def main() -> Int:
+    printf("%d %d %d %d", both(1), s(), fa(1), fb(1))
+    return 0
+"""}, "20011001 21 1001 2001")
 
 
 def test_a_relative_import_binds_through_its_own_module(tmpdir, _):
@@ -2352,9 +2495,72 @@ def test_a_relative_import_binds_through_its_own_module(tmpdir, _):
                      "    return 0\n"}, "20011001")
 
 
+#: (what is wrong with the call, library, program, words of the refusal)
+OVERLOAD_REFUSALS = [
+    ("an argument of undeclared type fits several overloads", OVERLOAD_LIB,
+     "from lib import kind\n\n"
+     "def f(x) -> Int:\n    return kind(x)\n\n"
+     "def main() -> Int:\n    return f(3)\n",
+     "overloads fit this call and the types of its arguments do not single "
+     "one out"),
+    ("no overload takes three arguments", OVERLOAD_LIB,
+     "from lib import kind\n\n"
+     "def main() -> Int:\n    return kind(1, 2, 3)\n",
+     "no overload takes the arguments this call passes"),
+    ("the program's own struct is not the library's of that name",
+     OVERLOAD_LIB,
+     "from lib import pick\n\n"
+     "struct A:\n    var pad: Int\n    var src: Int\n\n"
+     "def main() -> Int:\n    var a = A(1, 2)\n    return pick(a)\n",
+     "pick is compiled into another module"),
+    ("two overloads with one C signature have one symbol between them",
+     "def f(x: Int) -> Int:\n    return 1\n\n"
+     "def f(x: Int64) -> Int:\n    return 2\n\n"
+     "def other() -> Int:\n    return 3\n",
+     "from lib import f\n\n"
+     "def main() -> Int:\n    var x: Int = 3\n    return f(x)\n",
+     "has no symbol of its own"),
+    ("the call means the second template and the first would run",
+     "def gg[T: Copyable](x: T, y: Int) -> Int:\n    return 1\n\n"
+     "def gg[T: Copyable](x: T, y: String) -> Int:\n    return 2\n",
+     "from lib import gg\n\n"
+     "def main() -> Int:\n    return gg[Int](4, \"s\")\n",
+     "is an overloaded template"),
+    ("a library's own call to its overloads is a guess",
+     "def k(x: Int) -> Int:\n    return 1\n\n"
+     "def k(x: Float64) -> Int:\n    return 2\n\n"
+     "def go(x) -> Int:\n    return k(x)\n",
+     "from lib import go\n\n"
+     "def main() -> Int:\n    return go(3)\n",
+     "is overloaded in this module and this call does not select one"),
+]
+
+
+def test_a_call_that_selects_no_one_overload_is_refused(tmpdir, _):
+    for i, (what, lib, prog, words) in enumerate(OVERLOAD_REFUSALS):
+        fresh_cas()
+        root = os.path.join(tmpdir, str(i))
+        write_tree(root, {"lib.mojo": lib, "prog.mojo": prog})
+        result, _out = build(root, "prog.aout", expect_ok=False)
+        try:
+            refuses(result, words)
+        except Exception as e:
+            raise type(e)(f"{what}: {e}") from None
+
+
 TESTS = [
+    ("each overload is reached across the boundary",
+     test_each_overload_is_reached_across_the_boundary),
+    ("an overload is reached by a dotted or re-exported name",
+     test_an_overload_is_reached_by_a_dotted_or_reexported_name),
+    ("a concrete overload beside a template of its name",
+     test_a_concrete_overload_beside_a_template),
+    ("two modules overload one name",
+     test_two_modules_overload_one_name),
     ("a relative import binds through its own module",
      test_a_relative_import_binds_through_its_own_module),
+    ("a call that selects no one overload is refused",
+     test_a_call_that_selects_no_one_overload_is_refused),
     ("a bracket VALUE parameter is read by its own declaration",
      test_a_bracket_value_parameter_is_read_by_its_declaration),
     ("a module's own folded and slot stores cross the boundary",
