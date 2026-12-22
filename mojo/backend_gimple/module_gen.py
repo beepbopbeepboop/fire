@@ -180,7 +180,7 @@ _NON_FORWARDING_BUILTINS = frozenset((
     'isinstance', 'issubclass', 'type', 'id', 'hasattr', 'getattr', 'callable',
     'len', 'repr', 'str', 'bool', 'print'))
 
-def _gmi_literal_ctype(node):
+def _gmi_literal_ctype(node, float_scalar: bool = False):
     """The ctype of an UNAMBIGUOUS container/string literal, else None.
 
     "Unambiguous" is the whole point. A string literal is never a list and a
@@ -188,7 +188,15 @@ def _gmi_literal_ctype(node):
     the callee's parameter really is. Anything whose ctype depends on context
     (an identifier, an arithmetic expression, a call result) returns None
     rather than guessing.
+
+    `float_scalar=True` also answers `double` for a bare float literal, which
+    is just as unambiguous. It is opt-in because only the cross-module scalar
+    hint channel (`_xg_record_scalar_args`) wants it; the other callers feed
+    str-vs-container settling and forwarding contracts that have no use for a
+    scalar answer, and a `double` there would be a new, unvetted hint.
     """
+    if float_scalar and isinstance(node, FloatLiteral):
+        return 'double'
     if isinstance(node, (gimple_ctypes.StringLiteral,
                         gimple_ctypes.TstringLiteral)):
         # A BYTES literal is a `StringLiteral` too (`is_bytes` is the only
@@ -225,7 +233,8 @@ def _gmi_literal_ctype(node):
     return None
 
 
-def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict):
+def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict,
+                           float_scalar: bool = False):
     """The unambiguous ctype a call ARGUMENT passes, else None.
 
     A literal argument answers for itself. An IDENTIFIER answers only when its
@@ -233,12 +242,14 @@ def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict):
     receives that literal's value, so its parameter follows the literal just
     as it does for `f("r")`. `enc_idx` is the call's enclosing scope census
     (`scope_index`, empty at module scope) and `mod_index` the module-wide
-    census (`binding_index`).
+    census (`binding_index`). `float_scalar` is passed through to
+    `_gmi_literal_ctype` (see there).
     """
     if isinstance(arg, gimple_ctypes.IdentExpr):
         return _gmi_literal_ctype(
-            _gmi_unique_literal_value(arg.name, enc_idx, mod_index))
-    return _gmi_literal_ctype(arg)
+            _gmi_unique_literal_value(arg.name, enc_idx, mod_index),
+            float_scalar)
+    return _gmi_literal_ctype(arg, float_scalar)
 
 
 def _gmi_iter_calls(stmts: list, _seen=None) -> list:
@@ -14131,9 +14142,14 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 counts when its one binding in scope is a literal
                 (`_gmi_arg_literal_ctype`). A parameter whose call sites
                 disagree records None, and the merge below then leaves it at
-                the body-derived type."""
+                the body-derived type. A STATIC `*` spread contributes its
+                elements (`g(*[1.5, 2.5])` is `g(1.5, 2.5)`); a runtime-arity
+                spread ends the walk, since no later position is known."""
+                _xargs = expand_static_star_call_args(_xargs)
                 for _xi, _xa in enumerate(_xargs):
                     if _xi >= len(_xpnames):
+                        break
+                    if isinstance(_xa, UnaryOp) and _as_str(_xa.op) == '*':
                         break
                     _xenc_idx: dict = {}
                     # isinstance, not `is not None`: the enclosing def arrives through a
@@ -14144,7 +14160,8 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                         if _xek not in _xg_enc_index:
                             _xg_enc_index[_xek] = _gmi_scope_index(_xenc)
                         _xenc_idx = _as_dict(_xg_enc_index[_xek])
-                    _xct = _gmi_arg_literal_ctype(_xa, _xenc_idx, _xg_bind_index)
+                    _xct = _gmi_arg_literal_ctype(_xa, _xenc_idx, _xg_bind_index,
+                                                  float_scalar=True)
                     if not _xct or not _xpnames[_xi]:
                         continue
                     _xs_map = self._xmod_gen_param_hints.setdefault(_xkey, {})
@@ -14152,6 +14169,114 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                         _xs_map[_xpnames[_xi]] = None
                     else:
                         _xs_map[_xpnames[_xi]] = _xct
+
+            def _xg_record_method_args(_xrecv, _xmethod, _xargs, _xenc):
+                """Record the unanimous literal SCALAR ctype of each argument
+                of a `receiver.method(...)` call whose receiver is bound, in
+                the call's OWN enclosing function scope, by exactly one
+                constructor call of an imported struct (`o = A()` with
+                `from xdefn import A`, or `o = xdefn.A()`).
+
+                The cross-module twin of Pass 1.3e's method contract
+                (`_collect_method_scalar_obs`): the key is the definer's own
+                `<Struct>_<method>` registration key, so
+                `_gmp_apply_xmod_param_hints` lands the hint in
+                `_inferred_param_types['<Struct>_<method>']` — the exact slot
+                Pass 1.3e would fill if these call sites lived in the struct's
+                own module — and the defining temp_gen's registration loop and
+                definition then emit the refined parameter types. Without it
+                an imported unannotated method kept the int64_t default and
+                `o.m(1.5, 2.5)` truncated to 3 where CPython prints 4.0 (the
+                imported-method facet of the imported-float-param-evidence
+                bug, fixed 2026-12-22).
+
+                Narrow on purpose, mirroring Pass 1.3e's receiver resolution
+                and the single-binder census (`literal_bindings` — the same
+                one `_gmi_arg_literal_ctype` reads, queried with an EMPTY
+                module-wide census so only the enclosing function's OWN scope
+                answers): a receiver with more than one binder, a parameter,
+                a module-scope-only binding (Pass 1.3e has no `<toplevel>`
+                var types either, so a hint here would refine the definition
+                while the call sites kept the word), a same-module struct or
+                an unresolvable receiver contributes NOTHING. An overloaded
+                method name contributes nothing too — which overload's
+                parameter list the call maps onto is not knowable here."""
+                if not isinstance(_xenc, FunctionDef):
+                    return
+                _xmethod = _as_str(_xmethod)
+                _xek = id(_xenc)
+                if _xek not in _xg_enc_index:
+                    _xg_enc_index[_xek] = _gmi_scope_index(_xenc)
+                _xenc_idx = _as_dict(_xg_enc_index[_xek])
+                # The receiver's ONE binder in the enclosing scope must be
+                # `o = <ctor>` / `var o = <ctor>`; the census answers None
+                # for a parameter, a second binder, a global/nonlocal, ...
+                _xval = _gmi_unique_literal_value(_as_str(_xrecv),
+                                                  _xenc_idx, {})
+                if not isinstance(_xval, CallExpr):
+                    return
+                # The constructor must name a struct of ANOTHER module: a
+                # from-import binding, or a plain/submodule import member.
+                # A locally-defined class is not in `_xg_alias_mod`, so it
+                # falls through (Pass 1.3e handles same-module receivers).
+                _xcfn = _xval.func
+                _xmod = None
+                _xstruct = None
+                if isinstance(_xcfn, gimple_ctypes.IdentExpr):
+                    _xcn = _as_str(_xcfn.name)
+                    if _xcn in _xg_alias_mod:
+                        _xmod = _xg_alias_mod.get(_xcn)
+                        _xstruct = _as_str(_xg_alias_orig.get(_xcn))
+                elif isinstance(_xcfn, gimple_ctypes.MemberExpr) \
+                        and isinstance(_xcfn.obj, gimple_ctypes.IdentExpr):
+                    _xbn = _as_str(_xcfn.obj.name)
+                    if _xg_plain_import_mod.get(_xbn):
+                        _xmod = _xg_plain_import_mod.get(_xbn)
+                        _xstruct = _as_str(_xcfn.member)
+                    else:
+                        _xbm = _xg_module_binding.get(_xbn)
+                        if _xbm:
+                            _xmod = gimple_ctypes._join_import_member(
+                                _xbm, _xbn)
+                            _xstruct = _as_str(_xcfn.member)
+                if not _xmod or not _xstruct:
+                    return
+                # The struct's method must exist in that module's own source
+                # (parsed the same way `_xg_top_fn` parses it) and be
+                # UNAMBIGUOUS — an overload set's parameter list is not
+                # knowable here, so it hints nothing.
+                _xmeth = None
+                _xnmeth = 0
+                for _xs in _xg_parse_mod(_xmod):
+                    if isinstance(_xs, StructDef) \
+                            and _as_str(_xs.name) == _xstruct:
+                        for _xmn in _xs.methods:
+                            _xmn = _as_funcdef_node(_xmn)
+                            if _as_str(_xmn.name) == _xmethod:
+                                _xnmeth += 1
+                                _xmeth = _xmn
+                if _xnmeth != 1 or _xmeth is None:
+                    return
+                # Parameter names EXCLUDING the receiver, exactly Pass 1.3e's
+                # filter (a @classmethods `cls` binds like `self`; `*args` /
+                # `**kwargs` take no positional slot the call maps onto).
+                _xmeth_is_cls = 'classmethod' in (
+                    getattr(_xmeth, 'decorators', None) or [])
+                _xpnames: list = []
+                for _xp, _xt in (_xmeth.params or []):
+                    if (_xp != 'self'
+                            and not (_xmeth_is_cls and _xp == 'cls')
+                            and not _xp.startswith('*')):
+                        _xpnames.append(_xp)
+                if not _xpnames:
+                    return
+                # Composite "<qualifier>::<Struct>_<method>" key — the same
+                # string convention as the free-function keys above, and the
+                # definer's own registration key (`_gen_struct_method`'s
+                # `method_full_name`).
+                _xkey = (_xmod.replace('.', '_').replace('-', '_')
+                         + '::' + _xstruct + '_' + _as_str(_xmethod))
+                _xg_record_scalar_args(_xkey, _xpnames, _xargs, _xenc)
 
             def _xg_record_hint(_xkey, _xpname, _xct):
                 """Record one list-elem contract into _xmod_gen_elem_hints;
@@ -14268,6 +14393,15 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     else:
                         _xg_bmod = _xg_module_binding.get(_xg_bname)
                         if not _xg_bmod:
+                            # Not a module binding: a METHOD call on a
+                            # locally-bound receiver (`o.m(...)` with
+                            # `o = A()`). The cross-module method facet of
+                            # the scalar-hint channel — see
+                            # `_xg_record_method_args`.
+                            _xg_record_method_args(_xg_call.func.obj.name,
+                                                   _xg_call.func.member,
+                                                   _xg_call.args,
+                                                   _xg_enclosing)
                             continue
                         # The binding names a SUBMODULE FILE: its own compiled
                         # module_name is the member-path join of the FROM-IMPORT
@@ -26457,8 +26591,18 @@ def gen_module_impl(self, stmts: list):
                         pnames.append(_pn)
                 # A statically sized `*` spread is positional: its ELEMENTS
                 # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
+                # A runtime-arity spread ends the walk — no later position
+                # is known past it, the same rule the cross-module recorder
+                # uses (see `_xg_record_scalar_args` and
+                # test_gir_spread_static_literal_args's docstring). Without
+                # the expansion `o.m(*[1.5, 2.5])` classified the spread
+                # NODE, which has no scalar answer, and an unannotated
+                # parameter kept the int64_t default where the ordinary
+                # spelling refines double (`3` where CPython prints `4.0`).
                 for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
+                        break
+                    if isinstance(a, UnaryOp) and _as_str(a.op) == '*':
                         break
                     st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
                                           prefer_refined_param=True)
@@ -26782,6 +26926,30 @@ def gen_module_impl(self, stmts: list):
                                 finally:
                                     self._tsolve_param_struct = ''
                     self.func_param_types[method_full_name] = param_ctypes
+                # Keep the module-qualified mirror in step with the bare
+                # key's final value: `_struct_method_csym` setdefault-copied
+                # the bare entry into `<qualifier>_<bare>` the first time any
+                # call site composed the symbol — often before this loop
+                # refined it — and every post-definition reader
+                # (`_emit_call`'s argument coercion, the forward declaration,
+                # the .cpp emitter) keys by the QUALIFIED symbol. Without
+                # this sync an imported method's call sites convert their
+                # arguments against the stale word while the definer emits
+                # the refined one (the imported-method facet of the imported-
+                # float-param-evidence bug, fixed 2026-12-22: `o.m(1.5, 2.5)`
+                # cast its literals to int64 at the call against a `double`
+                # definition). The mirror only
+                # ever held a COPY of the bare key (nothing else writes a
+                # method's qualified fpt slot), so re-converging it here
+                # cannot lose information — it can only remove the
+                # staleness. Reading the bare key back covers the vararg
+                # branch's sentinel form too.
+                _xq_sync = funcs_shared._struct_method_qualifier(
+                    self, _as_str(s.name))
+                if _xq_sync and method_full_name in self.func_param_types:
+                    self.func_param_types[
+                        f"{_xq_sync}_{method_full_name}"] = (
+                        self.func_param_types[method_full_name])
                 # Struct-METHOD parameter defaults, keyed by the same bare
                 # mangled name func_param_types just used — the coroutine-
                 # body (.cpp) emitter's own `self.<method>(...)`/`cls.<method>(
