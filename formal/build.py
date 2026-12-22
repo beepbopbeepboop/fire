@@ -45,6 +45,7 @@ from formal.macho_linker import (EXTERN_ENTRYOFF, EXTERN_GLOBALS_ENTRYOFF,
 from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
+from formal import optional_cells as OC
 
 
 class FormalBuildError(Exception):
@@ -10612,11 +10613,15 @@ def substitute_none_into_an_imported_optional(functions, link_line,
     # two call sites of one export must not be able to disagree about its
     # parameter's type.
     params_of: dict = {}
+    returns_of: dict = {}
     for symbol, fdef in (declarations or {}).items():
         anns = M.imported_optional_param_annotations(fdef)
+        if M.optional_cell_payload(M.optional_payload_annotation(
+                getattr(fdef, "return_type", None))):
+            returns_of[symbol] = fdef
         if anns:
             params_of[symbol] = anns
-    if not params_of:
+    if not params_of and not returns_of:
         return 0
     done = 0
     for fn in functions:
@@ -10627,7 +10632,10 @@ def substitute_none_into_an_imported_optional(functions, link_line,
             if name is None:
                 continue
             entry = M.dylib_export_lookup(by_name, by_module, name, forwarded)
-            anns = params_of.get((entry or {}).get("symbol"))
+            symbol = (entry or {}).get("symbol")
+            anns = params_of.get(symbol)
+            OC.check_boundary_call(node, returns_of.get(symbol), anns or {},
+                                   name)
             if not anns:
                 continue
             for i, arg in enumerate(node.args or []):
@@ -19279,7 +19287,7 @@ def _replace_none_with_niche(parent, old, annotation, structs_by_name):
     payload = M.optional_payload_annotation(annotation)
     if payload is None:
         return
-    word, why = M.optional_none_word(payload, structs_by_name)
+    word, why = M.optional_empty_word(payload, structs_by_name)
     if word is None:
         raise CodegenError(why)
     line = getattr(old, "line", 0)
@@ -19960,6 +19968,10 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                + list(extra_structs or [])):
         if st.name not in seen_struct:
             seen_struct.add(st.name)
+            # An imported declaration is one memoised parse shared by every
+            # build in the process, and `OC.lower` rewrites constructors.
+            if not any(st is s for s in stmts) and OC.struct_mentions_cell(st):
+                st = copy.deepcopy(st)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
     # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
@@ -20268,6 +20280,16 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # is what keeps dropping `OptionalReg` out of `model.OPTIONAL_TYPE_NAMES`
     # from turning into a silent `== 0` fold.
     refuse_optional_reg_annotations(functions, structs_by_name)
+    # An `Optional` whose payload fills the word is a reference to a cell, and
+    # its conversions are made here: every type is still where the source put
+    # it, and one rewrite serves both backends.
+    imported = extra_functions
+    if imported is None and source_path:
+        from formal.imports import imported_function_defs
+        imported = imported_function_defs(source_path, stmts)
+    functions = functions + OC.lower(
+        functions, structs_by_name, method_owners, stmts, imported,
+        _import_module_bindings(stmts), extra_module_functions, as_dylib)
     # …and the half of the `None` question that ANSWERS rather than refuses,
     # asked at the same point for the same reason. `refuse_none_comparisons`
     # above protects the comparison whose operand's type nothing states;

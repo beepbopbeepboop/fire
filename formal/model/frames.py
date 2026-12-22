@@ -1339,6 +1339,41 @@ def optional_no_niche_refusal(payload: str, extra: str = None) -> str:
         f"payload type including this one")
 
 
+def optional_cell_payload(payload):
+    """`payload` when an `Optional` of it is held as a CELL, else None.
+
+    The complement of `optional_none_word`'s scalar row: a scalar as wide as the
+    word leaves nothing to spell `None` with, so its `Optional` is a reference —
+    0, or the address of an immutable cell holding the value. The conversions
+    are `formal/optional_cells.py`'s, made in the AST both backends compile."""
+    text = _strip_type_decorations(payload.strip(), None) \
+        if isinstance(payload, str) and payload.strip() else None
+    width = SCALAR_TYPE_WIDTHS.get(text, (0,))[0]
+    return text if width == 64 else None
+
+
+#: What `formal/optional_cells.py`'s conversion functions are named with.
+OPTIONAL_CELL_PREFIX = "_fire_optional_"
+
+
+def is_optional_cell_call(node) -> bool:
+    """Whether `node` is a conversion `formal/optional_cells.py` inserted."""
+    return (isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr)
+            and node.func.name.startswith(OPTIONAL_CELL_PREFIX))
+
+
+def optional_empty_word(payload, decls: dict = None):
+    """`(word, None)` for `None` in an `Optional[payload]`, or `(None, why)`.
+
+    What a test for `None` compares with, whichever of the two representations
+    the payload has. A reader of the PAYLOAD asks `optional_none_word`, which
+    has no answer for a cell: that word is an address, not the value."""
+    if optional_cell_payload(payload) is not None and not (
+            decls is not None and structs_declared(payload.strip(), decls)):
+        return (NONE_WORD, None)
+    return optional_none_word(payload, decls)
+
+
 def optional_unwrap_lowering(method, annotation, decls: dict = None):
     """`(how, niche_word)` for an Optional method call, or `(None, why)` to refuse.
 
@@ -1536,7 +1571,7 @@ def optional_field_none_word(struct_def, name, decls: dict = None):
     payload = optional_payload_annotation(ann)
     if payload is None:
         return None
-    word, _why = optional_none_word(payload, decls)
+    word, _why = optional_empty_word(payload, decls)
     return word
 
 

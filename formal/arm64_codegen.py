@@ -11946,7 +11946,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         ann = self._optional_receiver_annotation(expr)
         payload = M.optional_payload_annotation(ann)
         if payload is not None:
-            niche, why = M.optional_none_word(payload, self._structs)
+            niche, why = M.optional_empty_word(payload, self._structs)
             if niche is None:
                 raise CodegenError(why)
             self._emit_mov_imm("X2", niche)
