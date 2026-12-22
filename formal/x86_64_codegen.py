@@ -15426,7 +15426,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             # time execution reaches here, so `is_extern_call` False is the
             # statement that the bracket is a specialization's comptime
             # parameters rather than a C symbol and a return type.
-            raise CodegenError(M.specialization_call_refusal(name))
+            raise CodegenError(M.bracketed_callee_refusal(e.func, name))
         # A comptime SPECIALIZATION: `f[a, b](x, y)` passes the bracket
         # expressions AHEAD of the call-time arguments, because both backends'
         # callee prologues read the shared `model.incoming_args`, which puts the

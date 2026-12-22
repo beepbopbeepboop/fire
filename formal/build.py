@@ -14973,8 +14973,8 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     reason: one allow-list, so the rewrite and the instruction that consumes it
     cannot come to disagree about what "pure" is.
 
-    **AND AT LEAST ONE OPERAND MUST BE AN INTEGER LITERAL, which is what keeps
-    a container out of the comparison.** Purity is not enough, and the reason is
+    **AND AT LEAST ONE OPERAND MUST BE ESTABLISHED AS A NUMBER, which is what
+    keeps a container out of the comparison.** Purity is not enough, and the reason is
     a measured wrong answer rather than a caution: a name is a word here, a
     container is a frame-allocated blob whose value is its ADDRESS, and the
     comparison this rewrite introduces is an integer comparison of whatever the
@@ -14984,15 +14984,14 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     `[3, 4]` is the later block. **That is the same wrong answer `b > a` on two
     blobs gave before `model.container_relational_refusal` refused it, and this
     rewrite could have reached it through a second door**, which is why the guard
-    is here and not only there. An integer literal on one
-    side closes the hole from the only direction available to a pass that cannot
-    classify names: CPython itself raises `TypeError` for `list > 0` and for
-    `list > list`, so a program in which one side is a literal and the other is a
-    container is not a correct program, and nothing that IS correct is refused
-    for want of this guard. It is also the shape the corpus writes: the one
-    two-argument `max` in the 768-file sweep scope is
-    `for i in range(max(rank - 2, 0))`, and a name beside a number is what a
-    clamp is spelled as.
+    is here and not only there. One number is enough: CPython itself raises
+    `TypeError` for `list > 0`, so a program in which one side is a number and
+    the other is a container is not a correct program. `_is_number_operand` is
+    the reader: an integer literal, a name declared or only ever bound as an
+    integer, `len(...)`, and arithmetic over those. The corpus writes both
+    `max(rank - 2, 0)` and `min(input_simd_width, input_bytes_len -
+    input_index)` (`std/base64/_b64encode.mojo`), whose evidence is
+    `var input_bytes_len = len(input_bytes)`.
 
     **AND THE MODULE BODY IS REWRITTEN LIKE ANY OTHER FUNCTION BODY, which
     corrects a fence that was standing on a measurement that never happened.**
@@ -15025,7 +15024,7 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     mean one thing at every position it can be written, which is the same
     "one rule, not two" argument `module_slot_for` is shared for. The guards
     above are unaffected by position and still refuse what they must: two
-    containers still hit the integer-literal guard, and a container beside a
+    containers still hit the number guard, and a container beside a
     literal is still refused by the relational comparison.
 
     **Two or more POSITIONAL arguments and no keyword**, which is the rest of
@@ -15057,6 +15056,44 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     return done
 
 
+def _is_number_operand(fn, e, len_is_builtin: bool, seen=()) -> bool:
+    """True when `e` cannot hold a container: it is a number by a literal, a
+    declaration, or every binding `fn` gives it.
+
+    An unestablished operand of `+`, `-` or `//` does not matter when the other
+    one is a number, because a number beside a container is a `TypeError` for
+    all three. It does for `*` (`2 * [1]` is a list) and for `%` (`"%d" % 2` is
+    a string)."""
+    if isinstance(e, F.IntLiteral):
+        return True
+    if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
+        return _is_number_operand(fn, e.operand, len_is_builtin, seen)
+    if isinstance(e, F.BinaryOp) and e.op in ("+", "-", "//", "*", "%"):
+        sides = [_is_number_operand(fn, side, len_is_builtin, seen)
+                 for side in (e.left, e.right)]
+        return any(sides) if e.op in ("+", "-", "//") else all(sides)
+    if isinstance(e, F.CallExpr):
+        return (len_is_builtin and isinstance(e.func, F.IdentExpr)
+                and e.func.name == "len" and len(e.args) == 1
+                and not e.kwargs)
+    if not isinstance(e, F.IdentExpr) or e.name in seen:
+        return False
+    declared = _declared_annotations(fn).get(e.name)
+    if declared is not None:
+        return M.annotation_base_name(declared) in M.INT_TYPE_CTORS
+    # `n *= x` can make a list of a number's name, which `+=`, `-=` and `//=`
+    # cannot.
+    if any(isinstance(node, F.AugAssignStmt)
+           and node.op not in ("+=", "-=", "//=")
+           and _mentions_name(node.target, e.name)
+           for node in M.iter_nodes(getattr(fn, "body", None) or [])):
+        return False
+    values = _only_plain_bindings(fn, e.name)
+    return bool(values) and all(
+        _is_number_operand(fn, v, len_is_builtin, seen + (e.name,))
+        for v in values)
+
+
 def _extremum_replacement(node, fn, at_module: set, compiled: set):
     """The `T.TernaryExpr` this call becomes, or None to leave it alone.
 
@@ -15081,7 +15118,9 @@ def _extremum_replacement(node, fn, at_module: set, compiled: set):
         return None
     if not all(M.is_pure_expression(a) for a in node.args):
         return None
-    if not any(isinstance(a, F.IntLiteral) for a in node.args):
+    len_is_builtin = "len" not in compiled and "len" not in at_module \
+        and not M.callee_is_a_bound_value(fn, "len")
+    if not any(_is_number_operand(fn, a, len_is_builtin) for a in node.args):
         return None
     acc = node.args[0]
     for nxt in node.args[1:]:
@@ -15536,6 +15575,193 @@ def _lower_dialect_casts(functions: list, structs_by_name: dict = None) -> int:
         done += count[0]
     return done
 
+
+
+#: The `DType` members `.cast` can name here, and the conversion each one is.
+_CAST_CONSTRUCTORS = {name.lower(): name for name in M.INT_TYPE_CTORS
+                      if name[-1].isdigit()}
+_CAST_CONSTRUCTORS["float64"] = "Float64"
+
+#: Annotations that declare ONE scalar in a word, by the conversion that makes
+#: one. `SIMD[...]` is not here: it declares lanes.
+_SCALAR_ANNOTATIONS = {**{name: name for name in M.INT_TYPE_CTORS
+                          if name != "int"},
+                       "UInt": "UInt64", "Byte": "UInt8",
+                       "Float64": "Float64"}
+
+#: One-parameter sequences whose subscript is an element.
+_SCALAR_SEQUENCES = frozenset({
+    "List", "Span", "ImmSpan", "MutSpan", "Array", "InlineArray"})
+
+
+def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
+    """Rewrite `x.cast[.D]()` over a scalar to the conversion it is.
+
+    Returns the number of sites rewritten.
+
+    `Scalar[D]` is `SIMD[D, 1]`, so std spells an integer conversion as a
+    method: `data[i].cast[.uint64]()` in `std/hashlib/_fnv1a.mojo`. The bracket
+    is a compile-time `DType` and the receiver is a value, so this is not a
+    template reached through a module, which is what the bracketed-callee scan
+    took it for. On one lane `cast` is `UInt64(x)`: the same truncation and
+    the same extension by the source's sign, both already lowered.
+
+    The receiver has to be SHOWN to be one scalar (`_scalar_type_of`). A cast of
+    a wider vector converts every lane, and a struct may declare a `cast` of its
+    own; neither is this conversion, and both keep the refusal."""
+    fields = _unit_field_annotations(structs_by_name)
+    done = 0
+    for fn in functions:
+        body = getattr(fn, "body", None)
+        if not isinstance(body, list):
+            continue
+        count = [0]
+        _rewrite_dialect_in(
+            body, lambda node: _scalar_cast_replacement(node, fn, fields),
+            count)
+        done += count[0]
+    return done
+
+
+def _cast_constructor(func) -> str | None:
+    """The conversion `<expr>.cast[.D]` names, or None for anything else."""
+    if not isinstance(func, F.SubscriptExpr) or getattr(func, "attrs", None) \
+            or not isinstance(func.obj, F.MemberExpr) \
+            or func.obj.member != "cast":
+        return None
+    index = func.index
+    if isinstance(index, F.DottedLiteral):
+        return _CAST_CONSTRUCTORS.get(index.path)
+    if isinstance(index, F.MemberExpr) and isinstance(index.obj, F.IdentExpr) \
+            and index.obj.name == "DType":
+        return _CAST_CONSTRUCTORS.get(index.member)
+    return None
+
+
+def _scalar_cast_replacement(node, fn, fields: dict):
+    """The conversion call `node` becomes, or None to leave it alone."""
+    if not isinstance(node, F.CallExpr) or node.args or node.kwargs:
+        return None
+    ctor = _cast_constructor(node.func)
+    if ctor is None or _scalar_type_of(fn, node.func.obj.obj, fields) is None:
+        return None
+    return F.CallExpr(
+        func=F.IdentExpr(name=ctor, line=node.line, col=node.col),
+        args=[node.func.obj.obj], kwargs=[], line=node.line, col=node.col)
+
+
+def _scalar_annotation(ann) -> str | None:
+    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
+    base = M.annotation_base_name(ann)
+    if base == "Scalar":
+        args = M._split_type_args(ann)
+        name = args[0].strip().removeprefix("DType").lstrip(".") \
+            if len(args) == 1 else ""
+        return _CAST_CONSTRUCTORS.get(name)
+    return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
+
+
+def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
+    """The scalar type `e` is shown to hold, or None.
+
+    Evidence is a declaration, a conversion call, or arithmetic over those. A
+    name with no declaration is read through its bindings, which must agree."""
+    if isinstance(e, F.IdentExpr):
+        ann = _declared_annotations(fn).get(e.name)
+        if isinstance(ann, str):
+            return _scalar_annotation(ann)
+        if e.name in seen:
+            return None
+        values = _only_plain_bindings(fn, e.name)
+        kinds = {_scalar_type_of(fn, v, fields, seen + (e.name,))
+                 for v in values or ()}
+        return kinds.pop() if len(kinds) == 1 else None
+    if isinstance(e, F.MemberExpr):
+        ann = fields.get(e.member) if isinstance(e.obj, F.IdentExpr) \
+            and e.obj.name == "self" else None
+        return _scalar_annotation(ann) if isinstance(ann, str) else None
+    if isinstance(e, F.SubscriptExpr):
+        if not isinstance(e.obj, F.IdentExpr) \
+                or isinstance(e.index, (F.SliceExpr, F.TupleExpr)):
+            return None
+        ann = _declared_annotations(fn).get(e.obj.name)
+        if not isinstance(ann, str) \
+                or M.annotation_base_name(ann) not in _SCALAR_SEQUENCES:
+            return None
+        args = M._split_type_args(ann)
+        return _scalar_annotation(args[0]) if args else None
+    if isinstance(e, F.CallExpr):
+        ctor = _cast_constructor(e.func)
+        if ctor is not None and not e.args and not e.kwargs:
+            return ctor if _scalar_type_of(
+                fn, e.func.obj.obj, fields, seen) else None
+        if isinstance(e.func, F.IdentExpr) and len(e.args) == 1 \
+                and not e.kwargs:
+            return _SCALAR_ANNOTATIONS.get(e.func.name)
+        return None
+    if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
+        return _scalar_type_of(fn, e.operand, fields, seen)
+    if isinstance(e, F.BinaryOp) and e.op in (
+            "+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>"):
+        # A literal takes the other side's type.
+        kinds = {_scalar_type_of(fn, side, fields, seen)
+                 for side in (e.left, e.right)
+                 if not isinstance(side, F.IntLiteral)}
+        return kinds.pop() if len(kinds) == 1 else None
+    return None
+
+
+def _only_plain_bindings(fn, name: str) -> list | None:
+    """The values `name` is bound to in `fn`, or None when it is a parameter,
+    is never bound, or is bound some way other than `name = value`."""
+    if any(isinstance(p, (tuple, list)) and p and isinstance(p[0], str)
+           and p[0].lstrip("*") == name
+           for p in (getattr(fn, "params", None) or [])):
+        return None
+    values = []
+    for node in M.iter_nodes(getattr(fn, "body", None) or []):
+        if isinstance(node, F.VarDecl):
+            bound = {node.name}
+        elif isinstance(node, (F.AssignStmt, F.ComptimeVarStmt)):
+            target = node.target
+            if isinstance(target, F.IdentExpr):
+                bound = {target.name}
+            elif isinstance(target, str):
+                bound = {target}
+            elif isinstance(target, (F.TupleExpr, F.ListExpr)) \
+                    and _mentions_name(target, name):
+                return None
+            else:
+                continue
+        elif isinstance(node, (F.ForStmt, F.ComptimeForStmt)):
+            if node.target == name or _mentions_name(node.target, name):
+                return None
+            continue
+        elif isinstance(node, F.MultiAssignStmt):
+            if any(_mentions_name(t, name) for t in node.targets):
+                return None
+            continue
+        elif isinstance(node, (F.WalrusExpr, F.ExceptHandler)):
+            if node.name == name:
+                return None
+            continue
+        elif isinstance(node, F.WithStmt):
+            if any(i.alias == name or _mentions_name(i.alias, name)
+                   for i in node.items if i.alias is not None):
+                return None
+            continue
+        else:
+            continue
+        if name in bound:
+            if node.value is None:
+                return None
+            values.append(node.value)
+    return values or None
+
+
+def _mentions_name(target, name: str) -> bool:
+    return any(isinstance(n, F.IdentExpr) and n.name == name
+               for n in M.iter_nodes(target))
 
 
 def _dialect_cast_replacement(node, ctx: dict):
@@ -17184,6 +17410,10 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                         M.member_chain_text(sub.obj), sub.obj.member,
                         _ambiguous_method_owners(sub.obj, structs_by_name))
                         if _ambiguous_method_owners(sub.obj, structs_by_name)
+                        else M.bracketed_method_refusal(sub.obj)
+                        if (sub.obj is not root_ident
+                            and (callee_spelling.startswith("...")
+                                 or M.callee_is_a_bound_value(fn, base_name)))
                         else ((_bracketed_export_gap(
                             base_name, fn.name, link_line, callee_spelling)
                             or failed_reason)
@@ -19706,6 +19936,15 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             seen_struct.add(st.name)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
+    # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
+    # which both emitters have. Here, while a field read still names its field
+    # (a one-field struct's is erased to the receiver below), and before the
+    # bracketed-callee scan, which reads a bracket on a member as a template of
+    # a module. A method is not in `functions` until it is lifted.
+    _lower_scalar_casts(
+        functions + [m for st in stmts if isinstance(st, F.StructDef)
+                     for m in (getattr(st, "methods", None) or [])
+                     if isinstance(m, F.FunctionDef)], structs_by_name)
     # …and the EXCEPTION KIND TABLE, published here because `structs_by_name` is
     # the first point this unit's own class NAMES are complete: the table is
     # `CPYTHON_EXCEPTION_BASES` plus what this unit declares, numbered by sorted

@@ -1956,9 +1956,16 @@ def _reexport_defining_module(module_spelled: str, name: str,
         return None
     if not module_spelled.startswith('.'):
         # An ABSOLUTE consumer spelling (`std.os`): the entry's dots climb
-        # `entry_dots - 1` components out of it (`..foo` from `std.os` is
-        # `std.foo`), the one-dot case being the plain concatenation.
+        # `entry_dots - 1` components out of the PACKAGE that wrote it
+        # (`..foo` from `std.os` is `std.foo`), the one-dot case being the
+        # plain concatenation. Only an `__init__` is its own package. A plain
+        # module's is its parent: `.backend` in `std/algorithm/functional.mojo`
+        # is `std.algorithm.backend`, and appending it to the module's own
+        # name gives `std.algorithm.functional.backend`, which is no file.
         parts = module_spelled.split('.')
+        import os as _os
+        if _os.path.splitext(_os.path.basename(path))[0] != "__init__":
+            parts = parts[:-1]
         if entry_dots - 1 > len(parts):
             return None
         target = '.'.join(parts[:len(parts) - (entry_dots - 1)]

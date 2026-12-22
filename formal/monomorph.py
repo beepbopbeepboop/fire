@@ -468,7 +468,7 @@ def joint_variadic_demands(consumer_src: str, module_src: str, templates,
         # parameter states no closed demand from generic source.
         bracket_args = tuple(_bracket_all_args(
             node.func, facts.scope_values(enclosing, in_fn),
-            facts.template_params(enclosing) if in_fn else set()))
+            facts.display_scope(enclosing)))
         if not bracket_args:
             continue
         if base not in trailing_by_name:
@@ -1289,6 +1289,61 @@ def split_variadic_params(params):
     return params, None
 
 
+def _bind_inner_pack(template_src: str, name: str, params, args):
+    """`{param: argument}` for a head whose `*pack` is not its last parameter,
+    or None when the head has no such pack.
+
+    `f[A, *types, flag: Bool = True]`: the parameters after a `*` parameter are
+    keyword-only, as they are after `*args` in a call, so the positional
+    arguments past the fixed ones all belong to the pack and only a default
+    can fill what follows it. The pack binds as a trailing one does
+    (`_variadic_binding`). A trailing pack is `split_variadic_params`' case
+    and a deduced (`//`) prefix is the completion's; neither is read here."""
+    import elaborate                               # lazy — module docstring
+    at = next((i for i, p in enumerate(params[:-1])
+               if p.startswith("*") and not p.startswith("**")), None)
+    if at is None or elaborate.deduced_param_count(template_src):
+        return None
+    if len(args) < at:
+        return None
+    bound = dict(zip(params[:at], args))
+    pack = params[at][1:]
+    bound[pack] = _variadic_binding(pack, args[at:])
+    defaults = elaborate.type_param_defaults(template_src)
+    for p in params[at + 1:]:
+        value = elaborate._default_type_arg(defaults.get(p, ""))
+        if value is None:
+            raise MonomorphError(
+                f"{name}[{', '.join(args)}] leaves `{p}` unbound: it follows "
+                f"`{params[at]}`, so only a keyword or its default can bind "
+                f"it, and its default (`{defaults.get(p, '')}`) is not a "
+                f"compile-time value this reader can prove")
+        bound[p] = value
+    return bound
+
+
+def _unstated_pack(template_src: str, params, args) -> str | None:
+    """The `*pack` this bracket leaves to be inferred from the call's own
+    arguments and that the template's code READS, or None.
+
+    `def f[R: AnyType, *types: AnyType](*args: *types)` at `f[Int](1, "a")`:
+    the omitted pack is not empty, its elements are the argument types. A body
+    that never names it is the same function whatever it is, so nothing is
+    lost by leaving it empty there. A body that does (`len(types)`) would be
+    instantiated as a different function."""
+    import elaborate                               # lazy — module docstring
+    at = next((i for i, p in enumerate(params)
+               if p.startswith("*") and not p.startswith("**")), None)
+    if at is None or len(args) > at:
+        return None
+    pack = re.escape(params[at][1:])
+    code = elaborate._code_only(template_src)
+    rest, typed = re.subn(rf"(\*\s*\w+\s*:\s*)\*\s*{pack}\b", r"\1", code)
+    if typed and re.search(rf"(?<![\w.]){pack}\b", rest):
+        return params[at]
+    return None
+
+
 def _variadic_binding(name, args):
     """The substitution text for a `*name` parameter bound to `args`.
 
@@ -1504,12 +1559,14 @@ def _expand_variadic_fn(source_text: str, fn_name: str, extras: int,
         raise MonomorphError(str(e))
 
 
-def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple:
-    """`_instantiate(src, name, args, bare_inferred)`, once per question.
+def instantiate(src: str, name: str, args, bare_inferred: bool = False,
+                variadic_extras: int | None = None) -> tuple:
+    """`_instantiate(…)` of the same arguments, once per question.
 
     An instantiation is a function of the declaring module's TEXT, the name, the
-    argument spellings and the provenance, and it is the ADMISSION TEST every
-    demand reader asks — so one (consumer, module) pair asks it once per route
+    argument spellings, the provenance and the call's variadic arity (all of
+    them in the key: `variadic_extras` decides a refusal), and it is the
+    ADMISSION TEST every demand reader asks — so one (consumer, module) pair asks it once per route
     the module is reached by, and each ask re-parsed the module's traits for the
     conformance check.  A refusal is an answer too, and the commoner one here,
     so it is stored as its sentence and raised afresh each time (a stored
@@ -1519,18 +1576,21 @@ def instantiate(src: str, name: str, args, bare_inferred: bool = False) -> tuple
 
     def compute():
         try:
-            return True, _instantiate(src, name, args, bare_inferred)
+            return True, _instantiate(src, name, args, bare_inferred,
+                                      variadic_extras)
         except MonomorphError as e:
             return False, str(e)
 
     ok, answer = _derived_from_source(
-        "instantiate", src, compute, subkey=(name, args, bool(bare_inferred)))
+        "instantiate", src, compute,
+        subkey=(name, args, bool(bare_inferred), variadic_extras))
     if not ok:
         raise MonomorphError(answer)
     return answer
 
 
-def _instantiate(src: str, name: str, args, bare_inferred: bool) -> tuple:
+def _instantiate(src: str, name: str, args, bare_inferred: bool,
+                 variadic_extras: int | None) -> tuple:
     """`(mangled_name, concrete_source)` for `name[args]` inside `src`.
 
     `args` is the consumer's own spelling of the type arguments, in bracket
@@ -1599,7 +1659,8 @@ def _instantiate(src: str, name: str, args, bare_inferred: bool) -> tuple:
     if _joint is not None:
         _extras, _fixed_tag, _trailing_tag = _joint
         _b_mangled, _b_concrete = instantiate(
-            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred)
+            src, name, tuple(args_list[:-1]), bare_inferred=bare_inferred,
+            variadic_extras=_extras)
         _mangled = monomorphize.mangle(
             _b_mangled, {"__variadic_arity": str(_extras)})
         _concrete = _expand_variadic_fn(
@@ -1660,9 +1721,21 @@ def _instantiate(src: str, name: str, args, bare_inferred: bool) -> tuple:
     # its internal callers -- a source bracket's short spelling means
     # post-`//` parameters, and guessing otherwise binds the wrong
     # instantiation under the caller's name.
-    completed_targs = None
+    # `variadic_extras` is how many arguments the call passes to the value
+    # variadic, when the demand states it. Zero means a pack left to be
+    # inferred really is empty.
+    unstated = (None if variadic_extras == 0
+                else _unstated_pack(template_src, params, args))
+    if unstated is not None:
+        raise MonomorphError(
+            f"{name}[{', '.join(args)}] leaves `{unstated}` to be inferred "
+            f"from the call's arguments and `{name}` reads it, but the demand "
+            f"does not state the argument types; an empty pack would be a "
+            f"different function")
     supplied_offset = 0
-    if variadic is None and len(args) < len(params):
+    completed_targs = _bind_inner_pack(template_src, name, params, args)
+    if completed_targs is None and variadic is None \
+            and len(args) < len(params):
         _k = elaborate.deduced_param_count(template_src)
         _ded = (elaborate._deduce_prefix_from_rest(
             template_src, params, list(args), _k) if _k else None)
@@ -1911,6 +1984,19 @@ def type_arg_text(expr, values=(), display_scope=()) -> str:
         obj = type_arg_text(expr.obj, values, display_scope)
         return f"{obj}.{expr.member}" if obj and expr.member else ""
     if isinstance(expr, F.SubscriptExpr):
+        if isinstance(expr.obj, (F.ListExpr, F.TupleExpr)):
+            # An index into a display, which is what `Ts[0]` becomes once a
+            # pack is bound: it names that ELEMENT, not a type application.
+            # Mangled as one, `(Int,)[i]` read `(Int,)_i`, which was
+            # substituted into a body and did not parse. An index that is not
+            # a literal in range names no element.
+            index = expr.index
+            elements = expr.obj.elements or ()
+            if isinstance(index, F.IntLiteral) \
+                    and 0 <= index.value < len(elements):
+                return type_arg_text(elements[index.value], values,
+                                     display_scope)
+            return ""
         obj = type_arg_text(expr.obj, values, display_scope)
         inner = type_arg_text(expr.index, values, display_scope)
         if not obj or not inner:
@@ -1938,9 +2024,10 @@ def _display_element_text(expr, values, display_scope=()) -> str:
     a function whose whole job is to name one.
 
     **Scope guard (step-22-c round 9, locus W2-d):** an element naming
-    one of the READING scope's own template parameters
-    (`display_scope` — the enclosing function's bracket parameters,
-    type or value) spells NOTHING here.  Such a name is not a closed
+    one of the READING scope's own compile-time names (`display_scope`,
+    a `_DisplayScope`) is spelled by that name's VALUE, and one of its
+    template parameters (type or value) spells NOTHING here.  Such a
+    name is not a closed
     spelling: `tile3[[w, 2], 1]` inside `wrap[w: Int]` admitted `w` as
     if it were a type name nothing binds, published a clone with free
     `w` in the defining library, and refused there (`'w' has no
@@ -1953,8 +2040,8 @@ def _display_element_text(expr, values, display_scope=()) -> str:
     and demands the closed display there.
     """
     if isinstance(expr, F.IdentExpr) \
-            and expr.name in (display_scope or ()):
-        return ""
+            and expr.name in display_scope:
+        return display_scope[expr.name]
     if isinstance(expr, (F.ListExpr, F.TupleExpr)):
         return _display_text(expr, values, display_scope)
     spelled = type_arg_text(expr, values, display_scope)
@@ -2091,8 +2178,7 @@ def _bracketed_calls_pair(consumer_src: str) -> tuple:
             # The display-scope guard (round 9, W2-d): a display element
             # naming this scope's own template parameter is not a
             # closed spelling — see `_display_element_text`.
-            display_scope = facts.template_params(enclosing) \
-                if in_fn else set()
+            display_scope = facts.display_scope(enclosing)
             for node in scope_nodes:
                 if not isinstance(node, F.CallExpr):
                     continue
@@ -2512,18 +2598,16 @@ def _default_text_is_type_spelling(default: str) -> bool:
 
 
 def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> set:
-    """Type-parameter names of the enclosing template (defect #3)."""
+    """Type-parameter names of the enclosing template (defect #3).
+
+    Read off the declaration itself: a lookup by name answers for the first
+    OVERLOAD, and std's second `tile_middle_unswitch_boundaries` declares
+    `tile_size` where its first does not."""
     if not isinstance(enclosing_stmt, F.FunctionDef):
         return set()
     import elaborate
-    out: set = set()
+    out: set = set(getattr(enclosing_stmt, "comptime_params", None) or ())
     if isinstance(consumer_src, str) and consumer_src:
-        try:
-            tmpl = elaborate.extract_fn_source(consumer_src, enclosing_stmt.name)
-            if tmpl:
-                out.update(elaborate.type_param_names(tmpl))
-        except Exception:
-            pass
         # A METHOD's enclosing template is also its STRUCT: a method of
         # `struct Box[T]` binding `T` for a bare call claims a concrete
         # spelling for the struct's own parameter, which the method's
@@ -2545,6 +2629,96 @@ def _enclosing_template_params(consumer_stmts, enclosing_stmt, consumer_src) -> 
             except Exception:
                 pass
     return out
+
+
+class _DisplayScope:
+    """`{name: closed spelling or ""}` for the names a literal display inside
+    `enclosing_stmt` (None at module level) cannot spell as themselves.
+
+    The display's text is substituted into ANOTHER module's template, where
+    nothing of this scope exists. A template parameter has no closed spelling
+    until its template is instantiated, so it maps to "". A `comptime` name
+    does have one when its value folds or is itself a spelling: `comptime r =
+    7 % 4` makes `tile[[4, r]]` the instantiation `tile[[4, 3]]`.
+
+    Built on the first lookup: every callable scope of a module is walked for
+    demands and almost none of them writes a display."""
+
+    def __init__(self, consumer_stmts, enclosing_stmt, consumer_src):
+        self._of = (consumer_stmts, enclosing_stmt, consumer_src)
+        self._names = None
+
+    def __contains__(self, name):
+        return name in self._table()
+
+    def __getitem__(self, name):
+        return self._table()[name]
+
+    def _table(self):
+        if self._names is None:
+            self._names = self._build(*self._of)
+        return self._names
+
+    @staticmethod
+    def _build(consumer_stmts, enclosing_stmt, consumer_src) -> dict:
+        from formal.build import _names_bound_in    # lazy — cycle
+        out: dict = {}
+        known: dict = {}
+        _bind_comptime_spellings(
+            [st for st in consumer_stmts or []
+             if isinstance(st, F.ComptimeVarStmt)], out, known)
+        # A module-level alias that is not a value keeps its own name, which a
+        # demand on this module's own templates can read.
+        out = {name: text for name, text in out.items() if name in known}
+        if not isinstance(enclosing_stmt, F.FunctionDef):
+            return out
+        params = _enclosing_template_params(
+            consumer_stmts, enclosing_stmt, consumer_src)
+        for name in params | _names_bound_in(enclosing_stmt):
+            out.pop(name, None)
+            known.pop(name, None)
+        out.update((name, "") for name in params)
+        from formal import model as M               # lazy — cycle
+        _bind_comptime_spellings(
+            M.iter_nodes(enclosing_stmt.body or []), out, known)
+        return out
+
+
+def _bind_comptime_spellings(nodes, out: dict, known: dict) -> None:
+    """Add one scope's `comptime` names to `_DisplayScope`'s table, in source
+    order; `known` carries the folded values later ones may read."""
+    import mojo.middle.comptime as comptime_eval    # lazy — module docstring
+    from formal import model as M                   # lazy — cycle
+    seen: set = set()
+    for node in nodes:
+        if isinstance(node, F.ComptimeForStmt):
+            names = [node.target] if isinstance(node.target, str) else [
+                n.name for n in M.iter_nodes(node.target)
+                if isinstance(n, F.IdentExpr)]
+        elif isinstance(node, F.ComptimeVarStmt) \
+                and isinstance(node.target, str):
+            names = [node.target]
+        else:
+            continue
+        if isinstance(node, F.ComptimeForStmt) or names[0] in seen \
+                or node.value is None:
+            # A loop's name has one value per iteration, and a name bound
+            # twice (the arms of a `comptime if`) has one per arm.
+            for name in names:
+                out[name] = ""
+                known.pop(name, None)
+            seen.update(names)
+            continue
+        name = names[0]
+        seen.add(name)
+        known.pop(name, None)
+        got = comptime_eval.resolve_var(node, known)
+        value = got[1] if got and got[0] == "value" else None
+        if isinstance(value, (bool, int, float, str)):
+            known[name] = value
+            out[name] = repr(value)
+        else:
+            out[name] = _display_element_text(node.value, (), out)
 
 
 def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
@@ -3614,6 +3788,12 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
                 module_shadowed = _shadowed_here(syms)
             values = module_values
             shadowed = module_shadowed
+        # Displays are read in the scope the demand reader read them in, or
+        # the key computed here is not the one the demand was filed under.
+        scope_of = {id(n): scope for enclosing, nodes, _fn
+                    in _scoped_node_walks([st])
+                    for scope in [_DisplayScope(stmts, enclosing, "")]
+                    for n in nodes if isinstance(n, F.CallExpr)}
         for node in M.iter_nodes(st):
             if isinstance(node, F.MemberExpr) \
                     and isinstance(node.obj, F.IdentExpr):
@@ -3643,7 +3823,8 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
             base = _callee_base(node)
             if base is not None:
                 base = defining.get(base, base)
-                args = tuple(_bracket_all_args(node.func, values))
+                args = tuple(_bracket_all_args(
+                    node.func, values, scope_of.get(id(node), ())))
                 mangled = demap.get((base, args))
                 if mangled is None:
                     # The JOINT form (step-22-c round 9): the demap key
@@ -3817,6 +3998,7 @@ class _ConsumerFacts:
         self._ctor_inits: dict = {}
         self._declared: dict = {}
         self._template_params: dict = {}
+        self._display_scopes: dict = {}
         self._values: dict = {}
 
     def module_symbols(self) -> dict:
@@ -3882,6 +4064,14 @@ class _ConsumerFacts:
         if got is None:
             got = self._template_params[id(enclosing)] = \
                 _enclosing_template_params(self.stmts, enclosing, self.src)
+        return got
+
+    def display_scope(self, enclosing) -> "_DisplayScope":
+        """What a literal display in this scope spells its names as."""
+        got = self._display_scopes.get(id(enclosing))
+        if got is None:
+            got = self._display_scopes[id(enclosing)] = _DisplayScope(
+                self.stmts, enclosing, self.src)
         return got
 
     def ctor_vars(self, unit, known_structs) -> dict:

@@ -6922,6 +6922,184 @@ def test_the_census_reads_the_measured_shapes_out_of_the_corpus(_tmpdir):
           f"{sorted(set(kinds) - set(T.BUCKETS))}")
 
 
+def test_a_pack_the_bracket_omits_is_empty_or_unstated(tmpdir):
+    """`f[Int](...)` for `def f[R, *types, flag: Bool = True](*args: *types)`,
+    the shape of std's `llvm_intrinsic`.
+
+    The pack is not the last bracket parameter, so the binding came from
+    `bind_type_args` as an empty list and `monomorphize._sub_variadic` read its
+    first element: `IndexError` out of the build driver. An omitted pack binds
+    `()`, as a trailing one does, and what follows it takes its default.
+
+    It is empty only when the call passes nothing to `*args`. A body that reads
+    `types` at a call that does pass arguments is a different function, and it
+    answered 1 for `cnt[Int](1, 2, 3)` (3 in Mojo) before it was refused."""
+    import formal.monomorph as MM
+    pick = ("def pick[R: AnyType, *types: AnyType, flag: Bool = True]"
+            "(x: R, *args: *types) -> Int:\n"
+            "    if flag:\n"
+            "        return 40 + x\n"
+            "    return x\n")
+    cntf = ("def cntf[R: AnyType, *types: AnyType, flag: Bool = True]"
+            "(x: Int, *args: *types) -> Int:\n"
+            "    return x + len(types)\n")
+    cnt = ("def cnt[R: AnyType, *types: AnyType](x: Int, *args: *types)"
+           " -> Int:\n"
+           "    return x + len(types)\n")
+    _name, text = MM.instantiate(
+        cntf, "cntf", ("Int", "Bool", "Int", "__variadic_0_1_0__"))
+    check("len((Bool, Int))" in text,
+          f"arguments past the fixed ones must bind the pack: {text!r}")
+    for lib, name in ((cntf, "cntf"), (cnt, "cnt")):
+        try:
+            MM.instantiate(lib, name, ("Int", "__variadic_2_1_0__"))
+        except MM.MonomorphError as e:
+            check("to be inferred from the call's arguments" in str(e),
+                  f"{name}: refused for the wrong reason: {e}")
+        else:
+            raise TestFailure(f"{name}: a pack the call fills was "
+                              "instantiated as empty")
+    unprovable = pick.replace("flag: Bool = True", "flag: Bool = choose()")
+    try:
+        MM.instantiate(unprovable, "pick", ("Int",))
+    except MM.MonomorphError as e:
+        check("leaves `flag` unbound" in str(e), f"wrong refusal: {e}")
+    else:
+        raise TestFailure("an unprovable default after the pack was bound")
+    for arch in ARCHES:
+        for tag, lib, call, want in (
+                ("none", pick, "pick[Int](1)", 41),
+                ("some", pick, "pick[Int](1, 2, 3)", 41),
+                ("read", cntf, "cntf[Int](1)", 1),
+                ("last", cnt, "cnt[Int](1)", 1)):
+            fresh_cas()
+            fn = call.split("[")[0]
+            run_pair_case(tmpdir, arch, f"mm_omitted_pack_{tag}", lib,
+                          f"from packlib import {fn}\n\n"
+                          f"def main():\n    print({call})\n",
+                          f"def main():\n    print({want})\n",
+                          libname="packlib.mojo")
+        fresh_cas()
+        said = run_pair_case(tmpdir, arch, "mm_omitted_pack_filled", cnt,
+                             "from packlib import cnt\n\n"
+                             "def main():\n    print(cnt[Int](1, 2, 3))\n",
+                             "", expect_ok=False, libname="packlib.mojo")
+        check("Traceback" not in said and "GENERIC template (cnt)" in said,
+              f"[{arch}] a filled pack read by the body was not refused: "
+              f"{said[-300:]}")
+
+
+def test_an_element_of_a_bound_pack_is_that_type(tmpdir):
+    """`width[Ts[0]]()` once `*Ts` is bound names the ELEMENT.
+
+    The pack is substituted as a display, `(Int,)[0]`, and the reader of a
+    bracket argument took the subscript for a type application like
+    `List[Int]` and mangled it: std's `TypeNames` demanded
+    `_unqualified_type_name[(Self.element_type,)_i]`, whose body
+    (`comptime name = reflect[(Self.element_type,)_i].name()`) does not parse.
+    The build driver died on it for `std/builtin/anytype.mojo` and three
+    others. An index that is no literal names no element, so no demand."""
+    import formal.monomorph as MM
+    from formal.build import parse_module
+
+    def spelled(text):
+        call = parse_module(f"def f():\n    g[{text}]()\n")[0].body[0].value
+        return MM.type_arg_text(call.func.index)
+
+    for text, want in (("(Int, Bool)[1]", "Bool"), ("(Int,)[0]", "Int"),
+                       ("(List[Int],)[0]", "List_Int"),
+                       ("[Int, Bool][0]", "Int"), ("(Int,)[i]", ""),
+                       ("(Int,)[1]", ""), ("(0,)[i]", ""),
+                       ("List[Int]", "List_Int")):
+        check(spelled(text) == want,
+              f"`{text}` as a bracket argument spells {spelled(text)!r}, "
+              f"want {want!r}")
+    width = ("def width[T: AnyType]() -> Int:\n"
+             "    return 8\n\n")
+    lib = (width + "def second[*Ts: AnyType]() -> Int:\n"
+           "    return width[Ts[1]]() + 1\n")
+    loop = (width + "def every[*Ts: AnyType]() -> Int:\n"
+            "    var n: Int = 0\n"
+            "    comptime for i in range(len(Ts)):\n"
+            "        n = n * 10 + width[Ts[i]]()\n"
+            "    return n\n")
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_pack_element", lib,
+                      "from packlib import second\n\n"
+                      "def main():\n    print(second[Int, Bool]())\n",
+                      "def main():\n    print(9)\n", libname="packlib.mojo")
+        fresh_cas()
+        said = run_pair_case(tmpdir, arch, "mm_pack_loop", loop,
+                             "from packlib import every\n\n"
+                             "def main():\n    print(every[Int, Bool]())\n",
+                             "", expect_ok=False, libname="packlib.mojo")
+        check("Traceback" not in said and "width[" in said,
+              f"[{arch}] a pack indexed by a loop variable must be refused at "
+              f"the call that indexes it: {said[-300:]}")
+
+
+def test_a_display_spells_comptime_names_by_value(tmpdir):
+    """`tile[[size, rest]]` demands `tile[[4, 3]]`, not a free `rest`.
+
+    A display is substituted into the module that defines the template, where
+    no name of the caller's scope exists. `std/algorithm/backend/unswitch.mojo`
+    writes `tile[[tile_size, tile_size_remainder]]` over its own parameter and
+    a local `comptime`, and `tile.mojo` was refused: 'tile_size_remainder' has
+    no home. Two misses made that: a local `comptime` was read as a type name,
+    and the enclosing template's parameters were looked up by function NAME,
+    which answers for the first overload."""
+    import formal.monomorph as MM
+    lib = ("def tile[sizes: List[Int]](v: Int) -> Int:\n"
+           "    var acc: Int = v\n"
+           "    comptime for s in sizes:\n"
+           "        acc = acc * 10 + s\n"
+           "    return acc\n")
+    overloaded = ("from tl import tile\n\n"
+                  "def mid[sizes: List[Int]](x: Int) -> Int:\n"
+                  "    return x\n\n"
+                  "def mid[size: Int, total: Int](x: Int) -> Int:\n"
+                  "    comptime rest = total % size\n"
+                  "    return tile[[size, rest]](x)\n")
+    check(MM.demands(overloaded, ["tile"]) == {},
+          f"an open display stated a demand: "
+          f"{MM.demands(overloaded, ['tile'])!r}")
+    for body, want in (("    comptime r = 7 % 4\n", {"tile": [("[4, 3]",)]}),
+                       ("    comptime if 1 > 0:\n        comptime r = 1\n"
+                        "    else:\n        comptime r = 2\n", {}),
+                       ("    comptime r = unknown()\n", {})):
+        prog = f"def main():\n{body}    print(tile[[4, r]](1))\n"
+        check(MM.demands(prog, ["tile"]) == want,
+              f"{body!r}: demanded {MM.demands(prog, ['tile'])!r}, "
+              f"want {want!r}")
+    prog = ("from tl import tile\n\n"
+            "comptime W = 5\n"
+            "comptime Z = W % 3\n\n"
+            "struct Box:\n"
+            "    var v: Int\n"
+            "    def __init__(out self, v: Int):\n"
+            "        self.v = v\n"
+            "    def go(self) -> Int:\n"
+            "        comptime k = 9 % 7\n"
+            "        return tile[[k, W]](self.v)\n\n"
+            "def shadow(W: Int) -> Int:\n"
+            "    return tile[[Z, 8]](W)\n\n"
+            "def mid[size: Int, total: Int](x: Int) -> Int:\n"
+            "    comptime rest = total % size\n"
+            "    comptime last = rest if rest > 0 else 1\n"
+            "    return tile[[size, last]](x)\n\n"
+            "def main():\n"
+            "    var b = Box(1)\n"
+            "    print(b.go())\n"
+            "    print(shadow(3))\n"
+            "    print(mid[4, 7](1))\n")
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_display_names", lib, prog,
+                      "def main():\n    print(125)\n    print(328)\n"
+                      "    print(143)\n", libname="tl.mojo")
+
+
 def test_a_variadic_bracket_parameter_takes_the_extra_arguments(tmpdir):
     """`*values: T` is one declaration with an ARITY, and it was read as one
     NAME — so a use site written the way the stdlib writes it was refused for
@@ -8113,6 +8291,12 @@ TESTS = [
      test_the_census_reads_the_measured_shapes_out_of_the_corpus),
     ("the census does not count this worktree's scratch",
      test_the_census_does_not_count_this_worktrees_scratch),
+    ("an element of a bound pack is that type",
+     test_an_element_of_a_bound_pack_is_that_type),
+    ("a display spells comptime names by value",
+     test_a_display_spells_comptime_names_by_value),
+    ("a pack the bracket omits is empty or unstated",
+     test_a_pack_the_bracket_omits_is_empty_or_unstated),
     ("a variadic bracket parameter takes the extra arguments",
      test_a_variadic_bracket_parameter_takes_the_extra_arguments),
     ("a one-field struct from an imported bare call reads through its field",
