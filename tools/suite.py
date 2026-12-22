@@ -503,8 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py implicit-string-concat, 1 test, 2026-12-16, master '
-                'ac9527f0f')
+MEASURED_RUN = ('tools/suite.py linked-list-check-bounds, 1 test, 2026-12-22, '
+                'master 3eaf61f6d')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -1038,9 +1038,10 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-pop-values':                 (0.8, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-check-bounds':               (0.2, 'measured'),
+    # Updated by --apply-peaks from a 1-job run of this job alone, 2026-12-22
+    # (MEASURED_RUN's run; the row's own provenance is this comment). That run
+    # rebuilt the stdlib dylib from scratch, so the peak is the dylib build's.
+    'linked-list-check-bounds':               (1, 'measured'),
     # 2026-12-12, the pin's own one-job run (~1050 files parsed, a few
     # seconds): memcap's poll of the whole process tree, 0.1 GB.
     'exec-budget-check':                      (0.1, 'measured'),
@@ -5628,8 +5629,7 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
 test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
      extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds',
-     disabled='bugs/gate-linked-list-check-bounds.md')
+     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
 # reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
 # `__iter__`, silently forward), the `forward=False` iterator materialized
 # from a direct annotation mention, and brace-init return lowering.
