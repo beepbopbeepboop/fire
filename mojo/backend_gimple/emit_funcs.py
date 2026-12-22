@@ -6163,6 +6163,16 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # is stated that way the layout is complete here; otherwise it stays as it was, no
         # fields, and the class's layout is the definer's alone (see `py_class_init_fields`).
         _decl_fields = py_class_init_fields(sdef) or []
+    elif _py_home:
+        # `y: float = 2.5` in the class body is a field of the definer's struct as well.
+        _decl_fields = []
+        for _f0 in sdef.fields:
+            if isinstance(_f0, gimple_ctypes.VarDecl):
+                _decl_fields.append(_f0)
+            elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann
+                    and isinstance(_f0.target, gimple_ctypes.IdentExpr)):
+                _decl_fields.append(VarDecl(name=_as_str(_f0.target.name), type_ann=_f0.type_ann,
+                                            value=_f0.value))
     if _py_home and not py_layout_is_stated(sdef, [_as_str(_df.name) for _df in _decl_fields]):
         gen._opaque_imported_classes.add(local)
     for f in _decl_fields:

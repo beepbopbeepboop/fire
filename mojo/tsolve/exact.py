@@ -43,6 +43,26 @@ class ExactProgram:
         self.opened: dict = {}            # TVar -> True: `dyn` already flows into it
         self.aliases: dict = {}           # imported-as name -> [original names]
         self.dirty = False                # a hole was closed since the last solve
+        self.all_open = False             # code the summary cannot read may store anything
+        self.done: dict = {}              # 'callee|method|word method' SEP name -> True: closed
+        self.fns_named: dict = {}         # name -> [FnSummary]
+        self.classes_named: dict = {}     # name -> [ClassSummary]
+        self.methods_named: dict = {}     # name -> [FnSummary], one per class that has it
+        for key in self.prog.fns:
+            fs: FnSummary = self.prog.fns[key]
+            _index(self.fns_named, fs.name, fs)
+        for c in self.class_list:
+            cs: ClassSummary = c
+            _index(self.classes_named, cs.name, cs)
+            for m in cs.method_fns:
+                _index(self.methods_named, m, cs.method_fns[m])
+
+    def _once(self, what: str, name: str) -> bool:
+        k = what + SEP + name
+        if k in self.done:
+            return False
+        self.done[k] = True
+        return True
 
     # ── closing holes ───────────────────────────────────────────────────
 
@@ -65,28 +85,28 @@ class ExactProgram:
     def open_method(self, name: str, ret: bool) -> None:
         """An unseen call of method `name` of some class. With `ret`, it goes through the
         runtime's word-returning call, so the method may not return a C `double`."""
-        for c in self.class_list:
-            cs: ClassSummary = c
-            if name in cs.method_fns:
-                fs: FnSummary = cs.method_fns[name]
-                self.open_params(fs)
-                if ret:
-                    self.open_var(fs.ret)
+        if name not in self.methods_named or not self._once('word method' if ret else 'method', name):
+            return
+        for m in self.methods_named[name]:
+            fs: FnSummary = m
+            self.open_params(fs)
+            if ret:
+                self.open_var(fs.ret)
 
     def open_callee(self, name: str) -> None:
         """An unseen call of whatever `name` names: a function, a class or a method."""
+        if not self._once('callee', name):
+            return
         names = [name]
         for a in self.aliases.get(name, []):
             names.append(a)
         for nm in names:
-            for key in self.prog.fns:
-                fs: FnSummary = self.prog.fns[key]
-                if fs.name == nm:
-                    self.open_params(fs)
-            for c in self.class_list:
+            for f in self.fns_named.get(nm, []):
+                fs: FnSummary = f
+                self.open_params(fs)
+            for c in self.classes_named.get(nm, []):
                 cs: ClassSummary = c
-                if cs.name == nm:
-                    self.open_ctor(cs)
+                self.open_ctor(cs)
 
     def open_field(self, name: str) -> None:
         for v in self.prog.field_index.get(name, []):
@@ -96,9 +116,10 @@ class ExactProgram:
             if b is not None and b.kind == 'var':
                 self.open_var(b.var)
 
-    def open_all(self) -> None:
-        for v in range(len(self.prog.vars)):
-            self.open_var(v)
+    def open_all_ctors(self) -> None:
+        if self._once('all', 'constructors'):
+            for c in self.class_list:
+                self.open_ctor(c)
 
     # ── finding them ────────────────────────────────────────────────────
 
@@ -146,20 +167,19 @@ class ExactProgram:
                 if isinstance(st, N.StructDef):
                     self._scan_class(st)
             self._scan_nodes(_nodes_of(self.mods[path].stmts))
+            if self.all_open:
+                return
         for key in self.prog.value_fns:
-            escaped: FnSummary = self.prog.fns[key]
-            self.open_params(escaped)
-            self.open_var(escaped.ret)      # a call through a function value reads a word
+            self.open_params(self.prog.fns[key])
         for name in self.prog.value_classes:
             if name in self.prog.classes:
                 self.open_ctor(self.prog.classes[name])
         for name in self.prog.value_members:
             self.open_method(name, True)
         if self.prog.any_class_called:
-            for c in self.class_list:
-                self.open_ctor(c)
+            self.open_all_ctors()
         if self.prog.unread_text:
-            self.open_all()
+            self.all_open = True
 
     def _scan_class(self, node) -> None:
         st: N.StructDef = N._as_structdef_node(node)
@@ -173,10 +193,8 @@ class ExactProgram:
                 self.open_field(f.target.name)
             elif isinstance(f, N.VarDecl) and f.value is not None and not f.type_ann:
                 self.open_field(f.name)
-        for c in self.class_list:
+        for c in self.classes_named.get(st.name, []):
             cs: ClassSummary = c
-            if cs.name != st.name:
-                continue
             for m in cs.method_fns:
                 fs: FnSummary = cs.method_fns[m]
                 dunder = m.startswith('__') and m.endswith('__')
@@ -202,7 +220,8 @@ class ExactProgram:
                 if n.name in _REFLECTIVE_STORES:
                     self._open_all_fields()
                 elif n.name in _OPAQUE_CALLS:
-                    self.open_all()
+                    self.all_open = True
+                    return
             elif isinstance(n, N.MemberExpr):
                 if n.member in _REFLECTIVE_STORES:
                     self._open_all_fields()
@@ -219,11 +238,9 @@ class ExactProgram:
         if isinstance(func, N.IdentExpr) and func.name == 'getattr' and len(n.args) >= 2:
             if isinstance(n.args[1], N.StringLiteral):
                 self.open_method(n.args[1].value, True)
-            else:
-                for c in self.class_list:
-                    cs: ClassSummary = c
-                    for m in cs.method_fns:
-                        self.open_method(m, True)
+            elif self._once('all', 'methods'):
+                for m in self.methods_named:
+                    self.open_method(m, True)
         if seen:
             return
         if isinstance(func, N.IdentExpr):
@@ -232,8 +249,7 @@ class ExactProgram:
             self.open_callee(func.member)
             self.open_method(func.member, False)
             if func.member == '__init__':
-                for c in self.class_list:
-                    self.open_ctor(c)
+                self.open_all_ctors()
 
     def _open_stores(self, target) -> None:
         for t in _nodes_of(target):
@@ -241,8 +257,9 @@ class ExactProgram:
                 self.open_field(t.member)
 
     def _open_all_fields(self) -> None:
-        for name in self.prog.field_index:
-            self.open_field(name)
+        if self._once('all', 'fields'):
+            for name in self.prog.field_index:
+                self.open_field(name)
 
     def open_unknown_receivers(self) -> None:
         """A method called on a value of unknown class may be any class's method of that
@@ -257,6 +274,8 @@ class ExactProgram:
     def solve(self) -> None:
         self.link_hierarchies()
         self.scan_modules()
+        if self.all_open:
+            return
         for name in self.prog.loose:
             self.open_field(name)
         prev = sty._EXACT_NUMBERS[0]
@@ -276,7 +295,7 @@ class ExactProgram:
         """{parameter: 'float' | 'num'} of the parameters that hold numbers. One annotated
         `float` is listed: a call through a value must know it as well."""
         out: dict = {}
-        if not fs.decidable:
+        if self.all_open or not fs.decidable:
             return out
         for i in range(len(fs.param_vars)):
             k = self.number_kind(fs.param_vars[i])
@@ -287,7 +306,7 @@ class ExactProgram:
     def ret_kind(self, fs: FnSummary) -> str:
         """'float' | 'num' | 'list' | 'tuple' | 'dict' | 'set' when every return is that
         kind of value, else ''."""
-        if not fs.decidable:
+        if self.all_open or not fs.decidable:
             return ''
         prev = sty._EXACT_NUMBERS[0]
         sty._EXACT_NUMBERS[0] = True
@@ -304,7 +323,7 @@ class ExactProgram:
 
     def field_kinds(self, cs: ClassSummary) -> dict:
         out: dict = {}
-        if not cs.unique:
+        if self.all_open or not cs.unique:
             return out
         for f in cs.field_vars:
             k = self.number_kind(cs.field_vars[f])
@@ -315,6 +334,12 @@ class ExactProgram:
     def number_kind(self, var: int) -> str:
         k = sty._kind_of(self.prog.vars[var])
         return k if k == 'float' or k == 'num' else ''
+
+
+def _index(table: dict, name: str, item) -> None:
+    if name not in table:
+        table[name] = []
+    table[name].append(item)
 
 
 def _nodes_of(node) -> list:

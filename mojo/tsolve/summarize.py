@@ -1633,7 +1633,13 @@ class _Summarizer:
         star = False
         type_test = (self.prog.exact and isinstance(e.func, N.IdentExpr)
                      and e.func.name in ('isinstance', 'issubclass'))
-        for a in e.args:
+        call_args = e.args
+        if self.prog.exact:
+            # `f(*[1.5, 2.5])` is `f(1.5, 2.5)`, as every evidence collector of the backend
+            # reads it. Imported here: calls_shared reaches this package on its own import.
+            from mojo.middle.calls_shared import expand_static_star_call_args
+            call_args = expand_static_star_call_args(e.args)
+        for a in call_args:
             if type_test and len(args) == 1:
                 continue        # the class of a type test is compared, never called
             t = self._term(scope, a)

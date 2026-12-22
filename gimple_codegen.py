@@ -1281,6 +1281,9 @@ class GimpleGen:
         # is exactly the tuple-key-plus-iteration shape that breaks self-
         # hosted compilation.
         self._xmod_gen_param_hints: dict[str, dict[str, str]] = {}
+        # abspath of an imported Python file -> {'f' | 'Cls_m' -> [parameters that only ever
+        # hold floats]} (`cross_module.closure_float_params`).
+        self._xmod_float_params: dict = {}
         # Companion to _xmod_gen_param_hints for LIST-ELEMENT types:
         # "<home-qualifier>::<fn>" -> {param name -> unanimous element ctype}.
         # Collected from THIS module's own call sites whose argument is a
@@ -7931,6 +7934,14 @@ def _solve_import_closure(gen, filename: str, stmts: list):
     return solve_closure(root, stmts, ClosureLoader(gen))
 
 
+def _closure_float_params(gen, filename: str, stmts: list) -> dict:
+    """The float parameters of the imported Python files of this compile."""
+    from mojo.middle.cross_module import closure_float_params
+    from mojo.middle.funcs_shared import ClosureLoader
+    root = os.path.abspath(filename) if filename else ''
+    return closure_float_params(root, stmts, ClosureLoader(gen))
+
+
 def _write_tsolve_ledger(gen) -> None:
     """With FIRE_TSOLVE_LEDGER=<file> set, write the decisions of this compile to it,
     then one `summary` line counting each kind (the GIR type solver precision fix, 4.5)."""
@@ -8190,6 +8201,7 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
         gen._tsolve_on = True
+        gen._xmod_float_params = _closure_float_params(gen, filename, stmts)
         _selfhost_adopt_seeded_gimplegen_fields(gen)
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)

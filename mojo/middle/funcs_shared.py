@@ -1993,11 +1993,6 @@ def py_layout_is_stated(sdef, names: list) -> bool:
     typedef, and only the definer can allocate one."""
     if getattr(sdef, 'bases', None):
         return False
-    for _f in (sdef.fields or []):
-        # `y: float = 2.5` in the class body: a field, and its value is the definer's to set.
-        if isinstance(_f, AssignStmt) and _f.type_ann and isinstance(_f.target, IdentExpr) \
-                and _as_str(_f.target.name) not in names:
-            return False
     for _m in sdef.methods:
         for _st in gimple_exprtypes._walk_ast(_m.body):
             _tgts: list = []

@@ -629,6 +629,26 @@ def publish_number_slots(sources, name_of, library=None) -> None:
             NUMBER_SLOTS[real] = row
 
 
+def closure_float_params(root: str, stmts: list, loader) -> dict:
+    """{file: {'f' | 'Cls_m': [parameters]}} for a compile that has the whole import closure
+    of `root` in hand: the parameters of its imported Python files that only ever hold
+    floats. The per-file build publishes the same solve's answer (`publish_number_slots`);
+    here the importer reads the rest off the definer it has just compiled."""
+    from mojo.tsolve.exact import solve_exact
+    out: dict = {}
+    solved = solve_exact(root, stmts, loader)
+    for key in solved.prog.fns:
+        fs = solved.prog.fns[key]
+        if fs.path == root or not fs.path.endswith('.py'):
+            continue
+        params = sorted(_floats(solved.param_kinds(fs)))
+        if params:
+            if fs.path not in out:
+                out[fs.path] = {}
+            out[fs.path][(fs.cls + '_' if fs.cls else '') + fs.name] = params
+    return out
+
+
 def _number_row(solved, real: str) -> dict:
     fns: dict = {}
     fields: dict = {}

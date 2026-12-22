@@ -14211,9 +14211,14 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 counts when its one binding in scope is a literal
                 (`_gmi_arg_literal_ctype`). A parameter whose call sites
                 disagree records None, and the merge below then leaves it at
-                the body-derived type."""
+                the body-derived type. A STATIC `*` spread contributes its
+                elements (`g(*[1.5, 2.5])` is `g(1.5, 2.5)`); a runtime-arity
+                spread ends the walk, since no later position is known."""
+                _xargs = expand_static_star_call_args(_xargs)
                 for _xi, _xa in enumerate(_xargs):
                     if _xi >= len(_xpnames):
+                        break
+                    if isinstance(_xa, UnaryOp) and _as_str(_xa.op) == '*':
                         break
                     _xenc_idx: dict = {}
                     # isinstance, not `is not None`: the enclosing def arrives through a
@@ -19789,6 +19794,16 @@ def _gmp_apply_xmod_param_hints(self, all_functions: list) -> None:
     """Apply the parameter types other modules observed for this modules generators.
 
     One pass of gen_module_impl, which calls this once."""
+    # A parameter the closure's exact solve proved to hold only floats, in every call of
+    # every module: `g(1.5, 2.5)` from another file printed `3`. One int caller and it is
+    # not in the table, and the slot stays the word that boxes a float.
+    if self.module_name and self._current_filename in self._xmod_float_params:
+        _xf_fns = self._xmod_float_params[self._current_filename]
+        for _xf_fn in _xf_fns:
+            _xf_tgt = self._inferred_param_types.setdefault(_xf_fn, {})
+            for _xf_pn in _xf_fns[_xf_fn]:
+                if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_tgt.get(_xf_pn)):
+                    _xf_tgt[_xf_pn] = 'double'
     if self._xmod_gen_param_hints and self.module_name:
         _xg_self_q = self.module_name.replace('.', '_').replace('-', '_')
         for _xg_key in self._xmod_gen_param_hints:
@@ -26535,10 +26550,21 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
-                # A statically sized `*` spread is positional: its ELEMENTS
-                # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
-                for i, a in enumerate(expand_static_star_call_args(call.args)):
+                # A STATIC `*` spread contributes its ELEMENTS — the same
+                # one-call expansion every other evidence collector applies
+                # (see `_xg_record_scalar_args` and
+                # test_gir_spread_static_literal_args's docstring). Without
+                # it `o.m(*[1.5, 2.5])` classified the spread NODE, which has
+                # no scalar answer, and an unannotated parameter kept the
+                # int64_t default where the ordinary spelling refines double
+                # (`3` where CPython prints `4.0`). A runtime-arity spread
+                # ends the walk — no later position is known past it, the
+                # same rule the cross-module recorder uses.
+                _mobs_args = expand_static_star_call_args(call.args)
+                for i, a in enumerate(_mobs_args):
                     if i >= len(pnames):
+                        break
+                    if isinstance(a, UnaryOp) and _as_str(a.op) == '*':
                         break
                     st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
                                           prefer_refined_param=True)
