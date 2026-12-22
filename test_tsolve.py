@@ -1792,6 +1792,7 @@ class AdoptParameters(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._local_struct_names = {'Node'}
             self._param_box_names = {}
 
     class _Fn:
@@ -1983,6 +1984,7 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._local_struct_names = {'Node'}
 
     class _Fn:
         name = 'f'
@@ -2044,6 +2046,19 @@ class AdoptFieldsAndLocals(unittest.TestCase):
                          lambda: funcs_shared._solver_local_adoption(
                              gen, fn, {'in_str': 'int64_t', 'y': 'int64_t', 'z': 'int64_t'}))
         self.assertEqual(got, {'in_str': 'int64_t', 'y': 'int64_t', 'z': 'char *'})
+
+    def test_foreign_class_pointer_local_keeps_the_word(self):
+        # `sol = gen._tsolve` adopted `Solution *` in a unit that does not own `Solution`: every method
+        # call was lowered to the bare `Solution_knows` (a stub). Only a class defined in this unit is adopted.
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol('Foreign *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got['x'], 'int64_t')
+        gen = self._Gen(self._Sol('MojoList *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got['x'], 'MojoList *')
 
     def test_container_kind_local_keeps_the_word(self):
         from mojo.middle import funcs_shared
@@ -2404,6 +2419,7 @@ class AdoptLoopLocals(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._local_struct_names = {'Node'}
 
     class _Fn:
         name = 'show'

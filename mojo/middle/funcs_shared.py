@@ -1018,6 +1018,28 @@ def _solver_container_kind(kind: str) -> bool:
             or _str_eq(kind, 'set'))
 
 
+def _solver_local_class_ok(gen, solver: str) -> bool:
+    """May a LOCAL take the solver's pointer type `solver`? A runtime container or `char *` always;
+    a class pointer `Cls *` only when `Cls` is defined in the unit being compiled. Another module's
+    class reaches this unit without the home-module identity its method symbols are qualified by
+    (`_struct_method_qualifier`), so every method call on the adopted local was lowered to the bare
+    `Solution_knows` -- no such symbol, a weak "unavailable in compiled mode" stub -- and the
+    self-hosted binary's solver answered nothing (`sol = gen._tsolve` in emit_funcs/funcs_shared:
+    six `Solution` methods stubbed, 60 corpus programs diverged)."""
+    if not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return False
+    base = solver[:-1].strip()
+    if base == 'char' or base.startswith('Mojo'):
+        return True
+    return base in _as_dict_or_set(getattr(gen, '_local_struct_names', None))
+
+
+def _as_dict_or_set(x):
+    if x is None:
+        return ()
+    return x
+
+
 def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) -> dict:
     """The S6 decision for the unannotated locals of `func`: `types` (the backend's inferred
     local ctypes) with every local it boxed to `int64_t` replaced by the solver's pointer ctype
@@ -1093,7 +1115,7 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
         if not _str_eq(_as_str(out[ln]), 'int64_t'):
             continue
         solver = _as_str(sol.local_ctype(gen, apath, key, ln))
-        if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        if not solver or not _solver_local_class_ok(gen, solver):
             continue
         if _solver_container_kind(_as_str(sol.local_kind(apath, key, ln))):
             continue
@@ -1151,7 +1173,7 @@ def _solver_loop_target_ctype(gen, varname: str) -> str:
     if vn in pnames:
         return ''
     solver = _as_str(sol.local_ctype(gen, apath, key, vn))
-    if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+    if not solver or not _solver_local_class_ok(gen, solver):
         return ''
     if _solver_container_kind(_as_str(sol.local_kind(apath, key, vn))):
         return ''
