@@ -1,4 +1,4 @@
-"""Cross-module call-site evidence and method signatures (stage 5c, H2).
+"""Cross-module call-site evidence and method return classes (stage 5c, H2).
 
 A per-file (`do_imports=False`) compile sees only its own module's call sites,
 so an unannotated parameter that is only ever passed a string by an IMPORTER
@@ -12,43 +12,46 @@ This module is the missing channel: a SEPARATE, serializable registry of
     `<module>.<func>`), parameter keyed `#<position>` or `<name>` for a
     keyword, in `mojo.middle.coro`'s kind alphabet (`'i'` int, `'d'` float,
     `'b'` bool, `'p'` str/bytes, `'w'` unknown pointer word);
-  * per-module method/function signatures (`ret` C type + `params`) that the
-    defining unit actually emitted, so an importer's extern can agree with the
-    definition instead of re-guessing it from source text.
+  * per-module method RETURN CLASSES ('refs' / 'mixed'), which the importer's
+    text scan cannot derive.
 
-The evidence half is produced by a pre-pass over the whole build's sources
-(`scan_module_calls`) and consumed where the defining module classifies its
-parameters (`emit_infra.collect_param_value_obs`); the signature half is
-published after a module compiles and consumed by the imported-method extern
-path. Both are best-effort: a module with no published row behaves exactly as
-before (today's rule-3 fallback).
+Both are produced by a pre-pass over the whole build's SOURCES
+(`scan_module_calls`, `publish_source_ret_classes`): the first is consumed
+where the defining module classifies its parameters
+(`emit_infra.collect_param_value_obs`), the second by the imported-method
+extern path. Both are best-effort: a module with no published row behaves
+exactly as before (today's rule-3 fallback).
 
-Snapshot/seed exist because `build_stdlib_dylib.build` compiles modules in
+A module's COMPILE never writes here. It once published its C signatures for
+whichever module the same process compiled next, so a module's C depended on
+which siblings its pool worker had already done, and a C type spelled in the
+definer's names reached units that do not know them: `std/python/_cpython`
+after `std/ffi` got `extern _DLHandle * ..._borrow` with no `_DLHandle` typedef
+and was skipped from about one stdlib dylib build in five.
+
+Snapshot/install exist because `build_stdlib_dylib.build` compiles modules in
 WORKER PROCESSES: the parent's pre-pass publishes, a JSON-able snapshot is
-handed to each job, and the job seeds its own process before compiling.
+handed to each job, and the job installs exactly that before compiling.
 """
 
 from __future__ import annotations
 
 # `<module>.<Class>.<method>` / `<module>.<func>` -> param key -> sorted kinds
 CALL_KINDS: dict = {}
-# module -> { "<Class>.<method>" / "<func>": {"ret": ctype, "params": [ctype]} }
-SIGNATURES: dict = {}
+# module -> { "<Class>.<method>" / "<func>": 'refs' | 'mixed' }
+RET_CLASSES: dict = {}
 
 
 def reset() -> None:
     CALL_KINDS.clear()
-    SIGNATURES.clear()
+    RET_CLASSES.clear()
 
 
 def snapshot() -> dict:
     """A JSON-able copy for a worker process (no sets, no live objects)."""
     return {
         'kinds': {k: {p: list(v) for p, v in d.items()} for k, d in CALL_KINDS.items()},
-        'sigs': {m: {k: {'ret': s.get('ret'),
-                         'params': list(s.get('params') or []),
-                         'ret_class': s.get('ret_class')}
-                     for k, s in d.items()} for m, d in SIGNATURES.items()},
+        'ret_classes': {m: dict(d) for m, d in RET_CLASSES.items()},
     }
 
 
@@ -63,8 +66,15 @@ def seed(snap) -> None:
             for kind in (ks or []):
                 if kind not in slot[p]:
                     slot[p].append(kind)
-    for m, d in (snap.get('sigs') or {}).items():
-        SIGNATURES.setdefault(m, {}).update(d or {})
+    for m, d in (snap.get('ret_classes') or {}).items():
+        RET_CLASSES.setdefault(m, {}).update(d or {})
+
+
+def install(snap) -> None:
+    """Make the registry exactly `snap` (None: empty), dropping whatever the
+    process held. What a per-module job calls before it compiles."""
+    reset()
+    seed(snap)
 
 
 def publish_call_kinds(entries) -> None:
@@ -81,13 +91,14 @@ def call_kinds(key):
     return {p: list(v) for p, v in d.items()}
 
 
-def publish_signatures(module: str, sigs: dict) -> None:
+def publish_ret_classes(module: str, classes: dict) -> None:
     if module:
-        SIGNATURES.setdefault(module, {}).update(sigs or {})
+        RET_CLASSES.setdefault(module, {}).update(classes or {})
 
 
-def signatures(module: str) -> dict:
-    return dict(SIGNATURES.get(module) or {})
+def ret_class(module: str, callee: str) -> str:
+    """'refs' / 'mixed' / '' for `<Class>.<method>` of `module`."""
+    return _name((RET_CLASSES.get(module) or {}).get(callee))
 
 
 # ── the evidence pre-pass ────────────────────────────────────────────────────
@@ -418,16 +429,15 @@ def _return_class(stmts, module_name: str, classes: dict, owner, fn) -> str:
     return out
 
 
-def publish_source_signatures(sources) -> None:
-    """Publish a PROVISIONAL `ret_class` per method/function of each source.
+def publish_source_ret_classes(sources) -> None:
+    """Publish the return class of each method/function of each source.
 
-    The parent of a multi-process build cannot see a worker's compiled
-    signatures. This pass gives it the one fact an importer needs and cannot
-    re-derive from the text scan: `ret_class='refs'` (a return arm reads a
-    refs-only field). The C `ret`/`params` are deliberately NOT published
-    here — the importer's text scan already has them, and a provisional C
-    type that disagreed with the definition would be an ABI claim, while
-    `ret_class` only changes the caller's spelling. `sources` is
+    The one fact an importer needs and cannot re-derive from its text scan:
+    'refs' (a return arm reads a refs-only field). The C return/parameter
+    types are deliberately NOT published — the importer's text scan already
+    has them, and a C type that disagreed with the definition, or named a
+    struct the importer does not declare, would be an ABI claim, while the
+    class only changes the caller's spelling. `sources` is
     `[(path, src)]`; failures are silent (the module's real compile reports
     them)."""
     for path, src in sources or ():
@@ -440,7 +450,7 @@ def publish_source_signatures(sources) -> None:
             continue
         try:
             classes = _field_classes(stmts, mod)
-            sigs: dict = {}
+            rows: dict = {}
             for s in stmts or []:
                 if isinstance(s, N.StructDef):
                     sname = _name(s.name)
@@ -449,12 +459,12 @@ def publish_source_signatures(sources) -> None:
                             continue
                         cls = _return_class(stmts, mod, classes, sname, m)
                         if cls:
-                            sigs[sname + '.' + _name(m.name)] = {'ret_class': cls}
+                            rows[sname + '.' + _name(m.name)] = cls
                 elif isinstance(s, N.FunctionDef):
                     cls = _return_class(stmts, mod, classes, None, s)
                     if cls:
-                        sigs[_name(s.name)] = {'ret_class': cls}
-            if sigs:
-                publish_signatures(mod, sigs)
+                        rows[_name(s.name)] = cls
+            if rows:
+                publish_ret_classes(mod, rows)
         except Exception:
             continue

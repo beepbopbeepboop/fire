@@ -884,84 +884,8 @@ class _DylibGeneratedCppError(RuntimeError):
     path); the root cause is that the C++20 definitions had no link line."""
 
 
-def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
-    """Publish this unit's method/function C signatures + return value class.
-
-    The importer's module text scan cannot see the defining unit's decisions:
-    an unannotated `def get(self): return self.s` scans as `int64_t`, so a
-    refs-only field's None arrives there as a word and prints `0`. Publishing
-    the DEFINITION's own answer (its C types, and `ret_class` for the
-    refs-only/mixed word classes that have no distinct C type) is the H2
-    half that makes the importer agree with what was emitted.
-
-    `ret_class`: 'mixed' when the return slot is the tagged word
-    (`_mixed_return_bodies`), 'refs' when an arm reads a refs-only field
-    (`field_value_class`), '' otherwise. Only methods are published; an
-    imported struct's methods are the per-file shape that needs it.
-    """
-    import mojo.middle.cross_module as _xm
-    import mojo.middle.types as _N
-    import mojo.backend_gimple.emit_infra as _ein
-    sigs: dict = {}
-
-    import mojo.middle.exprtypes as _ex
-
-    def _ret_class(sname, body) -> str:
-        try:
-            if body is not None and _ex._nid(body) in gen._mixed_return_bodies:
-                return 'mixed'
-        except Exception:
-            pass
-        try:
-            _acc: list = []
-            _arms: list = []
-            gen._collect_return_types(body, _acc, _arms)
-        except Exception:
-            return ''
-        for _a in _arms or ():
-            if (isinstance(_a, _N.MemberExpr)
-                    and isinstance(_a.obj, _N.IdentExpr)
-                    and _a.obj.name == 'self'):
-                try:
-                    if _ein.field_value_class(gen, sname, _a.member, 0) == 'refs':
-                        return 'refs'
-                except Exception:
-                    pass
-        return ''
-
-    for s in (stmts or []):
-        if isinstance(s, _N.StructDef):
-            _sname = s.name
-            _seen: dict = {}
-            for m in (s.methods or []):
-                if isinstance(m, _N.FunctionDef):
-                    _seen.setdefault(m.name, []).append(m)
-            for _mn in _seen:
-                if len(_seen[_mn]) != 1:
-                    continue        # an overload set: the bare key is ambiguous
-                _m = _seen[_mn][0]
-                _bare = _sname + '_' + _mn
-                _ret = gen.func_return_types.get(_bare)
-                _par = gen.func_param_types.get(_bare)
-                if not _ret or _par is None:
-                    continue
-                sigs[_sname + '.' + _mn] = {
-                    'ret': _ret, 'params': list(_par),
-                    'ret_class': _ret_class(_sname, _m.body),
-                }
-        elif isinstance(s, _N.FunctionDef):
-            _ret = gen.func_return_types.get(s.name)
-            _par = gen.func_param_types.get(s.name)
-            if _ret and _par is not None:
-                sigs[s.name] = {'ret': _ret, 'params': list(_par),
-                                'ret_class': _ret_class(None, s.body)}
-    if sigs:
-        _xm.publish_signatures(module_name, sigs)
-
-
 def compile_module_to_c(src: str, path: str, module_name: str,
                         linkable: bool = True, no_mangle: tuple = (),
-                        publish_signatures: bool = False,
                         arch: str = None, emit_struct_defs: bool = True,
                         emit_registration_functions: bool = None) -> str:
     """Compile one library module to GIMPLE C with no main/entry points.
@@ -1054,20 +978,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                     _gc.gimple_gen_coro.register(gen, _coro_meta)
                     _gc.grsl.publish_a3_generators(gen, _coro_meta)
             box['c'] = gen.gen_module(_stmts)
-            # H2: publish what THIS unit actually emitted, for an importer's
-            # extern/signature and for the refs-only word class (below).
-            if publish_signatures:
-                # OFF by default: a process that compiles many INDEPENDENT
-                # modules (compile_stdlib) would otherwise leak one module's
-                # signatures into the next one's import scan, and two files
-                # sharing a basename (`utils`, `__init__`) would collide. The
-                # H2 pre-release path (the two-unit fixture, and any caller
-                # that compiles a definer and its importer in one process)
-                # opts in explicitly.
-                try:
-                    _publish_cross_module_signatures(gen, _stmts, module_name)
-                except Exception:
-                    pass
             box['degraded'] = list(gen._generic_struct_elaboration_failures)
             box['csyms'] = {k: sorted(v) for k, v in (getattr(gen, '_func_csym_record', None) or {}).items()}
             # In order, duplicates removed: `_emit_generic_instantiation` appends
@@ -2016,8 +1926,7 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None, emit_registration_functions: bool = True,
-                         publish_signatures: bool = False) -> bytes:
+                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -2037,8 +1946,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     _emit_registration_functions = emit_registration_functions
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions,
-                                 publish_signatures=publish_signatures)
+                                 emit_registration_functions=_emit_registration_functions)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -2070,8 +1978,10 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                          arch: str = None, gcc: str = None, emit_registration_functions: bool = True,
                          generic_uses: dict = None):
     """Per-module independent work (source → object): read, collect exports,
-    compile (cache-or-build). Each module is fully independent — no shared
-    state — so this parallelizes across processes the same way
+    compile (cache-or-build). Each module is fully independent — its C is a
+    function of this call's arguments, never of what the process compiled
+    before (`test_dylib_module_isolation.py`) — so this parallelizes across
+    processes the same way
     compile_stdlib.py's compile_file does. Returns (path, name, ofile,
     exports, error, hit) — error is None on success; the symbol-collision
     dedup afterward (order-sensitive, so kept sequential) reads ofile.
@@ -2121,16 +2031,12 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     per-module error: every module would mismatch the same way, so treating
     it as one more `skip` would link a dylib with no modules in it and call
     that success."""
-    if cross_snapshot:
-        # H2: this worker process starts with an empty registry; the parent's
-        # whole-closure pre-pass handed it the call-site evidence so THIS
-        # module (the definer) can classify its own parameters from an
-        # IMPORTER's call sites.
-        try:
-            import mojo.middle.cross_module as _xm_cross
-            _xm_cross.seed(cross_snapshot)
-        except Exception:
-            pass
+    # The parent's whole-closure pre-pass is the ONLY cross-module evidence a
+    # module compiles against: it REPLACES whatever this process holds, so the
+    # generated C cannot depend on which modules the same worker compiled
+    # before this one.
+    import mojo.middle.cross_module as _xm_cross
+    _xm_cross.install(cross_snapshot)
     gcc = gcc or find_gcc()
     if path.endswith('.py'):
         # A CPython Lib module compiled standalone (no inlined closure)
@@ -2188,13 +2094,11 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
                                  dep_fingerprint=dep_fingerprint,
-                                 emit_registration_functions=_emit_registration_functions,
-                                 publish_signatures=True)
+                                 emit_registration_functions=_emit_registration_functions)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
                                                        objflags, no_mangle, arch,
-                                                       emit_registration_functions=_emit_registration_functions,
-                                                       publish_signatures=True))
+                                                       emit_registration_functions=_emit_registration_functions))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2215,8 +2119,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
                         src, path, name, workdir, gcc, objflags, no_mangle, arch,
-                        emit_registration_functions=_emit_registration_functions,
-                        publish_signatures=True))
+                        emit_registration_functions=_emit_registration_functions))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2227,8 +2130,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
                                             objflags, no_mangle, arch,
-                                            emit_registration_functions=_emit_registration_functions,
-                                            publish_signatures=True))
+                                            emit_registration_functions=_emit_registration_functions))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -2486,9 +2388,12 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # string to is rule-3 silence in the defining unit and its field
         # keeps the bare word (`print(None)` -> `0`). See
         # `mojo.middle.cross_module`.
+        import mojo.middle.cross_module as _xm_build
+        # Put back after the last job: `build()` also runs inside another
+        # compile's process (`imports.py`), which must not see this evidence.
+        _xm_held = _xm_build.snapshot()
         cross_snapshot = None
         try:
-            import mojo.middle.cross_module as _xm_build
             _xm_build.reset()
             _xsrcs: list = []
             for _xpath in modules:
@@ -2498,15 +2403,12 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     continue
                 _xm_build.scan_module_calls(_xsrc, _module_name_for(_xpath))
                 _xsrcs.append((_xpath, _xsrc))
-            # The parallel build's importer half: a worker cannot see a
-            # sibling worker's compiled signatures, so the parent publishes
-            # the one fact the text scan cannot re-derive — a method whose
-            # return arm is a REFS-ONLY field (`ret_class: refs`), which is
-            # what makes the importer spell the bare 0 as None. The C
-            # ret/params stay the importer's own text scan (a provisional C
-            # type here would be an ABI claim; `ret_class` only changes a
-            # spelling).
-            _xm_build.publish_source_signatures(_xsrcs)
+            # The importer half: a job never sees another module's compile,
+            # so the parent publishes the one fact the text scan cannot
+            # re-derive — a method whose return arm is a REFS-ONLY field
+            # ('refs'), which is what makes the importer spell the bare 0 as
+            # None. The C ret/params stay the importer's own text scan.
+            _xm_build.publish_source_ret_classes(_xsrcs)
             cross_snapshot = _xm_build.snapshot()
         except Exception:
             cross_snapshot = None
@@ -2604,6 +2506,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
                     continue
                 results[_idx_by_path[_ipath]] = _ires
+        _xm_build.install(_xm_held)
 
         # Greedy symbol-collision dedup: the dylib is a speed hack (a client uses a
         # symbol from it if present, else falls back to source), so it need not be

@@ -144,12 +144,12 @@ def _run_case(name: str, helper_src: str, main_src: str, want: str) -> None:
 
         # H2's pre-pass: publish BOTH modules' calls to the other's callees
         # before either compiles (the whole-closure evidence pass), plus the
-        # parent-side PROVISIONAL signatures `ret_class=refs` — exactly what
+        # parent-side return classes ('refs') — exactly what
         # `build_stdlib_dylib.build` does in the parent process.
         cross_module.reset()
         cross_module.scan_module_calls(helper_src, 'helper')
         cross_module.scan_module_calls(main_src, 'main')
-        cross_module.publish_source_signatures(
+        cross_module.publish_source_ret_classes(
             [(helper_path, helper_src), (main_path, main_src)])
         snap_path = os.path.join(td, 'evidence.json')
         with open(snap_path, 'w') as f:
@@ -182,10 +182,8 @@ def _run_case(name: str, helper_src: str, main_src: str, want: str) -> None:
                         f'refs-only spelling:\n{c_text[:2000]}')
             else:
                 # The definer compiles in the parent with the evidence
-                # registry filled; it publishes its own signatures too, but
-                # the child above cannot see them (that is the point).
-                c_text = compile_module_to_c(src, path, module,
-                                             publish_signatures=True)
+                # registry filled.
+                c_text = compile_module_to_c(src, path, module)
             assert c_text.strip(), f'[{name}] compile_module_to_c({module}) empty'
             c_file = os.path.join(td, module + '.gen.c')
             with open(c_file, 'w') as f:

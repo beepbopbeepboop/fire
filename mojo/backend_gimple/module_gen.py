@@ -25879,43 +25879,25 @@ def gen_module_impl(self, stmts: list):
                     self._imported_mixed_ret_syms = _urw
                 _urw.add(_as_str(mangled))
                 _urw.add(_as_str(bare_mangled))
-            # H2: the DEFINING unit's published signature + return value
-            # class (see build_stdlib_dylib._publish_cross_module_signatures).
-            # The text scan below cannot see an unannotated methods real
-            # return type or its refs-only/mixed word class, so an importer's
-            # extern would re-guess `int64_t` and print a refs-only None as
-            # `0`. A published row wins because it IS what the definition
-            # emitted; with no row (a module compiled in another order or not
-            # at all) today's scan result stands.
+            # H2: the return value CLASS the build's source pre-pass published
+            # for this method (`cross_module.publish_source_ret_classes`). The
+            # text scan above cannot see a refs-only word class, so without it
+            # the importer would print a refs-only None as `0`.
             _xhome = _as_str((getattr(self, '_imported_struct_home', None) or {}).get(s.name) or '')
-            if _xhome:
-                try:
-                    import mojo.middle.cross_module as _xm2
-                    _xsig = _xm2.signatures(_xhome).get(
-                        _as_str(s.name) + '.' + _as_str(m.name))
-                except Exception:
-                    _xsig = None
-                if _xsig:
-                    _xret = _as_str(_xsig.get('ret'))
-                    _xpar = _xsig.get('params')
-                    if _xret and isinstance(_xpar, (list, tuple)) \
-                            and len(_xpar) == len(param_ctypes):
-                        ret_type = _xret
-                        param_ctypes = [_as_str(_x) for _x in _xpar]
-                    if (_as_str(_xsig.get('ret_class')) == 'refs'
-                            and gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))):
-                        _xrr = getattr(self, '_imported_refs_ret_syms', None)
-                        if _xrr is None:
-                            _xrr = set()
-                            self._imported_refs_ret_syms = _xrr
-                        _xrr.add(_as_str(mangled))
-                        _xrr.add(_as_str(bare_mangled))
+            if _xhome and gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type)):
+                import mojo.middle.cross_module as _xm2
+                if _xm2.ret_class(_xhome, _as_str(s.name) + '.' + _as_str(m.name)) == 'refs':
+                    _xrr = getattr(self, '_imported_refs_ret_syms', None)
+                    if _xrr is None:
+                        _xrr = set()
+                        self._imported_refs_ret_syms = _xrr
+                    _xrr.add(_as_str(mangled))
+                    _xrr.add(_as_str(bare_mangled))
             # The definition's own final signature, when the home module was
             # compiled into this program (its `_gen_struct_method` publishes
-            # here — see `_home_struct_method_sigs`' declaration). This is
-            # stronger than the H2 row just above: that registry is populated
-            # only by dylib-style builds that opt in, while this row is written
-            # by every definition this TU's own import loop compiles.
+            # here — see `_home_struct_method_sigs`' declaration). Stronger
+            # than the text scan: every definition this TU's own import loop
+            # compiles writes it.
             _hmsig = (getattr(self, '_home_struct_method_sigs', None) or {}).get(mangled)
             if _hmsig is not None:
                 ret_type = _as_str(_hmsig[0])
