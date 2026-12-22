@@ -1539,3 +1539,26 @@ closure dump flags-off vs flags-on (`tools/tsolve_closure_bisect.py` writes `off
 changed and that the lambda-parameter decision in `emit_calls._lower_LambdaExpr` /
 `infra_infer._infer_param_types` reads; (3) trace that decision with `GIR_TRACE_T*` and `selfhost_gate_trace.py`.
 The `gir-r6` branch holds the flip and the `scope_index` fix; merge it only when the fleet probe is 312 + 2.
+
+### 2026-12-22 (S4/S5/S6 now default ON on master; fleet probe 312 identical / 0 different / 2 refused)
+
+- **What landed.** `funcs_shared._tsolve_flag` defaults ON unless the env var is `0` (`cas._tsolve_params_key` names the OFF
+  switches). Fleet build + probe on the merged tree (`sh67`): **312 identical, 0 different, 2 refused, 0 crashes**, equal to the
+  flags-off master (312 + 2). `compile_stdlib.py` `FAILED: 0`; `test_tsolve.py` 226 OK.
+- **The guards that got it there** (each found by trace-first, `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`):
+  1. `is not None` on a tuple-slot / `FunctionDef` word is always true in the compiled compiler: `isinstance` instead
+     (`scope_index(0)` segfaults, 144 programs).
+  2. A local bound to `None` (plain or tuple-assign) is not adopted: the None box word cast to `char *` made
+     `if in_str:` always true, so the compiled parser never split `a; b` (`Unexpected SEMICOLON`) and the class table was empty.
+  3. Container-kind locals keep the word (principled; no measured effect). Annotated locals (`VarDecl`, `AssignStmt.type_ann`) are skipped.
+  4. A class-pointer LOCAL or FIELD is adopted only for a class defined in the same file: `GimpleGen._tsolve: Solution`
+     (another module's class) made `emit_funcs`, which compiles before `Solution`'s module registers, lower every
+     `sol.knows(...)` to a bare `Solution_knows` weak stub ("unavailable in compiled mode"), so the self-hosted solver
+     answered nothing and annotated returns came out `int64_t` (60, then 15 programs). Two paths: `_solver_field_adoption`
+     AND the `GimpleGen` seed `_solver_field_class_pointer` — the first alone changed nothing (sh66).
+  5. Lifted-closure memo `gen._lifted_param_memo`; closure bisect counts `# ERROR:` refused units (gcc `-fsyntax-only` is blind to them).
+- **Detector for this class.** `grep -c '= Solution_knows (' <build>/work/.fire.build/fire.ci` must be 0; and
+  `grep 'unavailable in compiled mode' fire.ci | grep Solution` must be empty.
+- **Remaining before this doc is deleted:** `bootstrap-verify` / `make gate` on the default-ON tree (owner's call); remove the
+  ~128 `# TEMP-TRACE` lines (T1-T13) with a rebuild+probe proving no change; delete the redundant `29b3a817b` preamble hack in
+  `module_gen` (`use_ok`); fold the quirks above into `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`.
