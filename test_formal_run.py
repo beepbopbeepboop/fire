@@ -28758,7 +28758,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("cases", nargs="*", help="subset of case names")
+    ap.add_argument("--shard", metavar="I/N", default="0/1",
+                    help="run every N-th case starting at I; the N shards "
+                         "together are the whole file")
     args = ap.parse_args()
+    shard, shards = (int(part) for part in args.shard.split("/"))
+    if not 0 <= shard < shards:
+        ap.error(f"--shard {args.shard}: want 0 <= I < N")
+    if args.cases and shards > 1:
+        ap.error("--shard splits the whole file; it takes no case names")
 
     if platform.machine() not in ("arm64", "aarch64"):
         print(f"SKIP: formal output is arm64-only, host is {platform.machine()}")
@@ -28979,6 +28987,8 @@ def main():
         missing = set(args.cases) - known
         print(f"ERROR: unknown case(s): {sorted(missing)}", file=sys.stderr)
         return 2
+    selected = selected[shard::shards]
+    wanted_pairs = wanted_pairs[shard::shards]
     off_names = {c[0] for c in WIDE_OFF_CASES}
     module_names = {c[0] for c in CROSS_MODULE_CASES}
     stderr_names = {c[0] for c in STDERR_CASES}
@@ -29097,7 +29107,8 @@ def main():
     passed += pn_passed
     failed += len(pn_failures)
     with tempfile.TemporaryDirectory() as tmpdir:
-        if not args.cases or (reduced_names & set(args.cases)):
+        if shard == 0 and (
+                not args.cases or (reduced_names & set(args.cases))):
             for rname, rarch, rok, rdetail in reduced_stack_cases(
                     tmpdir, args.verbose):
                 if rok is None:
@@ -29111,7 +29122,8 @@ def main():
                 else:
                     failed += 1
                     print(f"  FAIL  {rname} [{rarch}, ulimit -s 2048]: {rdetail}")
-        if not args.cases or (reduced_names & set(args.cases)):
+        if shard == 0 and (
+                not args.cases or (reduced_names & set(args.cases))):
             for rarch, rdepth, rok, rdetail in reduced_stack_reads_the_limit(
                     tmpdir, args.verbose):
                 if rok:
