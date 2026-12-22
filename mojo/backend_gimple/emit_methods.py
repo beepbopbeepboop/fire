@@ -77,7 +77,7 @@ from mojo.middle.types import (
     # one name, one return type.
     _struct_value_codes, _struct_slot_kinds, _struct_elem_ctype,
 )
-from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names
+from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names, expand_static_star_call_args
 from mojo.middle.methods_shared import poly_dispatch_plan
 from mojo.middle.methods_shared import *  # noqa: F401,F403
 from mojo.middle.methods_shared import (
@@ -1186,7 +1186,7 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     mangled = _gmm_as_str(_ggf._struct_method_csym(gen, sn, method, overload_id))
     ret_type = (chosen or {}).get('ret_type') or gen.func_return_types.get(
         _gmm_as_str(mangled), gen.func_return_types.get(f"{sn}_{method}", 'int64_t'))
-    # S3 `erased` (bugs/focus/GIR_type_solver.md): a `__getitem__` the solver answers `dyn` returns
+    # S3 `erased` (doc/TYPE_SOLVER.md): a `__getitem__` the solver answers `dyn` returns
     # the tagged word (`emit_funcs.method_erasable`). The read takes the word as its ctype
     # and is tagged, as a named method's call site is (`emit_methods`' method path), so the
     # consumer renders it by the box's kind instead of casting the word to the measured
@@ -1242,9 +1242,6 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     if _erased_read:
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 call.subscript_dunder ' + 'mangled=' + str(mangled) + ' t=' + str(t) + ' in_ret_elem=' + str(mangled in gen._return_elem_types) + ' ret_elem=' + str(gen._return_elem_types.get(mangled)) + ' ret_type=' + str(ret_type) + '\n')  # TEMP-TRACE
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
         if mangled in gen._return_nested_elem_types:
@@ -1336,15 +1333,26 @@ def _bound_call_args_partition(gen, node):
     lookup in the description-only packed dict, padding `0` (measured:
     `ValueError: invalid conflict_resolution value: 0` from
     `_ActionsContainer._get_handler`, the `conflict_handler` slot).
-    A `*` spread stays in `widened` exactly as before (its runtime-arity
-    positional expansion is the direct-call path's spread consumer,
-    not this arm's -- recorded residual, unchanged)."""
+    A `*` spread whose operand is a statically-known LIST LITERAL is
+    expanded into one positional value per element (each element's own
+    type-aware word cast); a dynamic `*` spread (operand not a ListExpr)
+    stays in `widened` exactly as before (its runtime-arity positional
+    expansion is the direct-call path's spread consumer, not this arm's
+    -- recorded residual, unchanged)."""
     widened = []
     spreads = []
     for a in node.args:
         if isinstance(a, UnaryOp) and _as_str(a.op) == '**':
             st, sv = gen.lower_expr(a.operand)
             spreads.append((st, sv))
+        elif isinstance(a, UnaryOp) and _as_str(a.op) == '*' \
+                and isinstance(a.operand, ListExpr):
+            # Expand `*[1, 2, ...]` into one positional value per element,
+            # keeping each element's type-aware word cast as a separate slot.
+            for _el in a.operand.elements:
+                _et, _ev = gen.lower_expr(_el)
+                widened.append(_ev if gimple_ctypes.TypeLattice.is_word(_et)
+                               else gen._cast('int64_t', _ev))
         else:
             at, av = gen.lower_expr(a)
             widened.append(av if gimple_ctypes.TypeLattice.is_word(at)
@@ -4127,6 +4135,14 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     _defining_u = _lmc_defining_struct(gen, struct_name, method)
     if _defining_u and _defining_u != _as_str(struct_name):
         struct_name = _defining_u
+    # A statically sized `*` spread (`A.m(*[True, None])`) is its element NODES,
+    # as in a written-out call, so each element has its own node for the
+    # tagged-argument boxing at the end of this function. Only when no runtime
+    # spread is left: the unknown-arity expansion below reads `node` itself.
+    _call_args_u = expand_static_star_call_args(node.args)
+    if any(isinstance(_sa, gimple_ctypes.UnaryOp) and _as_str(_sa.op) in ('*', '**')
+           for _sa in _call_args_u):
+        _call_args_u = node.args
     # _static_methods is keyed by the historical BARE mangled name
     # (populated elsewhere from source, never module-qualified), so
     # the membership check below must use that bare form even though
@@ -4157,7 +4173,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     arg_pairs: list = []
     if not getattr(node, 'kwargs', None) and _ptypes_u:
         _has_spread_u: int = 0
-        for _au in node.args:
+        for _au in _call_args_u:
             if isinstance(_au, gimple_ctypes.UnaryOp) and _as_str(_au.op) in ('*', '**'):
                 _has_spread_u = 1
         if _has_spread_u:
@@ -4165,7 +4181,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
             _cands_u = gen._struct_method_signatures.get(_gmm_sms_key(struct_name, method))
             if _cands_u is not None and len(_cands_u) == 1:
                 _cand_u = _cands_u[0]
-            _lcap_u = ggc.lower_call_arg_pairs(gen, node.args)
+            _lcap_u = ggc.lower_call_arg_pairs(gen, _call_args_u)
             _exp_u = _expand_method_unknown_spread(
                 gen, node, mangled, struct_name, method, _lcap_u[0],
                 _lcap_u[1], _ptypes_u, bool(_is_cm_u), _cand_u)
@@ -4176,7 +4192,7 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
                 for _eu in _exp_u:
                     arg_pairs.append(_eu)
     if not _have_exp_u:
-        actual_args = [gen.lower_expr(a) for a in node.args]
+        actual_args = [gen.lower_expr(a) for a in _call_args_u]
         # Keyword arguments (e.g. TestReport.skipped(name=...)) are real
         # parameters — append their values after the positional ones so the
         # call arity matches the definition.
@@ -4271,6 +4287,24 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
         # call", the c-analyzer `info.py` declaration family): call into a word
         # and cast, which is what the same call does on the class-value path.
         _mret_call_word = True
+    # A `None`/bool LITERAL bound for a TAGGED-word parameter is boxed by kind
+    # here exactly as the instance path boxes it (`_lower_struct_method_call`,
+    # `_box_param_call_args` over `_method_param_names`). Without this the
+    # argument reaches `_emit_call` as a bare word and its `mojo_unbox_plain`
+    # strips the box it was given, so `A.m(True, None)` printed `1 0`. Only
+    # the receiver-free shapes are boxed: a classmethod's prepended `cls` is
+    # skipped (pnames exclude it), a staticmethod has no receiver at all. An
+    # unbound instance call (`A.m(self, x)`) passes its explicit `self` as a
+    # positional, which pnames do not carry, so it stays as it was.
+    if _is_cm_u or bare_mangled in gen._static_methods:
+        _bx_mkey = f"{struct_name}_{method}"
+        _bx_mnames = (getattr(gen, '_method_param_names', None) or {}).get(_bx_mkey)
+        if _bx_mnames is not None:
+            _bx_head = arg_pairs[:1] if _is_cm_u else []
+            arg_pairs = _bx_head + ginf._box_param_call_args(
+                gen, _bx_mkey, arg_pairs[len(_bx_head):],
+                _call_args_u, getattr(node, 'kwargs', None),
+                _bx_mnames)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gen._void_call(mangled, arg_pairs)
     if _mret_call_word:
@@ -10017,6 +10051,7 @@ def _gmm_dict_items_arm(gen, ov: str) -> tuple:
 
 def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = None) -> tuple:
     """Lower MojoDict * method calls."""
+    args = expand_static_star_call_args(args)
     if method == 'keys':
         t = gen._rt_call('MojoList *', 'mojo_dict_keys', [ov])
         # The list holds key OBJECTS (see the runtime's `mojo_dict_keys`), so
@@ -10230,6 +10265,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
     """Lower MojoList * method calls. `recv_global` is the module-global name
     the receiver reads, when it is one (see `_module_global_list_receiver`);
     every append arm's refinement goes through `_refine_list_elem` with it."""
+    args = expand_static_star_call_args(args)
     # list.insert(i, v) (BUG-2026-023 residual, box.3d/game's
     # FileSystem.current_dir_path): previously UNHANDLED — the unknown-method
     # fallback silently dropped the whole call, so `path_parts.insert(0,
@@ -10916,6 +10952,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
 
 def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
     """Lower MojoSet * method calls."""
+    args = expand_static_star_call_args(args)
     if method == 'update' and args:
         other_type, other_val = gen.lower_expr(args[0])
         if gimple_ctypes.TypeLattice.is_set(other_type):
@@ -11684,6 +11721,7 @@ def _str_sep_arg(gen, sep_type: str, sep_val: str, sep_node) -> tuple:
 
 def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower char * string method calls."""
+    args = expand_static_star_call_args(args)
     # Lower each argument exactly once. Calling self.lower_expr(a) twice
     # per argument (once for [0], once for [1]) used to re-run codegen for
     # the SAME subexpression, emitting it twice into the function body —
@@ -12356,6 +12394,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
     """Lower `MojoBytes *` method calls (mirrors _lower_str_method, but
     bytes-typed: .decode/.hex return char*, everything else returns bytes,
     split-family returns list-of-bytes)."""
+    args = expand_static_star_call_args(args)
     arg_pairs = [gen.lower_expr(a) for a in args]
 
     if method == '__len__':
@@ -12787,6 +12826,7 @@ def _memoryview_attr_value(gen, mv: str, method: str):
 
 def _lower_memoryview_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower `MojoMemoryView *` method calls (1-D byte view)."""
+    args = expand_static_star_call_args(args)
     arg_pairs = [gen.lower_expr(a) for a in args]
     if method == '__len__':
         return 'int64_t', gen._call_expr('int64_t', 'mojo_memoryview_len',
@@ -14512,9 +14552,6 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         # comprehension drain used to leak per call.
         gen._generator_value_owned[t] = True
 
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 call.method ' + 'mangled=' + str(mangled) + ' t=' + str(t) + ' in_ret_elem=' + str(mangled in gen._return_elem_types) + ' ret_elem=' + str(gen._return_elem_types.get(mangled)) + ' ret_type=' + str(ret_type) + '\n')  # TEMP-TRACE
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
         if mangled in gen._return_nested_elem_types:

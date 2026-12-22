@@ -2807,7 +2807,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/focus/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (doc/TYPE_SOLVER.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
@@ -2843,7 +2843,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/focus/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (doc/TYPE_SOLVER.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
@@ -2853,7 +2853,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
 
 
 def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
-    """S3 `erased` (bugs/focus/GIR_type_solver.md): the solver's answer for this unannotated
+    """S3 `erased` (doc/TYPE_SOLVER.md): the solver's answer for this unannotated
     free function in the module being compiled is `dyn` (the honest join of unlike
     kinds, which lowers to the boxed word), and the backend measured a pointer or a
     `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
@@ -2941,7 +2941,7 @@ _ERASABLE_DUNDERS = frozenset({'__getitem__'})
 
 
 def method_erasable(name) -> bool:
-    """Can a method of this name return the erased tagged word (S3, bugs/focus/GIR_type_solver.md)?
+    """Can a method of this name return the erased tagged word (S3, doc/TYPE_SOLVER.md)?
 
     A named method is erasable: `_lower_method_call` tags its result at the call site. A
     protocol dunder is erasable only when its operator lowering tags the result as well
@@ -2973,19 +2973,10 @@ def method_definer_ret(gen, struct_name: str, node, path=None) -> tuple[str | No
     _mdr_fd: FunctionDef = _as_funcdef_node(node)
     _mdr_name: str = _as_str(_mdr_fd.name)
     key = f"{_as_str(struct_name)}.{_mdr_name}"
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 definer_ret.entry ' + 'key=' + key + ' sol_on=' + str(sol_on) + ' where_len=' + str(len(_as_str(where))) + ' name_len=' + str(len(_mdr_name)) + '\n')  # TEMP-TRACE
     if not sol_on or not where or not sol.knows(os.path.abspath(where), key):
-        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                _tf.write('T2 definer_ret.out ' + 'key=' + key + ' knows=0 (sol_on=' + str(sol_on) + ')' + '\n')  # TEMP-TRACE
         return None, None
     body = _mdr_fd.body if method_erasable(_mdr_name) else None
     _mdr_res = _solver_adoption(gen, key, method_measured_ret(gen, _mdr_fd), body=body, path=path)
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 definer_ret.res ' + 'key=' + key + ' ctype=' + str(_mdr_res[0]) + ' why=' + str(_mdr_res[1]) + ' body_given=' + str(body is not None) + '\n')  # TEMP-TRACE
     return _mdr_res
 
 
@@ -3044,9 +3035,6 @@ def _solver_adoption(gen, solver_name: str, measured: str, body=None,
     if not sol_on or not where:
         return measured, None
     apath = os.path.abspath(where)
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 adopt ' + 'name=' + solver_name + ' measured=' + measured + ' knows=' + str(sol.knows(apath, solver_name)) + ' annotated=' + str(sol.is_annotated(apath, solver_name)) + ' body_given=' + str(body is not None) + ' boxable=' + str(_is_boxable_ctype(measured)) + ' erased_word=' + str(_solver_erased_word(gen, solver_name, measured, path=path)) + ' ret_kind=' + str(sol._ret_kind_or_empty(apath, solver_name)) + ' solver_ctype=' + str(sol.ret_ctype(gen, apath, solver_name)) + ' why_none=' + str(sol.why_none(apath, solver_name)) + '\n')  # TEMP-TRACE
     if not sol.knows(apath, solver_name) or sol.is_annotated(apath, solver_name):
         return measured, None
     if body is not None and _solver_erased_word(gen, solver_name, measured, path=path):
@@ -7239,11 +7227,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
-            # Special case for _ParamFlow.use_ok: the second parameter (fd) has
-            # annotation N.FunctionDef which should resolve to FunctionDef *,
-            # but the type resolution in temp_gen context may fail. Override here.
-            if node.name == 'use_ok':
-                ctype = 'FunctionDef *'
             _var_put(gen, bare, ctype)
             if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype
@@ -7345,13 +7328,10 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
         ret_type = method_measured_ret(gen, node)
-        # S3 (bugs/focus/GIR_type_solver.md): the same adoption a free function gets,
+        # S3 (doc/TYPE_SOLVER.md): the same adoption a free function gets,
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).
-        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                _tf.write('T2 gsm.gate ' + 'struct=' + _as_str(struct_name) + ' name=' + _as_str(node.name) + ' oid_len=' + str(len(_as_str(overload_id))) + ' measured=' + str(ret_type) + '\n')  # TEMP-TRACE
         if len(_as_str(overload_id)) == 0:
             _mkey_s = f"{_as_str(struct_name)}.{_as_str(node.name)}"
             ret_type = _adopt_solver_refinement(

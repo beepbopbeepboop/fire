@@ -111,7 +111,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -340,7 +340,9 @@ def _gmi_apply_call_site_param_evidence(gen, stmts: list):
             # defaulted param, a *args call) is not trustworthy here.
             continue
         enc_idx: dict = {}
-        if enc is not None:
+        # isinstance, not `is not None`: `enc` arrives through a `(call, enc)` tuple slot, where a
+        # compiled None is not the None `is not None` recognises (see `_xenc` below).
+        if isinstance(enc, FunctionDef):
             _ek_scope = id(enc)
             if _ek_scope not in scope_cache:
                 scope_cache[_ek_scope] = _gmi_scope_index(enc)
@@ -506,6 +508,22 @@ def _gmi_apply_call_site_param_evidence(gen, stmts: list):
         ipt.setdefault(fname, {})[pname] = call_type
 
 
+def _gmi_closure_literal_ctype(arg):
+    """The unambiguous ctype a closure call ARGUMENT passes, else None.
+
+    `_gmi_literal_ctype` answers only for the str and container literals the
+    free-function pass needs (its str-vs-container settle). A float literal is
+    just as unambiguous evidence for a closure parameter, which has no other
+    source of its type: `def g(a, b): return a + b` nested in `main()` and
+    called `g(1.5, 2.5)` must type `a` and `b` as `double`, or the sum is
+    lowered as integer addition and printed `3` where CPython prints `4.0`.
+    The top-level def reaches `double` through its own path; a nested def
+    has no such path and stayed `int64_t`."""
+    if isinstance(arg, gimple_ctypes.FloatLiteral):
+        return 'double'
+    return _gmi_literal_ctype(arg)
+
+
 def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
     """Ground an UNANNOTATED parameter of a nested `def` in what its callers
     pass, the closure counterpart of `_gmi_apply_call_site_param_evidence`.
@@ -602,11 +620,13 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                     hit = True
                 if not hit:
                     continue
-                args = call.args or []
+                # A statically sized `*` spread is positional arguments: the
+                # arity and the element-wise evidence both read the elements.
+                args = expand_static_star_call_args(call.args or [])
                 if len(args) != len(params):
                     continue
                 for pname, arg in zip(params, args):
-                    ctype = _gmi_literal_ctype(arg)
+                    ctype = _gmi_closure_literal_ctype(arg)
                     if ctype is None:
                         continue
                     if pname not in seen:
@@ -626,6 +646,127 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                     continue
                 lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
+
+
+def _gmi_closure_callsite_tagged_params(gen, stmts: list) -> None:
+    """Whole-module call-site evidence for the TAGGED word of a NESTED def's
+    parameters: `{lifted name: {parameter name}}` for every call that passes a
+    bool or None LITERAL to one of them.
+
+    The closure counterpart of `infra_infer.callsite_tagged_literal_params`,
+    which keys its table by the BARE names of `all_functions` — a nested def
+    is in no function table, so its parameters never got the call-site half of
+    the tagged-word decision and the lifted callee received the raw words:
+
+        def main():
+            def g(a, b):
+                print(a, b)
+            g(True, None)      # CPython `True None`; compiled `1 0`
+
+    (`CODEGEN_closure_float_param_evidence`'s tagged half; the float half is
+    `_gmi_closure_call_site_param_evidence`'s.) The evidence is recorded under
+    the LIFTED name — the key the whole closure emission pipeline uses
+    (`closure_lifted_name`'s own docstring: two places must agree on it to
+    the character) — so a module-level `def g` and a nested `def g` cannot
+    share one row.
+
+    Call attribution mirrors the float pass exactly: a bare-name call to the
+    inner def, a call through a name whose EVERY assignment in the module is
+    `name = outer(...)` when the inner def escapes (is returned), and
+    `outer(...)(...)`. A `*`/`**` unpack makes the call's arguments unmappable
+    (`_tag_literal_call_args` declines it), so that call contributes nothing —
+    the static-spread spelling stays grounded by the FLOAT pass's element
+    reads only, which is the split `_try_expand_closure_star_args`'s boxed-
+    parameter decline assumes.
+
+    A parameter the float pass grounded to a `char *`/`double` ctype is
+    SKIPPED: that slot keeps the grounded type (the free-function twin's
+    `_plain_word_slot` gate refuses a boxed word there), and boxing a bool
+    for a `double` slot would hand the callee pointer bits.
+
+    Result: `gen._closure_callsite_tagged`, merged into
+    `gen._callsite_tagged_params` by `_gmh_record_param_box_names` (which
+    resets that table and runs after this pass), and read under the lifted
+    key by `infra_infer.param_default_none_names` — from the lifted body's
+    own `_reset_func` (`emit_loops._gen_lifted_closure_body`) and from the
+    call sites (`emit_calls._box_lifted_closure_call_args`). The sibling
+    `gen._closure_lifted_inner` maps the same lifted names to their
+    `FunctionDef`s for the row registration `_gmh_record_param_box_names`
+    owes a lifted closure (`_param_kind_names`, the flat `_param_none_defaults`
+    flags) — the two tables `_box_param_call_args` reads by callee key."""
+    import mojo.middle.infra_infer as ginf
+    gen._closure_callsite_tagged = {}
+    gen._closure_lifted_inner = {}
+    for fn in stmts:
+        if not isinstance(fn, gimple_ctypes.FunctionDef):
+            continue
+        outer = _as_str(fn.name)
+        inners: list = []
+        for st in _gmi_all_stmts_nonfunc(fn.body):
+            if isinstance(st, gimple_ctypes.FunctionDef):
+                inners.append(st)
+        if not inners:
+            continue
+        returned: list = []
+        for st in _gmi_all_stmts_nonfunc(fn.body):
+            if (isinstance(st, gimple_ctypes.ReturnStmt)
+                    and isinstance(st.value, gimple_ctypes.IdentExpr)):
+                returned.append(_as_str(st.value.name))
+        # Names bound ONLY to `outer(...)` anywhere in the module (the escape
+        # spellings a returned closure is called through); `bad` records any
+        # other binding of the same name. Same rules as the float pass.
+        bound: dict = {}
+        bad: dict = {}
+        for nd in _walk_ast(stmts):
+            if not isinstance(nd, gimple_ctypes.AssignStmt):
+                continue
+            if not isinstance(nd.target, gimple_ctypes.IdentExpr):
+                continue
+            tname = _as_str(nd.target.name)
+            val = nd.value
+            if (isinstance(val, gimple_ctypes.CallExpr)
+                    and isinstance(val.func, gimple_ctypes.IdentExpr)
+                    and _as_str(val.func.name) == outer):
+                bound[tname] = True
+            else:
+                bad[tname] = True
+        calls = _gmi_iter_calls(stmts)
+        for inner in inners:
+            iname = _as_str(inner.name)
+            lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
+            gen._closure_lifted_inner[lifted] = inner
+            escapes = iname in returned
+            _tagged_local: dict = {}
+            for call in calls:
+                f = call.func
+                hit = False
+                if isinstance(f, gimple_ctypes.IdentExpr):
+                    fnm = _as_str(f.name)
+                    if fnm == iname:
+                        hit = True
+                    elif (escapes and fnm in bound and fnm not in bad):
+                        hit = True
+                elif (escapes and isinstance(f, gimple_ctypes.CallExpr)
+                      and isinstance(f.func, gimple_ctypes.IdentExpr)
+                      and _as_str(f.func.name) == outer):
+                    hit = True
+                if not hit:
+                    continue
+                ginf._tag_literal_call_args(inner, call, _tagged_local,
+                                            key=lifted)
+            _row = _as_set(_tagged_local.get(lifted))
+            if not _row:
+                continue
+            # The float pass's grounded ctype owns the slot (see docstring).
+            _gt = (getattr(gen, '_closure_call_site_types', None)
+                   or {}).get(lifted)
+            _grounded: dict = _as_dict(_gt) if _gt else {}
+            _dest: set = gen._closure_callsite_tagged.setdefault(lifted, set())
+            for _pn in _row:
+                _pns = _as_str(_pn)
+                if _pns in _grounded:
+                    continue
+                _dest.add(_pns)
 
 
 def _gmi_callable_param_literal_args(fdef, cname: str, arity: int, mod_index: dict,
@@ -1951,13 +2092,7 @@ def _repr_cluster_reachable(parts: list[str]) -> bool:
     outside = '\n'.join(text)
     for name in REPR_CLUSTER_NAMES:
         if name in outside:
-            if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                    _tf.write('T2 cluster.reach ' + 'name=' + _as_str(name) + ' parts=' + str(len(parts)) + ' outside_len=' + str(len(outside)) + ' at=' + str(outside.find(name)) + '\n')  # TEMP-TRACE
             return True
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 cluster.none ' + 'parts=' + str(len(parts)) + ' outside_len=' + str(len(outside)) + '\n')  # TEMP-TRACE
     return False
 
 
@@ -12643,7 +12778,7 @@ def _infer_method_locals(self, struct_name: str, m) -> dict:
 
 
 def _gmp_adopt_solver_fields(self, all_struct_defs: list) -> None:
-    """S5 (FIRE_TSOLVE_FIELDS=1, default off; bugs/focus/GIR_type_solver.md): a field the backend
+    """S5 (FIRE_TSOLVE_FIELDS=1, default off; doc/TYPE_SOLVER.md): a field the backend
     declared the boxed word `int64_t` takes the solver's pointer type. Runs once, after every
     field pass of `_gmp_register_struct_fields`, so it sees the final measured type. Skipped for
     a deliberately boxed field (`struct_boxed_fields`), a bool field, an array field, an
@@ -14651,6 +14786,15 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # below and the callee's own body. See `callsite_tagged_literal_params`.
     self._callsite_tagged_params: dict = ginf.callsite_tagged_literal_params(
         module_stmts, all_functions, all_structs_for_methods)
+    # The closure counterpart's rows (nested defs, keyed by LIFTED name —
+    # `_gmi_closure_callsite_tagged_params`, which ran earlier in this same
+    # pass): merged here because the assignment above RESETS the table, and
+    # this function is both population passes' entry — the merge has to be
+    # inside it or the second pass wipes the first's rows.
+    _cct = getattr(self, '_closure_callsite_tagged', None) or {}
+    for _ctk in _cct:
+        self._callsite_tagged_params.setdefault(
+            _as_str(_ctk), set()).update(_as_set(_cct[_ctk]))
     # The subset of `_param_box_names` that is the TAGGED word by default
     # evidence (`= None`, a bool default, or a call-site literal): a call that
     # OMITS such an argument pads the declared default, which must be boxed by
@@ -14751,6 +14895,35 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
                 ginf.record_none_defaults(self, _pbk, _pm_pb,
                                           self._param_box_defaults[_pbk])
+    # Nested defs (lifted closures): the two rows `_box_param_call_args`
+    # reads by CALLEE key that a lifted call site needs — the kind-'v'
+    # subset (funcs/17's int arm) and the flat None-default flags (the
+    # omitted arm's `mojo_box_none`). Deliberately NOT a
+    # `_param_box_names`/`_param_box_defaults` row: the call site computes
+    # the boxed set from the ORIGINAL FunctionDef under the lifted key
+    # (`emit_calls._box_lifted_closure_call_args`, the
+    # `_box_generator_start_args` pattern), because
+    # `_try_expand_closure_star_args` DECLINES a static spread whose callee
+    # has a boxed parameter in those tables — and a decline hands the call's
+    # raw spread container to param 0, worse than the expansion's element
+    # reads. A non-lifted nested def (a refused factory, a coroutine lift)
+    # may sit in this table too: its rows are keyed by a lifted name no
+    # free-function call ever asks with, so they are inert.
+    _cli_tbl = getattr(self, '_closure_lifted_inner', None) or {}
+    for _cl_lifted in _cli_tbl:
+        _cl_key = _as_str(_cl_lifted)
+        _cl_inner = _as_funcdef_node(_cli_tbl[_cl_lifted])
+        try:
+            self._param_kind_names[_cl_key] = ginf.param_kind_test_names(
+                self, _cl_inner) | ginf.param_default_int_tested_names(
+                self, _cl_inner, _cl_key)
+            _cl_dflts = ginf.param_tagged_defaults(
+                _cl_inner, ginf.param_default_none_names(
+                    self, _cl_inner, _cl_key))
+        except Exception:
+            continue
+        if _cl_dflts:
+            ginf.record_none_defaults(self, _cl_key, _cl_inner, _cl_dflts)
     # Re-apply the int-default kind-tested rows for IMPORTED callees already
     # registered (`funcs_shared.register_imported_symbol` records them under
     # the bare from-import name and the module-qualified C symbol alike,
@@ -19303,12 +19476,6 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
             break
 
 
-# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
-def _t3w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _tf.write(msg + '\n')
-
-
 def _fl_propagate_copies(fl_maybe: dict, copies: dict) -> bool:
     """One pass of the float-possible fact along `target = source` copies (`s = start`):
     a target whose source is in a function's set joins it. Returns True when a set grew.
@@ -19331,8 +19498,6 @@ def _fl_propagate_copies(fl_maybe: dict, copies: dict) -> bool:
         for i in range(len(prs)):
             tgt: str = _as_str(prs[i][0])
             src: str = _as_str(prs[i][1])
-            if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-                _t3w('T6 helper copy fn=' + fn + ' t=' + tgt + ' v=' + src + ' v_in=' + str(src in names))
             if src in names and tgt not in names:
                 names.add(tgt)
                 changed = True
@@ -19363,13 +19528,6 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
             types = _as_set(pmap[pname])   # typed view: `in`/`len` on an untyped word
             _has_dbl = 'double' in types
             _has_cs = 'char *' in types
-            if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-                _t3l = []
-                for _t3x in types:
-                    _t3l.append(str(_t3x))
-                _t3w('T3 scalar_params ' + str(callee) + '.' + str(pname) + ' n=' + str(len(types))
-                     + ' types=[' + ','.join(_t3l) + '] has_dbl=' + str(_has_dbl) + ' has_cs=' + str(_has_cs)
-                     + ' void_in=' + str('void *' in types) + ' annotated=' + str(pname in ann))
             if len(types) != 1 or not (_has_dbl or _has_cs):
                 # Disagreeing call sites (or evidence for nothing) → left at
                 # the `int64_t` default. If one of the observers was a `char *`
@@ -19703,9 +19861,6 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                         _ret_elem = self._infer_return_elem_type(
                             m.body, _base_var_types=_p2c_base_var_types,
                             rows_out=_row_out)
-                    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                            _tf.write('T2 fix.method_ret_elem ' + 'iter=' + str(_pass2c_iter) + ' key=' + _key + ' ret_elem=' + str(_ret_elem) + ' none=' + str(_ret_elem is None) + ' prepass_struct=' + str(self._prepass_struct) + ' old=' + str(self._return_elem_types.get(_key)) + ' ann=' + str(m.return_type) + '\n')  # TEMP-TRACE
                     if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
                         self._return_elem_types[_key] = _ret_elem
                         _c_changed = True
@@ -22113,26 +22268,20 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 _one(_md.body,
                      _sname + '_' + _as_str(_md.name), _sname, _va_names(_md),
                      _unann_names(_md))
-                # S3 (bugs/focus/GIR_type_solver.md): the definer's return decision, made HERE
+                # S3 (doc/TYPE_SOLVER.md): the definer's return decision, made HERE
                 # before any call site or body is emitted, and published for the call sites
                 # to read. `erased` (a `dyn` answer) also names the bare key so the call sites
                 # that read `_ret_may_hold_mixed` unbox the tagged word; `refined` publishes the
                 # solver's pointer/_Bool type the definer will emit. An overload set keeps its
                 # measured answer (the decision is not asked for it).
-                if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                        _tf.write('T2 boxret.method ' + 'struct=' + _sname + ' name=' + _as_str(_md.name) + ' mi=' + str(_mi) + ' n_oids=' + str(len(_moids_e)) + ' oid_len=' + (str(len(_as_str(_moids_e[_mi]))) if _mi < len(_moids_e) else 'NA') + ' no_oid=' + (str(_no_overload_id(_moids_e[_mi])) if _mi < len(_moids_e) else 'NA') + '\n')  # TEMP-TRACE
                 if _mi < len(_moids_e) and _no_overload_id(_moids_e[_mi]):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _sname, _m)
-                    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                            _tf.write('T2 boxret.dr ' + 'struct=' + _sname + ' name=' + _as_str(_md.name) + ' ctype=' + str(_dr_ctype) + ' why=' + str(_dr_why) + '\n')  # TEMP-TRACE
                     if _dr_why == 'dyn':
                         _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
                         _names.add(_sname + '_' + _as_str(_m.name))
                     if _dr_why is not None:
                         _ggf_dup._publish_method_return(self, _sname, _as_str(_m.name), _dr_ctype)
-    # S3 `erased` for an IMPORTED class's methods (bugs/focus/GIR_type_solver.md, step 4). The
+    # S3 `erased` for an IMPORTED class's methods (doc/TYPE_SOLVER.md, step 4). The
     # definer decides its own methods in ITS pre-pass; a caller in another module reads
     # the same answer here, from the solver (which is keyed by the definer's file) and the
     # definer's own body measured in this instance. The call site names the method by its
@@ -26038,6 +26187,10 @@ def gen_module_impl(self, stmts: list):
     # `_gmi_apply_call_site_param_evidence`.
     _gmi_apply_call_site_param_evidence(self, stmts)
     _gmi_closure_call_site_param_evidence(self, stmts)
+    # The TAGGED-word half of the same question for nested defs (a bool/None
+    # LITERAL at a call site): the free-function collector keys by bare name
+    # and cannot see a nested def. See `_gmi_closure_callsite_tagged_params`.
+    _gmi_closure_callsite_tagged_params(self, stmts)
     # A lambda HANDED to a free function is grounded the same way, in what that
     # functions body passes to the callable parameter it lands in.
     _gmi_lambda_callback_call_site_evidence(self, stmts)
@@ -26267,12 +26420,10 @@ def gen_module_impl(self, stmts: list):
                 recv = call.func.obj
                 rstruct = None
                 if isinstance(recv, IdentExpr):
-                    if recv.name == 'self':
-                        rstruct = caller_struct
-                    else:
-                        t = self._inferred_var_types.get(caller_name, {}).get(recv.name)
-                        if isinstance(t, str) and gimple_ctypes.TypeLattice.ends_in_star(t):
-                            rstruct = t[:-2]
+                    rstruct = ident_receiver_struct(
+                        recv.name, caller_struct,
+                        self._inferred_var_types.get(caller_name, {}).get(recv.name),
+                        _method_scalar_ann)
                 meth = (_method_scalar_ann.get(rstruct, {}) if rstruct else {}) \
                     .get(call.func.member)
                 if meth is None:
@@ -26304,7 +26455,9 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
-                for i, a in enumerate(call.args):
+                # A statically sized `*` spread is positional: its ELEMENTS
+                # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
+                for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
                         break
                     st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
@@ -27380,7 +27533,7 @@ def gen_module_impl(self, stmts: list):
         _cfd = None
         if caller_name in _caller_fd_by_name:
             _cfd = _caller_fd_by_name[caller_name]
-        if _cfd is not None:
+        if isinstance(_cfd, FunctionDef):
             _cix = _gmi_scope_index(_cfd)
         else:
             _cix = {}
@@ -27565,10 +27718,6 @@ def gen_module_impl(self, stmts: list):
                     _so_inner = _scalar_obs.setdefault(callee, {})
                     _so_set = _so_inner.setdefault(pname, set())
                     _so_set.add(_gmi_as_str(st))
-                if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-                    _t3w('T3 scalar_obs.add caller=' + str(caller_name) + ' callee=' + str(callee)
-                         + ' pname=' + str(pname) + ' st=' + str(st) + ' has_st=' + str(bool(st))
-                         + ' pc_none=' + str(_pc is None) + ' n_pnames=' + str(len(pnames)))
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
                 # A bare identifier of unknown type is "not known YET", not
@@ -27701,12 +27850,10 @@ def gen_module_impl(self, stmts: list):
             _mrecv = _mcall.func.obj
             _mrstruct = None
             if isinstance(_mrecv, IdentExpr):
-                if _mrecv.name == 'self':
-                    _mrstruct = caller_struct
-                else:
-                    _mt = self._inferred_var_types.get(caller_name, {}).get(_mrecv.name)
-                    if isinstance(_mt, str) and gimple_ctypes.TypeLattice.ends_in_star(_mt):
-                        _mrstruct = _mt[:-2]
+                _mrstruct = ident_receiver_struct(
+                    _mrecv.name, caller_struct,
+                    self._inferred_var_types.get(caller_name, {}).get(_mrecv.name),
+                    _method_scalar_ann)
             elif (isinstance(_mrecv, MemberExpr) and isinstance(_mrecv.obj, IdentExpr)
                     and _mrecv.obj.name == 'self' and caller_struct
                     and caller_struct in self.struct_field_types):
@@ -27735,7 +27882,7 @@ def gen_module_impl(self, stmts: list):
             if not _mpn:
                 continue
             _mcallee = f"{_gmi_as_str(_mrstruct)}_{_gmi_as_str(_mcall.func.member)}"
-            for _mi, _ma in enumerate(_mcall.args):
+            for _mi, _ma in enumerate(expand_static_star_call_args(_mcall.args)):
                 if _mi >= len(_mpn):
                     break
                 _me, _mne = _static_arg_elems(_ma, _melem, _mnested)
@@ -28356,9 +28503,6 @@ def gen_module_impl(self, stmts: list):
         # _copies.items(): _fl_maybe.get(_fname)` keyed the set by a boxed tuple-unpack
         # target, so the lookup missed, the copy `s = start` never propagated the float
         # fact and `s += n` lowered as an integer add (funcs_27, params_20/30).
-        if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-            _t3w('T6 fixedpoint n_fl=' + str(len(_fl_maybe)) + ' n_copies=' + str(len(_copies))
-                 + ' n_calls=' + str(len(_calls)))
         if _fl_propagate_copies(_fl_maybe, _copies):
             _fl_changed = True
         _fl_keys2: list = []
@@ -28430,7 +28574,7 @@ def gen_module_impl(self, stmts: list):
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
             _ret_mixed.add(_mf_name)
             return
-        # S3 `erased` (bugs/focus/GIR_type_solver.md): a free function the solver answers
+        # S3 `erased` (doc/TYPE_SOLVER.md): a free function the solver answers
         # `dyn` returns the tagged word too. The definer decides the same thing in
         # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
         if (_erasable and _mf_body is not None
@@ -31371,10 +31515,6 @@ def gen_module_impl(self, stmts: list):
             'extern int64_t __mojo_gen_arg (int64_t, int64_t);',
             'extern double  __mojo_gen_arg_d (int64_t, int64_t);',
             'extern void    __mojo_gen_set_return (int64_t, int64_t);',
-            # coro _ParamFlow helper: parameter flow analysis for tagged generators
-            'typedef struct _ParamFlow _ParamFlow;',
-            'typedef struct FunctionDef FunctionDef;',
-            'extern _Bool   mojo_middle_coro__ParamFlow_use_ok (_ParamFlow *, FunctionDef *, char *, MojoSet *);',
             # The generator protocol as driven from ordinary
             # (non-coroutine) code: `g.send(v)` resumes the generator with
             # a payload for the yield it is suspended on (see

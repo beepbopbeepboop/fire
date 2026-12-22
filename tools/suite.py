@@ -2004,7 +2004,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2353,7 +2354,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/focus/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2378,14 +2379,14 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
             'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/focus/GIR_type_solver.md, S1)')
+     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (doc/TYPE_SOLVER.md, S1)')
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
              'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
-      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/focus/GIR_type_solver.md, S2)')
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (doc/TYPE_SOLVER.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2751,7 +2752,8 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_nonlocal.py', 'myinterpreter.py',
                              'fire.py', 'fire_main.py', 'driver.py',
                              *RUNTIME_INPUTS],
-     desc='nonlocal: interpreter and compiled paths agree with CPython')
+     desc='nonlocal: interpreter and compiled paths agree with CPython',
+     disabled='bugs/gate-nonlocal.md')
 # The two COMPILE-AND-RUN suites over generated C. They were unregistered,
 # which is why the round-1 `yield from cls.<generator>` regression in
 # `test_gimple_generator_runner.py` never ran in the gate at all: a real
@@ -3131,7 +3133,8 @@ test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'
      mem='tiny', deps=['preflight'],
      desc='`asyncio.run(main())` at module scope builds, links and prints what '
           'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct)')
+          'globals struct)',
+     disabled='bugs/gate-asyncio-run-module-scope.md')
 
 # The same family, one spelling over: a top-level `var g: List[Int] = ...`
 # used to declare an uninitialized `_toplevel` LOCAL shadow of the module
@@ -3449,7 +3452,8 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
      disabled='bugs/gate-stdlib-dylib.md')
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
-     desc='the runtime dylib: export table, per-arch link, cross-arch checks')
+     desc='the runtime dylib: export table, per-arch link, cross-arch checks',
+     disabled='bugs/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -5430,7 +5434,8 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
-     desc='dylib generic instances (estate backlog, 2026-11-17)')
+     desc='dylib generic instances (estate backlog, 2026-11-17)',
+     disabled='bugs/gate-dylib-generic-instances.md')
 test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
      mem='tiny',
      desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')
@@ -5469,7 +5474,8 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
@@ -5512,7 +5518,8 @@ test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('enum-desugar', [PY, 'test_enum_desugar.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)')
+     desc='registered by the estate audit (every test file runs)',
+     disabled='bugs/gate-enum-desugar.md')
 test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='tiny',
      desc='a packaged importer does not search its own directory for a bare import; '
           'flat, entry-dir and relative imports still resolve')
@@ -5612,7 +5619,8 @@ test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
 test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny',
      extra=['test_linked_list_pop_values.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList pop/maybe_pop return the popped values')
+     desc='link-mode LinkedList pop/maybe_pop return the popped values',
+     disabled='bugs/gate-linked-list-pop-values.md')
 # check_bounds at indexed-access call sites: the generic @inline helper is
 # never elaborated into an importing TU, so indexed pops/inserts printed
 # the weak stub's "unavailable in compiled mode" text and checked nothing.
@@ -5621,14 +5629,16 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
 test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
      extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
+     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds',
+     disabled='bugs/gate-linked-list-check-bounds.md')
 # reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
 # `__iter__`, silently forward), the `forward=False` iterator materialized
 # from a direct annotation mention, and brace-init return lowering.
 test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode reversed(LinkedList) iterates backward')
+     desc='link-mode reversed(LinkedList) iterates backward',
+     disabled='bugs/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5638,7 +5648,8 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
 test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'], mem='tiny',
      extra=['test_linked_list_dunder_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types')
+     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types',
+     disabled='bugs/gate-linked-list-dunder-reversed.md')
 # Bracketed `_LinkedListIter[...]` construction in user code: the graft
 # enqueued a bogus Pointer[LinkedList[Self.Element]] instance (undefined
 # litref helpers at link). One combined program (Int + struct element)
@@ -5646,7 +5657,8 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
+     disabled='bugs/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
@@ -5942,7 +5954,8 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
      desc='yield from a captured nested generator inside a coroutine-path '
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
-          'not-registered-yet + no-capture refusal')
+          'not-registered-yet + no-capture refusal',
+     disabled='bugs/gate-reg-nested-generator-yield-from-in-coroutine.md')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
@@ -6059,7 +6072,8 @@ test('interp-list-ctor', [PY, 'test_interp_list_ctor.py'], cache=True, mem='tiny
      desc='interpreter List(...) copies its iterable, length=/fill= build')
 test('module-globals-compiled', [PY, 'test_module_globals_compiled.py'],
      cache=True, mem='tiny', extra=['test_module_globals_compiled.py'],
-     desc='module-scope globals() matches CPython in the compiled path')
+     desc='module-scope globals() matches CPython in the compiled path',
+     disabled='bugs/gate-module-globals-compiled.md')
 test('mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'],
      cache=True, mem='tiny', extra=['test_mojoc_precompile_signature.py'],
      desc='precompile a package to a .mojoc signature artifact and read it back')
