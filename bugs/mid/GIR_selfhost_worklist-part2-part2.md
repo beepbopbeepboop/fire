@@ -116,10 +116,13 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 `bugs/CODEGEN_bound_method_value_ignores_kwargs.md`,
 `CODEGEN_classmethod_through_class_param_evidence.md`, `CODEGEN_closure_float_param_evidence.md`,
-`CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
+`CODEGEN_fnptr_spread_double_slot_crash.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
 `CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
-Check each against master before working it.
+Check each against master before working it. (An imported-float-param-
+evidence doc was on this list too; it is FIXED — 2026-12-22, both the
+free-function and the imported-method float spellings — and was deleted
+with the fix.)
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
 method-leaf change is in `mojo/backend_gimple`, so the compiled path needs the stdlib compile).
@@ -418,8 +421,9 @@ No code changed. What this round did:
     controls (both directions) and the ctor SPLAT spellings already raise
     correctly (`_direct_call_binding_message` is gated to this module's free
     functions; `_bind_call_with_star_splat` owns the splat shapes).
-  - `bugs/mid/CODEGEN_imported_float_param_evidence.md` -- the imported free
-    function prints `3` in both spellings as recorded; the imported METHOD
+  - The imported-float-param-evidence bug (FIXED 2026-12-22, doc deleted with
+    the fix) -- as recorded there: the imported free
+    function prints `3` in both spellings; the imported METHOD
     prints `3.0` (its definition is double-typed while the call site
     truncated the literals). Root read: the cross-module scalar-hint
     classifier `_gmi_literal_ctype` (`mojo/backend_gimple/module_gen.py:162`)
@@ -485,8 +489,9 @@ the method arity check is a separate gap:
 than recorded -- it silently zero-pads), and an imported unannotated
 free function/method called with floats (`g(1.5, 2.5)` from another module)
 prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
-arm: `bugs/mid/CODEGEN_imported_float_param_evidence.md`; the imported-method
-spelling prints `3.0`, a call-site/definition mismatch). A classmethod
+arm -- FIXED 2026-12-22, the imported-method
+spelling's `3.0` call-site/definition mismatch included; both now print
+`4.0`). A classmethod
 called THROUGH THE CLASS NAME is wrong in both
 spellings too: `bugs/CODEGEN_classmethod_through_class_param_evidence.md`.
 
