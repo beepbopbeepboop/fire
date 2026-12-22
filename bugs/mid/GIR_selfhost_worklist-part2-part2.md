@@ -632,7 +632,7 @@ Still open:
   run; the ~15-minute binary build is the integrator's. Record the per-shape
   verdict here when it exists.
 - `print(*xs)` for a runtime-sized `xs` still prints the list repr:
-  `bugs/CODEGEN_print_runtime_list_spread.md`.
+  `bugs/mid/CODEGEN_print_runtime_list_spread.md`.
 - `print` in VALUE position (`r = print(1, 2, 3)`) prints one argument and
   yields 0: fixed (`emit_infra.lower_print_value_call`, pinned by
   `test_gir_print_value_position.py`).
