@@ -770,11 +770,18 @@ importer gets depends on its call:
 * a call that states none (`g(3)`, or a forwarder whose own parameter is an
   existential) demands the ORIGINAL (`formal/monomorph.py::original_demands`).
   That demand is part of the library's identity like any other, and the
-  library then compiles the body, which either works or refuses naming the
-  construct in it.
+  library then compiles the body. A demand can be wrong: `x.write_to(w)` with an
+  `x` of unknown type asks every struct that declares a `write_to`. So when the
+  demanded originals do not compile, the library is built without them, under a
+  name of its own, and its manifest's `withheld` maps each to the reason. The
+  image whose call does bind one is refused with that reason
+  (`model.withheld_original_refusal`).
 
 A method left out is therefore never silently missing from a program that calls
 it: the call is what brings the body, or its refusal, back.
+
+What a left-out body calls is not demanded either: an image's demands are read
+from the definitions it carries (`formal/monomorph.py::without_dead_templates`).
 
 The mangling is `monomorphize.mangle`, and `Pair[Int]` is `Pair_1_T_3_Int` — not
 `Pair_Int`, and the difference is load-bearing: `mangle` is INJECTIVE, each

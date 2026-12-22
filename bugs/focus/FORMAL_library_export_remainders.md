@@ -2,9 +2,9 @@
 
 Status 2026-12-22. Concrete overloads now cross a module boundary
 (`formal/overloads.py`, `doc/ABI.md` "Functions and methods"), and an import
-that has nothing to bind needs no library. Three things are left.
+that has nothing to bind needs no library. Five things are left.
 
-## 1. `readfirstlane`: an uncompiled template body refuses the module
+## 1. `readfirstlane`: a GPU branch nobody folds refuses the module
 
 `std/sys/intrinsics.mojo` declares two `readfirstlane` overloads and both are
 templates, so neither has a boundary symbol. The only call in `std/_gpu` is in
@@ -12,30 +12,16 @@ templates, so neither has a boundary symbol. The only call in `std/_gpu` is in
 `comptime if broadcast: comptime if is_amd_gpu():`, which is dead on arm64 and
 on x86_64.
 
-Two facts combine, both read from the code:
+A library no longer carries a template nothing reaches, and
+`formal/imports.py::check_library_free_calls` reads only the bodies it does
+carry (`monomorph.without_undemanded_originals`). What is left is `_warp_id`
+demanded with `broadcast=True`: `comptime if is_amd_gpu():` and the other GPU
+predicates are folded when an image is compiled (`build.drop_gpu_target_branches`),
+but the check reads the module's own parse, before that. Next step: give it the
+folded statements.
 
-- `formal/imports.py::check_library_free_calls` walks every body in the file,
-  including a function template nobody has demanded.
-- A library keeps its undemanded function templates and compiles them
-  generically. `_without_own_template_bodies(drop_dead_fn_templates=…)` drops
-  them for an executable only; its docstring gives the reason, which is that a
-  library is several sources and the helper sees one at a time.
-
-So skipping template bodies in the check alone moves the refusal to the bind
-audit. Next step, in this order:
-
-1. In `build_module_dylib`, where all of the library's sources are in hand,
-   compute the function templates no source names outside their own body and
-   drop them (`monomorph._dead_fn_template_names` over the union). This changes
-   what every library contains, so it needs the full formal suites.
-2. Skip those same bodies in `check_library_free_calls`.
-3. `comptime if is_amd_gpu():` and the other GPU predicates are folded when an
-   image is compiled (`build.drop_gpu_target_branches`), but
-   `check_library_free_calls` reads the module's own parse, before that. Give it
-   the folded statements, so `_warp_id` demanded with `broadcast=True` passes.
-
-Proof: a library with an undemanded template calling an overloaded imported
-template builds; the same template demanded is still refused.
+`std._gpu.primitives.id` does not get this far today. It stops at
+`_builtin_targets.mojo`'s `_metal_m1_target`, an MLIR attribute template.
 
 ## 2. Two templates of one name
 
@@ -70,3 +56,31 @@ The call itself works (`build._imported_frame_returns`,
   `P(1, 2)` in a module something else imports) is refused as having no
   declaration. `build._returned_struct_declarations` already reads one for a
   returned struct; the same reader would serve a constructed one.
+
+## 4. `Slice.write_to`, called
+
+Importing `std.builtin.builtin_slice` works and `slice()` runs, because a method
+nothing calls is left out together with what it calls
+(`monomorph.without_dead_templates`). A program that calls
+`s.write_to(w)` with a writer of its own is refused, on both architectures:
+
+    Slice_write_to__existential_Out: `argument self.start` is an `Optional[Int]`
+    used where only its payload or a test for `None` is lowered
+
+The call is `FormatStruct(writer, "Slice").fields(self.start, self.end,
+self.step)`. Next steps, in this order: `optional_cells` passes a cell to a
+`*args: *Ts` parameter as an `Optional[Int]`, so the instantiation knows the
+type; `Optional.write_to` gets a body over the cell; and `fields()` on a
+constructed `FormatStruct` is lifted like any other method call.
+`std.format` itself, which declares `Writer`, stops earlier at
+`enum_like.mojo`'s `KGENString`, an MLIR type template.
+
+## 5. An import cycle leaves the back edge unbound
+
+`std.sys` and `std.memory` import each other. A module already being built is
+left off the link line of the ones it imports (`build_module_dylib`, "the caller
+links us, we link them"), so a call along that edge is refused, with a sentence
+that blames the export rule: "`unlikely` is called, and it is imported from
+`std.sys.intrinsics` … That module does not export it". Next step: compute the
+exports of a module on the stack from its source, as the overload rows already
+are, and bind them undefined until load time.

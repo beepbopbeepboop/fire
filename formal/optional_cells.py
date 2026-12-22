@@ -187,8 +187,9 @@ def retrying_with_cells(build):
                         or M.full_word_payload(wanted.group(1)) is None:
                     raise
             from formal import comptime_runner, imports, monomorph
-            tables = (imports._BUILT, comptime_runner._BUILT,
-                      comptime_runner._MEMO, monomorph._FAILED_DEMANDS)
+            tables = (imports._BUILT, imports._REFUSED,
+                      comptime_runner._BUILT, comptime_runner._MEMO,
+                      monomorph._FAILED_DEMANDS)
             saved = [dict(t) for t in tables]
             for t in tables:
                 t.clear()

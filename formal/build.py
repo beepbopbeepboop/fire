@@ -2390,11 +2390,17 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # brackets are gone and the answer would be empty.
         from formal.imports import (check_library_free_calls,
                                     _instantiation_demands_with_provenance,
+                                    _live_text_and_clones,
+                                    _own_nested_instantiated_texts,
                                     library_free_edges, module_source_text,
                                     template_closure)
         # ONE closure walk for all direct imports — the product that §4a measures.
         closure = template_closure(
             [path for _, path in resolved], project_root=source_path)
+        _nested_texts = _own_nested_instantiated_texts(source_path)
+        _live, _clones = _live_text_and_clones(
+            module_source_text(source_path), _nested_texts,
+            [path for _mod, path in resolved], closure, source_path)
         demands = {}
         # The bare-inferred provenance half of the same merge (step-22-c
         # round 5), carried beside `demands` into `build_module_dylib` so the
@@ -2405,7 +2411,7 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         _visited = set()
         for mod, path in resolved:
             dep_demands, dep_bare = _instantiation_demands_with_provenance(
-                    path, module_source_text(source_path),
+                    path, _live,
                     project_root=source_path, closure=closure,
                     visited=_visited)
             for other, wanted in dep_demands.items():
@@ -2429,9 +2435,7 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # (`formal/imports.py::imported_instantiations`) walks the same
         # bodies for the rewrite, so the two readers cannot disagree.
         from formal.imports import (_merge_demand_tables,
-                                    consumer_existential_demands,
-                                    _own_nested_instantiated_texts)
-        _nested_texts = _own_nested_instantiated_texts(source_path)
+                                    consumer_existential_demands)
         for _text in _nested_texts:
             _visited = set()
             for _mod, path in resolved:
@@ -2454,9 +2458,10 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
         # compile an uninstantiated template body at all.
         demands_exist = consumer_existential_demands(
                 source_path,
-                [module_source_text(source_path)] + list(_nested_texts),
+                [_live] + list(_nested_texts),
                 [path for _mod, path in resolved], closure=closure,
-                project_root=source_path)
+                project_root=source_path,
+                clones=(_clones[0], _clones[1][0], _clones[2][0]))
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -16151,6 +16156,33 @@ def _lower_dialect_allocations(functions: list) -> int:
     return done
 
 
+def _refuse_withheld_originals(functions: list, structs_by_name: dict,
+                               link: tuple) -> None:
+    """Refuse a call that binds a template a library was built without.
+
+    Before the passes that read a callee's contract off the link line, each of
+    which would name some other thing about a callee that is in no manifest. A
+    method is spelled as lifted here (`Box_show`); a member of an imported
+    module is `check_module_symbols`' to recognise."""
+    manifests, aliases = link or ((), {})
+    if not any(lib.get("withheld") for lib in manifests):
+        return
+    own = {fn.name for fn in functions}
+    for fn in functions:
+        for call in M.iter_nodes(fn.body):
+            if not (isinstance(call, F.CallExpr)
+                    and isinstance(call.func, F.IdentExpr)) \
+                    or call.func.name in own:
+                continue
+            name = call.func.name
+            module, defined = (aliases or {}).get(name, (None, name))
+            why = M.withheld_original_refusal(defined, fn.name, manifests,
+                                              module)
+            if why and (module or any(name.startswith(f"{st}_")
+                                      for st in structs_by_name)):
+                raise CodegenError(why)
+
+
 def _declare_pointer_locals(functions: list, link: tuple) -> None:
     """Write out the type of a `var` whose initializer is a nullable pointer, or
     the pointer unwrapped from one.
@@ -17467,6 +17499,12 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                     while isinstance(root, (F.MemberExpr, F.SubscriptExpr)):
                         root = root.obj
                     callees.add(id(root))
+                    spelled, _, leaf = M.member_chain_text(func).rpartition(".")
+                    withheld = M.withheld_original_refusal(
+                        leaf, fn.name, link_line,
+                        (module_bindings or {}).get(spelled, spelled))
+                    if withheld:
+                        raise CodegenError(withheld)
             elif not M.is_external_call_template(func):
                 # Case 3. `elif`, not `if`: a SubscriptExpr callee that IS an
                 # `external_call` template belongs to case 4, whose loop below
@@ -21186,6 +21224,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _lower_dialect_casts(functions, structs_by_name)
     _lower_dialect_allocations(functions)
     _declare_pointer_locals(functions, link)
+    _refuse_withheld_originals(functions, structs_by_name, link)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
@@ -23166,6 +23205,9 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             # symbol) from one that means the build went wrong, without
             # re-parsing the source the manifest was written from.
             "traits": list(payload.get("traits") or []),
+            # `{function: why}`: the templates whose originals this library was
+            # built without (`M.withheld_original_refusal`).
+            "withheld": payload.get("withheld") or {},
         })
     return out
 

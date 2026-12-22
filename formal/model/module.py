@@ -1968,6 +1968,24 @@ def comptime_fold_refusal(name: str) -> str:
         f"`var` and read it at run time")
 
 
+def withheld_original_refusal(name: str, fn_name: str, link_line,
+                              module: str = None):
+    """The refusal of a call to a template's original that its library was built
+    without (`formal/imports.py::build_module_dylib`), or None if no library of
+    `link_line` left out `name`. `module` limits the question to one library."""
+    for lib in link_line or ():
+        why = (lib.get("withheld") or {}).get(name)
+        if why is None or (module and module != lib.get("module")):
+            continue
+        who = f"{fn_name}: " if fn_name else ""
+        return (f"{who}`{name}` is a template of `{lib.get('module')}`, and "
+                f"this call gives it no type to be instantiated at, so it needs "
+                f"the original. That module's library was built without the "
+                f"originals its importers asked for, because they do not all "
+                f"compile here: {why}")
+    return None
+
+
 def export_rule_for(name: str, module: str, link_line=None,
                     source: str = None) -> tuple:
     """`(rule, declared)` for `name` as `module`'s SOURCE states it.

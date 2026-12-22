@@ -1006,6 +1006,61 @@ def without_undemanded_originals(sources: dict, roots=(),
     return out
 
 
+def without_dead_templates(src: str, roots=(), bodies=()) -> str:
+    """`src` without the templates its image leaves out: the text whose calls
+    are the image's demands on other modules.
+
+    `Slice.write_repr_to` calls `Named("start", self.start)`, and no library
+    carries that body unless something reaches it. Its `Named[Optional[Int]]`
+    was compiled all the same, and refused every importer of `Slice`.
+
+    A library's own walk decides (`without_undemanded_originals`), asked before
+    anything is instantiated; a program leaves out all that a library does. So `roots` has every name an importer asks for, and `bodies`
+    is the text compiled beside `src`: a call there keeps a template too. The
+    lines go blank, so the rest keeps its line numbers."""
+    import fire_compiler as F                        # lazy — the AST classes
+    own = _consumer_statements(src)
+    stmts = own + [s for text in bodies for s in _consumer_statements(text)]
+    dead_fn, dead_meth = _dead_instantiation_dependent_defs(
+        stmts, "", roots=roots, library=True)
+    dead = [(s, "") for s in own if isinstance(s, F.FunctionDef)
+            and s.name in dead_fn and _parameter_template_shape(s)]
+    dead += [(m, "pass") for s in own if isinstance(s, F.StructDef)
+             for m in s.methods or ()
+             if (s.name, m.name) in dead_meth and _library_droppable_method(m)]
+    if not dead:
+        return src
+    lines = src.split("\n")
+    tokens = F.py_tokenize(src)
+    for fn, instead in dead:
+        first, col, end = _definition_lines(tokens, fn.line, len(lines) + 1)
+        lines[first - 1:end - 1] = (
+            [" " * (col - 1) + instead] + [""] * (end - first - 1))
+    return "\n".join(lines)
+
+
+def _definition_lines(tokens: list, line: int, eof: int) -> tuple:
+    """`(line, column, line after)` of the definition that starts at `line`,
+    its decorators included."""
+    layout = ("NEWLINE", "INDENT", "DEDENT")
+    i = next(i for i, t in enumerate(tokens)
+             if t.line == line and t.kind not in layout)
+    col = tokens[i].col
+    while tokens[i].value not in ("def", "fn"):
+        i += 1
+    starts_line = False
+    for t in tokens[i:]:
+        if t.kind in layout:
+            starts_line = True
+        elif t.kind == "EOF":
+            break
+        elif starts_line:
+            if t.col <= col:
+                return line, col, t.line
+            starts_line = False
+    return line, col, eof
+
+
 def _dead_fn_template_names(stmts: list, src: str) -> set:
     """The FUNCTION-template names declared in `src` that no statement in
     `stmts` binds — round 10's dead originals, now the fn half of

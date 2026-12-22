@@ -2195,6 +2195,177 @@ def test_a_demanded_original_that_cannot_compile_is_still_refused(tmpdir):
                   f"{text.strip()[:600]}")
 
 
+#: `Box.show` cannot compile uninstantiated, and `Box` is not the only struct
+#: with a `show`; neither can `tell`, beside a `plain` that is no template.
+#: `Cell.get` needs the second `Optional` representation, so its library is
+#: built, refused, and built again (`optional_cells.retrying_with_cells`).
+WITHHELD_LIB = """\
+trait Sink:
+    def put(mut self, n: Int):
+        ...
+
+struct Box(Movable):
+    var n: Int
+    def __init__(out self, n: Int):
+        self.n = n
+    def get(self) -> Int:
+        return self.n + 1
+    def show(self, mut w: Some[Sink]):
+        comptime name = reflect[Box].name()
+        w.put(name.byte_length())
+
+def plain(n: Int) -> Int:
+    return n * 2
+
+def half(n: Int) -> Optional[Int]:
+    if n % 2 == 0:
+        return n // 2
+    return None
+
+def tell(w: Some[Writable]) -> Int:
+    comptime name = reflect[Int].name()
+    return name.byte_length()
+"""
+
+
+def test_an_original_nothing_binds_does_not_refuse_its_library(tmpdir):
+    """2026-12-22.  `o.show(3)` on a receiver the demand reader cannot type
+    asks every struct with a `show` for its original, and one that does not
+    compile refused the whole library: `std/reflection/type_info.mojo`'s
+    `reflect` stopped a third of `std` that way.  The library is built without
+    it.  A call that does bind it, as a method, a function or a member of the
+    module, is refused in the program with the reason the library recorded."""
+    other = ("struct Other(Movable):\n    var k: Int\n    var j: Int\n"
+             "    def __init__(out self):\n"
+             "        self.k = 5\n        self.j = 1\n"
+             "    def show(self, n: Int) -> Int:\n"
+             "        return self.k + n\n\n"
+             "def made() -> Other:\n    return Other()\n\n")
+    uses = ("from boxlib import Box, plain, half\n\n" + other +
+            "def main():\n    var b = Box(4)\n"
+            "    var o = made()\n    var r: Int = o.show(3)\n"
+            "    print(b.get(), r, plain(6))\n"
+            "    print(half(0).or_else(9), half(3).or_else(9))\n")
+    uses_py = "def main():\n    print(5, 8, 12)\n    print(0, 9)\n"
+    pick = "def pick(n: Int) -> Int:\n    return n\n\n"
+    binds = (
+        ("method", "Box_show", "from boxlib import Box\n\n" + pick +
+         "def main():\n    var b = Box(4)\n    b.show(pick(3))\n"),
+        ("function", "tell", "from boxlib import tell\n\n" + pick +
+         "def main():\n    print(tell(pick(3) + 1))\n"),
+        ("member", "tell",
+         "import boxlib\n\ndef main():\n    print(boxlib.tell(3))\n"),
+    )
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_withheld_uses", WITHHELD_LIB, uses,
+                      uses_py, libname="boxlib.mojo")
+        for tag, name, prog in binds:
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_withheld_{tag}",
+                                 WITHHELD_LIB, prog, "", expect_ok=False,
+                                 libname="boxlib.mojo")
+            check(f"`{name}` is a template of `boxlib`" in text
+                  and "'reflect' has no home" in text,
+                  f"[{arch}/{tag}] does not name the withheld original and "
+                  f"why: {text.strip()[:600]}")
+
+
+#: `Named[Optional[Int]]` cannot be compiled, and only `Cut.show`, a template
+#: by its writer, asks for it (`std/builtin/builtin_slice.mojo`'s `Slice`).
+DEAD_DEMAND_LIB = """\
+from fmtlib import Named, Sink, emit, scaled
+
+struct Cut(Movable):
+    var start: Optional[Int]
+    var stop: Optional[Int]
+    def __init__(out self, start: Optional[Int], stop: Optional[Int]):
+        self.start = start
+        self.stop = stop
+    def show(self, mut w: Some[Sink]):
+        Named(1, self.start).show(w)
+        Named(2, self.stop).show(w)
+    def size(self) -> Int:
+        return self.stop.or_else(10) - self.start.or_else(0)
+
+struct Mark(Movable):
+    var n: Int
+    def __init__(out self, n: Int):
+        self.n = n
+    def tell(self, by: Some[Intable]) -> Int:
+        return scaled[Int](self.n, 7) + by
+
+def marked(n: Int) -> Int:
+    var m = Mark(n)
+    return emit(m)
+"""
+
+DEAD_DEMAND_EXTRA = {"fmtlib.mojo": """\
+trait Sink:
+    def put(mut self, n: Int):
+        ...
+
+trait Teller:
+    def tell(self, by: Some[Intable]) -> Int:
+        ...
+
+struct Named[T: Copyable](Movable):
+    var name: Int
+    var value: Pointer[Self.T]
+    def __init__(out self, name: Int, value: Self.T):
+        self.name = name
+        self.value = Pointer(to=value)
+    def show(self, mut w: Some[Sink]):
+        w.put(self.name)
+
+def scaled[T: Copyable](n: Int, x: T) -> Int:
+    return n * 10
+
+def emit(x: Some[Teller]) -> Int:
+    var by: Int = 4
+    return x.tell(by)
+"""}
+
+
+def test_a_body_no_library_carries_demands_nothing(tmpdir):
+    """2026-12-22.  The calls in a template left out of its library asked for
+    their instantiations all the same, and one that does not compile refused
+    every importer.  `Mark.tell` is the other side: nothing in its own module
+    calls it, but the clone of `emit` made for `marked` does."""
+    prog = ("from boxlib import Cut\n\ndef main():\n"
+            "    var c = Cut(None, 7)\n    var d = Cut(2, None)\n"
+            "    print(c.size(), d.size())\n")
+    marked = ("from boxlib import marked\n\ndef main():\n"
+              "    print(marked(3))\n")
+    # A program that declares the template itself reads its demands its own way.
+    whole = (DEAD_DEMAND_LIB + "\ndef main():\n    var c = Cut(None, 7)\n"
+             "    print(c.size(), marked(3))\n")
+    # The stdlib's own `Slice`, with the answers CPython's `slice` gives.
+    sliced = ("from std.builtin.builtin_slice import slice, Slice\n\n"
+              "def width(s: Slice, n: Int) -> Int:\n"
+              "    a, b, c = s.indices(n)\n    return b - a\n\n"
+              "def main():\n"
+              "    var r = slice(None, None, -1)\n"
+              "    a, b, c = r.indices(5)\n"
+              "    print(a, b, c)\n"
+              "    var s = slice(1, 5)\n    var t = slice(2, None, 3)\n"
+              "    print(s.start.value(), s.end.value(), s.step.or_else(7))\n"
+              "    print(t.end.or_else(0), t.step.value())\n"
+              "    print(width(slice(-2, None, None), 9), width(slice(4), 9))\n")
+    sliced_py = ("print(*slice(None, None, -1).indices(5)); print(1, 5, 7); "
+                 "print(0, 3); print(2, 4)")
+    for arch in ARCHES:
+        for tag, lib, text, want in (
+                ("cut", DEAD_DEMAND_LIB, prog, "print(7, 8)"),
+                ("marked", DEAD_DEMAND_LIB, marked, "print(34)"),
+                ("whole", None, whole, "print(7, 34)"),
+                ("slice", None, sliced, sliced_py)):
+            fresh_cas()
+            run_pair_case(tmpdir, arch, f"mm_dead_demand_{tag}", lib, text,
+                          f"def main():\n    {want}\n",
+                          extra=DEAD_DEMAND_EXTRA, libname="boxlib.mojo")
+
+
 def test_an_unbound_scalar_parameter_makes_a_template(tmpdir):
     """`def ceil2(val: Scalar)` leaves `Scalar`'s dtype for the call to
     supply, so it is a template with no bracket written, and its body's bare
@@ -8413,6 +8584,10 @@ TESTS = [
      test_an_unbound_existential_method_is_dropped_in_the_executable),
     ("an undemanded existential original stays out of its library",
      test_an_undemanded_existential_original_stays_out_of_its_library),
+    ("an original nothing binds does not refuse its library",
+     test_an_original_nothing_binds_does_not_refuse_its_library),
+    ("a body no library carries demands nothing",
+     test_a_body_no_library_carries_demands_nothing),
     ("a demanded original that cannot compile is still refused",
      test_a_demanded_original_that_cannot_compile_is_still_refused),
     ("an unbound Scalar parameter makes a template",
