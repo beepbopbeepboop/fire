@@ -462,7 +462,7 @@ gb30 self-host builds are currently LINK-RED on undefined `__mojo_dispatch_*`/`_
 At HEAD the six statement sites are `mojo/backend_gimple/module_gen.py`
 `:3805, :20098, :21272, :21336, :31263, :31548` (continuation
 occurrences at `:20107` and `:21198`), per the a20n452 census in
-`the container-repr worklist doc (deleted, closed 2026-12-22)`. `ec65f01d9c` and `eaec095e1` are
+`GIR_selfhost_worklist-part4.md`. `ec65f01d9c` and `eaec095e1` are
 both ancestors of HEAD (verified); `b563ef100`/`b1931a1a9` are not.
 
 ### Locus 1 — Done-when criterion 1 (the pin): OPEN at HEAD, ec65-owned
@@ -717,7 +717,7 @@ This is NOT the ec65 link signature — the linker never ran:
 
 Corroboration, not a new claim: lane a20n459 measured this
 exact wall independently on base `f780077b9` and recorded it
-in `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`
+in `bugs/focus/GIR_selfhost_worklist-part2-part2.md`
 (Status 2026-12-15 build round: BUILD_RC=1, peak 17.2 GB,
 415 conflicting-types lines, 233 unique symbols, same first
 instance) — that Status explicitly named "sibling gb30 builds
@@ -745,7 +745,7 @@ Verdict this round: **partial** (pin locus closed
 18/18 and committed `40d5356c1`; ec65 family discriminated
 CLEARED at the build stage; binary locus blocked by the
 named external conflicting-types block owned by
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`).
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md`).
 Step 5's gate clause remains separately external under
 `bugs/gate-bootstrap-stage2-dumps.md` (bugs/ root, still
 `disabled=` in `tools/suite.py`). This doc is NOT deleted:
@@ -1087,9 +1087,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1210,9 +1210,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1343,9 +1343,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1469,9 +1469,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1593,9 +1593,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1720,9 +1720,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1849,9 +1849,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -1990,9 +1990,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -2127,9 +2127,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -2266,9 +2266,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -2416,9 +2416,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -2574,9 +2574,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -2730,9 +2730,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -2885,9 +2885,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -3048,9 +3048,9 @@ still externally gated; no verdict is claimed for it here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -3213,9 +3213,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -3376,9 +3376,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -3539,9 +3539,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -3706,9 +3706,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -3872,9 +3872,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -4043,9 +4043,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -4099,7 +4099,7 @@ Resume lane `a20n614-codegen-selfhost-stage2-attrib`, branch
 moved to
 `829953c7a53c4168e8564819c19a21b72a4e4b8a` (365 commits) —
 the intervening commits are the a20n615 part4 doc commits
-only, touching `the container-repr worklist doc (deleted, closed 2026-12-22)`,
+only, touching `bugs/focus/GIR_selfhost_worklist-part4.md`,
 neither `emit_loops.py` nor the compiled-output doc — and
 the ancestry verdicts below were recomputed against the
 `master` ref there and are unchanged on both.
@@ -4230,9 +4230,9 @@ here.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -4382,9 +4382,9 @@ no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -4534,9 +4534,9 @@ and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -4694,9 +4694,9 @@ and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -4852,9 +4852,9 @@ is claimed for it here, and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -5021,9 +5021,9 @@ is claimed for it here, and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -5193,9 +5193,9 @@ is claimed for it here, and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -5358,9 +5358,9 @@ is claimed for it here, and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -5517,9 +5517,9 @@ is claimed for it here, and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -5704,9 +5704,9 @@ gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are edited):
 `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201,4344`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files, 90
 bare across 46 files, all at or below baseline); re-run after
@@ -5883,9 +5883,9 @@ gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201,4344,4513,4690`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files,
 90 bare across 46 files, all at or below baseline);
@@ -6081,9 +6081,9 @@ and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201,4344,4513,4690,4857`.
 Ratchet pre-edit: `python3 tools/dangling_doc_refs.py
 --ratchet` rc=0 (539 `bugs/`-prefixed across 130 files,
 90 bare across 46 files, all at or below baseline);
@@ -6285,9 +6285,9 @@ gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073,1116,1212,1328,1446`,
 `bugs/focus/GATE_recover_land_remainder.md:312,390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1014,1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201,4344,4513,4690,4857,5029`.
 Ratchet pre-edit and post-census: `python3
 tools/dangling_doc_refs.py --ratchet` rc=0 (539
 `bugs/`-prefixed across 130 files, 90 bare across 46 files,
@@ -6498,9 +6498,9 @@ claimed for it here, and no gate/bootstrap was run.
 
 Citers re-verified live (this doc stays, so none are
 edited): `bugs/hard/README.md:32`,
-`the list-literal-spread worklist doc (deleted, closed 2026-12-22)`,
+`bugs/focus/GIR_selfhost_worklist-part2-part2.md:1073`,
 `bugs/focus/GATE_recover_land_remainder.md:390`,
-`the container-repr worklist doc (deleted, closed 2026-12-22)`.
+`bugs/focus/GIR_selfhost_worklist-part4.md:1102,1199,1247,1295,1393,1498,1603,1712,1813,1917,2019,2127,2236,2252,2351,2467,2485,2588,2606,2708,2829,2847,2947,3069,3089,3191,3306,3423,3548,3673,3804,3935,4067,4201,4344,4513,4690,4857,5029,5148`.
 Ratchet pre-edit and post-census: `python3
 tools/dangling_doc_refs.py --ratchet` rc=0 (539
 `bugs/`-prefixed across 130 files, 73 bare across 38 files,

@@ -42,11 +42,11 @@ real_compile = bsd.compile_module_to_c
 reason = "forced: generic struct elaboration failed (stubbed for the dylib job)"
 
 
-def _degraded(src, path, module_name, **_kwargs):
+def _degraded(src, path, module_name, linkable=True, no_mangle=()):
     # Produce C the compiler could object-compile, but record a degradation for
     # THIS compile so the dylib path must refuse to publish/link it.
-    # `**_kwargs` takes whatever options the job passes the real function: this
-    # stub is about the verdict, and must not break when an option is added.
+    # `no_mangle` mirrors the real function's interface (the cross-module
+    # generic-instance pass passes it; an ordinary compile passes nothing).
     bsd._LAST_DEGRADED[:] = [reason]
     return "void __stub__(void) {}\n"
 

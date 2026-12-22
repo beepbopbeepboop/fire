@@ -354,10 +354,9 @@ class TestRegistrationVerdict(unittest.TestCase):
                       self._line("some_unmeasured_proof", 6554))
 
     def test_an_already_registered_stem_is_not_warned_about(self):
-        # wide_recv is recorded at its derived 6144 MB floor entry; a peak
-        # whose ceiling is that same 6144 must not warn about a mismatch.
-        line = self._line("wide_recv", 4321)
-        self.assertIn('PROOF_MEMORY_MB["wide_recv"] = 6144', line)
+        # wide_recv's 6349 MB peak is the 8192 entry the table already holds.
+        line = self._line("wide_recv", 6349)
+        self.assertIn('PROOF_MEMORY_MB["wide_recv"] = 8192', line)
         self.assertNotIn("currently has", line)
 
     def test_a_peak_under_the_corpus_default_is_floored(self):
@@ -386,9 +385,7 @@ class TestRegistrationVerdict(unittest.TestCase):
 
         Fails before the fix: the entry is named. Pure Python; no Lean.
         """
-        from formal import lean as L
-        with mock.patch.dict(L.PROOF_MEMORY_MB, {}, clear=True):
-            line = self._refused_line("wide_expr", 5000)
+        line = self._refused_line("wide_expr", 5000)
         self.assertIn("stays out of PROOF_MEMORY_MB", line)
         self.assertNotIn('PROOF_MEMORY_MB["wide_expr"] =', line)
         # The refusal is named with the reason, so the next step is the
@@ -396,19 +393,15 @@ class TestRegistrationVerdict(unittest.TestCase):
         self.assertIn("returncode 1", line)
         self.assertIn("maximum heartbeats exceeded", line)
 
-    def test_a_refused_record_leaves_an_existing_entry_unchanged(self):
-        """A refused record neither backs nor silently rewrites an entry.
+    def test_a_refused_record_leaves_a_grandfathered_entry_unchanged(self):
+        """A refused record neither backs nor silently rewrites an old entry.
 
-        An entry already in the table (the historical grandfathered 8192
-        `wide_recv` entry was the worked case) predates the refused-record
-        rule.  The line must say the entry is not re-derived from this peak,
-        not claim this record supports 8192, and not imply the table has no
-        entry.
+        `wide_recv`'s 8192 predates the refused-record rule and its own
+        record is refused too. The line must say the entry is not
+        re-derived from this peak, not claim this record supports 8192 and
+        not imply the table has no entry.
         """
-        from formal import lean as L
-        with mock.patch.dict(L.PROOF_MEMORY_MB, {"wide_recv": 8192},
-                             clear=True):
-            line = self._refused_line("wide_recv", 6349)
+        line = self._refused_line("wide_recv", 6349)
         self.assertIn("stays out of PROOF_MEMORY_MB", line)
         self.assertIn('PROOF_MEMORY_MB["wide_recv"] = 8192', line)
         self.assertIn("unchanged", line)

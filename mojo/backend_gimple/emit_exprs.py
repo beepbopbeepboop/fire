@@ -56,8 +56,6 @@ def _is_none_literal(e) -> bool:
     return is_none_literal_expr(e)
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
-import mojo.middle.cross_module as _cross_module
-import mojo.middle.funcs_shared as _gfs
 import gimple_codegen
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -730,16 +728,11 @@ def _fstring_typed_spec(gen, node, et: str, ev: str, spec: str) -> str:
     """`{x:spec}` for a value whose C type says what it is: an integer, a
     float or a string goes to the runtime's format-spec engine
     (`mojo_fmt_int` / `_float` / `_str`: fill, align, sign, `#`, `0`, width,
-    grouping, precision, type), and a word of unknown kind, in a file that has number
-    slots, to `mojo_fmt_word`, which asks it. Returns '' for anything else (a container, a struct), which keeps the older
+    grouping, precision, type). Returns '' for anything else (a word of
+    unknown kind, a container, a struct), which keeps the older
     stringify-then-pad route."""
     if gen._word_may_be_box(ev) or gen._word_is_dyn(ev) or gen._is_dyn_word(node, ev):
-        if not gen._number_words or not gimple_ctypes.TypeLattice.is_word(et):
-            return ''
-        res = gen._call_expr('char *', 'mojo_fmt_word',
-                             [('int64_t', ev), ('char *', _fstring_spec_value(gen, spec))])
-        gen._fresh_vals.add(res)
-        return res
+        return ''
     if et in gimple_ctypes._FLOAT_TYPES:
         dv = gen._cast('double', ev)
         res = gen._call_expr('char *', 'mojo_fmt_float',
@@ -2779,11 +2772,7 @@ def _lme_mixed_field_value(gen, struct_name: str, member: str, field_type: str,
         # `(int64_t)ptr` is an invalid GIMPLE unary; `_to_int64` routes a
         # pointer through `void *` first.
         t = gen._to_int64(field_type, fref)
-    if _gfs.number_field(gen, struct_name, member):
-        gen._word_mark_boxed(t)         # an int or a float's box, never None
-        gen._word_mark_tagged(t)
-    else:
-        gen._word_mark_mixed_field(t)
+    gen._word_mark_mixed_field(t)
     return 'int64_t', t
 
 
@@ -2873,9 +2862,9 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
                 _rc.add(_rk + '|refs')
             if _param_box == 1:
                 _rc.add(_rk + '|box')
-        if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(node.member)) == 'null':
-            _is_refs = 1
-            _param_box = 1
+        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+            _t3w('T8 refs_mark rk=' + _rk + ' is_refs=' + str(_is_refs)
+                 + ' param_box=' + str(_param_box) + ' cached=' + str(_was_cached))
         if _is_refs:
             gen._word_mark_refs_none(t)
             if _param_box:
@@ -5383,8 +5372,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # compile-time guess — it doesn't need `ot` to be right at all,
         # only the object's own tag to be one of the registered structs.
         vp = gen._cast('void *', f"{ov}")
-        _boxed_ft = ('double' if _cross_module.float_field(struct_name, node.member)
-                     else gen._known_field_type(node.member))
+        _boxed_ft = gen._known_field_type(node.member)
         # `_known_field_type` answers None when a member name is shared by
         # struct families that type it differently (`methods` is a
         # `MojoList *` on the AST's StructDef/TraitDef but a `MojoDict *` on
@@ -5405,7 +5393,11 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                               [('void *', vp), ('char *', f'"{node.member}"')])
         if _boxed_ft is not None and not gimple_ctypes.TypeLattice.is_word(_boxed_ft):
-            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
+            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
+                t = gen._cast(_boxed_ft, raw)
+            else:
+                t = gen._new_temp(_boxed_ft)
+                gen._cast_into(f"{t}", _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
             if _boxed_guess:
                 # The container kind is a name-based GUESS (the attribute is a list on some
@@ -5416,9 +5408,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 gen._guessed_container_reads.add(_as_str(t))
             return _boxed_ft, t
         gen._word_mark_dyn(raw)
-        if _gfs.number_member_everywhere(gen, _as_str(node.member)):
-            gen._word_mark_boxed(raw)
-            gen._word_mark_tagged(raw)
         # A dispatch read of a member some struct stores a None box into
         # (`action.nargs`/`action.choices`): the word may BE the shared
         # None box, and the mark travels into a plain local bound from it
@@ -5538,7 +5527,11 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # attribute against 0x646e696b ("kind" as an int) and crash.
             raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                                   [('void *', vp), ('char *', f'"{node.member}"')])
-            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
+            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
+                t = gen._cast(_boxed_ft, raw)
+            else:
+                t = gen._new_temp(_boxed_ft)
+                gen._cast_into(f"{t}", _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
             if _boxed_guess:
                 # The container kind is a name-based GUESS (the attribute is a list on some
@@ -5554,9 +5547,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         _dyn_raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                                   [('void *', vp), ('char *', f'"{node.member}"')])
         gen._word_mark_dyn(_dyn_raw)
-        if _gfs.number_member_everywhere(gen, _as_str(node.member)):
-            gen._word_mark_boxed(_dyn_raw)
-            gen._word_mark_tagged(_dyn_raw)
         # The maybe-none fact rides the temp (a0): a later `x =
         # <this read>; if x is None` sees only the local, and `carry`
         # keeps FLAG_MAYBE_NONE across the copy.
@@ -6866,6 +6856,12 @@ def _const_int_fold_flagged(gen, node) -> list:
     return ginf._eval_const_int_flagged(gen, node)
 
 
+# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
+def _t3w(msg: str):
+    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+        _tf.write(msg + '\n')
+
+
 def _const_int_fold_text(gen, node) -> str:
     """The decimal text of `node` folded to an int64 constant, or '' when it is not one.
 
@@ -6878,6 +6874,9 @@ def _const_int_fold_text(gen, node) -> str:
     compiled, a folded 0 and a declined fold are the same word, so the old test refused every
     fold that came out ZERO (`0 * -5`, `-(2 ** 63) % -1`)."""
     _fr = _const_int_fold_flagged(gen, node)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fold_text ok=' + str(_fr[0]) + ' node=' + str(isinstance(node, gimple_ctypes.BinaryOp))
+             + ' text=' + str(_fr[1]))
     if _fr[0] == 0:
         return ''
     _v: int = _fr[1]
@@ -6908,6 +6907,11 @@ def _fw_param_evidenced(gen, name) -> bool:
     see `_is_may_hold_float_param`."""
     _n = _as_str(name)
     _ann = _as_str((getattr(gen, '_cur_param_decl_ann', None) or {}).get(_n, ''))
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_param name=' + _n + ' ann=[' + _ann + '] ann_len=' + str(len(_ann))
+             + ' in_dtype_ann=' + str(_ann in _FW_INT_DTYPE_ANN)
+             + ' n_dtype_ann=' + str(len(_FW_INT_DTYPE_ANN))
+             + ' decl_ann_n=' + str(len(getattr(gen, '_cur_param_decl_ann', None) or {})))
     if _ann not in _FW_INT_DTYPE_ANN:
         return False
     _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
@@ -7425,6 +7429,23 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     UNREGISTERED callee (an unannotated one, or one whose body can return a
     bignum box -- the annotation alone is not trusted)."""
     # Negative evidence first.
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3n = ''
+        _t3src = ''
+        if isinstance(node, IdentExpr):
+            _t3n = _as_str(node.name)
+            _t3src = (' fw_locals=' + str(_t3n in gen._fw_locals)
+                      + ' in_var_types=' + str(_t3n in gen.var_types)
+                      + ' census=' + str(_fw_census_local(gen, _t3n))
+                      + ' global=' + str(_fw_global_read(gen, _t3n))
+                      + ' const_locals=' + str(_t3n in gen._fw_const_locals)
+                      + ' param_ev=' + str(_fw_param_evidenced(gen, _t3n)))
+        _t3w('T3 fw_operand name=' + _t3n + ' val=' + str(val) + ' ctype=' + str(ctype)
+             + ' dyn=' + str(gen._word_is_dyn(val)) + ' tagged=' + str(gen._word_is_tagged(val))
+             + ' box=' + str(gen._word_may_be_box(val)) + ' mixed=' + str(gen._word_is_mixed_field(val))
+             + ' in_fw_temps=' + str(val in gen._fw_temps) + ' allow_const=' + str(allow_const)
+             + ' contract=' + str(contract_side)
+             + ' const_fold=' + str(_const_int_fold_text(gen, node) != '') + _t3src)
     if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
             or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
         return False
@@ -7665,6 +7686,11 @@ def _fw_store_evidence(gen, node, v) -> bool:
     Evidence: an fw temp (the stored value was itself produced by fw
     arithmetic/cast/fold), or an fw local / fw-annotated param READ (the
     stored word IS that proven plain int64)."""
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_store_evidence v=' + str(v) + ' in_fw_temps=' + str(v in gen._fw_temps)
+             + ' ident=' + str(isinstance(node, gimple_ctypes.IdentExpr))
+             + ' call=' + str(isinstance(node, gimple_ctypes.CallExpr))
+             + ' box=' + str(gen._word_may_be_box(v)) + ' dyn=' + str(gen._word_is_dyn(v)))
     if v in gen._fw_temps:
         return True
     if isinstance(node, gimple_ctypes.IdentExpr):
@@ -7863,6 +7889,9 @@ def _fwg_plain_value(gen, node, cand, params, bindings, lists=()) -> bool:
     # values, and qualifying through another module's constant would
     # prove a plainness this module's lowering cannot reproduce.
     _cvp: list = _comptime_bindings_plain_int(node, bindings)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_plain_fold node_ident=' + str(isinstance(node, IdentExpr))
+             + ' node_call=' + str(isinstance(node, CallExpr)) + ' folded=' + str(_cvp[0]) + ' in_range=' + str(_cvp[1]))
     if _cvp[0] == 1:
         return _cvp[1] == 1
     if isinstance(node, IdentExpr):
@@ -8181,6 +8210,9 @@ def _fwl_plain_nc(gen, node, cand, params, bindings, lists=()) -> bool:
     conjunct would otherwise demand -- `var acc: Int64 = 5 + 3` is a plain
     store whatever `_fwg_contract` says about constants."""
     _cvp: list = _comptime_bindings_plain_int(node, bindings)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_plain_fold node_ident=' + str(isinstance(node, IdentExpr))
+             + ' node_call=' + str(isinstance(node, CallExpr)) + ' folded=' + str(_cvp[0]) + ' in_range=' + str(_cvp[1]))
     if _cvp[0] == 1:
         return _cvp[1] == 1
     if isinstance(node, IdentExpr):
@@ -8282,6 +8314,9 @@ def _fwl_list_plain(gen, node, scalars, lists, bindings) -> bool:
     bignum value as a bignum -- measured, `Int64(2**64 + 5)` prints the
     full value -- so it is no boundary conversion)."""
     _cvp: list = _comptime_bindings_plain_int(node, bindings)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 fw_plain_fold node_ident=' + str(isinstance(node, IdentExpr))
+             + ' node_call=' + str(isinstance(node, CallExpr)) + ' folded=' + str(_cvp[0]) + ' in_range=' + str(_cvp[1]))
     if _cvp[0] == 1:
         return _cvp[1] == 1
     if isinstance(node, IdentExpr):
@@ -8669,6 +8704,19 @@ def _fw_annotated_locals(gen) -> set:
                                    _qualified_lists, _bindings):
                 _qualified_lists.add(_nm)
                 _changed = True
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3d = []
+        for _t3x in _decls:
+            _t3r = _decls[_t3x]
+            _t3d.append(str(_t3x) + ':' + str(_t3r[0]) + '/' + str(_t3r[1]) + '/' + str(_t3r[2]))
+        _t3q = []
+        for _t3x in _qualified:
+            _t3q.append(str(_t3x))
+        _t3cd = []
+        for _t3x in _candidates:
+            _t3cd.append(str(_t3x))
+        _t3w('T3 fw_census.done func=' + _fname + ' decls=[' + ','.join(_t3d) + '] candidates=['
+             + ','.join(_t3cd) + '] qualified=[' + ','.join(_t3q) + ']')
     _cache[_fname] = _qualified
     _lc = getattr(gen, '_fw_list_census', None)
     if _lc is None:
@@ -8684,6 +8732,12 @@ def _fw_census_local(gen, name) -> bool:
     (`var_types` membership, so a block-shadow restore or an unbound
     name can never fire -- the same gate `_fw_locals` carries)?"""
     _n = _as_str(name)
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3c = []
+        for _t3x in _fw_annotated_locals(gen):
+            _t3c.append(str(_t3x))
+        _t3w('T3 fw_census_local name=' + _n + ' census=[' + ','.join(_t3c) + '] func='
+             + str(getattr(gen, 'current_func_name', '')))
     return _n in _fw_annotated_locals(gen) and _n in gen.var_types
 
 
@@ -9251,6 +9305,10 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
 
     One arm of `_lower_binary_tail`, which tests the condition and calls this."""
     _on = right_node if _is_none_literal(left_node) else left_node
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 none_is.enter op=' + str(op) + ' left_none=' + str(_is_none_literal(left_node))
+             + ' on_call=' + str(isinstance(_on, gimple_ctypes.CallExpr))
+             + ' on_call_ident=' + str(isinstance(_on, gimple_ctypes.CallExpr) and isinstance(_on.func, gimple_ctypes.IdentExpr)))
     _ot = rt if _is_none_literal(left_node) else lt
     # An annotated parameter declared `= None` gets a BOXED None from its
     # caller (`Optional[Int] = None`), so it is not provably an integer for
@@ -9276,6 +9334,9 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
         from mojo.backend_gimple.emit_calls import _root_function_def
         from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
         _fd = _root_function_def(gen, _as_str(_on.func.name))
+        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+            _t3w('T3 none_is.callarm ' + _as_str(_on.func.name) + ' fd_found=' + str(_fd is not None)
+                 + ' ot=' + str(_ot) + ' ot_intword=' + str(gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot)))
         if _fd is not None:
             # `or ''`: a function with NO return annotation hands back None,
             # and `_as_str(None)` is None — the `.strip()` below then killed
@@ -9296,6 +9357,11 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
                 # / `-> bool` is the same declaration in the corpus's own
                 # spelling (params/33's `def get_count(flag: int) -> int`).
                 _fam = 'int'
+            if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+                _t3w('T3 none_is.ann ann=' + str(_ann) + ' fam=' + str(_fam) + ' fam_none=' + str(_fam is None)
+                     + ' ann_c_int=' + str(gimple_ctypes.TypeLattice.is_c_int(_ann.strip()))
+                     + ' fam_c_int=' + str(gimple_ctypes.TypeLattice.is_c_int(_fam))
+                     + ' fam_bool=' + str(gimple_ctypes.TypeLattice.is_cpp_bool(_fam)))
             if gimple_ctypes.TypeLattice.is_c_int(_fam) or gimple_ctypes.TypeLattice.is_cpp_bool(_fam):
                 _proven_int = True
     elif isinstance(_on, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot):
@@ -9338,6 +9404,9 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
             if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_cret_ct)
                     and gimple_exprtypes._nid(_cbody) not in gen._mixed_return_bodies):
                 _proven_int = True
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 none_is.result op=' + str(op) + ' proven_int=' + str(_proven_int)
+             + ' on_call=' + str(isinstance(_on, gimple_ctypes.CallExpr)))
     if _proven_int:
         _t = gen._new_temp('_Bool')
         _ans = 0 if op == 'is' else 1
@@ -9621,6 +9690,8 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                 _vt_name: str = _elem_name(_vts_sb[_recv_name_sb])
                 if _vt_name:
                     _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_vt_name))
+        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
+            _t3w('T9 recv_struct recv=' + _recv_name_sb + ' sn=[' + _sn_sb + ']')
         if _sn_sb:
             _sst_sb = (getattr(gen, '_pv_structs', None) or {}).get(_sn_sb)
             if _sst_sb is not None:
@@ -9629,6 +9700,12 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                         gen, _sst_sb, _as_str(_other_node.member), 0)
                 except Exception:
                     _classes_sb = []
+                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+                    _t3w('T8 struct_arm member=' + _as_str(_other_node.member) + ' sn=' + _sn_sb
+                         + ' n_classes=' + str(len(_classes_sb))
+                         + ' classes=' + ','.join([_as_str(_c) for _c in _classes_sb])
+                         + ' fvc=' + _as_str(ginf.field_value_class(
+                             gen, _sn_sb, _as_str(_other_node.member), 0)))
                 # One int code from a function with its own typed locals: 0 = no `none`
                 # store (undecided), 1 = decided and the field is refs, 2 = decided and
                 # it is not. The inline flags assigned in this nested block read back
@@ -9682,17 +9759,18 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         # `range(action.nargs)` with the box address as the bound.
         _recv_name_sb2 = (_as_str(_other_node.obj.name)
                          if isinstance(_other_node.obj, gimple_ctypes.IdentExpr) else '')
+        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+            _t3w('T8 member_arm member=' + _as_str(_other_node.member)
+                 + ' decided=' + str(_struct_arm_decided) + ' maybe_before=' + str(_maybe_none)
+                 + ' recv=' + _recv_name_sb2 + ' evidence='
+                 + str(_member_word_none_evidence(gen, _other_node.member))
+                 + ' may_box=' + str(ginf.member_may_be_none_box(gen, _as_str(_other_node.member))))
         if _recv_name_sb2 != 'self':
             try:
                 if ginf.member_may_be_none_box(gen, _as_str(_other_node.member)):
                     _maybe_none = True
             except Exception:
                 pass
-        if (not _maybe_none and not _mixed_none and _sn_sb
-                and _gfs.dataclass_def(gen, _sn_sb) is not None):
-            # A constructor argument of a dataclass is stored as it is, so a `None` read from
-            # another field arrives here as the box, whatever the annotation says.
-            _get_bound = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
@@ -9761,6 +9839,16 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
                          and gen._word_is_refs_none(_other)
                          and gen._word_is_maybe_none(_other))
+    if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
+        _t3w('T8 none_cmp other=' + _as_str(_other) + ' t=' + _as_str(_other_t)
+             + ' int_word=' + str(gimple_ctypes.TypeLattice.is_int_word(_other_t))
+             + ' refs_none=' + str(gen._word_is_refs_none(_other))
+             + ' word_maybe=' + str(gen._word_is_maybe_none(_other))
+             + ' maybe_none=' + str(_maybe_none) + ' mixed=' + str(_mixed_none)
+             + ' struct_union=' + str(_struct_union) + ' none_default=' + str(_none_default)
+             + ' get_bound=' + str(_get_bound) + ' both=' + str(_both_conventions)
+             + ' node_member=' + str(isinstance(_other_node, gimple_ctypes.MemberExpr))
+             + ' node_ident=' + str(isinstance(_other_node, gimple_ctypes.IdentExpr)))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions
@@ -10075,6 +10163,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # None" (pinned by `run_tagged_none_identity_tests`).
     if op in ('==', '!=', 'is', 'is not') and _is_none_literal(left_node) != _is_none_literal(right_node):
         _arm_r = _lbt_boxed_none_compare(gen, op, left_node, lt, lv, right_node, rt, rv)
+        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+            _t3w('T3 none_is.boxed_arm op=' + str(op) + ' returned=' + str(_arm_r is not None))
         if _arm_r is not None:
             return _arm_r
     # `x is True` / `x is False` where x is a TAGGED word (an untyped parameter the
@@ -10178,6 +10268,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # the wrong arm AND emitted a bare integer_cst into a `_Bool` temp that
     # -fgimple rejects once the function is large enough — the 2026-11-21
     # stdlib-dylib red (list/deque/interval/os/process fell back to source).
+    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
+        _t3w('T3 none_is.gate op=' + str(op) + ' op_in=' + str(op in ('is', 'is not'))
+             + ' lnone=' + str(_is_none_literal(left_node)) + ' rnone=' + str(_is_none_literal(right_node))
+             + ' ne=' + str(_is_none_literal(left_node) != _is_none_literal(right_node))
+             + ' lt=' + str(lt) + ' rt=' + str(rt))
     if op in ('is', 'is not') and (_is_none_literal(left_node) != _is_none_literal(right_node)):
         _arm_r = _lbt_proven_int_is_none(gen, op, left_node, lt, right_node, rt)
         if _arm_r is not None:
@@ -11597,6 +11692,17 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # dispatch. Wrapping on overflow IS the fixed-width dtypes' semantics,
     # and real Mojo refuses an out-of-dtype value at the call site, so the
     # annotation is the contract this arm trusts.
+    if os.environ.get('GIR_TRACE_T3') and c_op in ('+', '-', '*'):  # TEMP-TRACE
+        _t3w('T3 native_arith.gate op=' + str(c_op) + ' res=' + str(res_type) + ' lt=' + str(lt) + ' rt=' + str(rt)
+             + ' res_word=' + str(gimple_ctypes.TypeLattice.is_word(res_type))
+             + ' l_int=' + str(gimple_ctypes.TypeLattice.is_int_word(lt))
+             + ' r_int=' + str(gimple_ctypes.TypeLattice.is_int_word(rt))
+             + ' l_narrow=' + str(lt in gimple_ctypes._NARROW_INT_CTYPES)
+             + ' r_narrow=' + str(rt in gimple_ctypes._NARROW_INT_CTYPES)
+             + ' l_ev=' + str(_fw_evidenced_operand(gen, left_node, lt, lv))
+             + ' r_ev=' + str(_fw_evidenced_operand(gen, right_node, rt, rv))
+             + ' l_contract=' + str(_fw_fixed_width_evidence(gen, left_node, lt, lv))
+             + ' r_contract=' + str(_fw_fixed_width_evidence(gen, right_node, rt, rv)))
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
             and gimple_ctypes.TypeLattice.is_int_word(rt)
@@ -12327,14 +12433,6 @@ def _lower_floordiv(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     return 'int64_t', t
 
 
-def _word_may_be_float(gen, ctype: str, val: str) -> bool:
-    """Is the lowered value `val` a word whose kind only the runtime knows, so that it may be
-    a float's box? A bignum-capable integer result (`2 ** 64`) is a box but never a float."""
-    if not gimple_ctypes.TypeLattice.is_word(ctype):
-        return False
-    return gen._word_is_tagged(val) or (gen._number_words and gen._word_is_dyn(val))
-
-
 def _lower_pow(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     lt, lv = gen.lower_expr(node.left)
     rt, rv = gen.lower_expr(node.right)
@@ -12353,22 +12451,6 @@ def _lower_pow(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                             ('int64_t', _rv64),
                             ('int', '1' if _ld else '0')])
         return 'int64_t', t
-    # A word that may be a float's box: the kinds decide at run time, as for `//`.
-    _lw = _word_may_be_float(gen, lt, lv)
-    _rw = _word_may_be_float(gen, rt, rv)
-    if _lw or _rw:
-        if ((_lw or gimple_ctypes.TypeLattice.is_int_word_or_bool(lt))
-                and (_rw or gimple_ctypes.TypeLattice.is_int_word_or_bool(rt))):
-            _lpw = lv if _lw else gen._to_int64(lt, lv)
-            _rpw = rv if _rw else gen._to_int64(rt, rv)
-            t = gen._call_expr('int64_t', 'mojo_pow_word', [('int64_t', _lpw), ('int64_t', _rpw)])
-            gen._word_mark_boxed(t)
-            gen._word_mark_tagged(t)
-            return 'int64_t', t
-        if _lw:
-            lt, lv = 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', lv)])
-        else:
-            rt, rv = 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', rv)])
     if lt in gimple_ctypes._FLOAT_TYPES or rt in gimple_ctypes._FLOAT_TYPES:
         td = gimple_ctypes.TypeLattice.join(lt, rt)
         # Through `_call_expr`, not spelled as text: with one float operand
@@ -13213,31 +13295,12 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
         if gimple_ctypes.TypeLattice.is_cstr(xt):
             gen._emit_call('int', ti, 'mojo_in_dispatch_str',
                            [('int64_t', _cv), ('char *', xv)])
+        elif gimple_ctypes.TypeLattice.ends_in_star(xt):
+            _nv = gen._cast('char *', f"{xv}")
+            gen._emit_call('int', ti, 'mojo_in_dispatch_str',
+                           [('int64_t', _cv), ('char *', _nv)])
         else:
-            # A needle that is a pointer but NOT `char *` — a struct instance
-            # (an enum member, a dataclass value), a tuple's `MojoList *`, a
-            # `void *` — is NOT a string. This arm used to cast every such
-            # needle to `char *` and ask `mojo_in_dispatch_str`, which probes
-            # the container's STRING slots: a struct word strcmp'd against
-            # member slots answered False for every element, silently inverting
-            # whatever the test guarded (`m in cls.TYPES` in an enum's
-            # classmethod took the else branch for a member that IS in the
-            # frozenset — gate-enum-desugar, exposed when S4's parameter
-            # adoption (FIRE_TSOLVE_PARAMS, default ON since 2026-12-21)
-            # refined the unannotated parameter to `Kind *`; before that the
-            # needle was measured as the boxed `int64_t` word and reached the
-            # int view below). `mojo_in_dispatch_int` is the runtime's
-            # word-aware entry point and answers every kind correctly: it
-            # classifies the NEEDLE by provenance (`mojo_boxed_is_str`
-            # excludes struct instances, so a member probes the int domain;
-            # a live non-struct heap block — a real string behind a `void *` —
-            # is routed to the str view), and the dict branch builds the same
-            # content key a tuple needle got on the str view (`_kw_kind`'s
-            # `_KW_CONT` arm, `mojo_dict_key_for`). A pointer reaches int64_t
-            # through `_to_int64`, the GIMPLE void*-intermediate conversion.
-            _nv = (gen._to_int64(xt, xv)
-                   if gimple_ctypes.TypeLattice.ends_in_star(xt)
-                   else gen._cast('int64_t', f"{xv}"))
+            _nv = gen._cast('int64_t', f"{xv}")
             gen._emit_call('int', ti, 'mojo_in_dispatch_int',
                            [('int64_t', _cv), ('int64_t', _nv)])
     else:
@@ -13593,11 +13656,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
-    _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for el, et, ev in lowered:
-        if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
-            ginf.mark_runtime_kinded_container(gen, t)
-            continue
         # Spread element (*seq): extend the list instead of appending
         if _is_star_spread(el):
             _emit_star_spread(gen, t, et, ev)
@@ -13710,7 +13769,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
     # it is the only place that can record them. A list of strings or of
     # registered containers still records nothing: the generic walker names
     # those slots correctly and the row would buy nothing.
-    _kinds = '' if _boxes_beside else _literal_slot_kinds(gen, lowered)
+    _kinds = _literal_slot_kinds(gen, lowered)
     _has_spread = any(_is_star_spread(_el) for _el, _et, _ev in lowered)
     # A HETEROGENEOUS scalar literal's per-slot kinds are also a compile-time
     # fact about THIS value, so they go in `gen._struct_slot_kinds` beside the
@@ -14210,8 +14269,7 @@ def _provably_int_word(gen, el, ev: str) -> bool:
     if (isinstance(el, UnaryOp) and _as_str(el.op) == '-'
             and isinstance(el.operand, IntLiteral)):
         return True
-    if (isinstance(el, MemberExpr) and not gen._word_is_mixed_field(ev)
-            and not gen._word_is_tagged(ev)):
+    if (isinstance(el, MemberExpr) and not gen._word_is_mixed_field(ev)):
         # A FIELD read whose declared ctype is an integer word is a real
         # integer in THIS module unless the read is one of the box-holding
         # mixed slots, which `_lower_MemberExpr` marks (`_word_is_mixed_field`,
@@ -14459,51 +14517,6 @@ def _emit_star_spread(gen, dest: str, et: str, ev: str) -> None:
 # a container or a None has no long form the static readers understand, so a
 # literal holding one keeps the runtime row alone.
 _LITERAL_SLOT_KIND_LONG = {'i': 'int', 'd': 'double', 's': 'bytes', 'p': 'str'}
-
-
-def _number_boxes_beside_others(gen, lowered) -> bool:
-    """Does a list/tuple literal hold a number word (an int or a float's box) beside a value
-    whose kind is known and is not int: a float, a bool, None or a string? No static kinds
-    row describes such a literal, so each slot is appended with its own kind."""
-    if not gen._number_words:
-        return False
-    has_box = False
-    has_other = False
-    for el, et, ev in lowered:
-        if _is_star_spread(el):
-            return False
-        kind = _list_literal_slot_kind(gen, el, et)
-        if kind == 'd' or kind == 'b' or kind == 'n' or (kind == 'p' and gimple_ctypes.TypeLattice.is_cstr(et)):
-            has_other = True
-        elif kind != 'i' or not gimple_ctypes.TypeLattice.is_int_word(et):
-            return False
-        elif gen._word_is_tagged(_as_str(ev)):
-            has_box = True
-    return has_box and has_other
-
-
-def _append_kinded_slot(gen, t: str, el, et: str, ev: str) -> bool:
-    """Append `ev` to the literal `t` under its kind; False for an int or a number word, which
-    the ordinary appends handle."""
-    kind = _list_literal_slot_kind(gen, el, et)
-    lst = ('MojoList *', t)
-    if kind == 'd':
-        gen._emit_call('void', '', 'mojo_list_append_double_kinded',
-                       [lst, ('double', gen._ensure_local('double', ev)), ('char', "'i'")])
-    elif kind == 'b':
-        gen._emit_call('void', '', 'mojo_list_append_kinded_bool',
-                       [lst, ('int64_t', gen._to_int64(et, ev))])
-    elif kind == 'n':
-        gen._emit_call('void', '', 'mojo_list_append_kinded_none', [lst])
-    elif kind == 'p':
-        gen._emit_call('void', '', 'mojo_list_append_str_kinded',
-                       [lst, ('const char *', gen._ensure_local('char *', ev))])
-    elif not gen._word_is_tagged(_as_str(ev)):
-        gen._emit_call('void', '', 'mojo_list_append_kinded_int',
-                       [lst, ('int64_t', gen._to_int64(et, ev))])
-    else:
-        return False
-    return True
 
 
 def _literal_slot_kinds(gen, lowered) -> str:
@@ -14987,7 +15000,6 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         gen._emit_call('void', '', 'mojo_list_set_kinds',
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_tkinds))])
-    _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for _lwi in range(len(lowered)):
         _el = lowered[_lwi][0]
         et = _as_str(lowered[_lwi][1])
@@ -15002,11 +15014,6 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # identical `_is_star_spread` handling.
         if _is_star_spread(_el):
             _emit_star_spread(gen, t, et, ev)
-            continue
-        if _boxes_beside and _append_kinded_slot(gen, t, _el, et, _as_str(ev)):
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(t)
-            gen._word_mark_runtime_kinded(t)
             continue
         # A BOX-HOLDING word (a mixed struct field read, a mixed-kind local, a
         # tagged word) is appended under its own runtime kind, exactly as the
@@ -15136,7 +15143,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
     # old `len(set(...)) > 1` test missed — a `(0, 1)` nested in a dict
     # display rendered `(None, 1)` — for the reason that predicate's own
     # docstring gives, and it is the same rule the list lowering applies.
-    _tkinds = '' if _boxes_beside else _literal_slot_kinds(gen, lowered)
+    _tkinds = _literal_slot_kinds(gen, lowered)
     _force_record_t = _has_spread and bool(_tkinds)
     if _force_record_t and 'i' in _tkinds:
         for _pl in lowered:

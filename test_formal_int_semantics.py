@@ -253,8 +253,12 @@ ROWS = [
     # string, so BOTH of the parse's own checks pass and the clamp is the
     # answer. That is how `int("9223372036854775808")` printed `-1`.
     ("int_float", "print(int(2.9))", ("value", 2)),
-    # An integer beside a double is converted, and `int` truncates toward zero.
-    ("int_float_mixed", "print(int(0 - 2.9))", ("value", -2)),
+    # `0 - 2.9` is a MIXED expression (an integer literal beside a double) and
+    # is refused for that, which is `model.float_binary_refusal`'s question and
+    # not this file's. The row is here only to say so: a reader who tried it
+    # should find a refusal about MIXING rather than about integer semantics.
+    ("int_float_mixed_refused", "print(int(0 - 2.9))",
+     ("refuse", "FloatLiteral")),
     # `abs` is refused by NAME (a 32-bit C `int`), not by overflow, and the row
     # pins the refusal rather than the value so a future `abs` cannot be a
     # silent 32-bit truncation.
@@ -286,12 +290,9 @@ ROWS = [
     ("bit_length_refused", "b = (5).bit_length()\nprint(b)",
      ("refuse", "bit_length")),
 
-    # ── `/` answers a float: `4.0` is not `4`, and `-3.5` is not `-3`. The
-    # rows of test_formal_format_conformance.py cover the rest of it
-    ("slash_is_exact", "print((0 - 7) / 2)", ("value", -3.5)),
-    ("slash_is_a_float", "print(8 / 2)", ("value", 4.0)),
-    ("slash_zero", "print(7 / 0)", ("trapped", TRAP)),
-    ("slash_zero_var", "d = n - n\nprint(7 / d)", ("trapped", TRAP)),
+    # ── `/` is the DOCUMENTED int-only truncation, pinned so a "fix" that
+    # made it agree with `//` (and disagree with CPython in a new place) fails
+    ("slash_truncates", "print((0 - 7) / 2)", ("value", -3)),
 ]
 
 # ── the rows that PIN the still-wrong answers ───────────────────────────────

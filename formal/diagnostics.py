@@ -36,7 +36,29 @@ class CodegenError(Exception):
     tracebacks out of `fire.py` instead of becoming the one-line diagnostic
     they are written to be. It is a shared *decision* (what counts as a
     refusal, and that both backends raise the same thing), which is what this
-    module is for."""
+    module is for.
+
+    `definition` is the function a pass was at when it refused, or None: the
+    text does not always say, and `formal/uncompiled.py` asks."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.definition = _AT_FUNCTION[0]
+
+
+#: The function the innermost `each_function` loop is at.
+_AT_FUNCTION = [None]
+
+
+def each_function(functions):
+    """`functions`, noting for `CodegenError` which one the loop is at."""
+    outer = _AT_FUNCTION[0]
+    try:
+        for fn in functions:
+            _AT_FUNCTION[0] = getattr(fn, "name", None)
+            yield fn
+    finally:
+        _AT_FUNCTION[0] = outer
 
 
 # ── `match`: the pattern language this path lowers, decided ONCE ─────────────

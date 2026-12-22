@@ -2271,6 +2271,145 @@ def test_an_original_nothing_binds_does_not_refuse_its_library(tmpdir):
                   f"why: {text.strip()[:600]}")
 
 
+#: `reflect` has no lowering in a body, so `abort`, `Box.hidden`, `Box.__eq__`
+#: and `Box.__len__` do not compile. `apply` reaches one of them two calls down,
+#: and `abort` is also a name of the C library.
+UNCOMPILED_LIB = """\
+struct Box(Movable):
+    var n: Int
+    var k: Int
+    def __init__(out self, n: Int):
+        self.n = n
+        self.k = 1
+    def get(self) -> Int:
+        return self.n + self.k
+    def hidden(self) -> Int:
+        return reflect[Box].name().byte_length()
+    def __eq__(self, other: Self) -> Bool:
+        return reflect[Box].name().byte_length() == other.n
+    def __len__(self) -> Int:
+        return reflect[Box].name().byte_length()
+
+def plain(n: Int) -> Int:
+    return n * 2
+
+def abort(n: Int) -> Int:
+    return reflect[Int].name().byte_length() + n
+
+def outer(n: Int) -> Int:
+    return abort(n) + 1
+
+def apply(n: Int) -> Int:
+    return outer(n)
+"""
+
+
+def test_a_body_that_does_not_compile_refuses_its_uses(tmpdir):
+    """2026-12-22.  One body this path cannot lower refused the module it is in
+    and everything that imports it: `std/collections/string/_unicode.mojo`'s
+    case mapping stopped `std.math`.  The library is built without the body, and
+    every use is refused with the reason: a call, a member of the module, a
+    function passed as a value, a method, an operator, `len`, a caller of a
+    caller in the library itself, and a name forwarded by a package."""
+    package = {"pack/__init__.mojo": "from boxlib import plain, outer\n"}
+    uses = ("from boxlib import Box\nfrom pack import plain\n\n"
+            "def main():\n    var b = Box(4)\n    print(b.get(), plain(6))\n")
+    boxes = "from boxlib import Box\n\ndef main():\n    var b = Box(4)\n"
+    refused = (
+        ("call", "abort", "from boxlib import abort\n\n"
+         "def main():\n    print(abort(3))\n"),
+        ("member", "abort",
+         "import boxlib\n\ndef main():\n    print(boxlib.abort(3))\n"),
+        ("value", "abort", "from boxlib import abort\n\n"
+         "def call(f: def(Int) -> Int, n: Int) -> Int:\n    return f(n)\n\n"
+         "def main():\n    print(call(abort, 3))\n"),
+        ("caller", "apply", "from boxlib import apply\n\n"
+         "def main():\n    print(apply(3))\n"),
+        ("forwarded", "outer", "from pack import outer\n\n"
+         "def main():\n    print(outer(3))\n"),
+        ("method", "Box_hidden", boxes + "    print(b.hidden())\n"),
+        ("equal", "Box___eq__",
+         boxes + "    var c = Box(5)\n    print(b == c)\n"),
+        ("len", "Box___len__", boxes + "    print(len(b))\n"),
+    )
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_uncompiled_uses", UNCOMPILED_LIB, uses,
+                      "def main():\n    print(5, 12)\n", extra=package,
+                      libname="boxlib.mojo")
+        for tag, name, prog in refused:
+            text = run_pair_case(tmpdir, arch, f"mm_uncompiled_{tag}",
+                                 UNCOMPILED_LIB, prog, "", expect_ok=False,
+                                 extra=package, libname="boxlib.mojo")
+            check(f"`{name}` is used here" in text
+                  and "'reflect' has no home" in text,
+                  f"[{arch}/{tag}] does not name what was used and why it is "
+                  f"not there: {text.strip()[:600]}")
+
+
+def test_a_program_is_refused_for_its_own_bodies(tmpdir):
+    """Only a LIBRARY is built without what does not compile."""
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(
+            tmpdir, arch, "mm_uncompiled_own", "def one() -> Int:\n"
+            "    return 1\n", "from pairlib import one\n\n"
+            "def never() -> Int:\n"
+            "    return reflect[Int].name().byte_length()\n\n"
+            "def main():\n    print(one())\n", "", expect_ok=False)
+        check("never: 'reflect' has no home" in text,
+              f"[{arch}] {text.strip()[:600]}")
+
+
+def test_an_import_cycle_refuses_only_the_edge_back(tmpdir):
+    """2026-12-22.  `std.sys` and `std.memory` import each other.  A library is
+    linked to the ones built before it, so the edge back binds nothing, and the
+    refusal blamed `doc/ABI.md`'s export rule for a name the rule exports."""
+    ping = ("from ponglib import pong\n\n"
+            "def likely(n: Int) -> Int:\n    return n + 1\n\n"
+            "def ping(n: Int) -> Int:\n    return pong(n) * 10\n")
+    pong = {"ponglib.mojo": "from pinglib import likely\n\n"
+            "def pong(n: Int) -> Int:\n    return n + 2\n\n"
+            "def back(n: Int) -> Int:\n    return likely(n)\n"}
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_cycle_uses", ping,
+                      "from pinglib import ping, likely\n\n"
+                      "def main():\n    print(ping(3), likely(4))\n",
+                      "def main():\n    print(50, 5)\n", extra=pong,
+                      libname="pinglib.mojo")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_cycle_back", ping,
+                             "from pinglib import ping\n"
+                             "from ponglib import back\n\n"
+                             "def main():\n    print(ping(3), back(4))\n", "",
+                             expect_ok=False, extra=pong,
+                             libname="pinglib.mojo")
+        check("`back` is used here" in text
+              and "`pinglib` imports this module in its turn" in text
+              and "export rule" not in text, f"[{arch}] {text.strip()[:600]}")
+
+
+def test_a_package_forwards_a_comptime_type(tmpdir):
+    """`std/hashlib/hash.mojo` forwards `comptime default_hasher = AHasher[…]`,
+    which has no symbol to be missing, and was refused as a missing function."""
+    hasher = {"mixer.mojo": "struct Mixer[seed: Int](Movable):\n"
+              "    var n: Int\n    def __init__(out self):\n"
+              "        self.n = seed\n",
+              "hasher.mojo": "from mixer import Mixer\n\n"
+              "trait Hasher:\n    def finish(self) -> Int:\n        ...\n\n"
+              "comptime default_mixer = Mixer[7]\n",
+              "pack/__init__.mojo": "from hasher import Hasher, default_mixer\n"
+              "from pairlib import twice\n"}
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_forward_comptime",
+                      "def twice(n: Int) -> Int:\n    return n * 2\n",
+                      "from pack import twice\n\n"
+                      "def main():\n    print(twice(4))\n",
+                      "def main():\n    print(8)\n", extra=hasher)
+
+
 #: `Named[Optional[Int]]` cannot be compiled, and only `Cut.show`, a template
 #: by its writer, asks for it (`std/builtin/builtin_slice.mojo`'s `Slice`).
 DEAD_DEMAND_LIB = """\
@@ -8586,6 +8725,14 @@ TESTS = [
      test_an_undemanded_existential_original_stays_out_of_its_library),
     ("an original nothing binds does not refuse its library",
      test_an_original_nothing_binds_does_not_refuse_its_library),
+    ("a body that does not compile refuses its uses",
+     test_a_body_that_does_not_compile_refuses_its_uses),
+    ("a program is refused for its own bodies",
+     test_a_program_is_refused_for_its_own_bodies),
+    ("an import cycle refuses only the edge back",
+     test_an_import_cycle_refuses_only_the_edge_back),
+    ("a package forwards a comptime type",
+     test_a_package_forwards_a_comptime_type),
     ("a body no library carries demands nothing",
      test_a_body_no_library_carries_demands_nothing),
     ("a demanded original that cannot compile is still refused",

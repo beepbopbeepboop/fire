@@ -3088,17 +3088,6 @@ def word_annotation_is_float(ann, float_names=None) -> bool:
     return text in names
 
 
-#: `formal/true_division.py`'s statement that a word is a double. It is made
-#: from the whole unit's types, so it is evidence where a use is not.
-FLOAT_WORD_CALL = "_fire_float_word"
-
-
-def takes_a_word(callee: str) -> bool:
-    """Whether `callee` is a helper that reads its argument's word, whatever its
-    kind: `formal/number_words.py`."""
-    return callee == FLOAT_WORD_CALL or str(callee).startswith("_fire_num_")
-
-
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
                                class_of, int_names=None,
                                float_names=None) -> str | None:
@@ -3140,7 +3129,7 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
     a varargs or a shape this reader cannot line up contributes no annotation and
     so no claim.
     """
-    if class_of is None or takes_a_word(callee):
+    if class_of is None:
         return None
     for j, ann in enumerate(declared_params or ()):
         if j >= len(args):

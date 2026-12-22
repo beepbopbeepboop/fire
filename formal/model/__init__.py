@@ -34,7 +34,8 @@ from typing import NamedTuple
 import fire_compiler as F
 from formal.type_vocab import (BOOL_TYPE_NAMES, DTYPE_TYPE_NAMES,
                           FLOAT_TYPE_NAMES, STRING_TYPE_NAMES, TYPE_NAMES)
-from formal.diagnostics import (CodegenError, MATCH_REFUSED_KINDS, spelled,  # noqa: F401
+from formal.diagnostics import (CodegenError, MATCH_REFUSED_KINDS,  # noqa: F401
+                                    each_function, spelled,
                                     match_pattern_kind, match_pattern_refusal,
                                     _flat_callee)
 

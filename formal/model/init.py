@@ -2084,11 +2084,9 @@ def _init_store_value(struct_def, value, params, bindings, rets,
             f"`{value.name}`, which is a local of the `__init__` and not one of "
             f"its parameters: this body is inlined at the CONSTRUCTION SITE, in "
             f"the calling function, where that name does not exist"))
-    if is_optional_cell_call(value) or isinstance(value, F.CallExpr) \
-            and isinstance(value.func, F.IdentExpr) \
-            and takes_a_word(value.func.name):
+    if is_optional_cell_call(value):
         # Not the source's call: `self.<f> = p` with a payload boxed on the way
-        # in, or with `p` as the tagged word the field holds. The operands are the right-hand sides the source wrote.
+        # in. The operands are the right-hand sides the source wrote.
         args = []
         for arg in value.args:
             arg, refusal = _init_store_value(struct_def, arg, params, bindings,
@@ -4009,8 +4007,7 @@ def _callee_returns_plain_word(struct_def, callee: str) -> bool:
 
 
 def plain_word_callee_names(functions, structs_by_name=None,
-                            int_names=(), string_names=(),
-                            float_names=()) -> set:
+                            int_names=(), string_names=()) -> set:
     """The functions of a module whose declared return type is a plain word.
 
     `declared_type_kind` is asked rather than a private list of type names,
@@ -4027,9 +4024,8 @@ def plain_word_callee_names(functions, structs_by_name=None,
     decls = structs_by_name or {}
     for fn in functions or ():
         ann = getattr(fn, "return_type", None)
-        kind = declared_type_kind(ann, int_names, string_names, decls,
-                                  float_names=float_names)
-        if kind in (STR_KIND, INT_KIND, FLOAT_KIND):
+        kind = declared_type_kind(ann, int_names, string_names, decls)
+        if kind in (STR_KIND, INT_KIND, "float", "bool"):
             out.add(fn.name)
     return out
 

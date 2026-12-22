@@ -30,13 +30,11 @@ probe reproduces the original error in seconds —
 `(if (rc (m + 3)).toNat &&& 63 = 0 then …)` goal — which is the negative
 control that this probe is sensitive to the bug and not vacuously passing.
 
-This does NOT prove the whole 5538-line file elaborates by itself: that
-measurement (`python3 tools/measure_proof_peaks.py list_literal_index`) is a
-heavy, tens-of-minutes run.  The sequential-emission rewrite (2026-12-21)
-completed it: the record is rc 0, peak 2970 MB, wall 329.4 s, and the related
-`formal-x86-endtoend` expect-count and `PROOF_MEMORY_MB` decisions landed
-(6144 MB entry; marker removed once the corpus went `PASS=68 FAIL=0`).  Run by
-hand (declared by the estate rule for `test_formal_*`):
+This does NOT prove the whole 5538-line file elaborates: that measurement
+(`python3 tools/measure_proof_peaks.py list_literal_index`) is a heavy,
+tens-of-minutes run and remains the bug doc's open step, along with the
+`formal-x86-endtoend` expect-count and `PROOF_MEMORY_MB` decisions it
+feeds.  Run by hand (declared by the estate rule for `test_formal_*`):
 `python3 test_formal_x86_endtoend_shift_count_elaborates.py`.
 """
 import os
@@ -102,22 +100,9 @@ def _top_level_theorems(lines, prefix):
 
 
 def _step_block(lines, k):
-    """Verbatim lines from step k's `obtain` through its `hval` proof.
-
-    The sequential emitter follows the facts with the step's own
-    `rw [x86_exec_go_exit_step …]` and `clear` before the next
-    `have hstep{k+1}`.  The probe states `True` and supplies `hstep{k}` with
-    `sorry` side conditions, so the goal-rewriting tail is outside the fact
-    block (and would rewrite the wrong target); stop before whichever comes
-    first.
-    """
+    """Verbatim lines from step k's `obtain` to just before `hstep{k+1}`."""
     s = _find(lines, r"^\s*obtain ⟨s%d, h%d⟩" % (k + 1, k))
-    end_patterns = (
-        r"^\s*have hstep%d " % (k + 1),
-        r"^\s*rw \[x86_exec_go_exit_step\b",
-        r"^\s*clear ",
-    )
-    e = min(_find(lines, pat, s + 1) for pat in end_patterns)
+    e = _find(lines, r"^\s*have hstep%d " % (k + 1), s + 1)
     return lines[s:e]
 
 

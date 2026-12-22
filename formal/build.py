@@ -46,7 +46,7 @@ from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
 from formal import optional_cells as OC
-from formal import true_division as TD
+from formal import uncompiled as UC
 from formal.named_results import lower_named_results
 
 
@@ -810,7 +810,7 @@ def _lift_lambdas(functions) -> list:
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
-        free = M.free_names_in_lambda(lam) - declared - TD.INTRODUCED
+        free = M.free_names_in_lambda(lam) - declared
         # A name the ENCLOSING function binds is a local the lifted body cannot
         # reach: the lift is to a module-level function of the lambda's own
         # parameters, and no call site passes an environment. Refused here, in
@@ -840,8 +840,7 @@ def _lift_lambdas(functions) -> list:
                 capture_types[fname] = "Int"
         
         for pname, pdefault in (lam.params or []):
-            ptype = "Float64" if pname in getattr(
-                lam, "_float_params", ()) else "int"
+            ptype = "int"
             if pdefault is not None:
                 param_has_default[pname] = True
                 param_defaults[pname] = pdefault
@@ -866,8 +865,7 @@ def _lift_lambdas(functions) -> list:
         fdef = F.FunctionDef(
             name=name,
             params=params,
-            return_type="Float64" if getattr(
-                lam, "_float_result", False) else "int",
+            return_type="int",
             body=[F.ReturnStmt(lam_body[0].value if isinstance(lam_body[0], F.ReturnStmt) else lam_body[0], line=lam.line, col=lam.col)] if lam_body else [],
             param_has_default=param_has_default,
             param_defaults=param_defaults,
@@ -1070,7 +1068,7 @@ def _lift_lambdas(functions) -> list:
             out.append(stmt)
         return out
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn.body = walk_body(fn.body, fn.name)
         # Default values / param-level lambdas (rare): leave as-is.
     return functions + lifted
@@ -1199,7 +1197,8 @@ def _extract_functions(stmts: list, synthetic: bool = True,
     A module with neither a FunctionDef nor a body statement still builds:
     `_synthetic_main` provides the entry the startup stub requires.
     """
-    functions = [s for s in stmts if isinstance(s, F.FunctionDef)]
+    functions = [s for s in stmts if isinstance(s, F.FunctionDef)
+                 and not UC.is_left_out(s)]
     if body is None:
         body = M.module_body(stmts, symbols)
     entry = ([_module_body_function(body, functions)]
@@ -3460,8 +3459,6 @@ def _contract_section(sources: dict, ordered,
         try:
             contract = CT.read_contracts(fn, path or "<source>",
                                          (sources or {}).get(path))
-            if contract.quotient:
-                raise CT.ContractError(contract.quotient)
             emission = CT.contract_theorems(
                 contract, CT._param_names(fn), fn=fn)
         except CT.ContractError as exc:
@@ -3572,7 +3569,8 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
                              arch: str = "arm64", fmt: str = None,
                              link_manifests: list = None,
                              stmts: list = None,
-                             extra_structs: list = None) -> tuple[str, list]:
+                             extra_structs: list = None,
+                             left_out: dict = None) -> tuple[str, list]:
     """The functions and structs of a MODULE, for the library build.
 
     `link_dylibs` is the program's dependency set: a module's own build has to
@@ -3664,7 +3662,8 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
         source_path=source_path,
         link=(link_manifests or [],
-              _linked_import_aliases(stmts, source_path, link_manifests)))
+              _linked_import_aliases(stmts, source_path, link_manifests)),
+        left_out=left_out)
     # The other of the two call sites of `check_frame_field_blob_premises`, and
     # for the same reason: this is the dylib path, it has no import resolution
     # of its own to be preempted by, and the check has to apply to a dylib
@@ -3939,6 +3938,8 @@ def _struct_methods(stmts: list) -> list:
                 # (the sweep lost five files to it). A method that is declared
                 # and never called costs nothing; the refusal belongs at the
                 # call site, which is where _rewrite_method_calls puts it.
+                continue
+            if UC.is_left_out(m):
                 continue
             fn = copy.deepcopy(m)
             fn.name = M.method_function_name(st.name, m.name)
@@ -5127,7 +5128,7 @@ def _check_one_word_formatting(functions: list, structs_by_name: dict) -> None:
     declaration, so it holds whether or not that method's body is in this
     image (a template body nothing demands is not, `monomorph.
     without_undemanded_originals`)."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         candidates = getattr(fn, "_one_word_candidates", None) or {}
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
             if not (isinstance(node, F.CallExpr)
@@ -5242,7 +5243,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         functions_by_name.setdefault(_n, _f)
     imported_frames, imported_whys = _imported_frame_returns(
         functions, link, structs_by_name)
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._imported_frame_whys = imported_whys
     if not framed:
         # A module with no framed struct has no frame anywhere in it, which is a
@@ -5254,7 +5255,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # and publishing nothing there made the consumer report the second for
         # the first.  The holder tables stay empty, which is what the rest of
         # this function would have computed.
-        for fn in functions:
+        for fn in M.each_function(functions):
             fn._frame_param_contract = [None] * len(
                 M.function_param_shape(fn).names)
         # …and the ONE-WORD comparison path, which is the only thing left to do
@@ -5273,7 +5274,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         one_word = {_fn_key(fn): {} for fn in functions}
         _return_structs = _one_word_return_structs(functions, structs_by_name,
                                                    one_field)
-        for fn in functions:
+        for fn in M.each_function(functions):
             _seed_one_word_bindings(fn, structs_by_name, functions,
                                     holders, hstruct, one_word, one_field,
                                     functions_by_name=functions_by_name,
@@ -5294,13 +5295,13 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # the next pass reads; that is the main fixpoint's shape.
         params_of = {}
         name_defs = {}
-        for fn in functions:
+        for fn in M.each_function(functions):
             params_of[_fn_key(fn)] = list(
                 M.function_param_shape(fn).names)
             name_defs.setdefault(fn.name, []).append(fn)
         for _round in range(_HOLDER_FIXPOINT_ROUNDS):
             grew = False
-            for fn in functions:
+            for fn in M.each_function(functions):
                 if _seed_one_word_call_edges(fn, one_word, holders, params_of,
                                              name_defs):
                     grew = True
@@ -5315,7 +5316,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                 f"still introducing candidates at each one, which means the "
                 f"rewrite is not monotone. That is a compiler bug, not a "
                 f"program error")
-        for fn in functions:
+        for fn in M.each_function(functions):
             fn._frame_holders = set()
             fn._frame_candidates = {}
             fn._one_word_candidates = dict(one_word[_fn_key(fn)])
@@ -5356,7 +5357,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # wrongly and silently (`callee in definitions` is False for every string),
     # which is a dispatch-order question silently answered in one direction.
     fn_names = [f.name for f in functions]
-    for fn in functions:
+    for fn in M.each_function(functions):
         # `model.function_param_shape`, so the variadic table has ONE reader.
         # A `*rest` / `**kw` entry used to land in this list as a name spelled
         # with its star, which made `f(1, 2, r)` against `def f(x, *rest)`
@@ -5411,7 +5412,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # `struct_frame_slot_candidates` applies to a field's slot and for the same
     # reason: a name that means several bodies answers no single question.
     _name_defs = {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         _name_defs.setdefault(fn.name, []).append(fn)
     # The declared return annotations, read ONCE for the whole unit and handed
     # to the construction decision below.  They are the evidence that tells a
@@ -5463,7 +5464,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # reason.
     _return_structs = _one_word_return_structs(
         functions, structs_by_name, one_field)
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = method_owners.get(fn.name)
         # `and M.method_receiver_name(fn) is not None`, and the guard rather
         # than a change to `struct_receivers` because this asks about ONE
@@ -5624,7 +5625,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             # a second thing that can disagree.
             by_name_returns_frame, _conflicts = _returns_frame_by_name(
                 _name_defs, returns_frame, imported_frames)
-            for fn in functions:
+            for fn in M.each_function(functions):
                 hs = holders[_fn_key(fn)]
                 # `q = p.value()` where `p` is declared `Pointer[SomeStruct]` of
                 # this image.  The edge is HERE and not in the seeding above
@@ -5884,7 +5885,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             # GROWS: a return value is a frame either because a name holds one (the
             # holder table, monotone) or because it is a call to a function already
             # known to return one (also monotone).
-            for fn in functions:
+            for fn in M.each_function(functions):
                 status, st, holder = _frame_return_status(
                     fn, holders[_fn_key(fn)], hstruct[_fn_key(fn)],
                     by_name_returns_frame, structs_by_name, fn_names)
@@ -5962,7 +5963,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # passed or it is not.
     by_name_returns_frame, conflicts = _returns_frame_by_name(
         _name_defs, returns_frame, imported_frames)
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._image_returns_frame = dict(by_name_returns_frame)
         fn._returns_frame_struct = returns_frame.get(_fn_key(fn))
         fn._image_structs = structs_by_name
@@ -6008,7 +6009,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
 
     refuse_none_comparisons(functions, structs_by_name, _holder_bases,
                             method_owners, enum_structs)
-    for fn in functions:
+    for fn in M.each_function(functions):
         if not hstruct.get(_fn_key(fn)):
             continue
         _rewrite_class_constants(fn, structs_by_name,
@@ -6037,7 +6038,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # `_check_holder_agreements` and `_collect_holder_rebinds` all read those
     # tables afterwards, and a holder they cannot see is a frame address handed
     # back out of the function without any of them having been asked.
-    for fn in functions:
+    for fn in M.each_function(functions):
         settled, reassigned = _nested_frame_bindings(
             fn, hstruct[_fn_key(fn)], structs_by_name,
             params_of.get(_fn_key(fn)) or ())
@@ -6158,14 +6159,14 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # every cross-module frame hand-off was refused as `not-exported` — a
     # refusal naming a missing EXPORT about a function the manifest lists with an
     # arity.
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._frame_param_contract = _parameter_frame_contract(
             fn, params_of.get(_fn_key(fn)) or (),
             holders.get(_fn_key(fn)) or (),
             hstruct.get(_fn_key(fn)) or {},
             declared_holders.get(_fn_key(fn)) or {})
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
         # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
         # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
@@ -6918,7 +6919,7 @@ def check_construction_mismatches(functions) -> None:
     four are: `_prepare_functions` runs before `_resolve_imports`, so a refusal
     from inside it preempts the import diagnosis.  One finding is enough — a
     program with two is one defect with two lines."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         finding = getattr(fn, "_construction_mismatch", None)
         if finding is None:
             continue
@@ -7573,19 +7574,19 @@ def check_receiver_rebinds(functions) -> None:
     text. A method that has both would otherwise be reported as the multi-field
     defect it is not.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         dropped = getattr(fn, "_one_field_dropped_store", None)
         if dropped:
             field, convention, owner_name, member = dropped
             raise CodegenError(M.dropped_receiver_store_refusal(
                 owner_name or "this struct", member, field, convention))
-    for fn in functions:
+    for fn in M.each_function(functions):
         parked = getattr(fn, "_one_field_receiver_rebind", None)
         if parked:
             target, value, what, owner_name, member = parked
             raise CodegenError(M.one_field_receiver_rebind_refusal(
                 owner_name or "this struct", member, target, value, what))
-    for fn in functions:
+    for fn in M.each_function(functions):
         findings, owner = getattr(fn, "_receiver_rebinds", (None, None))
         if not findings:
             continue
@@ -7713,7 +7714,7 @@ def check_frame_holder_rebinds(functions) -> None:
     which is the answer that says whether the file is reachable at all.  One
     finding is raised rather than all of them, because a program with three of
     them has one defect with three lines and the first is enough to act on."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         for name, value_spelling, frame_spelling, cands in (
                 getattr(fn, "_frame_holder_rebinds", ()) or ()):
             raise CodegenError(M.holder_rebound_from_a_word_refusal(
@@ -7785,7 +7786,7 @@ def check_value_position_method_reads(functions, structs) -> None:
     # loop below — which only reads — so there is nothing for a stale entry to
     # outlive.
     demoted_by_owner = {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = owners.get(fn.name)
         if owner is None:
             continue
@@ -8392,7 +8393,7 @@ def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
     struct's `__len__` on a word that is a value.
     """
     moved = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         by_name = hstruct.get(_fn_key(fn)) or {}
         if not hs:
@@ -9508,7 +9509,7 @@ def check_frame_subscript_escapes(functions) -> None:
     as the other two: a refusal raised before the imports resolve is reported
     in place of the import diagnosis, which is the more useful of the two
     answers and the one that says whether the file is reachable at all."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         for who, name, spelled, where in (
                 getattr(fn, "_frame_subscript_escapes", ()) or ()):
             raise CodegenError(
@@ -9545,7 +9546,7 @@ def check_returned_frame_blob_writes(functions) -> None:
     the same pair the emitters' copy is sized from, so the block this refuses is
     the block that would otherwise have been written into.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         plan = getattr(fn, "_returned_frame", None)
         if plan is None:
             continue
@@ -9553,6 +9554,13 @@ def check_returned_frame_blob_writes(functions) -> None:
         for field, why in M.returned_frame_container_writes(fn, holder):
             raise CodegenError(M.returned_frame_blob_refusal(
                 fn.name, holder, field, why))
+
+
+def _writes_a_container(st, method) -> bool:
+    """Whether `method` is one that breaks `st`'s frame-field premise."""
+    alone = copy.copy(st)
+    alone.methods = [method]
+    return bool(M.struct_field_container_writes(alone))
 
 
 def check_frame_field_blob_premises(structs) -> None:
@@ -9605,9 +9613,17 @@ def check_frame_field_blob_premises(structs) -> None:
     for st in structs:
         if not M.struct_is_framed(st):
             continue
-        writes = M.struct_field_container_writes(st)
-        if writes:
-            raise CodegenError(M.frame_field_premise_refusal(st))
+        # A method this library is built without does not run.
+        compiled = [m for m in M.struct_methods(st) if not UC.is_left_out(m)]
+        if len(compiled) != len(M.struct_methods(st)):
+            st = copy.copy(st)
+            st.methods = compiled
+        if M.struct_field_container_writes(st):
+            refusal = CodegenError(M.frame_field_premise_refusal(st))
+            refusal.definition = M.method_function_name(
+                st.name, next(m.name for m in compiled
+                              if _writes_a_container(st, m)))
+            raise refusal
 
 
 def check_decorators_spell_a_member_of_an_imported_module(
@@ -9814,7 +9830,7 @@ def _check_own_eq_dispatch(classes: dict, functions: list,
     own_names = set(own.values())
     functions_by_name = {fn.name: fn for fn in (functions or ())
                          if getattr(fn, "name", None)}
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         cands = getattr(fn, "_frame_candidates", None) or {}
         one_word = getattr(fn, "_one_word_candidates", None) or {}
         # NOT `if not cands and not one_word: continue`. A function whose only
@@ -10030,7 +10046,7 @@ def check_construction_shapes(functions, structs_by_name,
                if lib.get("source")}
     rets = M.CalleeReturnTable(functions, int_names=FT.TYPE_NAMES,
                                string_names=FT.STRING_TYPE_NAMES)
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         cands = getattr(fn, "_frame_candidates", None) or {}
         # `{name: DictExpr}` for THIS function's single-literal locals, built
         # only when a `**` spread is actually present — a spread through such a
@@ -10432,7 +10448,7 @@ def check_frame_return_shapes(functions) -> None:
     import diagnosis.  A returned frame that is unsound on one path is a real
     finding and a late one — the import is the more fundamental fact, and this
     one only matters if the imports resolve."""
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for message in (getattr(fn, "_frame_return_problems", ()) or ()):
             raise CodegenError(message)
 
@@ -10525,7 +10541,7 @@ def check_imported_frame_handoffs(functions, link_line) -> None:
     """
     by_name, by_module, forwarded = M.dylib_export_tables(
         dylib_export_lists(link_line))
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for callee, position, structs, spelling in (
                 getattr(fn, "_imported_frame_handoffs", ()) or ()):
             entry = M.dylib_export_lookup(by_name, by_module, callee,
@@ -10799,7 +10815,7 @@ def check_subscript_through_an_unclassified_import(functions, link_line) -> None
     by_name, by_module, forwarded = M.dylib_export_tables(
         dylib_export_lists(link_line))
     declarations = _external_declarations(link_line)
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         # `{name: (callee, module, pointee)}` for the UNTYPED bindings only —
         # an annotated binding is the reader having said what the name holds, and
         # asking again would refuse the repair this message recommends.
@@ -11732,7 +11748,7 @@ def check_one_word_frame_receivers(functions) -> None:
     shape; `bugs/FORMAL_a_method_of_a_one_field_holder_reads_a_nested_frame_
     nothing_built.md` recorded the crash and this is the half of it that is
     decidable here."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         parked = getattr(fn, "_one_word_frame_receiver", None)
         if not parked:
             continue
@@ -12950,7 +12966,7 @@ def _refuse_two_hidden_word_conventions(functions, writebacks: dict) -> None:
     its name while its subject changed: it is still about "a one-field mutator
     that returns more than a word".
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         if fn.name not in writebacks:
             continue
         if getattr(fn, "_returns_frame_struct", None) is not None:
@@ -16163,28 +16179,34 @@ def _lower_dialect_allocations(functions: list) -> int:
 
 def _refuse_withheld_originals(functions: list, structs_by_name: dict,
                                link: tuple) -> None:
-    """Refuse a call that binds a template a library was built without.
+    """Refuse a use of something a library was built without: a template's
+    original, or a definition that does not compile (`formal/uncompiled.py`).
 
     Before the passes that read a callee's contract off the link line, each of
     which would name some other thing about a callee that is in no manifest. A
     method is spelled as lifted here (`Box_show`); a member of an imported
     module is `check_module_symbols`' to recognise."""
     manifests, aliases = link or ((), {})
-    if not any(lib.get("withheld") for lib in manifests):
+    if not any(lib.get("withheld") or lib.get("uncompiled")
+               for lib in manifests):
         return
     own = {fn.name for fn in functions}
-    for fn in functions:
-        for call in M.iter_nodes(fn.body):
-            if not (isinstance(call, F.CallExpr)
-                    and isinstance(call.func, F.IdentExpr)) \
-                    or call.func.name in own:
+    # An instantiation is called by the name this image and the library both
+    # mangle, which no import binds.
+    instances = {name for lib in manifests
+                 for name in lib.get("uncompiled_instances") or ()}
+    for fn in M.each_function(functions):
+        for used in M.iter_nodes(fn.body):
+            if not isinstance(used, F.IdentExpr) or used.name in own \
+                    or M.callee_is_a_bound_value(fn, used.name):
                 continue
-            name = call.func.name
+            name = used.name
             module, defined = (aliases or {}).get(name, (None, name))
             why = M.withheld_original_refusal(defined, fn.name, manifests,
                                               module)
-            if why and (module or any(name.startswith(f"{st}_")
-                                      for st in structs_by_name)):
+            if why and (module or name in instances
+                        or any(name.startswith(f"{st}_")
+                               for st in structs_by_name)):
                 raise CodegenError(why)
 
 
@@ -16682,7 +16704,7 @@ def check_shadowed_global_reads(functions) -> None:
     """Raise the read-before-assign and mutated-global findings
     `_collect_shadowed_global_reads` parked.  The sixth late check, at the entry
     points, for the reason the other five are."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         mutated = getattr(fn, "_mutated_module_global", None)
         if mutated is not None:
             raise CodegenError(M.mutated_module_global_refusal(
@@ -17166,10 +17188,10 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
     returned_blob_bytes = M.returned_container_blob_bytes(
         functions, [fn for fn in functions
                     if getattr(fn, "name", None) in returns_container])
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._image_returns_container_bytes = dict(returned_blob_bytes)
     unstored: list = []
-    for fn in functions:
+    for fn in M.each_function(functions):
         shape = M.function_param_shape(fn)
         dialect_ctx = _dialect_operand_types(fn, unit_fields, struct_names)
         placed = {n for n, _t in shape.fixed}
@@ -19651,7 +19673,7 @@ def refuse_optional_reg_annotations(functions: list,
                 raise CodegenError(M.optional_reg_refusal(
                     ann, f"as the declared type of field "
                          f"`{getattr(st, 'name', '?')}.{name}`"))
-    for fn in functions:
+    for fn in M.each_function(functions):
         fname = getattr(fn, "name", None) or "<module body>"
         for param in (list(getattr(fn, "params", None) or [])):
             if not (isinstance(param, (tuple, list)) and len(param) > 1):
@@ -19701,7 +19723,7 @@ def apply_optional_none_representation(functions: list,
                         for name, fn in callee_defs.items()
                         for ann in [getattr(fn, "return_type", None)]
                         if M.optional_payload_annotation(ann) is not None}
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = method_owners.get(getattr(fn, "name", None))
         # `parent` is None for a TOP-LEVEL statement, because `fn.body` is a
         # list and `iter_nodes_with_parent` treats a list as transparent. That is
@@ -19820,7 +19842,7 @@ def refuse_none_comparisons(functions: list, structs_by_name: dict,
                    if M.is_none_expr(default)}
     if not none_names and not none_consts:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         # The alias census is PER FUNCTION, because `p = Plain(1)` is a fact
         # about one body: `p.b` is a read of the class's own value in the
         # function that wrote that `p` and not in any other.
@@ -19899,7 +19921,7 @@ def refuse_enum_member_comparisons(functions: list,
     """
     if not structs_by_name:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.BinaryOp) or node.op not in (
                     "==", "!=", "is", "is not"):
@@ -19949,7 +19971,7 @@ def refuse_member_reads_through_a_literal_base(functions: list) -> None:
     most ordinary method call there is, so a walk that could not tell a callee
     from a value would refuse the standard library's own idiom.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         call_recv = _call_receivers(fn)
         # The `(t"...").strings` / `.interpolations` nodes that are the OBJECT of
         # a subscript (`(t"...").strings[0]`): the array field of a Template
@@ -20062,7 +20084,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                        source_path: str = None,
                        extra_functions: dict = None,
                        extra_module_functions: dict = None,
-                       link: tuple = None) -> tuple:
+                       link: tuple = None, left_out: dict = None) -> tuple:
     """Turn a parsed module into the function list the codegen compiles.
 
     ONE pipeline for both entry points, and it is one pipeline for the module
@@ -20092,7 +20114,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     file.
 
     `link` is `(manifests, aliases)`: the libraries this unit's calls bind, in
-    link order, and `_linked_import_aliases` over them.
+    link order, and `_linked_import_aliases` over them. `left_out` is
+    `{name: why}` for the definitions this library is built without
+    (`formal/uncompiled.py`), whose statements are marked.
 
     Returns (functions, structs, symbols, slots) — the structs are passed to
     the codegen so a `S(...)` constructor and a `self.<field>` access can be
@@ -20157,13 +20181,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             M.fold_constant_interpolated_literals(_values)
             M.lower_interpolated_literals(_values)
             M.refuse_interpolated_literals(_values)
-    # `/` in Python source answers a float. Here because this is the last point
-    # where the statements are still the source's own: a module-level value is
-    # folded or given a slot next, and nested functions, classes and call sites
-    # are all in place for the one inference the rewrite is made from.
-    TD.lower(stmts, source_path, as_dylib, extra_functions,
-             _import_module_bindings(stmts), extra_module_functions,
-             extra_structs)
     # The unit's STRING TEXT facts, published here for the same reason and in the
     # same place as the two lines above: the consumers are a per-function walk
     # inside a backend and a refusal asked before any emitter runs, and neither
@@ -20302,7 +20319,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         _own = _own_module_identity(source_path)
         if _own:
             M.publish_module_raisers(_own, raise_graph.raising)
-    for fn in functions:
+    for fn in M.each_function(functions):
 
         found = M.unemitted_handler_arm(fn)
         if found is not None:
@@ -20731,8 +20748,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         [st for st in structs if id(st) in own],
         M.plain_word_callee_names(functions, structs_by_name,
                                   int_names=FT.TYPE_NAMES,
-                                  string_names=FT.STRING_TYPE_NAMES,
-                                  float_names=FT.FLOAT_TYPE_NAMES))
+                                  string_names=FT.STRING_TYPE_NAMES))
     # A method declared with NO parameters takes no receiver. `def first():`
     # inside a class is a plain function that happens to be spelled like a
     # method, and prepending `Regs` to its call passes a NAME where a value is
@@ -20858,7 +20874,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # here.
     for _n, _f in (extra_functions or {}).items():
         _functions_by_name.setdefault(_n, _f)
-    for fn in functions:
+    for fn in M.each_function(functions):
         # A `match` is lowered to compares and branches HERE, before anything
         # else in this loop reads the body, and for the same reason the `with`
         # below is: this pass REPLACES a statement with others, so everything
@@ -21238,6 +21254,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _lower_dialect_allocations(functions)
     _declare_pointer_locals(functions, link)
     _refuse_withheld_originals(functions, structs_by_name, link)
+    UC.refuse_uses(functions, left_out)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
@@ -21332,6 +21349,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # other's register, so it is refused rather than ordered.
     if writebacks:
         _refuse_two_hidden_word_conventions(functions, writebacks)
+    # Again, for the calls an operator became (`b == c` -> `Box___eq__(b, c)`).
+    _refuse_withheld_originals(functions, structs_by_name, link)
+    UC.refuse_uses(functions, left_out)
     # The slot table is RETURNED as well as published, for the reason
     # `symbols` is: building an import compiles the imported module through this
     # same function, and that nested call publishes ITS globals over ours, so
@@ -23221,6 +23241,9 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             # `{function: why}`: the templates whose originals this library was
             # built without (`M.withheld_original_refusal`).
             "withheld": payload.get("withheld") or {},
+            # `{definition: why}`: what does not compile (`formal/uncompiled.py`).
+            "uncompiled": payload.get("uncompiled") or {},
+            "uncompiled_instances": payload.get("uncompiled_instances") or [],
         })
     return out
 
@@ -24796,7 +24819,8 @@ def _namespace_library(output: str, install_name: str, arch: str,
                        source: str = None, fmt: str = "macho",
                        variables: list = None,
                        containers: list = None,
-                       manifests_by_module: dict | None = None) -> dict:
+                       manifests_by_module: dict | None = None,
+                       unbound: dict = None) -> dict:
     """A dylib for a module whose whole API is RE-EXPORTED — a package
     `__init__.mojo` — or whose whole API is TRAIT DECLARATIONS.
 
@@ -24915,7 +24939,11 @@ def _namespace_library(output: str, install_name: str, arch: str,
     # definition, so the question is asked of `defining_name` and the answer
     # reported under the name the caller actually writes.
     missing = sorted(n for n, v in functions.items()
-                     if v[2] not in provided)
+                     if v[2] not in provided
+                     # Forwarded with the reason nothing defines it, which is
+                     # what a use of it is refused with.
+                     and not any(UC.source_name(left) == n
+                                 for left in unbound or ()))
     if missing:
         listed = ", ".join(missing[:8])
         mods = ", ".join(sorted({functions[n][0] for n in missing})[:4])
@@ -25182,6 +25210,20 @@ def _record_namespace(manifest_path: str, reexports: dict,
 
 
 @OC.retrying_with_cells
+def _unaccounted_error(source_path: str, unaccounted: list, functions: list):
+    """The refusal of a library that calls what nothing provides, noting the
+    first function that does (`formal/uncompiled.py`)."""
+    error = FormalBuildError(_unaccounted_report(
+        source_path, unaccounted, "library",
+        _image_bare_callee_symbols(functions)))
+    missing = {n.lstrip("_") for n in unaccounted}
+    error.definition = next(
+        (fn.name for fn in functions
+         if missing & {n.lstrip("_")
+                       for n in _image_bare_callee_symbols([fn])}), None)
+    return error
+
+
 def compile_formal_dylib(source_paths: list, output: str = None,
                          test_input: int = 10, prove: bool = True,
                          check: bool = True, module_prefixes: dict = None,
@@ -25190,7 +25232,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                          fmt: str = "macho", reexports: dict = None,
                          statements: dict = None,
                          borrowed_structs: list = None,
-                         loop_invariants: bool = False) -> dict:
+                         loop_invariants: bool = False,
+                         left_out: dict = None,
+                         unbound: dict = None) -> dict:
     """Compile `source_paths` into one dylib for `arch`.
 
     `arch`/`fmt` select the CODEGEN and the container, exactly as
@@ -25241,6 +25285,10 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     per-file attribution filter below drops any struct no source of this library
     declares, and a borrowed one is declared by none of them — and what this
     library emits is a call the dependency's own export table answers.
+
+    `left_out` is `{name: why}` for the definitions to build the library
+    without, because an earlier try could not compile them, and `unbound` the
+    same for the names it re-exports (`formal/uncompiled.py`).
     """
     if not source_paths:
         raise FormalBuildError("at least one source file is required")
@@ -25387,6 +25435,13 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                           module_prefixes, parse_module)
     except CodegenError as e:
         raise FormalBuildError(str(e))
+    if left_out:
+        for source_path in source_paths:
+            if statements.get(source_path) is None:
+                with open(source_path) as f:
+                    statements[source_path] = parse_module(
+                        f.read(), filename=source_path)
+        UC.mark({p: statements[p] for p in source_paths}, left_out)
     library_aliases: dict = {}
     for source_path in source_paths:
         # The statements this library compiles when they were rewritten: a call
@@ -25495,7 +25550,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             _formal_module_functions(source_path, link_dylibs, arch=arch,
                                      fmt="macho", link_manifests=linked,
                                      stmts=(statements or {}).get(source_path),
-                                     extra_structs=library_extra)
+                                     extra_structs=library_extra,
+                                     left_out=left_out)
         if library_declared:
             file_structs = [st for st in file_structs
                             if library_declared.get(st.name) == source_path]
@@ -25739,10 +25795,26 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             module=(module_prefixes or {}).get(source_paths[0])
             or _module_prefix(source_paths[0]),
             constants=_namespace_constants(reexports, constants, linked),
+            unbound=unbound,
             variables=_namespace_variables(reexports, linked),
             containers=_namespace_containers(reexports, linked),
             traits=traits,
             manifests_by_module=manifests_by_module)
+
+    def library_without_code():
+        """The library whose every export is a definition it is built without,
+        or lives as a clone in its consumers."""
+        return _namespace_library(
+            output, install_name, arch, {}, dylib_syms, dep_install,
+            linked, fmt=fmt,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            constants={n: constants[n]
+                       for n in _publishable_constant_names(constants)},
+            variables=library_variables,
+            containers=library_containers,
+            traits=traits)
 
     if not ordered:
         # Every function this module declared was DROPPED under a demand
@@ -25763,17 +25835,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                 f"was dropped under an instantiation demand and lives "
                 f"as a clone in its consumers -- so it compiles to a "
                 f"library with no code, and there is nothing to prove.")
-        return _namespace_library(
-            output, install_name, arch, {}, dylib_syms, dep_install,
-            linked, fmt=fmt,
-            source=source_paths[0],
-            module=(module_prefixes or {}).get(source_paths[0])
-            or _module_prefix(source_paths[0]),
-            constants={n: constants[n]
-                       for n in _publishable_constant_names(constants)},
-            variables=library_variables,
-            containers=library_containers,
-            traits=traits)
+        return library_without_code()
 
     # Transform cross-module variable accesses to accessors in library code too.
     try:
@@ -25933,17 +25995,18 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         except CodegenError as e:
             raise FormalBuildError(str(e))
         external_syms = info.get("external_syms") or []
+        UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
         unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
                                            "library", dylib_exports)
         if unaccounted:
-            raise FormalBuildError(
-                _unaccounted_report(source_paths[0], unaccounted, "library",
-                                    _image_bare_callee_symbols(ordered)))
+            raise _unaccounted_error(source_paths[0], unaccounted, ordered)
         exports = _formal_exports(source_paths, ordered, info, module_prefixes,
                                   _method_exports(source_paths, structs_by_file,
                                                   module_prefixes))
         if not exports:
+            if left_out and not has_mod_init:
+                return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         # The same DT_RUNPATH threading as the executable branch, from the
         # same `linked` facts: a library's own dependencies are in the CAS /
@@ -26036,8 +26099,11 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                   _method_exports(source_paths, structs_by_file,
                                                   module_prefixes))
         if not exports:
+            if left_out and not has_mod_init:
+                return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         external_syms = info.get("external_syms") or []
+        UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
         # Rebuild object file with export symbols added
         obj_bytes = codegen._build_object_file(code, info, TEXT_BASE + code_file,
@@ -26057,9 +26123,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                         "library", dylib_exports,
                                         runtime_object=True)
     if unaccounted:
-        raise FormalBuildError(
-            _unaccounted_report(source_paths[0], unaccounted, "library",
-                                _image_bare_callee_symbols(ordered)))
+        raise _unaccounted_error(source_paths[0], unaccounted, ordered)
 
     all_external_syms = external_syms
 

@@ -23,7 +23,9 @@ that imports it.
 """
 
 import contextlib
+import copy
 import functools
+import hashlib
 import os
 import re
 import sys
@@ -36,7 +38,6 @@ import cas
 import fire_compiler as F
 
 from formal import model as _model
-from formal import true_division
 from formal.named_results import lower_named_results
 from formal.build import ImportBuildError  # noqa: E402  (cycle-free: build
 # imports this module lazily, inside the function)
@@ -2188,15 +2189,6 @@ def imported_module_bindings(stmts) -> dict:
     return out
 
 
-def fresh_statements(path: str) -> list:
-    """`module_statements` without what it marks, for a reader that rewrites."""
-    with open(path, "rb") as f:
-        raw = f.read()
-    return lower_named_results(
-        F.Parser(F.py_tokenize(raw.decode("utf-8", "replace")))
-        .with_filename(path).parse_module())
-
-
 def module_statements(path: str) -> list:
     """The parsed top-level statements of the module at `path`, or [].
 
@@ -2227,7 +2219,6 @@ def module_statements(path: str) -> list:
         stmts = lower_named_results(
             F.Parser(F.py_tokenize(raw.decode("utf-8", "replace")))
             .with_filename(path).parse_module())
-        true_division.declare_results(stmts, path)
     except Exception:
         stmts = []
     _PARSED[key] = stmts
@@ -4011,8 +4002,9 @@ def _own_declared_kinds(path: str) -> dict:
     """{name: "function"|"type"|"template"|"comptime"} for what ONE file
     declares.
 
-    `"comptime"` is a `comptime_names_without_a_value` name: it has no symbol
-    to be missing, so a package may re-export it.
+    `"comptime"` is a module-level `comptime` name with no folded value
+    (`comptime default_hasher = AHasher[…]`): it has no symbol to be missing, so
+    a package may re-export it.
 
     A FUNCTION whose node is instantiation-dependent (bracket
     parameters, a variadic parameter, a `Some[…]` existential —
@@ -4041,7 +4033,7 @@ def _own_declared_kinds(path: str) -> dict:
                 or name in overloaded else "function")
         elif isinstance(st, (F.StructDef, F.TraitDef)):
             out.setdefault(name, "type")
-    for name in comptime_names_without_a_value(path):
+    for name in _unfolded_comptime_names(path):
         out.setdefault(name, "comptime")
     return out
 
@@ -4611,6 +4603,9 @@ def comptime_names_without_a_value(path: str) -> set:
     fold (`std/sys/_io.mojo`'s `comptime stderr = FileDescriptor(2)`). A use of
     one is refused where it is used, by name.
 
+    A subset of `_unfolded_comptime_names`: that one is every name with no value.
+    This one also has to know that the edge asks for no symbol by another name.
+
     The third is an alias with parameters (`comptime downcast[T: AnyType, …] = …`
     in `std/builtin/rebind.mojo`): each application has a value and the name
     has none.
@@ -4621,17 +4616,24 @@ def comptime_names_without_a_value(path: str) -> set:
     `collect_module_symbols`, the table the library's own `constants` are read
     from.
     """
+    stmts = module_statements(path)
+    declares = any(isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
+                   for st in stmts)
+    return {name for name, st in _unfolded_comptime_names(path).items()
+            if not declares or st.comptime_params
+            or isinstance(st.value, (F.FunctionType, F.CallExpr))}
+
+
+def _unfolded_comptime_names(path: str) -> dict:
+    """`{name: statement}` for the module-level `comptime` names of `path` this
+    build folds to no value."""
     from formal import model as M                   # lazy — cycle
     stmts = module_statements(path)
     symbols = M.collect_module_symbols(stmts, path)
-    declares = any(isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
-                   for st in stmts)
-    return {st.target for st in stmts
+    return {st.target: st for st in stmts
             if isinstance(st, F.ComptimeVarStmt) and isinstance(st.target, str)
             and getattr(symbols.get(st.target), "site", None) == "comptime"
-            and symbols[st.target].literal is None
-            and (not declares or st.comptime_params
-                 or isinstance(st.value, (F.FunctionType, F.CallExpr)))}
+            and symbols[st.target].literal is None}
 
 
 def declaring_module(module: str, name: str, relative_to: str,
@@ -6132,8 +6134,9 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     if os.path.abspath(source_path) in _stack:
         return None            # cycle: the caller links us, we link them
 
+    from formal import uncompiled as UC           # lazy — cycle
     from formal.build import (compile_formal_dylib, default_format,
-                              FormalBuildError)
+                              FormalBuildError, load_dylib_manifests)
     from formal.arm64_codegen import CodegenError
     from formal.overloads import canonical_statements
 
@@ -6247,6 +6250,7 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
         roots=mine_originals, library=True,
         clones=((_exist_made, _exist_demands), _tb_made, _fv_made)))
     dep_dylibs = []
+    dep_edges = []                   # (module, source, dylib) of each of them
     # PER EDGE (`library_free_edges`): an import that binds nothing the
     # dependency could publish as one symbol needs no library, and asking for one
     # anyway is what turned `std/collections/__init__.mojo`'s re-export of the
@@ -6276,8 +6280,16 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     _carried = MM.without_undemanded_originals(
         {source_path: _carried}, roots=mine_originals).get(source_path,
                                                            _carried)
-    check_library_free_calls(source_path, _carried, library_free,
-                             demands_existential=below_exist)
+    left_out: dict = {}
+    _compile_what_compiles(
+        lambda without: check_library_free_calls(
+            source_path, UC.without({source_path: _carried}, without)[
+                source_path], library_free, demands_existential=below_exist),
+        {source_path: _carried}, left_out,
+        {n.replace(".", "_") for n in mine_originals})
+    # The edges back to a module that is being built further up: a cycle.
+    cyclic = {m for m, p in depends if os.path.abspath(p) in _stack
+              and os.path.abspath(p) not in library_free}
     for _mod, dep_path in depends:
         if os.path.abspath(dep_path) in library_free:
             continue
@@ -6290,6 +6302,7 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                                demands_existential=below_exist)
         if d:
             dep_dylibs.append(d)
+            dep_edges.append((_mod, dep_path, d))
 
     os.makedirs(out_dir, exist_ok=True)
     # The library's identity is the module NAME the importer used, not the
@@ -6729,40 +6742,139 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     s.name for p in _sources[1:] for s in _lists[p]
                     if isinstance(s, F.FunctionDef)},
                 struct_bases={m: t for t, m, _a, _p in extra_sources}))
-            result = compile_formal_dylib(
-                _sources,
-                output=out, prove=False, check=False,
-                statements=_rewritten,
-                borrowed_structs=list(borrowed.values()) + [
-                    v for k, v in _nested_borrowed.items()
-                    if k not in borrowed],
-                module_prefixes=dict(
-                    {source_path: prefix}, **extra_prefixes,
-                    **_exist_prefixes),
-                link_dylibs=dep_dylibs, arch=arch,
-                fmt=default_format(arch),
-                reexports=_qualified_reexports(
-                    reexported_names(
-                        stmts, {m: declared_kinds(p) for m, p in depends}),
-                    module_identity))
+            _borrowed = list(borrowed.values()) + [
+                v for k, v in _nested_borrowed.items() if k not in borrowed]
+            _reexports = _qualified_reexports(
+                reexported_names(
+                    stmts, {m: declared_kinds(p) for m, p in depends}),
+                module_identity)
+
+            _unbound = UC.forwarded(
+                _reexports, load_dylib_manifests(dep_dylibs),
+                {_module_identity(m, module_identity) for m in cyclic})
+
+            def compile_without(left_out):
+                # A compile rewrites the statements it is given.
+                lists, structs = copy.deepcopy((_rewritten, _borrowed))
+                missing = {**_unbound, **left_out}
+                less = _uncompiled_key(missing, dep_dylibs)
+                variant = dkey + less
+                target = module_dylib_path(out_dir, module_identity,
+                                           source_path, arch, variant)
+                with _model.unbuilt_imports(cyclic), (
+                        contextlib.nullcontext() if target == out
+                        else _dylib_lock(target)):
+                    compile_formal_dylib(
+                        _sources, output=target, prove=False, check=False,
+                        statements=lists, borrowed_structs=structs,
+                        module_prefixes=dict(
+                            {source_path: prefix}, **extra_prefixes,
+                            **_exist_prefixes),
+                        link_dylibs=dep_dylibs, arch=arch,
+                        fmt=default_format(arch), reexports=_reexports,
+                        left_out=left_out, unbound=_unbound)
+                    # The dependencies, so a program can link them without
+                    # re-deriving this module's imports, each with the demands
+                    # digest IT was built with: `dylib_chain` looks one up in
+                    # `_BUILT` by (arch, path, digest), and a miss leaves the
+                    # library off the link line.  This module's OWN digest is
+                    # beside them, for whoever links against IT.
+                    _record_depends(
+                        _manifest_path(target),
+                        [(m, p, _manifest_instantiations(d))
+                         for m, p, d in dep_edges], variant,
+                        {n.replace(".", "_"): withhold
+                         for n in asked_originals} if withhold else {},
+                        missing, less,
+                        [n for n in left_out if UC.source_name(n) in {
+                            m for _t, m, _a, _p in extra_sources}])
+                return target, variant
+
+            memo = _UncompiledMemo(out, dep_dylibs, _unbound, cyclic)
+            left_out.update(memo.read())
+            out, variant = _compile_what_compiles(
+                compile_without, {p: _rewritten.get(p) or _lists[p]
+                                  for p in _sources},
+                left_out, {n.replace(".", "_") for n in mine_originals},
+                memo.write)
         except (FormalBuildError, CodegenError) as e:
             raise ImportBuildError(f"{os.path.basename(source_path)}: {e}")
-        # Record the dependencies in the manifest so a program can link them
-        # without re-deriving this module's imports, each with the demands
-        # digest IT was built with, because `dylib_chain` looks a dependency up
-        # in `_BUILT` by (arch, path, digest) and a lookup that missed would
-        # leave the library off the link line altogether — see that function's
-        # own docstring for the measurement and for why the old claim that a
-        # miss was harmless was false.  This module's OWN digest is recorded
-        # beside them and read by whoever links against IT.
-        _record_depends(
-            _manifest_path(out),
-            [(m, p, _manifest_instantiations(d)) for (m, p), d
-             in zip(depends, dep_dylibs) if d],
-            dkey, {n.replace(".", "_"): withhold for n in asked_originals}
-            if withhold else {})
+    _BUILT[(arch, here, variant)] = out
     _BUILT[key] = out
     return out
+
+
+def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
+                           keep: set, note=lambda left_out: None):
+    """`compile_without(left_out)`, repeated without each definition that
+    refuses, which joins `left_out`; `note` is told each time.
+
+    `statements` is what the library is compiled from. `keep` names the template
+    originals an importer asked for: one of those is `build_module_dylib`'s to
+    leave out. The refusal that is about no definition, or about one that has
+    to be there, is the module's."""
+    from formal import optional_cells as OC       # lazy — cycle
+    from formal import uncompiled as UC
+    from formal.build import FormalBuildError
+    while True:
+        try:
+            return compile_without(left_out)
+        except (FormalBuildError, _model.CodegenError) as e:
+            found = UC.refused_definition(e, statements, left_out)
+            if found is None or found[0] in keep or OC.asks_for_cells(e):
+                raise
+            left_out[found[0]] = found[1]
+            note(left_out)
+
+
+class _UncompiledMemo:
+    """What the last compile of a library left out, beside the library.
+
+    Each definition that refuses costs a compile of the whole module, and `std`
+    has modules with dozens. Which ones refuse is a fact about the sources, the
+    compiler and the libraries below, all in the name: the module's path has the
+    first two, and the libraries' paths have the same of theirs. An entry says
+    what cannot be compiled, so a compile killed half way leaves a true one."""
+
+    def __init__(self, out, dep_dylibs, unbound, cyclic):
+        digest = hashlib.sha256(repr((
+            [os.path.basename(d) for d in dep_dylibs], sorted(unbound),
+            sorted(cyclic))).encode()).hexdigest()[:12]
+        self.path = f"{out}.{digest}.uncompiled.json"
+
+    def read(self) -> dict:
+        import json
+        try:
+            with open(self.path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def write(self, left_out: dict) -> None:
+        import json
+        temp = f"{self.path}.{os.getpid()}"
+        with open(temp, "w") as f:
+            json.dump(left_out, f)
+        os.replace(temp, self.path)
+
+
+def _uncompiled_key(left_out: dict, dep_dylibs: list) -> str:
+    """The part of a library's identity that says what it is built without, or
+    "" for one built in full from libraries built in full.
+
+    What refuses can depend on the build it is part of (a cycle leaves an edge
+    unbound), so the same source and compiler make two libraries. A program
+    already linked to the one with the definition must not find the other at its
+    path. The libraries below count because the load commands name them."""
+    import json
+    below = []
+    for d in dep_dylibs:
+        with open(_manifest_path(d)) as f:
+            below.append(json.load(f).get("uncompiled_key") or "")
+    if not left_out and not any(below):
+        return ""
+    return "less" + hashlib.sha256(
+        repr((sorted(left_out), below)).encode()).hexdigest()[:12]
 
 
 def _instantiated_sources(source_path: str, wanted: dict, prefix: str,
@@ -7272,7 +7384,9 @@ def _own_instantiations(consumer_src: str, source_path: str, demap: dict,
 
 
 def _record_depends(manifest_path: str, depends: list,
-                    instantiations: str = "", withheld: dict = None) -> None:
+                    instantiations: str = "", withheld: dict = None,
+                    uncompiled: dict = None, uncompiled_key: str = "",
+                    uncompiled_instances: list = ()) -> None:
     """Record this module's resolved imports in its own manifest, plus the
     demands digest its own library was built with.
 
@@ -7287,7 +7401,10 @@ def _record_depends(manifest_path: str, depends: list,
     what every module that declares no generic template writes.
 
     `withheld` is `{function: why}` for the templates an importer asked for and
-    this library was built without (`build_module_dylib`).
+    this library was built without (`build_module_dylib`). `uncompiled` is
+    `{definition: why}` for what does not compile here, its own or forwarded
+    (`formal/uncompiled.py`), `uncompiled_instances` those of them that are
+    instantiations of a template, and `uncompiled_key` is `_uncompiled_key`'s.
 
     Through `formal.build.update_dylib_manifest`, like every other manifest
     write, so the read-modify-write is atomic: this is the fourth of the four
@@ -7306,6 +7423,9 @@ def _record_depends(manifest_path: str, depends: list,
             for m, p, k in depends]
         payload["instantiations"] = instantiations
         payload["withheld"] = dict(withheld or {})
+        payload["uncompiled"] = dict(uncompiled or {})
+        payload["uncompiled_key"] = uncompiled_key
+        payload["uncompiled_instances"] = sorted(uncompiled_instances)
 
     update_dylib_manifest(manifest_path, _record)
 

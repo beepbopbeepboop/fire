@@ -158,39 +158,7 @@ def test_extern_one_whole_text_scan():
     assert out == pad, f"blocks not all dropped: {len(out)} bytes left"
 
 
-def test_weak_unavailable_stub_kept_iff_referenced():
-    """The weak 'unavailable in compiled mode' definitions that
-    `_gmh_guarded_stub` emits from the utility table are the SAME class as the
-    static unimplemented helpers: a body every module used to carry whether or
-    not anything named it. A client that imports one small struct grew ~23 KB
-    of them (the module-cache gate's object-size line), so they get the same
-    keep-iff-named rule. Built with the real emitter, including the
-    `#ifndef`-wrapped `Pointer` row."""
-    iter_stub = module_gen._gmh_guarded_stub('iter', 'int64_t iter(...);')
-    next_stub = module_gen._gmh_guarded_stub('next', 'int64_t next(...);')
-    ptr_stub = module_gen._gmh_guarded_stub(
-        'Pointer', '#ifndef _MOJO_POINTER_STRUCT_DEF\nint64_t Pointer(...);\n#endif')
-    body = 'int64_t r = iter(1);'
-    result = module_gen._drop_unreferenced_unimpl_stubs(
-        [iter_stub, next_stub, ptr_stub, body])
-    assert iter_stub in result, "referenced weak stub 'iter' was dropped"
-    assert body in result, "ordinary body text was dropped"
-    assert next_stub not in result, "unreferenced weak stub 'next' was kept"
-    assert ptr_stub not in result, "unreferenced weak stub 'Pointer' was kept"
-
-
-def test_weak_unavailable_stub_name_in_own_message_does_not_keep_it():
-    """The stub's own `mojo_print` message names it, and that is not a
-    reference; neither is a sibling stub's text."""
-    alone = module_gen._gmh_guarded_stub('swap', 'void swap(...);')
-    other = module_gen._gmh_guarded_stub('chr', 'int64_t chr(...);')
-    result = module_gen._drop_unreferenced_unimpl_stubs([alone, other])
-    assert result == [], f"self-naming stubs kept: {result!r}"
-
-
 if __name__ == '__main__':
-    test_weak_unavailable_stub_kept_iff_referenced()
-    test_weak_unavailable_stub_name_in_own_message_does_not_keep_it()
     test_all_unref_dropped()
     test_one_ref_def_kept()
     test_size_shrinks()

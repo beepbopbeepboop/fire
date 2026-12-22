@@ -501,7 +501,7 @@ def toolchain_fingerprint(gcc: str, flags: tuple = ()) -> str:
 
 def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
                dep_fingerprint: str = '', emit_registration_functions: bool = True,
-               evidence: str = '') -> str:
+               publish_signatures: bool = False) -> str:
     """The content key for compiling one module to an object artifact.
 
     The returned key is `module/<hash>` — the `module/` segment domain-separates
@@ -521,9 +521,8 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
     (__mojo_register_classes, etc.) are emitted. This affects the generated C
     and must be part of the cache key.
 
-    `evidence` is what the build's pre-pass read out of OTHER modules for this
-    one (`cross_module.evidence_text`): an importer's call sites decide how the
-    definer types a field, and importers are in none of the inputs above."""
+    `publish_signatures` controls whether cross-module signatures are published.
+    This affects the generated C and must be part of the cache key."""
     sigs = '\n'.join(sorted(imported_sigs or ()))
     parts = [
         'mojo-cas-v1-module',
@@ -533,6 +532,7 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
         source,
         sigs,
         'emit_reg_funcs=1' if emit_registration_functions else 'emit_reg_funcs=0',
+        'publish_sigs=1' if publish_signatures else 'publish_sigs=0',
     ]
     # Only extend the key material when there actually is a local-dep
     # fingerprint: a module with no local (non-stdlib) imports — every stdlib
@@ -540,8 +540,6 @@ def module_key(source: str, imported_sigs, gcc: str, flags: tuple = (),
     # does not force a cold rebuild of the whole stdlib.
     if dep_fingerprint:
         parts.append(dep_fingerprint)
-    if evidence:
-        parts.append('evidence\n' + evidence)
     return 'module/' + _hash(*parts)
 
 
@@ -716,17 +714,16 @@ def formal_fingerprint() -> str:
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
 def _tsolve_params_key() -> tuple:
-    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS (S4-S6, doc/TYPE_SOLVER.md) change the
-    generated C, so each is part of every compile key it can reach. They default ON (`=0` turns
-    one off), so the key names the switches that are OFF: an entry made with a switch off can never
-    be served to a compile with it on."""
-    out = ['tsolve-default-on']  # the default flipped: an entry made when it was off must not match
-    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '0':
-        out.append('tsp:0')
-    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '0':
-        out.append('tsf:0')
-    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '0':
-        out.append('tsl:0')
+    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/focus/GIR_type_solver.md) change the
+    generated C, so each is part of every compile key it can reach. Absent from the key when off,
+    so every existing entry stays valid."""
+    out = []
+    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '1':
+        out.append('tsp:1')
+    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '1':
+        out.append('tsf:1')
+    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '1':
+        out.append('tsl:1')
     return tuple(out)
 
 

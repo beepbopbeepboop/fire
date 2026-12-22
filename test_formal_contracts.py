@@ -730,22 +730,6 @@ def test_every_ladder_rung_is_a_first_alternative_that_can_FALL_THROUGH(tmpdir=N
         check(line.strip() == "| (" + CT._LADDER_SPELLINGS[rung].format(
                   simp="h0, m_go, sKey") + ")", f"the_{rung}_alternative_is_the_spelling", line)
 
-def test_a_python_clause_with_a_slash_is_not_read_over_integers(tmpdir=None):
-    """`/` is a float in Python: read as the integer quotient, this clause would
-    be proved of a function whose answer it does not state. The program is not
-    at fault, so the contract is UNKNOWN and the build goes on."""
-    from formal import contracts as CT
-    src = "# ensures: result == n / 2\ndef half(n):\n    return n // 2\n"
-    fn = functions(parse(src))[0]
-    emission, verdict = CT.check_source(fn, "half.mojo", src)
-    check(emission is not None and "answers a float" not in verdict.why,
-          "mojo_clause_with_a_slash_is_read", repr(verdict))
-    emission, verdict = CT.check_source(fn, "half.py", src)
-    check(emission is None and verdict.status == CT.UNKNOWN
-          and "answers a float in Python" in verdict.why,
-          "python_clause_with_a_slash_is_unknown", repr(verdict))
-
-
 def test_a_false_contract_is_REFUTED_with_the_input(tmpdir=None):
     """The load-bearing row.  `@ensures(result >= 0)` on `n + n` under
     `@requires(n >= 0)` is TRUE for small `n` and FALSE at `n = 2^63 - 1`,
@@ -1260,7 +1244,6 @@ ALL = [
     test_a_multi_postcondition_contract_is_split_before_its_first_bullet,
     test_the_ladders_simp_set_carries_the_UInt64_order_bridge,
     test_a_selection_the_body_does_not_branch_on_is_split,
-    test_a_python_clause_with_a_slash_is_not_read_over_integers,
     test_a_false_contract_is_REFUTED_with_the_input,
     test_a_true_contract_is_NOT_reported_as_REFUTED,
     test_UNKNOWN_is_reachable_and_is_not_a_pass,

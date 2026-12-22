@@ -1,4 +1,4 @@
-"""The fixpoint of the whole-closure type solver (doc/TYPE_SOLVER.md, 2.3).
+"""The fixpoint of the whole-closure type solver (bugs/focus/GIR_type_solver.md, 2.3).
 
 `solve(prog)` fills `prog.vars`. It is a worklist over the flows: each flow
 evaluates its source term and joins the result into its destination variable.
@@ -139,19 +139,12 @@ class _Solver:
                     # (no call-site evidence) then answered `none`, lowered to `void`,
                     # and an import-cycle back-edge froze that `void`: the definition
                     # was emitted returning nothing and the caller read a zero word
-                    # where python prints the number (doc/TYPE_SOLVER.md,
+                    # where python prints the number (bugs/focus/GIR_type_solver.md,
                     # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
                     # refuse such an answer; absorption hid it from the guard.
                     return sty.BOT
-                out = sty.arith(out, v) if t.name == 'arith' else sty.join(out, v)
+                out = sty.join(out, v)
             return out
-        if op == 'pow':
-            base = self.ev(t.args[0])
-            expo = self.ev(t.args[1])
-            if base.kind == 'bot' or expo.kind == 'bot':
-                return sty.BOT
-            # Two ints: an int, or a float for a negative exponent. Not claimed.
-            return sty.FLOAT if sty.arith(base, expo).kind == 'float' else sty.DYN
         if op == 'mul':
             return mul_of(self.ev(t.args[0]), self.ev(t.args[1]))
         if op == 'cont':
@@ -371,7 +364,7 @@ def mul_of(l, r):
             return rep
     if l.kind == 'bot' or r.kind == 'bot':
         return sty.BOT
-    return sty.arith(l, r)
+    return sty.join(l, r)
 
 
 def join_all(types: list) -> sty.STy:
@@ -427,7 +420,7 @@ _DICT_TO_NONE = ('update', 'clear')
 
 
 def builtin_method(recv: sty.STy, name: str, t: Term, solver: _Solver) -> sty.STy:
-    """The result of a method of a builtin container or string (doc/TYPE_SOLVER.md, 2.3)."""
+    """The result of a method of a builtin container or string (bugs/focus/GIR_type_solver.md, 2.3)."""
     if recv.kind == 'str':
         if name in _STR_TO_STR:
             return sty.STR
@@ -511,7 +504,7 @@ def eval_term(prog: Program, t: Term) -> sty.STy:
 
 
 def solve(prog: Program) -> None:
-    """Fill `prog.vars` with the least solution of the flows (doc/TYPE_SOLVER.md, 2.3)."""
+    """Fill `prog.vars` with the least solution of the flows (bugs/focus/GIR_type_solver.md, 2.3)."""
     if not prog.vars:
         return
     s = _Solver(prog)

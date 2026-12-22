@@ -1281,19 +1281,6 @@ class GimpleGen:
         # is exactly the tuple-key-plus-iteration shape that breaks self-
         # hosted compilation.
         self._xmod_gen_param_hints: dict[str, dict[str, str]] = {}
-        # abspath of a Python file of this compile -> its number slots
-        # (`cross_module.closure_number_slots`).
-        self._closure_number_slots: dict = {}
-        # Has this file a parameter, field, return or variable that holds ints and floats? Only
-        # then can a word of unknown kind be the result of arithmetic on a float's box, and
-        # only then does the code ask the runtime for its kind.
-        self._number_words: bool = False
-        # The root file's variables that hold ints and floats.
-        self._number_globals: list = []
-        # '<abspath>:<line>' of a function -> its locals that hold ints and floats.
-        self._number_locals: dict = {}
-        # `funcs_shared.number_field`'s answers: a class name, or class SEP field -> 1.
-        self._number_field_cache: dict = {}
         # Companion to _xmod_gen_param_hints for LIST-ELEMENT types:
         # "<home-qualifier>::<fn>" -> {param name -> unanimous element ctype}.
         # Collected from THIS module's own call sites whose argument is a
@@ -3340,18 +3327,6 @@ class GimpleGen:
         # `_lower_bound_method_value`), for the one receiver spelling it
         # cannot reach, a value erased to int64_t.
         self._getattr_method_arms: dict = {}
-        # Imported Python classes whose field layout only their own compile knows: this unit
-        # must allocate them through the home unit's registered allocator.
-        self._opaque_imported_classes: set = set()
-        # C name -> StructDef of a `@dataclass` this unit imports from a Python file.
-        self._imported_dataclass_defs: dict = {}
-        # {'Cls\x1fattr'} for every `Cls.attr = ...` of this unit, or None before the scan.
-        self._class_attr_rebinds = None
-        # method C symbol -> its C signature `[ret, param, ...]`, for the methods whose
-        # signature has a `double`, and the same symbols -> the static function that
-        # calls each one in int64_t words (`module_gen._word_entry`).
-        self._float_method_sigs: dict = {}
-        self._word_entries: dict = {}
         # struct name -> {property name -> the getter's mangled C symbol}: the
         # PROPERTY half of a generated `_mojo_getattr_<Struct>`. Written by
         # module_gen's `_emit_struct_method_prototypes` beside the same walk
@@ -4230,7 +4205,7 @@ class GimpleGen:
         # `_home_def_return_types`, last-wins (re-emission of the same symbol
         # is the same signature; a later refinement is an improvement).
         self._emitted_sym_sigs: dict = {}
-        # The whole-closure type solver (doc/TYPE_SOLVER.md, S1). `_tsolve` is
+        # The whole-closure type solver (bugs/focus/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
         # `_analyzed_paths` holds the modules whose return-type passes have finished;
@@ -4847,7 +4822,6 @@ class GimpleGen:
         'mojo_cstr_or_int_release': ('void',   ['int64_t', 'char *']),
         'mojo_str_word_fresh':   ('char *',    ['int64_t']),
         'mojo_word_str_or_none': ('char *',    ['int64_t']),
-        'mojo_str_spread_list':  ('char *',    ['MojoList *', 'const char *']),
         'mojo_dict_new':         ('MojoDict *', []),
         'mojo_dict_set_str': ('void',      ['MojoDict *', 'char *', 'char *']),
         'mojo_dict_set_int': ('void',      ['MojoDict *', 'char *', 'int64_t']),
@@ -6361,28 +6335,6 @@ class GimpleGen:
         return gfn._resolved_export_entry(self, module, name, info)
     def _resolve_test_relative_module(self, module: str) -> str | None:
         return gfn._resolve_test_relative_module(self, module)
-    def _type_closure_module(self, stmts, path) -> None:
-        """Write the closure's number slots of the file at `path` into its statements."""
-        key = os.path.abspath(_as_str(path)) if path else ''
-        if key in self._closure_number_slots:
-            from mojo.middle.cross_module import type_stmts
-            row = self._closure_number_slots[key]
-            type_stmts(stmts, row)
-            self._note_number_locals(stmts, row, key)
-    def _note_number_locals(self, stmts, row, key: str) -> None:
-        """Remember which locals of the file `key`, whose slots are `row`, hold both kinds."""
-        from mojo.middle.cross_module import number_locals_of
-        for pair in number_locals_of(stmts, row):
-            self._number_locals[key + ':' + str(pair[0].line)] = pair[1]
-    def _use_number_slots(self, slots: dict, row, stmts, path) -> None:
-        """Compile the file at `path` with the number slots `slots`, its own being `row`."""
-        from mojo.middle.cross_module import slots_have_numbers
-        self._closure_number_slots = slots
-        self._number_words = slots_have_numbers(slots)
-        if row:
-            self._note_number_locals(stmts, row, os.path.abspath(_as_str(path)))
-            for name in row['globals']:
-                self._number_globals.append(_as_str(name))
     def _parsed_import(self, module: str):
         return gfn._parsed_import(self, module)
     def _module_attr_module(self, module: str, attr: str):
@@ -7962,21 +7914,13 @@ def _is_c_container(ctype: str) -> bool:
 
 
 def _solve_import_closure(gen, filename: str, stmts: list):
-    """The whole-closure type solution for this compile (doc/TYPE_SOLVER.md,
+    """The whole-closure type solution for this compile (bugs/focus/GIR_type_solver.md,
     S1). It runs once, before any code generation, over the same import closure
     the compile walks, and reads each module through the compile's own lookup."""
     from mojo.tsolve import solve_closure
     from mojo.middle.funcs_shared import ClosureLoader
     root = os.path.abspath(filename) if filename else ''
     return solve_closure(root, stmts, ClosureLoader(gen))
-
-
-def _closure_number_slots(gen, filename: str, stmts: list) -> dict:
-    """The number slots of the Python files of this compile (`cross_module`)."""
-    from mojo.middle.cross_module import closure_number_slots
-    from mojo.middle.funcs_shared import ClosureLoader
-    root = os.path.abspath(filename) if filename else ''
-    return closure_number_slots(root, stmts, ClosureLoader(gen))
 
 
 def _write_tsolve_ledger(gen) -> None:
@@ -8238,11 +8182,6 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
         gen._tsolve_on = True
-        _slots: dict = _closure_number_slots(gen, filename, stmts)
-        _root_key = os.path.abspath(filename) if filename else ''
-        gen._use_number_slots(_slots, _slots[_root_key] if _root_key in _slots else {},
-                              stmts, filename)
-        gen._type_closure_module(stmts, filename)
         _selfhost_adopt_seeded_gimplegen_fields(gen)
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)
