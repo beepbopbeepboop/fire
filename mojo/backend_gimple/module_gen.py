@@ -2495,6 +2495,8 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
     _resume/_value/_destroy` coroutine API; see `_lower_bound_method_value`'s
     refusal, which is the same decision from the value side).
     """
+    import mojo.backend_gimple.emit_infra as _pr_ein
+    _float_attr_boxes = _pr_ein.attr_dispatch_boxes_floats(self)
     # PRESERVE any table a shared gen already holds: an imported modules
     # temp_gen aliases the ROOT's dict (emit_resolve's import-sharing block —
     # the same share the `_virt_dispatch_helpers` line carries), so an
@@ -2645,6 +2647,8 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                             for _ct in param_ctypes]
             ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
             parts.append(f"{ret} {mangled_name} ({ptypes});")
+            if _float_attr_boxes and 'double' in [ret] + param_ctypes:
+                self._float_method_sigs[_as_str(mangled_name)] = [ret] + param_ctypes
             # THE DECLARATION IS THE ABI FACT for every later call site in this
             # translation unit, so it must be visible in the same table the
             # call lowering reads. Without this a method with no recorded
@@ -2681,7 +2685,8 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
             # pre-arm behavior.
             if 'property' in (getattr(m, 'decorators', None) or []):
                 _pa_ret = _as_str(ret)
-                if (gimple_ctypes.TypeLattice.ends_in_star(_pa_ret) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_pa_ret)):
+                if (gimple_ctypes.TypeLattice.ends_in_star(_pa_ret) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_pa_ret)
+                        or (_float_attr_boxes and gimple_ctypes.TypeLattice.is_double(_pa_ret))):
                     _pa = self._getattr_property_arms
                     if _arms_sn not in _pa:
                         _pa[_arms_sn] = {}
@@ -2981,6 +2986,46 @@ def _repr_shim_tail(call: str, owned: bool) -> str:
             f"  return _c;\n")
 
 
+def _word_entry(self, csym: str, parts: list) -> str:
+    """The function a bound-method VALUE of `csym` calls: `csym` itself, or, when its C
+    signature has a `double`, a static function that takes and returns int64_t words.
+
+    A call through a value (`mojo_maybe_bound_call_N`) passes and reads integer registers,
+    so a `double` argument or result was a garbage register. A float travels as its box; a
+    plain integer word is read as its value (`mojo_box_double`)."""
+    if csym not in self._float_method_sigs:
+        return csym
+    sig: list = _as_list(self._float_method_sigs[csym])
+    if len(sig) < 2 or not gimple_ctypes.TypeLattice.ends_in_star(_as_str(sig[1])):
+        return csym                 # a `@staticmethod`: no receiver to pass on
+    name = '_mojo_word_' + csym
+    if csym in self._word_entries:
+        return name
+    self._word_entries[csym] = name
+    decls = 'void *self'
+    call = csym + ' ((' + _as_str(sig[1]) + ')self'
+    for i in range(2, len(sig)):
+        ct = _as_str(sig[i])
+        arg = 'a' + str(i - 1)
+        decls += ', int64_t ' + arg
+        if gimple_ctypes.TypeLattice.is_double(ct):
+            call += ', mojo_box_double (' + arg + ')'
+        elif gimple_ctypes.TypeLattice.ends_in_star(ct):
+            call += ', (' + ct + ')(intptr_t)mojo_unbox_ptr (' + arg + ')'
+        else:
+            call += ', (' + ct + ')' + arg
+    call += ')'
+    ret = _as_str(sig[0])
+    if gimple_ctypes.TypeLattice.is_double(ret):
+        body = '  return mojo_box_from_double (' + call + ');\n'
+    elif gimple_ctypes.TypeLattice.is_void(ret):
+        body = '  ' + call + ';\n  return 0;\n'
+    else:
+        body = '  return (int64_t)' + call + ';\n'
+    parts.append(f"static int64_t {name} ({decls}) {{\n{body}}}\n")
+    return name
+
+
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -3004,6 +3049,7 @@ def _emit_reflection_dispatch(self, parts):
     (eaec095e1) left `used but never defined` dispatch/virt symbols and
     an ld fixup error against `_mojo_repr_dict` in the argparse dylib TU.
     """
+    import mojo.backend_gimple.emit_infra as _refl_ein
     _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
     reflect_structs = _reflect_struct_names(self)
     refl_parts = []
@@ -3145,6 +3191,7 @@ def _emit_reflection_dispatch(self, parts):
         set_lines = []
         name_lits = []
         asdict_lines = []
+        _float_attr_boxes = _refl_ein.attr_dispatch_boxes_floats(self)
         # The owning StructDef, whose `presence_fields` decide which minted
         # fields answer `hasattr`/`getattr` only once stored (see
         # StructDef.presence_fields). Declared fields are not in it, so their
@@ -3191,10 +3238,15 @@ def _emit_reflection_dispatch(self, parts):
                 asdict_lines.append(
                     f'  mojo_dict_set_int(_r, "{fname}", (int64_t)(intptr_t)&obj->{safe_f});')
             else:
+                _rd = f'(int64_t)obj->{safe_f}'
+                _wr = f'({ftype})val'
+                if gimple_ctypes.TypeLattice.is_double(ftype) and _float_attr_boxes:
+                    _rd = f'mojo_box_from_double(obj->{safe_f})'
+                    _wr = 'mojo_box_double(val)'
                 get_lines.append(
-                    f'  if (strcmp(attr, "{fname}") == 0{_pget}) return (int64_t)obj->{safe_f};')
+                    f'  if (strcmp(attr, "{fname}") == 0{_pget}) return {_rd};')
                 set_lines.append(
-                    f'  if (strcmp(attr, "{fname}") == 0) {{ obj->{safe_f} = ({ftype})val; {_pset}return; }}')
+                    f'  if (strcmp(attr, "{fname}") == 0) {{ obj->{safe_f} = {_wr}; {_pset}return; }}')
                 # The DICT SLOT's kind, not just its word: a C `_Bool` field
                 # is a Python bool, so it stores through the bool setter
                 # (kind 3) — the pair's kinds row then spells the value
@@ -3288,7 +3340,7 @@ def _emit_reflection_dispatch(self, parts):
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
-                    f'(void *){_mm_sym}, {_mm_recv});')
+                    f'(void *){_word_entry(self, _mm_sym, refl_parts)}, {_mm_recv});')
         # INHERITED arms (computed above): the DEFINING struct's symbol
         # with the receiver cast to that struct, under the same two
         # guards the own arms carry (a prototype-only symbol is an
@@ -3313,7 +3365,7 @@ def _emit_reflection_dispatch(self, parts):
                 get_lines.append(
                     f'  if (strcmp(attr, "{_ia_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
-                    f'(void *){_ia_sym}, {_ia_recv});')
+                    f'(void *){_word_entry(self, _ia_sym, refl_parts)}, {_ia_recv});')
         # A `@property` read on an erased receiver must answer the getter's
         # RESULT — the same value a typed receiver's read produces (the
         # getter's own compiled body, called with `obj` as its implicit
@@ -3331,9 +3383,12 @@ def _emit_reflection_dispatch(self, parts):
         if _pp_arms:
             for _pp_attr0 in _pp_arms:
                 _pp_attr = _as_str(_pp_attr0)
+                _pp_call = _as_str(_pp_arms[_pp_attr]) + '(obj)'
+                if _as_str(_pp_arms[_pp_attr]) in self._float_method_sigs:
+                    _pp_call = 'mojo_box_from_double(' + _pp_call + ')'
                 get_lines.append(
                     f'  if (strcmp(attr, "{_pp_attr}") == 0) '
-                    f'return (int64_t)(intptr_t){_as_str(_pp_arms[_pp_attr])}(obj);')
+                    f'return (int64_t)(intptr_t){_pp_call};')
         # A decorated methods attribute is the decorator's RESULT (the
         # wrapped closure value), not a binding to the raw method symbol —
         # the same split as the property arms above, whose answer is the
@@ -9103,6 +9158,15 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
         _ct = ''
         if _ctypes and _pi + 1 < len(_ctypes):
             _ct = _as_str(_ctypes[_pi + 1])
+        if _csym in self._word_entries and gimple_ctypes.TypeLattice.is_double(_ct):
+            _dv_f = _defaults.get(_pn)
+            if isinstance(_dv_f, FloatLiteral):
+                _words.append('mojo_box_from_double (' + repr(_dv_f.value) + ')')
+                _has.append(1)
+            else:
+                _words.append('(int64_t)0')
+                _has.append(0)
+            continue
         if _ct and (gimple_ctypes.TypeLattice.is_double(_ct)
                     or gimple_ctypes.TypeLattice.is_c_float(_ct)):
             return None
@@ -9134,7 +9198,8 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
             continue
         _words.append(_w)
         _has.append(1)
-    return (_csym, _names, _words, _has)
+    # The row belongs to the function a call through a value reaches.
+    return (_as_str(self._word_entries.get(_csym, _csym)), _names, _words, _has)
 
 
 def _gmp_emit_method_sig_registration(self, stmts, parts: list[str]) -> None:
@@ -9650,6 +9715,21 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
         _sz_def = self._c_helper_def(_sz_helper)
         if _sz_def:
             parts.append(_sz_def)
+        if sn in self._opaque_imported_classes:
+            # `sizeof` here is the size of a typedef with no fields; the home unit's
+            # `__init__` writes the real ones.
+            parts.append(
+                f"static {sn} * _alloc_{sn} (void)\n"
+                f"{{\n"
+                f"  {sn} * _p = ({sn} *)(intptr_t)mojo_struct_alloc_by_tag ((int64_t){_struct_type_id(sn)});\n"
+                f"  if (_p) return _p;\n"
+                f"  _p = ({sn} *)malloc (sizeof ({sn}));\n"
+                f"  _init_{sn} (_p);\n"
+                f"  return _p;\n"
+                f"}}"
+            )
+            parts.append('')
+            continue
         parts.append(
             f"__GIMPLE static {sn} * _alloc_{sn} (void)\n"
             f"{{\n"

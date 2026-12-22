@@ -56,6 +56,7 @@ def _is_none_literal(e) -> bool:
     return is_none_literal_expr(e)
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
+import mojo.middle.cross_module as _cross_module
 import gimple_codegen
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -5372,7 +5373,8 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # compile-time guess — it doesn't need `ot` to be right at all,
         # only the object's own tag to be one of the registered structs.
         vp = gen._cast('void *', f"{ov}")
-        _boxed_ft = gen._known_field_type(node.member)
+        _boxed_ft = ('double' if _cross_module.float_field(struct_name, node.member)
+                     else gen._known_field_type(node.member))
         # `_known_field_type` answers None when a member name is shared by
         # struct families that type it differently (`methods` is a
         # `MojoList *` on the AST's StructDef/TraitDef but a `MojoDict *` on
@@ -5393,11 +5395,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                               [('void *', vp), ('char *', f'"{node.member}"')])
         if _boxed_ft is not None and not gimple_ctypes.TypeLattice.is_word(_boxed_ft):
-            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
-                t = gen._cast(_boxed_ft, raw)
-            else:
-                t = gen._new_temp(_boxed_ft)
-                gen._cast_into(f"{t}", _boxed_ft, raw)
+            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
             if _boxed_guess:
                 # The container kind is a name-based GUESS (the attribute is a list on some
@@ -5527,11 +5525,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # attribute against 0x646e696b ("kind" as an int) and crash.
             raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                                   [('void *', vp), ('char *', f'"{node.member}"')])
-            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
-                t = gen._cast(_boxed_ft, raw)
-            else:
-                t = gen._new_temp(_boxed_ft)
-                gen._cast_into(f"{t}", _boxed_ft, raw)
+            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
             if _boxed_guess:
                 # The container kind is a name-based GUESS (the attribute is a list on some

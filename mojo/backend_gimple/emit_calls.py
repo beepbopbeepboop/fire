@@ -4569,11 +4569,7 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # result type" / "expected ';' before '?'").
                 cond = gen._cmp(_missed, '!=', '0')
                 raw = gen._new_val('int64_t', f'{cond} ? {dv} : {raw}')
-            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
-                t = gen._cast(_boxed_ft, raw)
-            else:
-                t = gen._new_temp(_boxed_ft)
-                gen._cast_into(t, _boxed_ft, raw)
+            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:
@@ -9084,6 +9080,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return _lc_type_arm(gen, node)
     if fname_raw == 'setattr' and len(node.args) >= 3:
         pairs = [gen.lower_expr(a) for a in node.args[:3]]
+        if gimple_ctypes.TypeLattice.is_double(pairs[2][0]) and isinstance(node.args[1], gimple_ctypes.StringLiteral):
+            pairs[2] = ('int64_t', ginf.dispatch_store_word(
+                gen, _as_str(node.args[1].value), _as_str(pairs[2][0]), _as_str(pairs[2][1])))
         return gen._void_call('_mojo_dispatch_setattr', pairs)
     if fname_raw == 'delattr' and len(node.args) >= 2:
         # `del obj.attr` (myinterpreter.py's execute_DelStmt) — the compiled
@@ -13017,6 +13016,9 @@ def _tagged_alloc_or_stub(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
     # (arg0) exactly as before this allocation path existed.
     gen._cond_goto(_has_init, _bb_call, _bb_stub)
     gen._emit_label(_bb_call)
+    if gmp.is_float_call(gen, node):
+        arg_pairs = [('int64_t', gmp.word_argument(gen, _as_str(_ap[0]), _as_str(_ap[1]), True))
+                     for _ap in arg_pairs]
     gen._call_expr('int64_t', f'mojo_maybe_bound_call_{len(arg_pairs)}',
                    [('void *', gen._cast('void *', f"{_bound}"))] + list(arg_pairs))
     gen._emit_label(_bb_skip)

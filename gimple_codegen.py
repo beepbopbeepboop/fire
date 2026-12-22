@@ -3327,6 +3327,14 @@ class GimpleGen:
         # `_lower_bound_method_value`), for the one receiver spelling it
         # cannot reach, a value erased to int64_t.
         self._getattr_method_arms: dict = {}
+        # Imported Python classes whose field layout only their own compile knows: this unit
+        # must allocate them through the home unit's registered allocator.
+        self._opaque_imported_classes: set = set()
+        # method C symbol -> its C signature `[ret, param, ...]`, for the methods whose
+        # signature has a `double`, and the same symbols -> the static function that
+        # calls each one in int64_t words (`module_gen._word_entry`).
+        self._float_method_sigs: dict = {}
+        self._word_entries: dict = {}
         # struct name -> {property name -> the getter's mangled C symbol}: the
         # PROPERTY half of a generated `_mojo_getattr_<Struct>`. Written by
         # module_gen's `_emit_struct_method_prototypes` beside the same walk

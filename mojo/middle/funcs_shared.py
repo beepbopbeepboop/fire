@@ -19,6 +19,7 @@ from mojo.middle.types import _body_builds_struct_tuple  # noqa: F401
 from mojo.middle.exprtypes import *  # noqa: F401,F403
 from mojo.middle.solvers import *  # noqa: F401,F403
 import mojo.middle.coro as _coro
+import mojo.middle.cross_module as _cross_module
 # NO module-level `import gimple_codegen` here, and that is the layering rule
 # rather than an omission: the edge middle-tier -> `gimple_codegen` (which
 # imports the whole `mojo/backend_gimple/*` tier at its own top level,
@@ -1900,7 +1901,43 @@ def py_class_init_fields(sdef) -> list | None:
                     and _st.target.obj.name == 'self' \
                     and _as_str(_st.target.member) not in _anns:
                 return None
+            # `self.a, self.b = ...` states no type: the layout is the definer's alone.
+            _untyped = None
+            if isinstance(_st, MultiAssignStmt):
+                _untyped = _st.targets
+            elif isinstance(_st, AssignStmt) and isinstance(_st.target, TupleExpr):
+                _untyped = _st.target
+            if _untyped is not None:
+                for _tg in gimple_exprtypes._walk_ast(_untyped):
+                    if isinstance(_tg, MemberExpr) and isinstance(_tg.obj, IdentExpr) \
+                            and _tg.obj.name == 'self' and _as_str(_tg.member) not in _anns:
+                        return None
     return [VarDecl(name=_n, type_ann=_anns[_n], value=None) for _n in _order]
+
+
+def py_layout_is_stated(sdef, names: list) -> bool:
+    """Does `names`, the fields an importer read off the class `sdef`, name every attribute
+    its methods store on `self`? If not, the definer's struct is larger than the importer's
+    typedef, and only the definer can allocate one."""
+    if getattr(sdef, 'bases', None):
+        return False
+    for _f in (sdef.fields or []):
+        # `y: float = 2.5` in the class body: a field, and its value is the definer's to set.
+        if isinstance(_f, AssignStmt) and _f.type_ann and isinstance(_f.target, IdentExpr) \
+                and _as_str(_f.target.name) not in names:
+            return False
+    for _m in sdef.methods:
+        for _st in gimple_exprtypes._walk_ast(_m.body):
+            _tgts: list = []
+            if isinstance(_st, (AssignStmt, AugAssignStmt)):
+                _tgts = gimple_exprtypes._walk_ast(_st.target)
+            elif isinstance(_st, MultiAssignStmt):
+                _tgts = gimple_exprtypes._walk_ast(_st.targets)
+            for _tg in _tgts:
+                if isinstance(_tg, MemberExpr) and isinstance(_tg.obj, IdentExpr) \
+                        and _tg.obj.name == 'self' and _as_str(_tg.member) not in names:
+                    return False
+    return True
 
 
 def annotated_return_ctype(gen, fn_node) -> str:
@@ -3299,6 +3336,27 @@ def _restore_home_boxed_params(gen, fname: str, token) -> None:
         del pbn[fname]
 
 
+def _foreign_py_classes(gen, module: str) -> set:
+    """The imported classes registered in this unit that the Python module `module` does not
+    register in its own compile, which it does for a class it imports and constructs."""
+    out: set = set()
+    _path, _src, _stmts = gen._parsed_import(module)
+    if not (_path or '').endswith('.py'):
+        return out
+    _called: set = set()
+    _named: set = set()
+    for _n in gimple_exprtypes._walk_ast(_stmts or []):
+        if isinstance(_n, CallExpr) and isinstance(_n.func, IdentExpr):
+            _called.add(_as_str(_n.func.name))
+        elif isinstance(_n, FromImportStmt):
+            for _pair in (_n.names or []):
+                _named.add(_as_str(_pair[1] or _pair[0]))
+    for _k in gen._imported_struct_names:
+        if _as_str(_k) not in _called or _as_str(_k) not in _named:
+            out.add(_as_str(_k))
+    return out
+
+
 def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
@@ -3353,11 +3411,14 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
                 _home_ft = _home_struct_field_table(gen, module)
             except Exception:
                 _home_ft = {}
-            if _home_ft:
+            # A class this unit IMPORTED is no more the definer's than one it declares:
+            # `a.v = x` in the home of `upd(a, x)` typed `a` as the importer's own `A`.
+            _foreign: set = _foreign_py_classes(gen, module)
+            if _home_ft or _foreign:
                 _local_names = getattr(gen, '_local_struct_names', None) or ()
                 _seed_ft: dict = {}
                 for _k in _sft:
-                    if _k not in _local_names:
+                    if _k not in _local_names and _k not in _foreign:
                         _seed_ft[_k] = _sft[_k]
                 for _k in _home_ft:
                     _seed_ft[_k] = _home_ft[_k]
@@ -3605,6 +3666,7 @@ def _parsed_import(gen, module: str):
                 # A pointer-typed `out` result is a pointer return (see middle/out_result).
                 from mojo.middle.out_result import lower_pointer_out_results
                 lower_pointer_out_results(_pst)
+                _cross_module.type_module(_pst, path)
             cache[module] = (path, src, _pst)
         except Exception:
             gimple_ctypes._debug_note('cannot resolve/parse module', module)
@@ -3653,7 +3715,7 @@ def _local_sibling_module_exports(gen, module: str):
     if not path:
         return None, None
     import module_loader as _mlmod
-    exports = _mlmod.load_module_from_path(path)
+    exports = _cross_module.typed_exports(_mlmod.load_module_from_path(path), _stmts, path)
     path_key = os.path.abspath(path)
     if gen.do_imports and path_key in gen._inline_module_qualifiers:
         module_key = module.lstrip('.').replace('.', '_').replace('-', '_')
