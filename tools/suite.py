@@ -646,6 +646,7 @@ MEASURED_PEAK_GB = {
     'formal-external-call':   (0.08, 'measured'),   # 3 s, 29 cases
     'formal-receiver-position': (0.07, 'measured'),  # 16 s, 38 cases (was "2 s, 12 cases")
     'formal-value-model':     (0.07, 'measured'),   # 9 s, 19 cases
+    'formal-pydiff-ratchet':  (0.9, 'measured'),    # 42 s, 8 builds at a time (memcap peak, 2026-12-21)
     'formal-x86-dylib':       (0.09, 'measured'),   # 2 s, 9 cases
     # The x86-64 PARITY differential, measured 2026-10-06 under
     # `tools/memslot.py --gb 8`: 30 s and 0.1 GB peak across the tree, 83 cases
@@ -4637,6 +4638,16 @@ test('formal-value-model', [PY, 'test_formal_value_model.py'], mem='tiny',
      extra=['test_formal_value_model.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='the value model\'s shapes, against CPython on both backends')
+# The formal half of `pydiff-ratchet`: the whole corpus on both architectures.
+# Refusals are allowed; a lost match, or a new wrong answer, is not.
+test('formal-pydiff-ratchet', [PY, 'test_pydiff_ratchet.py', '--formal'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_pydiff_ratchet.py', 'tools/pydiff.py',
+            'tools/pydiff_formal_ok.txt', 'exec_budget.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS + sorted(
+         os.path.relpath(p, REPO)
+         for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
+     desc='the pydiff corpus on the formal backend: no new wrong answer')
 # `enum` and `contextlib`, the two host modules whose whole content is one or two
 # names whose answers are CPython's to give. Registered because
 # `test_suite.py`'s estate check said so on the merge that brought the file:
@@ -6432,6 +6443,7 @@ BUCKETS = {
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph',
                  'formal-target-queries', 'formal-value-model',
+                 'formal-pydiff-ratchet',
                  'formal-x86-dylib',
                 # …and the one the estate check named on the merge of the
                 # formal5 batch: `test_formal_core_hostmods.py` came with
