@@ -1015,6 +1015,183 @@ def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
                   f"{text.strip()[-400:]}")
 
 
+PRIVATE_LIB = """\
+struct _Box[T: AnyType]:
+    var v: Int
+    var w: T
+    def __init__(out self, v: Int, w: T):
+        self.v = v
+        self.w = w
+    def get(self) -> Int:
+        return self.v + helper(self.w)
+
+def helper[T: AnyType](x: T) -> Int:
+    return 7
+
+def plain(x: Int) -> Int:
+    return x + 1
+
+def _pick[T: Copyable](c: Bool, a: T, b: T) -> T:
+    if c:
+        return a
+    return b
+"""
+
+
+def test_a_private_template_is_instantiated_like_a_public_one(tmpdir):
+    """`struct _Box[T]` and `def _pick[T]` are templates whatever their names
+    start with. Compiled as a concrete struct, `_Box`'s own generic body
+    stopped every importer of its module, `plain`'s included; and an
+    instantiation of a private function was compiled but never exported, so the
+    importer bound a symbol nothing defined."""
+    prog = """\
+from pairlib import plain, _Box, _pick as select
+
+struct A:
+    var v: Int
+    def __init__(out self, v: Int):
+        self.v = v
+    def least(self, rhs: Self) -> Int:
+        return select(rhs.v > 2, self.v, 0)
+
+def main():
+    var b = _Box[Int](4, 5)
+    print(plain(4), b.v, b.w)
+    var a = A(5)
+    print(a.least(A(1)), a.least(A(3)))
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_private", PRIVATE_LIB, prog,
+                      "def main():\n    print(5, 4, 5)\n    print(0, 5)\n")
+
+
+def test_a_private_struct_template_of_the_program_itself(tmpdir):
+    prog = """\
+struct _Box[T: Copyable]:
+    var v: T
+    def __init__(out self, v: T):
+        self.v = v
+    def get(self) -> T:
+        return self.v
+
+def main():
+    var b = _Box[Int](4)
+    print(b.get())
+    var c = _Box[String]("hi")
+    print(c.get())
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_private_own", None, prog,
+                      "def main():\n    print(4)\n    print('hi')\n")
+
+
+PICK_LIB = """\
+def pick[T: Copyable](c: Bool, a: T, b: T) -> T:
+    if c:
+        return a
+    return b
+
+def dbl(x: Float64) -> Float64:
+    return x + 0.5
+"""
+
+
+def test_a_bare_call_binds_the_instantiation_its_arguments_name(tmpdir):
+    """Two bare calls to one imported template with different argument types
+    are two instantiations. Both used to bind the first, and an imported
+    `-> Float64` result was printed as its raw bits (`1 4609434218613702656`
+    for the first line here)."""
+    prog = """\
+from pairlib import pick, dbl
+
+struct A:
+    var v: Int
+    var f: Float64
+    def __init__(out self, v: Int, f: Float64):
+        self.v = v
+        self.f = f
+    def m(self, c: Bool, v: Float64) -> Int:
+        return pick(c, self.v, 0)
+    def n(self, c: Bool) -> Float64:
+        return pick(c, 1.5, self.f)
+
+def f(c: Bool, x: Int, y: Int) -> Int:
+    return pick(c, x, y)
+
+def g(c: Bool, x: Float64, y: Float64) -> Float64:
+    return pick(c, x, y)
+
+def main():
+    print(f(True, 1, 2), g(True, 1.5, 2.5))
+    var a = A(5, 2.25)
+    print(a.m(True, 1.0), a.m(False, 1.0), a.n(True), a.n(False))
+    print(dbl(3.0))
+"""
+    cpython = """\
+def main():
+    print(1, 1.5)
+    print(5, 0, 1.5, 2.25)
+    print(3.5)
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_pick2", PICK_LIB, prog, cpython)
+
+
+def test_a_bare_call_whose_arguments_disagree_is_refused(tmpdir):
+    """`pick(c, x, y)` with an `Int` and a `Float64` names no single `T`. It
+    used to instantiate at the first argument's type and return the other's
+    bits; so did an unannotated name."""
+    rows = {
+        "mixed": "def f(c: Bool, x: Int, y: Float64) -> Float64:\n"
+                 "    return pick(c, x, y)\n",
+        "text": "def f(c: Bool, x: Int, y: Float64) -> Int:\n"
+                "    return pick(c, \"abc\", x)\n",
+        "untyped": "def h():\n    return 2.5\n\n"
+                   "def f(c: Bool, x: Int, y: Float64) -> Int:\n"
+                   "    var z = h()\n    return pick(c, x, z)\n",
+    }
+    for key, body in rows.items():
+        prog = ("from pairlib import pick\n\n" + body
+                + "\ndef main():\n    print(f(False, 1, 2.5))\n")
+        for arch in ARCHES:
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_disagree_{key}", PICK_LIB,
+                                 prog, "", expect_ok=False)
+            check("Built:" not in text,
+                  f"[{arch}/{key}] a call that names no single type built")
+            check("pick" in text, f"[{arch}/{key}] the refusal does not name "
+                                  f"the call: {text.strip()[-400:]}")
+
+
+def test_a_method_argument_is_checked_against_its_own_parameter(tmpdir):
+    """The receiver of a lifted method call is its first ARGUMENT, so the
+    parameters line up with it included. Dropped from one side only, `m`'s
+    `Bool` was compared with the `Float64` after it and the call refused."""
+    prog = """\
+struct A:
+    var v: Int
+    var f: Float64
+    def __init__(out self, v: Int, f: Float64):
+        self.v = v
+        self.f = f
+    def m(self, c: Bool, v: Float64) -> Int:
+        if c:
+            return self.v
+        return 0
+
+def main():
+    var a = A(5, 2.25)
+    print(a.m(True, 1.0), a.m(False, 1.0))
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_receiver", None, prog,
+                      "def main():\n    print(5, 0)\n")
+
+
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
     """Step-22-c round 5, locus 1, unit half. Admission turns on PROVENANCE
     alone, uniformly for every name (round 4's decision): with
@@ -8146,6 +8323,16 @@ TESTS = [
      test_self_comptime_alias_expands_in_an_init_right_hand_side),
     ("Pointer.unsafe_dangling materializes as the fresh word (step-22-d row 40)",
      test_pointer_unsafe_dangling_materializes_as_the_fresh_word),
+    ("a private template is instantiated like a public one",
+     test_a_private_template_is_instantiated_like_a_public_one),
+    ("a private struct template of the program itself",
+     test_a_private_struct_template_of_the_program_itself),
+    ("a bare call binds the instantiation its arguments name",
+     test_a_bare_call_binds_the_instantiation_its_arguments_name),
+    ("a bare call whose arguments disagree is refused",
+     test_a_bare_call_whose_arguments_disagree_is_refused),
+    ("a method argument is checked against its own parameter",
+     test_a_method_argument_is_checked_against_its_own_parameter),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",

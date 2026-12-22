@@ -8005,9 +8005,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         is safe to add to a path with 664 stdlib files behind it: **it can only
         fire where the source contradicts itself.**
 
-        **The receiver is dropped rather than counted**, because
-        `method_function_name` lifts `Box.put` to one flat name and its `params`
-        still carry `self` in position 0 while `b.put(1, 2)`'s `args` do not. A
+        **The receiver is dropped for a dotted callee only.** Its `params` carry
+        `self` in position 0 while `b.put(1, 2)`'s `args` do not; a call already
+        lifted to the flat method name passes the receiver as its first
+        argument, and there both lists have it. A
         misalignment there would compare 1.0 against `self` and 2.0 against the
         first REAL parameter — which can refuse a correct program, so the
         receiver is removed by name and only a name that is not there is
@@ -8020,11 +8021,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         `model.call_argument_kind_refusal`, read by x86-64 from the same one, so
         the two architectures cannot disagree about what `g(d)` means.
         """
-        callee = self._functions.get(name)
+        callee = M.callee_declaration(
+            self._functions, self._dylib_by_name, self._dylib_by_module,
+            self._dylib_forwarded, self._import_aliases, self._extern_decls,
+            name)
         if callee is None:
             return
         params = list(getattr(callee, "params", None) or [])
-        if params and params[0][0] == "self":
+        if params and params[0][0] == "self" \
+                and isinstance(e.func, F.MemberExpr):
             params = params[1:]
         if not params:
             return

@@ -22434,7 +22434,8 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
                          exports: list, module: str = None,
                          constants: dict = None, source: str = None,
                          variables: list = None,
-                         containers: list = None) -> str:
+                         containers: list = None,
+                         instantiation_sources: list = None) -> str:
     """Record what a formal dylib exports, next to the dylib.
 
     An executable that links this library has to rewrite each call site's
@@ -22511,7 +22512,9 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
     expression, which only the DECLARATION has. Reading it from the path
     recorded here is what makes the two sides unable to disagree: it is the
     exact file this library was compiled from, not a module name resolved again
-    by whoever is reading."""
+    by whoever is reading. `instantiation_sources` is the same record for the
+    template instantiations compiled in beside it, whose concrete declarations
+    `source` does not spell."""
     import json
     path = dylib_manifest_path(dylib_path)
     payload = {
@@ -22526,6 +22529,8 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
         # `runtime_manifest`), which is exactly what "there is no declaration to
         # read" looks like, so a reader can tell the two apart.
         "source": os.path.abspath(source) if source else None,
+        "instantiation_sources": [os.path.abspath(p)
+                                  for p in instantiation_sources or ()],
         # The reflection payload, in the shape doc/ABI.md's table carries: the
         # boundary symbol, its signature, and the module that owns it, so a
         # client can bind a call without ever reading the module's source.
@@ -22653,6 +22658,7 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             "install_name": payload.get("load_path") or payload["dylib"],
             "path": dylib,
             "source": payload.get("source"),
+            "instantiation_sources": payload.get("instantiation_sources") or [],
             "map": amap,
             "exports": exports,
             "module": payload.get("module") or "",
@@ -23413,14 +23419,17 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
     refused with "no function definitions to compile", which reads like a
     codegen gap rather than "this file exports nothing"."""
     import reflect          # lazy — see _abi_symbol
-    from formal import overloads                  # lazy — cycle
+    from formal import monomorph as MM            # lazy — cycle
+    from formal import overloads
     from formal.imports import module_statements
     exported: dict = {}
     for src_path in source_paths:
         prefix = (prefixes or {}).get(src_path) or _module_prefix(src_path)
         with open(src_path) as f:
             text = f.read()
-        for entry in reflect.collect_exports_src(text, prefix):
+        for entry in reflect.collect_exports_src(
+                text, prefix,
+                requested=MM.is_published_instantiation(src_path)):
             symbol = _abi_symbol(entry)
             if symbol:
                 exported.setdefault(entry["name"], (prefix, entry, symbol))
@@ -23433,6 +23442,12 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
             exported.setdefault(entry["name"],
                                 (prefix, entry, _abi_symbol(entry)))
     return exported
+
+
+def _instantiation_sources(source_paths: list) -> list:
+    """The files among a library's sources that are template instantiations."""
+    from formal import monomorph as MM            # lazy — cycle
+    return [p for p in source_paths if MM.is_published_instantiation(p)]
 
 
 def _declares_nothing_at_all(source_paths: list) -> bool:
@@ -25419,7 +25434,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             output, install_name, exports, source=source_paths[0],
             module=(module_prefixes or {}).get(source_paths[0])
             or _module_prefix(source_paths[0]),
-            constants=constants)
+            constants=constants,
+            instantiation_sources=_instantiation_sources(source_paths))
         if linked:
             _record_link_deps(manifest_path, linked)
         # A library that ALSO forwards names has to say so in its manifest, on
@@ -25611,6 +25627,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         source=source_paths[0],
         module=(module_prefixes or {}).get(source_paths[0])
         or _module_prefix(source_paths[0]),
+        instantiation_sources=_instantiation_sources(source_paths),
         constants=constants,
         variables=library_variables,
         containers=library_containers)

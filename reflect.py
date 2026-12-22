@@ -207,10 +207,12 @@ def collect_local_struct_names_src(src: str) -> set:
     return collect_local_struct_names(Parser(py_tokenize(src)).parse_module())
 
 
-def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
+def collect_exports(stmts, module_prefix: str = '', known_structs=None,
+                    requested=False) -> list:
     """Exported symbols of a module: top-level non-underscore functions, plus
     concrete (non-generic) struct types and their methods. Returns dicts
-    {name, signature, kind}.
+    {name, signature, kind}. `requested` is `export_exclusions`' own, and keeps
+    the underscore names.
 
     A concrete struct becomes a TYPE entry (its field layout) plus one METHOD
     entry per public method (`Struct.method`, signature with a leading `self`
@@ -275,7 +277,8 @@ def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
     for s in stmts:
         if id(s) in _dup_drop_ids:
             continue
-        if isinstance(s, FunctionDef) and not s.name.startswith('_'):
+        if isinstance(s, FunctionDef) and (
+                requested or not s.name.startswith('_')):
             exports.append({
                 'name': s.name,
                 'signature': _c_signature(s.name, s.return_type, s.params, struct_names),
@@ -286,7 +289,8 @@ def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
                 # it (see _func_export_csym's docstring).
                 'module_prefix': module_prefix,
             })
-        elif isinstance(s, StructDef) and not s.name.startswith('_'):
+        elif isinstance(s, StructDef) and (
+                requested or not s.name.startswith('_')):
             exports.append({
                 'name': s.name,
                 'signature': _struct_layout_sig(s, struct_names),
@@ -493,7 +497,7 @@ def declared_names(src: str, parsed=None) -> set:
     return names
 
 
-def export_exclusions(src: str, parsed=None) -> dict:
+def export_exclusions(src: str, parsed=None, requested=False) -> dict:
     """{declared name: which rule of doc/ABI.md's export rule excluded it}.
 
     The four rules, in the order they are tested — a name that several exclude
@@ -521,7 +525,11 @@ def export_exclusions(src: str, parsed=None) -> dict:
     accepts, and it is not this function's to make. The known imprecision is
     that the regex also matches a NESTED `def name[...]` inside a function body,
     so a name can be filed as a template when the only generic spelling of it is
-    a local one. That is recorded rather than fixed, for the reason above."""
+    a local one. That is recorded rather than fixed, for the reason above.
+
+    `requested` says `src` is the source of one template INSTANTIATION an
+    importer demanded, so rule EXCL_PRIVATE does not apply: `_pick_1_T_3_Int`
+    is in the library only because another module calls it."""
     if parsed is None:
         parsed = Parser(py_tokenize(src)).parse_module()
     generic, overloaded = _excluded_name_sets(src, parsed)
@@ -530,7 +538,7 @@ def export_exclusions(src: str, parsed=None) -> dict:
         if not isinstance(s, (FunctionDef, StructDef)):
             continue
         name = s.name
-        if name.startswith('_'):
+        if name.startswith('_') and not requested:
             out[name] = EXCL_PRIVATE
         elif name in _CLIB_SYMS:
             out[name] = EXCL_CLIB
@@ -541,20 +549,23 @@ def export_exclusions(src: str, parsed=None) -> dict:
     return out
 
 
-def collect_exports_src(src: str, module_prefix: str = '', known_structs=None) -> list:
+def collect_exports_src(src: str, module_prefix: str = '', known_structs=None,
+                        requested=False) -> list:
     """Exports of a module's source — minus generic templates. A `fn name[...]`
     is parametric: it has no single concrete symbol to put in the dylib, so it is
     NOT a reflection export. Instead, importers see it as a generic and elaborate
     it on demand (ELABORATION.md). (The parser drops `[...]`, so we detect generics
     from the source text.) `module_prefix` and `known_structs` are passed straight
-    through to collect_exports — see its docstring."""
+    through to collect_exports — see its docstring; `requested` is
+    `export_exclusions`' own."""
     _parsed = Parser(py_tokenize(src)).parse_module()
-    excluded = export_exclusions(src, _parsed)
+    excluded = export_exclusions(src, _parsed, requested)
     # An export's base name is the symbol before any `.` (a method export is
     # `Struct.method`); a generic struct's TYPE entry *and* all its METHOD
     # entries are skipped together — the parser drops `[T]`, so `collect_exports`
     # cannot tell they are parametric on its own.
-    return [e for e in collect_exports(_parsed, module_prefix, known_structs)
+    return [e for e in collect_exports(_parsed, module_prefix, known_structs,
+                                         requested)
             if e['name'].split('.', 1)[0] not in excluded]
 
 

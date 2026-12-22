@@ -6313,11 +6313,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         callee this image does not declare, and for every argument position the
         callee's parameter list cannot be lined up with.
         """
-        callee = self._functions.get(name)
+        callee = M.callee_declaration(
+            self._functions, self._dylib_by_name, self._dylib_by_module,
+            self._dylib_forwarded, self._import_aliases, self._extern_decls,
+            name)
         if callee is None:
             return
         params = list(getattr(callee, "params", None) or [])
-        if params and params[0][0] == "self":
+        if params and params[0][0] == "self" \
+                and isinstance(e.func, F.MemberExpr):
             params = params[1:]
         if not params:
             return

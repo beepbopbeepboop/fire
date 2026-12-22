@@ -4256,8 +4256,10 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
     `List[Int]` → `list:int`, `List[Box]` → `list` (a struct of ANOTHER image
     is not a kind this model has, and the bare prefix is the honest answer).
 
-    **Only a container answer is taken from the declaration.** An `-> Int` is
-    deliberately NOT claimed, even though the declaration states it, because
+    **Only a container or a double is taken from the declaration.** A double's
+    signature is a `double`, but the word that comes back holds its bits like
+    any other, and read as unclassified `print(mod.half(3.0))` printed
+    4609434218613702656. An `-> Int` is deliberately NOT claimed, even though the declaration states it, because
     this path cannot tell an integer from a frame address and the unclassified
     answer is the one that refuses rather than guessing; widening this to the
     scalars is a decision with its own blast radius, and the measured gap this
@@ -4286,6 +4288,8 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
         return seeded
     ann = getattr(declaration, "return_type", None) if declaration else None
     if isinstance(ann, str):
+        if word_annotation_is_float(ann):
+            return FLOAT_KIND
         kind = declared_type_kind(ann, int_names, string_names, decls)
         if is_list_kind(kind or ""):
             elem = declared_type_kind(
