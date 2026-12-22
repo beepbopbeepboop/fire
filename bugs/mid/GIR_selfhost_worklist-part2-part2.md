@@ -255,7 +255,7 @@ Two pre-existing callable-value gaps the probe measured, FILED not fixed
 bound-method-value kwargs path (f = o.m; f(1, b=9)) — the keyword
 channel was missing from _lower_bound_method_call_value, now fixed via
 expansion of `*` spreads in _bound_call_args_partition; and
-`bugs/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
+`bugs/mid/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
 lambda value crashes at run time — master's `_lower_fnptr_spread_call`
 double-slot kind handling).
 
