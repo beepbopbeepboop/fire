@@ -7496,6 +7496,27 @@ BOTH_ARCH_CASES = [
      "    show(s)\n"
      "    printf(\" %d\", read_f(s))\n"
      "    return 0\n", 0, "46.549 46"),
+    # A CONSTRUCTION as an operand (`p == P(1, 9)`) names its struct itself. It
+    # was left an address compare, which is False for equal values.
+    ("both_arch_eq_dispatch_on_a_construction",
+     "struct O:\n"
+     "    var a: Int\n"
+     "    def __eq__(self, other: Self) -> Bool:\n"
+     "        return self.a % 10 == other.a % 10\n"
+     "struct P:\n"
+     "    var a: Int\n"
+     "    var b: Int\n"
+     "    def __eq__(self, other: Self) -> Bool:\n"
+     "        return self.a == other.a\n"
+     "def main(n: Int) -> Int:\n"
+     "    var o = O(3)\n"
+     "    var p = P(1, 2)\n"
+     "    printf(\"%d%d%d \", 1 if o == O(13) else 0,\n"
+     "           1 if o != O(13) else 0, 1 if O(1) == O(2) else 0)\n"
+     "    printf(\"%d%d%d%d\", 1 if p == P(1, 9) else 0,\n"
+     "           1 if P(1, 9) == p else 0, 1 if p != P(1, 9) else 0,\n"
+     "           1 if p == P(2, 2) else 0)\n"
+     "    return 0\n", 0, "100 1100"),
     # …and the shape that was the OTHER HALF of that construct and was refused
     # for a month afterwards, which is why the row above is not the whole of it.
     # `mk(1) == mk(2)` alone leaves the holder check nothing to disagree about;

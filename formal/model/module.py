@@ -1056,7 +1056,8 @@ def call_result_frame_struct(call, functions: dict, decls: dict):
 
     Three conditions, each load-bearing:
 
-      * the callee is a bare name in `functions` -- a lifted method call
+      * the callee is a struct of this image (a construction, whose value is
+        that struct) or a bare name in `functions` -- a lifted method call
         (`A_m`), a dotted call (`mod.f`) and an `external_call` all name
         something whose return type is not stated here, and a receiver's own
         declared type is a different question with a different answer;
@@ -1077,10 +1078,11 @@ def call_result_frame_struct(call, functions: dict, decls: dict):
                                                         F.IdentExpr):
         return None
     callee = (functions or {}).get(call.func.name)
-    ann = getattr(callee, "return_type", None) if callee is not None else None
-    if not ann:
-        return None
-    base = annotation_base_name(ann)
+    if callee is None:
+        # A CONSTRUCTION, `a == A(1, 2)`: the callee is the struct itself.
+        base = call.func.name
+    else:
+        base = annotation_base_name(getattr(callee, "return_type", None) or "")
     st = (decls or {}).get(base) if base else None
     if st is None:
         return None
