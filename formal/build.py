@@ -1103,7 +1103,7 @@ def _make_codegen(arch: str, fmt: str, test_input,
                   extern_decls: dict = None, opt: bool = False,
                   disable_stack_limit: bool = False,
                   globals_base_override: int = None,
-                  entry_arity: int = None):
+                  entry_arity: int = None, source_path: str = None):
     """The codegen for `arch`, configured for the `fmt` binary it feeds.
 
     The only format-dependent choice made here is how an unbound symbol is
@@ -1165,7 +1165,7 @@ def _make_codegen(arch: str, fmt: str, test_input,
     # `eval_eq_mojo_test`'s `UInt64.ofNat [7, 5]`.
     test_input = entry_args[0]
     if arch == "arm64":
-        return ARM64Codegen(test_input=test_input,
+        codegen = ARM64Codegen(test_input=test_input,
                             dylib_syms=dylib_syms,
                             comptime_hook=comptime_hook,
                             dylib_exports=dylib_exports,
@@ -1180,9 +1180,11 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             entry_args=entry_args,
                             opt=opt,
                             disable_stack_limit=disable_stack_limit)
+        codegen.python_source = str(source_path).endswith(".py")
+        return codegen
     if arch == "x86_64":
         from formal.x86_64_codegen import X86_64Codegen
-        return X86_64Codegen(test_input=test_input,
+        codegen = X86_64Codegen(test_input=test_input,
                              extern_style="got" if fmt == "elf" else "stub",
                              dylib_syms=dylib_syms,
                              comptime_hook=comptime_hook,
@@ -1212,6 +1214,8 @@ def _make_codegen(arch: str, fmt: str, test_input,
                              entry_args=entry_args,
                              opt=opt,
                              disable_stack_limit=disable_stack_limit)
+        codegen.python_source = str(source_path).endswith(".py")
+        return codegen
     raise FormalBuildError(
         f"unknown arch {arch!r} (expected one of {', '.join(ARCHES)})")
 
@@ -1732,7 +1736,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         needed = elf.elf_needed(elf_deps, True)
         codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                 comptime_hook, dylib_exports, import_aliases,
-                                extern_decls, opt)
+                                extern_decls, opt,
+                                source_path=source_path)
         try:
             code, info = codegen.compile(ordered, base_addr=elf.DEFAULT_BASE,
                                          structs=structs)
@@ -1790,7 +1795,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     # to omit it either.
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms, comptime_hook,
                             dylib_exports, import_aliases, extern_decls, opt,
-                            entry_arity=_entry_arity)
+                            entry_arity=_entry_arity,
+                                source_path=source_path)
     codegen._pass_num = 1
     import sys as _sys
     _data = linked_data_image("macho") if fmt == "macho" else b""
@@ -1884,7 +1890,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                     arch, fmt, test_input, dylib_syms, comptime_hook,
                     dylib_exports, import_aliases, extern_decls, opt,
                     globals_base_override=_data_base,
-                    entry_arity=_entry_arity)
+                    entry_arity=_entry_arity,
+                                source_path=source_path)
                 _codegen2._pass_num = 1
                 obj_bytes, info, code = _codegen2.emit_object(
                     ordered, base_addr=(_actual if _actual is not None
@@ -25352,7 +25359,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                 dylib_exports=dylib_exports,
                                 import_aliases=library_aliases,
-                                extern_decls=library_extern_decls)
+                                extern_decls=library_extern_decls,
+                                source_path=source_path)
         try:
             code, info = codegen.compile(ordered, base_addr=elf.DYLIB_BASE,
                                          emit_startup=False,
@@ -25444,7 +25452,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                             dylib_exports=dylib_exports,
                             import_aliases=library_aliases,
-                            extern_decls=library_extern_decls)
+                            extern_decls=library_extern_decls,
+                                source_path=source_path)
     _data = (linked_data_image("macho") if fmt == "macho" else b"")
     _seg_base = globals_base(fmt)
     _data_base = _seg_base
@@ -25536,7 +25545,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                     dylib_exports=dylib_exports,
                     import_aliases=library_aliases,
                     extern_decls=library_extern_decls,
-                    globals_base_override=_data_base)
+                    globals_base_override=_data_base,
+                                source_path=source_path)
                 obj_bytes, info, code = _codegen2.emit_object(
                     ordered,
                     base_addr=(_text_actual if _text_actual is not None

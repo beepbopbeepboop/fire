@@ -4040,6 +4040,31 @@ def _some_operand_is_bool(e, is_bool) -> bool:
     return any(_some_operand_is_bool(a, is_bool) for a in arms)
 
 
+def _guarded_print_operand(a, kind, is_bool, maybe_none):
+    """`a`, or the `GuardedPrintOperand` for it when its word is ambiguous."""
+    if maybe_none is not None and maybe_none(a):
+        if string_operand_is_string(kind):
+            return GuardedPrintOperand(a, none_text=True)
+        return GuardedPrintOperand(a, (0,), (
+            f"print({spelled(a)}): the function returned None or 0, and this "
+            f"formal image holds both as the same word. CPython prints them "
+            f"differently, so it stops here. Test the result with `is None`, "
+            f"or return a number other than 0.\n"))
+    if is_bool is None or selected_operands(a) is None \
+            or not _some_operand_is_bool(a, is_bool) or is_bool(a):
+        return a
+    stops = (0, 1)
+    if isinstance(a, F.BinaryOp) and is_bool(a.left) \
+            and not _some_operand_is_bool(a.right, is_bool):
+        # The left decides `and` only as False, and `or` only as True.
+        stops = (0,) if a.op == "and" else (1,)
+    return GuardedPrintOperand(a, stops, (
+        f"print({spelled(a)}): the value is a bool or a number, and this "
+        f"formal image holds False as 0 and True as 1. CPython prints them "
+        f"differently, so it stops here. Print each case in its own "
+        f"branch.\n"))
+
+
 def bool_print_operand(e):
     """A `%s` operand that renders the bool `e` as `True`/`False`.
 
@@ -4110,6 +4135,23 @@ class FloatPrintOperand:
         self.expr = expr
         self.index = index
         self.position = position
+
+
+class GuardedPrintOperand:
+    """A `print` operand whose word can mean two things CPython prints apart.
+
+    None is the word 0 and a bool is 0 or 1, so for a function that returns
+    None or a number, and for `flag and n`, a few words are ambiguous and all
+    others are not. The emitters evaluate `expr` once; one of the `stops` words
+    ends the program with `message` instead of printing a guess. With
+    `none_text` the word 0 can only be None, because the other values are
+    addresses, and the operand becomes the text `None`."""
+
+    def __init__(self, expr, stops=(), message="", none_text=False):
+        self.expr = expr
+        self.stops = tuple(stops)
+        self.message = message
+        self.none_text = none_text
 
 
 class TemplatePrintOperand:
@@ -5192,13 +5234,6 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         callee = no_value_callee(a) if no_value_callee else None
         if callee is not None:
             raise CodegenError(returnless_value_refusal(callee))
-        if maybe_none is not None and maybe_none(a):
-            raise CodegenError(
-                f"print() of `{spelled(a)}` is refused on the formal {backend} "
-                f"path: the function returns None on one path and a value on "
-                f"another, and None is the word 0 here, so CPython's `None` "
-                f"would print as a number. Test the result with `is None` and "
-                f"print each case in its own branch")
         # A bool that is a VALUE and not a constant — a comparison, a `not`, a
         # name a declaration says is one, a call whose callee is declared
         # `-> Bool`, a field a struct declares `Bool`. The render is a `%s`
@@ -5209,14 +5244,6 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         # the same True. The hook is asked for EVERY other operand rather than
         # for names only, because a CALL and a FIELD READ are both bools this
         # build can decide and both are decided in the emitter's tables.
-        if is_bool is not None and selected_operands(a) is not None \
-                and _some_operand_is_bool(a, is_bool) and not is_bool(a):
-            raise CodegenError(
-                f"print() of `{spelled(a)}` is refused on the formal {backend} "
-                f"path: its value is one of its operands, one of them is a "
-                f"bool and another is not, and which one it was is not in the "
-                f"word. CPython prints `False` or `0` accordingly. Print each "
-                f"case in its own branch")
         if is_bool is not None and (bool_valued_shape(a) or is_bool(a)):
             parts.append(("value", "%s", bool_print_operand(a)))
             n_values += 1
@@ -5236,6 +5263,7 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                 "b" + bytes_repr_body(lit.value))))
             continue
         kind = kind_of(a) if kind_of else None
+        a = _guarded_print_operand(a, kind, is_bool, maybe_none)
         if kind == TEMPLATE_KIND:
             # Asked before the string arm and it is not a string: a
             # Template's word is its struct pointer, so neither the
@@ -5270,7 +5298,8 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
             # printed before `TYPE_KIND` existed (`t` was then an `int` by
             # `_value_kind`'s default).
             parts.append(("value",
-                          "%lld" if (is_signed and is_signed(a)) else "%llu",
+                          "%lld" if (is_signed and is_signed(getattr(
+                              a, "expr", a))) else "%llu",
                           a))
             n_values += 1
             continue
