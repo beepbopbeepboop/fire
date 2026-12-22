@@ -224,6 +224,20 @@ ROWS = [
     # an integer-valued float (the `.0` must survive) and a fraction.
     ("float_negative", prog('print(-1.5)'), ("value",)),
     ("float_int_val", prog('print(123.0)'), ("value",)),
+    # Every layout CPython has, on each side of both switch points. arm64 lost
+    # the exponent's last digit and never wrote a negative one; x86-64 wrote
+    # 100.0 as `1e+02`.
+    ("float_layouts_large", in_main(
+        'print(100.0, 123000.0, 1e15, 9999999999999998.0)',
+        'print(1e16, 1.5e18, 1e22, 1e100, -1e300)'), ("value",)),
+    ("float_layouts_small", in_main(
+        'print(0.1, 0.0001, 1e-5, 1.25e-7)',
+        'print(-2e-300, 5e-324, 1.7976931348623157e308)'), ("value",)),
+    # The seventh argument of the printf is x86-64's first stack argument, and
+    # the float's buffer was addressed as if there were none.
+    ("float_then_five_values", in_main(
+        'a = 2.5', 'print(a, a * 2.0, 1.0 - a, 7, a > 2.0, a == 2.5)'),
+     ("value",)),
     # A MODULE-level float, which printed as the integer 3 when the folder
     # still truncated one.
     ("float_module_level", prog('x = 3.14159', 'y = -2.5', 'z = 96.0',
