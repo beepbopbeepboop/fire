@@ -8,6 +8,18 @@ reference instead. It still travels through fields, parameters, returns and
 library boundaries as the one word everything else here does; what changes is
 that a payload has to be boxed on the way in and unboxed on the way out.
 
+**It is used only by a program that needs it.** Without it the word is the bare
+payload, which is right for a program that never looks for a `None`, and every
+program that does look is refused (`model.optional_no_niche_refusal`). So a build
+is tried that way first and repeated with cells only if that was the refusal
+(`retrying_with_cells`). The choice covers the whole link closure, since the word
+crosses library boundaries; a library's file name and manifest record it.
+
+The SEMANTICS are the source language's. In a `.mojo` file an `Optional` is true
+when it has a value and is opened by its methods (`std/collections/optional.mojo`).
+In a `.py` file the annotation is `int | None`: 0 is false, and an operator
+applies to the value itself, where CPython raises `TypeError` for `None`.
+
 That is done HERE, as one rewrite of the AST both backends compile, by calls to
 the small functions in `_HELPERS`. A cell is never written after it is built, so
 copying the word is copying the `Optional`; like every other block this path
@@ -29,6 +41,10 @@ Calls into another library are checked again once the link line exists, by
 `check_boundary_calls`: the marks this pass leaves on converted nodes are what
 says the caller knew the parameter was a cell.
 """
+
+import copy
+import functools
+import re
 
 import fire_compiler as F
 
@@ -55,6 +71,11 @@ def _fire_optional_or_{T}(cell: UnsafePointer[{T}], default: {T}) -> {T}:
         return default
     return cell[0]
 
+def _fire_optional_true_{T}(cell: UnsafePointer[{T}]) -> Bool:
+    if cell == 0:
+        return False
+    return cell[0] != 0
+
 def _fire_optional_eq_{T}(a: UnsafePointer[{T}], b: UnsafePointer[{T}]) -> Bool:
     if a == 0:
         return b == 0
@@ -68,6 +89,8 @@ _INT_FAMILY = frozenset(
     if signed is not None and n != "Float64")
 _FLOAT_FAMILY = frozenset({"Float64", "float"})
 _EQUALITY = ("==", "!=", "is", "is not")
+_OPERATORS = ("+", "-", "*", "/", "//", "%", "**", "&", "|", "^", "<<", ">>",
+              "<", "<=", ">", ">=")
 _ORDERING = ("<", "<=", ">", ">=", "in", "not in")
 _NONE = "None"
 _NESTED = (F.FunctionDef, F.LambdaExpr, F.StructDef)
@@ -98,7 +121,8 @@ def _text(ann):
 
 def _cell(ann):
     """The payload when `ann` is an `Optional` held as a cell, else None."""
-    return M.optional_cell_payload(M.optional_payload_annotation(ann))
+    payload = M.optional_cell_payload(M.optional_payload_annotation(ann))
+    return "Int" if payload == "int" else payload
 
 
 def _family(ann):
@@ -138,11 +162,92 @@ def _accepts(fn, call, bound: bool) -> bool:
             and all(n in given or n in fn.param_has_default for n in names))
 
 
+# ── which representation a build uses ──────────────────────────────────────
+
+_WANTED = re.compile(r"is an `Optional\[(\w+)\]`, and this target has no word")
+_BUILDING = [0]
+
+
+def retrying_with_cells(build):
+    """`build`, repeated with cells if the plain word was refused for a `None`.
+
+    Only the outermost build decides: a library or a comptime image built on the
+    way belongs to its closure. What a process remembers about finished builds
+    is set aside for the second one, which makes different libraries."""
+    @functools.wraps(build)
+    def run(*args, **kwargs):
+        _BUILDING[0] += 1
+        try:
+            try:
+                return build(*args, **kwargs)
+            except Exception as e:
+                wanted = _WANTED.search(str(e))
+                if _BUILDING[0] > 1 or M.optional_cells_published() \
+                        or not wanted \
+                        or M.full_word_payload(wanted.group(1)) is None:
+                    raise
+            from formal import comptime_runner, imports, monomorph
+            tables = (imports._BUILT, comptime_runner._BUILT,
+                      comptime_runner._MEMO, monomorph._FAILED_DEMANDS)
+            saved = [dict(t) for t in tables]
+            for t in tables:
+                t.clear()
+            M.publish_optional_cells(True)
+            try:
+                return build(*args, **kwargs)
+            finally:
+                M.publish_optional_cells(False)
+                for t, old in zip(tables, saved):
+                    t.clear()
+                    t.update(old)
+        finally:
+            _BUILDING[0] -= 1
+    return run
+
+
+def _full_word(ann) -> bool:
+    return M.full_word_payload(M.optional_payload_annotation(ann)) is not None
+
+
+def library_words(source):
+    """What a library's manifest says its full-word `Optional`s are, or None
+    when nothing `source` declares has one."""
+    if not source:
+        return None
+    from formal.imports import module_statements
+    try:
+        stmts = module_statements(source)
+    except (OSError, SyntaxError):
+        return None
+    for node in M.iter_nodes(stmts):
+        anns = [getattr(node, "type_ann", None),
+                getattr(node, "return_type", None)]
+        anns += [p[1] for p in getattr(node, "params", None) or ()
+                 if isinstance(p, tuple) and len(p) > 1]
+        if any(_full_word(a) for a in anns):
+            return "cell" if M.optional_cells_published() else "payload"
+    return None
+
+
+def library_words_refusal(dylib, words):
+    """Why a library built the other way cannot be linked here, or None."""
+    mine = "cell" if M.optional_cells_published() else "payload"
+    if words is None or words == mine:
+        return None
+    if words == "cell":
+        # `retrying_with_cells` reads this as the request it is.
+        return f"{dylib}: " + M.optional_no_niche_refusal("Int")
+    return (f"{dylib} was built holding `Optional[Int]` as its bare payload, "
+            f"and this program needs one that can be `None`: rebuild the "
+            f"library together with a use of `None`, or pass its source")
+
+
 class _Unit:
     """The declarations one compilation unit can see."""
 
     def __init__(self, functions, structs, stmts, imported, modules,
-                 module_functions):
+                 module_functions, python):
+        self.python = python
         self.structs = structs
         self.modules = modules
         self.functions: dict = {}
@@ -201,6 +306,9 @@ class _Function:
     def __init__(self, unit, fn, owner):
         self.unit, self.fn, self.owner = unit, fn, owner
         self.returns = fn.return_type
+        path = getattr(owner, "_declaring_path", None) \
+            if fn.name == "__init__" else None
+        self.python = path.endswith(".py") if path else unit.python
         self.receiver = M.method_receiver_name(fn) if owner is not None else None
         self.types: dict = {}
         self.locals: set = set()
@@ -217,6 +325,7 @@ class _Function:
 
     def _bind_locals(self):
         declared: dict = {}
+        inferred: dict = {}
         for node in _own_nodes(self.fn.body):
             if isinstance(node, F.VarDecl):
                 name, ann = node.name, node.type_ann
@@ -225,6 +334,13 @@ class _Function:
                 name, ann = node.target.name, node.type_ann
             elif isinstance(node, F.ComptimeVarStmt):
                 name, ann = node.target, node.type_ann
+            elif isinstance(node, F.ForStmt) \
+                    and isinstance(node.target, str) \
+                    and isinstance(node.iterable, F.CallExpr) \
+                    and isinstance(node.iterable.func, F.IdentExpr) \
+                    and node.iterable.func.name == "range" \
+                    and "range" not in self.unit.functions:
+                name, ann = node.target, None
             else:
                 # A loop, tuple or `with` target: bound, of no stated type.
                 target = getattr(node, "target", None)
@@ -238,13 +354,27 @@ class _Function:
             fresh = name not in self.locals
             self.locals.add(name)
             if ann is None and (not fresh or name in self.types):
+                # A name nothing declares holds a stated type only while every
+                # binding agrees on it: Python lets the next one differ.
+                if name in inferred and not _cell(self.types[name]):
+                    new = self._bound_type(node)
+                    if _text(new) != _text(self.types[name]) and not (
+                            _family(new)
+                            and _family(new) == _family(self.types[name])):
+                        self.types[name] = None
                 continue
-            new = ann if ann is not None else self.type_of(node.value)
+            if ann is None:
+                inferred[name] = True
+            new = ann if ann is not None else self._bound_type(node)
             old = declared.setdefault(name, new)
             if (_cell(old) or _cell(new)) and _text(old) != _text(new):
                 _refuse(f"{self.fn.name}: `{name}` is declared both "
                         f"`{old}` and `{new}`")
             self.types[name] = new
+
+    def _bound_type(self, node):
+        """What an unannotated binding gives its name; a `for` is over a range."""
+        return "Int" if isinstance(node, F.ForStmt) else self.type_of(node.value)
 
     def cell_of(self, node):
         return _cell(self.type_of(node))
@@ -286,6 +416,8 @@ class _Function:
             if node.op in _EQUALITY + _ORDERING:
                 return "Bool"
             left, right = self.type_of(node.left), self.type_of(node.right)
+            if self._is_default(node):
+                return right
             if node.op in ("and", "or"):
                 return left if _text(left) == _text(right) else None
             if _family(left) and _family(left) == _family(right) \
@@ -298,6 +430,13 @@ class _Function:
                 return a
             return b if _cell(b) else None
         return None
+
+    def _is_default(self, node) -> bool:
+        """Python's `x or d`, which is a payload whichever side it is."""
+        payload = self.cell_of(node.left) if (
+            self.python and node.op == "or") else None
+        return bool(payload) and _family(payload) == _family(
+            self.type_of(node.right)) and rereadable(node.left)
 
     def _own(self, st, ann):
         return st.name if _text(ann) == "Self" and st is not None else ann
@@ -392,8 +531,7 @@ class _Function:
                     and not M.is_none_expr(default):
                 _refuse(f"{self.fn.name}: the default of `{name}: {ann}` is "
                         f"`{_spell(default)}`, and only `None` is lowered there")
-        for stmt in self.fn.body or ():
-            self._statement(stmt)
+        self._body(self.fn.body)
 
     def _refuse_other_scopes(self):
         cells = {n for n, a in self.types.items() if _cell(a)}
@@ -421,7 +559,11 @@ class _Function:
                         _refuse(f"{self.fn.name}: a {type(node).__name__} binds "
                                 f"an `Optional` whose payload fills the word")
 
+    def _body(self, body):
+        body[:] = [r for s in body for r in self._statement(s) or [s]]
+
     def _statement(self, s):
+        """Rewrite one statement in place, or return the list replacing it."""
         if isinstance(s, _NESTED):
             return
         if isinstance(s, F.VarDecl):
@@ -443,6 +585,8 @@ class _Function:
             if s.value is not None:
                 s.value = self.into(s.value, self.returns,
                                     f"the result of `{self.fn.name}`")
+        elif isinstance(s, F.ExprStmt) and self._prints_a_cell(s.value):
+            return self._print(s)
         elif isinstance(s, F.ExprStmt):
             s.value = self.rewrite(s.value)
         else:
@@ -457,7 +601,10 @@ class _Function:
 
         def visit(value, truth):
             if isinstance(value, list):
-                value[:] = [visit(v, truth) for v in value]
+                if value and isinstance(value[0], _STATEMENTS):
+                    self._body(value)
+                else:
+                    value[:] = [visit(v, truth) for v in value]
                 return value
             if isinstance(value, tuple):
                 return tuple(visit(v, truth) for v in value)
@@ -474,6 +621,58 @@ class _Function:
                 name == "value" and isinstance(node, F.AssertStmt)))
             setattr(node, name, visit(value, truth))
 
+    def _prints_a_cell(self, call) -> bool:
+        return (isinstance(call, F.CallExpr)
+                and isinstance(call.func, F.IdentExpr)
+                and call.func.name == "print"
+                and "print" not in self.unit.functions
+                and "print" not in self.locals
+                and any(self.cell_of(a) for a in call.args))
+
+    def _print(self, s):
+        """`print(…, x, …)`: the value, or the word `None`, chosen at run time.
+
+        One `if` per `Optional`, since the two arms print different kinds."""
+        call, first = s.value, []
+        for j, a in enumerate(call.args):
+            # Read twice below, so a call is made once, in its place among the
+            # arguments, before the `if`.
+            if self.cell_of(a) and not rereadable(a):
+                name = f"_optional_printed_{len(self.locals)}"
+                bind = _at(a, F.VarDecl, name=name,
+                           type_ann=_text(self.type_of(a)), value=a)
+                self.locals.add(name)
+                self.types[name] = bind.type_ann
+                first += self._statement(bind) or [bind]
+                call.args[j] = _at(a, F.IdentExpr, name=name)
+        i = next(i for i, a in enumerate(call.args) if self.cell_of(a))
+        if not all(rereadable(a) for a in call.args):
+            _refuse(f"{self.fn.name}: `print` of an `Optional` beside or in an "
+                    f"expression with an effect; bind it to a name first")
+        payload = self.cell_of(call.args[i])
+
+        def arm(value):
+            c = _at(call, F.CallExpr, func=call.func,
+                    args=[copy.deepcopy(a) for a in call.args],
+                    kwargs=list(call.kwargs))
+            c.args[i] = value
+            stmt = _at(s, F.ExprStmt, value=c)
+            return self._statement(stmt) or [stmt]
+
+        test = copy.deepcopy(call.args[i])
+        value = self._helper("value", payload, call,
+                             copy.deepcopy(call.args[i]))
+        return first + [_at(s, F.IfStmt, condition=self.truth(test, has=True),
+                   then_body=arm(value), elifs=[],
+                   else_body=arm(_at(call, F.StringLiteral, value="None")))]
+
+    def _value(self, node):
+        """The payload of an `Optional` a Python operator is applied to."""
+        payload = self.cell_of(node) if self.python else None
+        if payload is None:
+            return self.plain(node)
+        return self._helper("value", payload, node, self.rewrite(node))
+
     def plain(self, node):
         """`node` where an `Optional` has no meaning."""
         if self.cell_of(node):
@@ -483,20 +682,26 @@ class _Function:
                     f"`.or_else(...)` or `is None`")
         return self.rewrite(node)
 
-    def truth(self, node):
-        """`node` where only its truth is read: an `Optional` has a value."""
-        if self.cell_of(node):
-            return _at(node, F.BinaryOp, op="!=", left=self.rewrite(node),
-                       right=F.IntLiteral(value=0))
+    def truth(self, node, has=False):
+        """`node` where only its truth is read, or whether it `has` a value."""
         if isinstance(node, F.BinaryOp) and node.op in ("and", "or"):
             node.left, node.right = self.truth(node.left), self.truth(node.right)
             return node
+        payload = self.cell_of(node)
+        if payload and self.python and not has:
+            return self._helper("true", payload, node, self.rewrite(node))
+        if payload:
+            return _at(node, F.BinaryOp, op="!=", left=self.rewrite(node),
+                       right=F.IntLiteral(value=0))
         return self.rewrite(node)
 
     def into(self, node, ann, where):
         """`node` as the value a slot declared `ann` takes."""
         payload = _cell(ann)
         if payload is None:
+            if _family(ann) and M.is_none_expr(node):
+                _refuse(f"{self.fn.name}: {where} is given `None` and holds "
+                        f"`{_text(ann)}`")
             return self.plain(node)
         if M.is_none_expr(node):
             return _marked(_at(node, F.IntLiteral, value=0))
@@ -527,7 +732,7 @@ class _Function:
         """`node` with every conversion inside it made explicit."""
         if node is None or not hasattr(node, "__dataclass_fields__"):
             return node
-        if isinstance(node, _NESTED):
+        if isinstance(node, _NESTED) or M.is_optional_cell_call(node):
             return node
         if isinstance(node, F.IdentExpr):
             if node.name not in self.locals \
@@ -542,8 +747,25 @@ class _Function:
             return node
         if isinstance(node, F.CallExpr):
             return self._call(node)
+        if isinstance(node, F.BinaryOp) and self._is_default(node):
+            payload, read = self.cell_of(node.left), self.rewrite(node.left)
+            return _at(node, F.TernaryExpr,
+                       condition=self._helper("true", payload, node, read),
+                       then_val=self._helper("value", payload, node,
+                                             copy.deepcopy(read)),
+                       else_val=self.rewrite(node.right))
+        if self.python and isinstance(node, F.BinaryOp) and (
+                node.op in _OPERATORS):
+            node.left, node.right = self._value(node.left), \
+                self._value(node.right)
+            return node
         if isinstance(node, F.UnaryOp):
-            if node.op == "not" and self.cell_of(node.operand):
+            if node.op in ("-", "+", "~"):
+                node.operand = self._value(node.operand)
+                return node
+            if node.op == "not" and self.cell_of(node.operand) \
+                    and not self.python \
+                    and not isinstance(node.operand, F.BinaryOp):
                 return _at(node, F.BinaryOp, op="==",
                            left=self.rewrite(node.operand),
                            right=F.IntLiteral(value=0))
@@ -632,6 +854,9 @@ class _Function:
     def _argument(self, call, arg, params):
         cells = {_cell(ann) for _n, ann in params}
         if cells <= {None}:
+            if M.is_none_expr(arg) and params:
+                return self.into(arg, params[0][1],
+                                 f"parameter `{params[0][0]}`")
             return self.plain(arg)
         if len(cells) > 1:
             _refuse(f"{self.fn.name}: `{_spell(call)}` fits several declarations "
@@ -647,6 +872,9 @@ class _Function:
             self._known_receiver(f, f.member in self.unit.cell_methods)
 
     def _method(self, call, f):
+        if self.python:
+            _refuse(f"{self.fn.name}: `{_spell(call.func)}()` calls a method "
+                    f"of an `int | None`, which has none by that name here")
         recv, payload = f.obj, self.cell_of(f.obj)
         want = 1 if f.member in _DEFAULTED else 0
         if len(call.args) != want or call.kwargs:
@@ -677,6 +905,18 @@ _STATEMENTS = tuple(
     c for n, c in vars(F).items()
     if isinstance(c, type) and hasattr(c, "__dataclass_fields__")
     and (n.endswith("Stmt") or n in ("VarDecl", "FunctionDef", "StructDef")))
+
+
+def rereadable(node) -> bool:
+    """Whether evaluating `node` again gives the same value and does nothing.
+
+    A field chain over a name is that, though `is_pure_expression` has no row
+    for one."""
+    if M.is_optional_cell_call(node):               # an arm of an outer `print`
+        return all(rereadable(a) for a in node.args)
+    while isinstance(node, F.MemberExpr):
+        node = node.obj
+    return isinstance(node, F.IdentExpr) or M.is_pure_expression(node)
 
 
 def _strings(value):
@@ -728,20 +968,23 @@ def _uses_cells(functions, structs, stmts) -> bool:
 
 
 def lower(functions, structs_by_name, method_owners, stmts, imported=None,
-          modules=(), module_functions=None, as_dylib=False) -> list:
+          modules=(), module_functions=None, as_dylib=False,
+          source_path=None) -> list:
     """Box and unbox every such `Optional` of the unit; return the helpers used.
 
     Constructors are rewritten on the StructDef as well as in `functions`,
     because a construction runs the declaration's `__init__` body in place at
     the site (`model.init_body_steps`), in this unit even when the struct is
     another module's."""
+    if not M.optional_cells_published():
+        return []
     visible = list(functions) + list((imported or {}).values()) + [
         fn for held in (module_functions or {}).values()
         for fn in held.values()]
     if not _uses_cells(visible, structs_by_name.values(), stmts):
         return []
     unit = _Unit(functions, structs_by_name, stmts, imported, set(modules),
-                 module_functions)
+                 module_functions, str(source_path or "").endswith(".py"))
     if as_dylib:
         for name, ann in unit.globals.items():
             if _cell(ann):
@@ -772,12 +1015,13 @@ def lower(functions, structs_by_name, method_owners, stmts, imported=None,
     return out
 
 
-def check_boundary_call(call, fdef, annotations, spelled):
+def check_boundary_call(call, fdef, annotations, spelled, receivers=0):
     """Refuse a call into another library whose cells this unit did not convert.
 
-    `fdef` is the callee's own declaration and `annotations` its `Optional`
-    parameters by argument index."""
-    for i, arg in enumerate(call.args or ()):
+    `fdef` is the callee's own declaration, `annotations` its `Optional`
+    parameters by argument index, and `receivers` how many leading arguments are
+    the receiver, which those indices leave out."""
+    for i, arg in enumerate((call.args or ())[receivers:]):
         if _cell(annotations.get(i)) and not getattr(arg, _MARK, False) \
                 and not M.is_none_expr(arg):
             _refuse(f"argument {i + 1} of `{spelled}` is an "

@@ -6241,11 +6241,11 @@ def _render_expr(expr):
                 _render_expr(e) for e in (getattr(expr, 'elements') or [])) + ']'
         if isinstance(expr, F.CallExpr) or clsname == 'CallExpr':
             func = _render_expr(getattr(expr, 'func'))
-            args = ', '.join(_render_expr(a) for a in (getattr(expr, 'args') or []))
-            for _kw in (getattr(expr, 'kwargs', None) or []):
-                if isinstance(_kw, (list, tuple)) and len(_kw) >= 2:
-                    args += f", {_kw[0]}={_render_expr(_kw[1])}"
-            return f'{func}({args})'
+            args = [_render_expr(a) for a in (getattr(expr, 'args') or [])]
+            args += [f"{_kw[0]}={_render_expr(_kw[1])}"
+                     for _kw in (getattr(expr, 'kwargs', None) or [])
+                     if isinstance(_kw, (list, tuple)) and len(_kw) >= 2]
+            return f"{func}({', '.join(args)})"
         if isinstance(expr, F.SubscriptExpr) or clsname == 'SubscriptExpr':
             obj = _render_expr(getattr(expr, 'obj'))
             idx = _render_expr(getattr(expr, 'index'))

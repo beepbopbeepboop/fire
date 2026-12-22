@@ -1346,10 +1346,32 @@ def optional_cell_payload(payload):
     word leaves nothing to spell `None` with, so its `Optional` is a reference —
     0, or the address of an immutable cell holding the value. The conversions
     are `formal/optional_cells.py`'s, made in the AST both backends compile."""
+    return full_word_payload(payload) if _OPTIONAL_CELLS[0] else None
+
+
+def full_word_payload(payload):
+    """`payload` when it is a scalar as wide as the word, else None."""
     text = _strip_type_decorations(payload.strip(), None) \
         if isinstance(payload, str) and payload.strip() else None
     width = SCALAR_TYPE_WIDTHS.get(text, (0,))[0]
     return text if width == 64 else None
+
+
+def publish_optional_cells(on: bool) -> None:
+    """Whether this LINK CLOSURE holds such an `Optional` as a cell.
+
+    Off, its word is the bare payload and anything that observes `None` is
+    refused: right for every program that never does, and what they have always
+    been. `optional_cells.retrying_with_cells` turns it on for one that was
+    refused, for the program and every library it builds together."""
+    _OPTIONAL_CELLS[0] = bool(on)
+
+
+def optional_cells_published() -> bool:
+    return _OPTIONAL_CELLS[0]
+
+
+_OPTIONAL_CELLS = [False]
 
 
 #: What `formal/optional_cells.py`'s conversion functions are named with.

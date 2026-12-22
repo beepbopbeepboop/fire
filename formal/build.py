@@ -2415,6 +2415,7 @@ def _with_compile_lock(fn):
 
 
 @_with_compile_lock
+@OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
                    test_input: int = 10, prove: bool = True,
                    check: bool = True, arch: str = "arm64",
@@ -6768,6 +6769,75 @@ def _value_may_be_a_frame(value, structs_by_name, holders, alias=None,
     return False
 
 
+def _store_through_sole_frame_field(fn, owner, structs_by_name,
+                                    one_field) -> None:
+    """`self.<sole> = Inner(a, b)` in a library's `__init__`, as field stores.
+
+    The exported constructor is handed a receiver whose sole field already names
+    a block the CALLER reserved (its published `frame_params`). A construction
+    assigned to that field is built in this function's own scratch and dies with
+    it, so it is refused at the boundary
+    (`model.receiver_writeback_frame_library_refusal`); the stores it stands for,
+    made through the field, are the same object in the caller's block.
+
+    Only when they are the WHOLE object: `Inner`'s constructor is a straight line
+    that stores every field, no field is itself a frame, and the arguments can be
+    evaluated where the stores are and do not read the receiver. Anything else is
+    left for the refusal."""
+    if M.method_member_name(owner, fn) != "__init__":
+        return
+    sole = M.sole_field_answer(owner, one_field)
+    receiver = M.method_receiver_name(fn)
+    if sole is None or receiver is None:
+        return
+    base = M.struct_field_declared_type(owner, sole)[0]
+    inner = structs_by_name.get(base)
+    if inner is None or not M.struct_is_framed(inner) \
+            or M.struct_nested_frame_fields(inner, structs_by_name):
+        return
+    fields = M.struct_field_names(inner)
+    out = []
+    for stmt in fn.body:
+        stores = None
+        if isinstance(stmt, F.AssignStmt) \
+                and isinstance(stmt.target, F.MemberExpr) \
+                and stmt.target.member == sole \
+                and isinstance(stmt.target.obj, F.IdentExpr) \
+                and stmt.target.obj.name == receiver \
+                and isinstance(stmt.value, F.CallExpr) \
+                and isinstance(stmt.value.func, F.IdentExpr) \
+                and stmt.value.func.name == inner.name:
+            stores = _whole_object_stores(inner, stmt.value, fields, receiver,
+                                          structs_by_name)
+        if stores is None:
+            out.append(stmt)
+            continue
+        for field, value in stores:
+            target = F.MemberExpr(obj=copy.deepcopy(stmt.target), member=field,
+                                  line=stmt.line, col=stmt.col)
+            out.append(F.AssignStmt(target=target, value=copy.deepcopy(value),
+                                    line=stmt.line, col=stmt.col))
+    fn.body[:] = out
+
+
+def _whole_object_stores(inner, call, fields, receiver, structs_by_name):
+    """`[(field, value)]` that build `inner`'s `call`, each once, or None."""
+    given = list(call.args) + [v for _k, v in call.kwargs]
+    if not all(OC.rereadable(a) for a in given) or any(
+            isinstance(n, F.IdentExpr) and n.name == receiver
+            for n in M.iter_nodes(given)):
+        return None
+    shape, bindings, why, _names = M.init_overload_for_call(
+        M.struct_init_shapes(inner), call.args, call.kwargs)
+    if shape is None or why is not None:
+        return None
+    stores, refusal = M.init_body_stores(inner, call, shape, bindings,
+                                         structs_by_name)
+    if refusal is not None or sorted(s[0] for s in stores) != sorted(fields):
+        return None
+    return [(field, value) for field, _slot, value in stores]
+
+
 def _collect_one_field_receiver_rebinds(fn, owner, structs_by_name,
                                        one_field=None, fns=()) -> None:
     """PARK a ONE-FIELD struct's mutator that rebinds its receiver, two ways.
@@ -10634,11 +10704,16 @@ def substitute_none_into_an_imported_optional(functions, link_line,
             entry = M.dylib_export_lookup(by_name, by_module, name, forwarded)
             symbol = (entry or {}).get("symbol")
             anns = params_of.get(symbol)
+            # A method call is `S_m(recv, …)` by now, and the indices above are
+            # the source's: they do not count the receiver.
+            fdef = declarations.get(symbol)
+            receivers = int(fdef is not None and bool(node.args)
+                            and M.method_receiver_name(fdef) is not None)
             OC.check_boundary_call(node, returns_of.get(symbol), anns or {},
-                                   name)
+                                   name, receivers)
             if not anns:
                 continue
-            for i, arg in enumerate(node.args or []):
+            for i, arg in enumerate((node.args or [])[receivers:]):
                 ann = anns.get(i)
                 if ann is None or not M.is_none_expr(arg):
                     continue
@@ -20289,7 +20364,11 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         imported = imported_function_defs(source_path, stmts)
     functions = functions + OC.lower(
         functions, structs_by_name, method_owners, stmts, imported,
-        _import_module_bindings(stmts), extra_module_functions, as_dylib)
+        _import_module_bindings(stmts), extra_module_functions, as_dylib,
+        source_path)
+    # The call above ran on the module's own functions; the methods joined them
+    # since, and `max(self.a + n, 0)` is the same select in one of those.
+    _lower_builtin_extremum(functions, symbols)
     # …and the half of the `None` question that ANSWERS rather than refuses,
     # asked at the same point for the same reason. `refuse_none_comparisons`
     # above protects the comparison whose operand's type nothing states;
@@ -20414,6 +20493,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         # shape is unanswerable anywhere later in the pipeline. `_image_function_
         # names` is the construction-vs-function dispatch `_returned_frame_
         # construction` asks about, and it is already computed above this loop.
+        if as_dylib and method_owners.get(fn.name) is not None:
+            _store_through_sole_frame_field(fn, method_owners[fn.name],
+                                            structs_by_name, one_field)
         _collect_one_field_receiver_rebinds(fn, method_owners.get(fn.name),
                                             structs_by_name, one_field,
                                             _image_function_names)
@@ -22573,6 +22655,9 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
                      "returns_frame": e.get("returns_frame")}
                     for e in exports],
     }
+    words = OC.library_words(source)
+    if words:
+        payload["optional_words"] = words
     # Atomic, like every other manifest write: this one truncates a file other
     # processes read while they link (see `_write_json_atomic`), and it is the
     # write that makes the file exist at all, so a reader in its window would
@@ -22648,6 +22733,9 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             raise FormalBuildError(
                 f"cannot read the export manifest for {dylib} ({mpath}): {e}. "
                 f"It is written next to the dylib by `fire dylib --formal`.")
+        words = OC.library_words_refusal(dylib, payload.get("optional_words"))
+        if words:
+            raise FormalBuildError(words)
         exports = payload.get("exports") or []
         if not exports and payload.get("kind") != "namespace":
             raise FormalBuildError(
@@ -24641,6 +24729,7 @@ def _record_namespace(manifest_path: str, reexports: dict,
                           manifests_by_module=manifests_by_module)
 
 
+@OC.retrying_with_cells
 def compile_formal_dylib(source_paths: list, output: str = None,
                          test_input: int = 10, prove: bool = True,
                          check: bool = True, module_prefixes: dict = None,
