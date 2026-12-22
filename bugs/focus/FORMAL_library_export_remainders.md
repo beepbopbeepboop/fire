@@ -1,6 +1,6 @@
 # Formal module libraries: what is left of the export refusals
 
-Status 2026-12-21. Concrete overloads now cross a module boundary
+Status 2026-12-22. Concrete overloads now cross a module boundary
 (`formal/overloads.py`, `doc/ABI.md` "Functions and methods"), and an import
 that has nothing to bind needs no library. Three things are left.
 
@@ -50,28 +50,23 @@ Next step: make the demand key `(name, overload)`, with the overload chosen from
 the bracket parameters' kinds as well as the arguments, and mangle it into the
 instantiation's symbol. `std/algorithm/backend/tile.mojo` needs the same.
 
-## 3. A struct returned across a module boundary
+## 3. What a caller cannot do with a struct an imported function returns
 
-A function whose result is a struct of two or more fields copies it into a
-block its caller passes as a hidden trailing word. The manifest publishes that
-(`returns_frame`), and no importer reserves the block, so every such call
-crashed or wrote through a stale register. It is refused by name since
-2026-12-21 (`model.imported_frame_return_refusal`, both emitters).
-`std.sys.arg.argv()` is the call that needs it: `KGEN_CompilerRT_GetArgV` is
-defined in `runtime/fire_runtime.c` now, and the module builds as a library, but
-no program can call `argv()`.
+The call itself works (`build._imported_frame_returns`,
+`model.imported_returned_struct`). Left:
 
-The missing fact is the struct's layout in the importing image. Next step:
-
-1. Publish the layout beside `returns_frame["struct"]`: the block size
-   (`struct_frame_block_bytes`) and each slot's name and declared type.
-2. Rebuild a `StructDef` from it and seed the holder fixpoint's
-   `by_name_returns_frame` (`build.py`, "The by-name view of `returns_frame`")
-   with the imported callee. That one table drives the caller's reservation,
-   `return imported()` and the field reads, so nothing else reserves a block.
-3. A method call on the result needs the exported method symbol; keep refusing
-   it until the holder's struct resolves to the exporting module.
-
-Proof: `from lib import mk; var p = mk(5); print(p.x, p.y)`, the same value
-returned through a local wrapper, and an `argv()` whose elements print, on both
-architectures.
+- **Two modules' structs of one name.** An image keys its structs by bare name,
+  so a program holding `base.P` and `other.P` is refused by name. Next step: key
+  the struct table by `(declaring path, name)`.
+- **`len(argv())`, `argv()[1]`, `for a in argv()`.** The result is a
+  `Span[StaticString, …]` instantiation. `len` emits a call to its `__len__`,
+  which the library that instantiated it does not export, and the other two are
+  refused as container operations on a frame. The words are right:
+  `argv()._len` is the count and `_data` points at two-word strings.
+  Next step: export the demanded `Span` methods from the module that
+  instantiates them, then lower `x[i]` and `for` through `__getitem__` and
+  `__iter__` when the operand is a frame.
+- **A library that constructs an imported struct** (`from base import P` and
+  `P(1, 2)` in a module something else imports) is refused as having no
+  declaration. `build._returned_struct_declarations` already reads one for a
+  returned struct; the same reader would serve a constructed one.

@@ -447,6 +447,12 @@ table above.
     argument that overload is declared like each other candidate or matches the
     argument's known type exactly where that one does not. Any other call is
     refused.
+  - **Formal functions returning a struct of two or more fields** take one more
+    word after their arguments: the address of a block the caller reserved,
+    which the callee fills and returns. The export table's `returns_frame` row
+    names the struct, the file that declares it and its layout (`bytes`, `slots`
+    in order, `nested` frames), and an importer whose own reading of the struct
+    differs refuses the call (`model.imported_returned_struct`).
 - **Struct method** `Struct.method(self, args…)` →
   `R Struct_method (Struct *self, args…);` (self first, by pointer), plus the
   same overload-hash suffix as above when the method is overloaded within its

@@ -988,31 +988,43 @@ def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
           "an undeclared Self.<name> was rewritten")
 
 
-def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
-    """A consumer calling `argv()` from `std.sys.arg`: the arg library builds
-    and links. Its two former unprovided binds are answered, `unsafe_dangling`
-    by a lowering (`model.unsafe_dangling_is_call`) and
-    `KGEN_CompilerRT_GetArgV` by fire_runtime.c.
+def test_argv_returns_a_span_of_the_program_arguments(tmpdir):
+    """`argv()` from `std.sys.arg` hands back a two-field `Span` instantiation.
 
-    The CALL is refused by name, and that is the pin: `argv()` returns a
-    two-field struct, which a function in another image writes into a block its
-    caller must reserve. Before the refusal this image was a SIGSEGV."""
+    The library's two former unprovided binds are answered, `unsafe_dangling`
+    by a lowering (`model.unsafe_dangling_is_call`) and
+    `KGEN_CompilerRT_GetArgV` by fire_runtime.c, and the caller reserves the
+    block the `Span` is copied into. The strings are written through their two
+    words, because the `Span`'s own `len` and subscript are not lowered here."""
     prog = ("from std.sys.arg import argv\n"
             "\n"
+            "struct Text:\n"
+            "    var start: Int\n"
+            "    var size: Int\n"
+            "    def __init__(out self, start: Int, size: Int):\n"
+            "        self.start = start\n"
+            "        self.size = size\n"
+            "\n"
             "def main():\n"
-            "    var args = argv()\n"
-            "    print(1)\n")
+            "    var a = argv()\n"
+            "    var b = argv()\n"
+            "    for i in range(1, a._len):\n"
+            "        var t = Text(0, 0)\n"
+            "        external_call[\"memcpy\", Int]("
+            "Pointer(to=t), b._data + 16 * i, 16)\n"
+            "        external_call[\"write\", Int](1, t.start, t.size)\n"
+            "        external_call[\"write\", Int](1, \"|\", 1)\n"
+            "    print(a._len, argv()._len + b._len)\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_row40_lib", None,
-                             prog, "", expect_ok=False)
-        check("argv() is imported and returns a Span_" in text,
-              f"[{arch}] the call is not refused by its result: "
-              f"{text.strip()[-400:]}")
-        for gone in ("KGEN_CompilerRT_GetArgV", "unsafe_dangling"):
-            check(gone not in text,
-                  f"[{arch}] {gone} is back on the bind audit: "
-                  f"{text.strip()[-400:]}")
+        _root, out, result = build_pair_case(tmpdir, arch, "mm_row40_lib",
+                                             None, prog)
+        text = (result.stderr or "") + (result.stdout or "")
+        check(result.returncode == 0,
+              f"[{arch}] did not build: {text.strip()[-400:]}")
+        run = run_captured([out, "one", "two"])
+        check((run.returncode, run.stdout) == (0, "one|two|3 6\n"),
+              f"[{arch}] exit {run.returncode}, {run.stdout!r}")
 
 
 PRIVATE_LIB = """\
@@ -8367,8 +8379,8 @@ TESTS = [
      test_instantiate_completes_a_deduced_prefix_and_trailing_defaults),
     ("a Self comptime alias expands in an init RHS (step-22-d locus ii)",
      test_self_comptime_alias_expands_in_an_init_right_hand_side),
-    ("Pointer.unsafe_dangling materializes as the fresh word (step-22-d row 40)",
-     test_pointer_unsafe_dangling_materializes_as_the_fresh_word),
+    ("argv() returns a Span of the program's arguments (step-22-d row 40)",
+     test_argv_returns_a_span_of_the_program_arguments),
     ("a private template is instantiated like a public one",
      test_a_private_template_is_instantiated_like_a_public_one),
     ("a private struct template of the program itself",

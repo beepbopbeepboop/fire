@@ -2736,6 +2736,37 @@ def compile_formal(source_path: str, output: str = None,
     stmts = _without_own_template_bodies(source_path, stmts,
                                          concrete_generics=True,
                                          drop_dead_fn_templates=True)
+    # `import X` means X is a dependency. Each imported module is compiled in
+    # FULL into a dylib that represents it (formal/imports.py) and goes on the
+    # link line with everything it itself needs, dependencies first. Without
+    # this an import was silently dropped and its calls became BLs against
+    # symbols nothing defines.
+    #
+    # BEFORE the function pipeline, for two reasons. An import that cannot be
+    # built is the more fundamental fact about a file, so it is what a file that
+    # both fails an import and trips a refusal below is told. And the frame
+    # analysis has to know which imported functions return a frame, and of which
+    # struct, which is in the manifests these builds write.
+    try:
+        import_dylibs = _resolve_imports(source_path, stmts, arch)
+    except ImportBuildError as e:
+        # A clean compile error, not a traceback: an unresolvable import used
+        # to be dropped silently, and the resulting program died in dyld at
+        # launch with "Symbol not found" for a function the source plainly
+        # imports.
+        raise FormalBuildError(str(e))
+    # Read once: the frame analysis, the constants an imported module publishes
+    # and the libraries this image links are all one answer about these files.
+    import_manifests = load_dylib_manifests(import_dylibs)
+    _have = {d["install_name"] for d in linked}
+    # The link line as a CALL will resolve it: this program's own `link_dylibs`
+    # first, then the imports just built, first library winning.
+    _line = list(linked) + [d for d in import_manifests
+                            if d["install_name"] not in _have]
+    _link = (_line, _linked_import_aliases(stmts, source_path, _line))
+    imported_structs = imported_structs + _returned_struct_declarations(
+        stmts, _link, {st.name for st in imported_structs}
+        | {st.name for st in stmts if isinstance(st, F.StructDef)})
     # …and the target again, because the dylib builds above republished it as
     # the dylib's own Mach-O target. This is the one place the two genuinely
     # differ (an `--fmt=elf` build on a Mac asks for an ELF image and a Mach-O
@@ -2772,7 +2803,8 @@ def compile_formal(source_path: str, output: str = None,
         functions, structs, symbols, slots = _prepare_functions(
             stmts, synthetic=True, extra_structs=imported_structs,
             source_path=source_path, extra_functions=imported_functions,
-            extra_module_functions=imported_module_functions)
+            extra_module_functions=imported_module_functions,
+            link=_link)
     except CodegenError as e:
         # A clean compile error. The function pipeline runs before codegen
         # proper, so a refusal raised there — a method whose receiver is wider
@@ -2783,23 +2815,6 @@ def compile_formal(source_path: str, output: str = None,
         functions = structs = symbols = slots = None
     ordered = functions
 
-    # `import X` means X is a dependency. Each imported module is compiled in
-    # FULL into a dylib that represents it (formal/imports.py) and goes on the
-    # link line with everything it itself needs, dependencies first. Without
-    # this an import was silently dropped and its calls became BLs against
-    # symbols nothing defines.
-    #
-    # …and this is reached even when the function pipeline refused, which is
-    # the whole point: it is the only thing here that can say whether this file
-    # is reachable at all.
-    try:
-        import_dylibs = _resolve_imports(source_path, stmts, arch)
-    except ImportBuildError as e:
-        # A clean compile error, not a traceback: an unresolvable import used
-        # to be dropped silently, and the resulting program died in dyld at
-        # launch with "Symbol not found" for a function the source plainly
-        # imports.
-        raise FormalBuildError(str(e))
     # THE PARKED REFUSAL, and the ORDER is the whole fix: the import diagnosis
     # above has had its say, and so has the ELF-container check above this, and
     # both are facts about whether this file can be built HERE at all — which
@@ -2854,11 +2869,6 @@ def compile_formal(source_path: str, output: str = None,
     # load-time failure after this change. No module dylib on the line, no
     # dotted call.
     from formal.imports import imported_modules
-    # Read once and used twice: the constants an imported module publishes (for
-    # the substitution below) and the libraries this image links (further
-    # down). Reading the manifests in both places is a second answer to the
-    # same question, taken at two different moments.
-    import_manifests = load_dylib_manifests(import_dylibs)
     try:
         # A module-level CONSTANT of an IMPORTED module, in both spellings
         # (`from mod import CONST` and `mod.CONST`), BEFORE the late checks and
@@ -2873,19 +2883,9 @@ def compile_formal(source_path: str, output: str = None,
         # (a writable module global needs a cross-module accessor, which this path does not have yet).
         symbols = _publish_imported_constants(functions, symbols,
                                               import_manifests)
-        # The link line as the CALL will resolve it: this program's own
-        # `link_dylibs` first, then the imports `_resolve_imports` just built.
         # `check_imported_frame_handoffs` reads a per-parameter frame-holder
-        # contract out of these, and it must read the SAME resolution the
-        # emitted call binds — the order and the first-wins precedence are what
-        # `dylib_syms` and `dylib_export_tables` already use, so passing the two
-        # lists in that order is what keeps the contract consulted and the
-        # contract used the same one. The dedup is the same test the merge below
-        # applies, because a library already on the line must not contribute a
-        # second, later-wins entry.
-        _have = {d["install_name"] for d in linked}
-        _line = list(linked) + [d for d in import_manifests
-                                if d["install_name"] not in _have]
+        # contract out of `_line`, so it consults the resolution the emitted
+        # call binds.
         _run_late_checks(stmts, functions, structs, symbols, slots,
                          imported_modules(stmts) if import_dylibs else None,
                          _line, _own_template_structs(source_path),
@@ -2894,10 +2894,7 @@ def compile_formal(source_path: str, output: str = None,
                          importer_path=source_path)
     except CodegenError as e:
         raise FormalBuildError(str(e))
-    if import_dylibs:
-        have = {d["install_name"] for d in linked}
-        linked = linked + [d for d in import_manifests
-                           if d["install_name"] not in have]
+    linked = _line
 
     # The runtime libraries for this image are computed inside
     # `_codegen_and_link` (the executable path) and returned by it, below;
@@ -3653,7 +3650,9 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     # it.
     functions, structs, symbols, slots = _prepare_functions(
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
-        source_path=source_path)
+        source_path=source_path,
+        link=(link_manifests or [],
+              _linked_import_aliases(stmts, source_path, link_manifests)))
     # The other of the two call sites of `check_frame_field_blob_premises`, and
     # for the same reason: this is the dylib path, it has no import resolution
     # of its own to be preempted by, and the check has to apply to a dylib
@@ -4792,7 +4791,8 @@ def _seed_one_word_call_edges(fn, one_word, holders, params_of,
     return moved
 
 
-def _returns_frame_by_name(name_defs: dict, returns_frame: dict) -> tuple:
+def _returns_frame_by_name(name_defs: dict, returns_frame: dict,
+                           imported: dict = None) -> tuple:
     """`({name: struct}, {name: rows})` — what a CALL to `name` hands back.
 
     The by-name reader of the returned-frame table, and the same agree-or-refuse
@@ -4824,11 +4824,14 @@ def _returns_frame_by_name(name_defs: dict, returns_frame: dict) -> tuple:
     another's and the two questions — "what does THIS body return" and "what
     does a CALL to this name return" — stop sharing one slot.
 
+    `imported` is `_imported_frame_returns`' table: callees no definition here
+    names.
+
     The rows are `[(definition spelling, answer)]`, because the reader's next
     question is which definition to change and nothing else in the message can
     say it.
     """
-    view, conflicts = {}, {}
+    view, conflicts = dict(imported or {}), {}
     for name, defs in (name_defs or {}).items():
         answers = [returns_frame.get(_fn_key(d)) for d in defs]
         if all(a is None for a in answers):
@@ -4855,6 +4858,96 @@ def _definition_spelling(fn) -> str:
     """
     names = [n for n in (getattr(fn, "comptime_params", None) or ()) if n]
     return f"{fn.name}[{', '.join(names)}]" if names else fn.name
+
+
+def _imported_frame_returns(functions, link, structs_by_name: dict) -> tuple:
+    """`({callee: struct}, {callee: why not})` for the imported functions this
+    unit calls that return a frame.
+
+    The other half of `_returns_frame_by_name`: a definition in another image
+    has no body here to read, and its library published the answer
+    (`returns_frame`, `model.imported_returned_struct`). A name this unit
+    defines, or that a function binds, is not the imported function.
+
+    `link` is `(manifests, aliases)`, the line each call is resolved against.
+    `mod.f(…)` is respelled as the one name `mod.f`, so every reader of the
+    table finds the callee through `model.call_callee_name`.
+    """
+    manifests, aliases = link or ((), {})
+    if not any((e.get("returns_frame") or {}).get("struct")
+               for lib in manifests for e in lib.get("exports") or ()):
+        return {}, {}
+    tables = M.dylib_export_tables(dylib_export_lists(manifests))
+    own = {fn.name for fn in functions}
+    table, whys = {}, {}
+    for fn in functions:
+        bound = None
+        for node in M.iter_nodes(getattr(fn, "body", None)):
+            if not isinstance(node, F.CallExpr):
+                continue
+            callee = M.call_callee_name(node.func)
+            if callee is None and isinstance(node.func, F.MemberExpr):
+                callee = M._flat_callee(node.func)
+            if not callee or callee in own:
+                continue
+            st, why = M.imported_returned_struct(
+                callee, M.dylib_callee_export(*tables, aliases, callee),
+                structs_by_name)
+            if st is None and not why:
+                continue
+            if bound is None:
+                bound = _names_bound_in(fn)
+            if callee.partition(".")[0] in bound:
+                whys[callee] = (
+                    f"{callee}() is imported and returns a struct of more than "
+                    f"one field, and {fn.name}() binds {callee!r} as well, so "
+                    f"this path cannot tell the imported function from the "
+                    f"local value. Rename one of the two")
+            elif why:
+                whys[callee] = why
+            else:
+                table[callee] = st
+                if isinstance(node.func, F.MemberExpr):
+                    node.func = F.IdentExpr(callee)
+    return {c: st for c, st in table.items() if c not in whys}, whys
+
+
+def _returned_struct_declarations(stmts: list, link: tuple,
+                                  have) -> list:
+    """The structs `stmts`' calls to imported functions return, less `have`.
+
+    A caller need not import the struct it is handed: `from lib import mk` says
+    nothing about `P`. The declaration is read from the file the library's
+    manifest names, with the structs whose frames nest in it.
+    """
+    from formal.imports import (_attach_declared_census, module_statements,
+                                module_struct_defs)
+    manifests, aliases = link
+    tables = M.dylib_export_tables(dylib_export_lists(manifests))
+    have, out = set(have), []
+    for node in M.iter_nodes(stmts):
+        if not isinstance(node, F.CallExpr):
+            continue
+        callee = M.call_callee_name(node.func) \
+            or (M._flat_callee(node.func)
+                if isinstance(node.func, F.MemberExpr) else None)
+        entry = callee and M.dylib_callee_export(*tables, aliases, callee)
+        info = (entry or {}).get("returns_frame") or {}
+        source = info.get("source")
+        if not source or not os.path.isfile(source):
+            continue
+        wanted = [info["struct"]] + [row[2] for row
+                                     in info["layout"]["nested"]]
+        for name in wanted:
+            if name in have:
+                continue
+            for st in module_statements(source) + module_struct_defs(source):
+                if isinstance(st, F.StructDef) and st.name == name:
+                    have.add(name)
+                    _attach_declared_census(st, source)
+                    out.append(st)
+                    break
+    return out
 
 
 def _holder_state(holders: dict, hstruct: dict, returns_frame: dict) -> tuple:
@@ -5052,7 +5145,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                      star_imports: tuple = (),
                      enum_structs=None, one_field=None,
                      extra_functions: dict = None,
-                     extra_module_functions: dict = None) -> None:
+                     extra_module_functions: dict = None,
+                     link: tuple = None) -> None:
     """Annotate every function with its frame-pointer receivers and field slots.
 
     Writes `fn._frame_holders` (the names holding a frame address) and
@@ -5134,6 +5228,10 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # table is this unit's own, resolved by `_unique_functions_by_name` above.
     for _n, _f in (extra_functions or {}).items():
         functions_by_name.setdefault(_n, _f)
+    imported_frames, imported_whys = _imported_frame_returns(
+        functions, link, structs_by_name)
+    for fn in functions:
+        fn._imported_frame_whys = imported_whys
     if not framed:
         # A module with no framed struct has no frame anywhere in it, which is a
         # DEFINITE answer about every parameter — each is an ordinary word —
@@ -5513,7 +5611,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             # (one entry per function) — a second table to keep in step would be
             # a second thing that can disagree.
             by_name_returns_frame, _conflicts = _returns_frame_by_name(
-                _name_defs, returns_frame)
+                _name_defs, returns_frame, imported_frames)
             for fn in functions:
                 hs = holders[_fn_key(fn)]
                 # `q = p.value()` where `p` is declared `Pointer[SomeStruct]` of
@@ -5850,11 +5948,12 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # one answer — which for a pair whose definitions disagree is a wrong
     # answer for one of them, since the extra trailing block argument is either
     # passed or it is not.
-    by_name_returns_frame, conflicts = _returns_frame_by_name(_name_defs,
-                                                             returns_frame)
+    by_name_returns_frame, conflicts = _returns_frame_by_name(
+        _name_defs, returns_frame, imported_frames)
     for fn in functions:
         fn._image_returns_frame = dict(by_name_returns_frame)
         fn._returns_frame_struct = returns_frame.get(_fn_key(fn))
+        fn._image_structs = structs_by_name
         # Also track heap returns
         fn._returns_heap = (returns_frame.get(_fn_key(fn)) == "heap")
     _check_returned_frame_budget(functions, returns_frame, params_of)
@@ -10705,7 +10804,9 @@ def check_subscript_through_an_unclassified_import(functions, link_line) -> None
             if not target or ann or not isinstance(value, F.CallExpr):
                 continue
             callee = M.call_callee_name(value.func) or ""
-            if not callee:
+            # A returned frame's layout is its struct's, so `t.y` is a slot.
+            if not callee or callee in getattr(
+                    fn, "_image_returns_frame", ()):
                 continue
             entry = M.dylib_export_lookup(by_name, by_module, callee, forwarded)
             if M.imported_callee_kind(
@@ -19864,7 +19965,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                        as_dylib: bool = False,
                        source_path: str = None,
                        extra_functions: dict = None,
-                       extra_module_functions: dict = None) -> tuple:
+                       extra_module_functions: dict = None,
+                       link: tuple = None) -> tuple:
     """Turn a parsed module into the function list the codegen compiles.
 
     ONE pipeline for both entry points, and it is one pipeline for the module
@@ -19892,6 +19994,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     becomes, so it is still refused — by the same code, with the same words, and
     the executable and library paths cannot answer differently about one source
     file.
+
+    `link` is `(manifests, aliases)`: the libraries this unit's calls bind, in
+    link order, and `_linked_import_aliases` over them.
 
     Returns (functions, structs, symbols, slots) — the structs are passed to
     the codegen so a `S(...)` constructor and a `self.<field>` access can be
@@ -20489,6 +20594,10 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # an importer's census says nothing about the writes in the file that
     # DECLARES the class, which is where the rest of them live.
     own = {id(st) for st in M.iter_struct_defs(stmts)}
+    for st in structs:
+        if source_path and id(st) in own \
+                and getattr(st, "_declaring_path", None) is None:
+            st._declaring_path = source_path
     M.attach_field_evidence([st for st in structs if id(st) in own],
                             M.unit_field_evidence(stmts))
     # Which callees this module PLACES: the framed structs it declares, and
@@ -21093,7 +21202,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      imported_bound_names(stmts),
                      star_imported_modules(stmts), enum_structs, one_field,
                      extra_functions=extra_functions,
-                     extra_module_functions=extra_module_functions)
+                     extra_module_functions=extra_module_functions,
+                     link=link)
     _check_one_word_formatting(functions, structs_by_name)
     # …and the SECOND call of the `Optional` representation pass, for the one
     # shape the call above could not reach. `h.a` where `a` is a field of a
@@ -24416,13 +24526,6 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
             # dylib, and every importer of it fails.
             emitted.add(fn.name)
             module, symbol, signature = methods[fn.name]
-            ret_frame = getattr(fn, "_returns_frame_struct", None)
-            ret_frame_info = None
-            if ret_frame is not None:
-                try:
-                    ret_frame_info = {"struct": getattr(ret_frame, "name", str(ret_frame))}
-                except Exception:
-                    ret_frame_info = {"struct": str(ret_frame)}
             out.append({
                 "module": module,
                 "name": fn.name,
@@ -24441,7 +24544,7 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
                 "kind": "method",
                 "frame_params": _export_frame_contract(fn),
                 "owned_blob": _export_owned_blob(module, fn.name),
-                "returns_frame": ret_frame_info,
+                "returns_frame": _export_returned_frame(fn),
             })
             continue
         if fn.name not in exported:
@@ -24460,13 +24563,6 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
                         # fallback symbol
                         symbol = fn.name
                     emitted.add(fn.name)
-                    ret_frame = getattr(fn, "_returns_frame_struct", None)
-                    ret_frame_info = None
-                    if ret_frame is not None:
-                        try:
-                            ret_frame_info = {"struct": getattr(ret_frame, "name", str(ret_frame))}
-                        except Exception:
-                            ret_frame_info = {"struct": str(ret_frame)}
                     out.append({
                         "module": prefix,
                         "name": fn.name,
@@ -24478,7 +24574,7 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
                         "kind": None,
                         "frame_params": _export_frame_contract(fn),
                         "owned_blob": _export_owned_blob(prefix, fn.name),
-                        "returns_frame": ret_frame_info,
+                        "returns_frame": _export_returned_frame(fn),
                     })
                     continue
                 except Exception as e:
@@ -24486,13 +24582,6 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
             continue                      # private, generic, or overloaded
         emitted.add(fn.name)
         prefix, entry, symbol = exported[fn.name]
-        ret_frame = getattr(fn, "_returns_frame_struct", None)
-        ret_frame_info = None
-        if ret_frame is not None:
-            try:
-                ret_frame_info = {"struct": getattr(ret_frame, "name", str(ret_frame))}
-            except Exception:
-                ret_frame_info = {"struct": str(ret_frame)}
         out.append({
             "module": prefix,
             "name": fn.name,
@@ -24510,9 +24599,26 @@ def _formal_exports(source_paths: list, ordered: list, info: dict,
             "kind": entry.get("kind"),
             "frame_params": _export_frame_contract(fn),
             "owned_blob": _export_owned_blob(prefix, fn.name),
-            "returns_frame": ret_frame_info,
+            "returns_frame": _export_returned_frame(fn),
         })
     return out
+
+
+def _export_returned_frame(fn):
+    """The returned-frame contract this export publishes, or None.
+
+    An importer reserves the block and reads the fields, so it is told the
+    layout and which file declares the struct (`model.imported_returned_struct`
+    compares both). A `heap` result is one word and owes nothing.
+    """
+    st = getattr(fn, "_returns_frame_struct", None)
+    if st is None:
+        return None
+    if not isinstance(st, F.StructDef):
+        return {"struct": str(st)}
+    return {"struct": st.name,
+            "source": getattr(st, "_declaring_path", None),
+            "layout": M.returned_frame_layout(st, fn._image_structs)}
 
 
 def _export_owned_blob(module: str, name: str) -> dict:
@@ -25262,6 +25368,12 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         if st.name not in library_declared and not any(
                 s.name == st.name for s in library_extra):
             library_extra.append(st)
+    for source_path in source_paths:
+        _stmts = statements.get(source_path) or _module_statements(source_path)
+        library_extra.extend(_returned_struct_declarations(
+            _stmts, (linked, library_aliases),
+            {st.name for st in library_extra}
+            | {st.name for st in _stmts if isinstance(st, F.StructDef)}))
     library_structs: list = []
     # Per-SOURCE function lists, for the contract pass below.  A library is
     # built from several files and a contract's pragma lives in one of them, so

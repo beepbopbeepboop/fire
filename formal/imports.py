@@ -3973,11 +3973,14 @@ def _attach_declared_census(struct_def, declaring_path: str) -> None:
     struct it collects, so the resolution runs more than once over the same
     module; it is idempotent, and the guard above keeps the first answer.
     """
-    struct_def._declaring_path = declaring_path
+    stmts = module_statements(declaring_path)
+    # The walk also hands over a struct under the package that re-exports it,
+    # and the module that declares it is the one whose statements hold it.
+    if any(st is struct_def for st in stmts):
+        struct_def._declaring_path = declaring_path
     if getattr(struct_def, "_field_evidence", None) is not None:
         return
     from formal import model as M
-    stmts = module_statements(declaring_path)
     M.attach_field_evidence(list(M.iter_struct_defs(stmts)),
                             M.unit_field_evidence(stmts))
 

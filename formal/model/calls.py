@@ -4410,9 +4410,11 @@ def dylib_export_tables(dylib_exports: list):
     by_module: dict = {}
     forwarded: dict = {}
     libs = list(dylib_exports or [])
+    by_symbol: dict = {}
     for lib in libs:
         for entry in (lib.get("exports") or []):
             by_name.setdefault(entry.get("name"), entry)
+            by_symbol.setdefault(entry.get("symbol"), entry)
     for lib in libs:
         module = lib.get("module") or ""
         if module:
@@ -4433,7 +4435,10 @@ def dylib_export_tables(dylib_exports: list):
             # that publishes `g` for `f`'s symbol must classify `g`'s result
             # exactly as it classifies `f`'s, or a re-exported `char *` prints
             # as an integer under one spelling and as a string under the other.
-            known = by_name.get(fwd.get("defines") or name)
+            # By SYMBOL first: two libraries may export one name, and `by_name`
+            # keeps the first.
+            known = by_symbol.get(fwd.get("symbol")) \
+                or by_name.get(fwd.get("defines") or name)
             entry = {"name": name, "symbol": fwd.get("symbol"),
                      "module": fwd.get("module") or module,
                      "signature": (known.get("signature") or "")
@@ -4441,6 +4446,9 @@ def dylib_export_tables(dylib_exports: list):
                      else "",
                      "arity": known.get("arity") if known else None,
                      "call": known.get("call")
+                     if known and known.get("symbol") == fwd.get("symbol")
+                     else None,
+                     "returns_frame": known.get("returns_frame")
                      if known and known.get("symbol") == fwd.get("symbol")
                      else None,
                      "forwarded_by": module}
@@ -4555,7 +4563,8 @@ def dylib_callee_export(by_name: dict, by_module: dict, forwarded: dict,
     # and the symbol reader (`dylib_extern_symbol`) cannot answer about two
     # different modules for the same call.
     callee = _respell_aliased_module_qualifier(callee, aliases)
-    entry = dylib_aliased_export(by_name, by_module, callee, aliases)
+    entry = dylib_aliased_export(by_name, by_module, callee, aliases,
+                                 forwarded)
     if entry is not None:
         return entry
     return dylib_export_lookup(by_name, by_module, callee, forwarded)
@@ -4649,28 +4658,77 @@ def export_call_contract(fn) -> dict:
     }
 
 
-def imported_frame_return_refusal(callee: str, entry) -> str:
-    """Why a call to an imported function that returns a FRAME cannot be made, or "".
+def returned_frame_layout(struct_def, decls: dict) -> dict:
+    """What a library publishes about the block a returned frame is copied into.
 
-    A function whose result is a struct of two or more fields copies it into a
-    block its CALLER reserves and passes as one hidden trailing word
-    (`struct_returned_frame_sites`). A caller in another image has neither the
-    struct's layout nor, before this, any notion that the word was owed: the
-    callee then copied through whatever the register held, which was a SIGSEGV
-    or a write to an unrelated address depending on the caller's registers.
+    The callee lays the block out from its own view of the struct, and the
+    caller reserves it and reads its slots from another build's view. The two
+    are compared (`imported_returned_struct`), so everything a reader takes from
+    the layout is here: the size, the slots in order with their declared types,
+    and where each nested frame sits.
+    """
+    def slots(st):
+        anns = {struct_field_name(f): getattr(f, "type_ann", None)
+                for f in struct_fields(st)}
+        return [[name, anns.get(name)] for name in struct_frame_slots(st)]
 
-    The manifest has published the fact (`returns_frame`) all along; this is
-    its reader. A `heap` result is an ordinary word and owes no block.
+    nested, block = struct_frame_block_layout(struct_def, decls)
+    return {"bytes": block, "slots": slots(struct_def),
+            "nested": [[field, slot, child.name, offset, slots(child)]
+                       for field, slot, child, offset in nested]}
+
+
+def imported_returned_struct(callee: str, entry,
+                             structs_by_name: dict) -> tuple:
+    """`(struct, why)` for the frame the imported function `entry` returns.
+
+    `(None, "")` when it returns no frame. A function whose result is a struct
+    of two or more fields copies it into a block its CALLER reserves and passes
+    as one hidden trailing word (`struct_returned_frame_sites`), so the caller
+    has to hold the struct the library compiled. The importer's declarations
+    are looked up by name, and a name is not enough: another module, or this
+    file, may declare a different struct under it. `why` says so.
+    """
+    info = (entry or {}).get("returns_frame") or {}
+    name = info.get("struct")
+    if not name or name == "heap":
+        return None, ""
+    what = f"{callee}() is imported and returns a {name}"
+    st = (structs_by_name or {}).get(name)
+    if st is None:
+        return None, (f"{what}, and no module this file imports declares that "
+                      f"struct, so this image cannot lay out the block the "
+                      f"result is written into. Import {name} from the module "
+                      f"that declares it")
+    theirs = info.get("source")
+    mine = getattr(st, "_declaring_path", None)
+    if theirs and mine and os.path.realpath(theirs) != os.path.realpath(mine):
+        return None, (f"{what} declared in {theirs}, while {name} in this file "
+                      f"is the one declared in {mine}. Reading one through the "
+                      f"other's fields would be a wrong answer: rename one of "
+                      f"the two structs")
+    if returned_frame_layout(st, structs_by_name) != info.get("layout"):
+        return None, (f"{what}, whose fields the library lays out differently "
+                      f"from this file's reading of {name}, so a field would be "
+                      f"read out of the wrong word")
+    return st, ""
+
+
+def imported_frame_return_refusal(callee: str, entry, whys: dict) -> str:
+    """Why this call to an imported frame-returning function has no block, or "".
+
+    Asked by both emitters of a call `struct_returned_frame_sites` reserved
+    nothing for: the callee would copy its result through whatever the hidden
+    word's register held. `whys` is what the build pass decided about each
+    callee (`build._imported_frame_returns`).
     """
     struct = ((entry or {}).get("returns_frame") or {}).get("struct")
     if not struct or struct == "heap":
         return ""
-    return (f"{callee}() is imported and returns a {struct}, a struct of more "
-            f"than one field. Such a result is written into a block the caller "
-            f"reserves, and this image does not know the layout of a struct "
-            f"another module declares, so it can neither reserve the block nor "
-            f"read a field out of it. Return one field, or declare {struct} "
-            f"and the function in this file")
+    return (whys or {}).get(callee) or (
+        f"{callee}() is imported and returns a {struct}, a struct of more than "
+        f"one field, and this call has no block for the callee to write it "
+        f"into")
 
 
 def extern_call_count_refusal(callee: str, got: int, entry) -> str:
