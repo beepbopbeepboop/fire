@@ -773,3 +773,23 @@ Plan for the next round (executes without re-investigating):
 
 Verified this round: `python3 fire.py run` and `python3 <file>` (with `main()`) agree on all three
 shapes. The tree is unchanged.
+
+## Status (2026-12-22, round 14): 8 cases red on master; a parser desugar is a dead end; decision recorded
+
+**Measured** on master `3145c8f5c`, `test_gir_spread_static_literal_args.py`: 8 FAIL (not 13; other landings fixed five):
+`literal_into_kwargs_callee`, `method_tagged_spread`, `ctor_float_spread`, `ctor_tagged_spread`, `imported_tagged_literals`,
+`imported_str_element_evidence`, `imported_ctor_float_spread`, `imported_ctor_tagged_spread`.
+
+**Tried** (branch `work/gir-static-spread`, not merged): `fire_compiler` rewrites `f(*[1, 2])` to `f(1, 2)` when it builds the
+`CallExpr`, and the `expand_static_star_call_args` call sites are deleted. All 8 pass, and `compile_stdlib.py` is `FAILED: 0`.
+**Rejected:** a wrong-arity spread (`inner(*[1, 2, 3, 4])` against three slots) stops being a catchable `TypeError` and becomes a
+gcc error on every call path, because a written-out wrong-arity call is already a gcc error
+(`test_gir_dict_spread_closure_decline_callsites.py` caught it). Fixing that means an arity check on every lowering path.
+
+**Next step (do this, not the desugar):** keep the AST as written and expand only in the EVIDENCE collectors and the `**kw`
+packer. The prototype is the oracle for which readers matter: each of the 8 passes once that reader sees the elements. Add
+one helper that returns the expanded view of `call.args` (the existing `expand_static_star_call_args`) and apply it at the
+collectors not yet using it: the constructor/method tagged and float evidence, the cross-module literal hints
+(`mojo/middle/cross_module.py`, `for i, a in enumerate(call.args or [])`), and the imported-constructor hints. For
+`literal_into_kwargs_callee`, `_expand_sole_spread_into_fixed_slots` must pack an empty dict into the `**kw` slot.
+Separately, a written-out wrong-arity call failing in gcc instead of raising `TypeError` is its own defect.
