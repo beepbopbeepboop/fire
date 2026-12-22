@@ -760,6 +760,7 @@ dylib_exports: list = None, globals_base: int = None,
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless` and for the same reason.
         self._text_measured = None
+        self._handed_back: dict = {}
         # Lazily filled by `_callee_returned_parameter`: `{name: index or None}`
         # for the call whose result is its own argument handed back. Computed
         # once per callee, because it walks the callee's body.
@@ -5308,6 +5309,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             callee_returns_value=self._callee_returns_value,
             callee_returns_none=self._callee_returns_none,
             callee_returned_parameter=self._callee_returned_parameter,
+            callee_handed_back=self._callee_handed_back,
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
@@ -5826,6 +5828,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._returned_parameter[name] = (
                 None if fn is None else M.returned_parameter_position(fn))
         return self._returned_parameter[name]
+
+    def _callee_handed_back(self, name):
+        """`model.handed_back_arguments` of an undeclared local function."""
+        if name not in self._handed_back:
+            fn = self._functions.get(name)
+            self._handed_back[name] = (
+                None if fn is None or getattr(fn, "return_type", None)
+                else M.handed_back_arguments(fn, self._functions.get))
+        return self._handed_back[name]
 
     def _callee_kind(self, name, stack):
         """What a call to the local function `name` produces, or None."""
