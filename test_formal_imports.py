@@ -5994,6 +5994,19 @@ def put(n):
 def shows(n):
     print(n)
 
+def keeps(n):
+    global best
+    best = best + 1
+    print(n)
+
+class P:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+    def add(self, k):
+        self.x += k
+        return self.x
+
 class S:
     def __init__(self, v, w):
         self.v = v
@@ -6006,7 +6019,8 @@ def unused(d, xs, g, n):
     return n / 2 in xs, xs[n / 2], sorted([n / 2, 1])
 """
     uses = """\
-from mixed import S, bigger, div, half, put, quarter, split, total, twice
+from mixed import (P, S, bigger, div, half, put, quarter, shows, split, total,
+                   twice)
 
 def main(n):
     print(half(9), quarter(10), quarter(6), half(n / 2))
@@ -6024,21 +6038,57 @@ def main(n):
     t = S(n / 2, 1)
     t.halve()
     print(int(t.v), t.w)
+    print(half(9 / 2), twice(9 / 4))
+    shows(8 / 2)
+    p = P(1, 3)
+    print(p.add(9 / 2), p.x, p.y)
+    p.x = n / 16
+    print(p.x)
 
 main(8)
 """
+    # A `.mojo` unit's own `/` divides integers as integers, and its `Int` holds
+    # one: a float that equals an integer enters it as that integer.
+    mojo = """\
+import mixed
+from mixed import P, S
+
+def twice(x: Int) -> Int:
+    return x * 2
+
+def main():
+    print(mixed.half(9), mixed.half(8) + 1, Int(mixed.half(9)), 9 / 2)
+    var n: Int = mixed.half(8)
+    print(n, n / 3, twice(mixed.half(6)))
+    var xs = [10, 20, 30]
+    print(xs[mixed.half(4)], mixed.div(8, 0) is None)
+    var t = 0
+    for i in range(mixed.half(8)):
+        t += mixed.half(i)
+    print(t, Int(t))
+    var s = S(8, 3)
+    s.halve()
+    print(Int(s.v), s.w)
+"""
+    fraction = """\
+import mixed
+def main():
+    var n: Int = mixed.half(9)
+    print(n)
+"""
     write_tree(root, {"pylib.py": lib, "prog.py": prog, "mixed.py": mixed,
                       "uses.py": uses,
-                      "not_whole.py": "from mixed import half\n"
-                                      "print(half(9 / 2))\n",
-                      "not_shown.py": "from mixed import shows\n"
-                                      "shows(8 / 2)\n"})
+                      "unit.mojo": mojo, "fraction.mojo": fraction,
+                      "not_whole.py": "from mixed import put\n"
+                                      "print(put(9 / 2))\n",
+                      "not_shown.py": "from mixed import keeps\n"
+                                      "keeps(8 / 2)\n"})
     for arch in ("arm64", "x86_64"):
-        def make(name):
+        def make(name, ext="py"):
             out = os.path.join(root, f"{name}.{arch}")
             r = run_fire(
                 ["build", "--formal", "--no-prove", "-o", out,
-                 f"--backend={arch}", os.path.join(root, f"{name}.py")],
+                 f"--backend={arch}", os.path.join(root, f"{name}.{ext}")],
                 cwd=root)
             check(r.returncode == 0,
                   f"[{arch}] {name} did not build: {r.stderr[-400:]}")
@@ -6049,11 +6099,17 @@ main(8)
             got = run(make(name))
             check(got == (0, want),
                   f"[{arch}] {name} printed {got[1]!r}, CPython {want!r}")
-        # The library takes integers. A float that is none, or one it would
-        # print as an integer, stops the call and nothing else.
-        for name, needle in (("not_whole", "not a whole number"),
-                             ("not_shown", "prints it or asks its type")):
-            got = run_captured([make(name)])
+        got, want = run(make("unit", "mojo")), (
+            "4.5 5.0 4 4\n4 1 6\n30 True\n3.0 3\n4 3\n")
+        check(got == (0, want), f"[{arch}] unit printed {got[1]!r}, not {want!r}")
+        # A function that keeps something in its own unit is not copied here,
+        # and takes integers. A float that is none, or one it would print as an
+        # integer, stops the call and nothing else.
+        for name, ext, needle in (
+                ("not_whole", "py", "not a whole number"),
+                ("fraction", "mojo", "not a whole number"),
+                ("not_shown", "py", "prints it or asks its type")):
+            got = run_captured([make(name, ext)])
             check(got.returncode == 1 and got.stdout == ""
                   and needle in got.stderr,
                   f"[{arch}] {name}: wanted a stop saying {needle!r}, got "

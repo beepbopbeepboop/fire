@@ -175,6 +175,11 @@ def _fire_num_is_int(w: Int) -> Bool:
         return False
     return w < 0 and w > -1970324836974591
 
+def _fire_num_either(w: Int) -> Float64:
+    if _fire_num_is_int(w):
+        return _fire_num_of_either(_fire_num_int(w))
+    return _fire_float_word(w)
+
 def _fire_num_is_bool(w: Int) -> Bool:
     return w == -1970324836974590 or w == -1970324836974589
 

@@ -20,9 +20,9 @@ import fire_compiler as F
 from formal import model as M
 from formal import number_words as NW
 from formal.true_division import (
-    DOUBLE, FLOAT, INT, NONE, RAW, STR, TAGGED, TOP, _ARITH, _BOX_TAKERS, _COMPARE, _DUNDER, _EMPTY,
-    _FL, _I, _N, _S, _T, _abi_of, _at, _is_node, _refuse, _spell,
-    _words, is_helper, order, rep, scalars, split_augmented)
+    DOUBLE, FLOAT, NONE, RAW, STR, TAGGED, _ARITH, _BOX_TAKERS, _COMPARE,
+    _DUNDER, _EMPTY, _FL, _I, _N, _S, _T, _abi_of, _at, _is_node, _refuse,
+    _spell, _words, is_helper, order, rep, scalars, split_augmented)
 
 _NUM = NW.PREFIX
 _PLAIN = (F.IdentExpr, F.IntLiteral, F.FloatLiteral, F.StringLiteral,
@@ -46,6 +46,8 @@ class Rewrite:
         self.made: list = []            # functions built for one display
         self.count = 0
         self.into_name = self.rows = None
+        self.rebound: set = set()
+        self.storing = _EMPTY
         #: The value of the statement in hand, and what goes before it.
         self.top, self.before = None, []
 
@@ -179,7 +181,7 @@ class Rewrite:
     def integer(self, node, scope, where):
         """`node` where only an integer will do."""
         new, types = self.expr(node, scope)
-        if rep(types) == DOUBLE:
+        if rep(types) == DOUBLE and self.unit.python:
             # What CPython does.
             return self.num("not_an_int", node, new, F.StringLiteral(
                 f"TypeError: a float is {where}, which takes an integer\\n"))
@@ -393,6 +395,7 @@ class Rewrite:
         self.rows = None
         value, types = self.expr(s.value, scope)
         rows, self.rows, self.into_name = self.rows, None, None
+        self.storing = types
         slot = self._slot(t, scope)
         if rows is not None:
             return self._row_by_row(s, value, *rows)
@@ -418,7 +421,11 @@ class Rewrite:
         if isinstance(t, F.MemberExpr):
             for a in u.of(t.obj):
                 if isinstance(a, tuple) and a[0] == "ext":
-                    return _abi_of(u.foreign[a[1]]).fields.get(t.member, _T)
+                    abi = _abi_of(u.foreign[a[1]])
+                    if rep(abi.fields.get(t.member, _T)) == RAW \
+                            and rep(self.storing) != RAW:
+                        self._unseen(t, [t.member], abi)
+                    return abi.fields.get(t.member, _T)
             return u.slot(("attr", t.member))
         if isinstance(t, F.SubscriptExpr):
             boxes = u._boxes_of(u.of(t.obj))
@@ -513,7 +520,7 @@ class Rewrite:
             new = split_augmented(s, u)
             self.top = new.value
             return self._assign(new, scope)
-        if FLOAT not in left | right | slot and op != "/":
+        if FLOAT not in left | right | slot and (op != "/" or not u.python):
             s.target = self._place(t, scope)
             s.value = self.expr(s.value, scope)[0]
             return s
@@ -556,6 +563,11 @@ class Rewrite:
         if rep(types) != RAW:
             _refuse(f"`{_spell(s.iterable)}` may be a float, and it is iterated")
         after = []
+        # The emitters count in the loop's own variable, and Python does not.
+        self.rebound = {
+            n for b in u._own(s.body) if isinstance(b, (
+                F.AssignStmt, F.AugAssignStmt)) for n in u._target_names(
+                    b.target)}
         tree = M.for_target_tree(s.target) if isinstance(s.target, str) else None
         if tree is not None:
             new = self._tree(tree, u._elements(held), scope, after, s)
@@ -578,7 +590,7 @@ class Rewrite:
                         f"lowering for that")
             return tree
         slot = u.slot(u._key(tree, scope))
-        if rep(slot) == rep(types):
+        if rep(slot) == rep(types) and tree not in self.rebound:
             return tree
         name = self.spare(at)
         after.append(_at(at, F.AssignStmt, target=_at(
@@ -919,9 +931,10 @@ class Rewrite:
         if isinstance(node, F.MemberExpr):
             held = u.of(node.obj)
             node.obj = self.object(node.obj, scope)
-            if any(isinstance(a, tuple) and a[0] == "ext"
-                   and (a[1], node.member) in u.either_fields for a in held):
-                return self.num("of_either", node, node), types
+            ext = [a[1] for a in held if isinstance(a, tuple) and a[0] == "ext"]
+            if ext and node.member in u.either_fields:
+                return self._handed(node, _abi_of(u.foreign[ext[0]]).fields.get(
+                    node.member, _T)), types
             return node, types
         if type(node).__name__ in ("YieldExpr", "YieldStmt", "YieldFromExpr"):
             for name in M._node_field_names(node):
@@ -1277,6 +1290,10 @@ class Rewrite:
             return self._operator(node, types, scope)
         if op in ("in", "not in"):
             return self._contains(node, scope), _I
+        if op == "/" and not (u.python or FLOAT in of_left | of_right):
+            node.left = self.expr(node.left, scope)[0]
+            node.right = self.expr(node.right, scope)[0]
+            return node, types
         if op == "/":
             self._can_divide(node, of_left - _N, of_right - _N)
             folded = self._quotient(node)
@@ -1571,25 +1588,41 @@ class Rewrite:
         node.args = args
         node.kwargs = [(k, one(v, k)) for k, v in node.kwargs]
         if id(node) in u.either:
-            if FLOAT in abi.result(fn)[0] or not abi.known(fn):
-                return node, types
-            return self.num("of_either", node, node), types
+            return self._handed(node, abi.result(fn)[0]), types
         if rep(types) == TAGGED and abi.known(fn) and not abi.strict:
             return self.num("of_float_or_none", node, self.num(
                 "word", node, node)), types
         return node, types
 
+    @staticmethod
+    def _unseen(node, fields, abi):
+        for name in fields:
+            if ("attr", name) in abi.shown:
+                _refuse(f"`{_spell(node)}` may be a float, and `.{name}` is "
+                        f"printed or asked its type by a library that was "
+                        f"compiled to take integers")
+
+    def _handed(self, node, held):
+        """A word of another unit made of an integer that was a float here."""
+        kind = rep(frozenset(a for a in held if isinstance(a, str)))
+        if kind == DOUBLE:
+            return node
+        return self.num("of_either" if kind == RAW else "either", node, node)
+
     def _foreign_object(self, node, made, types, scope):
         """A construction of another unit's class, whose stores are made here."""
         u = self.unit
         st = u.foreign[made]
-        fields = _abi_of(st).fields if u._maker(st) is None else {}
-        plan = {id(v): (p, v) for p, _f, v in u.given(
+        abi = _abi_of(st)
+        fields = abi.fields if u._maker(st) is None else {}
+        plan = {id(v): (p, f) for p, f, v in u.given(
             made, node.args, node.kwargs)}
 
         def one(arg):
-            param = plan.get(id(arg), (None,))[0]
+            param, into = plan.get(id(arg), (None, ()))
             new, held = self.expr(arg, scope)
+            if rep(held) != RAW and param not in fields:
+                self._unseen(arg, into, abi)
             if u.holds_floats(held):
                 _refuse(f"`{_spell(node)}`: `{_spell(arg)}` is a container of "
                         f"floats, and `{made}` was compiled to take integers")
@@ -1660,13 +1693,14 @@ class Rewrite:
         u, args = self.unit, node.args
         held = [scalars(u.of(a)) for a in args]
         kinds = [rep(t) for t in held]
-        if name in ("int", "float", "Float64", "bool") and len(args) == 1:
+        if name in ("int", "Int", "float", "Float64", "bool", "Bool") \
+                and len(args) == 1:
             new = self.expr(args[0], scope)[0]
-            if name == "bool" and kinds[0] != RAW:
+            if name in ("bool", "Bool") and kinds[0] != RAW:
                 return self.num("truth", node, new), _I
             if kinds[0] == TAGGED:
-                return self.num("to_int" if name == "int" else "to_float", node,
-                                new), types
+                return self.num("to_int" if name in ("int", "Int") else
+                                "to_float", node, new), types
             node.args = [new]
             return node, types
         if name in ("min", "max") and len(args) > 1 and rep(types) != RAW:
