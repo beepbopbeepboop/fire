@@ -1987,8 +1987,7 @@ int main(int c, char **v) {
         symbol = manifest_exports(out)["Box1___init__"]["symbol"]
         exe = os.path.join(tmpdir, f"wholebox.{arch}")
         subprocess.run(["clang", "-arch", arch, "-o", exe, harness], check=True)
-        run = subprocess.run([exe, out, symbol], capture_output=True, text=True,
-                             timeout=60)
+        run = run_captured([exe, out, symbol])
         check((run.returncode, run.stdout) == (0, "1 11 22 -1\n"),
               f"{arch}: exit {run.returncode}, {run.stdout!r}, "
               f"{run.stderr[-200:]!r}")
