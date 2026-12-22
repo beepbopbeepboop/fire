@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part4 (part1 closed a20n433 8bf0e85cf; part3 closed a20n443 0fc68eebc)
+SPLIT: GIR_selfhost_worklist-part2-part4 (part1 closed a20n433 8bf0e85cf; part2 closed 2026-12-22, acceptance test PASS on the flipped tree; part3 closed a20n443 0fc68eebc)
 
 # GIR self-host worklist part 2: funcs/28 "object is not subscriptable" in lower_call_args
 
@@ -3544,7 +3544,7 @@ Branch `work/a20n608-gir-selfhost-worklist-part2`, at worktree
 HEAD `e93866be2` (`git rev-list --left-right --count
 HEAD...master` = 0/2 at census: master moved 2 doc-only
 a20n605 part4 commits to `d4153f7c2`, touching only
-`GIR_selfhost_worklist-part4.md` — no compiler file and no
+`the container-repr worklist doc (deleted, closed 2026-12-22)` — no compiler file and no
 part2 descendant). No production code touched this round.
 
 ### Binary-wall ancestry (checked FIRST, on master; successor lane read-only git only)
@@ -4043,7 +4043,7 @@ Branch `work/a20n625-gir-selfhost-worklist-part2`, at worktree
 HEAD `14e33e076` (`git rev-list --left-right --count HEAD...master`
 = 0/2 at census: master moved 2 doc-only a20n623 part4 commits
 to `efe31c446`, touching only
-`bugs/focus/GIR_selfhost_worklist-part4.md`, no compiler file
+`the container-repr worklist doc (deleted, closed 2026-12-22)`, no compiler file
 and no part2 descendant; present/absent verified identical on
 HEAD and master by `git cat-file -e`). No production code touched
 this round.

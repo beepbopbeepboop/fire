@@ -12,7 +12,7 @@ a `**dict` spread is bound by parameter NAME in `_try_lower_call_with_dict_sprea
 
 The `*` arms are separate parts and must not be touched here:
 the unknown-arity `*x` arm (closed by cc5128556/80affbe4d),
-`GIR_selfhost_worklist-part2-part2.md` (list-literal spreads, `emit_calls.py:13184-13193`), and
+`the list-literal-spread worklist doc (deleted, closed 2026-12-22)` (list-literal spreads, `emit_calls.py:13184-13193`), and
 the tuple-slot spreads (part 3, closed by probe-identical on a
 from-tree binary; its pin test `test_gir_selfhost_worklist_part2_part3.py`
 stays).
@@ -946,7 +946,7 @@ Exact closing sequence (re-check ancestry first):
    6/6, compiler 49/49, self-hosted six shapes `identical`
    rc=0). Only then DELETE this doc in the same commit, fix the
    then-live citers (at this writing: `bugs/hard/README.md:44`,
-   `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17`;
+   `the list-literal-spread worklist doc (deleted, closed 2026-12-22)`;
    part4-part3's citations go with step 4 — re-check existence
    then; no `tools/suite.py` registration names this doc,
    checked this round), and run
@@ -1001,7 +1001,7 @@ the build decision, and any binary would meet the load abort.
 - Citers re-verified (brief said README:44 -> ~41 and
   part2-part2 :15/949): `bugs/hard/README.md:42` is this doc's
   row (part4-part3 row is :41, same on HEAD and master);
-  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites this
+  `the list-literal-spread worklist doc (deleted, closed 2026-12-22)` cites this
   doc (its closing sequence near :950 still cites the stale
   `...-part2-part4.md:15` / `README:41` numbers — drift recorded,
   not edited here). No `tools/suite.py` registration names this
@@ -1057,7 +1057,7 @@ test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference 6/6,
 compiler 49/49, self-hosted six shapes `identical` rc=0). Only
 then DELETE this doc in the same commit, fix the then-live
 citers (at this writing `bugs/hard/README.md:42`,
-`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` — re-check
+`the list-literal-spread worklist doc (deleted, closed 2026-12-22)` — re-check
 then), and run `python3 tools/dangling_doc_refs.py --ratchet`
 to zero-NEW.
 
@@ -1110,7 +1110,7 @@ the build decision.
 - Citers re-verified (brief said README:41-ish and
   part2-part2 :15/949): `bugs/hard/README.md:41` is the
   part4-part3 row and `:42` is this umbrella's row;
-  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  `the list-literal-spread worklist doc (deleted, closed 2026-12-22)` cites
   this doc (its closing sequence near :949 still cites the
   stale `...-part2-part4.md:15` / `README:41` numbers — drift
   recorded, not edited here). No `tools/suite.py` registration
@@ -1159,7 +1159,7 @@ test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference 6/6,
 compiler 49/49, self-hosted six shapes `identical` rc=0). Only
 then DELETE this doc in the same commit, fix the then-live
 citers (at this writing `bugs/hard/README.md:42`,
-`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` — re-check
+`the list-literal-spread worklist doc (deleted, closed 2026-12-22)` — re-check
 then), and run `python3 tools/dangling_doc_refs.py --ratchet`
 to zero-NEW.
 
@@ -1188,7 +1188,7 @@ the final Status below supersedes the build decision.
   part4-part3 regardless of this lane's reference results.
 - Citers re-verified: `bugs/hard/README.md:41` (part4-part3
   row) and `:42` (this umbrella's row);
-  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  `the list-literal-spread worklist doc (deleted, closed 2026-12-22)` cites
   this doc. No `tools/suite.py` registration names this doc
   or its test (grep count 0 this round).
 - Ratchet before this edit: `python3
@@ -1336,7 +1336,7 @@ test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference
 6/6, compiler 49/49, self-hosted six shapes `identical`
 rc=0). Only then DELETE this doc in the same commit, fix the
 then-live citers (at this writing `bugs/hard/README.md:42`,
-`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` —
+`the list-literal-spread worklist doc (deleted, closed 2026-12-22)` —
 re-check then), and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
 Disposition: **doc STAYS; citers untouched.**
@@ -1371,7 +1371,7 @@ the final Status below supersedes the build decision.
   `_part2_part2.py` present).
 - Citers re-verified: `bugs/hard/README.md:41` (part4-part3
   row) and `:42` (this umbrella's row);
-  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  `the list-literal-spread worklist doc (deleted, closed 2026-12-22)` cites
   this doc. No `tools/suite.py` registration names this doc
   or its test (grep count 0 this round).
 - Ratchet before this edit: `python3
@@ -1527,7 +1527,7 @@ test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference
 6/6, compiler 49/49, self-hosted six shapes `identical`
 rc=0). Only then DELETE this doc in the same commit, fix the
 then-live citers (at this writing `bugs/hard/README.md:42`,
-`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` —
+`the list-literal-spread worklist doc (deleted, closed 2026-12-22)` —
 re-check then), and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
 Disposition: **doc STAYS; citers untouched.**
@@ -1565,7 +1565,7 @@ the final Status below supersedes the build decision.
   `_part2_part2.py` present).
 - Citers re-verified: `bugs/hard/README.md:41` (part4-part3
   row) and `:42` (this umbrella's row);
-  `bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` cites
+  `the list-literal-spread worklist doc (deleted, closed 2026-12-22)` cites
   this doc. No `tools/suite.py` registration names this doc
   or its test (grep count 0 this round).
 - Ratchet before this edit: `python3
@@ -1592,7 +1592,7 @@ processes never touched, waited on, killed, or built from):**
   registrations-fix commit exists on that branch tip.
 - NEW from-tree build wall stands at HEAD since
   `7489e4820`, measured identically by n683/n685 (verbatim
-  in `GIR_selfhost_worklist-part4.md:5093-5103`, a20n685's
+  in `the container-repr worklist doc (deleted, closed 2026-12-22)`, a20n685's
   sole gb30 build RED exit 1 peak 17.0 GB): conflicting
   types for `mojo_middle_coro__ParamFlow_use_ok` x2
   (definitions at `loops_shared.py:801` / `coro.py:1971`
@@ -1672,7 +1672,7 @@ touches since `7489e4820` are the discriminated zip commits
 above, leaving the loci unchanged). A build from this tree
 would exit 1 on the same 11 gcc errors a20n685 measured
 (sole gb30 at `658b42fd0` RED exit 1, peak 17.0 GB, no
-binary; `GIR_selfhost_worklist-part4.md:5093-5103`:
+binary; `the container-repr worklist doc (deleted, closed 2026-12-22)`:
 `ParamFlow_use_ok` conflicting types x2 vs the
 `gimple_codegen.py:315` stub + `Interpreter_invoke` /
 `_bind_bracket_comptime` pointer-from-integer x9) and
@@ -1705,7 +1705,7 @@ test_gir_selfhost_worklist_part2_part4.py` exit 0 (reference
 6/6, compiler 49/49, self-hosted six shapes `identical`
 rc=0). Only then DELETE this doc in the same commit, fix the
 then-live citers (at this writing `bugs/hard/README.md:42`,
-`bugs/focus/GIR_selfhost_worklist-part2-part2.md:17` —
+`the list-literal-spread worklist doc (deleted, closed 2026-12-22)` —
 re-check then), and run
 `python3 tools/dangling_doc_refs.py --ratchet` to zero-NEW.
 Disposition: **doc STAYS; citers untouched.**
