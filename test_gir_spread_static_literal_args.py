@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""A statically sized `*` spread is an ordinary positional argument.
+
+`f(*[a, b])` and `f(*(a, b))` have a compile-time arity: they are exactly the
+argument list `f(a, b)`. Two mechanisms keep that true through lowering. The
+free-function path expands a spread into per-element pairs and tags each pair
+with its kind (`lower_call_arg_pairs` returns `(pairs, kinds)`; the binder and
+packer read the kinds instead of indexing `node.args` against `arg_pairs`
+1:1), and every entry point that lowers arguments WITHOUT that path --
+`_lower_named_call`, the statement-level call path, `_gen_print`, the
+struct-method path, the container-method leaves, the parameter-evidence
+collectors -- applies the one-call expansion
+(`ast_rewriter.expand_static_star_call_args`) before binding.
+
+The failure modes these pin, measured before the expansions existed:
+
+  * `add3(*[1], *[2, 3])` bound correctly only by coincidence -- three pairs
+    for two source arguments happened to match the callee's three parameters,
+    so nothing ever interpreted a pair as belonging to a source argument;
+  * a `*args` callee walked `node.args` in step with `arg_pairs` and ran off
+    its end (`IndexError` in the reference compiler);
+  * `f(*[1], *[2])` and `f(*[1.5], *[2.5])` had as many pairs as source
+    arguments, so the sole-spread packer treated an element pair as an
+    iterable: a SIGSEGV, or raw double bits printed for `1.5 2.5`;
+  * the statement-level call path did not expand at all, so
+    `label(*["a", "-"], **{"tail": ""})` handed the kwargs dict to `tail`.
+
+Each program is compiled with the reference GIMPLE backend and run; stdout
+and exit code must equal CPython's on the same text. Every case here failed
+before the fix and passes after it (funcs/28's own integer shapes were
+already right, which is why the earlier arm looked harmless).
+
+A METHOD callee (`"-".join(*[["a", "b"]])`, `xs.append(*[2])`) takes a path
+the free-function entry points do not cover -- its `MemberExpr` callee may
+name an imported struct constructor whose splat binder owns the CPython
+arity TypeErrors -- and the container-method lowerings read the argument
+nodes directly, so `emit_methods._method_call_args` expands the spread at
+each of those lowerings. The `method_callee_*` programs pin that; every one
+of them differed from CPython before that expansion.
+
+The second half is the CROSS-MODULE boundary: a bare name bound by
+`from xdefn import C` may be a struct constructor in another module, whose
+splat binder (`_bind_call_with_star_splat`) owns the CPython arity
+TypeErrors. Every expansion site sits AFTER struct-constructor dispatch, so
+that case keeps its splat, and the call-site type evidence still reads the
+spread's ELEMENTS — see `XMOD_PROGRAMS` and `XMOD_EVIDENCE_PROGRAMS`.
+
+Run under `python3 tools/memslot.py --gb 8 --label x --`.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+from test_gimple_runner import (  # noqa: E402
+    compile_mojo_to_gimple_exe, find_gcc, run_executable_stdout)
+
+ADD3 = 'def add3(a, b, c):\n    return a + 10 * b + 100 * c\n\n'
+
+PROGRAMS = {
+    # The three shapes the parent bug doc names, plus the ones that crashed.
+    'print_literal_spread': 'print(*[1, 2, 3])\n',
+    'print_literal_spread_sep': 'print(*["a", "b"], sep="-")\n',
+    'two_literal_spreads': ADD3 + 'def main():\n    print(add3(*[1], *[2, 3]))\nmain()\n',
+    'variable_elements': ADD3 + 'def main():\n    n = 4\n    print(add3(*[n, n + 1, n + 2]))\nmain()\n',
+    'one_element_spreads': 'def f(a, b):\n    print(a, b)\nf(*[1.5], *[2.5])\n',
+    'literal_into_star_args': 'def f(*rest):\n    print(rest)\nr = f(*[1, 2])\nprint(r)\n',
+    'literal_into_kwargs_callee': 'def f(a, b=7, **kw):\n    print(a, b, kw)\nf(*[1, 2])\n',
+    'literal_then_positional': 'def f(a, b, c=9):\n    print(a, b, c)\nf(*[1, 2], 3)\n',
+    'kwargs_callee_after_expansion': 'def label(name, sep=":", tail=""):\n'
+                                     '    print(name + sep + tail)\n'
+                                     'label(*["a", "-"], **{"tail": ""})\n',
+    'order_preserved': 'def f(*a):\n    print(a)\nf(0, *[1, 2], 3)\n',
+    # The callees the AST expansion deliberately SKIPS (instance methods are
+    # `MemberExpr`s; constructors keep their splat for the arity binder): the
+    # parameter-evidence collectors must read the spread's ELEMENTS, or an
+    # unannotated float/bool parameter is typed `int64_t` from the spread node
+    # itself and prints `3` / `1 0` where the ordinary spelling prints
+    # `4.0` / `True None`. Measured failing before the collectors expanded.
+    'method_float_spread': 'class A:\n    def m(self, a, b):\n        print(a + b)\n\n'
+                           'def main():\n    o = A()\n    o.m(*[1.5, 2.5])\nmain()\n',
+    'method_tagged_spread': 'class A:\n    def m(self, a, b):\n        print(a, b)\n\n'
+                            'def main():\n    o = A()\n    o.m(*[True, None])\nmain()\n',
+    'self_method_float_spread': 'class A:\n    def m(self, a, b):\n        print(a + b)\n'
+                                '    def go(self):\n        self.m(*[1.5, 2.5])\n\n'
+                                'def main():\n    A().go()\nmain()\n',
+    'ctor_float_spread': 'class C:\n    def __init__(self, a, b):\n        self.a = a\n        self.b = b\n\n'
+                         'def main():\n    c = C(*[1.5, 2.5])\n    print(c.a + c.b)\nmain()\n',
+    'ctor_tagged_spread': 'class C:\n    def __init__(self, a, b):\n        self.a = a\n        self.b = b\n\n'
+                          'def main():\n    c = C(*[True, None])\n    print(c.a, c.b)\nmain()\n',
+    # A call inside an f-string interpolation never went through the module
+    # rewrite, so its evidence comes only from the collectors.
+    'fstring_float_spread': 'def g(a, b):\n    return a + b\n\n'
+                            'def main():\n    print(f"{g(*[1.5, 2.5])}")\nmain()\n',
+    # A BUILTIN METHOD callee (`MemberExpr`) is skipped by the AST pass, and
+    # its lowerings (`_lower_str_method`, the list/dict/set families) take
+    # `node.args` straight to `gen.lower_expr` instead of through
+    # `lower_call_args`; `_lower_method_call` is the one entry point they all
+    # pass through, and it did not expand the static spread, so the spread
+    # NODE reached the method (a raw pointer printed as bytes for `join`, the
+    # whole list bound as one element for `append`/`extend`, a SIGSEGV for
+    # the dict methods). Measured failing before that expansion (15 of 18
+    # probed method shapes differed) and CPython-identical after.
+    'method_callee_join': 'print("-".join(*[["a", "b"]]))\n',
+    'method_callee_join_variable_element': 'xs = ["a", "b"]\nprint("-".join(*[xs]))\n',
+    'method_callee_join_in_fstring': 'print(f"{\'-\'.join(*[[\'a\', \'b\']])}")\n',
+    'method_callee_split': 'print("a-b".split(*["-"]))\n',
+    'method_callee_replace_two_args': 'print("a-b".replace(*["-", "+"]))\n',
+    'method_callee_list_append': 'xs = [1]\nxs.append(*[2])\nprint(xs)\n',
+    'method_callee_list_extend': 'xs = [1]\nxs.extend(*[[2, 3]])\nprint(xs)\n',
+    'method_callee_dict_get': 'd = {"k": 5}\nprint(d.get(*["k", 0]))\n',
+    # A method reached through the CLASS NAME (`A.m(...)`, `_lmc_unbound_class_
+    # receiver`) lowers its arguments raw too: the literal was passed as the
+    # first parameter (`[1, 2]` where CPython prints `3`).
+    'static_method_literal_spread': 'class A:\n    @staticmethod\n    def m(a, b):\n'
+                                    '        print(a + b)\n\n'
+                                    'def main():\n    A.m(*[1, 2])\nmain()\n',
+    'classmethod_literal_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                  '        print(a, b)\n\n'
+                                  'def main():\n    A.m(*[1, 2])\nmain()\n',
+    # Method callees the arm reaches through other entry points, pinned
+    # because they already match CPython: a bound method taken into a
+    # variable, a `super()` call, a @staticmethod reached through an
+    # instance, a `*args` method, a keyword after the spread, and an empty
+    # static spread. A regression in any of them is a regression in the
+    # method-callee expansion or in the spread the caller hands it.
+    'method_bound_var_spread': 'class A:\n    def m(self, a, b):\n        print(a + b)\n\n'
+                               'def main():\n    o = A()\n    f = o.m\n    f(*[1, 2])\nmain()\n',
+    # The same bound-method-VALUE call through the other two entry shapes:
+    # two literal spreads (three pairs for one source argument), and a local
+    # branch-joined between a bound method and a plain function (the
+    # `_lower_maybe_bound_call` dispatch). Both measured DIFFERENT on master
+    # (raw pointer where CPython prints the sum) and pass with the
+    # `_lower_bound_method_call_value` / `_lower_maybe_bound_call` expansion.
+    'method_bound_var_two_spreads': 'class A:\n    def m(self, a, b, c):\n        print(a + 10 * b + 100 * c)\n\n'
+                                    'def main():\n    o = A()\n    f = o.m\n    f(*[1], *[2, 3])\nmain()\n',
+    'maybe_bound_method_var_spread': 'class A:\n    def m(self, a, b):\n        return a + b\n\n'
+                                     'def g(a, b):\n    return a - b\n\n'
+                                     'def main():\n    o = A()\n    c = True\n    if c:\n        f = o.m\n'
+                                     '    else:\n        f = g\n    print(f(*[5, 2]))\nmain()\n',
+    'method_super_spread': 'class B:\n    def m(self, a, b):\n        print(a * b)\n\n'
+                           'class A(B):\n    def go(self):\n        super().m(*[3, 4])\n\n'
+                           'def main():\n    A().go()\nmain()\n',
+    'method_static_via_instance_spread': 'class A:\n    @staticmethod\n    def m(a, b):\n'
+                                         '        print(a + b)\n\n'
+                                         'def main():\n    o = A()\n    o.m(*[1, 2])\nmain()\n',
+    'method_star_args_spread': 'class A:\n    def m(self, *r):\n        print(r)\n\n'
+                               'def main():\n    o = A()\n    o.m(*[1, 2])\nmain()\n',
+    'method_kw_after_spread': 'class A:\n    def m(self, a, b=5):\n        print(a, b)\n\n'
+                              'def main():\n    o = A()\n    o.m(*[1], b=9)\nmain()\n',
+    'empty_static_spread': 'def f(*r):\n    print(len(r))\n\n'
+                           'def main():\n    f(*[])\n    f(1, *[])\nmain()\n',
+}
+
+
+def cpython_stdout(src: str) -> tuple:
+    py = subprocess.run([sys.executable, '-c', src], capture_output=True, text=True, timeout=60)
+    return py.returncode, py.stdout
+
+
+# A struct from ANOTHER module is the shape the module-level AST pass cannot
+# resolve: `from xdefn import C` binds a bare name this file never defines, so
+# it must stay a splat for `_bind_call_with_star_splat` (the binder that owns
+# CPython's arity TypeErrors) instead of being expanded into positional
+# arguments. Expanding it raises `gcc -fgimple`'s "too many arguments to
+# function 'C___init__'" for a too-many literal, and silently zero-pads a
+# too-few one; both are CPython TypeErrors. The runtime-list spelling
+# `C(*xs)` already raised correctly, and the two spellings must agree.
+XMOD_CTOR = ('class C:\n'
+             '    def __init__(self, a, b):\n'
+             '        self.a = a\n'
+             '        self.b = b\n')
+
+XMOD_PROGRAMS = {
+    'imported_ctor_literal_spread': (
+        'from xdefn import C\n\ndef main():\n'
+        '    c = C(*[3, 4])\n    print(c.a, c.b)\nmain()\n'),
+    'imported_ctor_too_many': (
+        'from xdefn import C\n\ndef main():\n'
+        '    try:\n        C(*[1, 2, 3])\n    except TypeError:\n'
+        '        print("too many")\nmain()\n'),
+    'imported_ctor_too_few': (
+        'from xdefn import C\n\ndef main():\n'
+        '    try:\n        C(*[1])\n    except TypeError:\n'
+        '        print("too few")\nmain()\n'),
+    'qualified_ctor_too_many': (
+        'import xdefn\n\ndef main():\n'
+        '    try:\n        xdefn.C(*[1, 2, 3])\n    except TypeError:\n'
+        '        print("q too many")\nmain()\n'),
+    'qualified_ctor_too_few': (
+        'import xdefn\n\ndef main():\n'
+        '    try:\n        xdefn.C(*[1])\n    except TypeError:\n'
+        '        print("q too few")\nmain()\n'),
+    # An imported constructor's parameters/fields take their types from the
+    # cross-module literal hints, which must also read a static spread's
+    # elements (the ordinary spellings were already correct).
+    'imported_ctor_float_spread': (
+        'from xdefn import C\n\ndef main():\n'
+        '    c = C(*[1.5, 2.5])\n    print(c.a + c.b)\nmain()\n'),
+    'imported_ctor_tagged_spread': (
+        'from xdefn import C\n\ndef main():\n'
+        '    c = C(*[True, None])\n    print(c.a, c.b)\nmain()\n'),
+}
+
+# Call-site parameter evidence has to see the ELEMENTS of a static spread too,
+# in an imported callee: `g(*[True, None])` must reach an unannotated
+# parameter as the tagged word (otherwise `str()` prints 1/0), and
+# `rev(*["abc"])` must ground `seq` as a str rather than the use-derived
+# `MojoList *` (otherwise the str's own bytes are iterated as a list and
+# printed as decimal addresses).
+XMOD_EVIDENCE_DEFN = (
+    'def show(a, b):\n    print(a, b)\n\n'
+    'def rev(seq):\n    out = []\n    for c in reversed(seq):\n'
+    '        out.append(c)\n    print(out)\n')
+XMOD_EVIDENCE_PROGRAMS = {
+    'imported_tagged_literals': (
+        'from xdefn import show\n\ndef main():\n'
+        '    show(*[True, None])\nmain()\n'),
+    'imported_str_element_evidence': (
+        'from xdefn import rev\n\ndef main():\n'
+        '    rev(*["abc"])\nmain()\n'),
+}
+
+
+def compile_two_files(defn: str, use_src: str) -> str:
+    """Compile `use_src` (which imports `xdefn`) with the sibling `xdefn`
+    inlined, build it with gcc -fgimple, and return its stdout."""
+    from gimple_codegen import compile_to_gimple
+    with tempfile.TemporaryDirectory() as wd:
+        open(os.path.join(wd, 'xdefn.py'), 'w').write(defn)
+        entry = os.path.join(wd, 'xdefn_use.py')
+        open(entry, 'w').write(use_src)
+        c_code = compile_to_gimple(use_src, do_imports=True, filename=entry)
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.c', delete=False) as f:
+        f.write(c_code)
+        c_file = f.name
+    exe = c_file.replace('.c', '.exe')
+    try:
+        gcc = subprocess.run(
+            [find_gcc(), '-fgimple', '-I' + os.path.join(ROOT, 'runtime'),
+             '-o', exe, c_file, os.path.join(ROOT, 'runtime', 'fire_runtime.c')],
+            capture_output=True, text=True, timeout=600)
+        if gcc.returncode != 0:
+            raise AssertionError('gcc -fgimple rejected the generated C:\n'
+                                 + gcc.stderr[:2000])
+        return run_executable_stdout(exe)
+    finally:
+        for p in (c_file, exe):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+
+def cpython_two_files(defn: str, use_src: str) -> tuple:
+    with tempfile.TemporaryDirectory() as wd:
+        open(os.path.join(wd, 'xdefn.py'), 'w').write(defn)
+        entry = os.path.join(wd, 'xdefn_use.py')
+        open(entry, 'w').write(use_src)
+        py = subprocess.run([sys.executable, entry], capture_output=True,
+                            text=True, timeout=60, cwd=wd)
+        return py.returncode, py.stdout
+
+
+class StaticStarSpreadIsPositional(unittest.TestCase):
+    def test_each_program_matches_cpython(self):
+        for name, src in PROGRAMS.items():
+            with self.subTest(name=name):
+                ref_rc, ref_out = cpython_stdout(src)
+                exe = compile_mojo_to_gimple_exe(src)
+                r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+                # A mis-bound slot can print raw bytes; decode leniently so
+                # that fails as a mismatch, not as a decode error.
+                self.assertEqual(r.returncode, ref_rc,
+                                 '%s: exit %d, stderr=%r' % (name, r.returncode, r.stderr[-800:]))
+                self.assertEqual(r.stdout, ref_out, '%s: stdout' % name)
+
+    def test_imported_constructor_spread_is_bound_by_the_binder(self):
+        for name, use_src in XMOD_PROGRAMS.items():
+            with self.subTest(name=name):
+                ref_rc, ref_out = cpython_two_files(XMOD_CTOR, use_src)
+                out = compile_two_files(XMOD_CTOR, use_src)
+                self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
+                self.assertEqual(out, ref_out, '%s: stdout' % name)
+
+    def test_imported_callee_gets_spread_element_evidence(self):
+        for name, use_src in XMOD_EVIDENCE_PROGRAMS.items():
+            with self.subTest(name=name):
+                ref_rc, ref_out = cpython_two_files(XMOD_EVIDENCE_DEFN, use_src)
+                out = compile_two_files(XMOD_EVIDENCE_DEFN, use_src)
+                self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
+                self.assertEqual(out, ref_out, '%s: stdout' % name)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

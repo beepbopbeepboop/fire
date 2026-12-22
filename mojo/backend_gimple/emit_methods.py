@@ -77,7 +77,7 @@ from mojo.middle.types import (
     # one name, one return type.
     _struct_value_codes, _struct_slot_kinds, _struct_elem_ctype,
 )
-from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names
+from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names, expand_static_star_call_args
 from mojo.middle.methods_shared import poly_dispatch_plan
 from mojo.middle.methods_shared import *  # noqa: F401,F403
 from mojo.middle.methods_shared import (
@@ -10014,6 +10014,7 @@ def _gmm_dict_items_arm(gen, ov: str) -> tuple:
 
 def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = None) -> tuple:
     """Lower MojoDict * method calls."""
+    args = expand_static_star_call_args(args)
     if method == 'keys':
         t = gen._rt_call('MojoList *', 'mojo_dict_keys', [ov])
         # The list holds key OBJECTS (see the runtime's `mojo_dict_keys`), so
@@ -10227,6 +10228,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
     """Lower MojoList * method calls. `recv_global` is the module-global name
     the receiver reads, when it is one (see `_module_global_list_receiver`);
     every append arm's refinement goes through `_refine_list_elem` with it."""
+    args = expand_static_star_call_args(args)
     # list.insert(i, v) (BUG-2026-023 residual, box.3d/game's
     # FileSystem.current_dir_path): previously UNHANDLED — the unknown-method
     # fallback silently dropped the whole call, so `path_parts.insert(0,
@@ -10913,6 +10915,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
 
 def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
     """Lower MojoSet * method calls."""
+    args = expand_static_star_call_args(args)
     if method == 'update' and args:
         other_type, other_val = gen.lower_expr(args[0])
         if gimple_ctypes.TypeLattice.is_set(other_type):
@@ -11681,6 +11684,7 @@ def _str_sep_arg(gen, sep_type: str, sep_val: str, sep_node) -> tuple:
 
 def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower char * string method calls."""
+    args = expand_static_star_call_args(args)
     # Lower each argument exactly once. Calling self.lower_expr(a) twice
     # per argument (once for [0], once for [1]) used to re-run codegen for
     # the SAME subexpression, emitting it twice into the function body —
@@ -12353,6 +12357,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
     """Lower `MojoBytes *` method calls (mirrors _lower_str_method, but
     bytes-typed: .decode/.hex return char*, everything else returns bytes,
     split-family returns list-of-bytes)."""
+    args = expand_static_star_call_args(args)
     arg_pairs = [gen.lower_expr(a) for a in args]
 
     if method == '__len__':
@@ -12784,6 +12789,7 @@ def _memoryview_attr_value(gen, mv: str, method: str):
 
 def _lower_memoryview_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower `MojoMemoryView *` method calls (1-D byte view)."""
+    args = expand_static_star_call_args(args)
     arg_pairs = [gen.lower_expr(a) for a in args]
     if method == '__len__':
         return 'int64_t', gen._call_expr('int64_t', 'mojo_memoryview_len',
