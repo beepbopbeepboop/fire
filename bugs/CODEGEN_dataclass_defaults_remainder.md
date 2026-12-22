@@ -22,6 +22,7 @@ All classes below are `@dataclass class D:` with `x: int` first, unless they say
 | 9 | `import helper` / `helper.D(1)` | works | `NotImplementedError: helper.D: module 'helper' is not compiled into this binary` | per file |
 | 10 | class in another file, `print(D(1))`, `D(1) == D(1)` | fields, `True` | `<main.D object>`, `False` | per file |
 | 11 | class in another file, `v = d.y` is None passed to an imported function that asks `v is None` | `True` | `False` | per file |
+| 12 | `N = [0]`, `def mk(): N[0] += 1; return 40 + N[0]`, `Y = mk()`, `print(Y)` (no dataclass needed) | `41` | `40` | all |
 
 ## Causes and next steps
 
@@ -40,3 +41,5 @@ All classes below are `@dataclass class D:` with `x: int` first, unless they say
 - 9: the module-marker constructor path looks for `D.__init__`, and a dataclass has none.
 - 10: the importer has no synthesised `__repr__`/`__eq__` of the class.
 - 11: the parameter's None is the box in the caller and the word 0 in the callee.
+- 12: `return 40 + N[0]` reads the element as it was before `N[0] += 1`; the cause is not looked
+  into. It is here because `y: int = mk()` shows it.
