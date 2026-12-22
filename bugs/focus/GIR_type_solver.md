@@ -1559,9 +1559,11 @@ The `gir-r6` branch holds the flip and the `scope_index` fix; merge it only when
   5. Lifted-closure memo `gen._lifted_param_memo`; closure bisect counts `# ERROR:` refused units (gcc `-fsyntax-only` is blind to them).
 - **Detector for this class.** `grep -c '= Solution_knows (' <build>/work/.fire.build/fire.ci` must be 0; and
   `grep 'unavailable in compiled mode' fire.ci | grep Solution` must be empty.
-- **Remaining before this doc is deleted:** `bootstrap-verify` / `make gate` on the default-ON tree (owner's call); remove the
-  ~128 `# TEMP-TRACE` lines (T1-T13) with a rebuild+probe proving no change; delete the redundant `29b3a817b` preamble hack in
-  `module_gen` (`use_ok`); fold the quirks above into `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`.
+- **Landed since (same day, each proven by a fleet build+probe at 312/0/2):** the TEMP-TRACE lines are stripped (`tools/strip_temp_trace.py`;
+  the first strip regressed to 266/46 until `annotated_return_ctype`'s `fn_node` was annotated `FunctionDef`); the redundant `29b3a817b`
+  `use_ok` hack is removed (the `emit_funcs` every-param override and the `module_gen` preamble lines); the quirks are in
+  `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`.
+- **Remaining before this doc is deleted:** `bootstrap-verify` / `make gate` on the default-ON tree (owner's call, per CLAUDE.md).
 
 ### 2026-12-22 (TEMP-TRACE strip regresses the fleet: a latent layout-dependent miscompile)
 
