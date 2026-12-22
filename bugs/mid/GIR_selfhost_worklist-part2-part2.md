@@ -115,11 +115,12 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 `bugs/CODEGEN_bound_method_value_ignores_kwargs.md`,
-the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"), `CODEGEN_closure_float_param_evidence.md`,
+the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"),
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
 `CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
-Check each against master before working it.
+Check each against master before working it. (`CODEGEN_closure_float_param_evidence` was
+carried here too; it is FIXED as of 2026-12-22 and its doc is deleted.)
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
 method-leaf change is in `mojo/backend_gimple`, so the compiled path needs the stdlib compile).
@@ -293,9 +294,12 @@ a later change to the method-callee expansion cannot silently break them.
 Two shapes DIFFER, and both differ with the ORDINARY spelling too, so they are not this arm.
 Filed, not fixed:
 
-- `bugs/CODEGEN_closure_float_param_evidence.md`: an unannotated parameter of a def NESTED in a
-  function takes `int64_t` and truncates a float argument (`g(1.5, 2.5)` prints `3`, CPython
-  `4.0`); the spread spelling is the same.
+- the nested-def parameter bug (CODEGEN_closure_float_param_evidence — FIXED 2026-12-22,
+  doc deleted with its fix; float half 86d6c0eca, tagged half 776b525a7): an unannotated
+  parameter of a def NESTED in a function took `int64_t` and truncated a float argument
+  (`g(1.5, 2.5)` printed `3`, CPython `4.0`); the spread spelling was the same. The tagged
+  sibling (`g(True, None)` printed `1 0`, CPython `True None`) landed with the same
+  mechanism.
 
 Still open, unchanged: the Done-when test's self-hosted half (the integrator's binary build and
 `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part2.py`). The doc stays until
