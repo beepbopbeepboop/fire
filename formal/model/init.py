@@ -2,6 +2,7 @@ from . import *
 
 import copy as _copy
 import dataclasses as _dataclasses
+import itertools
 
 # ── `__init__`'s ASSIGNMENTS: a second source for a field's type ─────────
 #
@@ -4467,18 +4468,41 @@ def iter_nodes(node, skip=None):
     walk's.  A caller that must not see another scope's bindings asks with
     `skip`; a caller that wants the whole subtree says nothing.
     """
-    if isinstance(node, (list, tuple)):
-        for x in node:
-            yield from iter_nodes(x, skip)
-        return
-    if not hasattr(node, "__dataclass_fields__"):
-        return
-    yield node
-    kind = type(node).__name__
-    for name in _node_field_names(node):
-        if skip is not None and (kind, name) in skip:
-            continue
-        yield from iter_nodes(getattr(node, name), skip)
+    # One generator with a stack of iterators, not one generator per level: the
+    # tree is about ten levels deep and a build walks tens of millions of nodes.
+    # Each iterator is lazy, so what a caller changes in a node it was given is
+    # what the walk then descends into.
+    stack = [iter((node,))]
+    while stack:
+        for x in stack[-1]:
+            cls = type(x)
+            names = _WALKED.get(cls, False)
+            if names is False:
+                names = _WALKED[cls] = _walked_fields(x)
+            if names is None:
+                continue
+            if names is _SEQUENCE:
+                stack.append(iter(x))
+                break
+            yield x
+            if skip is not None:
+                names = [n for n in names if (cls.__name__, n) not in skip]
+            stack.append(map(getattr, itertools.repeat(x), names))
+            break
+        else:
+            stack.pop()
+
+
+_SEQUENCE = object()
+_WALKED: dict = {}
+
+
+def _walked_fields(value):
+    """What `iter_nodes` descends into in a value of this type: the fields of a
+    node, `_SEQUENCE` for a list or a tuple, None for anything else."""
+    if isinstance(value, (list, tuple)):
+        return _SEQUENCE
+    return _node_subtree_fields(value)
 
 
 def iter_nodes_with_parent(node, parent=None):
