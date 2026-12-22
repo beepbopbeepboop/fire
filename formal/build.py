@@ -24344,7 +24344,11 @@ def _namespace_library(output: str, install_name: str, arch: str,
     provided = (set(dylib_syms)
                 | {name for table in dep_constants.values() for name in table}
                 | {name for names in dep_variables.values() for name in names}
-                | {name for names in dep_containers.values() for name in names})
+                | {name for names in dep_containers.values() for name in names}
+                # …and by FORWARDING it with a symbol: `pkg/functional.mojo`
+                # says `from .backend import f`, and `backend` is itself a
+                # package that takes `f` from a submodule.
+                | set(_forwarded_symbols(linked)))
     # A re-exported name is provided under the name the DEFINING module
     # published it as, which for an ALIAS is not the name this module binds —
     # `from x import f as g` publishes `g` and the symbol is `f`'s. Asking
@@ -24501,6 +24505,17 @@ def _namespace_containers(reexports: dict, linked: list) -> list:
     return out
 
 
+def _forwarded_symbols(linked: list) -> dict:
+    """`{name: symbol}` for what the linked libraries re-export from libraries
+    of their own; the first library on the link line wins a name."""
+    out: dict = {}
+    for lib in linked or []:
+        for name, entry in (lib.get("reexports") or {}).items():
+            if entry.get("symbol"):
+                out.setdefault(name, entry["symbol"])
+    return out
+
+
 def _record_reexports(manifest_path: str, reexports: dict,
                       dylib_syms: dict, manifests_by_module: dict = None) -> None:
     """Record what this library FORWARDS, for a library that also has code.
@@ -24546,7 +24561,11 @@ def _record_reexports(manifest_path: str, reexports: dict,
         # was not built, which `_record_namespace`'s missing-definition check
         # already refuses separately).
         if manifests_by_module:
-            _map = manifests_by_module.get(defining_module) or {}
+            # A manifest states its module by ABI name (`pkg_sub`), and a
+            # re-export states it dotted (`pkg.sub`).
+            _map = (manifests_by_module.get(defining_module)
+                    or manifests_by_module.get(
+                        M.abi_module_name(defining_module)) or {})
             _sym = _map.get(defining_name)
             if _sym:
                 return _sym
@@ -24733,8 +24752,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # `_record_reexports`): a namespace library being built has an empty
     # `dylib_syms`, so asking it would record no symbol and the consumer would
     # bind the alias as a real name. Build the defining-module map once here.
-    manifests_by_module = {m.get("module") or "": m.get("map") or {}
-                           for m in linked}
+    manifests_by_module = {
+        m.get("module") or "": {**_forwarded_symbols([m]), **(m.get("map") or {})}
+        for m in linked}
     ordered = []
     seen: dict = {}
     structs_by_file: dict = {}

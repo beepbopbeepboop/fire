@@ -50,14 +50,18 @@ _UNKNOWN = None
 
 
 def is_concrete(fn) -> bool:
-    """`fn` is one body with one symbol: not a template, not variadic, not
-    existential. `monomorph._instantiation_dependent_shape` is the one shape
-    reader; a `**kwargs` parameter is excluded here as well, since no caller on
-    this path can hand one over."""
+    """`fn` is one body with one symbol: no bracket parameters, not variadic
+    (`*rest` or `**kwargs`), not existential.
+
+    Narrower than `monomorph._instantiation_dependent_shape`, which also counts
+    a parameter written unbound (`num: Scalar`). That one asks whether a body
+    nobody demands may be left out. Such a function does have an original body,
+    compiled once under its own name, and that is what a call here selects."""
     from formal import monomorph as MM            # lazy — pulls the middle tier
-    return (not MM._instantiation_dependent_shape(fn)
+    params = getattr(fn, "params", None) or []
+    return (not getattr(fn, "comptime_params", None)
             and not any(str(p[0]).startswith("*")
-                        for p in (getattr(fn, "params", None) or [])))
+                        or MM.annotation_is_existential(p[1]) for p in params))
 
 
 _ROWS: dict = {}

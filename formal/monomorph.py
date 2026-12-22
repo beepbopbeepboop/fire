@@ -678,6 +678,18 @@ def _instantiation_dependent_shape(fn) -> bool:
         for pentry in getattr(fn, "params", None) or [])
 
 
+def _without_convention(ann: str) -> str:
+    """A parameter annotation with its passing convention taken off."""
+    return re.sub(
+        r"^(?:(?:mut|inout|owned|deinit)\s+|ref\b\s*(?:\[[^\]]*\])?\s*)",
+        "", ann.strip())
+
+
+def annotation_is_existential(ann) -> bool:
+    """True for a `Some[Trait]` parameter annotation."""
+    return isinstance(ann, str) and _without_convention(ann).startswith("Some[")
+
+
 def _annotation_is_unbound(ann) -> bool:
     """True when a parameter annotation leaves a type parameter for the CALL
     to supply without the declaration naming it: an existential
@@ -690,9 +702,10 @@ def _annotation_is_unbound(ann) -> bool:
     annotation alone does not say whether that struct takes parameters."""
     if not isinstance(ann, str):
         return False
-    ann = re.sub(r"^(?:(?:mut|inout|owned|deinit)\s+|ref\b\s*(?:\[[^\]]*\])?\s*)",
-                 "", ann.strip())
-    if ann.startswith("Some[") or ann in ("Scalar", "SIMD"):
+    if annotation_is_existential(ann):
+        return True
+    ann = _without_convention(ann)
+    if ann in ("Scalar", "SIMD"):
         return True
     m = re.fullmatch(r"[A-Za-z_][\w.]*\s*\[(.*)\]", ann, re.S)
     if not m:

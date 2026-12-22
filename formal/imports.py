@@ -4506,13 +4506,21 @@ def library_free_edges(importer_path: str, stmts: list,
         if any(b in undecided for b, _n, _s in bindings):
             templates -= boundary_overloaded_names(key)
         # A package edge whose every name is DECLARED elsewhere as such a
-        # `comptime` binds nothing through the package either.
+        # `comptime`, or as a template no concrete instantiation is demanded
+        # of, binds nothing through the package either. `std/bit/bit.mojo`
+        # takes `bit_width_of` and `llvm_intrinsic` from `std.sys`, and asking
+        # for that library built `std/sys/arg.mojo`.
         valueless = comptime_names_without_a_value(key)
         for name in {n for _b, n, _s in bindings}:
             at = declared_in.get((key, name))
-            if at and _only_declares(key) \
-                    and not (demands or {}).get(os.path.abspath(at[0])) \
-                    and at[1] in comptime_names_without_a_value(at[0]):
+            if not at or not _only_declares(key) or _demands_a_concrete(
+                    (demands or {}).get(os.path.abspath(at[0])), stmts):
+                continue
+            unpublished = comptime_names_without_a_value(at[0]) | set(
+                MM.demandable_template_names(module_source_text(at[0])))
+            if any(b in undecided for b, n, _s in bindings if n == name):
+                unpublished -= boundary_overloaded_names(at[0])
+            if at[1] in unpublished:
                 valueless.add(name)
         # BOTH spellings, and the reason is an ALIAS: `from x import f as g`
         # binds `g` here and the symbol the link line has to carry is `x`'s
@@ -4549,6 +4557,29 @@ def library_free_edges(importer_path: str, stmts: list,
                         f"template — {listed} — and neither is a symbol or a "
                         f"constant its library could publish")
     return out
+
+
+def _demands_a_concrete(wanted: dict, stmts: list) -> bool:
+    """Whether `wanted` (`{template: [(argument, …), …]}`) asks for an
+    instantiation that can be compiled.
+
+    `bit_width_of[dtype]` inside a template on `dtype` is written in the
+    enclosing template's own parameter, so it asks for nothing until that
+    template is instantiated; the instantiated body then states the concrete
+    demand itself."""
+    from formal import model as M                   # lazy — cycle
+    params = set()
+    for node in M.iter_nodes(stmts):
+        if isinstance(node, (F.FunctionDef, F.StructDef)):
+            for p in (getattr(node, "comptime_params", None) or
+                      getattr(node, "bracket_params", None) or ()):
+                found = re.match(r"\W*(\w+)", p if isinstance(p, str)
+                                 else str(p[0]))
+                if found:
+                    params.add(found.group(1))
+    return any(not params.intersection(re.findall(r"\w+", " ".join(
+                   str(a) for a in args)))
+               for rows in (wanted or {}).values() for args in rows)
 
 
 def comptime_names_without_a_value(path: str) -> set:

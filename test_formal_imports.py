@@ -4380,6 +4380,43 @@ def test_a_reexport_through_a_plain_module_resolves_beside_it(tmpdir,
         check(ran == (0, "42\n"), f"[{arch}] ran to {ran!r}")
 
 
+def test_a_package_edge_that_binds_only_templates_needs_no_library(tmpdir,
+                                                                   _shared):
+    """`std/bit/bit.mojo` takes two templates from `std.sys`.
+
+    `pkg` re-exports `broken`, whose library cannot be built, beside the
+    template `twice`. A module whose only use of `twice` is written in its own
+    unbound parameter asks nothing of `pkg`'s library; one that calls `plain`
+    through `pkg` does.
+    """
+    root = os.path.join(tmpdir, "templateedge")
+    os.makedirs(os.path.join(root, "pkg"))
+    lib = ("from pkg import {names}\n\n"
+           "def outer[n: Int](x: Int) -> Int:\n  return twice[n](x)\n\n"
+           "def seven() -> Int:\n  return {seven}\n")
+    write_tree(root, {
+        "pkg/__init__.mojo": "from .broken import broken\n"
+                             "from .good import plain, twice\n",
+        "pkg/broken.mojo": "def broken() -> Int:\n  return nowhere(3)\n",
+        "pkg/good.mojo":
+            "def twice[n: Int](x: Int) -> Int:\n  return x * n\n\n"
+            "def plain() -> Int:\n  return 7\n",
+        "lib.mojo": lib.format(names="twice", seven="7"),
+        "needs.mojo": lib.format(names="plain, twice", seven="plain()"),
+        "prog.mojo": "from lib import seven\n"
+                     "def main():\n  print(seven())\n",
+        "refused.mojo": "from needs import seven\n"
+                        "def main():\n  print(seven())\n"})
+    fresh_cas()
+    _result, out = build(root, "prog.aout")
+    ran = run(out)
+    check(ran == (0, "7\n"), f"ran to {ran!r}")
+    result, _out = build(root, "refused.aout", expect_ok=False)
+    check("nowhere" in result.stdout + result.stderr,
+          f"a call through `pkg` did not ask for its library: "
+          f"{(result.stdout + result.stderr)[-300:]}")
+
+
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -6022,6 +6059,8 @@ TESTS = [
      test_a_relative_reexport_spelling_composes_by_path),
     ("a re-export through a plain module resolves beside it",
      test_a_reexport_through_a_plain_module_resolves_beside_it),
+    ("a package edge that binds only templates needs no library",
+     test_a_package_edge_that_binds_only_templates_needs_no_library),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",
