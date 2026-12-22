@@ -111,7 +111,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, expand_static_star_call_args
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -508,6 +508,22 @@ def _gmi_apply_call_site_param_evidence(gen, stmts: list):
         ipt.setdefault(fname, {})[pname] = call_type
 
 
+def _gmi_closure_literal_ctype(arg):
+    """The unambiguous ctype a closure call ARGUMENT passes, else None.
+
+    `_gmi_literal_ctype` answers only for the str and container literals the
+    free-function pass needs (its str-vs-container settle). A float literal is
+    just as unambiguous evidence for a closure parameter, which has no other
+    source of its type: `def g(a, b): return a + b` nested in `main()` and
+    called `g(1.5, 2.5)` must type `a` and `b` as `double`, or the sum is
+    lowered as integer addition and printed `3` where CPython prints `4.0`.
+    The top-level def reaches `double` through its own path; a nested def
+    has no such path and stayed `int64_t`."""
+    if isinstance(arg, gimple_ctypes.FloatLiteral):
+        return 'double'
+    return _gmi_literal_ctype(arg)
+
+
 def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
     """Ground an UNANNOTATED parameter of a nested `def` in what its callers
     pass, the closure counterpart of `_gmi_apply_call_site_param_evidence`.
@@ -604,11 +620,13 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                     hit = True
                 if not hit:
                     continue
-                args = call.args or []
+                # A statically sized `*` spread is positional arguments: the
+                # arity and the element-wise evidence both read the elements.
+                args = expand_static_star_call_args(call.args or [])
                 if len(args) != len(params):
                     continue
                 for pname, arg in zip(params, args):
-                    ctype = _gmi_literal_ctype(arg)
+                    ctype = _gmi_closure_literal_ctype(arg)
                     if ctype is None:
                         continue
                     if pname not in seen:

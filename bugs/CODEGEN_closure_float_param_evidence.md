@@ -32,3 +32,38 @@ parameters take the float call-site evidence the module-level def takes (the sam
 `_gmi_*` observer, reached for a nested def); 3) regression: the nested float program above, plus
 its tagged sibling `g(True, None)` (CPython `True None`), compiled and run against CPython, added to
 `test_gir_spread_static_literal_args.py` (`PROGRAMS`), each failing before the fix.
+
+## Done when
+
+`test_gir_spread_static_literal_args.py` (`PROGRAMS`) passes the nested float programs
+`nested_float_arg` and `nested_float_spread` (both fail on master; `4.0` expected, not `3`) AND a
+nested tagged program `nested_tagged_arg` (`g(True, None)` nested in `main()`, CPython `True None`)
+is added and passes. The doc is deleted in the commit where all three pass.
+
+## Status
+
+- 2026-12-22, PARTIAL FIX (float half landed). Root cause, read from the code: the closure
+  call-site observer `module_gen._gmi_closure_call_site_param_evidence` classified each argument with
+  `_gmi_literal_ctype`, which answers only for string/container literals, so a `FloatLiteral` gave no
+  evidence even though the observer's own final filter accepts `double`. The nested `g` was lifted as
+  `int64_t work_11755_x_main_g (int64_t a, int64_t b)` and called as `(int64_t)1.5`.
+  Landed: `_gmi_closure_literal_ctype` (a float literal is `double`, else the old classifier), and the
+  observer reads the static-spread ELEMENTS via `calls_shared.expand_static_star_call_args`, so the
+  spelling `g(*[1.5, 2.5])` is grounded too. Tests `nested_float_arg` and `nested_float_spread` added.
+  Verified: `python3 -m unittest test_gir_spread_static_literal_args` before/after: the only change in
+  the failure set is those two cases going from FAIL to pass; 13 other failures are unchanged on the
+  base tree (not caused by this change, not investigated here).
+- STILL OPEN: the tagged sibling `g(True, None)` nested in `main()` prints `1 0` (CPython `True None`).
+  Traced mechanism, for the next round:
+  1. A top-level def gets its tagged word from `infra_infer.callsite_tagged_literal_params`, which
+     walks `defs` keyed by BARE name from `all_functions` only. Nested defs are not in that table.
+  2. The call is boxed by `emit_infra._box_param_call_args` (reached from `emit_calls` line ~1603
+     for ordinary calls, with `boxed_names` from `infra_infer.param_boxed_names`). The closure call
+     path `emit_calls._lower_closure_call` (line ~13916) does NOT call `_box_param_call_args`, so the
+     literal reaches the lifted `work_..._g` as the raw word `(int64_t)1`.
+  3. The lifted body then reads `a` as a plain int64_t, so `print(a)` shows `1`.
+  Next step: (a) make `callsite_tagged_literal_params` (or a closure twin keyed by the lifted name)
+  record bool/None literal call sites for nested defs; (b) have `_lower_closure_call` box its
+  arguments by `param_boxed_names` of the nested `FunctionDef` (the same pattern as
+  `_box_generator_start_args`'s `boxed_names` argument); (c) confirm the lifted body reads the tagged
+  word. Then add `nested_tagged_arg` and delete this doc.

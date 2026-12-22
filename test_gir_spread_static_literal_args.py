@@ -95,6 +95,15 @@ PROGRAMS = {
     # rewrite, so its evidence comes only from the collectors.
     'fstring_float_spread': 'def g(a, b):\n    return a + b\n\n'
                             'def main():\n    print(f"{g(*[1.5, 2.5])}")\nmain()\n',
+    # An unannotated parameter of a NESTED def takes its type from the float
+    # its caller passes (`module_gen._gmi_closure_literal_ctype`). Measured
+    # before that fix: `a` and `b` were `int64_t`, so the doubles truncated at
+    # the call and the sum printed `3` where CPython prints `4.0`. The spread
+    # spelling was wrong the same way; the top-level def was already correct.
+    'nested_float_arg': 'def main():\n    def g(a, b):\n        return a + b\n'
+                        '    print(g(1.5, 2.5))\nmain()\n',
+    'nested_float_spread': 'def main():\n    def g(a, b):\n        return a + b\n'
+                           '    print(g(*[1.5, 2.5]))\nmain()\n',
     # A BUILTIN METHOD callee (`MemberExpr`) is skipped by the AST pass, and
     # its lowerings (`_lower_str_method`, the list/dict/set families) take
     # `node.args` straight to `gen.lower_expr` instead of through
