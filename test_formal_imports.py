@@ -4043,26 +4043,40 @@ def test_a_forwarded_name_nothing_defines_is_still_refused(tmpdir, _shared):
     """The guard on the guard: following an edge must not forgive a real gap.
 
     `Ghost` is declared nowhere, so it stays absent, so it is still demanded as a
-    symbol and still refused BY NAME. A change that resolved kinds more
-    liberally — or that swallowed an unresolvable one as `"type"` — would let a
-    package publish a name nothing defines, and the consumer's call would reach
-    dyld unbound, which is the outcome `formal/build.py`'s message exists to
-    prevent.
+    symbol and a use of it is refused BY NAME. A change that resolved kinds more
+    liberally — or that swallowed an unresolvable one as `"type"` — would let the
+    consumer's call reach dyld unbound, which is the outcome `formal/build.py`'s
+    message exists to prevent.
+
+    The package's other names do not wait for it (2026-12-22): std imports names
+    of its prelude from modules that have none by them, and
+    `std/sys/_metal_print.mojo`'s `MutUntrackedOrigin` refused `std.sys`.
     """
     root = os.path.join(tmpdir, "fwdghost")
     os.makedirs(root)
     write_tree(root, {"pkg/sub.mojo": "def keep() -> Int:\n  return 1\n",
                       "pkg/__init__.mojo": "from .sub import keep, Ghost\n",
                       "prog.mojo": "from pkg import keep\n\n"
-                                   "def main():\n  return keep()\n"})
+                                   "def main():\n  return keep()\n",
+                      "called.mojo": "from pkg import Ghost\n\n"
+                                     "def main():\n  return Ghost(3)\n",
+                      "typed.mojo": "from pkg import Ghost\n\n"
+                                    "def f(x: Ghost) -> Int:\n  return 1\n\n"
+                                    "def main():\n  return f(3)\n"})
     fresh_cas()
-    result, _out = build(root, "prog.aout", expect_ok=False)
-    check(result.returncode != 0,
-          "`Ghost` is declared nowhere and the package published it anyway; "
-          "the missing-symbol check has been widened past its evidence")
-    text = result.stderr or result.stdout
-    check("Ghost" in text,
-          f"the refusal does not name the gap: {text.strip()[-300:]}")
+    _result, out = build(root, "prog.aout")
+    got = subprocess.run([out]).returncode
+    check(got == 1, f"`keep()` returned {got} through the package, not 1")
+    for name in ("called.mojo", "typed.mojo"):
+        result, _out = build(root, name.replace(".mojo", ".aout"),
+                             expect_ok=False)
+        check(result.returncode != 0,
+              f"{name}: `Ghost` is declared nowhere and a use of it built")
+        text = result.stderr or result.stdout
+        check("`Ghost` is used here" in text
+              and "re-exports Ghost from " in text,
+              f"{name}: the refusal does not name the gap: "
+              f"{text.strip()[-300:]}")
 
 
 

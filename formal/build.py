@@ -5165,7 +5165,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                      enum_structs=None, one_field=None,
                      extra_functions: dict = None,
                      extra_module_functions: dict = None,
-                     link: tuple = None) -> None:
+                     link: tuple = None, left_out: dict = None) -> None:
     """Annotate every function with its frame-pointer receivers and field slots.
 
     Writes `fn._frame_holders` (the names holding a frame address) and
@@ -6172,562 +6172,564 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             hstruct.get(_fn_key(fn)) or {},
             declared_holders.get(_fn_key(fn)) or {})
 
-    for fn in M.each_function(functions):
-        # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
-        # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
-        # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
-        # frame tables have nothing to say about the name at all.  That is why
-        # `a == b` on two such names stayed a compare of two FIELD VALUES while
-        # the class's own `__eq__` was reachable by name — measured, a one-field
-        # class whose `__eq__` returns True answering 0 where CPython says 1.
-        # (deleted doc; fixes recorded in tests) §1.
-        # Published before the skip below: a function that holds no frame at
-        # all is exactly the one whose only struct names are in this table.
-        fn._one_word_candidates = dict(
-            one_word.get(_fn_key(fn)) or {})
-        hs = holders[_fn_key(fn)]
-        if not hs and not _stores_a_frame_returning_call(fn,
-                                                        by_name_returns_frame):
-            # No frame is HELD here, so there is nothing for the escape check to
-            # say — except the one shape that holds nothing: `xs[1] = make(5)`
-            # puts the address of the block this function reserved into a list,
-            # and the list's element outlives the activation.  The emitter's
-            # subscript store does not lower a frame address, so the store is
-            # dropped and the program exits 0 where the source says 5.  That is
-            # why the skip is conditional on a second scan rather than deleted:
-            # running the check for every function would change the messages for
-            # the hundreds that legitimately hold nothing.
-            continue
-        by_name = hstruct[_fn_key(fn)]
-        # The `_REASSIGNED` half of the local-copy seeding, read here because
-        # this walk is where a read through such a name is recognised as one.
-        # `getattr` rather than an attribute access because `_frame_receivers`
-        # publishes it on every function of the image, while this loop's own
-        # `continue` above means not every function reaches the walk — and a
-        # reader that raised on a stale table would be answering about a
-        # seeding this function never had.
-        reassigned = getattr(fn, "_nested_frame_reassigned", None) or {}
-        call_recv = _call_receivers(fn)
-        # `{"h.a": struct}` — the fields of a HOLDER in this function whose
-        # agreed declared type is a framed struct of this module, so the slot
-        # holds a nested frame this compiler placed.  Distinct from
-        # `_frame_nested_slots`, which is the read side and a two-load access:
-        # this is the CALL side and a one-word receiver.
-        nested_fields = {}
-        # `_frame_slots` is `{"<holder>.<field>": slot}` — ONE load, which is
-        # what the codegen's `_load_var`/`_store_var` interception expects.
-        # `_frame_nested_slots` is `{"<holder>.<field>.<field>": slot}` — a
-        # load of a load, and it is a SEPARATE table rather than an entry with a
-        # null in it because a null is indistinguishable from "this field has
-        # no slot", which is the disagreement this whole pass exists to keep
-        # apart from "this field is nested".
-        slots, nested_slots = {}, {}
-        # `[(chain, "h.a")]` — every `<holder>.<field>.<sole>` this walk found to
-        # be a ONE-word struct's own field, which the rewrite below turns into
-        # the depth-1 `<holder>.<field>` it is. Collected during the walk rather
-        # than rewritten in it, because the walk is iterating the tree the
-        # rewrite mutates, which is the thing the comment on
-        # `_rewrite_nested_method_calls` below is about.
-        one_word_nested = []
-        # `@dataclass` makes `==` a FIELD compare, and this is the only place
-        # a name's struct is known (the fixpoint above settled the locals, the
-        # interprocedural edge settled the parameters), so the desugaring runs
-        # HERE and takes `by_name` as given. Measured: a bare struct's `==` is a
-        # compare of two words, and for a multi-field struct those words are
-        # frame ADDRESSES — `Two(1, 2) == Two(1, 2)` is False on this path
-        # where CPython's `@dataclass` says True. The rewrite is into a chain
-        # this path already lowers correctly (`a.x == b.x and a.y == b.y`
-        # through a function boundary, measured to build and print what CPython
-        # prints), so it is a desugaring and not a new lowering. See
-        # formal/dataclass_transform.py.
-        if dc_classes:
-            DC.rewrite_equality(fn, hs, by_name, dc_classes, structs_by_name)
-        for node in M.iter_nodes(fn.body):
-            if not isinstance(node, F.MemberExpr):
+    together = UC.Together(left_out)
+    for fn in together.each(functions):
+        with together:
+            # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
+            # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
+            # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
+            # frame tables have nothing to say about the name at all.  That is why
+            # `a == b` on two such names stayed a compare of two FIELD VALUES while
+            # the class's own `__eq__` was reachable by name — measured, a one-field
+            # class whose `__eq__` returns True answering 0 where CPython says 1.
+            # (deleted doc; fixes recorded in tests) §1.
+            # Published before the skip below: a function that holds no frame at
+            # all is exactly the one whose only struct names are in this table.
+            fn._one_word_candidates = dict(
+                one_word.get(_fn_key(fn)) or {})
+            hs = holders[_fn_key(fn)]
+            if not hs and not _stores_a_frame_returning_call(fn,
+                                                            by_name_returns_frame):
+                # No frame is HELD here, so there is nothing for the escape check to
+                # say — except the one shape that holds nothing: `xs[1] = make(5)`
+                # puts the address of the block this function reserved into a list,
+                # and the list's element outlives the activation.  The emitter's
+                # subscript store does not lower a frame address, so the store is
+                # dropped and the program exits 0 where the source says 5.  That is
+                # why the skip is conditional on a second scan rather than deleted:
+                # running the check for every function would change the messages for
+                # the hundreds that legitimately hold nothing.
                 continue
-            r = _root_ident(node)
-            if r is None:
-                continue
-            if r[0] not in hs:
-                # A local copied out of a slot this compiler placed, whose frame
-                # a method of the owning struct REASSIGNS: the word is an address
-                # and the frame behind it belongs to whichever function ran that
-                # assignment, so there is no frame to place here.  The name is
-                # deliberately not in the holder table (it is not one), so without
-                # this the read falls through to the emitter and the reader is
-                # told `t` is unclassifiable — true, and naming a type inference
-                # rather than the lifetime question, which is the defect
-                # `DELEGATING_FIELD_ADVICE`'s own comment records having been
-                # written for.  The same fact through the chain the source spells
-                # is the `_REASSIGNED` arm of the value-position walk below, and
-                # both raise `_nested_frame_reassigned_refusal` so the two
-                # spellings of one refusal have one text.
-                copied = reassigned.get(r[0])
-                if copied is not None:
-                    slot, field, cands = copied
-                    raise CodegenError(
-                        _nested_frame_reassigned_refusal(
-                            _member_chain(node), slot, field, cands,
-                            structs_by_name))
-                continue
-            base, depth = r
-            cands = by_name.get(base) or []
-            chain = _member_chain(node)
-            is_call_recv = id(node) in call_recv
-            if is_call_recv:
-                # A METHOD CALL whose receiver is (or starts at) a frame
-                # address. The callee is handed ONE WORD — a load from
-                # `[base, 8k]` for a depth-2 chain, the address itself for a
-                # depth-1 one — and what that word has to be is a question
-                # about the METHOD, not about the frame layout. So the two
-                # cases where the method's own declaration settles it are
-                # decided here, and everything else is handed on to
-                # `model.value_method_refusal`, which is the diagnostic that
-                # describes it. Deciding them here is what keeps a frame
-                # diagnostic from being printed for a call that never had a
-                # layout question.
-                # `method_owners` is keyed by the LIFTED name
-                # `<Struct>_<method>`, and this is the BARE name the source
-                # spells, so the lookup is `by_method`.  A name two structs declare is genuinely
-                # ambiguous on the SPELLING, and `_rewrite_method_calls`
-                # already refused to rewrite it — but the RECEIVER is not
-                # spelled, it is bound, and a binding that names one struct of
-                # the two settles it. `_owner_from_receiver_type` is that
-                # question; asking it before the `== 1` is what stops a
-                # depth-2 chain from needing the name to be unique when the
-                # field's declared type already says who the callee is.
-                declared = _owner_from_receiver_type(
-                    by_method.get(node.member) or (), base, chain, depth,
-                    cands, structs_by_name)
-                if len(declared) == 1:
-                    ost = declared[0]
-                    if depth > 1:
-                        # A field's DECLARED TYPE is the one thing on this path
-                        # that says what the word in the slot is, and it has
-                        # three answers, not two.  `model.frame_field_type_can
-                        # didates` is the agree-or-refuse check over them and
-                        # its own diagnostic is `model.field_type_disagree
-                        # ment`; what happens next is decided by which answer
-                        # came back, and the third one is the reason this
-                        # function grew rather than shrank.
-                        # `chain` is `self.inner.sum`, so the field whose slot
-                        # is being read is the one BEFORE the last, not the
-                        # method's own name.  Getting this wrong is not a
-                        # cosmetic problem: the refusal would then report the
-                        # declared type of a name the struct never declares,
-                        # which is the same "the tool looked at something else"
-                        # failure C5 fixed in the message text.
-                        outer = chain.split(".")[-2] if depth > 1 else None
-                        nested = _typed_nested_frame(
-                            base, outer, cands, structs_by_name, ost)
-                        if nested is _NOT_TYPED:
-                            # No single type, so the slot's contents are unknown
-                            # — which is what the old message said, and now it
-                            # also says WHICH candidate disagreed and where each
-                            # one got its answer from.
-                            raise CodegenError(
-                                f"{chain}() hands the word in the slot "
-                                f"{base}.{outer} to "
-                                f"{ost.name}.{node.member}(), whose receiver is "
-                                f"the ADDRESS of a frame of 8-byte slots — so "
-                                f"the slot would have to hold a frame address. "
-                                f"Only a type for {outer!r} could say so — a "
-                                f"declaration in the class body, or a "
-                                f"construction its __init__ assigns — and there "
-                                f"is no single one: {M.field_type_disagreement(cands, outer, _type_rows(cands, outer, structs_by_name))}"
-                                f". Until every binding of the name agrees on "
-                                f"one type there is no frame to place here"
-                            )
-                        if nested is _REASSIGNED:
-                            ann = _field_annotation(cands, outer,
-                                                    structs_by_name)
-                            raise CodegenError(
-                                f"{base}.{outer} is a "
-                                f"{M.annotation_base_name(_field_annotation(cands, outer, structs_by_name))}"
-                                f", a struct of this module whose receiver is a "
-                                f"frame of 8-byte slots, so the slot does hold a "
-                                f"frame address — but a method of "
-                                f"{', '.join(sorted({st.name for st in cands}))} "
-                                f"ASSIGNS that field, so what is in the slot is a "
-                                f"frame belonging to whichever function ran the "
-                                f"assignment rather than the frame this "
-                                f"constructor placed. Those two lifetimes are "
-                                f"independent, which is the whole reason the "
-                                f"placed frame is preferred, so it is not "
-                                f"available here. {DELEGATING_FIELD_ADVICE}"
-                            )
-                        if nested is None:
-                            # Agreed, and the agreed type is provably NOT a
-                            # frame of this unit.  The word in the slot is a
-                            # plain value, so the frame layout is not what is
-                            # in question and a frame diagnostic would be a
-                            # diagnostic about the wrong thing.  Fall through to
-                            # the value path, which either lowers the method or
-                            # refuses it with `model.value_method_refusal` —
-                            # UNLESS the agreed type is a ONE-FIELD struct of
-                            # this module, which is the case where the value in
-                            # the slot IS the receiver the callee expects.
-                            #
-                            # `self.in1.add(v)` with `Outer.in1: Inner` and
-                            # `Inner` one field: `Inner.add`'s `self` is that
-                            # field, the slot holds that field's value, and
-                            # `Inner_add(<load of the slot>, v)` is the call.
-                            # Before this the chain fell through to
-                            # `value_method_refusal`, which says the receiver
-                            # "is a frame slot on this path" — true, and the
-                            # reason it cannot say is that it does not know
-                            # WHICH struct, while the declared type settled
-                            # that two lines above and the refusal is raised
-                            # without being told.
-                            #
-                            # The SAME `nested_fields` entry, so
-                            # `_rewrite_nested_method_calls` does the work and
-                            # there is one rewrite for a depth-2 method
-                            # receiver rather than two. Its docstring scopes it
-                            # to a slot holding a nested FRAME; the two differ
-                            # in what the word is (an address, or a value) and
-                            # not in what the call is — the receiver is one
-                            # argument either way, and the receiver load is the
-                            # ordinary `_load_var` path in both.
-                            one = M.field_type_one_word_struct(cands, outer,
-                                                               structs_by_name)
-                            if one is None:
-                                continue
-                            sole = M.sole_field_answer(one, one_field)
-                            if sole is None:
-                                raise CodegenError(
-                                    M.one_word_nested_sole_field_refusal(
-                                        f"{base}.{outer}", one))
-                            nested_fields[f"{base}.{outer}"] = one
-                            continue
-                        # Agreed, and it names a framed struct: the slot holds a
-                        # NESTED FRAME, placed in the outer object's own block
-                        # so that its lifetime is the outer object's.  The
-                        # placement itself is `model.struct_nested_frame_fields`
-                        # via `struct_constructor_sites`; nothing more is needed
-                        # here.  The write half of the rule needs nothing
-                        # either: the placement list excludes every field an
-                        # executed method writes, so a placed nested frame is
-                        # write-once by construction and a field that IS
-                        # written got `_REASSIGNED` above instead.
-                        nested_fields[f"{base}.{outer}"] = nested
-                        continue
-                    if depth == 1 and ost.name not in {
-                            s.name for s in (by_name.get(base) or [])}:
-                        raise CodegenError(
-                            f"{chain}() is a call to {ost.name}.{node.member}"
-                            f"(), but the receiver is a "
-                            f"{', '.join(s.name for s in by_name.get(base) or [])}"
-                            f" frame: a method is rewritten to take its OWN "
-                            f"struct's frame, and passing a different struct's "
-                            f"address has the callee read one object's fields "
-                            f"out of another's storage. Dispatch here is by "
-                            f"method name alone — `recv.m(x)` carries no type — "
-                            f"so the two cannot be told apart except by "
-                            f"refusing")
-                continue
-            if depth > 1:
-                # A field of a field in a VALUE position.  Same answers as the
-                # call case above, and the one that matters is the nested frame:
-                # `self.a.b` where `a` is declared to be a framed struct of this
-                # module is a load from the slot followed by a load from the
-                # nested frame, and both addresses are placed.
-                #
-                # The chain is WALKED, level by level, rather than having its
-                # outer field spelled as `chain.split(".")[-2]`.  That spelling
-                # is right for a depth-2 chain and wrong for every deeper one —
-                # `self.a.b.c`'s outer field is `a`, not `b` — and being wrong
-                # here was a diagnostic about the wrong LEVEL: the refusal named
-                # the slot `o.inner2` for the source's `o.inner.inner2.x`, a
-                # spelling the program does not use and a slot whose layout was
-                # never consulted, so a depth-3 chain could not even be told
-                # what was wrong with it, let alone fixed.  A depth-3 chain is
-                # TWO layout questions ("does the slot `a` hold a frame, and then
-                # does the slot `b` of THAT frame hold one") and the only honest
-                # order to answer them in is the order they are asked in, which
-                # is what `_nested_frame_levels` does — one walk, shared with the
-                # method-receiver arm above, so the two cannot disagree about
-                # which level is the outer one.
-                parts = chain.split(".")
-                fields = parts[1:]
-                cands = by_name.get(base) or []
-                walked, level, stop, why = _nested_frame_levels(
-                    cands, fields[:-1], structs_by_name, None)
-                if stop is not None:
-                    outer_field = stop
-                    if why is _NOT_TYPED:
-                        vrows = _type_rows(level, outer_field, structs_by_name)
-                        raise CodegenError(
-                            f"{chain} reads a field of a field through the "
-                            f"receiver {base}: a frame slot holds one 64-bit "
-                            f"word, and the word in the slot "
-                            f"{base}.{outer_field} is a value, not a struct, so "
-                            f"there is no second layout to read through. "
-                            f"Two things would make it representable and "
-                            f"neither is a change to this function: a TYPE for "
-                            f"{outer_field!r} that EVERY binding of the name "
-                            f"agrees on and that names a struct declared here — "
-                            f"a declaration in the class body, or a construction "
-                            f"its __init__ assigns — which would then be a "
-                            f"nested frame, placed in the outer object's own "
-                            f"block, or a builtin method on the value, which is "
-                            f"{fields[-1]!r}() as a call, not a field read. "
-                            f"Nothing types {outer_field!r} here: "
-                            f"{M.field_type_disagreement(level, outer_field, vrows)}"
-                        )
-                    if why is _REASSIGNED:
+            by_name = hstruct[_fn_key(fn)]
+            # The `_REASSIGNED` half of the local-copy seeding, read here because
+            # this walk is where a read through such a name is recognised as one.
+            # `getattr` rather than an attribute access because `_frame_receivers`
+            # publishes it on every function of the image, while this loop's own
+            # `continue` above means not every function reaches the walk — and a
+            # reader that raised on a stale table would be answering about a
+            # seeding this function never had.
+            reassigned = getattr(fn, "_nested_frame_reassigned", None) or {}
+            call_recv = _call_receivers(fn)
+            # `{"h.a": struct}` — the fields of a HOLDER in this function whose
+            # agreed declared type is a framed struct of this module, so the slot
+            # holds a nested frame this compiler placed.  Distinct from
+            # `_frame_nested_slots`, which is the read side and a two-load access:
+            # this is the CALL side and a one-word receiver.
+            nested_fields = {}
+            # `_frame_slots` is `{"<holder>.<field>": slot}` — ONE load, which is
+            # what the codegen's `_load_var`/`_store_var` interception expects.
+            # `_frame_nested_slots` is `{"<holder>.<field>.<field>": slot}` — a
+            # load of a load, and it is a SEPARATE table rather than an entry with a
+            # null in it because a null is indistinguishable from "this field has
+            # no slot", which is the disagreement this whole pass exists to keep
+            # apart from "this field is nested".
+            slots, nested_slots = {}, {}
+            # `[(chain, "h.a")]` — every `<holder>.<field>.<sole>` this walk found to
+            # be a ONE-word struct's own field, which the rewrite below turns into
+            # the depth-1 `<holder>.<field>` it is. Collected during the walk rather
+            # than rewritten in it, because the walk is iterating the tree the
+            # rewrite mutates, which is the thing the comment on
+            # `_rewrite_nested_method_calls` below is about.
+            one_word_nested = []
+            # `@dataclass` makes `==` a FIELD compare, and this is the only place
+            # a name's struct is known (the fixpoint above settled the locals, the
+            # interprocedural edge settled the parameters), so the desugaring runs
+            # HERE and takes `by_name` as given. Measured: a bare struct's `==` is a
+            # compare of two words, and for a multi-field struct those words are
+            # frame ADDRESSES — `Two(1, 2) == Two(1, 2)` is False on this path
+            # where CPython's `@dataclass` says True. The rewrite is into a chain
+            # this path already lowers correctly (`a.x == b.x and a.y == b.y`
+            # through a function boundary, measured to build and print what CPython
+            # prints), so it is a desugaring and not a new lowering. See
+            # formal/dataclass_transform.py.
+            if dc_classes:
+                DC.rewrite_equality(fn, hs, by_name, dc_classes, structs_by_name)
+            for node in M.iter_nodes(fn.body):
+                if not isinstance(node, F.MemberExpr):
+                    continue
+                r = _root_ident(node)
+                if r is None:
+                    continue
+                if r[0] not in hs:
+                    # A local copied out of a slot this compiler placed, whose frame
+                    # a method of the owning struct REASSIGNS: the word is an address
+                    # and the frame behind it belongs to whichever function ran that
+                    # assignment, so there is no frame to place here.  The name is
+                    # deliberately not in the holder table (it is not one), so without
+                    # this the read falls through to the emitter and the reader is
+                    # told `t` is unclassifiable — true, and naming a type inference
+                    # rather than the lifetime question, which is the defect
+                    # `DELEGATING_FIELD_ADVICE`'s own comment records having been
+                    # written for.  The same fact through the chain the source spells
+                    # is the `_REASSIGNED` arm of the value-position walk below, and
+                    # both raise `_nested_frame_reassigned_refusal` so the two
+                    # spellings of one refusal have one text.
+                    copied = reassigned.get(r[0])
+                    if copied is not None:
+                        slot, field, cands = copied
                         raise CodegenError(
                             _nested_frame_reassigned_refusal(
-                                chain, f"{base}.{outer_field}", outer_field,
-                                level, structs_by_name))
-                    if why is _UNPLACED:
-                        # `model.nested_frame_hop_unplaced`, and not a second
-                        # sentence for the same fact: this arm and the
-                        # method-receiver arm both reach it through the same
-                        # `_nested_frame_levels` answer, so two messages here
-                        # would be two texts for one refusal and only one of
-                        # them would say the candidates — which is what tells a
-                        # reader that an ANNOTATION will not close it.
-                        raise CodegenError(M.nested_frame_hop_unplaced(
-                            chain, base, outer_field,
-                            _type_rows(level, outer_field, structs_by_name)))
-                    # Agreed, and not a frame of this unit — so this level is a
-                    # plain value and the rest of the chain names members of
-                    # whatever that value is.  Not this pass's business UNLESS
-                    # that value is a one-field struct of this module, which is
-                    # the one case where there IS a business: the word in the
-                    # slot is that struct's only field, so a chain ONE level
-                    # below it is a single load at that level's own slot.
-                    #
-                    # The rewrite is collected rather than placed: see
-                    # `_rewrite_one_word_nested_fields` below for why the answer
-                    # is a REWRITE rather than a `_frame_slots` entry keyed by
-                    # the chain.
-                    #
-                    # `model.field_type_one_word_struct` is the recogniser, and
-                    # it is asked from the SAME `level`/`structs_by_name` the
-                    # walk decided with rather than re-derived, so "agreed on a
-                    # type" is one answer with two readers rather than two
-                    # answers that agree by luck.
-                    one = M.field_type_one_word_struct(level, outer_field,
-                                                       structs_by_name)
-                    if one is None:
-                        # Not one word, or not a struct of this module, or the
-                        # candidates disagree: the rest of the chain names
-                        # members of whatever that value is, and the ordinary
-                        # value lowering owns it.
-                        continue
-                    sole = M.sole_field_answer(one, one_field)
-                    if sole is None or sole != fields[-1]:
-                        # A one-field struct whose one field binds no name has
-                        # no word to call, so there is nothing this chain could
-                        # be reading — the same refusal `_sole_field_name`
-                        # raises for a receiver, and for the same reason: a
-                        # wrong name here is a wrong answer, not a failure.
-                        raise CodegenError(
-                            M.one_word_nested_sole_field_refusal(
-                                f"{base}.{outer_field}", one))
-                    # The rewrite lands the chain on its own PREFIX, which is
-                    # this level's spelling — `o.inner.inner2` for
-                    # `o.inner.inner2.x`.  For the depth-2 shape that prefix is
-                    # the depth-1 key the source also spells, so the depth-1 arm
-                    # has already put it in `_frame_slots`; for a DEEPER chain
-                    # nothing else spells it, so every level it walks gets an
-                    # entry here or the rewritten chain has no address at all —
-                    # which is the build pass and the emitter disagreeing about
-                    # the function's receivers, refused as a compiler bug.
-                    prefix = _fill_chain_levels(
-                        base, walked, level, outer_field, slots, nested_slots)
-                    if prefix is None:
-                        raise CodegenError(
-                            f"{base}.{outer_field} cannot be placed, so the "
-                            f"chain {chain} has no load at that level: "
-                            f"the candidate layouts disagree, or no candidate "
-                            f"declares it as a field of a frame")
-                    one_word_nested.append((chain, prefix))
+                                _member_chain(node), slot, field, cands,
+                                structs_by_name))
                     continue
-                # A nested frame read in a value position: ONE LOAD PER LEVEL,
-                # and the FIRST one goes in `_frame_slots` because that table is
-                # what a one-load access is keyed by (the depth-1 MemberExpr of
-                # the same chain was visited on an earlier turn of this walk, and
-                # if it was not then the name is not a holder's field and there is
-                # nothing to place).  Every DEEPER level, and the last field
-                # itself, goes in `_frame_nested_slots`: a `_frame_slots` entry
-                # is one load and those are two or more, and a multi-load access
-                # with a one-load table entry is a wrong answer rather than a
-                # failure.
-                #
-                # The emitters need NO new arm for the deeper levels, and that is
-                # the shape of the answer rather than a coincidence: both
-                # `_load_var` and `_store_var` resolve a nested key by loading
-                # the chain with its LAST field removed and then indexing the
-                # frame that leaves, so a key whose own prefix is in the table is
-                # two levels of that recursion and nothing else.  Filling every
-                # prefix is therefore the whole of the depth-3 half — which is
-                # also why the prefix is written for every level here and not
-                # only for the innermost.
-                nested = walked[-1][2]
-                inner = M.struct_frame_slot(nested, fields[-1])
-                if inner is None:
-                    # The METHOD check `member_read_without_a_field` makes for a
-                    # depth-1 read, applied here too, and it is the same defect
-                    # this site had: `self.strong.fetch_add` is a read of a
-                    # member `Atomic` does not have as a FIELD — it is one of
-                    # its METHODS, and the sentence below said so in a way that
-                    # sent the reader to the layout ("and that struct's 3
-                    # field(s): T, scope, _value has no such field") when the
-                    # answer is that the name is not a field at all.
+                base, depth = r
+                cands = by_name.get(base) or []
+                chain = _member_chain(node)
+                is_call_recv = id(node) in call_recv
+                if is_call_recv:
+                    # A METHOD CALL whose receiver is (or starts at) a frame
+                    # address. The callee is handed ONE WORD — a load from
+                    # `[base, 8k]` for a depth-2 chain, the address itself for a
+                    # depth-1 one — and what that word has to be is a question
+                    # about the METHOD, not about the frame layout. So the two
+                    # cases where the method's own declaration settles it are
+                    # decided here, and everything else is handed on to
+                    # `model.value_method_refusal`, which is the diagnostic that
+                    # describes it. Deciding them here is what keeps a frame
+                    # diagnostic from being printed for a call that never had a
+                    # layout question.
+                    # `method_owners` is keyed by the LIFTED name
+                    # `<Struct>_<method>`, and this is the BARE name the source
+                    # spells, so the lookup is `by_method`.  A name two structs declare is genuinely
+                    # ambiguous on the SPELLING, and `_rewrite_method_calls`
+                    # already refused to rewrite it — but the RECEIVER is not
+                    # spelled, it is bound, and a binding that names one struct of
+                    # the two settles it. `_owner_from_receiver_type` is that
+                    # question; asking it before the `== 1` is what stops a
+                    # depth-2 chain from needing the name to be unique when the
+                    # field's declared type already says who the callee is.
+                    declared = _owner_from_receiver_type(
+                        by_method.get(node.member) or (), base, chain, depth,
+                        cands, structs_by_name)
+                    if len(declared) == 1:
+                        ost = declared[0]
+                        if depth > 1:
+                            # A field's DECLARED TYPE is the one thing on this path
+                            # that says what the word in the slot is, and it has
+                            # three answers, not two.  `model.frame_field_type_can
+                            # didates` is the agree-or-refuse check over them and
+                            # its own diagnostic is `model.field_type_disagree
+                            # ment`; what happens next is decided by which answer
+                            # came back, and the third one is the reason this
+                            # function grew rather than shrank.
+                            # `chain` is `self.inner.sum`, so the field whose slot
+                            # is being read is the one BEFORE the last, not the
+                            # method's own name.  Getting this wrong is not a
+                            # cosmetic problem: the refusal would then report the
+                            # declared type of a name the struct never declares,
+                            # which is the same "the tool looked at something else"
+                            # failure C5 fixed in the message text.
+                            outer = chain.split(".")[-2] if depth > 1 else None
+                            nested = _typed_nested_frame(
+                                base, outer, cands, structs_by_name, ost)
+                            if nested is _NOT_TYPED:
+                                # No single type, so the slot's contents are unknown
+                                # — which is what the old message said, and now it
+                                # also says WHICH candidate disagreed and where each
+                                # one got its answer from.
+                                raise CodegenError(
+                                    f"{chain}() hands the word in the slot "
+                                    f"{base}.{outer} to "
+                                    f"{ost.name}.{node.member}(), whose receiver is "
+                                    f"the ADDRESS of a frame of 8-byte slots — so "
+                                    f"the slot would have to hold a frame address. "
+                                    f"Only a type for {outer!r} could say so — a "
+                                    f"declaration in the class body, or a "
+                                    f"construction its __init__ assigns — and there "
+                                    f"is no single one: {M.field_type_disagreement(cands, outer, _type_rows(cands, outer, structs_by_name))}"
+                                    f". Until every binding of the name agrees on "
+                                    f"one type there is no frame to place here"
+                                )
+                            if nested is _REASSIGNED:
+                                ann = _field_annotation(cands, outer,
+                                                        structs_by_name)
+                                raise CodegenError(
+                                    f"{base}.{outer} is a "
+                                    f"{M.annotation_base_name(_field_annotation(cands, outer, structs_by_name))}"
+                                    f", a struct of this module whose receiver is a "
+                                    f"frame of 8-byte slots, so the slot does hold a "
+                                    f"frame address — but a method of "
+                                    f"{', '.join(sorted({st.name for st in cands}))} "
+                                    f"ASSIGNS that field, so what is in the slot is a "
+                                    f"frame belonging to whichever function ran the "
+                                    f"assignment rather than the frame this "
+                                    f"constructor placed. Those two lifetimes are "
+                                    f"independent, which is the whole reason the "
+                                    f"placed frame is preferred, so it is not "
+                                    f"available here. {DELEGATING_FIELD_ADVICE}"
+                                )
+                            if nested is None:
+                                # Agreed, and the agreed type is provably NOT a
+                                # frame of this unit.  The word in the slot is a
+                                # plain value, so the frame layout is not what is
+                                # in question and a frame diagnostic would be a
+                                # diagnostic about the wrong thing.  Fall through to
+                                # the value path, which either lowers the method or
+                                # refuses it with `model.value_method_refusal` —
+                                # UNLESS the agreed type is a ONE-FIELD struct of
+                                # this module, which is the case where the value in
+                                # the slot IS the receiver the callee expects.
+                                #
+                                # `self.in1.add(v)` with `Outer.in1: Inner` and
+                                # `Inner` one field: `Inner.add`'s `self` is that
+                                # field, the slot holds that field's value, and
+                                # `Inner_add(<load of the slot>, v)` is the call.
+                                # Before this the chain fell through to
+                                # `value_method_refusal`, which says the receiver
+                                # "is a frame slot on this path" — true, and the
+                                # reason it cannot say is that it does not know
+                                # WHICH struct, while the declared type settled
+                                # that two lines above and the refusal is raised
+                                # without being told.
+                                #
+                                # The SAME `nested_fields` entry, so
+                                # `_rewrite_nested_method_calls` does the work and
+                                # there is one rewrite for a depth-2 method
+                                # receiver rather than two. Its docstring scopes it
+                                # to a slot holding a nested FRAME; the two differ
+                                # in what the word is (an address, or a value) and
+                                # not in what the call is — the receiver is one
+                                # argument either way, and the receiver load is the
+                                # ordinary `_load_var` path in both.
+                                one = M.field_type_one_word_struct(cands, outer,
+                                                                   structs_by_name)
+                                if one is None:
+                                    continue
+                                sole = M.sole_field_answer(one, one_field)
+                                if sole is None:
+                                    raise CodegenError(
+                                        M.one_word_nested_sole_field_refusal(
+                                            f"{base}.{outer}", one))
+                                nested_fields[f"{base}.{outer}"] = one
+                                continue
+                            # Agreed, and it names a framed struct: the slot holds a
+                            # NESTED FRAME, placed in the outer object's own block
+                            # so that its lifetime is the outer object's.  The
+                            # placement itself is `model.struct_nested_frame_fields`
+                            # via `struct_constructor_sites`; nothing more is needed
+                            # here.  The write half of the rule needs nothing
+                            # either: the placement list excludes every field an
+                            # executed method writes, so a placed nested frame is
+                            # write-once by construction and a field that IS
+                            # written got `_REASSIGNED` above instead.
+                            nested_fields[f"{base}.{outer}"] = nested
+                            continue
+                        if depth == 1 and ost.name not in {
+                                s.name for s in (by_name.get(base) or [])}:
+                            raise CodegenError(
+                                f"{chain}() is a call to {ost.name}.{node.member}"
+                                f"(), but the receiver is a "
+                                f"{', '.join(s.name for s in by_name.get(base) or [])}"
+                                f" frame: a method is rewritten to take its OWN "
+                                f"struct's frame, and passing a different struct's "
+                                f"address has the callee read one object's fields "
+                                f"out of another's storage. Dispatch here is by "
+                                f"method name alone — `recv.m(x)` carries no type — "
+                                f"so the two cannot be told apart except by "
+                                f"refusing")
+                    continue
+                if depth > 1:
+                    # A field of a field in a VALUE position.  Same answers as the
+                    # call case above, and the one that matters is the nested frame:
+                    # `self.a.b` where `a` is declared to be a framed struct of this
+                    # module is a load from the slot followed by a load from the
+                    # nested frame, and both addresses are placed.
                     #
-                    # Measured on `std/memory/arc_pointer.mojo`, whose
-                    # `self.strong.fetch_add[ordering=…](1)` is that call.
-                    # One recogniser (`model.structs_declaring_method`) so the
-                    # two sites cannot drift, which is the property the depth-1
-                    # message was written to have.
-                    owners = M.structs_declaring_method([nested], fields[-1])
-                    if owners:
+                    # The chain is WALKED, level by level, rather than having its
+                    # outer field spelled as `chain.split(".")[-2]`.  That spelling
+                    # is right for a depth-2 chain and wrong for every deeper one —
+                    # `self.a.b.c`'s outer field is `a`, not `b` — and being wrong
+                    # here was a diagnostic about the wrong LEVEL: the refusal named
+                    # the slot `o.inner2` for the source's `o.inner.inner2.x`, a
+                    # spelling the program does not use and a slot whose layout was
+                    # never consulted, so a depth-3 chain could not even be told
+                    # what was wrong with it, let alone fixed.  A depth-3 chain is
+                    # TWO layout questions ("does the slot `a` hold a frame, and then
+                    # does the slot `b` of THAT frame hold one") and the only honest
+                    # order to answer them in is the order they are asked in, which
+                    # is what `_nested_frame_levels` does — one walk, shared with the
+                    # method-receiver arm above, so the two cannot disagree about
+                    # which level is the outer one.
+                    parts = chain.split(".")
+                    fields = parts[1:]
+                    cands = by_name.get(base) or []
+                    walked, level, stop, why = _nested_frame_levels(
+                        cands, fields[:-1], structs_by_name, None)
+                    if stop is not None:
+                        outer_field = stop
+                        if why is _NOT_TYPED:
+                            vrows = _type_rows(level, outer_field, structs_by_name)
+                            raise CodegenError(
+                                f"{chain} reads a field of a field through the "
+                                f"receiver {base}: a frame slot holds one 64-bit "
+                                f"word, and the word in the slot "
+                                f"{base}.{outer_field} is a value, not a struct, so "
+                                f"there is no second layout to read through. "
+                                f"Two things would make it representable and "
+                                f"neither is a change to this function: a TYPE for "
+                                f"{outer_field!r} that EVERY binding of the name "
+                                f"agrees on and that names a struct declared here — "
+                                f"a declaration in the class body, or a construction "
+                                f"its __init__ assigns — which would then be a "
+                                f"nested frame, placed in the outer object's own "
+                                f"block, or a builtin method on the value, which is "
+                                f"{fields[-1]!r}() as a call, not a field read. "
+                                f"Nothing types {outer_field!r} here: "
+                                f"{M.field_type_disagreement(level, outer_field, vrows)}"
+                            )
+                        if why is _REASSIGNED:
+                            raise CodegenError(
+                                _nested_frame_reassigned_refusal(
+                                    chain, f"{base}.{outer_field}", outer_field,
+                                    level, structs_by_name))
+                        if why is _UNPLACED:
+                            # `model.nested_frame_hop_unplaced`, and not a second
+                            # sentence for the same fact: this arm and the
+                            # method-receiver arm both reach it through the same
+                            # `_nested_frame_levels` answer, so two messages here
+                            # would be two texts for one refusal and only one of
+                            # them would say the candidates — which is what tells a
+                            # reader that an ANNOTATION will not close it.
+                            raise CodegenError(M.nested_frame_hop_unplaced(
+                                chain, base, outer_field,
+                                _type_rows(level, outer_field, structs_by_name)))
+                        # Agreed, and not a frame of this unit — so this level is a
+                        # plain value and the rest of the chain names members of
+                        # whatever that value is.  Not this pass's business UNLESS
+                        # that value is a one-field struct of this module, which is
+                        # the one case where there IS a business: the word in the
+                        # slot is that struct's only field, so a chain ONE level
+                        # below it is a single load at that level's own slot.
+                        #
+                        # The rewrite is collected rather than placed: see
+                        # `_rewrite_one_word_nested_fields` below for why the answer
+                        # is a REWRITE rather than a `_frame_slots` entry keyed by
+                        # the chain.
+                        #
+                        # `model.field_type_one_word_struct` is the recogniser, and
+                        # it is asked from the SAME `level`/`structs_by_name` the
+                        # walk decided with rather than re-derived, so "agreed on a
+                        # type" is one answer with two readers rather than two
+                        # answers that agree by luck.
+                        one = M.field_type_one_word_struct(level, outer_field,
+                                                           structs_by_name)
+                        if one is None:
+                            # Not one word, or not a struct of this module, or the
+                            # candidates disagree: the rest of the chain names
+                            # members of whatever that value is, and the ordinary
+                            # value lowering owns it.
+                            continue
+                        sole = M.sole_field_answer(one, one_field)
+                        if sole is None or sole != fields[-1]:
+                            # A one-field struct whose one field binds no name has
+                            # no word to call, so there is nothing this chain could
+                            # be reading — the same refusal `_sole_field_name`
+                            # raises for a receiver, and for the same reason: a
+                            # wrong name here is a wrong answer, not a failure.
+                            raise CodegenError(
+                                M.one_word_nested_sole_field_refusal(
+                                    f"{base}.{outer_field}", one))
+                        # The rewrite lands the chain on its own PREFIX, which is
+                        # this level's spelling — `o.inner.inner2` for
+                        # `o.inner.inner2.x`.  For the depth-2 shape that prefix is
+                        # the depth-1 key the source also spells, so the depth-1 arm
+                        # has already put it in `_frame_slots`; for a DEEPER chain
+                        # nothing else spells it, so every level it walks gets an
+                        # entry here or the rewritten chain has no address at all —
+                        # which is the build pass and the emitter disagreeing about
+                        # the function's receivers, refused as a compiler bug.
+                        prefix = _fill_chain_levels(
+                            base, walked, level, outer_field, slots, nested_slots)
+                        if prefix is None:
+                            raise CodegenError(
+                                f"{base}.{outer_field} cannot be placed, so the "
+                                f"chain {chain} has no load at that level: "
+                                f"the candidate layouts disagree, or no candidate "
+                                f"declares it as a field of a frame")
+                        one_word_nested.append((chain, prefix))
+                        continue
+                    # A nested frame read in a value position: ONE LOAD PER LEVEL,
+                    # and the FIRST one goes in `_frame_slots` because that table is
+                    # what a one-load access is keyed by (the depth-1 MemberExpr of
+                    # the same chain was visited on an earlier turn of this walk, and
+                    # if it was not then the name is not a holder's field and there is
+                    # nothing to place).  Every DEEPER level, and the last field
+                    # itself, goes in `_frame_nested_slots`: a `_frame_slots` entry
+                    # is one load and those are two or more, and a multi-load access
+                    # with a one-load table entry is a wrong answer rather than a
+                    # failure.
+                    #
+                    # The emitters need NO new arm for the deeper levels, and that is
+                    # the shape of the answer rather than a coincidence: both
+                    # `_load_var` and `_store_var` resolve a nested key by loading
+                    # the chain with its LAST field removed and then indexing the
+                    # frame that leaves, so a key whose own prefix is in the table is
+                    # two levels of that recursion and nothing else.  Filling every
+                    # prefix is therefore the whole of the depth-3 half — which is
+                    # also why the prefix is written for every level here and not
+                    # only for the innermost.
+                    nested = walked[-1][2]
+                    inner = M.struct_frame_slot(nested, fields[-1])
+                    if inner is None:
+                        # The METHOD check `member_read_without_a_field` makes for a
+                        # depth-1 read, applied here too, and it is the same defect
+                        # this site had: `self.strong.fetch_add` is a read of a
+                        # member `Atomic` does not have as a FIELD — it is one of
+                        # its METHODS, and the sentence below said so in a way that
+                        # sent the reader to the layout ("and that struct's 3
+                        # field(s): T, scope, _value has no such field") when the
+                        # answer is that the name is not a field at all.
+                        #
+                        # Measured on `std/memory/arc_pointer.mojo`, whose
+                        # `self.strong.fetch_add[ordering=…](1)` is that call.
+                        # One recogniser (`model.structs_declaring_method`) so the
+                        # two sites cannot drift, which is the property the depth-1
+                        # message was written to have.
+                        owners = M.structs_declaring_method([nested], fields[-1])
+                        if owners:
+                            raise CodegenError(
+                                f"{chain} names {fields[-1]!r}, which is a METHOD "
+                                f"of the nested {owners[0].name} frame rather than "
+                                f"one of its fields: a value-position method "
+                                f"reference is a bound method, and a method is not "
+                                f"a word — there is no slot to read it out of and "
+                                f"nothing to store it in, so this path has no "
+                                f"representation for it. Call it "
+                                f"(`{chain}(...)`), which is a receiver and a call "
+                                f"and lowers, or write the operation out where it "
+                                f"was used"
+                            )
                         raise CodegenError(
-                            f"{chain} names {fields[-1]!r}, which is a METHOD "
-                            f"of the nested {owners[0].name} frame rather than "
-                            f"one of its fields: a value-position method "
-                            f"reference is a bound method, and a method is not "
-                            f"a word — there is no slot to read it out of and "
-                            f"nothing to store it in, so this path has no "
-                            f"representation for it. Call it "
-                            f"(`{chain}(...)`), which is a receiver and a call "
-                            f"and lowers, or write the operation out where it "
-                            f"was used"
+                            f"{chain} reads {fields[-1]!r} out of a nested "
+                            f"{nested.name} frame, and that struct's "
+                            f"{M.struct_field_summary(nested)} has no such field"
                         )
+                    # Every prefix of the chain gets its own table entry, INCLUDING the last
+                    # field's own: `_fill_chain_levels` is that loop, and its
+                    # docstring is why the first level goes in `_frame_slots` and
+                    # the rest in `_frame_nested_slots`.
+                    prefix = _fill_chain_levels(base, walked, None, None, slots,
+                                                nested_slots)
+                    nested_slots[f"{prefix}.{fields[-1]}"] = inner
+                    continue
+                if not cands:
+                    # bound from a constructor that is not framed: a plain word.
+                    # Not a frame access, so not this pass's business.
+                    continue
+                slot, (disagree, _rows) = M.struct_frame_slot_candidates(
+                    cands, node.member)
+                if disagree:
+                    # The message is the model's because it has to pick between
+                    # three SHAPES — a method, a field the struct does not have, and
+                    # a genuine two-candidate disagreement — and only the model can
+                    # ask which, because only it has the struct tables. It used to
+                    # be spelled here, and it printed "more than one shape" for
+                    # every one of the three; see
+                    # `model.member_read_without_a_field`.
                     raise CodegenError(
-                        f"{chain} reads {fields[-1]!r} out of a nested "
-                        f"{nested.name} frame, and that struct's "
-                        f"{M.struct_field_summary(nested)} has no such field"
-                    )
-                # Every prefix of the chain gets its own table entry, INCLUDING the last
-                # field's own: `_fill_chain_levels` is that loop, and its
-                # docstring is why the first level goes in `_frame_slots` and
-                # the rest in `_frame_nested_slots`.
-                prefix = _fill_chain_levels(base, walked, None, None, slots,
-                                            nested_slots)
-                nested_slots[f"{prefix}.{fields[-1]}"] = inner
-                continue
-            if not cands:
-                # bound from a constructor that is not framed: a plain word.
-                # Not a frame access, so not this pass's business.
-                continue
-            slot, (disagree, _rows) = M.struct_frame_slot_candidates(
-                cands, node.member)
-            if disagree:
-                # The message is the model's because it has to pick between
-                # three SHAPES — a method, a field the struct does not have, and
-                # a genuine two-candidate disagreement — and only the model can
-                # ask which, because only it has the struct tables. It used to
-                # be spelled here, and it printed "more than one shape" for
-                # every one of the three; see
-                # `model.member_read_without_a_field`.
-                raise CodegenError(
-                    M.member_read_without_a_field(chain, base, node.member,
-                                                  cands))
-            if slot is None:
-                raise CodegenError(
-                    f"{base}.{node.member} is a member access on a "
-                    f"{cands[0].name} receiver, and {node.member!r} is not one "
-                    f"of its {M.struct_field_summary(cands[0])}: this path has "
-                    f"no way to know which word that is, and reading the wrong "
-                    f"one is a wrong answer rather than a failure")
-            slots[f"{base}.{node.member}"] = slot
-        # Which of this function's holders were built HERE, as opposed to
-        # arriving as a method receiver or as a callee's parameter.  It is the
-        # difference between "returned from the function that created it" and
-        # "returned from a function that received it", and the second is the
-        # larger half of the family: the holder fixpoint makes a callee's
-        # parameter a holder, so `def fwd(r): return r` in a program whose
-        # object `main` built was reported as a return from the creator.  A
-        # constructor binding is the one way a frame is created in this
-        # function, and it is the same enumeration the fixpoint started from,
-        # so the two cannot disagree about which names those are.
-        #
-        # `holders`/`hstruct`/`params_of` are the WHOLE IMAGE's tables, not
-        # this function's, and that is the point of passing them: whether an
-        # argument is refused depends on what the CALLEE was compiled to
-        # believe about the parameter it lands in, which is not a fact this
-        # function can see.  `params_of` is complete before the fixpoint runs,
-        # so it is complete here.
-        _check_frame_escapes(fn, hs, by_name, param0, method_owners,
-                             structs_by_name,
-                             set(_constructor_bindings(
-                                 fn, framed,
-                                 [f.name for f in functions])), rets,
-                             holders, hstruct, params_of,
-                             _callee_defs(functions), imported,
-                             star_imports, _name_defs,
-                             by_name_returns_frame)
-        _check_method_receiver_types(fn, hs, by_name, method_owners,
-                                     structs_by_name, one_field)
-        fn._frame_holders = hs
-        fn._frame_nested_slots = nested_slots
-        fn._frame_slots = slots
-        # `by_name` itself, published, and the reason is a CONSTRUCTION rather
-        # than a field read: a copy construction `S(x)` needs to know what `x`
-        # IS, and the holder analysis is the only thing in the compiler that
-        # can say a word is a frame address.  Without it the emitters would
-        # have to re-derive the recognition, and two recognitions of "is this
-        # name a frame" is exactly the kind of pair that agrees until the day
-        # it does not.  `model.struct_construction_plan` is the single decision
-        # and both backends call it with this table.
-        fn._frame_candidates = dict(by_name)
-        # A ONE-word struct held in a HOLDER'S FIELD, which is a depth-2 chain
-        # that is really a depth-1 one, and the rewrite is what says so.
-        #
-        # `o.in1.a` where `Outer.in1` is declared `Inner` and `Inner` has one
-        # field: the slot for `o.in1` HOLDS `Inner`'s value, and `Inner`'s
-        # value IS its one field, so the chain and `o.in1` are the same word.
-        # Rewriting it to the depth-1 spelling is what puts it in `_frame_slots`
-        # under a key the emitters can load: `_emit_frame_load` derives the
-        # holder as `name.rsplit(".", 1)[0]`, so a `_frame_slots` entry keyed by
-        # the CHAIN would ask it for a frame load from a name (`o.in1`) that has
-        # no home of its own — a table entry that satisfies the lookup and then
-        # faults, which is the one outcome this whole pass exists to prevent.
-        #
-        # The alternative was to place the chain in `_frame_slots` with the
-        # OUTER field's slot, which is the same one load with a key shape the
-        # emitters do not understand. Measured, and it is the crash this
-        # replaces: the program builds and dies with SIGSEGV, because the
-        # access is correct and the holder it is derived from is not.
-        #
-        # So it is a REWRITE, and it is the same rewrite `_one_word_field_map`
-        # makes for a receiver — `x.f` becomes `x` — with the frame slot in
-        # place of the receiver. One rule, two bases: `self` (a method of the
-        # struct), a local built from its constructor, a parameter declared as a
-        # one-field struct, and now a holder's field declared as one. All four
-        # rewrite the access rather than teaching the emitters a second shape,
-        # because a second shape is a second thing that can disagree about where
-        # a word lives.
-        if one_word_nested:
-            _rewrite_one_word_nested_fields(fn, one_word_nested)
-        # LAST for this function, and after the walk above rather than inside
-        # it: the rewrite MUTATES the tree the walk is iterating, and a walk
-        # that mutates what it is walking is how a pass ends up seeing a node
-        # twice or not at all.  `_rewrite_method_calls` cannot do this job
-        # because it runs before any of this — the holder set, the candidate
-        # list and the declared-type agreement are all settled here — and
-        # guessing a nested receiver there is exactly the name-dispatch bug
-        # `_check_method_receiver_types` exists for.
-        _rewrite_nested_method_calls(fn, nested_fields)
-        # …and the BARE-name half of the same dispatch: a local or parameter
-        # this fixpoint settled as a frame holder, whose method's name a second
-        # struct also declares, is answered from that binding here.  A `with`
-        # alias is the shape that needed it (`with Box() as b: b.use()`), because
-        # its binding is `Box___enter__(tmp)` rather than a construction and the
-        # construction-binding table the earlier pass reads therefore lacks it.
-        _rewrite_holder_method_calls(fn, by_name, structs_by_name)
-        # …and the `len` spelling of the same receiver, which is the second
-        # route to one `__len__` decision rather than a second decision about
-        # it.  It asks `_typed_nested_frame` rather than reading
-        # `nested_fields`, because that table is populated only for a
-        # depth-2 CALL receiver and `len(h.a)` is a depth-1 value read — the
-        # struct and the lifetime have to be settled again, by the same
-        # function, or the two spellings would be answering from two tables.
-        _rewrite_len_on_nested_frames(fn, by_name, structs_by_name)
+                        M.member_read_without_a_field(chain, base, node.member,
+                                                      cands))
+                if slot is None:
+                    raise CodegenError(
+                        f"{base}.{node.member} is a member access on a "
+                        f"{cands[0].name} receiver, and {node.member!r} is not one "
+                        f"of its {M.struct_field_summary(cands[0])}: this path has "
+                        f"no way to know which word that is, and reading the wrong "
+                        f"one is a wrong answer rather than a failure")
+                slots[f"{base}.{node.member}"] = slot
+            # Which of this function's holders were built HERE, as opposed to
+            # arriving as a method receiver or as a callee's parameter.  It is the
+            # difference between "returned from the function that created it" and
+            # "returned from a function that received it", and the second is the
+            # larger half of the family: the holder fixpoint makes a callee's
+            # parameter a holder, so `def fwd(r): return r` in a program whose
+            # object `main` built was reported as a return from the creator.  A
+            # constructor binding is the one way a frame is created in this
+            # function, and it is the same enumeration the fixpoint started from,
+            # so the two cannot disagree about which names those are.
+            #
+            # `holders`/`hstruct`/`params_of` are the WHOLE IMAGE's tables, not
+            # this function's, and that is the point of passing them: whether an
+            # argument is refused depends on what the CALLEE was compiled to
+            # believe about the parameter it lands in, which is not a fact this
+            # function can see.  `params_of` is complete before the fixpoint runs,
+            # so it is complete here.
+            _check_frame_escapes(fn, hs, by_name, param0, method_owners,
+                                 structs_by_name,
+                                 set(_constructor_bindings(
+                                     fn, framed,
+                                     [f.name for f in functions])), rets,
+                                 holders, hstruct, params_of,
+                                 _callee_defs(functions), imported,
+                                 star_imports, _name_defs,
+                                 by_name_returns_frame)
+            _check_method_receiver_types(fn, hs, by_name, method_owners,
+                                         structs_by_name, one_field)
+            fn._frame_holders = hs
+            fn._frame_nested_slots = nested_slots
+            fn._frame_slots = slots
+            # `by_name` itself, published, and the reason is a CONSTRUCTION rather
+            # than a field read: a copy construction `S(x)` needs to know what `x`
+            # IS, and the holder analysis is the only thing in the compiler that
+            # can say a word is a frame address.  Without it the emitters would
+            # have to re-derive the recognition, and two recognitions of "is this
+            # name a frame" is exactly the kind of pair that agrees until the day
+            # it does not.  `model.struct_construction_plan` is the single decision
+            # and both backends call it with this table.
+            fn._frame_candidates = dict(by_name)
+            # A ONE-word struct held in a HOLDER'S FIELD, which is a depth-2 chain
+            # that is really a depth-1 one, and the rewrite is what says so.
+            #
+            # `o.in1.a` where `Outer.in1` is declared `Inner` and `Inner` has one
+            # field: the slot for `o.in1` HOLDS `Inner`'s value, and `Inner`'s
+            # value IS its one field, so the chain and `o.in1` are the same word.
+            # Rewriting it to the depth-1 spelling is what puts it in `_frame_slots`
+            # under a key the emitters can load: `_emit_frame_load` derives the
+            # holder as `name.rsplit(".", 1)[0]`, so a `_frame_slots` entry keyed by
+            # the CHAIN would ask it for a frame load from a name (`o.in1`) that has
+            # no home of its own — a table entry that satisfies the lookup and then
+            # faults, which is the one outcome this whole pass exists to prevent.
+            #
+            # The alternative was to place the chain in `_frame_slots` with the
+            # OUTER field's slot, which is the same one load with a key shape the
+            # emitters do not understand. Measured, and it is the crash this
+            # replaces: the program builds and dies with SIGSEGV, because the
+            # access is correct and the holder it is derived from is not.
+            #
+            # So it is a REWRITE, and it is the same rewrite `_one_word_field_map`
+            # makes for a receiver — `x.f` becomes `x` — with the frame slot in
+            # place of the receiver. One rule, two bases: `self` (a method of the
+            # struct), a local built from its constructor, a parameter declared as a
+            # one-field struct, and now a holder's field declared as one. All four
+            # rewrite the access rather than teaching the emitters a second shape,
+            # because a second shape is a second thing that can disagree about where
+            # a word lives.
+            if one_word_nested:
+                _rewrite_one_word_nested_fields(fn, one_word_nested)
+            # LAST for this function, and after the walk above rather than inside
+            # it: the rewrite MUTATES the tree the walk is iterating, and a walk
+            # that mutates what it is walking is how a pass ends up seeing a node
+            # twice or not at all.  `_rewrite_method_calls` cannot do this job
+            # because it runs before any of this — the holder set, the candidate
+            # list and the declared-type agreement are all settled here — and
+            # guessing a nested receiver there is exactly the name-dispatch bug
+            # `_check_method_receiver_types` exists for.
+            _rewrite_nested_method_calls(fn, nested_fields)
+            # …and the BARE-name half of the same dispatch: a local or parameter
+            # this fixpoint settled as a frame holder, whose method's name a second
+            # struct also declares, is answered from that binding here.  A `with`
+            # alias is the shape that needed it (`with Box() as b: b.use()`), because
+            # its binding is `Box___enter__(tmp)` rather than a construction and the
+            # construction-binding table the earlier pass reads therefore lacks it.
+            _rewrite_holder_method_calls(fn, by_name, structs_by_name)
+            # …and the `len` spelling of the same receiver, which is the second
+            # route to one `__len__` decision rather than a second decision about
+            # it.  It asks `_typed_nested_frame` rather than reading
+            # `nested_fields`, because that table is populated only for a
+            # depth-2 CALL receiver and `len(h.a)` is a depth-1 value read — the
+            # struct and the lifetime have to be settled again, by the same
+            # function, or the two spellings would be answering from two tables.
+            _rewrite_len_on_nested_frames(fn, by_name, structs_by_name)
     # AFTER the loop, over every function including the ones that hold no frame.
     # A parameter's being a frame holder is a fact about the whole image, and
     # the call site that disagrees with it can be in a function the loop above
@@ -16184,7 +16186,7 @@ def _lower_dialect_allocations(functions: list) -> int:
 
 
 def _refuse_withheld_originals(functions: list, structs_by_name: dict,
-                               link: tuple) -> None:
+                               link: tuple, left_out: dict = None) -> None:
     """Refuse a use of something a library was built without: a template's
     original, or a definition that does not compile (`formal/uncompiled.py`).
 
@@ -16203,21 +16205,23 @@ def _refuse_withheld_originals(functions: list, structs_by_name: dict,
                  for name in lib.get("uncompiled_instances") or ()}
     layouts = {M.method_function_name(st.name, m.name): UC.field_type_names(st)
                for st in structs_by_name.values() for m in M.struct_methods(st)}
-    for fn in M.each_function(functions):
-        for name in sorted((UC.names_used(fn)
-                            | layouts.get(fn.name, set())) - own):
-            if M.callee_is_a_bound_value(fn, name):
-                continue
-            module, defined = (aliases or {}).get(name, (None, name))
-            if defined in M.EXTERNAL_CALL_NAMES and re.sub(
-                    r"\W", "_", module or "").startswith("std_ffi"):
-                continue        # the emitters lower it themselves, body or not
-            why = M.withheld_original_refusal(defined, fn.name, manifests,
-                                              module)
-            if why and (module or name in instances
-                        or any(name.startswith(f"{st}_")
-                               for st in structs_by_name)):
-                raise CodegenError(why)
+    together = UC.Together(left_out)
+    for fn in together.each(functions):
+        with together:
+            for name in sorted((UC.names_used(fn)
+                                | layouts.get(fn.name, set())) - own):
+                if M.callee_is_a_bound_value(fn, name):
+                    continue
+                module, defined = (aliases or {}).get(name, (None, name))
+                if defined in M.EXTERNAL_CALL_NAMES and re.sub(
+                        r"\W", "_", module or "").startswith("std_ffi"):
+                    continue        # the emitters lower it themselves, body or not
+                why = M.withheld_original_refusal(defined, fn.name, manifests,
+                                                  module)
+                if why and (module or name in instances
+                            or any(name.startswith(f"{st}_")
+                                   for st in structs_by_name)):
+                    raise CodegenError(why)
 
 
 def _declare_pointer_locals(functions: list, link: tuple) -> None:
@@ -20898,201 +20902,203 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # here.
     for _n, _f in (extra_functions or {}).items():
         _functions_by_name.setdefault(_n, _f)
-    for fn in M.each_function(functions):
-        # A `match` is lowered to compares and branches HERE, before anything
-        # else in this loop reads the body, and for the same reason the `with`
-        # below is: this pass REPLACES a statement with others, so everything
-        # after it would otherwise be reading the wrong tree. It is FIRST of the
-        # two because of what the checks after the loop do with an unlowered
-        # `MatchStmt` — `check_module_symbols` walks an arm's patterns as
-        # ordinary expression reads, which is how `case _:` reached the build as
-        # "'_' has no home" and `case other:` (a capture) reached it as the same
-        # sentence about a name the author never read. See
-        # `_rewrite_match_statements`.
-        _rewrite_match_statements(fn, symbols)
-        # A `with` is CPython's context-manager PROTOCOL, and this path used to
-        # lower its first line and drop the two calls that ARE it — the emitters
-        # said so in their own docstrings, which is how `with
-        # tempfile.TemporaryDirectory() as d:` built, ran, printed the right
-        # answers and left the directory on disk, and how `with closing(7) as
-        # v:` printed `v=7` where CPython raises AttributeError.  Both are a
-        # wrong-but-exit-0 artifact with nothing on the link line to catch it.
-        #
-        # FIRST in the loop, for two reasons that are about what the rewrite
-        # emits.  It REPLACES a statement with four, and everything below reads
-        # this body as the source's shape: `_collect_one_field_receiver_rebinds`
-        # would otherwise see the `with`'s own statements (fine) while
-        # `_rewrite_method_calls` would see the context construction and decide
-        # a holder from a statement the source did not write.  And the lowered
-        # form is a `try`/`finally`, which the handler-arm refusal above has
-        # already cleared for this module: a `with` that lowered to a `try` with
-        # a handler would be refused for the wrong reason.
-        #
-        # The thunk is `own_scope=True`'s table, asked only if this function has
-        # a `with` in it — which is what `mgr = Ctx()` then `with mgr as v:`
-        # needs to enter the RIGHT struct, and what a binding made inside a
-        # nested `def` must not be able to answer for.  `st` is read here
-        # rather than at its own line below because a method's receiver is the
-        # owner this table carries; it is a dict lookup, and hoisting it is
-        # cheaper than two of them.  `fn=fn, st=st` on the lambda because it is
-        # called inside this iteration and does not need the guard — but a
-        # closure over a loop variable that outlives the iteration is the kind
-        # of thing a reader has to go looking for, and binding it costs
-        # nothing.
-        st = method_owners.get(fn.name)
-        with_alias_structs = {}
-        _rewrite_with_statements(
-            fn, structs_by_name,
-            lambda fn=fn, st=st: _bound_receiver_structs(
-                fn, framed, _image_function_names, st, one_field,
-                own_scope=True),
-            functions=_functions_by_name, owner=st,
-            alias_structs=with_alias_structs)
-        # A one-field struct's mutator that rebinds its receiver to a name of its
-        # own type. Asked HERE, at the top of the loop, because
-        # `_rewrite_self_fields` below collapses `recv.<sole field>` onto `recv`
-        # and after that a field store and a rebinding are the same text — the
-        # shape is unanswerable anywhere later in the pipeline. `_image_function_
-        # names` is the construction-vs-function dispatch `_returned_frame_
-        # construction` asks about, and it is already computed above this loop.
-        if as_dylib and method_owners.get(fn.name) is not None:
-            _store_through_sole_frame_field(fn, method_owners[fn.name],
-                                            structs_by_name, one_field)
-        _collect_one_field_receiver_rebinds(fn, method_owners.get(fn.name),
-                                            structs_by_name, one_field,
-                                            _image_function_names)
-        # …and its sibling: a one-field method that stores its own field through
-        # a receiver no write-back will hand back, so the store is computed and
-        # dropped. Asked at the same point for the same reason — after
-        # `_rewrite_self_fields` the store and a rebinding are the same text.
-        _collect_one_field_dropped_stores(fn, method_owners.get(fn.name),
-                                          structs_by_name, one_field)
-        # …and the OWNING STRUCT, published on every method so
-        # `model.declared_receiver_writeback` can ask the one-field question of a
-        # declaration without a `method_owners` table in hand. That is what lets
-        # the emitters read a by-reference receiver off a callee they did not
-        # compile, from `formal/imports.py`'s `external_declarations`, with the
-        # same rule — one attribute, two readers, no second derivation.
-        if method_owners.get(fn.name) is not None:
-            fn._owner_struct = method_owners[fn.name]
-        if fn.name in writebacks:
-            _take_the_receiver_by_reference(fn, writebacks[fn.name])
-        # The two tables the receiver-position rewrites read, built HERE and
-        # before both of them rather than beside their old callers, because a
-        # rewrite whose evidence is computed after it has run is a rewrite that
-        # sees nothing. `one_word` is what `_rewrite_self_fields` and
-        # `_lift_one_word_field_method` have always read — and it is handed the
-        # table, not a chain derived from it, because the rewrite needs the
-        # struct too; `elems` is the same question about a LIST rather than a
-        # single word, and it is what makes a SUBSCRIPT receiver liftable
-        # (`model.list_element_structs`). One walk of the bindings each, neither
-        # recomputed by a consumer.
-        #
-        # `st` is the value the `with` rewrite above already read.  The second
-        # read is left in rather than tidied away so this comment stays attached
-        # to the derivation it explains; a dict lookup is not worth a reader
-        # having to wonder whether the two could differ.
-        st = method_owners.get(fn.name)
-        # A method's `self` IS the field; a local initialised from a one-word
-        # constructor holds that struct's sole field directly.  The table holds
-        # the STRUCT and the rewrite derives the chain from it, because the
-        # rewrite needs the struct too — to name it in the refusal a call
-        # through one of those fields gets — and the chain is one line away
-        # either way.  One recognition of "this name is a one-word word", read
-        # once.
-        one_word = _one_word_field_map(fn, structs_by_name, st, one_field,
-                                       _functions_by_name,
-                                       extra_module_functions)
-        if st is not None and M.one_field_answer(st, one_field):
-            one_word["self"] = st
-        elems = M.list_element_structs(fn, structs_by_name, structs_by_name,
-                                       st)
-        elem_chains = {name: _one_word_sole_field_chain(one, structs_by_name,
-                                                        one_field)
-                       for name, one in elems.items()}
-        _rewrite_method_calls(fn.body, dispatch_owners, wide, receiverless,
-                              fn.name,
-                              _this_unit_modules,
-                              structs_by_name,
-                              elems,
-                              fn, st, _functions_by_name, one_word,
-                              alias_structs=getattr(fn, "_with_alias_structs",
-                                                    None))
-        # A class-level CONSTANT read through a RECEIVER is the same read, and
-        # goes before `_rewrite_self_fields` for the reason the comment above
-        # gives. Everything else about it is `_rewrite_class_constants`.
-        _rewrite_class_constants(fn, structs_by_name,
-                                 method_owners.get(fn.name),
-                                 _method_receiver_bases(fn), enum_structs)
-        # A method call THROUGH a one-word field, lifted while the field's
-        # DECLARED type can still be read — the identity below is about the same
-        # storage but it keeps the method name and loses the struct, and a
-        # method name without its struct is a call to the wrong function
-        # (`_rewrite_one_word_field_method_calls` has the three refusals and the
-        # measurement; `std/builtin/builtin_slice.mojo`'s `StridedSlice` is the
-        # source of the shape).
-        #
-        # `bound` is the same lift asked of a BARE receiver whose binding names
-        # the owner, which is the one case `one_word` cannot answer because the
-        # struct is a frame rather than a one-word word. Dispatch here is by NAME
-        # and `_method_owners` pops every ambiguous name precisely so
-        # `_rewrite_method_calls` cannot pick one — but every lowering decision
-        # on this path is made from the BINDING of a base rather than from its
-        # type (`model`'s own rule for a field), and `var o = Outer2()` names
-        # the owner of `o.get()` as plainly as the source spells it.
-        #
-        # …and a `with` ALIAS is a binding of exactly that shape, with one
-        # difference the source's own `__enter__` annotation settles
-        # (`with_alias_structs`, filled by the rewrite above): `with M() as v:`
-        # binds `v` to `M.__enter__`'s result, and when that result's type is
-        # declared the alias's struct is known even though its VarDecl carries no
-        # annotation of its own. A name the source ALSO binds from a construction
-        # (or as a one-word value) keeps that binding: two layouts under one name
-        # is the ambiguity `_bound_receiver_structs` already drops rather than
-        # picks, and the alias is one more binding rather than a better one.
-        _bound = _bound_receiver_structs(fn, framed, _image_function_names, st,
-                                         one_field, unit_structs=unit_structs)
-        for _aname, _ast in with_alias_structs.items():
-            if _aname in _bound or _aname in one_word:
-                continue
-            _bound[_aname] = _ast
-        _rewrite_one_word_field_method_calls(
-            fn.body, one_word, structs_by_name, receiverless,
-            _bound,
-            one_field)
-        # `mapping` is derived inside `_rewrite_self_fields` now, because the
-        # rewrite is handed the table it derives the chain from — it needs the
-        # struct as well as the chain, for the refusal a call through one of
-        # those fields gets. So neither the chain nor the table is built twice.
-        _rewrite_self_fields(fn, one_word, structs_by_name, one_field,
-                             _functions_by_name, extra_module_functions)
-        # …and the same identity through a SUBSCRIPT receiver. After the lift
-        # above, so a method call has already become `Box_get(bs[0], …)` and only
-        # field reads and writes are left; after `_rewrite_self_fields`, so both
-        # rewrites have read the one table.
-        if elems:
-            _rewrite_list_element_sole_field(fn.body, elems, elem_chains)
-        # A class-level CONSTANT is not part of any value, so it is not
-        # lowered as a field: it is materialized where it is read. Without
-        # this a struct of nothing but constants — which the width rule now
-        # correctly calls one word, or zero — reads its own table as the zero
-        # an unwritten slot gives, and a program that builds and runs returns
-        # a number nobody wrote. The receiver spelling was already handled
-        # above, where the one-word mapping could not yet have eaten it; this
-        # pass sees what is left, which is the class name and a local built
-        # from a constructor.
-        _rewrite_class_constants(fn, structs_by_name,
-                                 method_owners.get(fn.name),
-                                 None, enum_structs)
-        # …and the CALLER half of the one-field mutator hand-off, after
-        # `_rewrite_self_fields` so the receiver is the same word the callee is
-        # handed (`c._value` is `c` by now, and it is `c` in the argument too).
-        # Before it would plan a site through a spelling the emitter has already
-        # rewritten, which is a call to a name nothing binds. Unlike the rewrite
-        # it replaces it is NOT a rewrite, so nothing is left behind for a later
-        # pass to find.
-        if writebacks:
-            _plan_receiver_call_sites(fn, writebacks)
+    together = UC.Together(left_out)
+    for fn in together.each(functions):
+        with together:
+            # A `match` is lowered to compares and branches HERE, before anything
+            # else in this loop reads the body, and for the same reason the `with`
+            # below is: this pass REPLACES a statement with others, so everything
+            # after it would otherwise be reading the wrong tree. It is FIRST of the
+            # two because of what the checks after the loop do with an unlowered
+            # `MatchStmt` — `check_module_symbols` walks an arm's patterns as
+            # ordinary expression reads, which is how `case _:` reached the build as
+            # "'_' has no home" and `case other:` (a capture) reached it as the same
+            # sentence about a name the author never read. See
+            # `_rewrite_match_statements`.
+            _rewrite_match_statements(fn, symbols)
+            # A `with` is CPython's context-manager PROTOCOL, and this path used to
+            # lower its first line and drop the two calls that ARE it — the emitters
+            # said so in their own docstrings, which is how `with
+            # tempfile.TemporaryDirectory() as d:` built, ran, printed the right
+            # answers and left the directory on disk, and how `with closing(7) as
+            # v:` printed `v=7` where CPython raises AttributeError.  Both are a
+            # wrong-but-exit-0 artifact with nothing on the link line to catch it.
+            #
+            # FIRST in the loop, for two reasons that are about what the rewrite
+            # emits.  It REPLACES a statement with four, and everything below reads
+            # this body as the source's shape: `_collect_one_field_receiver_rebinds`
+            # would otherwise see the `with`'s own statements (fine) while
+            # `_rewrite_method_calls` would see the context construction and decide
+            # a holder from a statement the source did not write.  And the lowered
+            # form is a `try`/`finally`, which the handler-arm refusal above has
+            # already cleared for this module: a `with` that lowered to a `try` with
+            # a handler would be refused for the wrong reason.
+            #
+            # The thunk is `own_scope=True`'s table, asked only if this function has
+            # a `with` in it — which is what `mgr = Ctx()` then `with mgr as v:`
+            # needs to enter the RIGHT struct, and what a binding made inside a
+            # nested `def` must not be able to answer for.  `st` is read here
+            # rather than at its own line below because a method's receiver is the
+            # owner this table carries; it is a dict lookup, and hoisting it is
+            # cheaper than two of them.  `fn=fn, st=st` on the lambda because it is
+            # called inside this iteration and does not need the guard — but a
+            # closure over a loop variable that outlives the iteration is the kind
+            # of thing a reader has to go looking for, and binding it costs
+            # nothing.
+            st = method_owners.get(fn.name)
+            with_alias_structs = {}
+            _rewrite_with_statements(
+                fn, structs_by_name,
+                lambda fn=fn, st=st: _bound_receiver_structs(
+                    fn, framed, _image_function_names, st, one_field,
+                    own_scope=True),
+                functions=_functions_by_name, owner=st,
+                alias_structs=with_alias_structs)
+            # A one-field struct's mutator that rebinds its receiver to a name of its
+            # own type. Asked HERE, at the top of the loop, because
+            # `_rewrite_self_fields` below collapses `recv.<sole field>` onto `recv`
+            # and after that a field store and a rebinding are the same text — the
+            # shape is unanswerable anywhere later in the pipeline. `_image_function_
+            # names` is the construction-vs-function dispatch `_returned_frame_
+            # construction` asks about, and it is already computed above this loop.
+            if as_dylib and method_owners.get(fn.name) is not None:
+                _store_through_sole_frame_field(fn, method_owners[fn.name],
+                                                structs_by_name, one_field)
+            _collect_one_field_receiver_rebinds(fn, method_owners.get(fn.name),
+                                                structs_by_name, one_field,
+                                                _image_function_names)
+            # …and its sibling: a one-field method that stores its own field through
+            # a receiver no write-back will hand back, so the store is computed and
+            # dropped. Asked at the same point for the same reason — after
+            # `_rewrite_self_fields` the store and a rebinding are the same text.
+            _collect_one_field_dropped_stores(fn, method_owners.get(fn.name),
+                                              structs_by_name, one_field)
+            # …and the OWNING STRUCT, published on every method so
+            # `model.declared_receiver_writeback` can ask the one-field question of a
+            # declaration without a `method_owners` table in hand. That is what lets
+            # the emitters read a by-reference receiver off a callee they did not
+            # compile, from `formal/imports.py`'s `external_declarations`, with the
+            # same rule — one attribute, two readers, no second derivation.
+            if method_owners.get(fn.name) is not None:
+                fn._owner_struct = method_owners[fn.name]
+            if fn.name in writebacks:
+                _take_the_receiver_by_reference(fn, writebacks[fn.name])
+            # The two tables the receiver-position rewrites read, built HERE and
+            # before both of them rather than beside their old callers, because a
+            # rewrite whose evidence is computed after it has run is a rewrite that
+            # sees nothing. `one_word` is what `_rewrite_self_fields` and
+            # `_lift_one_word_field_method` have always read — and it is handed the
+            # table, not a chain derived from it, because the rewrite needs the
+            # struct too; `elems` is the same question about a LIST rather than a
+            # single word, and it is what makes a SUBSCRIPT receiver liftable
+            # (`model.list_element_structs`). One walk of the bindings each, neither
+            # recomputed by a consumer.
+            #
+            # `st` is the value the `with` rewrite above already read.  The second
+            # read is left in rather than tidied away so this comment stays attached
+            # to the derivation it explains; a dict lookup is not worth a reader
+            # having to wonder whether the two could differ.
+            st = method_owners.get(fn.name)
+            # A method's `self` IS the field; a local initialised from a one-word
+            # constructor holds that struct's sole field directly.  The table holds
+            # the STRUCT and the rewrite derives the chain from it, because the
+            # rewrite needs the struct too — to name it in the refusal a call
+            # through one of those fields gets — and the chain is one line away
+            # either way.  One recognition of "this name is a one-word word", read
+            # once.
+            one_word = _one_word_field_map(fn, structs_by_name, st, one_field,
+                                           _functions_by_name,
+                                           extra_module_functions)
+            if st is not None and M.one_field_answer(st, one_field):
+                one_word["self"] = st
+            elems = M.list_element_structs(fn, structs_by_name, structs_by_name,
+                                           st)
+            elem_chains = {name: _one_word_sole_field_chain(one, structs_by_name,
+                                                            one_field)
+                           for name, one in elems.items()}
+            _rewrite_method_calls(fn.body, dispatch_owners, wide, receiverless,
+                                  fn.name,
+                                  _this_unit_modules,
+                                  structs_by_name,
+                                  elems,
+                                  fn, st, _functions_by_name, one_word,
+                                  alias_structs=getattr(fn, "_with_alias_structs",
+                                                        None))
+            # A class-level CONSTANT read through a RECEIVER is the same read, and
+            # goes before `_rewrite_self_fields` for the reason the comment above
+            # gives. Everything else about it is `_rewrite_class_constants`.
+            _rewrite_class_constants(fn, structs_by_name,
+                                     method_owners.get(fn.name),
+                                     _method_receiver_bases(fn), enum_structs)
+            # A method call THROUGH a one-word field, lifted while the field's
+            # DECLARED type can still be read — the identity below is about the same
+            # storage but it keeps the method name and loses the struct, and a
+            # method name without its struct is a call to the wrong function
+            # (`_rewrite_one_word_field_method_calls` has the three refusals and the
+            # measurement; `std/builtin/builtin_slice.mojo`'s `StridedSlice` is the
+            # source of the shape).
+            #
+            # `bound` is the same lift asked of a BARE receiver whose binding names
+            # the owner, which is the one case `one_word` cannot answer because the
+            # struct is a frame rather than a one-word word. Dispatch here is by NAME
+            # and `_method_owners` pops every ambiguous name precisely so
+            # `_rewrite_method_calls` cannot pick one — but every lowering decision
+            # on this path is made from the BINDING of a base rather than from its
+            # type (`model`'s own rule for a field), and `var o = Outer2()` names
+            # the owner of `o.get()` as plainly as the source spells it.
+            #
+            # …and a `with` ALIAS is a binding of exactly that shape, with one
+            # difference the source's own `__enter__` annotation settles
+            # (`with_alias_structs`, filled by the rewrite above): `with M() as v:`
+            # binds `v` to `M.__enter__`'s result, and when that result's type is
+            # declared the alias's struct is known even though its VarDecl carries no
+            # annotation of its own. A name the source ALSO binds from a construction
+            # (or as a one-word value) keeps that binding: two layouts under one name
+            # is the ambiguity `_bound_receiver_structs` already drops rather than
+            # picks, and the alias is one more binding rather than a better one.
+            _bound = _bound_receiver_structs(fn, framed, _image_function_names, st,
+                                             one_field, unit_structs=unit_structs)
+            for _aname, _ast in with_alias_structs.items():
+                if _aname in _bound or _aname in one_word:
+                    continue
+                _bound[_aname] = _ast
+            _rewrite_one_word_field_method_calls(
+                fn.body, one_word, structs_by_name, receiverless,
+                _bound,
+                one_field)
+            # `mapping` is derived inside `_rewrite_self_fields` now, because the
+            # rewrite is handed the table it derives the chain from — it needs the
+            # struct as well as the chain, for the refusal a call through one of
+            # those fields gets. So neither the chain nor the table is built twice.
+            _rewrite_self_fields(fn, one_word, structs_by_name, one_field,
+                                 _functions_by_name, extra_module_functions)
+            # …and the same identity through a SUBSCRIPT receiver. After the lift
+            # above, so a method call has already become `Box_get(bs[0], …)` and only
+            # field reads and writes are left; after `_rewrite_self_fields`, so both
+            # rewrites have read the one table.
+            if elems:
+                _rewrite_list_element_sole_field(fn.body, elems, elem_chains)
+            # A class-level CONSTANT is not part of any value, so it is not
+            # lowered as a field: it is materialized where it is read. Without
+            # this a struct of nothing but constants — which the width rule now
+            # correctly calls one word, or zero — reads its own table as the zero
+            # an unwritten slot gives, and a program that builds and runs returns
+            # a number nobody wrote. The receiver spelling was already handled
+            # above, where the one-word mapping could not yet have eaten it; this
+            # pass sees what is left, which is the class name and a local built
+            # from a constructor.
+            _rewrite_class_constants(fn, structs_by_name,
+                                     method_owners.get(fn.name),
+                                     None, enum_structs)
+            # …and the CALLER half of the one-field mutator hand-off, after
+            # `_rewrite_self_fields` so the receiver is the same word the callee is
+            # handed (`c._value` is `c` by now, and it is `c` in the argument too).
+            # Before it would plan a site through a spelling the emitter has already
+            # rewritten, which is a call to a name nothing binds. Unlike the rewrite
+            # it replaces it is NOT a rewrite, so nothing is left behind for a later
+            # pass to find.
+            if writebacks:
+                _plan_receiver_call_sites(fn, writebacks)
     # A member read through a LITERAL, refused here for the same reason
     # `refuse_none_comparisons` is refused above — one of the two answers to the
     # same source was the word 0, and 0 is a plausible-looking number that is not
@@ -21277,7 +21283,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _lower_dialect_casts(functions, structs_by_name)
     _lower_dialect_allocations(functions)
     _declare_pointer_locals(functions, link)
-    _refuse_withheld_originals(functions, structs_by_name, link)
+    _refuse_withheld_originals(functions, structs_by_name, link, left_out)
     UC.refuse_uses(functions, left_out, structs_by_name)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
@@ -21350,7 +21356,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      star_imported_modules(stmts), enum_structs, one_field,
                      extra_functions=extra_functions,
                      extra_module_functions=extra_module_functions,
-                     link=link)
+                     link=link, left_out=left_out)
     _check_one_word_formatting(functions, structs_by_name)
     # …and the SECOND call of the `Optional` representation pass, for the one
     # shape the call above could not reach. `h.a` where `a` is a field of a
@@ -21374,7 +21380,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     if writebacks:
         _refuse_two_hidden_word_conventions(functions, writebacks)
     # Again, for the calls an operator became (`b == c` -> `Box___eq__(b, c)`).
-    _refuse_withheld_originals(functions, structs_by_name, link)
+    _refuse_withheld_originals(functions, structs_by_name, link, left_out)
     UC.refuse_uses(functions, left_out, structs_by_name)
     # The slot table is RETURNED as well as published, for the reason
     # `symbols` is: building an import compiles the imported module through this

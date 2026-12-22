@@ -131,6 +131,43 @@ def refusals_in(exc) -> dict:
     return _attribute(exc, "refused") or refused_among(exc, bool)
 
 
+class Together:
+    """A pass's loop over a library's functions that goes on past one it
+    refuses, and ends with one refusal for them all:
+
+        together = Together(left_out)
+        for fn in together.each(functions):
+            with together:
+                ...
+
+    A pass whose work on one function does not read another's; the copy it was
+    changing is thrown away. With no `left_out` the first refusal is raised."""
+
+    def __init__(self, left_out):
+        self._raise = left_out is None
+        self._first = self._name = None
+        self._refused: dict = {}
+
+    def each(self, functions):
+        for fn in M.each_function(functions):
+            self._name = fn.name
+            yield fn
+        if self._first is not None:
+            raise Refusals(self._first, self._refused) from self._first
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _type, exc, _traceback):
+        if self._raise or not isinstance(exc, M.CodegenError):
+            return False
+        found = _attribute(exc, "refused") or {
+            self._name: _attribute(exc, "because") or str(exc)}
+        self._first = self._first or exc
+        self._refused.update(found)
+        return True
+
+
 def refusing_together(check, functions):
     """`check(functions)`, repeated without each function it refuses, and then
     one refusal for all of them.
@@ -227,6 +264,7 @@ def refuse_uses(functions, left_out, structs_by_name=None) -> None:
     used = [(fn, names_used(fn)) for fn in functions]
     layouts = [(st, field_type_names(st))
                for st in (structs_by_name or {}).values()]
+    compiled = {fn.name for fn in functions}
     gone, refused, first = dict(left_out), {}, None
     grew = True
     while grew:
@@ -234,10 +272,14 @@ def refuse_uses(functions, left_out, structs_by_name=None) -> None:
         for st, names in layouts:
             name = next(iter(sorted(names & gone.keys())), None)
             if name is not None and st.name not in gone:
-                first = first or UncompiledUse(st.name, name, gone[name])
-                for thing in (st.name, *(M.method_function_name(st.name, m.name)
-                                         for m in M.struct_methods(st))):
-                    gone[thing] = refused[thing] = gone[name]
+                things = (st.name, *(M.method_function_name(st.name, m.name)
+                                     for m in M.struct_methods(st)))
+                gone.update(dict.fromkeys(things, gone[name]))
+                # A struct with no body here (a template, an import) has
+                # nothing to leave out, only users.
+                if compiled.intersection(things):
+                    first = first or UncompiledUse(st.name, name, gone[name])
+                    refused.update(dict.fromkeys(things, gone[name]))
                 grew = True
         for fn, names in used:
             name = next((n for n in sorted(names & gone.keys())

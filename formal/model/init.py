@@ -265,6 +265,11 @@ def assigned_value_base_name(value, decls: dict = None):
     return None
 
 
+#: `struct_init_field_types` by `id(struct)`, while `struct_nested_frame_fields`
+#: asks it about each field of that struct. Not kept: passes rewrite the bodies.
+_HELD_INIT_TYPES: dict = {}
+
+
 def struct_init_field_types(struct_def, decls: dict = None) -> dict:
     """`{field_name: (base, spelling)}` — the type `__init__`'s assignments AGREE on.
 
@@ -284,6 +289,8 @@ def struct_init_field_types(struct_def, decls: dict = None) -> dict:
     `decls` is `assigned_value_base_name`'s and its absence is why a
     constructor-only field is untyped for a caller that cannot supply it.
     """
+    if id(struct_def) in _HELD_INIT_TYPES:
+        return _HELD_INIT_TYPES[id(struct_def)]
     out = {}
     for name, values in _init_field_assignments(struct_def).items():
         bases = {assigned_value_base_name(v, decls) for v in values}
@@ -412,9 +419,18 @@ def struct_nested_frame_fields(struct_def, decls: dict, depth=None):
     if depth <= 0:
         return out
     written = None
-    for name in struct_frame_slots(struct_def):
-        nested, (disagree, _rows) = frame_field_type_candidates(
-            [struct_def], name, decls)
+    slots = struct_frame_slots(struct_def)
+    held = {}
+    if slots and decls is not None:
+        _HELD_INIT_TYPES[id(struct_def)] = struct_init_field_types(
+            struct_def, decls)
+    try:
+        for name in slots:
+            held[name] = frame_field_type_candidates([struct_def], name, decls)
+    finally:
+        _HELD_INIT_TYPES.pop(id(struct_def), None)
+    for name in slots:
+        nested, (disagree, _rows) = held[name]
         if nested is None or disagree:
             continue
         if written is None:             # a walk of every method body

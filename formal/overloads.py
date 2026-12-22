@@ -159,7 +159,7 @@ def _rename_definitions(stmts, rows) -> None:
 
 
 def select_in_module(stmts, path, module_path, refuse=False,
-                     leave_out=False) -> None:
+                     leave_out=False, resolver=None) -> None:
     """Name overloads apart in one source of the library for `module_path`, in
     place: `path` itself, or a template body published beside it. Idempotent,
     because a renamed definition and a rewritten call match no overload.
@@ -167,7 +167,7 @@ def select_in_module(stmts, path, module_path, refuse=False,
     With `leave_out` a function whose call selects none is marked as one the
     library is built without (`formal/uncompiled.py`) instead of raising."""
     rows = rows_for(module_path)
-    resolver = _Resolver(module_path, own=rows)
+    resolver = resolver or _Resolver(module_path, own=rows)
     if rows.groups or resolver.imported:
         if path == module_path:
             _rename_definitions(stmts, rows)
@@ -195,16 +195,19 @@ def canonicalize_library(source_paths, statements, prefixes, parse,
     home: dict = {}
     for path in source_paths:
         home.setdefault((prefixes or {}).get(path, path), path)
+    # One per module, not per source: `std.simd` has 300 instantiated bodies.
+    resolvers = {main: _Resolver(main, own=rows_for(main))
+                 for main in home.values()}
     for path in source_paths:
         main = home[(prefixes or {}).get(path, path)]
-        rows = rows_for(main)
-        resolver = _Resolver(main, own=rows)
+        rows, resolver = rows_for(main), resolvers[main]
         if not rows.groups and not resolver.imported:
             continue
         stmts = statements.get(path)
         if stmts is None:
             stmts = parse(I.module_source_text(path), filename=path)
-        select_in_module(stmts, path, main, refuse=True, leave_out=leave_out)
+        select_in_module(stmts, path, main, refuse=True, leave_out=leave_out,
+                         resolver=resolver)
         statements[path] = stmts
     return statements
 
