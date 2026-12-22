@@ -7289,12 +7289,17 @@ ASSIGNED_TYPE_CASES = [
 # fix; this comment is the record.)
 BOTH_ARCH_CASES = [
     # `buf + n` with an undeclared `n` is an address offset, the idiom the host
-    # modules are written in, and not a concatenation of two texts.
+    # modules are written in, and not a concatenation of two texts; nor is an
+    # index into a literal table.
     ("buffer_offset_is_not_concatenation",
      "from os._syscalls import str_dup\n\n\n"
      "def put(dst, n):\n    memset(dst + n, 0, 1)\n    return 0\n\n\n"
      'def main():\n    b = str_dup("abcdef")\n    put(b, 3)\n'
      '    printf("%s\\n", b)\n    return 0\n', 0, "abc\n"),
+    ("literal_table_offset_is_not_concatenation",
+     "def where(k):\n    if k > 9:\n        return 0\n    return k\n\n\n"
+     'def main():\n    k = where(2)\n    printf("%s\\n", "ABCDEF" + k)\n'
+     '    return 0\n', 0, "CDEF\n"),
     # A `for` target nested more than one group deep.  On this group because the
     # x86-64 emitter used to FLATTEN the target's leaves before unpacking, so
     # `for a, (b, (c, d)) in …` counted the three leaves of `(b, (c, d))` into

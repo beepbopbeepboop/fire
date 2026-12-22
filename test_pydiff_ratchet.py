@@ -50,6 +50,8 @@ FORMAL_KNOWN = {
     'flow/15_try_finally_order.py': _NO_UNWINDER,
     'min/true_division_truncates.py': '`/` of two integers truncates',
     'min/none_vs_zero.py': 'None and 0 are the same word',
+    'params/11_return_int_or_none.py': 'None and 0 are the same word: '
+                                       'printing it stops',
 }
 
 # Programs still under active repair that must at least STOP CRASHING. They

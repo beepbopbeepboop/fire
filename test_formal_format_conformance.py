@@ -160,10 +160,16 @@ ROWS = [
      "def pick(c, a, b):\n    if c:\n        return a\n    return b\n\n\n"
      'def main():\n    v = pick(1, "x", 4)\n    print(v)\n\n\nmain()\n',
      ("refuse", "cannot tell whether")),
-    ("value_or_none_refused",
+    # None is the word 0: a number that is not 0 is printed, and so is None
+    # when the other values are text.
+    ("value_or_none",
+     "def f(n):\n    if n > 3:\n        return n\n    return None\n\n\n"
+     'def g(n):\n    if n > 3:\n        return "big"\n\n\n'
+     "def main():\n    print(f(5), g(1), g(9))\n\n\nmain()\n", ("value",)),
+    ("zero_or_none_stops",
      "def f(n):\n    if n > 3:\n        return n\n    return None\n\n\n"
      "def main():\n    print(f(1))\n\n\nmain()\n",
-     ("refuse", "returns None on one path and a value on another")),
+     ("stops", "the function returned None or 0")),
     # The buffer holds both operands: `strdup` of the left had no room for the
     # right, and the second concatenation wrote over the first one's bytes.
     ("concat_results_do_not_overlap",
@@ -192,8 +198,11 @@ ROWS = [
      ("value",)),
     ("and_or_of_bools", in_main('a = 1', 'c = a > 0 and a < 9',
                                 'print(c, a > 3 or a > 2)'), ("value",)),
-    ("and_of_a_bool_and_an_int_refused", in_main('a = 1', 'print(a > 3 and 5)'),
-     ("refuse", "one of them is a bool and another is not")),
+    # A bool or a number: printed when the word can only be one of them.
+    ("and_or_of_a_bool_and_an_int",
+     in_main('a = 1', 'print(a < 3 and 5, a > 3 or 7)'), ("value",)),
+    ("and_of_a_bool_and_an_int_stops", in_main('a = 1', 'print(a > 3 and 5)'),
+     ("stops", "the value is a bool or a number")),
     # A bool a function returns without declaring it. One that can fall off its
     # end returns None as well, and is not claimed to be a bool.
     ("bool_returned_undeclared",
@@ -628,6 +637,10 @@ def judge(row_name, backend, res, want, oracle=None):
     if want[0] == "refuse":
         return check(False, tag + " is refused, not answered",
                      "it printed %r and exited %d" % (out, rc))
+    if want[0] == "stops":
+        return check(rc == 1 and out == "" and want[1] in err,
+                     tag + " stops naming %r" % want[1],
+                     "exit %d, printed %r, stderr %r" % (rc, out, err))
     if rc != 0:
         return check(False, tag + " exits 0", "exit %d, stderr %r" % (rc, err))
     if want[0] == "value":

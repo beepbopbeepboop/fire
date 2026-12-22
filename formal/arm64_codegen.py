@@ -761,6 +761,8 @@ dylib_exports: list = None, globals_base: int = None,
         # `_returnless` and for the same reason.
         self._text_measured = None
         self._handed_back: dict = {}
+        # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
+        self.python_source = False
         # Lazily filled by `_callee_returned_parameter`: `{name: index or None}`
         # for the call whose result is its own argument handed back. Computed
         # once per callee, because it walks the callee's body.
@@ -4804,6 +4806,9 @@ dylib_exports: list = None, globals_base: int = None,
         if isinstance(expr, M.FloatPrintOperand):
             self._emit_float_print_operand(expr)
             return
+        if isinstance(expr, M.GuardedPrintOperand):
+            self._emit_guarded_print_operand(expr)
+            return
         if isinstance(expr, M.TemplatePrintOperand):
             self._emit_template_print_operand(expr)
             return
@@ -5310,6 +5315,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             callee_returns_none=self._callee_returns_none,
             callee_returned_parameter=self._callee_returned_parameter,
             callee_handed_back=self._callee_handed_back,
+            python_source=self.python_source,
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
@@ -8720,6 +8726,21 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._float_repr_used = True
         self.asm.emit(encode_bl(0))
         self.asm.emit_label_rel(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
+    def _emit_guarded_print_operand(self, guarded) -> None:
+        """`model.GuardedPrintOperand`: the value in X0, or a stop."""
+        self._emit_expr(guarded.expr)
+        for word in ((0,) if guarded.none_text else guarded.stops):
+            self._if_counter += 1
+            fine = f"{self.func_name}_gp{self._if_counter}"
+            self.asm.emit(encode_cmp_xn_imm(0, word))
+            self._emit_b_cond_to("ne", fine)
+            if guarded.none_text:
+                self._emit_expr(F.StringLiteral(M.NONE_TEXT))
+            else:
+                self._emit_stop_diagnostic(guarded.message)
+                self._emit_exit(1)
+            self.asm.label(fine)
 
     def _emit_template_print_operand(self, tp) -> None:
         """The `TemplatePrintOperand` arm: the struct pointer to the repr.
