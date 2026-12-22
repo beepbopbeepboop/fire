@@ -3460,6 +3460,8 @@ def _contract_section(sources: dict, ordered,
         try:
             contract = CT.read_contracts(fn, path or "<source>",
                                          (sources or {}).get(path))
+            if contract.quotient:
+                raise CT.ContractError(contract.quotient)
             emission = CT.contract_theorems(
                 contract, CT._param_names(fn), fn=fn)
         except CT.ContractError as exc:
