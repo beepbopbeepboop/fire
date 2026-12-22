@@ -97,7 +97,7 @@ from mojo.middle.boundnames import _lbn_compr_targets
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
 # this object to describe itself" cannot disagree about which dunder wins.
-from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner, ident_receiver_struct, expand_static_star_call_args
+from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import mojo.middle.rt_call as rt_call
@@ -7684,9 +7684,12 @@ def _pv_resolve_callee(gen, call, caller_name, caller_struct, structs, defs):
     recv = f.obj
     owner = None
     if isinstance(recv, gimple_ctypes.IdentExpr):
-        owner = ident_receiver_struct(
-            recv.name, caller_struct,
-            _pv_var_type(gen, caller_name, recv.name), structs)
+        if _as_str(recv.name) == 'self':
+            owner = caller_struct
+        else:
+            t = _pv_var_type(gen, caller_name, recv.name)
+            if t and gimple_ctypes.TypeLattice.ends_in_star(t):
+                owner = t[:-2]
     elif isinstance(recv, gimple_ctypes.MemberExpr) \
             and isinstance(recv.obj, gimple_ctypes.IdentExpr) \
             and _as_str(recv.obj.name) == 'self' and caller_struct:
@@ -7883,12 +7886,8 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
             if callee is None:
                 continue
             names = pnames[callee]
-            # A statically sized `*` spread is its element nodes (`A.m(*[True])`
-            # is `A.m(True)`), so it is evidence like a written-out call; only a
-            # runtime spread leaves the call's slots unmappable.
-            _cargs = expand_static_star_call_args(call.args)
             spread = False
-            for a in _cargs:
+            for a in call.args:
                 if isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) in ('*', '**'):
                     spread = True
             for kw in (getattr(call, 'kwargs', None) or []):
@@ -7897,14 +7896,14 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
             if spread:
                 continue
             _ann = _annot.get(callee) or set()
-            for i in range(len(_cargs)):
+            for i in range(len(call.args)):
                 if i >= len(names):
                     break
                 if names[i] in _ann:
                     continue
-                if _pv_is_tagged_literal(_cargs[i]):
+                if _pv_is_tagged_literal(call.args[i]):
                     out[param_value_key(callee, names[i])] = 1
-                if is_none_literal_expr(_cargs[i]):
+                if is_none_literal_expr(call.args[i]):
                     none_out[param_value_key(callee, names[i])] = 1
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
@@ -13445,30 +13444,6 @@ def is_typing_cast_call(gen, node) -> bool:
             and not getattr(node, 'kwargs', None)
             and _as_str(node.func.name) in gen._unresolved_import_aliases
             and not gen._locally_binds_name('cast'))
-
-
-def is_print_value_call(gen, node) -> bool:
-    """True for a `print(...)` call whose VALUE is consumed (`r = print(a, b)`,
-    `f(print(x))`). Statement-position `print` is routed to `_gen_print` by
-    `emit_stmts._gen_stmt_ExprStmt`; every other position reaches `_lower_call`,
-    where it fell through to the ordinary call lowering: that printed only the
-    first argument, with no separator and no newline, and bound the result to
-    0 instead of the None the CPython call returns. `_locally_binds_name` keeps
-    a user function named `print` on the ordinary path.
-    """
-    return (isinstance(node, CallExpr)
-            and isinstance(node.func, IdentExpr)
-            and _as_str(node.func.name) == 'print'
-            and not gen._locally_binds_name('print'))
-
-
-def lower_print_value_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    """`print(...)` in value position: do the print statement (the same
-    `_gen_print` the statement fast path uses, so `sep=`/`end=`/`file=` and the
-    trailing newline behave identically), then answer the value `None`, which
-    is what CPython's `print` returns."""
-    gen._gen_print(node.args, node.kwargs)
-    return gen._lower_NoneLiteral(node)
 
 
 def lower_typing_cast_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:

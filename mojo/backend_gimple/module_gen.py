@@ -111,7 +111,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -153,6 +153,7 @@ from mojo.middle.module_shared import (
 # method-symbol qualifier are one function on one input.
 import mojo.middle.funcs_shared as _ggfs
 from mojo.middle.funcs_shared import _resolve_struct_cname, _sanitize_cname_qualifier, _selfhost_gen_self_param_ctype
+from mojo.middle.calls_shared import expand_static_star_call_args
 
 
 # C type names that must never get a weak "unavailable in compiled mode" stub
@@ -180,7 +181,7 @@ _NON_FORWARDING_BUILTINS = frozenset((
     'isinstance', 'issubclass', 'type', 'id', 'hasattr', 'getattr', 'callable',
     'len', 'repr', 'str', 'bool', 'print'))
 
-def _gmi_literal_ctype(node):
+def _gmi_literal_ctype(node, float_scalar: bool = False):
     """The ctype of an UNAMBIGUOUS container/string literal, else None.
 
     "Unambiguous" is the whole point. A string literal is never a list and a
@@ -188,7 +189,15 @@ def _gmi_literal_ctype(node):
     the callee's parameter really is. Anything whose ctype depends on context
     (an identifier, an arithmetic expression, a call result) returns None
     rather than guessing.
+
+    `float_scalar=True` also answers `double` for a bare float literal, which
+    is just as unambiguous. It is opt-in because only the cross-module scalar
+    hint channel (`_xg_record_scalar_args`) wants it; the other callers feed
+    str-vs-container settling and forwarding contracts that have no use for a
+    scalar answer, and a `double` there would be a new, unvetted hint.
     """
+    if float_scalar and isinstance(node, FloatLiteral):
+        return 'double'
     if isinstance(node, (gimple_ctypes.StringLiteral,
                         gimple_ctypes.TstringLiteral)):
         # A BYTES literal is a `StringLiteral` too (`is_bytes` is the only
@@ -225,7 +234,8 @@ def _gmi_literal_ctype(node):
     return None
 
 
-def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict):
+def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict,
+                           float_scalar: bool = False):
     """The unambiguous ctype a call ARGUMENT passes, else None.
 
     A literal argument answers for itself. An IDENTIFIER answers only when its
@@ -233,12 +243,14 @@ def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict):
     receives that literal's value, so its parameter follows the literal just
     as it does for `f("r")`. `enc_idx` is the call's enclosing scope census
     (`scope_index`, empty at module scope) and `mod_index` the module-wide
-    census (`binding_index`).
+    census (`binding_index`). `float_scalar` is passed through to
+    `_gmi_literal_ctype` (see there).
     """
     if isinstance(arg, gimple_ctypes.IdentExpr):
         return _gmi_literal_ctype(
-            _gmi_unique_literal_value(arg.name, enc_idx, mod_index))
-    return _gmi_literal_ctype(arg)
+            _gmi_unique_literal_value(arg.name, enc_idx, mod_index),
+            float_scalar)
+    return _gmi_literal_ctype(arg, float_scalar)
 
 
 def _gmi_iter_calls(stmts: list, _seen=None) -> list:
@@ -508,22 +520,6 @@ def _gmi_apply_call_site_param_evidence(gen, stmts: list):
         ipt.setdefault(fname, {})[pname] = call_type
 
 
-def _gmi_closure_literal_ctype(arg):
-    """The unambiguous ctype a closure call ARGUMENT passes, else None.
-
-    `_gmi_literal_ctype` answers only for the str and container literals the
-    free-function pass needs (its str-vs-container settle). A float literal is
-    just as unambiguous evidence for a closure parameter, which has no other
-    source of its type: `def g(a, b): return a + b` nested in `main()` and
-    called `g(1.5, 2.5)` must type `a` and `b` as `double`, or the sum is
-    lowered as integer addition and printed `3` where CPython prints `4.0`.
-    The top-level def reaches `double` through its own path; a nested def
-    has no such path and stayed `int64_t`."""
-    if isinstance(arg, gimple_ctypes.FloatLiteral):
-        return 'double'
-    return _gmi_literal_ctype(arg)
-
-
 def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
     """Ground an UNANNOTATED parameter of a nested `def` in what its callers
     pass, the closure counterpart of `_gmi_apply_call_site_param_evidence`.
@@ -620,13 +616,11 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                     hit = True
                 if not hit:
                     continue
-                # A statically sized `*` spread is positional arguments: the
-                # arity and the element-wise evidence both read the elements.
-                args = expand_static_star_call_args(call.args or [])
+                args = call.args or []
                 if len(args) != len(params):
                     continue
                 for pname, arg in zip(params, args):
-                    ctype = _gmi_closure_literal_ctype(arg)
+                    ctype = _gmi_literal_ctype(arg)
                     if ctype is None:
                         continue
                     if pname not in seen:
@@ -646,127 +640,6 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                     continue
                 lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
-
-
-def _gmi_closure_callsite_tagged_params(gen, stmts: list) -> None:
-    """Whole-module call-site evidence for the TAGGED word of a NESTED def's
-    parameters: `{lifted name: {parameter name}}` for every call that passes a
-    bool or None LITERAL to one of them.
-
-    The closure counterpart of `infra_infer.callsite_tagged_literal_params`,
-    which keys its table by the BARE names of `all_functions` — a nested def
-    is in no function table, so its parameters never got the call-site half of
-    the tagged-word decision and the lifted callee received the raw words:
-
-        def main():
-            def g(a, b):
-                print(a, b)
-            g(True, None)      # CPython `True None`; compiled `1 0`
-
-    (`CODEGEN_closure_float_param_evidence`'s tagged half; the float half is
-    `_gmi_closure_call_site_param_evidence`'s.) The evidence is recorded under
-    the LIFTED name — the key the whole closure emission pipeline uses
-    (`closure_lifted_name`'s own docstring: two places must agree on it to
-    the character) — so a module-level `def g` and a nested `def g` cannot
-    share one row.
-
-    Call attribution mirrors the float pass exactly: a bare-name call to the
-    inner def, a call through a name whose EVERY assignment in the module is
-    `name = outer(...)` when the inner def escapes (is returned), and
-    `outer(...)(...)`. A `*`/`**` unpack makes the call's arguments unmappable
-    (`_tag_literal_call_args` declines it), so that call contributes nothing —
-    the static-spread spelling stays grounded by the FLOAT pass's element
-    reads only, which is the split `_try_expand_closure_star_args`'s boxed-
-    parameter decline assumes.
-
-    A parameter the float pass grounded to a `char *`/`double` ctype is
-    SKIPPED: that slot keeps the grounded type (the free-function twin's
-    `_plain_word_slot` gate refuses a boxed word there), and boxing a bool
-    for a `double` slot would hand the callee pointer bits.
-
-    Result: `gen._closure_callsite_tagged`, merged into
-    `gen._callsite_tagged_params` by `_gmh_record_param_box_names` (which
-    resets that table and runs after this pass), and read under the lifted
-    key by `infra_infer.param_default_none_names` — from the lifted body's
-    own `_reset_func` (`emit_loops._gen_lifted_closure_body`) and from the
-    call sites (`emit_calls._box_lifted_closure_call_args`). The sibling
-    `gen._closure_lifted_inner` maps the same lifted names to their
-    `FunctionDef`s for the row registration `_gmh_record_param_box_names`
-    owes a lifted closure (`_param_kind_names`, the flat `_param_none_defaults`
-    flags) — the two tables `_box_param_call_args` reads by callee key."""
-    import mojo.middle.infra_infer as ginf
-    gen._closure_callsite_tagged = {}
-    gen._closure_lifted_inner = {}
-    for fn in stmts:
-        if not isinstance(fn, gimple_ctypes.FunctionDef):
-            continue
-        outer = _as_str(fn.name)
-        inners: list = []
-        for st in _gmi_all_stmts_nonfunc(fn.body):
-            if isinstance(st, gimple_ctypes.FunctionDef):
-                inners.append(st)
-        if not inners:
-            continue
-        returned: list = []
-        for st in _gmi_all_stmts_nonfunc(fn.body):
-            if (isinstance(st, gimple_ctypes.ReturnStmt)
-                    and isinstance(st.value, gimple_ctypes.IdentExpr)):
-                returned.append(_as_str(st.value.name))
-        # Names bound ONLY to `outer(...)` anywhere in the module (the escape
-        # spellings a returned closure is called through); `bad` records any
-        # other binding of the same name. Same rules as the float pass.
-        bound: dict = {}
-        bad: dict = {}
-        for nd in _walk_ast(stmts):
-            if not isinstance(nd, gimple_ctypes.AssignStmt):
-                continue
-            if not isinstance(nd.target, gimple_ctypes.IdentExpr):
-                continue
-            tname = _as_str(nd.target.name)
-            val = nd.value
-            if (isinstance(val, gimple_ctypes.CallExpr)
-                    and isinstance(val.func, gimple_ctypes.IdentExpr)
-                    and _as_str(val.func.name) == outer):
-                bound[tname] = True
-            else:
-                bad[tname] = True
-        calls = _gmi_iter_calls(stmts)
-        for inner in inners:
-            iname = _as_str(inner.name)
-            lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
-            gen._closure_lifted_inner[lifted] = inner
-            escapes = iname in returned
-            _tagged_local: dict = {}
-            for call in calls:
-                f = call.func
-                hit = False
-                if isinstance(f, gimple_ctypes.IdentExpr):
-                    fnm = _as_str(f.name)
-                    if fnm == iname:
-                        hit = True
-                    elif (escapes and fnm in bound and fnm not in bad):
-                        hit = True
-                elif (escapes and isinstance(f, gimple_ctypes.CallExpr)
-                      and isinstance(f.func, gimple_ctypes.IdentExpr)
-                      and _as_str(f.func.name) == outer):
-                    hit = True
-                if not hit:
-                    continue
-                ginf._tag_literal_call_args(inner, call, _tagged_local,
-                                            key=lifted)
-            _row = _as_set(_tagged_local.get(lifted))
-            if not _row:
-                continue
-            # The float pass's grounded ctype owns the slot (see docstring).
-            _gt = (getattr(gen, '_closure_call_site_types', None)
-                   or {}).get(lifted)
-            _grounded: dict = _as_dict(_gt) if _gt else {}
-            _dest: set = gen._closure_callsite_tagged.setdefault(lifted, set())
-            for _pn in _row:
-                _pns = _as_str(_pn)
-                if _pns in _grounded:
-                    continue
-                _dest.add(_pns)
 
 
 def _gmi_callable_param_literal_args(fdef, cname: str, arity: int, mod_index: dict,
@@ -14131,9 +14004,14 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 counts when its one binding in scope is a literal
                 (`_gmi_arg_literal_ctype`). A parameter whose call sites
                 disagree records None, and the merge below then leaves it at
-                the body-derived type."""
+                the body-derived type. A STATIC `*` spread contributes its
+                elements (`g(*[1.5, 2.5])` is `g(1.5, 2.5)`); a runtime-arity
+                spread ends the walk, since no later position is known."""
+                _xargs = expand_static_star_call_args(_xargs)
                 for _xi, _xa in enumerate(_xargs):
                     if _xi >= len(_xpnames):
+                        break
+                    if isinstance(_xa, UnaryOp) and _as_str(_xa.op) == '*':
                         break
                     _xenc_idx: dict = {}
                     # isinstance, not `is not None`: the enclosing def arrives through a
@@ -14144,7 +14022,8 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                         if _xek not in _xg_enc_index:
                             _xg_enc_index[_xek] = _gmi_scope_index(_xenc)
                         _xenc_idx = _as_dict(_xg_enc_index[_xek])
-                    _xct = _gmi_arg_literal_ctype(_xa, _xenc_idx, _xg_bind_index)
+                    _xct = _gmi_arg_literal_ctype(_xa, _xenc_idx, _xg_bind_index,
+                                                  float_scalar=True)
                     if not _xct or not _xpnames[_xi]:
                         continue
                     _xs_map = self._xmod_gen_param_hints.setdefault(_xkey, {})
@@ -14786,15 +14665,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # below and the callee's own body. See `callsite_tagged_literal_params`.
     self._callsite_tagged_params: dict = ginf.callsite_tagged_literal_params(
         module_stmts, all_functions, all_structs_for_methods)
-    # The closure counterpart's rows (nested defs, keyed by LIFTED name —
-    # `_gmi_closure_callsite_tagged_params`, which ran earlier in this same
-    # pass): merged here because the assignment above RESETS the table, and
-    # this function is both population passes' entry — the merge has to be
-    # inside it or the second pass wipes the first's rows.
-    _cct = getattr(self, '_closure_callsite_tagged', None) or {}
-    for _ctk in _cct:
-        self._callsite_tagged_params.setdefault(
-            _as_str(_ctk), set()).update(_as_set(_cct[_ctk]))
     # The subset of `_param_box_names` that is the TAGGED word by default
     # evidence (`= None`, a bool default, or a call-site literal): a call that
     # OMITS such an argument pads the declared default, which must be boxed by
@@ -14895,35 +14765,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
                 ginf.record_none_defaults(self, _pbk, _pm_pb,
                                           self._param_box_defaults[_pbk])
-    # Nested defs (lifted closures): the two rows `_box_param_call_args`
-    # reads by CALLEE key that a lifted call site needs — the kind-'v'
-    # subset (funcs/17's int arm) and the flat None-default flags (the
-    # omitted arm's `mojo_box_none`). Deliberately NOT a
-    # `_param_box_names`/`_param_box_defaults` row: the call site computes
-    # the boxed set from the ORIGINAL FunctionDef under the lifted key
-    # (`emit_calls._box_lifted_closure_call_args`, the
-    # `_box_generator_start_args` pattern), because
-    # `_try_expand_closure_star_args` DECLINES a static spread whose callee
-    # has a boxed parameter in those tables — and a decline hands the call's
-    # raw spread container to param 0, worse than the expansion's element
-    # reads. A non-lifted nested def (a refused factory, a coroutine lift)
-    # may sit in this table too: its rows are keyed by a lifted name no
-    # free-function call ever asks with, so they are inert.
-    _cli_tbl = getattr(self, '_closure_lifted_inner', None) or {}
-    for _cl_lifted in _cli_tbl:
-        _cl_key = _as_str(_cl_lifted)
-        _cl_inner = _as_funcdef_node(_cli_tbl[_cl_lifted])
-        try:
-            self._param_kind_names[_cl_key] = ginf.param_kind_test_names(
-                self, _cl_inner) | ginf.param_default_int_tested_names(
-                self, _cl_inner, _cl_key)
-            _cl_dflts = ginf.param_tagged_defaults(
-                _cl_inner, ginf.param_default_none_names(
-                    self, _cl_inner, _cl_key))
-        except Exception:
-            continue
-        if _cl_dflts:
-            ginf.record_none_defaults(self, _cl_key, _cl_inner, _cl_dflts)
     # Re-apply the int-default kind-tested rows for IMPORTED callees already
     # registered (`funcs_shared.register_imported_symbol` records them under
     # the bare from-import name and the module-qualified C symbol alike,
@@ -26205,10 +26046,6 @@ def gen_module_impl(self, stmts: list):
     # `_gmi_apply_call_site_param_evidence`.
     _gmi_apply_call_site_param_evidence(self, stmts)
     _gmi_closure_call_site_param_evidence(self, stmts)
-    # The TAGGED-word half of the same question for nested defs (a bool/None
-    # LITERAL at a call site): the free-function collector keys by bare name
-    # and cannot see a nested def. See `_gmi_closure_callsite_tagged_params`.
-    _gmi_closure_callsite_tagged_params(self, stmts)
     # A lambda HANDED to a free function is grounded the same way, in what that
     # functions body passes to the callable parameter it lands in.
     _gmi_lambda_callback_call_site_evidence(self, stmts)
@@ -26438,10 +26275,12 @@ def gen_module_impl(self, stmts: list):
                 recv = call.func.obj
                 rstruct = None
                 if isinstance(recv, IdentExpr):
-                    rstruct = ident_receiver_struct(
-                        recv.name, caller_struct,
-                        self._inferred_var_types.get(caller_name, {}).get(recv.name),
-                        _method_scalar_ann)
+                    if recv.name == 'self':
+                        rstruct = caller_struct
+                    else:
+                        t = self._inferred_var_types.get(caller_name, {}).get(recv.name)
+                        if isinstance(t, str) and gimple_ctypes.TypeLattice.ends_in_star(t):
+                            rstruct = t[:-2]
                 meth = (_method_scalar_ann.get(rstruct, {}) if rstruct else {}) \
                     .get(call.func.member)
                 if meth is None:
@@ -26473,9 +26312,7 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
-                # A statically sized `*` spread is positional: its ELEMENTS
-                # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
-                for i, a in enumerate(expand_static_star_call_args(call.args)):
+                for i, a in enumerate(call.args):
                     if i >= len(pnames):
                         break
                     st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
@@ -27868,10 +27705,12 @@ def gen_module_impl(self, stmts: list):
             _mrecv = _mcall.func.obj
             _mrstruct = None
             if isinstance(_mrecv, IdentExpr):
-                _mrstruct = ident_receiver_struct(
-                    _mrecv.name, caller_struct,
-                    self._inferred_var_types.get(caller_name, {}).get(_mrecv.name),
-                    _method_scalar_ann)
+                if _mrecv.name == 'self':
+                    _mrstruct = caller_struct
+                else:
+                    _mt = self._inferred_var_types.get(caller_name, {}).get(_mrecv.name)
+                    if isinstance(_mt, str) and gimple_ctypes.TypeLattice.ends_in_star(_mt):
+                        _mrstruct = _mt[:-2]
             elif (isinstance(_mrecv, MemberExpr) and isinstance(_mrecv.obj, IdentExpr)
                     and _mrecv.obj.name == 'self' and caller_struct
                     and caller_struct in self.struct_field_types):
@@ -27900,7 +27739,7 @@ def gen_module_impl(self, stmts: list):
             if not _mpn:
                 continue
             _mcallee = f"{_gmi_as_str(_mrstruct)}_{_gmi_as_str(_mcall.func.member)}"
-            for _mi, _ma in enumerate(expand_static_star_call_args(_mcall.args)):
+            for _mi, _ma in enumerate(_mcall.args):
                 if _mi >= len(_mpn):
                     break
                 _me, _mne = _static_arg_elems(_ma, _melem, _mnested)

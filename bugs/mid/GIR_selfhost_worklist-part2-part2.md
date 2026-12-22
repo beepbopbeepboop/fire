@@ -114,13 +114,12 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
    (`_expand_sole_spread_into_fixed_slots`, `emit_calls.py`) is the place to look.
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
-the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"),
+`bugs/CODEGEN_bound_method_value_ignores_kwargs.md`,
+`CODEGEN_classmethod_through_class_param_evidence.md`, `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
-`SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
-`work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
+`CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
 Check each against master before working it.
-`CODEGEN_closure_float_param_evidence` was carried here too; it is FIXED as of 2026-12-22 and its doc is deleted.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
 method-leaf change is in `mojo/backend_gimple`, so the compiled path needs the stdlib compile).
@@ -252,9 +251,8 @@ lands), each under `tools/memslot.py --gb 8`:
 
 Two pre-existing callable-value gaps the probe measured, FILED not fixed
 (both identical on master, both outside this arm):
-bound-method-value kwargs path (f = o.m; f(1, b=9)) — the keyword
-channel was missing from _lower_bound_method_call_value, now fixed via
-expansion of `*` spreads in _bound_call_args_partition; and
+`bugs/CODEGEN_bound_method_value_ignores_kwargs.md` (`f = o.m; f(1, b=9)`
+raw pointer — the value path has no keyword channel at all) and
 `bugs/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
 lambda value crashes at run time — master's `_lower_fnptr_spread_call`
 double-slot kind handling).
@@ -295,12 +293,9 @@ a later change to the method-callee expansion cannot silently break them.
 Two shapes DIFFER, and both differ with the ORDINARY spelling too, so they are not this arm.
 Filed, not fixed:
 
-- the nested-def parameter bug (CODEGEN_closure_float_param_evidence — FIXED 2026-12-22,
-  doc deleted with its fix; float half 86d6c0eca, tagged half 776b525a7): an unannotated
-  parameter of a def NESTED in a function took `int64_t` and truncated a float argument
-  (`g(1.5, 2.5)` printed `3`, CPython `4.0`); the spread spelling was the same. The tagged
-  sibling (`g(True, None)` printed `1 0`, CPython `True None`) landed with the same
-  mechanism.
+- `bugs/CODEGEN_closure_float_param_evidence.md`: an unannotated parameter of a def NESTED in a
+  function takes `int64_t` and truncates a float argument (`g(1.5, 2.5)` prints `3`, CPython
+  `4.0`); the spread spelling is the same.
 
 Still open, unchanged: the Done-when test's self-hosted half (the integrator's binary build and
 `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part2.py`). The doc stays until
@@ -324,7 +319,7 @@ reach: round 8 covered container-method leaves, not user classes.
 Still open (unchanged): the Done-when test's self-hosted half (integrator builds the binary and
 runs `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part2.py`). The float form
 `A.m(*[1.5, 2.5])` through the class is still wrong, but that is the param-evidence gap in
-the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"), not this arm.
+`bugs/CODEGEN_classmethod_through_class_param_evidence.md`, not this arm.
 
 ## Status (2026-12-11, round 8): the literals arm also reaches METHOD callees, where nothing expanded it
 
@@ -416,7 +411,7 @@ No code changed. What this round did:
 - Re-measured round 6's two "measured non-shapes" controls (reference GIMPLE
   backend, compile+run vs CPython on the same text) and FILED them, each with
   the exact programs, the verdict table and the code-path pointers:
-  - `bugs/mid/CODEGEN_method_ctor_arity_typeerror.md` -- and the too-few facet is
+  - `bugs/CODEGEN_method_ctor_arity_typeerror.md` -- and the too-few facet is
     WORSE than round 6 recorded: `o.m(1)` prints `1 0` and `C(1)` constructs
     silently (exit 0, no raise), where CPython raises a catchable TypeError;
     the too-many facet is the gcc error round 6 described. The free-function
@@ -486,14 +481,14 @@ FILED in round 7 -- see the Status entry above):
 an ordinary method/constructor too-many call (`o.m(1, 2, 3)`) is a gcc
 error exactly like its literal spelling (a free function's is a TypeError;
 the method arity check is a separate gap:
-`bugs/mid/CODEGEN_method_ctor_arity_typeerror.md`, whose too-few facet is worse
+`bugs/CODEGEN_method_ctor_arity_typeerror.md`, whose too-few facet is worse
 than recorded -- it silently zero-pads), and an imported unannotated
 free function/method called with floats (`g(1.5, 2.5)` from another module)
 prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
 arm: `bugs/mid/CODEGEN_imported_float_param_evidence.md`; the imported-method
 spelling prints `3.0`, a call-site/definition mismatch). A classmethod
 called THROUGH THE CLASS NAME is wrong in both
-spellings too: the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence").
+spellings too: `bugs/CODEGEN_classmethod_through_class_param_evidence.md`.
 
 New regression cases in `test_gir_spread_static_literal_args.py`:
 `method_float_spread`, `method_tagged_spread`, `self_method_float_spread`,
@@ -636,10 +631,9 @@ Still open:
   run; the ~15-minute binary build is the integrator's. Record the per-shape
   verdict here when it exists.
 - `print(*xs)` for a runtime-sized `xs` still prints the list repr:
-  `bugs/mid/CODEGEN_print_runtime_list_spread.md`.
+  `bugs/CODEGEN_print_runtime_list_spread.md`.
 - `print` in VALUE position (`r = print(1, 2, 3)`) prints one argument and
-  yields 0: fixed (`emit_infra.lower_print_value_call`, pinned by
-  `test_gir_print_value_position.py`).
+  yields 0: `bugs/CODEGEN_print_value_position_loses_arguments.md`.
 - Unknown-arity `*xs` float/bool binding is still wrong (`xs = [1.5, 2.5];
   f(*xs)` prints raw bits) — that is part 1's arm
   (`GIR_selfhost_worklist-part2-part1.md`), not the literal arm.

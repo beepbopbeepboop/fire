@@ -19111,8 +19111,6 @@ main()
                   'getattr_fallback_answers_unknown_attrs')
     _run_isolated(test_bound_vararg_method_call_packs_args,
                   'bound_vararg_method_call_packs_args')
-    _run_isolated(test_bound_method_value_kw_and_spread,
-                  'bound_method_value_kw_and_spread')
     _run_isolated(test_dict_pop_boxed_default_keeps_none_kind,
                   'dict_pop_boxed_default_keeps_none_kind')
     _run_isolated(test_registry_none_key_roundtrips_through_typed_calls,
@@ -20840,98 +20838,6 @@ def test_bound_vararg_method_call_packs_args():
     elif run.stdout != py.stdout:
         problems.append(f'compiled stdout {run.stdout!r} != CPython '
                         f'{py.stdout!r}')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
-        _PASS += 1
-
-
-def test_bound_method_value_kw_and_spread():
-    """A keyword argument to a bound-method VALUE call binds by name,
-    and a static `*` spread expands into its positional values — both
-    through `mojo_bound_method_call_kw_N`'s packed-dict channel.
-
-    Before the fix `_lower_bound_method_call_value` widened `node.args`
-    into positional slots and dropped `node.kwargs` (the keyword value
-    was never even evaluated: `f(1, b=9)` printed `6` from the dropped
-    keyword's default instead of `10`), and a static `*` spread passed
-    the raw MojoList* pointer as one positional word (`f(*[1], b=9)`
-    printed a heap address instead of `10`). Single-TU linked run vs
-    CPython: keyword-only, spread+keyword, and spread-only shapes."""
-    global _PASS, _FAIL
-    name = "bound_method_value_kw_and_spread"
-    cases = [
-        ('simple_kw',
-         'class A:\n'
-         '    def m(self, a, b=5):\n'
-         '        return a + b\n'
-         '\n'
-         'def main():\n'
-         '    o = A()\n'
-         '    f = o.m\n'
-         '    print(f(1, b=9))\n'
-         'main()\n'),
-        ('spread_kw',
-         'class A:\n'
-         '    def m(self, a, b=5):\n'
-         '        return a + b\n'
-         '\n'
-         'def main():\n'
-         '    o = A()\n'
-         '    f = o.m\n'
-         '    print(f(*[1], b=9))\n'
-         'main()\n'),
-        ('spread_only',
-         'class A:\n'
-         '    def m(self, a, b=5):\n'
-         '        return a + b\n'
-         '\n'
-         'def main():\n'
-         '    o = A()\n'
-         '    f = o.m\n'
-         '    print(f(*[1, 2]))\n'
-         'main()\n'),
-    ]
-    problems = []
-    for case_name, src in cases:
-        sub = f"{name} ({case_name})"
-        with tempfile.TemporaryDirectory() as td:
-            entry = os.path.join(td, 'bm.py')
-            with open(entry, 'w') as fh:
-                fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
-            if py.returncode != 0:
-                problems.append(f'{sub}: CPython reference failed: '
-                                f'{py.stderr[:300]}')
-                continue
-            try:
-                c_src = gimple_codegen.compile_to_gimple(src, filename=entry)
-            except Exception as e:
-                problems.append(f'{sub}: compile_to_gimple raised '
-                                f'{type(e).__name__}: {e}')
-                continue
-            c_file = os.path.join(td, 'bm.c')
-            exe = os.path.join(td, 'bm.exe')
-            with open(c_file, 'w') as fh:
-                fh.write(c_src)
-            cc = subprocess.run(
-                [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
-                 '-lm'],
-                cwd=td, capture_output=True, text=True,
-                timeout=COMPILE_TIMEOUT_S)
-            if cc.returncode != 0:
-                problems.append(f'{sub}: gcc failed: {cc.stderr[:1500]}')
-                continue
-            run = run_captured([exe], cwd=td)
-        if run.returncode != 0:
-            problems.append(f'{sub}: compiled run exited {run.returncode}: '
-                            f'{run.stderr[-800:]}')
-        elif run.stdout != py.stdout:
-            problems.append(f'{sub}: compiled stdout {run.stdout!r} != CPython '
-                            f'{py.stdout!r}')
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         _FAIL += 1

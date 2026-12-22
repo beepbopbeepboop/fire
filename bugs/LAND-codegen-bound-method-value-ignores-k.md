@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-imported-float-param-evi land?
+# Land: should finished branch bug-codegen-bound-method-value-ignores-k land?
 
-**Branch:** `work/bug-mid-codegen-imported-float-param-evi` (task `bug-mid-codegen-imported-float-param-evi`; its tip is also saved as `refs/archive/work/bug-mid-codegen-imported-float-param-evi`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 3 commit(s) ahead of master, 25 behind it; task started 2026-12-22 08:36:32
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-imported-float-param-evidenc, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/m
-**Original claims:** bug:CODEGEN_imported_float_param_evidence
+**Branch:** `work/bug-codegen-bound-method-value-ignores-k` (task `bug-codegen-bound-method-value-ignores-k`; its tip is also saved as `refs/archive/work/bug-codegen-bound-method-value-ignores-k`, so dropping it loses nothing).
+**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 2 behind it; task started 2026-12-22 06:13:33
+**Original work:** Fix the bug in bugs/CODEGEN_bound_method_value_ignores_kwargs.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original claims:** bug:CODEGEN_bound_method_value_ignores_kwargs
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 10:06:23: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 3 commit(s) ahead of master, 25 behind it; task started 2026-12-22 08:36:32)
-  Branch: work/bug-mid-codegen-imported-float-param-evi
-  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md, mojo/backend_gimple/module_gen.py
+- 2026-12-22 07:16:40: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 2 behind it; task started 2026-12-22 06:13:33)
+  Branch: work/bug-codegen-bound-method-value-ignores-k
+  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md
