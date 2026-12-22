@@ -3435,14 +3435,23 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
                                 line=getattr(call.func, "line", 0),
                                 col=getattr(call.func, "col", 0))
         n += 1
+    # The module's own names, collected at the first statement that needs them
+    # and not once per statement: the rewrites below replace a callee and a
+    # member's receiver, and neither one binds or unbinds a module-level name,
+    # which is all that is read here (which names, and which are imports).
+    module_values = None
+    module_shadowed: set = set()
     for st in stmts:
         if isinstance(st, F.FunctionDef):
             values = _names_bound_in(st)
             shadowed = values
         else:
-            syms = M.collect_module_symbols(stmts) or {}
-            values = set(syms)
-            shadowed = _shadowed_here(syms)
+            if module_values is None:
+                syms = M.collect_module_symbols(stmts) or {}
+                module_values = set(syms)
+                module_shadowed = _shadowed_here(syms)
+            values = module_values
+            shadowed = module_shadowed
         for node in M.iter_nodes(st):
             if isinstance(node, F.MemberExpr) \
                     and isinstance(node.obj, F.IdentExpr):

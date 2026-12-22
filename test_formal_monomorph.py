@@ -7648,6 +7648,37 @@ def test_a_module_reached_by_two_imports_is_asked_once(tmpdir):
           f"eight routes to one leaf answered {many}, one route {one}")
 
 
+def test_the_use_rewrite_collects_the_module_symbols_once(tmpdir):
+    """One symbol table per rewritten module, not one per top-level statement,
+    and the shadow rule it feeds still answers: a module-level name bound to a
+    value keeps its own member read, an imported template's is rewritten."""
+    import fire_compiler as F
+    from formal import build as FB
+    from formal import model as M
+    from formal import monomorph as MM
+    src = ("from lib import Box\n"
+           "Mine = 3\n"
+           + "".join(f"k{i} = Box.width + Mine.width\n" for i in range(12)))
+    stmts = FB.parse_module(src)
+    counts: dict = {}
+    undo = _counting(M, "collect_module_symbols", counts)
+    try:
+        n = MM.rewrite_instantiation_uses(
+            stmts, {("Box", ("Int",)): "Box__Int",
+                    ("Mine", ("Int",)): "Mine__Int"})
+    finally:
+        undo()
+    # One for the rewrite, one for `annotated_construction_demands` before it.
+    check(counts == {"collect_module_symbols": 2},
+          f"fourteen module-level statements asked for the module's symbols "
+          f"{counts} times")
+    check(n == 12, f"{n} uses were rewritten, not the twelve `Box.width` reads")
+    reads = [m.obj.name for m in M.iter_nodes(stmts)
+             if isinstance(m, F.MemberExpr)]
+    check(reads == ["Box__Int", "Mine"] * 12,
+          f"the shadow rule answered differently: {reads}")
+
+
 def test_a_refused_instantiation_is_refused_again_from_the_memo(tmpdir):
     """`instantiate` is memoised with its refusals, and a refusal still raises."""
     from formal import monomorph as MM
@@ -7901,6 +7932,8 @@ TESTS = [
      test_a_demand_reader_walks_its_consumer_once_not_once_per_module),
     ("indexed demands are found in walk order",
      test_indexed_demands_are_found_in_walk_order),
+    ("the use rewrite collects the module symbols once",
+     test_the_use_rewrite_collects_the_module_symbols_once),
     ("a module reached by two imports is asked once",
      test_a_module_reached_by_two_imports_is_asked_once),
     ("a refused instantiation is refused again from the memo",
