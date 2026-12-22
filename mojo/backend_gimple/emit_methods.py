@@ -1333,15 +1333,26 @@ def _bound_call_args_partition(gen, node):
     lookup in the description-only packed dict, padding `0` (measured:
     `ValueError: invalid conflict_resolution value: 0` from
     `_ActionsContainer._get_handler`, the `conflict_handler` slot).
-    A `*` spread stays in `widened` exactly as before (its runtime-arity
-    positional expansion is the direct-call path's spread consumer,
-    not this arm's -- recorded residual, unchanged)."""
+    A `*` spread whose operand is a statically-known LIST LITERAL is
+    expanded into one positional value per element (each element's own
+    type-aware word cast); a dynamic `*` spread (operand not a ListExpr)
+    stays in `widened` exactly as before (its runtime-arity positional
+    expansion is the direct-call path's spread consumer, not this arm's
+    -- recorded residual, unchanged)."""
     widened = []
     spreads = []
     for a in node.args:
         if isinstance(a, UnaryOp) and _as_str(a.op) == '**':
             st, sv = gen.lower_expr(a.operand)
             spreads.append((st, sv))
+        elif isinstance(a, UnaryOp) and _as_str(a.op) == '*' \
+                and isinstance(a.operand, ListExpr):
+            # Expand `*[1, 2, ...]` into one positional value per element,
+            # keeping each element's type-aware word cast as a separate slot.
+            for _el in a.operand.elements:
+                _et, _ev = gen.lower_expr(_el)
+                widened.append(_ev if gimple_ctypes.TypeLattice.is_word(_et)
+                               else gen._cast('int64_t', _ev))
         else:
             at, av = gen.lower_expr(a)
             widened.append(av if gimple_ctypes.TypeLattice.is_word(at)

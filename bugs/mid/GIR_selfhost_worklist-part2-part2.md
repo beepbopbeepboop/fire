@@ -114,7 +114,6 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
    (`_expand_sole_spread_into_fixed_slots`, `emit_calls.py`) is the place to look.
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
-`bugs/CODEGEN_bound_method_value_ignores_kwargs.md`,
 the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"), `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
@@ -252,8 +251,9 @@ lands), each under `tools/memslot.py --gb 8`:
 
 Two pre-existing callable-value gaps the probe measured, FILED not fixed
 (both identical on master, both outside this arm):
-`bugs/CODEGEN_bound_method_value_ignores_kwargs.md` (`f = o.m; f(1, b=9)`
-raw pointer — the value path has no keyword channel at all) and
+bound-method-value kwargs path (f = o.m; f(1, b=9)) — the keyword
+channel was missing from _lower_bound_method_call_value, now fixed via
+expansion of `*` spreads in _bound_call_args_partition; and
 `bugs/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
 lambda value crashes at run time — master's `_lower_fnptr_spread_call`
 double-slot kind handling).
