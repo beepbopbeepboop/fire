@@ -2058,7 +2058,7 @@ def export_rule_for(name: str, module: str, link_line=None,
         return None, None
     import reflect                                   # lazy -- pulls the backend
     try:
-        parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
+        parsed = F.parsed_source(text)
         excluded = reflect.export_exclusions(text, parsed)
     except Exception:                                # noqa: BLE001
         return None, None

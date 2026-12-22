@@ -4445,6 +4445,51 @@ def _node_subtree_fields(node) -> tuple:
     return names
 
 
+_SHARED_WHEN_COPIED = frozenset((
+    str, int, bool, float, bytes, complex, type(None), type, frozenset))
+
+
+def copy_nodes(tree):
+    """`copy.deepcopy` of statements, for a pass that rewrites its own copy.
+
+    A library is compiled again without each definition it cannot have, from a
+    fresh copy each time, and `deepcopy` asks every value of every node how it
+    is reduced. A node's state is its `__dict__`: the fields, and what earlier
+    passes noted on it. What is one object in `tree` is one in the copy."""
+    done: dict = {}
+
+    def copied(value):
+        cls = value.__class__
+        if cls in _SHARED_WHEN_COPIED:
+            return value
+        out = done.get(id(value))
+        if out is not None:
+            return out
+        if cls is list:
+            out = done[id(value)] = []
+            for item in value:
+                out.append(item if item.__class__ in _SHARED_WHEN_COPIED
+                           else copied(item))
+        elif cls is dict:
+            out = done[id(value)] = {}
+            for key, item in value.items():
+                out[copied(key)] = copied(item)
+        elif cls is tuple:
+            out = done[id(value)] = tuple([copied(item) for item in value])
+        elif cls.__module__ == F.__name__ \
+                and hasattr(cls, "__dataclass_fields__"):
+            out = done[id(value)] = object.__new__(cls)
+            state = out.__dict__
+            for name, item in value.__dict__.items():
+                state[name] = item if item.__class__ in _SHARED_WHEN_COPIED \
+                    else copied(item)
+        else:
+            out = done[id(value)] = _copy.deepcopy(value, done)
+        return out
+
+    return copied(tree)
+
+
 def iter_nodes(node, skip=None):
     """Every dataclass node in a statement tree, parents before children.
 

@@ -25,7 +25,12 @@ The file being BUILT is not a library, and every refusal in it stands.
 
 import copy
 import functools
+import gc
+import os
+import pickle
 import re
+import sys
+import threading
 
 import fire_compiler as F
 
@@ -146,6 +151,71 @@ def refused_among(exc, known) -> dict:
 def refusing_sources(exc) -> tuple:
     """The library sources `exc` is about, if it was asked of each of them."""
     return _attribute(exc, "sources") or ()
+
+
+#: How many processes ask the sources of a library, and how many sources it
+#: takes for that to be worth the forks.
+WORKERS = 4
+WORTH_WORKERS = 4
+
+
+def refused_of_each(ask, sources):
+    """`[(source, text, {name: why})]` for the `sources` that `ask(source)`
+    refuses, asked in `WORKERS` processes; None when that has to be found out
+    here: too few of them, no safe `fork`, or an answer that is no refusal of a
+    definition.
+
+    Only for a compile whose result is not wanted. A generic struct makes a
+    source of each instantiation, and `std/builtin/simd.mojo` has 150 of them
+    whose refusals are found one pass at a time."""
+    if (len(sources) < WORTH_WORKERS or not hasattr(os, "fork")
+            or threading.active_count() > 1):     # a child has only this one
+        return None
+    sys.stdout.flush()
+    sys.stderr.flush()
+    children = []
+    for k in range(min(WORKERS, len(sources))):
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            status = 1
+            try:
+                gc.disable()             # it lives for seconds
+                os.close(read)
+                quiet = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(quiet, 1)
+                os.dup2(quiet, 2)
+                answer = pickle.dumps(_refusals_of(ask, sources, k))
+                with os.fdopen(write, "wb") as out:
+                    out.write(answer)
+                status = 0
+            finally:
+                os._exit(status)
+        os.close(write)
+        children.append((pid, read))
+    found, whole = {}, True
+    for pid, read in children:
+        with os.fdopen(read, "rb") as answers:
+            text = answers.read()
+        part = pickle.loads(text) if os.waitpid(pid, 0)[1] == 0 else None
+        whole = whole and part is not None
+        found.update(part or {})
+    return [(sources[i], *found[i]) for i in sorted(found)] if whole else None
+
+
+def _refusals_of(ask, sources, k):
+    """One worker's part: each `WORKERS`th source from `k`, by index."""
+    from formal.build import FormalBuildError     # lazy — cycle
+    found = {}
+    for i in range(k, len(sources), WORKERS):
+        try:
+            ask(sources[i])
+        except (FormalBuildError, M.CodegenError) as e:
+            refused = refusals_in(e)
+            if not refused:
+                return None
+            found[i] = str(e), dict(refused)
+    return found
 
 
 def refusals_in(exc) -> dict:

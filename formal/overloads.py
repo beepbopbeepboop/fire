@@ -33,7 +33,6 @@ parameters, a `*rest`, a `Some[…]` parameter — is not named here at all: eac
 instantiation is its symbol, and `formal/monomorph.py` publishes those.
 """
 
-import copy
 import os
 import re
 
@@ -97,6 +96,7 @@ def _key(fn):
 def rows_for(path: str) -> _Rows:
     """`_Rows` for the module at `path`, once per (path, content)."""
     from formal import imports as I               # lazy — cycle
+    from formal import model as M
     stmts = I.module_statements(path)
     key = (os.path.abspath(path), I.module_statements_digest(path))
     hit = _ROWS.get(key)
@@ -124,6 +124,7 @@ def canonical_statements(path: str) -> list:
     The same list when no overload is involved. Otherwise a copy, since the
     memoised parse is shared with every reader in the process."""
     from formal import imports as I               # lazy — cycle
+    from formal import model as M
     stmts = I.module_statements(path)
     key = (os.path.abspath(path), I.module_statements_digest(path))
     hit = _CANONICAL.get(key)
@@ -132,7 +133,7 @@ def canonical_statements(path: str) -> list:
         resolver = _Resolver(path, own=rows)
         hit = stmts
         if rows.names or resolver.imported:
-            hit = copy.deepcopy(stmts)
+            hit = M.copy_nodes(stmts)
             _rename_definitions(hit, rows)
             resolver.rewrite(hit, hit)
         _CANONICAL[key] = hit

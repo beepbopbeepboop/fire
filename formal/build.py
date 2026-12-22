@@ -24,6 +24,7 @@ architecture: formal.arm64_proof_gen and formal.x86_64_proof_gen.
 
 import copy
 import functools
+import gc
 import os
 import struct
 import re
@@ -2308,6 +2309,22 @@ def _external_declarations(linked: list) -> dict:
 
 
 def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
+    """`_build_imports`, with the imports below it resolved once each.
+
+    Few garbage collections meanwhile: the statements and answers a build keeps
+    are a million objects without a cycle among them, and each collection reads
+    them all again."""
+    from formal.imports import resolving_once     # lazy — cycle
+    threshold = gc.get_threshold()
+    gc.set_threshold(200_000, *threshold[1:])
+    try:
+        with resolving_once():
+            return _build_imports(source_path, stmts, arch)
+    finally:
+        gc.set_threshold(*threshold)
+
+
+def _build_imports(source_path: str, stmts: list, arch: str) -> list:
     """Compile every module this file imports, and return their dylibs.
 
     Returns [] when the file imports nothing. A file that imports something
@@ -3953,7 +3970,7 @@ def _struct_methods(stmts: list) -> list:
                 continue
             if M.is_left_out(m):
                 continue
-            fn = copy.deepcopy(m)
+            fn = M.copy_nodes(m)
             fn.name = M.method_function_name(st.name, m.name)
             out.append(fn)
     return out
@@ -16974,7 +16991,7 @@ def _export_rule_for(module: str, name: str, link_line):
     # The two readers answer one question, so they take the same sixth
     # answer (`model/module.py::export_rule_for` is the live one).
     try:
-        _parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
+        _parsed = F.parsed_source(text)
     except Exception:
         _parsed = []
     for _s in _parsed:
@@ -20654,7 +20671,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # An imported declaration is one memoised parse shared by every
             # build in the process, and `OC.lower` rewrites constructors.
             if not any(st is s for s in stmts) and OC.struct_mentions_cell(st):
-                st = copy.deepcopy(st)
+                st = M.copy_nodes(st)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
     _construct_comptime_values(functions, stmts, structs_by_name)
@@ -24362,7 +24379,7 @@ def _declared_traits(source_paths: list) -> list:
     for path in source_paths:
         try:
             with open(path) as f:
-                stmts = F.Parser(F.py_tokenize(f.read())).parse_module()
+                stmts = F.parsed_source(f.read())
         except Exception:
             # An unparseable file has no shape to report. Returning nothing
             # leaves it on the refusal it was already getting, so this can
@@ -24426,7 +24443,7 @@ def _declared_api_shape(text: str) -> dict:
              "private_generic_funcs": [], "private_structs": [],
              "private_generic_structs": [], "traits": [], "private_traits": []}
     try:
-        stmts = F.Parser(F.py_tokenize(text)).parse_module()
+        stmts = F.parsed_source(text)
     except Exception:
         return shape
     for st in stmts:
@@ -25785,21 +25802,33 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     dylib_functions_by_source: dict = {}
     files_refused: list = []
     suspects = getattr(left_out, "suspects", ())
-    for source_path in suspects or source_paths:
+
+    def compiled(source_path):
+        return _formal_module_functions(
+            source_path, link_dylibs, arch=arch, fmt="macho",
+            link_manifests=linked, stmts=(statements or {}).get(source_path),
+            extra_structs=library_extra, left_out=left_out)
+
+    todo = list(suspects or source_paths)
+    asked = UC.refused_of_each(compiled, todo) if suspects else None
+    if asked is not None:
+        files_refused, todo = asked, []
+    while todo:
+        source_path = todo.pop(0)
         try:
             module, functions, module_source, file_structs, file_slots, \
-                file_constants = \
-                _formal_module_functions(source_path, link_dylibs, arch=arch,
-                                         fmt="macho", link_manifests=linked,
-                                         stmts=(statements or {}).get(source_path),
-                                         extra_structs=library_extra,
-                                         left_out=left_out)
+                file_constants = compiled(source_path)
         except (FormalBuildError, CodegenError) as e:
             # The other files of the library say what they refuse as well.
             refused = UC.refusals_in(e) if left_out is not None else {}
             if not refused:
                 raise
-            files_refused.append((source_path, e, refused))
+            files_refused.append((source_path, str(e), refused))
+            # Nothing is built from the rest now, so they are only asked.
+            asked = UC.refused_of_each(compiled, todo)
+            if asked is not None:
+                files_refused += asked
+                todo = []
             continue
         if library_declared:
             file_structs = [st for st in file_structs

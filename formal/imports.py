@@ -23,7 +23,6 @@ that imports it.
 """
 
 import contextlib
-import copy
 import functools
 import hashlib
 import os
@@ -2197,7 +2196,12 @@ def _module_contents(path: str) -> tuple:
     """`(digest, bytes)` of the file at `path`; raises OSError.
 
     Read again only when its stat changed, in any of the fields a rewrite moves
-    (the change time is the kernel's, so a restored mtime does not hide one)."""
+    (the change time is the kernel's, so a restored mtime does not hide one),
+    and looked at once in a build (`resolving_once`)."""
+    if _RESOLVED is not None:
+        hit = _RESOLVED.get(("contents", path))
+        if hit is not None:
+            return hit
     st = os.stat(path)
     stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     hit = _CONTENTS.get(path)
@@ -2205,7 +2209,19 @@ def _module_contents(path: str) -> tuple:
         with open(path, "rb") as f:
             raw = f.read()
         hit = _CONTENTS[path] = (stamp, cas.hash_parts(raw), raw)
-    return hit[1], hit[2]
+    if _RESOLVED is not None:
+        _RESOLVED["contents", path] = hit[1:]
+    return hit[1:]
+
+
+def _real_path(path: str) -> str:
+    """`os.path.realpath`, asked once per path of a build."""
+    if _RESOLVED is None:
+        return os.path.realpath(path)
+    key = ("real", path)
+    if key not in _RESOLVED:
+        _RESOLVED[key] = os.path.realpath(path)
+    return _RESOLVED[key]
 
 
 def fresh_statements(path: str) -> list:
@@ -2875,6 +2891,12 @@ def module_templates_by_path(path: str, project_root: str = None) -> dict:
     return _closure_template_slice(templates, edges, path)
 
 
+@functools.lru_cache(maxsize=512)
+def _words_of(text: str) -> frozenset:
+    """The names `text` spells, in code or not."""
+    return frozenset(re.findall(r"\w+", text))
+
+
 def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                            project_root: str = None,
                            own_templates=(), closure=None,
@@ -2943,6 +2965,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         templates = _closure_template_slice(closure[0], closure[1], module_path)
     out = {}
     bare_out = {}
+    words = _words_of(consumer_src)
     for p, names in templates.items():
         own_here = (own_templates
                     if os.path.abspath(p) == os.path.abspath(module_path) else ())
@@ -2951,6 +2974,12 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                 continue
             visited.add((p, bool(own_here)))
         module_src = module_source_text(p)
+        # Every reader below looks for a use of one of these names, and a use
+        # spells it, if only in the import that renames it. A program asks each
+        # module of its closure and names a few of them.
+        if (words.isdisjoint(names)
+                and words.isdisjoint(MM.variadic_arities(module_src))):
+            continue
         bare_here: dict = {}
         got = MM.demands_from_calls(found, names, own=own_here)
         value_names = {n for n in names
@@ -3324,8 +3353,42 @@ def _relative_candidates(module_name: str, relative_to: str, ext: str) -> list:
             os.path.join(base, rel, "__init__" + ext)]
 
 
+#: While one build goes on, what it asked about the files it reads: imports
+#: resolved, contents, real paths, and what a module declares. Else None.
+_RESOLVED = None
+
+
+@contextlib.contextmanager
+def resolving_once():
+    """One answer per import for the length of a build: the sources it reads do
+    not come and go under it, and `std.python.bindings` asks 600,000 times about
+    a thousand imports."""
+    global _RESOLVED
+    before = _RESOLVED
+    if before is None:
+        _RESOLVED = {}
+    try:
+        yield
+    finally:
+        _RESOLVED = before
+
+
 def resolve_module_path(module_name: str, relative_to: str = None,
                         project_root: str = None, roots: list = None) -> str:
+    """`_resolve_module_path`, asked once per import of a build."""
+    if _RESOLVED is None:
+        return _resolve_module_path(module_name, relative_to, project_root,
+                                    roots)
+    key = (module_name, relative_to, project_root,
+           None if roots is None else tuple(roots))
+    if key not in _RESOLVED:
+        _RESOLVED[key] = _resolve_module_path(module_name, relative_to,
+                                              project_root, roots)
+    return _RESOLVED[key]
+
+
+def _resolve_module_path(module_name: str, relative_to: str = None,
+                         project_root: str = None, roots: list = None) -> str:
     """The source file for `module_name`, or None if it cannot be resolved.
 
     The search is four ordered passes, and the order is the contract — it is
@@ -3848,7 +3911,7 @@ def _function_def(path: str, name: str, project_root: str,
     from formal.overloads import canonical_statements   # lazy — cycle
     found = [] if found is None else found
     try:
-        real = os.path.realpath(path)
+        real = _real_path(path)
     except OSError:
         return None
     if real in seen:
@@ -3884,7 +3947,7 @@ def _module_function_defs(path: str, project_root: str,
     """
     out = {} if out is None else out
     try:
-        real = os.path.realpath(path)
+        real = _real_path(path)
     except OSError:
         return out
     if real in seen:
@@ -4084,7 +4147,7 @@ def _forwarded_kind(name: str, module: str, path: str, memo: dict, hops: int,
     if not target:
         return None
     try:
-        real = os.path.realpath(target)
+        real = _real_path(target)
     except OSError:
         return None
     if real in seen:
@@ -4153,9 +4216,14 @@ def declared_kinds(path: str) -> dict:
     and cannot add one. A name nothing resolves, or that a cycle hides, stays
     absent — which is the pre-existing behaviour and the one that still catches
     a re-export of something that does not exist."""
-    out = _own_declared_kinds(path)
-    _fill_forwarded_kinds(path, out, {}, 0, frozenset({os.path.realpath(path)}))
-    return out
+    known = _RESOLVED.get(("kinds", path)) if _RESOLVED is not None else None
+    if known is None:
+        known = _own_declared_kinds(path)
+        _fill_forwarded_kinds(path, known, {}, 0,
+                              frozenset({_real_path(path)}))
+        if _RESOLVED is not None:
+            _RESOLVED["kinds", path] = known
+    return dict(known)
 
 
 def _from_import_bindings(stmts) -> list:
@@ -5830,6 +5898,17 @@ def _variadic_trailing_map(demap: dict, module_texts: list) -> dict:
 
 def _own_demands_from_instantiated_text(module_src: str, text: str,
                                         own_names) -> tuple:
+    """`_own_demands_in_text`, once per pair of texts: a library is asked for
+    by each module that imports it, and each asks this of every body it has.
+    The answer is shared, so READ-ONLY."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    return MM._derived_from_source(
+        "own_demands_in_text", text,
+        lambda: _own_demands_in_text(module_src, text, own_names),
+        (MM._source_digest(module_src), frozenset(own_names)))
+
+
+def _own_demands_in_text(module_src: str, text: str, own_names) -> tuple:
     """`(demands, bare_inferred)` this module's OWN templates are asked for by
     one INSTANTIATED body `text` — bracketed (type and admitted value) and
     bare-inferred alike.
@@ -5997,6 +6076,133 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
         return build(str(why))
 
 
+#: What `_own_question` answered, by all it is a function of.
+_OWN_QUESTIONS: dict = {}
+
+
+def _own_question(source_path: str, asked: dict, asked_bare: dict,
+                  asked_existential: dict, withhold: bool) -> tuple:
+    """`(demands, bare-inferred, existential, asked originals, nested texts,
+    trait-bound definitions, key)`: what the module at `source_path` is built
+    for when its importers ask `asked`, its own uses included, and the key of
+    the library that is.
+
+    A module's library is asked for by everything that imports it, 774 times for
+    the 126 libraries below `std.python.bindings`, and most of those only need
+    the key. READ-ONLY."""
+    question = (os.path.abspath(source_path), _module_contents(source_path)[0],
+                withhold, repr([sorted((n, sorted(map(tuple, asks)))
+                                       for n, asks in table.items())
+                                for table in (asked, asked_bare,
+                                              asked_existential)]))
+    if question not in _OWN_QUESTIONS:
+        _OWN_QUESTIONS[question] = _answer_own_question(
+            source_path, asked, asked_bare, asked_existential, withhold)
+    return _OWN_QUESTIONS[question]
+
+
+def _answer_own_question(source_path: str, asked: dict, asked_bare: dict,
+                         asked_existential: dict, withhold: bool) -> tuple:
+    """`_own_question`'s answer."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    source_text = module_source_text(source_path)
+    mine = {n: list(asks) for n, asks in asked.items()}
+    # What the importing chain asks of this module's `Some[Trait]` definitions
+    # (round 7, locus 5): each name here is dropped from this library's compile
+    # below, its per-witness clones living in the demanding consumers' images.
+    # Part of the artifact identity for the `demands` reason stated in the
+    # docstring.
+    mine_exist = {n: sorted({tuple(w) for w in ws})
+                  for n, ws in asked_existential.items()}
+    # The originals an importer's live code still binds under their plain names
+    # (`MM.original_demands`): kept in this library's compile below, and roots
+    # of its liveness walk here and there. `withhold` is why they do not
+    # compile, and then none is kept.
+    asked_originals = MM.demanded_originals(mine_exist)
+    mine_originals = set() if withhold else asked_originals
+
+    # Every demand below is one this module's own compiled calls make.
+    _own_live = MM.without_dead_templates(
+        source_text, roots=mine_originals | set(mine))
+
+    # …plus what this module asks of the templates IT DECLARES, and this is
+    # §9a of `bugs/FORMAL_generic_monomorph_scope.md`: `instantiation_demands`
+    # below is asked with `own_templates=`, which empties the own set on purpose
+    # (a local specialisation covers a FUNCTION template), so the one demand set
+    # no importer could see was this module's own and a library that APPLIES its
+    # own struct template was refused with "`Pair` calls a name this unit does
+    # not compile … so a call arriving here asked for none" — a sentence about
+    # an importer, asked of a file with no importer in it.
+    #
+    # It is merged HERE and not at the call to `_instantiated_sources`, because
+    # this line is what the artifact's IDENTITY is computed from: the own
+    # instantiations change what the library publishes, so they belong in
+    # `dkey` exactly as an importer's do, and a library built for its own
+    # `Pair[Int]` must not share a path with one built for its own `Pair[Bool]`.
+    for _tmpl, _args in MM.own_demands(_own_live).items():
+        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
+    # …and the type arguments this module writes in a NON-CALL position, which
+    # `own_demands` cannot see: `var a: Box[Int] = Box(…)` states the
+    # instantiation in the annotation and leaves the construction bare.  The same
+    # table the executable path merges (`_own_instantiations`), and it belongs in
+    # `mine` for the same reason the call-site demands do — it changes what the
+    # library publishes, so it is part of the artifact's identity.
+    for _tmpl, _args in MM.own_annotation_demands(
+            source_text, module_statements(source_path)).items():
+        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
+    # The bare-inferred provenance for `mine`: what the importing chain
+    # handed down in `demands_bare_inferred`, plus what this module asks of
+    # its OWN templates by a bare call — the same two sources `mine` itself
+    # merges, read through the provenance half of each.
+    mine_bare = {n: list(asks) for n, asks in asked_bare.items()}
+    for _tmpl, _args in MM.own_bare_inferred_demands(_own_live).items():
+        mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
+    # Trait-bound dispatch demands whose concrete receiver type this
+    # module does NOT declare (step-22-d locus iii-2): the clone cannot
+    # compile here -- the witness type and its methods are not in this
+    # image -- so this library does not publish that instantiation; the
+    # demanding consumer publishes it in its own image
+    # (`_trait_bound_clone_fixpoint`, both paths).  A witness declared
+    # HERE keeps today's publication (the clone compiles where its type
+    # lives).  Asked before the nested fixpoint and before `dkey`, so
+    # the artifact identity is the filtered set either way.
+    _tb_here = MM.trait_bound_definitions(module_source_text(source_path))
+    if _tb_here:
+        _declared_here = (set(MM.declared_struct_names(
+            module_source_text(source_path)))
+            | set(MM._EXISTENTIAL_BUILTIN_WITNESSES))
+
+        def _tb_foreign(args, _idx):
+            if _idx >= len(args):
+                return False
+            _a = str(args[_idx]).strip()
+            _m = re.match(r"[A-Za-z_]\w*", _a)
+            return (_m is not None and "." not in _a
+                    and _m.group(0) not in _declared_here)
+
+        for _tbl in (mine, mine_bare):
+            for _tmpl in list(_tbl):
+                if _tmpl in _tb_here:
+                    _idx = _tb_here[_tmpl][0]
+                    _kept = [a for a in _tbl[_tmpl]
+                             if not _tb_foreign(a, _idx)]
+                    _tbl[_tmpl] = _kept
+                    if not _tbl[_tmpl]:
+                        del _tbl[_tmpl]
+    # Nested-instantiation fixpoint (step-22-c round 6, locus 3): grow `mine`
+    # over the concrete bodies it publishes, BEFORE `dkey` is taken — a nested
+    # own demand changes what this library publishes exactly as an importer's
+    # does, so it belongs in the artifact's identity — and keep the final
+    # bodies' texts beside it for the import demands below, which are read
+    # off those bodies rather than off the generic source they came from.
+    mine, mine_bare, _nested_texts = _nested_instantiated_texts(
+        source_path, mine, mine_bare)
+    dkey = (MM.demands_key(mine) + MM.demands_key(mine_exist)
+            + ("without" if withhold else ""))
+    return (mine, mine_bare, mine_exist, asked_originals, _nested_texts,
+            _tb_here, dkey)
+
+
 def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                         arch: str, project_root: str, _stack, _parent: str,
                         demands: dict, closure: dict,
@@ -6063,109 +6269,13 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
     here = os.path.abspath(source_path)
-    mine = dict((demands or {}).get(here) or {})
     source_text = module_source_text(source_path)
-    # What the importing chain asks of this module's `Some[Trait]` definitions
-    # (round 7, locus 5): each name here is dropped from this library's compile
-    # below, its per-witness clones living in the demanding consumers' images.
-    # Part of the artifact identity for the `demands` reason stated in the
-    # docstring.
-    mine_exist = {n: sorted({tuple(w) for w in ws})
-                  for n, ws in ((demands_existential or {}).get(here)
-                                or {}).items()}
-    # The originals an importer's live code still binds under their plain names
-    # (`MM.original_demands`): kept in this library's compile below, and roots
-    # of its liveness walk here and there. `withhold` is why they do not
-    # compile, and then none is kept.
-    asked_originals = MM.demanded_originals(mine_exist)
+    (mine, mine_bare, mine_exist, asked_originals, _nested_texts, _tb_here,
+     dkey) = _own_question(source_path, *(
+         (table or {}).get(here) or {} for table in (
+             demands, demands_bare_inferred, demands_existential)),
+         bool(withhold))
     mine_originals = set() if withhold else asked_originals
-
-    # Every demand below is one this module's own compiled calls make.
-    _own_live = MM.without_dead_templates(
-        source_text, roots=mine_originals | set(mine))
-
-    # …plus what this module asks of the templates IT DECLARES, and this is
-    # §9a of `bugs/FORMAL_generic_monomorph_scope.md`: `instantiation_demands`
-    # below is asked with `own_templates=`, which empties the own set on purpose
-    # (a local specialisation covers a FUNCTION template), so the one demand set
-    # no importer could see was this module's own and a library that APPLIES its
-    # own struct template was refused with "`Pair` calls a name this unit does
-    # not compile … so a call arriving here asked for none" — a sentence about
-    # an importer, asked of a file with no importer in it.
-    #
-    # It is merged HERE and not at the call to `_instantiated_sources`, because
-    # this line is what the artifact's IDENTITY is computed from: the own
-    # instantiations change what the library publishes, so they belong in
-    # `dkey` exactly as an importer's do, and a library built for its own
-    # `Pair[Int]` must not share a path with one built for its own `Pair[Bool]`.
-    for _tmpl, _args in MM.own_demands(_own_live).items():
-        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
-    # …and the type arguments this module writes in a NON-CALL position, which
-    # `own_demands` cannot see: `var a: Box[Int] = Box(…)` states the
-    # instantiation in the annotation and leaves the construction bare.  The same
-    # table the executable path merges (`_own_instantiations`), and it belongs in
-    # `mine` for the same reason the call-site demands do — it changes what the
-    # library publishes, so it is part of the artifact's identity.
-    for _tmpl, _args in MM.own_annotation_demands(
-            source_text, module_statements(source_path)).items():
-        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
-    # The bare-inferred provenance for `mine`: what the importing chain
-    # handed down in `demands_bare_inferred`, plus what this module asks of
-    # its OWN templates by a bare call — the same two sources `mine` itself
-    # merges, read through the provenance half of each.
-    mine_bare = dict((demands_bare_inferred or {}).get(here) or {})
-    for _tmpl, _args in MM.own_bare_inferred_demands(_own_live).items():
-        mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
-    # Trait-bound dispatch demands whose concrete receiver type this
-    # module does NOT declare (step-22-d locus iii-2): the clone cannot
-    # compile here -- the witness type and its methods are not in this
-    # image -- so this library does not publish that instantiation; the
-    # demanding consumer publishes it in its own image
-    # (`_trait_bound_clone_fixpoint`, both paths).  A witness declared
-    # HERE keeps today's publication (the clone compiles where its type
-    # lives).  Asked before the nested fixpoint and before `dkey`, so
-    # the artifact identity is the filtered set either way.
-    _tb_here = MM.trait_bound_definitions(module_source_text(source_path))
-    _tb_dropped: set = set()
-    if _tb_here:
-        _declared_here = (set(MM.declared_struct_names(
-            module_source_text(source_path)))
-            | set(MM._EXISTENTIAL_BUILTIN_WITNESSES))
-
-        def _tb_foreign(args, _idx):
-            if _idx >= len(args):
-                return False
-            _a = str(args[_idx]).strip()
-            _m = re.match(r"[A-Za-z_]\w*", _a)
-            return (_m is not None and "." not in _a
-                    and _m.group(0) not in _declared_here)
-
-        for _tbl in (mine, mine_bare):
-            for _tmpl in list(_tbl):
-                if _tmpl in _tb_here:
-                    _idx = _tb_here[_tmpl][0]
-                    _kept = [a for a in _tbl[_tmpl]
-                             if not _tb_foreign(a, _idx)]
-                    if len(_kept) != len(_tbl[_tmpl]):
-                        # The original body drops with the filtered
-                        # demand (`_drop_fn` below): compiled
-                        # uninstantiated it refuses at the trait-bound
-                        # receiver, and the consumer's clone is the only
-                        # definition on the link line.
-                        _tb_dropped.add(_tmpl)
-                    _tbl[_tmpl] = _kept
-                    if not _tbl[_tmpl]:
-                        del _tbl[_tmpl]
-    # Nested-instantiation fixpoint (step-22-c round 6, locus 3): grow `mine`
-    # over the concrete bodies it publishes, BEFORE `dkey` is taken — a nested
-    # own demand changes what this library publishes exactly as an importer's
-    # does, so it belongs in the artifact's identity — and keep the final
-    # bodies' texts beside it for the import demands below, which are read
-    # off those bodies rather than off the generic source they came from.
-    mine, mine_bare, _nested_texts = _nested_instantiated_texts(
-        source_path, mine, mine_bare)
-    dkey = (MM.demands_key(mine) + MM.demands_key(mine_exist)
-            + ("without" if withhold else ""))
     key = (arch, here, dkey)
     if key in _BUILT:
         return _BUILT[key]
@@ -6796,7 +6906,7 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
 
             def compile_without(left_out):
                 # A compile rewrites the statements it is given.
-                lists, structs = copy.deepcopy((_rewritten, _borrowed))
+                lists, structs = _model.copy_nodes((_rewritten, _borrowed))
                 missing = {**_unbound, **left_out}
                 less = _uncompiled_key(missing, dep_dylibs)
                 variant = dkey + less

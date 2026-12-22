@@ -193,7 +193,7 @@ _DERIVED: dict = {}
 _DERIVED_CAP = 4096
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=_DERIVED_CAP)
 def _source_digest(src: str) -> bytes:
     """A `std.math` build asks 1.7 million questions about 1,500 sources."""
     return hashlib.blake2b(src.encode("utf-8", "surrogatepass"),
@@ -2915,8 +2915,7 @@ def _call_has_unknown_keyword(call, tmpl, kind) -> bool:
     if kind != KIND_FN or not tmpl:
         return True
     try:
-        from fire_compiler import Parser, py_tokenize
-        fn = next((s for s in Parser(py_tokenize(tmpl)).parse_module()
+        fn = next((s for s in F.parsed_source(tmpl)
                    if isinstance(s, F.FunctionDef)), None)
         if fn is None:
             return True
@@ -3022,9 +3021,8 @@ def _bind_from_annotations(call, declared, tmpl, params,
     is not a concrete instantiation.
     """
     import elaborate
-    from fire_compiler import Parser, py_tokenize
     binding: dict = {}
-    fn = next((s for s in Parser(py_tokenize(tmpl)).parse_module()
+    fn = next((s for s in F.parsed_source(tmpl)
                if isinstance(s, F.FunctionDef)), None)
     if fn is not None:
         fparams = getattr(fn, "params", None) or []
@@ -5800,9 +5798,8 @@ def demanded_originals(wanted: dict) -> set:
 def _plain_symbol_templates_of(src: str) -> tuple:
     """`({function name}, {(struct, method)})` — `src`'s droppable templates
     that do have a plain boundary symbol an importer could bind."""
-    from formal.build import parse_module
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return frozenset(), frozenset()
     fns, meths = set(), set()
