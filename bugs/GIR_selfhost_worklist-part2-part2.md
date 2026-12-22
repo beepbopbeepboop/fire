@@ -115,7 +115,6 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 `bugs/CODEGEN_bound_method_value_ignores_kwargs.md`,
-`CODEGEN_classmethod_on_instance_binds_cls_to_first_arg.md`,
 `CODEGEN_classmethod_through_class_param_evidence.md`, `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
@@ -294,9 +293,6 @@ a later change to the method-callee expansion cannot silently break them.
 Two shapes DIFFER, and both differ with the ORDINARY spelling too, so they are not this arm.
 Filed, not fixed:
 
-- `bugs/CODEGEN_classmethod_on_instance_binds_cls_to_first_arg.md`: `A().m(1, 2)` on a
-  `@classmethod` prints `2 0` (the first argument is bound to `cls`); the spread spelling
-  `A().m(*[1, 2])` shows the same.
 - `bugs/CODEGEN_closure_float_param_evidence.md`: an unannotated parameter of a def NESTED in a
   function takes `int64_t` and truncates a float argument (`g(1.5, 2.5)` prints `3`, CPython
   `4.0`); the spread spelling is the same.
