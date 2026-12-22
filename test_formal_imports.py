@@ -5956,34 +5956,108 @@ def main():
 
 main()
 """
-    write_tree(root, {"pylib.py": lib, "prog.py": prog,
-                        "loose.py": "def pair(n: int):\n"
-                                    "    return (n / 2, n)\n",
-                        "bare.py": "def half(n):\n    return n / 2\n",
-                        "uses_loose.py": "from loose import pair\n"
-                                         "print(pair(9)[1])\n",
-                        "uses_bare.py": "from bare import half\n"
-                                        "print(half(9))\n"})
-    want = run_captured([sys.executable, "-B",
-                         os.path.join(root, "prog.py")], cwd=root).stdout
+    mixed = """\
+best = 0
+
+def half(n):
+    return n / 2
+
+def quarter(n: float) -> float:
+    return half(half(n))
+
+def div(a, b=2):
+    return a / b if b else None
+
+def bigger(a, b):
+    if a > b:
+        return 1
+    return 0
+
+def twice(n):
+    return n * 2
+
+def total(xs):
+    t = 0
+    for x in xs:
+        t += x
+    return t
+
+def split(n):
+    return n / 4, n
+
+def put(n):
+    global best
+    if n / 2 > best:
+        best = n / 2
+    return best
+
+def shows(n):
+    print(n)
+
+class S:
+    def __init__(self, v, w):
+        self.v = v
+        self.w = w
+    def halve(self):
+        self.v = self.v / 2
+
+def unused(d, xs, g, n):
+    d[n / 2] = g(n / 2)
+    return n / 2 in xs, xs[n / 2], sorted([n / 2, 1])
+"""
+    uses = """\
+from mixed import S, bigger, div, half, put, quarter, split, total, twice
+
+def main(n):
+    print(half(9), quarter(10), quarter(6), half(n / 2))
+    print(div(9), div(8, 4), div(8, 0), div(8, 0) is None, div(8) is None)
+    print(bigger(n / 2, 3), bigger(3, n / 2), int(twice(n / 2)))
+    print(int(total([n / 2, n / 4, 1])), total([1, 2]))
+    q, r = split(n)
+    print(q, r, put(9), put(4))
+    s = S(n, 3)
+    s.halve()
+    print(s.v, s.w)
+    s.v = 5
+    s.halve()
+    print(s.v)
+    t = S(n / 2, 1)
+    t.halve()
+    print(int(t.v), t.w)
+
+main(8)
+"""
+    write_tree(root, {"pylib.py": lib, "prog.py": prog, "mixed.py": mixed,
+                      "uses.py": uses,
+                      "not_whole.py": "from mixed import half\n"
+                                      "print(half(9 / 2))\n",
+                      "not_shown.py": "from mixed import shows\n"
+                                      "shows(8 / 2)\n"})
     for arch in ("arm64", "x86_64"):
         def make(name):
             out = os.path.join(root, f"{name}.{arch}")
-            return out, run_fire(
+            r = run_fire(
                 ["build", "--formal", "--no-prove", "-o", out,
                  f"--backend={arch}", os.path.join(root, f"{name}.py")],
                 cwd=root)
-        out, r = make("prog")
-        check(r.returncode == 0, f"[{arch}] did not build: {r.stderr[-400:]}")
-        check(run(out) == (0, want),
-              f"[{arch}] printed {run(out)[1]!r}, CPython {want!r}")
-        for name, needle in (("uses_loose", "a container that holds floats"),
-                             ("uses_bare", "`n` is something the source does "
-                                           "not state")):
-            _out, r = make(name)
-            check(r.returncode != 0 and needle in r.stderr + r.stdout,
-                  f"[{arch}] {name}: wanted a refusal saying {needle!r}, got "
-                  f"{(r.stderr + r.stdout)[-400:]!r}")
+            check(r.returncode == 0,
+                  f"[{arch}] {name} did not build: {r.stderr[-400:]}")
+            return out
+        for name in ("prog", "uses"):
+            want = run_captured([sys.executable, "-B", os.path.join(
+                root, f"{name}.py")], cwd=root).stdout
+            got = run(make(name))
+            check(got == (0, want),
+                  f"[{arch}] {name} printed {got[1]!r}, CPython {want!r}")
+        # The library takes integers. A float that is none, or one it would
+        # print as an integer, stops the call and nothing else.
+        for name, needle in (("not_whole", "not a whole number"),
+                             ("not_shown", "prints it or asks its type")):
+            got = run_captured([make(name)])
+            check(got.returncode == 1 and got.stdout == ""
+                  and needle in got.stderr,
+                  f"[{arch}] {name}: wanted a stop saying {needle!r}, got "
+                  f"{got!r}")
 
 
 def test_every_run_is_cpu_bounded(tmpdir, _shared):

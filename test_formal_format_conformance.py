@@ -536,21 +536,86 @@ ROWS = [
      "inf = 1e308 * 10.0\nf(inf, 9223372036854775807)\nf(-inf, 5)\n"
      "f(inf - inf, 5)\nf(1e19, 9223372036854775807)\nf(5e-324, 0)\n"
      "f(0.0, 0)\n", ("value",)),
-    # One word holds one kind, so what is an int here and a float there is
-    # refused, and so is an operand nothing states the type of.
-    ("div_called_both_ways_refused",
+    # A name that is an int on one path and a float on another prints as the one
+    # it is, and an int stays exact.
+    ("div_called_both_ways",
      "def f(a, b):\n    return a / b\n\n\nprint(f(9, 2), f(9.5, 2))\n",
-     ("refuse", "`a` in `a / b` is an int and a float")),
-    ("div_accumulated_from_an_int_refused",
-     in_main("t = 0", "for i in range(3):", "    t += i / 2", "print(t)"),
-     ("refuse", "is an int and a float")),
-    ("div_arms_differ_refused",
-     "def f(a, b):\n    return a / b if b else 0\n\n\nprint(f(1, 2))\n",
-     ("refuse", "is an int and a float")),
-    # None is the word of 0.0, so nothing here can tell the two apart.
-    ("div_or_none_tested_refused",
-     "def f(n):\n    if n >= 0:\n        return n / 2\n    return None\n\n\n"
-     "print(f(0) is None)\n", ("refuse", "is a float or None")),
+     ("value",)),
+    ("div_accumulated_from_an_int",
+     "def f(n):\n    t = 0\n    for i in range(n):\n        t += i / 2\n"
+     "    print(t, t == 0, int(t), t or 7)\n\n\nf(0)\nf(4)\n"
+     "t = 0\nfor i in range(1, 4):\n    t += i * 4 / 2\nprint(int(t))\n",
+     ("value",)),
+    ("div_arms_differ",
+     "def f(a, b):\n    return a / b if b else 0\n\n\n"
+     "print(f(1, 2), f(1, 0), int(f(8, 2)))\n"
+     "g = lambda a, b: a / b if b else a\nprint(g(8, 2), g(3, 0))\n",
+     ("value",)),
+    ("div_int_kept_exact",
+     "def f(a, c):\n    if c:\n        return a\n    return a / 2\n\n\n"
+     "print(f(9007199254740993, 1), f(-9007199254740993, 1) - 1)\n"
+     "print(f(9007199254740993, 1) == 9007199254740992.0, f(5, 0) * 2)\n"
+     "print(f(9007199254740993, 1) > f(18014398509481984, 0))\n"
+     "print(f(7, 1) // 2, f(7, 0) // 2, f(-7, 0) % 2, f(3, 1) ** 2)\n",
+     ("value",)),
+    ("div_floor_mod_and_power",
+     "def f(a, b):\n    print(a / 2 // b, a / 2 % b, (a / 2) ** 2)\n\n\n"
+     "f(9, 2)\nf(-9, 2)\nf(9, -2)\nf(0, -3)\nf(12, 3)\n", ("value",)),
+    ("div_or_none",
+     "def f(n):\n    if n >= 0:\n        return n / 2\n\n\n"
+     "print(f(0) is None, f(-1) is None, f(0) == 0, f(-1) == None)\n"
+     "print(f(3), f(-1))\nx = f(0)\nif not x and x is not None:\n"
+     "    print('zero', x)\n"
+     "def best(xs):\n    m = None\n    for v in xs:\n"
+     "        if m is None or v / 2 < m:\n            m = v / 2\n"
+     "    return m\n\n\nprint(best([8, 3, 6]), best([]))\n", ("value",)),
+    ("div_or_text",
+     "def f(n):\n    return n / 2 if n else 'none'\n\n\n"
+     "print(f(0), f(3))\nprint(f(0) == 'none', f(3) == 'none')\n",
+     ("value",)),
+    ("div_mixed_in_a_list",
+     "def f(n):\n    xs = [1, n / 2, 3]\n    xs[0] = n\n    t = 0\n"
+     "    for x in xs:\n        t += x\n    print(xs, t, 3 in xs, 4 in xs)\n"
+     "    print((n / 2, 1, 2), len(xs), xs[2] + 1)\n\n\nf(8)\nf(9)\n",
+     ("value",)),
+    ("div_mixed_attribute",
+     "class S:\n    def __init__(self):\n        self.n = 0\n"
+     "        self.t = 0\n    def add(self, x):\n        self.n += 1\n"
+     "        self.t += x\n    def mean(self):\n        if self.n == 0:\n"
+     "            return 0\n        return self.t / self.n\n\n\n"
+     "def run():\n    s = S()\n    print(s.mean())\n    s.add(4)\n"
+     "    s.add(9)\n    print(s.mean(), s.n, s.t)\n    s.add(s.mean())\n"
+     "    print(s.t)\n\n\nrun()\n", ("value",)),
+    ("div_mixed_global",
+     "best = 0\ndef f(n):\n    global best\n    if n / 2 > best:\n"
+     "        best = n / 2\n\n\nprint(best)\nf(9)\nf(4)\nprint(best)\n",
+     ("value",)),
+    ("div_as_a_key",
+     "def f(n):\n    d = {4: 6, 9: 1}\n    print(d[n / 2], n / 2 in d, n / 3 in d)\n"
+     "    d[n / 4] = 8\n    d[4] = 7\n    print(len(d), d[2], d[n / 2])\n"
+     "    s = {n / 2, 4, 5}\n    s = s | {n / 8, 1}\n"
+     "    print(len(s), 4 in s, 1 in s)\n"
+     "    e = {n / 2: 1, 4: 2, n: 3}\n    print(len(e), e[4], e[8.0])\n"
+     "    del e[n / 2]\n    print(len(e))\n\n\nf(8)\n", ("value",)),
+    ("div_min_max_match_and_print_options",
+     "def f(n):\n    x = n / 2\n    print(max(x, 3), min(x, 3), max(n, x, 1))\n"
+     "    match x:\n        case 4:\n            print('four')\n"
+     "        case _:\n            print('other')\n"
+     "    y = n if n > 8 else x\n"
+     "    print('a', y, 'b', sep='-', end='!\\n')\n"
+     "    print(f'[{y}] {y:.2f} {n}')\n\n\nf(8)\nf(9)\n", ("value",)),
+    # What CPython raises for stops the run, and only where it is reached.
+    ("div_unreached_type_errors",
+     "def f(n):\n    xs = [1, 2, 3]\n    if n > 100:\n"
+     "        return xs[n / 2]\n    if n > 50:\n        return n / 2 & 1\n"
+     "    return xs[0]\ndef g(n):\n    for i in range(n / 2):\n"
+     "        print(i)\n\n\nprint(f(3))\n", ("value",)),
+    ("div_beside_a_contract",
+     "# requires: n / 2 > 0\ndef f(n: int) -> int:\n    return n\n\n\n"
+     "print(f(8))\n", ("value",)),
+    ("float_seventeen_digits",
+     prog("print(27021597764222976.0, 9999999999999998.0)",
+          "print(123456789012345680.0, -12345678901234568.0)"), ("value",)),
     ("div_after_none", in_main("x = None", "x = 3 / 2",
                                "if x is not None:", "    print(x)"),
      ("value",)),
@@ -561,17 +626,15 @@ ROWS = [
      "def b(n):\n    return a(n) + 1\n\n\ndef c(n):\n    return b(n) + 1\n\n\n"
      "def d(n):\n    t = (c(n) + 1, n)\n    return t\n\n\n"
      "p, q = d(3)\nprint(f(9), p, q)\n", ("value",)),
-    ("div_as_an_index_refused", in_main("xs = [1, 2]", "print(xs[2 / 2])"),
-     ("refuse", "takes an integer")),
-    ("div_as_a_key_refused", in_main("d = {1: 2}", "print(d[2 / 2])"),
-     ("refuse", "compares keys as words")),
-    ("div_of_text_refused",
+    ("div_as_an_index", in_main("xs = [1, 2]", "print(xs[2 / 2])"),
+     ("stops", "TypeError: a float is the index of a sequence")),
+    ("div_of_text",
      'def f(s):\n    return s / 2\n\n\nprint(f("a"))\n',
-     ("refuse", "`s` is a str")),
-    ("div_through_truediv_refused",
+     ("stops", "`s` is a str")),
+    ("div_through_truediv",
      "class P:\n    def __init__(self, x):\n        self.x = x\n\n"
-     "    def __truediv__(self, k):\n        return self.x * k\n\n\n"
-     "p = P(5)\nprint(p / 3)\n", ("refuse", "`__truediv__`")),
+     "    def __truediv__(self, k):\n        return self.x / k\n\n\n"
+     "p = P(5)\nprint(p / 3, p / 5)\n", ("value",)),
 ]
 
 # ── the rows that PIN what is still wrong ───────────────────────────────────
@@ -779,7 +842,7 @@ def run_table(tmpdir, rows, want_index):
         name, source = row[0], row[1]
         want = row[2] if want_index == 2 else row[3]
         oracle = cpython(source)
-        if want[0] != "refuse" and oracle[0] != 0:
+        if want[0] not in ("refuse", "stops") and oracle[0] != 0:
             check(False, "[oracle] %s runs under CPython" % name,
                   "exit %d" % oracle[0])
             continue

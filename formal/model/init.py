@@ -2084,9 +2084,11 @@ def _init_store_value(struct_def, value, params, bindings, rets,
             f"`{value.name}`, which is a local of the `__init__` and not one of "
             f"its parameters: this body is inlined at the CONSTRUCTION SITE, in "
             f"the calling function, where that name does not exist"))
-    if is_optional_cell_call(value):
+    if is_optional_cell_call(value) or isinstance(value, F.CallExpr) \
+            and isinstance(value.func, F.IdentExpr) \
+            and takes_a_word(value.func.name):
         # Not the source's call: `self.<f> = p` with a payload boxed on the way
-        # in. The operands are the right-hand sides the source wrote.
+        # in, or with `p` as the tagged word the field holds. The operands are the right-hand sides the source wrote.
         args = []
         for arg in value.args:
             arg, refusal = _init_store_value(struct_def, arg, params, bindings,

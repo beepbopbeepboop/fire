@@ -3093,6 +3093,12 @@ def word_annotation_is_float(ann, float_names=None) -> bool:
 FLOAT_WORD_CALL = "_fire_float_word"
 
 
+def takes_a_word(callee: str) -> bool:
+    """Whether `callee` is a helper that reads its argument's word, whatever its
+    kind: `formal/number_words.py`."""
+    return callee == FLOAT_WORD_CALL or str(callee).startswith("_fire_num_")
+
+
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
                                class_of, int_names=None,
                                float_names=None) -> str | None:
@@ -3134,7 +3140,7 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
     a varargs or a shape this reader cannot line up contributes no annotation and
     so no claim.
     """
-    if class_of is None:
+    if class_of is None or takes_a_word(callee):
         return None
     for j, ann in enumerate(declared_params or ()):
         if j >= len(args):
@@ -3176,7 +3182,7 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
             continue
         if not word_annotation_is_float(ann, float_names):
             continue
-        if class_of(args[j]) != "int" or callee == FLOAT_WORD_CALL:
+        if class_of(args[j]) != "int":
             continue
         return (
             f"`{callee}` declares its parameter {j} a "

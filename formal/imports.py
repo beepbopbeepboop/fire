@@ -2188,6 +2188,15 @@ def imported_module_bindings(stmts) -> dict:
     return out
 
 
+def fresh_statements(path: str) -> list:
+    """`module_statements` without what it marks, for a reader that rewrites."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    return lower_named_results(
+        F.Parser(F.py_tokenize(raw.decode("utf-8", "replace")))
+        .with_filename(path).parse_module())
+
+
 def module_statements(path: str) -> list:
     """The parsed top-level statements of the module at `path`, or [].
 
