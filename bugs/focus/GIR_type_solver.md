@@ -1562,3 +1562,17 @@ The `gir-r6` branch holds the flip and the `scope_index` fix; merge it only when
 - **Remaining before this doc is deleted:** `bootstrap-verify` / `make gate` on the default-ON tree (owner's call); remove the
   ~128 `# TEMP-TRACE` lines (T1-T13) with a rebuild+probe proving no change; delete the redundant `29b3a817b` preamble hack in
   `module_gen` (`use_ok`); fold the quirks above into `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`.
+
+### 2026-12-22 (TEMP-TRACE strip regresses the fleet: a latent layout-dependent miscompile)
+
+- `tools/strip_temp_trace.py` removes every `# TEMP-TRACE` block (420 lines, 13 files; helpers `_tNw`/`_tN_trace` whole). The
+  stripped tree compiles (`compile_stdlib.py` FAILED: 0) and is byte-identical in the reference, but the self-hosted fleet
+  (`sh68`) goes from 312 identical to **266 identical / 46 different / 2 refused**: annotated-return functions get `int64_t`
+  where the reference has `char *`/`MojoList *` (`classes_26`'s `check(obj)`, `containers_01/05/06/11/14/18`, ...). The `Solution`
+  stub detector is clean (0 bare calls, same stub set as `sh67`), so it is NOT the earlier class.
+- So the trace lines are load-bearing by accident (their presence or absence changes which code the compiled compiler gets
+  right): a bug that depends on source layout/shape, not on the lines' behaviour (they are env-gated, never executed).
+  The strip is stashed (`git stash list`: `strip-temp-trace-regresses-266-46`), NOT committed. The traces stay on master.
+- **Next:** diff the generated C of `sh67` vs `sh68` for one function the strip changes (`selfhost_cdiff.py` between the two
+  built `fire.ci`, not against the reference) to find which compiler function's lowering moved, then trace-first as in
+  `doc/SELFHOST_DIVERGENCE_WORKFLOW.md`. Only after that can the strip land.
