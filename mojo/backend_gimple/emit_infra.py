@@ -13446,6 +13446,30 @@ def is_typing_cast_call(gen, node) -> bool:
             and not gen._locally_binds_name('cast'))
 
 
+def is_print_value_call(gen, node) -> bool:
+    """True for a `print(...)` call whose VALUE is consumed (`r = print(a, b)`,
+    `f(print(x))`). Statement-position `print` is routed to `_gen_print` by
+    `emit_stmts._gen_stmt_ExprStmt`; every other position reaches `_lower_call`,
+    where it fell through to the ordinary call lowering: that printed only the
+    first argument, with no separator and no newline, and bound the result to
+    0 instead of the None the CPython call returns. `_locally_binds_name` keeps
+    a user function named `print` on the ordinary path.
+    """
+    return (isinstance(node, CallExpr)
+            and isinstance(node.func, IdentExpr)
+            and _as_str(node.func.name) == 'print'
+            and not gen._locally_binds_name('print'))
+
+
+def lower_print_value_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """`print(...)` in value position: do the print statement (the same
+    `_gen_print` the statement fast path uses, so `sep=`/`end=`/`file=` and the
+    trailing newline behave identically), then answer the value `None`, which
+    is what CPython's `print` returns."""
+    gen._gen_print(node.args, node.kwargs)
+    return gen._lower_NoneLiteral(node)
+
+
 def lower_typing_cast_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`cast(type, value)` -> `value`: lower only the value argument and
     hand its (ctype, val) back as the call's result — the object identity

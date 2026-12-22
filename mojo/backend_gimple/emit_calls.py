@@ -7346,6 +7346,11 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # precise bound.
     if ginf.is_typing_cast_call(gen, node):
         return ginf.lower_typing_cast_call(gen, node)
+    # `print(...)` whose value is consumed (`r = print(1, 2, 3)`): the statement
+    # fast path owns the print itself, so this is the value-position twin of it.
+    # See `emit_infra.is_print_value_call`.
+    if ginf.is_print_value_call(gen, node):
+        return ginf.lower_print_value_call(gen, node)
     # `from gettext import gettext as _` (the Lib idiom): identity with no
     # catalog loaded -- see `_lower_gettext_call`. Before the generic
     # dispatch below, which stubbed it to int64_t 0 and made every
