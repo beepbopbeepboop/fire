@@ -7,7 +7,7 @@ For each named switch: build `tools/selfhost_probe.py build` with ONLY that swit
 (the other two `=0`), run the binary's `--dump-full` on the program with all three `=0` at run time (so
 the runtime cannot be the cause), and print the first generated line matching the regex plus the
 reference's line. One build at a time, under tools/memslot.py (~45 min, 30 GB each). It exists because a
-binary built with the switches on diverged from the reference (bugs/focus/GIR_type_solver.md, 2026-12-21)
+binary built with the switches on diverged from the reference (doc/TYPE_SOLVER.md, 2026-12-21)
 while the reference itself and the same binary with the switches off at run time agreed on the answer.
 """
 import os

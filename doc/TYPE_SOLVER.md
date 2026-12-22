@@ -1,3 +1,8 @@
+> **2026-12-22: the bug is closed; this file is now the design record for `mojo/tsolve`.** S1-S6 are landed and S4/S5/S6 are on by
+> default (fleet probe 312 identical / 0 different / 2 refused; the two refusals are generator companions the Python reference
+> refuses alike). It was a bug doc under bugs/focus until then. One check is the owner's by policy, not an agent's:
+> `bootstrap-verify` / `make gate` on the default-on tree. The "Status" log below is history, newest entries last.
+
 # GIR: a whole-closure type solver (`mojo/tsolve/`)
 
 Design and staged plan, written 2026-11-24. The first consumer is

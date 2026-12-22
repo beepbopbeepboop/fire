@@ -782,7 +782,7 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
 def _tsolve_flag(name: str) -> bool:
     """Whether the S4-S6 adoption switch `name` is on: ON unless the environment variable is `0`.
 
-    Flipped to default ON on 2026-12-21 (bugs/focus/GIR_type_solver.md): the closure dump with
+    Flipped to default ON on 2026-12-21 (doc/TYPE_SOLVER.md): the closure dump with
     all three switches is gcc-clean (0 errors, `tools/tsolve_closure_bisect.py all`), the corpus
     runtime comparison is 297/297 OK with the switches off AND on, and the fleet build + probe
     is identical. `FIRE_TSOLVE_<X>=0` is the way back. (Reverted once, 2026-12-15, when the
@@ -1299,7 +1299,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
-    # S4 (bugs/focus/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
+    # S4 (doc/TYPE_SOLVER.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
     # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer.
     # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
     # the mixed-kind box): those box to `int64_t` on purpose and must still win.
@@ -4629,7 +4629,7 @@ def _closure_candidate_paths(gen, ref: str, importer_path: str) -> list:
 
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/focus/GIR_type_solver.md, 2.3).
+    (doc/TYPE_SOLVER.md, 2.3).
 
     It returns the file `_compile_imported_module` compiles for `ref`: the first
     existing candidate of `_module_candidate_paths_from`, the same lookup the compile

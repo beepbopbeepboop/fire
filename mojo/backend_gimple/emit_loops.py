@@ -3691,7 +3691,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     _fl_pre_cn[_lks] = _as_str(gen._cname(_lks))
                     _fl_pre_ct[_lks] = _as_str(_var_spelling(gen, _lks, 'int64_t'))
     elem = None if is_tuple else gen._elem_of(it_val)
-    # S6 (FIRE_TSOLVE_LOCALS=1, bugs/focus/GIR_type_solver.md): a plain list
+    # S6 (FIRE_TSOLVE_LOCALS=1, doc/TYPE_SOLVER.md): a plain list
     # loop whose element type nothing recorded declares its target `int64_t`
     # and reads it through the boxed accessor, even when the solver proves the
     # target a pointer (`for k in sorted(d.keys())` — the dict-key loops the
