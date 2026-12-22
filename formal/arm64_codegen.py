@@ -5849,6 +5849,8 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _callee_kind(self, name, stack):
         """What a call to the local function `name` produces, or None."""
         fn = self._functions.get(name)
+        if fn is not None and fn.return_type in FLOAT_TYPE_NAMES:
+            return M.FLOAT_KIND              # at any depth, as declared
         if fn is None or name in stack or len(stack) >= 3:
             if fn is not None:
                 return M.INT_KIND

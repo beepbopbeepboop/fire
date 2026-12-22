@@ -42,7 +42,7 @@ import math
 from formal import model as M
 
 _DIV = "_fire_int_truediv"
-_WORD = "_fire_float_word"
+_WORD = M.FLOAT_WORD_CALL
 _ORDER = "_fire_float_vs_int"
 _OURS = (_DIV, _WORD, _ORDER)
 
@@ -181,6 +181,15 @@ def is_helper(name) -> bool:
     return name in _OURS
 
 
+def _float_members(st) -> list:
+    """The fields and methods another unit's class declares to be floats."""
+    return [*getattr(st, "_float_fields", ())] + [
+        f.name for f in st.fields
+        if getattr(f, "type_ann", None) == "Float64"
+        and getattr(f, "name", None)] + [
+        m.name for m in M.struct_methods(st) if m.return_type == "Float64"]
+
+
 class _Box:
     """The elements of one container display, constructor or iterator."""
 
@@ -203,8 +212,14 @@ class _Unit:
     `("box", id)`, `("obj", class)`, `("cls", class)` and `("fn", id)`.
     Sets only grow, so the walk is repeated until none does."""
 
-    def __init__(self, stmts, library, imported, modules, module_functions):
+    def __init__(self, stmts, library, imported, modules, module_functions,
+                 foreign_structs=()):
         self.stmts, self.library = stmts, library
+        self.foreign: dict = {}
+        self.foreign_floats: set = set()        # fields and methods, by name
+        for st in foreign_structs or ():
+            self.foreign[st.name] = st
+            self.foreign_floats.update(_float_members(st))
         self.imported = imported or {}
         self.modules = modules
         self.module_functions = module_functions or {}
@@ -382,6 +397,20 @@ class _Unit:
     def _made(self, node, elem, k=_EMPTY, tag=""):
         return self._fill(self._box(node, tag), elem, k)
 
+    def holds_floats(self, types) -> bool:
+        """Whether a container among `types` has a float in it, at any depth."""
+        seen, todo = set(), list(self._boxes_of(types))
+        while todo:
+            box = todo.pop()
+            if id(box) in seen:
+                continue
+            seen.add(id(box))
+            held = box.elem | box.key
+            if FLOAT in held:
+                return True
+            todo += self._boxes_of(held)
+        return False
+
     def _boxes_of(self, types):
         return [self.boxes[a[1]] for a in types
                 if isinstance(a, tuple) and a[0] == "box"]
@@ -432,6 +461,8 @@ class _Unit:
                 box.elem = frozenset().union(*known)
                 if head in ("dict", "Dict") and len(known) == 2:
                     box.key, box.elem = known
+                if head == "tuple" and args[-1] != "...":
+                    box.items = known
             return frozenset({("box", key)})
         return _EMPTY
 
@@ -837,9 +868,26 @@ class _Unit:
                 if ("attr", node.member) not in self.vars \
                         and node.member not in self.methods:
                     out |= _T
+            elif isinstance(a, tuple) and a[0] == "ext":
+                st = self.foreign[a[1]]
+                ann = next((f.type_ann for f in st.fields
+                            if getattr(f, "name", None) == node.member), None)
+                out |= self._stated(
+                    getattr(st, "_float_fields", {}).get(node.member)
+                    or self._annotation(ann) or _T)
             elif a != NONE:
-                out |= _T
+                out |= self._unknown_member(node.member)
         return out
+
+    def _stated(self, types):
+        """`types`, which another unit's declaration states."""
+        self.foreign_float |= FLOAT in types or self.holds_floats(types)
+        return types
+
+    def _unknown_member(self, name):
+        """What `x.name` may be for an `x` of no known class: a class of another
+        unit that declares a float by that name may be the one."""
+        return self._stated(_T | _FL if name in self.foreign_floats else _T)
 
     def _binary(self, op, left, right, node):
         if op in _COMPARE:
@@ -919,6 +967,9 @@ class _Unit:
             self.types[id(f)] = held
         elif f.name in self.imported:
             return self._foreign(self.imported[f.name], args, kwargs)
+        elif f.name in self.foreign:
+            self._escape(args + [v for _k, v in kwargs])
+            return frozenset({("ext", f.name)})
         else:
             return self._builtin(node, f.name, args, kwargs)
         return self._reach(held, args, kwargs, spread)
@@ -990,9 +1041,8 @@ class _Unit:
 
     def _foreign(self, fn, args, kwargs):
         self._escape(args + [v for _k, v in kwargs])
-        out = self._annotation(getattr(fn, "return_type", None)) or _T
-        self.foreign_float |= FLOAT in out
-        return out
+        return self._stated(
+            self._annotation(getattr(fn, "return_type", None)) or _T)
 
     def _method_call(self, node, f, args, kwargs, spread, scope):
         name = f.member
@@ -1002,6 +1052,9 @@ class _Unit:
             held = self.module_functions.get(f.obj.name) or {}
             if name in held:
                 return self._foreign(held[name], args, kwargs)
+            if name in self.foreign:
+                self._escape(values)
+                return frozenset({("ext", name)})
         inherited = isinstance(f.obj, F.CallExpr) and isinstance(
             f.obj.func, F.IdentExpr) and f.obj.func.name == "super"
         recv = self.eval(f.obj, scope)
@@ -1030,8 +1083,13 @@ class _Unit:
                     node, _S) if name in _STR_TO_BOX else _S)
             elif a == FLOAT and name == "is_integer":
                 out |= _I
+            elif kind == "ext":
+                fn = next((m for m in M.struct_methods(self.foreign[a[1]])
+                           if m.name == name), None)
+                self._escape(values)
+                out |= self._foreign(fn, [], []) if fn is not None else _T
             elif a != NONE:
-                out |= _T
+                out |= self._unknown_member(name)
         return out
 
     def _first_is_self(self, fid, args):
@@ -1172,6 +1230,12 @@ class _Rewrite:
                         f"imports it reads one word that does not say which")
             if fn.return_type == "float":
                 fn.return_type = None
+        if self.unit.library and self.strict and not fn.name.startswith("_") \
+                and u.holds_floats(result) and not u.holds_floats(
+                    u._annotation(fn.return_type)):
+            _refuse(f"`{fn.name}` answers a container that holds floats, and a "
+                    f"unit that imports it is not told: it would read them as "
+                    f"integers. Declare it (`-> list[float]`)")
         self._block(fn.body, scope)
 
     def _mixed(self, what, types):
@@ -1422,6 +1486,14 @@ class _Rewrite:
         l_none, r_none = NONE in u.of(node.left), NONE in u.of(node.right)
         if op == "/":
             self._can_divide(node, left, right)
+        if op in ("is", "is not", "==", "!=") and self.strict:
+            for side in (node.left, node.right):
+                if {FLOAT, NONE} <= u.of(side) and (
+                        l_none and r_none or op.startswith("is")):
+                    _refuse(f"`{_spell(node)}`: `{_spell(side)}` is a float or "
+                            f"None, and this path holds None as the word of "
+                            f"0.0, so the test cannot tell them apart. Say "
+                            f"which it is with a bool beside it")
         if op in _COMPARE and self.strict:
             for side in (left, right):
                 if any(FLOAT in b.elem | b.key for b in u._boxes_of(side)) \
@@ -1547,7 +1619,7 @@ class _Rewrite:
                         and arg.func.name in u.functions):
                 _refuse(f"`{_spell(arg)}` is a float or None, and this path "
                         f"holds None as the word of 0.0, so it cannot say which "
-                        f"to print. Test it with `is None` where it is made")
+                        f"to print. Keep a bool beside it that says")
             if floats_inside and name not in _BOX_TAKERS:
                 _refuse(f"`{_spell(call)}`: `{_spell(arg)}` is a container of "
                         f"floats, and `{name}` would read its elements as "
@@ -1586,6 +1658,10 @@ class _Rewrite:
                 + ("a float" if FLOAT in types else "a container of floats")
                 + f", and `{_spell(f)}` is not declared here to take one, so it "
                 f"would read the word as an integer")
+
+
+def _mentions_float(ann) -> bool:
+    return isinstance(ann, str) and "float" in ann.lower()
 
 
 def _divides(stmts) -> bool:
@@ -1701,8 +1777,8 @@ def _split_rebound(unit) -> bool:
     for scope, body in homes:
         names = {n for n in scope.names - scope.globals - scope.nonlocals
                  - captured.get(id(scope), set())
-                 if {INT, FLOAT} <= unit.vars.get(unit._key(n, scope),
-                                                  _EMPTY)}
+                 if FLOAT in unit.vars.get(unit._key(n, scope), _EMPTY)
+                 and {INT, NONE} & unit.vars[unit._key(n, scope)]}
         for s in unit._own(body):
             # A name bound any other way keeps its one slot.
             if isinstance(s, (F.ForStmt, F.ComptimeForStmt)):
@@ -1767,7 +1843,7 @@ def _split_name(unit, scope, body, name) -> bool:
 
 
 def lower(stmts, source_path=None, library=False, imported=None, modules=(),
-          module_functions=None) -> None:
+          module_functions=None, foreign_structs=()) -> None:
     """Rewrite `stmts` in place; a unit that is not Python is left alone."""
     if not str(source_path or "").endswith(".py"):
         return
@@ -1779,12 +1855,13 @@ def lower(stmts, source_path=None, library=False, imported=None, modules=(),
         for fn in held.values()]
     if not divides and not any(
             isinstance(n, F.FloatLiteral) for n in _everything(stmts)) \
-            and not any(getattr(fn, "return_type", None) == "Float64"
-                        for fn in foreign):
+            and not any(_mentions_float(fn.return_type) for fn in foreign) \
+            and not any(_float_members(st) for st in foreign_structs or ()):
         return
 
     def infer():
-        return _Unit(stmts, library, imported, modules, module_functions)
+        return _Unit(stmts, library, imported, modules, module_functions,
+                     foreign_structs)
 
     unit = infer()
     if _converts(unit, stmts):
@@ -1818,3 +1895,8 @@ def declare_results(stmts, path) -> None:
                 and unit.vars.get((fid, "return")) == _FL \
                 and fn.return_type in (None, "", "float"):
             fn.return_type = "Float64"
+    fields = {key[1]: frozenset(a if isinstance(a, str) else TOP for a in held)
+              for key, held in unit.vars.items()
+              if key[0] == "attr" and FLOAT in held}
+    for st in unit.structs.values():
+        st._float_fields = fields

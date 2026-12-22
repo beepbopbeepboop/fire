@@ -390,6 +390,16 @@ def read_contracts(fn, source="<source>", text=None) -> Contract:
             expr = _parse_pragma_text(clause_text, source, line + offset)
             clause = Clause(kw, expr, clause_text, source, line + offset, True)
             (requires if clause.kind == "requires" else ensures).append(clause)
+    if str(source).endswith(".py"):
+        from formal import model as M                # lazy — cycle
+        for clause in requires + ensures:
+            if any(isinstance(n, F.BinaryOp) and n.op == "/"
+                   for n in M.iter_nodes([clause.expr])):
+                raise ContractError(
+                    f"{source}:{clause.line}: a clause divides with `/`, which "
+                    f"answers a float in Python, and a clause is read over "
+                    f"64-bit integers: `result == n / 2` would be proved of "
+                    f"`n // 2`. Write `//` where the integer quotient is meant")
     return Contract(name, requires, ensures, source, line)
 
 

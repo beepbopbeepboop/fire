@@ -5920,6 +5920,72 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
         mod.RELEASE, mod._VERSION_CACHE = saved_release, saved_cache
 
 
+def test_a_float_from_a_python_library_is_read_as_one(tmpdir, _shared):
+    """An importer reads a library's declarations, and Python source need not
+    declare that `return n / 2` is a float. Each of these printed the double's
+    bits, or refused, until the declaration the importer is given said so."""
+    root = os.path.join(tmpdir, "pyfloat")
+    os.makedirs(root)
+    lib = """\
+HALF = 1 / 2
+
+def halve(n: int):
+    return n / 2
+
+def halves(n: int) -> list[float]:
+    return [n / 2, 1.5]
+
+class R:
+    def __init__(self, a: int):
+        self.a = a
+        self.last = 0.0
+    def go(self, k: int):
+        self.last = self.a / k
+        return self.last
+"""
+    prog = """\
+import pylib
+from pylib import R, halve, halves, HALF
+
+def main():
+    print(halve(9), halve(9) + 1, pylib.halve(9) / 2, HALF)
+    for x in halves(5):
+        print(x)
+    r = R(9)
+    print(r.go(2), r.last, r.last * 2)
+
+main()
+"""
+    write_tree(root, {"pylib.py": lib, "prog.py": prog,
+                        "loose.py": "def pair(n: int):\n"
+                                    "    return (n / 2, n)\n",
+                        "bare.py": "def half(n):\n    return n / 2\n",
+                        "uses_loose.py": "from loose import pair\n"
+                                         "print(pair(9)[1])\n",
+                        "uses_bare.py": "from bare import half\n"
+                                        "print(half(9))\n"})
+    want = run_captured([sys.executable, "-B",
+                         os.path.join(root, "prog.py")], cwd=root).stdout
+    for arch in ("arm64", "x86_64"):
+        def make(name):
+            out = os.path.join(root, f"{name}.{arch}")
+            return out, run_fire(
+                ["build", "--formal", "--no-prove", "-o", out,
+                 f"--backend={arch}", os.path.join(root, f"{name}.py")],
+                cwd=root)
+        out, r = make("prog")
+        check(r.returncode == 0, f"[{arch}] did not build: {r.stderr[-400:]}")
+        check(run(out) == (0, want),
+              f"[{arch}] printed {run(out)[1]!r}, CPython {want!r}")
+        for name, needle in (("uses_loose", "a container that holds floats"),
+                             ("uses_bare", "`n` is something the source does "
+                                           "not state")):
+            _out, r = make(name)
+            check(r.returncode != 0 and needle in r.stderr + r.stdout,
+                  f"[{arch}] {name}: wanted a refusal saying {needle!r}, got "
+                  f"{(r.stderr + r.stdout)[-400:]!r}")
+
+
 def test_every_run_is_cpu_bounded(tmpdir, _shared):
     """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
 
@@ -5942,6 +6008,8 @@ def test_every_run_is_cpu_bounded(tmpdir, _shared):
 
 
 TESTS = [
+    ("a float from a Python library is read as one",
+     test_a_float_from_a_python_library_is_read_as_one),
     ("a memo replaces the decorator the corpus cannot climb",
      test_a_memo_replaces_the_decorator_the_corpus_cannot_climb),
     ("an import links the module and the program runs",

@@ -547,6 +547,20 @@ ROWS = [
     ("div_arms_differ_refused",
      "def f(a, b):\n    return a / b if b else 0\n\n\nprint(f(1, 2))\n",
      ("refuse", "is an int and a float")),
+    # None is the word of 0.0, so nothing here can tell the two apart.
+    ("div_or_none_tested_refused",
+     "def f(n):\n    if n >= 0:\n        return n / 2\n    return None\n\n\n"
+     "print(f(0) is None)\n", ("refuse", "is a float or None")),
+    ("div_after_none", in_main("x = None", "x = 3 / 2",
+                               "if x is not None:", "    print(x)"),
+     ("value",)),
+    ("div_captured_and_nested_calls",
+     "def f(n):\n    x = n / 2\n    def g():\n        return x + 1\n"
+     "    return g()\n\n\ndef rec(n):\n    if n == 0:\n        return 1.0\n"
+     "    return rec(n - 1) / 2\n\n\ndef a(n):\n    return rec(n) + 1\n\n\n"
+     "def b(n):\n    return a(n) + 1\n\n\ndef c(n):\n    return b(n) + 1\n\n\n"
+     "def d(n):\n    t = (c(n) + 1, n)\n    return t\n\n\n"
+     "p, q = d(3)\nprint(f(9), p, q)\n", ("value",)),
     ("div_as_an_index_refused", in_main("xs = [1, 2]", "print(xs[2 / 2])"),
      ("refuse", "takes an integer")),
     ("div_as_a_key_refused", in_main("d = {1: 2}", "print(d[2 / 2])"),

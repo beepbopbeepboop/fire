@@ -3088,6 +3088,11 @@ def word_annotation_is_float(ann, float_names=None) -> bool:
     return text in names
 
 
+#: `formal/true_division.py`'s statement that a word is a double. It is made
+#: from the whole unit's types, so it is evidence where a use is not.
+FLOAT_WORD_CALL = "_fire_float_word"
+
+
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
                                class_of, int_names=None,
                                float_names=None) -> str | None:
@@ -3171,7 +3176,7 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
             continue
         if not word_annotation_is_float(ann, float_names):
             continue
-        if class_of(args[j]) != "int":
+        if class_of(args[j]) != "int" or callee == FLOAT_WORD_CALL:
             continue
         return (
             f"`{callee}` declares its parameter {j} a "

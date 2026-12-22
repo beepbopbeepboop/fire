@@ -20160,7 +20160,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # folded or given a slot next, and nested functions, classes and call sites
     # are all in place for the one inference the rewrite is made from.
     TD.lower(stmts, source_path, as_dylib, extra_functions,
-             _import_module_bindings(stmts), extra_module_functions)
+             _import_module_bindings(stmts), extra_module_functions,
+             extra_structs)
     # The unit's STRING TEXT facts, published here for the same reason and in the
     # same place as the two lines above: the consumers are a per-function walk
     # inside a backend and a refusal asked before any emitter runs, and neither
