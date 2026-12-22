@@ -1879,3 +1879,59 @@ compares removed after): `test_formal_run` 1481/1 (sole FAIL
 pre-existing on clean base), `test_formal_monomorph` 100/2 same names,
 `test_formal_imports` 89/13 identical names. No code touched this
 census commit.
+
+## 2026-12-21: the undemanded-original wall is gone (rows 30 and 31; `std.bit`)
+
+**Root cause.** A library compiled the uninstantiated body of every function
+and method that is a template only by an annotation (`mut writer:
+Some[Writer]`, `val: Scalar`) and of every generic method. Such a body has no
+type for its inner generic call (`FormatStruct(writer, ...)`,
+`is_negative(val)`), so one method nobody called refused the module and every
+importer of it.
+
+**Rule now** (`doc/ABI.md` "Generics", `formal/monomorph.py::
+without_undemanded_originals`). A library leaves out the original of a
+template, in either spelling, unless its own concrete code reaches it or an
+importer demands it. A call with a concrete witness publishes a clone in the
+importer's image, as before; a call that states none demands the ORIGINAL
+(`ORIGINAL_DEMAND`, part of the library's identity), and that body then builds
+or refuses for itself. Formatting a one-field struct that declares `write_to`
+or `write_repr_to` is refused by name: it printed the field's word.
+
+**Measured, arm64** (`--no-prove`; the starred ones on this change combined
+with c864e1c60, which removes the demand walk's cost):
+
+- 30 `builtin_slice.mojo`: past `Slice.write_to`; now refused because
+  `Optional[Int]` has no word to spell `None` (a two-word `Optional`).
+- `bit/__init__.mojo`: BUILDS; it was refused at `log2_floor`'s `is_negative`.
+- `bit/bit.mojo`: past `is_negative`; refused through `std.sys.info` at row
+  30's `Optional[Int]`. `bit/mask.mojo`* the same (it timed out before).
+- 31 `_format_float.mojo`*: unchanged, `std.memory.unsafe` ->
+  `SIMDLength.__rshift__` -> the private `_select_register_value`
+  (`FORMAL_known_limits` 1.1).
+
+**Remaining.** Row 30's two-word `Optional`. A clone published in the
+importer's image still states no demand for the bare generic calls in its own
+body (`_write_float` at a consumer struct calling `probe_nan`), pinned by
+`test_a_private_template_demand_forms_but_the_chain_refuses`.
+
+## 2026-12-21: row 27 through `unswitch.mojo` — the open display demand is gone; next wall is `tile`'s overload set
+
+`std/algorithm/backend/unswitch.mojo` imports `tile`, and its build refused
+`tile.mojo` with `'tile_size_remainder' has no home`. The demand
+`tile[[tile_size, tile_size_remainder]]` was formed from the generic body of the
+SECOND `tile_middle_unswitch_boundaries` overload, with both names open. Two
+misses: the enclosing template's parameters were looked up by function name,
+which answers for the first overload, and a local `comptime` was read as a type
+name. `formal/monomorph.py::_DisplayScope` now spells a display's `comptime`
+names by value and forms no demand from an open one; `comptime r = total % size`
+folds (`mojo/middle/comptime.py::resolve_var`).
+
+Measured: `tile[[size, rest]]` from a closed instantiation, a method and a
+module-level alias builds and runs on arm64 and x86_64
+(`test_a_display_spells_comptime_names_by_value`).
+
+Remaining: `unswitch.mojo` is still CODEGEN. It now stops at `tile.mojo ...
+exports nothing`, because `tile` is declared more than once with different
+signatures. Next step: publish an overloaded template's clones under
+per-signature symbols, then rebuild `unswitch.mojo`.

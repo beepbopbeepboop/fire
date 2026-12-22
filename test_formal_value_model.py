@@ -2653,16 +2653,42 @@ BUILTIN_EXTREMUM_CASES = [
      "    print(\"v:\", max(a - 1, b + 1, 0))\n"
      "    return 0\n",
      "v: 10\n"),
+    # No literal among the operands. What says one of them is a number is the
+    # name's own bindings, a declaration, or `len` — the last being
+    # `std/base64/_b64encode.mojo`'s `min(width, input_len - index)`.
+    ("an_extremum_of_two_names_bound_to_integers",
+     "def main(n):\n"
+     "    var a = 3\n"
+     "    var b = 9\n"
+     "    b += 1\n"
+     "    print(\"v:\", max(a, b), min(a, b), max(a - 1, b + 1))\n"
+     "    return 0\n",
+     "v: 10 3 11\n"),
+    ("an_extremum_over_a_length_and_an_unestablished_name",
+     "def chunk(xs, width, at):\n"
+     "    var total = len(xs)\n"
+     "    return min(width, total - at)\n"
+     "def main(n):\n"
+     "    var xs = [1, 2, 3, 4, 5]\n"
+     "    print(\"v:\", chunk(xs, 4, 0), chunk(xs, 4, 3))\n"
+     "    return 0\n",
+     "v: 4 2\n"),
+    ("an_extremum_of_declared_integers",
+     "def low(a: Int, b: Int) -> Int:\n"
+     "    return min(a, b)\n"
+     "def main(n):\n"
+     "    print(\"v:\", low(4, 0 - 2), low(0 - 7, 2))\n"
+     "    return 0\n",
+     "v: -2 -7\n"),
 ]
 
-# The three shapes the rewrite DECLINES, and each one's needle says which
-# refusal answered it. The first two are the table row's own sentence; the third
-# is the blob refusal, and it is here rather than only in
-# `test_formal_run.py`'s operator group because it is the shape this guard
-# exists for: with no integer literal on either side there is nothing in the
-# source that says the operands are numbers, and comparing a blob's address
-# answers a different number on each architecture (measured, and the message
-# quotes it).
+# The shapes the rewrite DECLINES, and each one's needle says which refusal
+# answered it. Most are the table row's own sentence; one is the blob refusal,
+# and it is here rather than only in `test_formal_run.py`'s operator group
+# because it is the shape this guard exists for: with nothing in the source that
+# says one operand is a number, the compare could be of two blobs' addresses,
+# and that answers a different number on each architecture (measured, and the
+# message quotes it).
 BUILTIN_EXTREMUM_REFUSALS = [
     ("max_of_one_argument_is_refused_rather_than_folded_over_a_sequence",
      "def main(n):\n"
@@ -2677,11 +2703,32 @@ BUILTIN_EXTREMUM_REFUSALS = [
      "    print(\"v:\", max(a, b, key=lambda v: 0 - v))\n"
      "    return 0\n",
      "`max(...)` is not lowered on this path"),
-    ("max_of_two_names_is_refused_rather_than_comparing_two_addresses",
+    ("max_of_two_containers_is_refused_rather_than_comparing_two_addresses",
+     "def main(n):\n"
+     "    var a = [9]\n"
+     "    var b = [1]\n"
+     "    print(\"v:\", len(max(a, b)))\n"
+     "    return 0\n",
+     "`max(...)` is not lowered on this path"),
+    ("max_of_two_undeclared_parameters_is_refused",
+     "def top(a, b):\n"
+     "    return max(a, b)\n"
+     "def main(n):\n"
+     "    print(\"v:\", top(3, 9))\n"
+     "    return 0\n",
+     "`max(...)` is not lowered on this path"),
+    ("max_of_a_name_rebound_to_a_container_is_refused",
      "def main(n):\n"
      "    var a = 3\n"
-     "    var b = 9\n"
-     "    print(\"v:\", max(a, b))\n"
+     "    a = [9]\n"
+     "    var b = [1]\n"
+     "    print(\"v:\", len(max(a, b)))\n"
+     "    return 0\n",
+     "`max(...)` is not lowered on this path"),
+    ("max_of_a_repeated_list_is_refused",
+     "def main(n):\n"
+     "    var b = [1]\n"
+     "    print(\"v:\", len(max(2 * b, b)))\n"
      "    return 0\n",
      "`max(...)` is not lowered on this path"),
     ("an_extremum_of_a_container_and_a_literal_is_refused_by_the_blob_table",
@@ -2690,19 +2737,80 @@ BUILTIN_EXTREMUM_REFUSALS = [
      "    print(\"v:\", len(max(a, 0)))\n"
      "    return 0\n",
      "'>' is refused when the right operand is a list"),
-    # The GUARD's own boundary, and the row that makes it a decision rather
-    # than an accident: an integer literal has to be a BARE one. `a - 1` and
-    # `b + 1` are arithmetic over names, which says nothing about either
-    # operand holding a number, so the rewrite declines and the refusal is the
-    # table row's. The row above it is the same program with `, 0` added, which
-    # is the whole of the difference between the two answers.
-    ("an_extremum_of_two_arithmetic_expressions_with_no_literal_is_refused",
-     "def main(n):\n"
-     "    var a = 3\n"
-     "    var b = 9\n"
-     "    print(\"v:\", max(a - 1, b + 1))\n"
-     "    return 0\n",
-     "`max(...)` is not lowered on this path"),
+]
+
+
+# ── `x.cast[.uint64]()` over one scalar is the conversion `UInt64(x)` ─────────
+#
+# `Scalar[D]` is `SIMD[D, 1]`, so std converts integers with a method:
+# `data[i].cast[.uint64]()` in `std/hashlib/_fnv1a.mojo`. The bracketed-callee
+# scan read the bracket as a template of a module and refused `...` as the
+# module's name. Fixed answers rather than CPython's: an `int` has no `cast`.
+SCALAR_CAST_CASES = [
+    ("a_cast_of_an_element_is_a_conversion",
+     "struct H:\n"
+     "    var _value: UInt64\n"
+     "    def __init__(out self):\n"
+     "        self._value = 7\n"
+     "    def update(mut self, data: List[Int]):\n"
+     "        for i in range(len(data)):\n"
+     "            self._value ^= data[i].cast[.uint64]()\n"
+     "            self._value *= 3\n"
+     "\n"
+     "def main():\n"
+     "    var h = H()\n"
+     "    var xs = [1, 2, 3]\n"
+     "    h.update(xs)\n"
+     "    print(h._value)\n",
+     "153\n"),
+    ("a_cast_truncates_and_extends_as_the_conversion_does",
+     "struct Vec:\n"
+     "    var a: Int8\n"
+     "    def __init__(out self, a: Int8):\n"
+     "        self.a = a\n"
+     "    def wide(self) -> UInt64:\n"
+     "        return self.a.cast[.uint64]()\n"
+     "\n"
+     "def f(v: UInt64) -> UInt8:\n"
+     "    return v.cast[.uint8]()\n"
+     "def g(v: Int) -> UInt8:\n"
+     "    return v.cast[DType.uint8]()\n"
+     "def h(v: UInt32, r: Int) -> UInt64:\n"
+     "    var w = v >> 4\n"
+     "    return (w ^ 3).cast[.uint64]()\n"
+     "def k(v: Scalar[DType.int8]) -> Int32:\n"
+     "    return v.cast[DType.int32]()\n"
+     "def m(v: Int32) -> Float64:\n"
+     "    return v.cast[.float64]()\n"
+     "def main():\n"
+     "    print(f(800))\n"
+     "    print(g(801))\n"
+     "    print(h(800, 1))\n"
+     "    print(k(Int8(-5)))\n"
+     "    print(m(3))\n"
+     "    var x = Vec(Int8(-1))\n"
+     "    print(x.wide())\n",
+     "32\n33\n49\n-5\n3.0\n18446744073709551615\n"),
+]
+SCALAR_CAST_REFUSALS = [
+    ("a_cast_of_a_wider_vector_is_not_one_conversion",
+     "def f(v: SIMD[DType.uint8, 4]) -> UInt64:\n"
+     "    return v.cast[.uint64]()\n"
+     "def main():\n"
+     "    print(1)\n",
+     "v.cast[…](…) is a METHOD called with compile-time arguments on a value"),
+    ("a_cast_of_an_expression_of_unknown_type_is_a_method_of_a_value",
+     "def f(v, r: Int) -> UInt64:\n"
+     "    return (v >> r).cast[.uint64]()\n"
+     "def main():\n"
+     "    print(1)\n",
+     ".cast[…](…) is a METHOD called with compile-time arguments on a value"),
+    ("a_cast_of_an_undeclared_name_is_refused",
+     "def f(v):\n"
+     "    return v.cast[.uint64]()\n"
+     "def main():\n"
+     "    print(f(3))\n",
+     "declare it (`var x: UInt32 = …`)"),
 ]
 
 
@@ -3040,6 +3148,8 @@ def main():
                   + [(c, False) for c in BUILTIN_EXTREMUM_CASES]
                   + [(c, True) for c in BUILTIN_EXTREMUM_REFUSALS]
                   + [(c, "fixed") for c in FIXED_CASES]
+                  + [(c, "fixed") for c in SCALAR_CAST_CASES]
+                  + [(c, True) for c in SCALAR_CAST_REFUSALS]
 + [(c, True) for c in REFUSALS]
                   + [(c, True) for c in BUILTIN_REFUSALS]
                   + [(c, "model") for c in MODEL_RULES]

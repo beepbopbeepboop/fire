@@ -1038,6 +1038,9 @@ _REFUSAL_FAMILIES = (
     # sentence and therefore has its own rot.
     ("is a bracketed callee spelled THROUGH A MODULE",
      "specialization spelled through a module"),
+    # …and the same spelling over a VALUE, `data[i].cast[.uint64]()`.
+    ("is a METHOD called with compile-time arguments on a value",
+     "bracketed method of a value"),
     # …and the BARE spelling of the same construct, which had a CAUSE row and no
     # FAMILY row at all: `specialization_call_refusal` classified as
     # `other refusal`, the bucket this table's own docstring calls "nobody has

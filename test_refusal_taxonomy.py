@@ -355,6 +355,9 @@ _TRY_AROUND_RAISE_REFUSAL = _try_around_raise_message()
 #: `NOT_LOWERED_BUILTINS` the emitters own in NEITHER way: not lowered by name,
 #: not in the emitter's own table, and not one whose refusal belongs to
 #: `builtin_binding_refusal`.
+BRACKETED_METHOD_REFUSAL = FM.bracketed_method_refusal(
+    F.MemberExpr(obj=F.IdentExpr(name="lanes"), member="cast"))
+
 _NOT_LOWERED_BUILTIN_NAMES = [
     n for n in sorted(FM.NOT_LOWERED_BUILTINS)
     if not FM.emitter_lowers(n)
@@ -732,6 +735,7 @@ SAMPLES = [
     # leaves them behind and this fails instead of quietly emptying a row.
     ("specialization spelled through a module",
      dotted_specialization_refusal("L.Pair")),
+    ("bracketed method of a value", BRACKETED_METHOD_REFUSAL),
     ("specialization of a callee this unit does not compile",
      FM.specialization_call_refusal("Box")),
     ("value call: the word is not an address",
@@ -979,6 +983,7 @@ CAUSE_SAMPLES = [
     # whole function and a hand-copy is a sample that can only rot.
     ("a bracketed specialization spelled through a module",
      dotted_specialization_refusal("L.Pair")),
+    ("a bracketed method of a value", BRACKETED_METHOD_REFUSAL),
     # The corpus's LARGEST row, and the one this file's family row now matches:
     # 170 of the 710 files on the b10 sweep, 55% of every codegen finding in the
     # tree, every one of them this one sentence. The ranking reported them as

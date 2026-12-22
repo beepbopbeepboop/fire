@@ -35,8 +35,9 @@ from . import *
 # `TernaryExpr` both emitters already have, and it runs in `_prepare_functions`
 # before `check_module_symbols` asks the question below, so a rewritten call is
 # never seen here. What this table therefore records for those two names is the
-# THREE shapes that survive it: one argument (a run-time sequence to fold), a
-# `key=` (a call through a value per element) and a `default=`. That is why
+# shapes that survive it: operands none of which is known to be a number, one
+# argument (a run-time sequence to fold), a `key=` (a call through a value per
+# element) and a `default=`. That is why
 # their rows were rewritten rather than deleted — a name deleted from here while
 # `max(xs)` still refuses would put a name in `LOWERED_BUILTINS` and
 # `NOT_LOWERED_BUILTINS` at once, which is the partition
@@ -175,14 +176,17 @@ NOT_LOWERED_BUILTINS = {
     "max": "TWO OR MORE POSITIONAL ARGUMENTS ARE A COMPARE AND A SELECT and are "
            "lowered (`formal/build.py`'s `_lower_builtin_extremum` rewrites them "
            "to the `TernaryExpr` both emitters already have); what is left here "
-           "is the OTHER three shapes — one argument (a run-time sequence to "
+           "is the OTHER shapes — operands none of which the source shows to "
+           "be a number (two words compared as integers would order two "
+           "containers by ADDRESS: declare one, `var n: Int = …`), "
+           "one argument (a run-time sequence to "
            "fold, `FORMAL_listdir_no_run_time_sequence`), a `key=` (a call "
            "through a value per element) and a `default=` (a value the empty "
            "sequence takes) — none of which is a select",
     "memoryview": "a view over a buffer's bytes with a shape and strides: a "
            "second word of metadata over storage this path represents as a "
            "bare interned string or blob address",
-    "min": "the same three shapes as `max`, and the two-argument form lowers "
+    "min": "the same shapes as `max`, and the two-argument form lowers "
            "the same way with `<`",
     "next": "the advance of a cursor: a sequence and a position in one "
            "value, and a value here is one word. Write the walk as a `for` "
@@ -989,6 +993,33 @@ FRAME_VARIADIC_BUILTIN_CALLS = {
     name for name in EMITTER_BUILTINS
     if name in ("print",)
 }
+
+
+#: The builtins that turn a value into TEXT, so the ones that owe a struct's
+#: own `write_to`/`write_repr_to` a call.
+FORMATTING_BUILTIN_CALLS = FRAME_VARIADIC_BUILTIN_CALLS | {
+    "String", "str", "repr"}
+
+
+def one_word_formatting_refusal(callee: str, structs) -> str | None:
+    """Why `callee` cannot format a one-field struct of `structs`, or None
+    when no candidate declares `write_to`/`write_repr_to`."""
+    for st in structs or ():
+        declared = {getattr(m, "name", None)
+                    for m in (getattr(st, "methods", None) or [])}
+        declared |= getattr(st, "_undemanded_methods", frozenset())
+        for name in ("write_to", "write_repr_to"):
+            if name in declared:
+                return (
+                    f"a {st.name} value is passed to {callee}, and "
+                    f"{st.name} declares `{name}`, which is what decides "
+                    f"its text. This path does not dispatch `Writable` "
+                    f"methods, and a struct of one field is represented as "
+                    f"that field's word, so {callee} would format the FIELD "
+                    f"and never call `{name}`. Read the field out if the "
+                    f"field is what is meant (`x.field`), or call "
+                    f"`{name}` with a writer")
+    return None
 
 
 def frame_receiver_escape_refusal(callee: str, struct_names,

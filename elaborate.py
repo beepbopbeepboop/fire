@@ -173,6 +173,56 @@ def _bracket_depth_by_line(module_src: str) -> tuple[int, ...]:
     return out
 
 
+#: The parsed statements of the modules the conformance check is asked about,
+#: and the `def`/`fn` header lines of the modules a definition is extracted
+#: from. Both are functions of the module text alone, keyed and bounded the way
+#: `_BRACKET_DEPTH_CACHE` above is and for the reasons given there; both are
+#: asked once per NAME about one unchanged module (a trait, a struct and the
+#: declared bases per conformance check; a template per call site), and each ask
+#: was a parse or a regex scan of the whole module.
+_PARSED_MODULE_CACHE = {}
+_PARSED_MODULE_ORDER = []
+_FN_HEADER_CACHE = {}
+_FN_HEADER_ORDER = []
+
+
+def _parsed_module(module_src: str) -> list:
+    """`module_src`'s top-level statements, READ-ONLY for every caller. A
+    source that does not parse raises, and is not stored."""
+    cached = _PARSED_MODULE_CACHE.get(module_src)
+    if cached is not None:
+        return cached
+    out = Parser(py_tokenize(module_src)).parse_module()
+    if len(_PARSED_MODULE_ORDER) >= _BRACKET_DEPTH_CACHE_MAX:
+        _PARSED_MODULE_CACHE.pop(_PARSED_MODULE_ORDER.pop(0))
+    _PARSED_MODULE_CACHE[module_src] = out
+    _PARSED_MODULE_ORDER.append(module_src)
+    return out
+
+
+def _fn_header_lines(module_src: str) -> dict[str, list[int]]:
+    """`{name: [line index, ...]}` for every line of `module_src` that opens a
+    `def name(` / `fn name[`, at any indentation."""
+    cached = _FN_HEADER_CACHE.get(module_src)
+    if cached is not None:
+        return cached
+    pat = re.compile(r'^\s*(?:fn|def)\s+(\w+)\s*[\[\(]')
+    out: dict[str, list[int]] = {}
+    lines = module_src.splitlines(keepends=True)
+    for i in range(len(lines)):
+        m = pat.match(lines[i])
+        if m:
+            name: str = m.group(1)
+            if name not in out:
+                out[name] = []
+            out[name].append(i)
+    if len(_FN_HEADER_ORDER) >= _BRACKET_DEPTH_CACHE_MAX:
+        _FN_HEADER_CACHE.pop(_FN_HEADER_ORDER.pop(0))
+    _FN_HEADER_CACHE[module_src] = out
+    _FN_HEADER_ORDER.append(module_src)
+    return out
+
+
 def _find_block_end(lines: list[str], depths: tuple[int, ...],
                     start: int, base: int) -> int:
     """First line index after `start` that both dedents to <= `base`
@@ -218,19 +268,22 @@ def extract_fn_sources(module_src: str, fn_name: str) -> list:
     EVERY overload (not just the first by arity) enumerates them through the
     same block reader instead of a second one. A name may be declared as a
     free function and as a method, so a returned block can be indented."""
+    headers: dict[str, list[int]] = _fn_header_lines(module_src)
+    if fn_name not in headers:
+        return []
+    at: list[int] = headers[fn_name]
     lines = module_src.splitlines(keepends=True)
-    pat = re.compile(rf'^(\s*)(?:fn|def)\s+{re.escape(fn_name)}\s*[\[\(]')
     depths = _bracket_depth_by_line(module_src)
     out = []
-    i = 0
-    while i < len(lines):
-        if pat.match(lines[i]):
-            base = len(lines[i]) - len(lines[i].lstrip())
-            end = _find_block_end(lines, depths, i, base)
-            out.append(''.join(lines[i:end]))
-            i = end
-        else:
-            i += 1
+    past = 0
+    for k in range(len(at)):
+        i: int = at[k]
+        if i < past:            # inside the block just taken
+            continue
+        base = len(lines[i]) - len(lines[i].lstrip())
+        end = _find_block_end(lines, depths, i, base)
+        out.append(''.join(lines[i:end]))
+        past = end
     return out
 
 
@@ -1129,7 +1182,7 @@ def extract_trait(module_src: str, trait_name: str):
 def _extract_trait_def(module_src: str, trait_name: str):
     base, _ = _split_base_type_args(trait_name)
     try:
-        for s in Parser(py_tokenize(module_src)).parse_module():
+        for s in _parsed_module(module_src):
             if isinstance(s, TraitDef) and s.name == base:
                 return s
     except Exception:
@@ -1210,7 +1263,7 @@ def _split_base_type_args(name: str):
 
 def _find_struct_def(module_src: str, type_name: str):
     try:
-        stmts = Parser(py_tokenize(module_src)).parse_module()
+        stmts = _parsed_module(module_src)
     except Exception:
         return None, {}
     base, targs_list = _split_base_type_args(type_name)
@@ -3253,7 +3306,7 @@ def _where_conformance_bases(module_src: str) -> dict:
     """Declared struct/trait bases from module_src for conforms_to folding."""
     bases = {}
     try:
-        stmts = Parser(py_tokenize(textwrap.dedent(module_src or ''))).parse_module()
+        stmts = _parsed_module(textwrap.dedent(module_src or ''))
     except Exception:
         stmts = []
     for s in stmts:
