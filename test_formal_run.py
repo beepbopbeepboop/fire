@@ -12880,7 +12880,7 @@ CONSTRUCTION_CASES = [
      "    if p.get(2) != 3:\n"
      "        return 30 + p.get(2)\n"
      "    return 4\n", 4, None),
-    ("constr_init_optional_none_field_is_refused",
+    ("constr_init_optional_none_field_is_empty",
      "struct Slice:\n"
      "    var start: Optional[Int]\n"
      "    var end: Optional[Int]\n"
@@ -12892,9 +12892,10 @@ CONSTRUCTION_CASES = [
      "        self.step = None\n"
      "\n"
      "def main(n: Int) -> Int:\n"
-     "    var a = Slice(1, 9)\n"
-     "    return 7\n",
-     "refuse:WRONG about `Some(0)`", None),
+     "    var a = Slice(0, 9)\n"
+     "    if a.start is None or a.end.value() != 9:\n"
+     "        return 1\n"
+     "    return 7 if a.step is None else 2\n", 7, None),
     # A ONE-FIELD struct, where the receiver IS the field and there is nothing
     # to store into.  The constructor's body is still what decides the value, so
     # the LAST store is the whole result — the same word, for the same reason
