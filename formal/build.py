@@ -2067,6 +2067,40 @@ def _import_aliases(stmts: list) -> dict:
     return imported_bindings(stmts)
 
 
+def _linked_import_aliases(stmts: list, source_path: str, linked: list) -> dict:
+    """`_import_aliases`, with each module named as its LIBRARY names itself.
+
+    What the emitters bind through. The export tables are keyed by the module
+    identity a manifest records, and a relative spelling is not one: `.a` in
+    `pk/c.mojo` is filed under `pk_c_a`, so looking `.a` up found no table and
+    the call fell back to the first library on the line exporting that name.
+    With `from .b import f` beside `from .a import f as g`, `g` ran `b`'s body.
+
+    The two are joined by the SOURCE file: the import resolves to one, and the
+    manifest records the one its library was built from. A module with no
+    library on the line keeps the spelling it was written in.
+    """
+    from formal.imports import resolve_module_path
+    identity: dict = {}
+    for lib in linked or []:
+        if lib.get("source") and lib.get("module"):
+            identity.setdefault(os.path.realpath(lib["source"]), lib["module"])
+    if not identity:
+        return _import_aliases(stmts)
+    named: dict = {}
+
+    def _name(module):
+        if module not in named:
+            path = resolve_module_path(module, relative_to=source_path,
+                                       project_root=source_path)
+            named[module] = (path and identity.get(os.path.realpath(path))
+                             or module)
+        return named[module]
+
+    return {local: (_name(module), name)
+            for local, (module, name) in _import_aliases(stmts).items()}
+
+
 def _import_module_bindings(stmts: list) -> dict:
     """`{local name: module as spelled}` for this file's MODULE bindings.
 
@@ -2803,7 +2837,7 @@ def compile_formal(source_path: str, output: str = None,
             arch, fmt, ordered, test_input, dylibs=linked,
             comptime_hook=comptime_hook,
             structs=structs, source_path=source_path,
-            import_aliases=_import_aliases(stmts),
+            import_aliases=_linked_import_aliases(stmts, source_path, linked),
             extern_decls=_external_declarations(linked),
             opt=opt)
     # The runtime libraries `_codegen_and_link` put on this image's line are
@@ -24483,8 +24517,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     from formal.imports import module_statements as _module_statements
     library_aliases: dict = {}
     for source_path in source_paths:
-        for local, pair in _import_aliases(
-                _module_statements(source_path)).items():
+        for local, pair in _linked_import_aliases(
+                _module_statements(source_path), source_path, linked).items():
             library_aliases.setdefault(local, pair)
     # The declarations of the libraries THIS library links, for the same
     # reason the aliases above are handed over: a call from this library into

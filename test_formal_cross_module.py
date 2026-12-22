@@ -2319,7 +2319,42 @@ def test_a_try_around_another_modules_raiser_is_refused(tmpdir, _):
               f"returns 1")
 
 
+def _overload_case(tmpdir, files, want):
+    """Build and run `prog.mojo` on both architectures; its output is `want`."""
+    for arch in ("arm64", "x86_64"):
+        fresh_cas()
+        root = os.path.join(tmpdir, arch)
+        write_tree(root, files)
+        _result, out = build(root, "prog.aout", arch=arch)
+        code, text = run(out)
+        check((code, text) == (0, want),
+              f"{arch}: exit {code}, printed {text!r}, expected {want!r}")
+
+
+def test_a_relative_import_binds_through_its_own_module(tmpdir, _):
+    """`from .a import f as g` beside `from .b import f`: `g` is `a`'s.
+
+    No overload here. The alias table held the relative spelling, the export
+    tables are keyed by module identity, and the miss fell back to the first
+    library on the line exporting `f`, so `g(1)` ran `b`'s body and `both(1)`
+    printed 20012001."""
+    _overload_case(tmpdir, {
+        "pk/__init__.mojo": "",
+        "pk/a.mojo": "def f(x: Int) -> Int:\n    return 1000 + x\n",
+        "pk/b.mojo": "def f(x: Int) -> Int:\n    return 2000 + x\n",
+        "pk/c.mojo": "from .b import f\n"
+                     "from .a import f as g\n\n"
+                     "def both(x: Int) -> Int:\n"
+                     "    return f(x) * 10000 + g(x)\n",
+        "prog.mojo": "from pk.c import both\n\n"
+                     "def main() -> Int:\n"
+                     "    printf(\"%d\", both(1))\n"
+                     "    return 0\n"}, "20011001")
+
+
 TESTS = [
+    ("a relative import binds through its own module",
+     test_a_relative_import_binds_through_its_own_module),
     ("a bracket VALUE parameter is read by its own declaration",
      test_a_bracket_value_parameter_is_read_by_its_declaration),
     ("a module's own folded and slot stores cross the boundary",
