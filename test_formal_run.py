@@ -7291,8 +7291,9 @@ BOTH_ARCH_CASES = [
     # `buf + n` with an undeclared `n` is an address offset, the idiom the host
     # modules are written in, and not a concatenation of two texts.
     ("buffer_offset_is_not_concatenation",
+     "from os._syscalls import str_dup\n\n\n"
      "def put(dst, n):\n    memset(dst + n, 0, 1)\n    return 0\n\n\n"
-     'def main():\n    b = strdup("abcdef")\n    put(b, 3)\n'
+     'def main():\n    b = str_dup("abcdef")\n    put(b, 3)\n'
      '    printf("%s\\n", b)\n    return 0\n', 0, "abc\n"),
     # A `for` target nested more than one group deep.  On this group because the
     # x86-64 emitter used to FLATTEN the target's leaves before unpacking, so
