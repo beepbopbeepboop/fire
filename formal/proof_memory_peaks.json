@@ -11,36 +11,32 @@
     "wall_s": 3086.2
   },
   "list_literal_index": {
-    "error": null,
+    "error": "/Users/mrs/net/chatgpt/claude/work-10049/.tmp/measure-list_literal_index-d9dd759s/list_literal_index.lean:5102:4: error: (deterministic) timeout at `\u00abtactic execution\u00bb`, maximum number of heartbeats (20000000) has been reached",
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 2458,
-    "ran_at": "2026-12-23T04:59:37+00:00",
-    "returncode": 0,
+    "peak_rss_mb": 4813,
+    "ran_at": "2026-12-11T21:00:38+00:00",
+    "returncode": 1,
     "stem": "list_literal_index",
-    "text_sha256": "722eefc028574f8a1d0f18b5bc48024e08e84be8805b368b305b894dacc6fe86",
-    "wall_s": 401.64
+    "text_sha256": "410241d0dc58b65f1204f0fd174fa0ef519ac0d83a44f261bc7fc41d6922c11c",
+    "wall_s": 4064.99
   },
   "wide_expr": {
-    "error": null,
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 3072,
-    "ran_at": "2026-12-23T05:13:07+00:00",
-    "returncode": 0,
+    "peak_rss_mb": 7987,
+    "ran_at": "2026-12-10T11:57:13+00:00",
+    "returncode": 1,
     "stem": "wide_expr",
-    "text_sha256": "3015a50130be8a584ab2bcef2945848e82c13d6e1837df46b4f935107dceb0f9",
-    "wall_s": 52.72
+    "wall_s": 5641.98
   },
   "wide_recv": {
-    "error": null,
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 2970,
-    "ran_at": "2026-12-23T04:52:52+00:00",
-    "returncode": 0,
+    "peak_rss_mb": 6349,
+    "ran_at": "2026-11-24T03:11:29+00:00",
+    "returncode": 1,
     "stem": "wide_recv",
-    "text_sha256": "610f91f0e1569946ab37c544d8e6c9e9fa5bc3bcbae74aaee8b13fe0b97fa2cd",
-    "wall_s": 52.17
+    "wall_s": 2831.49
   }
 }

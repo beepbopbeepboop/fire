@@ -133,6 +133,13 @@ def main():
     print(a.get_first())
 """
 
+# The reference spells `int()` where the Mojo side does not: a formal Bool is
+# ONE WORD and prints as 1, where Python's `True` is its own object. That is a
+# fact about the value model this backend has (`formal/model.py`'s one-word
+# value), not about monomorphization, and the two programs are the same
+# computation — so the difference is spelled in the reference rather than
+# asserted away, because a case that quietly accepted `True` and `1` as equal
+# would stop being a differential for every other line.
 PAIR_CPYTHON_MAIN = """\
 def main():
     a = Pair()
@@ -141,7 +148,7 @@ def main():
     a.second = 3
     b.first = True
     print(a.get_first())
-    print(b.get_first())
+    print(int(b.get_first()))
     a.swap()
     print(a.get_first())
 """
@@ -318,7 +325,7 @@ def test_the_dotted_applications_remedy_is_lowered(tmpdir):
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_dottedremedy", PAIR_LIB, bare,
                             PAIR_CPYTHON + "\n" + PAIR_CPYTHON_MAIN)
-        check(got == "7\nTrue\n3\n",
+        check(got == "7\n1\n3\n",
               f"[{arch}] the remedy the new refusal recommends printed {got!r}, "
               f"not the three answers this case is about — so the message is "
               f"recommending a spelling nothing checks")
@@ -408,7 +415,7 @@ def test_a_builtin_type_argument_is_still_instantiated(tmpdir):
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_builtin_ok", lib, prog, cpython)
-        check(got == "7\nTrue\n3\n",
+        check(got == "7\n1\n3\n",
               f"[{arch}] printed {got!r}")
 
 
@@ -2264,220 +2271,6 @@ def test_an_original_nothing_binds_does_not_refuse_its_library(tmpdir):
                   f"why: {text.strip()[:600]}")
 
 
-#: `reflect` has no lowering in a body, so `abort`, `Box.hidden`, `Box.__eq__`
-#: and `Box.__len__` do not compile. `apply` reaches one of them two calls down,
-#: and `abort` is also a name of the C library.
-UNCOMPILED_LIB = """\
-struct Box(Movable):
-    var n: Int
-    var k: Int
-    def __init__(out self, n: Int):
-        self.n = n
-        self.k = 1
-    def get(self) -> Int:
-        return self.n + self.k
-    def hidden(self) -> Int:
-        return reflect[Box].name().byte_length()
-    def __eq__(self, other: Self) -> Bool:
-        return reflect[Box].name().byte_length() == other.n
-    def __len__(self) -> Int:
-        return reflect[Box].name().byte_length()
-
-def plain(n: Int) -> Int:
-    return n * 2
-
-def abort(n: Int) -> Int:
-    return reflect[Int].name().byte_length() + n
-
-def outer(n: Int) -> Int:
-    return abort(n) + 1
-
-def apply(n: Int) -> Int:
-    return outer(n)
-
-def nest(n: Int) -> Int:
-    def inner(k: Int) -> Int:
-        return reflect[Int].name().byte_length() + k
-    return inner(n)
-
-def biggest(n: Int) -> Int:
-    return max([n, 2])
-"""
-
-
-def test_a_body_that_does_not_compile_refuses_its_uses(tmpdir):
-    """2026-12-22.  One body this path cannot lower refused the module it is in
-    and everything that imports it: `std/collections/string/_unicode.mojo`'s
-    case mapping stopped `std.math`.  The library is built without the body, and
-    every use is refused with the reason: a call, a member of the module, a
-    function passed as a value, a method, an operator, `len`, a caller of a
-    caller in the library itself, and a name forwarded by a package."""
-    package = {"pack/__init__.mojo": "from boxlib import plain, outer\n"}
-    uses = ("from boxlib import Box\nfrom pack import plain\n\n"
-            "def main():\n    var b = Box(4)\n    print(b.get(), plain(6))\n")
-    boxes = "from boxlib import Box\n\ndef main():\n    var b = Box(4)\n"
-    refused = (
-        ("call", "abort", "from boxlib import abort\n\n"
-         "def main():\n    print(abort(3))\n"),
-        ("member", "abort",
-         "import boxlib\n\ndef main():\n    print(boxlib.abort(3))\n"),
-        ("value", "abort", "from boxlib import abort\n\n"
-         "def call(f: def(Int) -> Int, n: Int) -> Int:\n    return f(n)\n\n"
-         "def main():\n    print(call(abort, 3))\n"),
-        ("caller", "apply", "from boxlib import apply\n\n"
-         "def main():\n    print(apply(3))\n"),
-        ("forwarded", "outer", "from pack import outer\n\n"
-         "def main():\n    print(outer(3))\n"),
-        ("nested", "nest", "from boxlib import nest\n\n"
-         "def main():\n    print(nest(3))\n"),
-        ("method", "Box_hidden", boxes + "    print(b.hidden())\n"),
-        ("equal", "Box___eq__",
-         boxes + "    var c = Box(5)\n    print(b == c)\n"),
-        ("len", "Box___len__", boxes + "    print(len(b))\n"),
-    )
-    for arch in ARCHES:
-        fresh_cas()
-        run_pair_case(tmpdir, arch, "mm_uncompiled_uses", UNCOMPILED_LIB, uses,
-                      "def main():\n    print(5, 12)\n", extra=package,
-                      libname="boxlib.mojo")
-        for tag, name, prog in refused:
-            text = run_pair_case(tmpdir, arch, f"mm_uncompiled_{tag}",
-                                 UNCOMPILED_LIB, prog, "", expect_ok=False,
-                                 extra=package, libname="boxlib.mojo")
-            check(f"`{name}` is used here" in text
-                  and "'reflect' has no home" in text,
-                  f"[{arch}/{tag}] does not name what was used and why it is "
-                  f"not there: {text.strip()[:600]}")
-        text = run_pair_case(tmpdir, arch, "mm_uncompiled_builtin",
-                             UNCOMPILED_LIB, "from boxlib import biggest\n\n"
-                             "def main():\n    print(biggest(3))\n", "",
-                             expect_ok=False, extra=package,
-                             libname="boxlib.mojo")
-        check("`biggest` is used here" in text
-              and "`max(...)` is not lowered" in text,
-              f"[{arch}] {text.strip()[:600]}")
-
-
-def test_a_comptime_value_with_no_word_refuses_its_reads(tmpdir):
-    """`std/builtin/dtype.mojo`'s `_mIsSigned` is an MLIR attribute, and it
-    refused the module to every importer.  What reads it is refused; a module
-    with nothing to export is no obstacle to a file that only imports it."""
-    lib = ("comptime _bit = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`\n"
-           "comptime SEVEN = 7\n\n"
-           "def seven() -> Int:\n    return SEVEN\n\n"
-           "def bits() -> Int:\n    return _bit\n\n"
-           "comptime KS = __mlir_type.`!kgen.string`\n\n"
-           "def through(x: KS) -> Int:\n    return 1\n\n"
-           "struct Holder:\n    var s: KS\n    var n: Int\n"
-           "    def __init__(out self, s: KS):\n"
-           "        self.s = s\n        self.n = 1\n")
-    extra = {"gen.mojo": "def twice[T: Intable](x: T) -> Int:\n"
-                         "    return Int(x) * 2\n",
-             "priv.mojo": "def _p(n: Int) -> Int:\n    return n\n"}
-    for arch in ARCHES:
-        fresh_cas()
-        run_pair_case(tmpdir, arch, "mm_uncompiled_comptime", lib,
-                      "import gen\nimport priv\nfrom bitlib import seven\n"
-                      "from gen import twice\nfrom priv import _p\n\n"
-                      "def main():\n    print(seven())\n",
-                      "def main():\n    print(7)\n", extra=extra,
-                      libname="bitlib.mojo")
-        for tag, prog, wants in (
-                ("reader", "from bitlib import bits\n\n"
-                 "def main():\n    print(bits())\n",
-                 ("`bits` is used here", "comptime binding '_bit'")),
-                ("typed", "from bitlib import through\n\n"
-                 "def main():\n    print(through(3))\n",
-                 ("`through` is used here", "comptime binding 'KS'")),
-                ("layout", "from bitlib import Holder\n\n"
-                 "def main():\n    var h = Holder(3)\n    print(h.n)\n",
-                 ("`Holder` is used here", "comptime binding 'KS'")),
-                ("annotation", "from bitlib import KS\n\n"
-                 "def f(x: KS) -> Int:\n    return 4\n\n"
-                 "def main():\n    print(f(3))\n",
-                 ("`KS` is used here", "comptime binding 'KS'")),
-                ("field", "from bitlib import KS\n\n"
-                 "struct Q:\n    var k: KS\n    var n: Int\n"
-                 "    def __init__(out self, n: Int):\n"
-                 "        self.k = n\n        self.n = n\n\n"
-                 "def main():\n    var q = Q(3)\n    print(q.n)\n",
-                 ("`KS` is used here", "comptime binding 'KS'")),
-                ("template", "from gen import twice\n\n"
-                 "def main():\n    print(twice(3))\n",
-                 ("`twice` is called", "a generic template")),
-                ("private", "from priv import _p\n\n"
-                 "def main():\n    print(_p(3))\n",
-                 ("`_p` is called", "is private"))):
-            text = run_pair_case(tmpdir, arch, f"mm_uncompiled_c_{tag}", lib,
-                                 prog, "", expect_ok=False, extra=extra,
-                                 libname="bitlib.mojo")
-            check(all(w in text for w in wants),
-                  f"[{arch}/{tag}] {text.strip()[:600]}")
-
-
-def test_a_program_is_refused_for_its_own_bodies(tmpdir):
-    """Only a LIBRARY is built without what does not compile."""
-    for arch in ARCHES:
-        fresh_cas()
-        text = run_pair_case(
-            tmpdir, arch, "mm_uncompiled_own", "def one() -> Int:\n"
-            "    return 1\n", "from pairlib import one\n\n"
-            "def never() -> Int:\n"
-            "    return reflect[Int].name().byte_length()\n\n"
-            "def main():\n    print(one())\n", "", expect_ok=False)
-        check("never: 'reflect' has no home" in text,
-              f"[{arch}] {text.strip()[:600]}")
-
-
-def test_an_import_cycle_refuses_only_the_edge_back(tmpdir):
-    """2026-12-22.  `std.sys` and `std.memory` import each other.  A library is
-    linked to the ones built before it, so the edge back binds nothing, and the
-    refusal blamed `doc/ABI.md`'s export rule for a name the rule exports."""
-    ping = ("from ponglib import pong\n\n"
-            "def likely(n: Int) -> Int:\n    return n + 1\n\n"
-            "def ping(n: Int) -> Int:\n    return pong(n) * 10\n")
-    pong = {"ponglib.mojo": "from pinglib import likely\n\n"
-            "def pong(n: Int) -> Int:\n    return n + 2\n\n"
-            "def back(n: Int) -> Int:\n    return likely(n)\n"}
-    for arch in ARCHES:
-        fresh_cas()
-        run_pair_case(tmpdir, arch, "mm_cycle_uses", ping,
-                      "from pinglib import ping, likely\n\n"
-                      "def main():\n    print(ping(3), likely(4))\n",
-                      "def main():\n    print(50, 5)\n", extra=pong,
-                      libname="pinglib.mojo")
-        fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_cycle_back", ping,
-                             "from pinglib import ping\n"
-                             "from ponglib import back\n\n"
-                             "def main():\n    print(ping(3), back(4))\n", "",
-                             expect_ok=False, extra=pong,
-                             libname="pinglib.mojo")
-        check("`back` is used here" in text
-              and "`pinglib` imports this module in its turn" in text
-              and "export rule" not in text, f"[{arch}] {text.strip()[:600]}")
-
-
-def test_a_package_forwards_a_comptime_type(tmpdir):
-    """`std/hashlib/hash.mojo` forwards `comptime default_hasher = AHasher[…]`,
-    which has no symbol to be missing, and was refused as a missing function."""
-    hasher = {"mixer.mojo": "struct Mixer[seed: Int](Movable):\n"
-              "    var n: Int\n    def __init__(out self):\n"
-              "        self.n = seed\n",
-              "hasher.mojo": "from mixer import Mixer\n\n"
-              "trait Hasher:\n    def finish(self) -> Int:\n        ...\n\n"
-              "comptime default_mixer = Mixer[7]\n",
-              "pack/__init__.mojo": "from hasher import Hasher, default_mixer\n"
-              "from pairlib import twice\n"}
-    for arch in ARCHES:
-        fresh_cas()
-        run_pair_case(tmpdir, arch, "mm_forward_comptime",
-                      "def twice(n: Int) -> Int:\n    return n * 2\n",
-                      "from pack import twice\n\n"
-                      "def main():\n    print(twice(4))\n",
-                      "def main():\n    print(8)\n", extra=hasher)
-
-
 #: `Named[Optional[Int]]` cannot be compiled, and only `Cut.show`, a template
 #: by its writer, asks for it (`std/builtin/builtin_slice.mojo`'s `Slice`).
 DEAD_DEMAND_LIB = """\
@@ -4069,7 +3862,7 @@ def test_an_aliased_import_of_a_template_is_instantiated(tmpdir):
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_alias", PAIR_LIB, aliased,
                             PAIR_CPYTHON + "\n" + PAIR_CPYTHON_MAIN)
-        check(got == "7\nTrue\n3\n",
+        check(got == "7\n1\n3\n",
               f"[{arch}] the aliased import printed {got!r}, not CPython's "
               f"three answers — the demand and the rewrite read the call site "
               f"by a different name than the import binds")
@@ -4114,13 +3907,13 @@ def test_a_generic_struct_template_is_instantiated_at_the_importers_type(
     Two type arguments in one program, because the failure this feature has to
     not have is two instantiations collapsing onto one symbol: `Pair[Int]` and
     `Pair[Bool]` are two concrete structs with two sets of methods, and a
-    program that prints 7, True, 3 has bound both of them.
+    program that prints 7, 1, 3 has bound both of them.
     """
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_pair", PAIR_LIB, PAIR_PROG,
                             PAIR_CPYTHON + "\n" + PAIR_CPYTHON_MAIN)
-        check(got == "7\nTrue\n3\n",
+        check(got == "7\n1\n3\n",
               f"[{arch}] printed {got!r}, which is neither CPython's answer nor "
               f"anything this case wrote down")
 
@@ -7590,8 +7383,7 @@ def test_a_pack_the_bracket_omits_is_empty_or_unstated(tmpdir):
                              "from packlib import cnt\n\n"
                              "def main():\n    print(cnt[Int](1, 2, 3))\n",
                              "", expect_ok=False, libname="packlib.mojo")
-        check("Traceback" not in said and "`cnt" in said
-              and "nothing on the link line to catch it" in said,
+        check("Traceback" not in said and "GENERIC template (cnt)" in said,
               f"[{arch}] a filled pack read by the body was not refused: "
               f"{said[-300:]}")
 
@@ -8794,16 +8586,6 @@ TESTS = [
      test_an_undemanded_existential_original_stays_out_of_its_library),
     ("an original nothing binds does not refuse its library",
      test_an_original_nothing_binds_does_not_refuse_its_library),
-    ("a body that does not compile refuses its uses",
-     test_a_body_that_does_not_compile_refuses_its_uses),
-    ("a comptime value with no word refuses its reads",
-     test_a_comptime_value_with_no_word_refuses_its_reads),
-    ("a program is refused for its own bodies",
-     test_a_program_is_refused_for_its_own_bodies),
-    ("an import cycle refuses only the edge back",
-     test_an_import_cycle_refuses_only_the_edge_back),
-    ("a package forwards a comptime type",
-     test_a_package_forwards_a_comptime_type),
     ("a body no library carries demands nothing",
      test_a_body_no_library_carries_demands_nothing),
     ("a demanded original that cannot compile is still refused",

@@ -2862,8 +2862,6 @@ int64_t     mojo_dict_len(MojoDict *d);
 int64_t   mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw);
 MojoList *mojo_args_extend_word(MojoList *dst, int64_t src);
 MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src);
-void        mojo_args_box_double_slots(MojoList *args, MojoDict *kw);   /* double slots -> box words, for a callee whose params are all untyped words (`_word_params`) */
-void        mojo_fnval_word_params_register(void *fn);   /* record that a function value's params are all untyped words, so `mojo_dyn_call` boxes its doubles; called by each lifted word-parameter lambda's constructor */
 
 /* Dict iterator — advance, then read key/value via accessor calls.
  * Walks in insertion order (via `order`, from mojo_dict_order_indices()),
@@ -3304,10 +3302,6 @@ char *mojo_str_from_double(double v);
 char *mojo_double_key_str(double v);   /* an integral float keys as its int */
 MojoList *mojo_divmod(int64_t a, int64_t b);
 int64_t mojo_ipow(int64_t base, int64_t exp);
-int64_t mojo_pow_word(int64_t a, int64_t b);        /* a ** b for words that may hold a float */
-int64_t mojo_abs_word(int64_t v);                   /* abs(x) for such a word */
-int64_t mojo_round_word(int64_t v);                 /* round(x) for such a word: an int */
-int64_t mojo_round_ndigits_word(int64_t v, int64_t nd);   /* round(x, nd): the kind of x */
 int64_t mojo_pow_mod(int64_t base, int64_t exp, int64_t mod);
 char *mojo_hex(int64_t v);
 char *mojo_oct(int64_t v);
@@ -3459,10 +3453,6 @@ char *mojo_str_word_fresh(int64_t v);
 /* `str(v)` for a REFS-ONLY word (stage 5c rule 1): 0 IS None, every other word
    is its own kind's spelling. A FRESH heap copy, owned by the caller. */
 char *mojo_word_str_or_none(int64_t v);
-/* The text `print(*xs, sep=SEP)` writes for a run-time-sized `*` spread: each
-   element's str() spelling joined by SEP, a FRESH heap string owned by the
-   caller (free it after the print). See the .c comment. */
-char *mojo_str_spread_list(MojoList *xs, const char *sep);
 /* The dict-STORE twin of the release above: same ownership protocol, plus
    the key's SPELLING — a pooled canonical decimal reached the store as an
    INTEGER, so the slot the store just wrote prints its key unquoted, while
@@ -3684,7 +3674,6 @@ MojoBytes *mojo_percent_c_bytes(const char *spec, int64_t dyn1, int64_t dyn2, Mo
 MojoBytes *mojo_percent_c_bytes_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
 char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
-char *mojo_fmt_word(int64_t v, char *spec);    /* the same for a word of unknown kind */
 /* `datetime.date` values as ISO strings (a20n467): there is no `datetime`
  * TU in the dylib and inlining Lib/_pydatetime cascades into the whole
  * Lib closure, so the codegen's date arms answer `date.today()` /
@@ -3974,12 +3963,6 @@ int64_t mojo_template_count(MojoTStrTemplate *t);
 MojoList *mojo_template_strings_list(MojoTStrTemplate *t);
 MojoList *mojo_template_interpolations_list(MojoTStrTemplate *t);
 MojoList *mojo_template_values_list(MojoTStrTemplate *t);
-/* What iterating `t` gives: its texts that are not empty and its
- * interpolations, in source order. */
-MojoList *mojo_template_parts_list(MojoTStrTemplate *t);
-/* `a + b`: a new Template over the same Interpolation objects, as CPython's
- * is, so those are shared and freeing both templates is wrong. */
-MojoTStrTemplate *mojo_template_concat(MojoTStrTemplate *a, MojoTStrTemplate *b);
 char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in);
 char *mojo_interpolation_repr(MojoTStrInterpolation *in);
 char *mojo_template_repr(MojoTStrTemplate *t);

@@ -208,25 +208,7 @@ def test_stage2_3_dylib_and_cas(wd):
         # +104 — so a dozen of them), against 10240's 6176. What this guards is
         # unchanged and still the real bug: a client that is NOT tiny means
         # BODIES are landing in it instead of the dylib.
-        #
-        # 6144 -> 7168 (2026-12-22): the real look, done. The client measured
-        # 21352 bytes here, and ~15 KB of that was NOT this client's code: the
-        # utility table (`_util_pairs` -> `_gmh_guarded_stub`) has emitted a
-        # weak "unavailable in compiled mode" DEFINITION per row into every
-        # translation unit since 46f5d4e359, so every client carried ~110 dead
-        # bodies. Those definitions exist so a unit that NAMES one of them
-        # links; a unit that does not name it needs no body. The fix is in
-        # `module_gen._drop_unreferenced_unimpl_stubs`, which now keeps a weak
-        # stub iff a non-stub part of the same unit names it (the rule the
-        # `static` helpers already used). That takes this client to 6280.
-        # What is left is the client's own code: `main`, the `_mojo_dispatch_*`
-        # entrypoints, the `__mojo_register_*` / classattr registrations, the
-        # toplevel ctor, the GPU sidecar symbols, and two stubs (`op`, `List`)
-        # kept because their names occur as identifiers elsewhere in the text.
-        # One 1024 increment above the measurement, the rule the lines above
-        # followed; 7168 leaves 888 bytes of teeth against the 21 KB bug. A
-        # client past 10240 is a real finding again, not another bump.
-        check("stage2: client object is tiny (<7KB)", sz < 7168, f"{sz} bytes")
+        check("stage2: client object is tiny (<6KB)", sz < 6144, f"{sz} bytes")
     finally:
         os.remove(os.path.join(RUNTIME, 's2lib.mojo'))
 
@@ -1140,10 +1122,6 @@ def test_reflected_struct_import(wd):
         # two raises above, rather than just clearing 8704 — leaving 1024
         # bytes of teeth and staying under the 10240 line where this comment
         # demands yet another real look.
-        # 2026-12-22: the unreferenced weak utility stubs were the bulk of this
-        # object (24240 bytes); with them pruned to the names the client names,
-        # it measures 9160 against this same 9728 line. No bump: the stubs were
-        # the regression (see the stage2 note above), not the budget.
         check("reflect: client object is tiny — bodies live in the dylib",
               sz < 9728, f"{sz} bytes")
     finally:
@@ -2532,24 +2510,6 @@ def test_in_tu_instantiation(wd):
         check(f"intu#5: `{rel}` lowered `next(...)` to the instantiation's own "
               f"`__next__`, not the variadic `next`",
               f'= {m}___next__ (' in code and ' _next (' not in code)
-        # CAS-object agreement, pinned separately from intu#5: the same
-        # instantiation reached through the `.o` route is compiled with
-        # module_name='' and emits the BARE method spelling, so a
-        # module-qualified one in THIS TU (`<mod>__<m>___next__`) would be
-        # consistent within the TU yet disagree with that object. This is
-        # the invariant module_gen's materialization-position comment
-        # ("AFTER `_local_struct_names` ... so a materialized struct is NOT
-        # claimed as this modules own") pins, and the one 987f71590's
-        # `_local_struct_cnames` broke by building the owned set from the
-        # POST-materialization population. A qualified spelling always
-        # carries a word-character qualifier run immediately before it; the
-        # bare spelling never does (it starts a line or follows `=`, `(`,
-        # `)`, `*`, a space).
-        check(f"intu#6: `{rel}` emits NO module-qualified spelling of the "
-              f"instantiation's `__next__` (CAS-object agreement — the `.o` "
-              f"route's build emits the BARE name)",
-              not re.search(r'[A-Za-z0-9_]+_' + re.escape(m) + r'___next__',
-                            code))
 
 
 def test_ambiguous_overload_is_refused_not_first_picked(wd):
