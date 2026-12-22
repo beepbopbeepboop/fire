@@ -2726,6 +2726,20 @@ def specialization_call_refusal(name: str) -> str:
     )
 
 
+def bracketed_callee_refusal(func, name: str) -> str:
+    """An emitter's refusal for the bracketed callee `func`, whose bare name is
+    `name`. A member of an EXPRESSION (`(v >> 8).cast[.uint64]()`) has no name
+    at its root, so it is a method of a value and cannot be a generic of
+    another module."""
+    callee = func.obj
+    root = callee
+    while isinstance(root, (F.MemberExpr, F.SubscriptExpr)):
+        root = root.obj
+    if isinstance(callee, F.MemberExpr) and not isinstance(root, F.IdentExpr):
+        return bracketed_method_refusal(callee)
+    return specialization_call_refusal(name)
+
+
 def bracketed_method_refusal(callee) -> str:
     """The refusal for `<value>.m[…](…)`, `callee` being the `<value>.m` member.
 
@@ -2734,6 +2748,8 @@ def bracketed_method_refusal(callee) -> str:
     `...` is a module and to import `cast` from it; the receiver is a value and
     the bracket holds the METHOD's compile-time arguments."""
     receiver = receiver_shape_text(callee.obj)
+    if receiver == type(callee.obj).__name__:
+        receiver = "<expression>"
     method = callee.member
     advice = (
         f" `cast` over ONE scalar is lowered as the conversion it is "

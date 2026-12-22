@@ -2799,6 +2799,12 @@ SCALAR_CAST_REFUSALS = [
      "def main():\n"
      "    print(1)\n",
      "v.cast[…](…) is a METHOD called with compile-time arguments on a value"),
+    ("a_cast_of_an_expression_of_unknown_type_is_a_method_of_a_value",
+     "def f(v, r: Int) -> UInt64:\n"
+     "    return (v >> r).cast[.uint64]()\n"
+     "def main():\n"
+     "    print(1)\n",
+     ".cast[…](…) is a METHOD called with compile-time arguments on a value"),
     ("a_cast_of_an_undeclared_name_is_refused",
      "def f(v):\n"
      "    return v.cast[.uint64]()\n"
