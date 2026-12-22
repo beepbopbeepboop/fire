@@ -1977,6 +1977,13 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             return self.kinds.get(local, 'tuple' if local in self.tuple_locals else '')
         kinds = {}
 
+        class _Cls:
+            def __init__(self, path):
+                self.path = path
+
+        class prog:
+            classes = {}
+
     class _Gen:
         def __init__(self, sol):
             self._tsolve = sol
@@ -2005,9 +2012,19 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         return got, gen._tsolve_ledger
 
     def test_field_refined_to_a_pointer_and_logged_once(self):
+        self._Sol.prog.classes = {'Node': self._Sol._Cls('/a.py')}
         got, ledger = self._field('Node *')
         self.assertEqual(got, 'Node *')
         self.assertEqual(ledger, ['adopted-field Node.next solver=Node * measured=int64_t'])
+
+    def test_field_of_a_class_from_another_file_keeps_the_word(self):
+        # `GimpleGen._tsolve: Solution`: another module's class has no qualifier in this unit.
+        Sol = self._Sol
+        Sol.prog.classes = {'Node': Sol._Cls('/a.py'), 'Other': Sol._Cls('/b.py')}
+        self.assertEqual(self._field('Other *')[0], 'int64_t')
+        self.assertEqual(self._field('Node *')[0], 'Node *')
+        self.assertEqual(self._field('MojoList *')[0], 'MojoList *')
+        self.assertEqual(self._field('char *')[0], 'char *')
 
     def test_field_flag_off_or_not_boxed_or_not_a_pointer_keeps_measured(self):
         self.assertEqual(self._field('Node *', flag='0')[0], 'int64_t')

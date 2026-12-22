@@ -984,6 +984,22 @@ def _solver_field_class_pointer(gen, cname: str, fname: str) -> str:
     return _cls + ' *'
 
 
+def _solver_field_class_same_home(sol, cname: str, solver: str) -> bool:
+    """A field typed as an instance of ANOTHER module's class (`GimpleGen._tsolve: Solution`) keeps the
+    boxed word: a unit that compiles before the class's module has registered it has no home identity to
+    qualify the class's method symbols with, so each `self._tsolve.knows(...)` was lowered to the bare
+    `Solution_knows` (a weak "unavailable in compiled mode" stub) and the self-hosted solver answered
+    nothing. Runtime containers and `char *` have no such symbols and always adopt; a class pointer
+    adopts only when the class is defined in the same file as the class that owns the field."""
+    base = solver[:-1].strip()
+    if base == 'char' or base.startswith('Mojo'):
+        return True
+    classes = sol.prog.classes
+    if base not in classes or cname not in classes:
+        return False
+    return _str_eq(_as_str(classes[base].path), _as_str(classes[cname].path))
+
+
 def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
     """The S5 decision for one unannotated field of closure class `cname`: the solver's pointer
     ctype when the backend declared the field the boxed word `measured` (`int64_t`), else
@@ -998,6 +1014,8 @@ def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
         return measured
     solver = _as_str(sol.field_ctype(gen, cname, fname))
     if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return measured
+    if not _solver_field_class_same_home(sol, cname, solver):
         return measured
     _lk = 'adopted-field:' + cname + '.' + fname
     if _lk not in gen._tsolve_logged:
