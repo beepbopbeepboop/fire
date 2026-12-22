@@ -13756,7 +13756,9 @@ def _constant_read_sites(fn, structs_by_name: dict, owner=None,
         # A site is looked up by the path that reads it, so a holder that is one
         # name needs only the members this body reads through that name.
         read = members if "." in holder else through.get(holder, ())
-        if not M.class_constant_candidates(st).intersection(read):
+        names = (M.struct_comptime_aliases(st) if comptime_only
+                 else M.class_constant_candidates(st))
+        if not any(name in names for name in read):
             return
         for name, _default in M.struct_class_constants(st):
             kind = _constant_kind(st, name)
