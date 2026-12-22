@@ -355,8 +355,7 @@ payload. `None` is a word `T` cannot produce.** That word is decided by
 | `String`, `Pointer[T]`, a container, a frame address, any struct of the module | `0` — an address, and no address a program can hold is 0 |
 | `Bool` | `2` — a `Bool` is a word holding 0 or 1 |
 | `Int8`/`Int16`/`Int32`, `UInt8`/`UInt16`/`UInt32` | `1 << w` — a `w`-bit value is sign-extended into a 64-bit register, so `2^w` is outside its range |
-| `Int`, `Int64`, `UInt`, `UInt64`, `Float64` | none: every word is a value. See "cells" below |
-| `Float32`, `DType`, an unstated payload, a struct of another module | **refused** — nothing here says what a value of it is |
+| `Int`, `Int64`, `UInt`, `UInt64`, `Float64`, `Float32`, `DType`, an unstated payload, a struct of another module | **refused** — every word is a value of it, or nothing here says what a value of it is |
 
 So the boundary spellings are:
 
@@ -374,25 +373,10 @@ So the boundary spellings are:
 the whole reason it is a niche and not a tagged pair: a `w`-bit scalar's niche
 is a word it cannot produce, so the value stays one word and crosses a
 function boundary, a module dylib and a frame slot in the return register like
-any other value.
-
-**Cells: a payload that fills the word.** A program that never needs a `None` of
-such a type keeps the plain payload word. One that does is built again with
-cells (`formal/optional_cells.py`), and so is every library it links:
-
-| Mojo | at the ABI, with cells |
-|---|---|
-| `Some(v)` | the address of an 8-byte cell holding `v`; it is never changed and never freed |
-| `None` | `0` |
-| `x.value()`, `x.unsafe_value()` | the word at `x`; the program aborts when `x` is 0 |
-
-The two forms cannot be mixed, because a payload read as an address is a wrong
-answer. A library built with cells is a separate file (`….cells.dylib`), its
-manifest says `"optional_words": "cell"` (otherwise `"payload"`), and a link of
-the two is refused. The conversions are made by type, so a value whose type is not
-stated is refused by name instead of being guessed at. In a `.py` file `if x:` and
-the operators follow CPython (a present 0 is false, `x + 1` uses the value and
-aborts on `None`); in a `.mojo` file they follow `std/collections/optional.mojo`.
+any other value. The two-word alternative — `Optional[T]` the ADDRESS of a
+`{tag, payload}` pair — is what a payload with no niche needs, it reuses the
+frame machinery this file's receiver section already documents, and its cost and
+its three measured obstacles are in `bugs/FORMAL_optional_needs_a_niche.md`.
 
 **`OptionalReg[T]` is NOT in that table and is refused by name.** It was, on the
 strength of the spelling, and that was a wrong answer rather than a missing one:
@@ -447,12 +431,6 @@ table above.
     argument that overload is declared like each other candidate or matches the
     argument's known type exactly where that one does not. Any other call is
     refused.
-  - **Formal functions returning a struct of two or more fields** take one more
-    word after their arguments: the address of a block the caller reserved,
-    which the callee fills and returns. The export table's `returns_frame` row
-    names the struct, the file that declares it and its layout (`bytes`, `slots`
-    in order, `nested` frames), and an importer whose own reading of the struct
-    differs refuses the call (`model.imported_returned_struct`).
 - **Struct method** `Struct.method(self, args…)` →
   `R Struct_method (Struct *self, args…);` (self first, by pointer), plus the
   same overload-hash suffix as above when the method is overloaded within its
@@ -715,11 +693,6 @@ an arity has to join that digest rather than sit beside it.
 
 ## Generics
 
-A leading underscore keeps a name out of a module's exports, but not a template
-out of instantiation: an instantiation is compiled because an importer asked for
-it by name, so `_pick[Int]` is exported as `_pick_1_T_3_Int` exactly as `pick`'s
-would be.
-
 A generic is not a single symbol; each instantiation is. The boundary symbol for
 `Generic[Args]` is the **monomorphized** function, mangled as
 `Generic__method__<mangled-type-args>`, keyed in the CAS by `hash(template-id,
@@ -770,18 +743,11 @@ importer gets depends on its call:
 * a call that states none (`g(3)`, or a forwarder whose own parameter is an
   existential) demands the ORIGINAL (`formal/monomorph.py::original_demands`).
   That demand is part of the library's identity like any other, and the
-  library then compiles the body. A demand can be wrong: `x.write_to(w)` with an
-  `x` of unknown type asks every struct that declares a `write_to`. So when the
-  demanded originals do not compile, the library is built without them, under a
-  name of its own, and its manifest's `withheld` maps each to the reason. The
-  image whose call does bind one is refused with that reason
-  (`model.withheld_original_refusal`).
+  library then compiles the body, which either works or refuses naming the
+  construct in it.
 
 A method left out is therefore never silently missing from a program that calls
 it: the call is what brings the body, or its refusal, back.
-
-What a left-out body calls is not demanded either: an image's demands are read
-from the definitions it carries (`formal/monomorph.py::without_dead_templates`).
 
 The mangling is `monomorphize.mangle`, and `Pair[Int]` is `Pair_1_T_3_Int` — not
 `Pair_Int`, and the difference is load-bearing: `mangle` is INJECTIVE, each

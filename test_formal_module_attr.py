@@ -1872,11 +1872,13 @@ struct Cell:
 # `or-none` alone would also pass against a build that substituted the DEFAULT,
 # which is a different wrong answer for the same spelling.
 #
-# `method-none 100` is the empty slot. This row used to say 2, which was the bug
-# it was written to catch: the call carries its receiver by the time the niche
-# is substituted, so the `None` was looked up one position off, stayed the word
-# 0, and was stored as a present `False`.
-OPTIONAL_PARAM_METHODS_WANT = "or-none 100|or-false 0|method-none 100|"
+# `method-none 2` is `Some(False)`'s answer, and it is Mojo's rather than
+# CPython's: `Optional.__bool__` is "does this HAVE a value"
+# (`std/collections/optional.mojo:449`), so a present `False` is truthy and the
+# callee's `1 if self.slot else 2` takes the 1. `test_formal_optional.py`'s
+# `bool_truthiness_is_has_a_value` owns that disagreement and this row only
+# depends on the STORED word being the niche.
+OPTIONAL_PARAM_METHODS_WANT = "or-none 100|or-false 0|method-none 2|"
 
 
 def test_a_none_argument_reaches_an_imported_optional_as_the_PAYLOADs_niche(

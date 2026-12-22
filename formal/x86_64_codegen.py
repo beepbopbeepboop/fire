@@ -819,10 +819,6 @@ class X86_64Codegen:
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless`.
         self._text_measured = None
-        self._handed_back: dict = {}
-        # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
-        self.python_source = False
-        self._stored_members_memo = None
         # Lazily filled by `_callee_returned_parameter`: `{name: index or None}`
         # for the call whose result is its own argument handed back. Computed
         # once per callee, because it walks the callee's body.
@@ -912,9 +908,6 @@ class X86_64Codegen:
         # helper. The helper is emitted only when this is set, so an image whose
         # program formats no float carries no helper and no `snprintf`/`strtod`.
         self._float_repr_used: bool = False
-        # What the call being emitted has put below its caller's RSP when the
-        # next argument is evaluated; `_emit_float_print_operand` reads it.
-        self._outgoing_bytes: int = 0
         # The functions whose prologue carries the stack-floor guard, filled by
         # `compile()` once the whole image's call graph is known — see
         # `model.stack_floor_guarded_names`. The x86-64 twin of arm64's, from the
@@ -4368,12 +4361,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_truthy_word(expr.right)
             self.asm.label(join)
             return
-        self._refuse_untestable(expr)
-        self._emit_expr(expr)
-        self._emit_truthiness_of_value(expr, reg)
-
-    def _refuse_untestable(self, expr) -> None:
-        """Refuse a value whose truth its word does not hold."""
         # A Template `.conversion`'s TEXT has no truthiness to test: the
         # no-conversion case is falsy in CPython (`None`) and its spelling
         # `"None"` is a four-character string, so the strlen lowering below
@@ -4386,9 +4373,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if self._is_template_conversion_value(expr):
             raise CodegenError(M.template_conversion_refusal(
                 expr, "tested for truthiness"))
-
-    def _emit_truthiness_of_value(self, expr, reg: Reg = Reg.RAX) -> None:
-        """Turn `expr`'s value, in RAX, into the word `_emit_truthy_word` wants."""
         # An `Optional` is the FOURTH lowering, asked before the kind table
         # because the kind cannot carry it: an `Optional[Bool]` is INT_KIND and
         # `TRUTHY_NONZERO` would call `Some(False)` falsy and a `None` whose
@@ -4400,9 +4384,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         ann = self._optional_receiver_annotation(expr)
         payload = M.optional_payload_annotation(ann)
         if payload is not None:
-            niche, why = M.optional_empty_word(payload, self._structs)
+            niche, why = M.optional_none_word(payload, self._structs)
             if niche is None:
                 raise CodegenError(why)
+            self._emit_expr(expr)
             self._emit_mov_imm(Reg.R11, niche)
             self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R11))
             self._emit_setcc_bool(reg, "setne")
@@ -4417,6 +4402,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # has nonzero bits AND is truthy, so only a negation can see the
             # difference.  The zero is `XORPD %xmm0, %xmm0`, which is zero for
             # EVERY incoming pattern rather than a load.
+            self._emit_expr(expr)
             self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
             # The ZERO goes in XMM1 and the VALUE stays in XMM0.  Zeroing
             # XMM0 instead — which is the shorter-looking line — destroys the
@@ -4437,6 +4423,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             if reg is not Reg.RAX:
                 self.asm.emit(encode_mov_r64_r64(reg, Reg.RAX))
             return
+        self._emit_expr(expr)
         if reg is not Reg.RAX:
             self.asm.emit(encode_mov_r64_r64(reg, Reg.RAX))
         if how == M.TRUTHY_FROM_STRLEN:
@@ -4444,53 +4431,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
         elif how == M.TRUTHY_FROM_BLOB_FIELD:
             self.asm.emit(encode_mov_r64_rm64(reg, reg, 0))
-
-    def _is_its_own_truthiness(self, expr) -> bool:
-        """Whether testing `expr` for truth leaves its VALUE in the register.
-
-        False for a string (tested by `strlen`), a blob (by its count), a
-        double and an `Optional`. A chain is its leaves, because one of them is
-        what it evaluates to."""
-        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
-            return (self._is_its_own_truthiness(expr.left)
-                    and self._is_its_own_truthiness(expr.right))
-        return (M.optional_payload_annotation(
-                    self._optional_receiver_annotation(expr)) is None
-                and M.truthy_lowering(self._expr_str_kind(expr), expr)
-                == M.TRUTHY_NONZERO)
-
-    def _emit_deciding_operand(self, expr, stop: bool, done: str) -> None:
-        """Leave `expr`'s value in RAX and go to `done` when its truth is `stop`.
-
-        Falls through otherwise, with the value no longer needed. `and`/`or`
-        yield an OPERAND, and for a string the word that says whether it is
-        empty is its length: `s or "dflt"` left that length as the result, and
-        printing it as text read address 2. So the operand is kept across its
-        own test, and each leaf of a chain is tested by its own kind."""
-        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
-            decides = expr.op == "or"
-            if decides == stop:
-                self._emit_deciding_operand(expr.left, stop, done)
-                self._emit_deciding_operand(expr.right, stop, done)
-                return
-            self._if_counter += 1
-            go_on = f"{self.func_name}_do{self._if_counter}_n"
-            self._emit_deciding_operand(expr.left, decides, go_on)
-            self._emit_deciding_operand(expr.right, stop, done)
-            self.asm.label(go_on)
-            return
-        self._refuse_untestable(expr)
-        self._emit_expr(expr)
-        tested = Reg.RAX
-        if not self._is_its_own_truthiness(expr):
-            tested = Reg.R11
-            self._push_slot(Reg.RAX)
-            self._emit_truthiness_of_value(expr)
-            self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
-            self._pop_slot(Reg.RAX)
-        self.asm.emit(encode_test_r64_r64(tested, tested))
-        self._record_cond_branch()
-        self._emit_jcc(COND_NE if stop else COND_E, done)
 
     def _emit_branch_if_false(self, label: str) -> None:
         """Jump to `label` when RAX is zero (the condition is falsy)."""
@@ -6088,7 +6028,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             is_signed=lambda a: cmp_signed(self._ttype(a)),
             is_bool=self._print_operand_is_bool,
             is_none=self._vkinds.is_none_value,
-            maybe_none=self._print_operand_may_be_none,
             is_bytes=self._vkinds.is_bytes_value,
             container_shape=self._print_container_shape,
             dict_init_of=self._print_dict_init,
@@ -6162,12 +6101,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 return got[1]
         return None
 
-    def _print_operand_may_be_none(self, e) -> bool:
-        """Whether `e` calls a function of this module that may return None."""
-        fn = (self._functions.get(M._flat_callee(e) or "")
-              if isinstance(e, F.CallExpr) else None)
-        return fn is not None and M.function_may_return_none(fn)
-
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
 
@@ -6187,17 +6120,19 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         `Bool` it renders as `True` on x86-64."""
         if M.bool_valued_shape(e):
             return True
-        arms = M.selected_operands(e)
-        if arms is not None:
-            return all(self._print_operand_is_bool(a) for a in arms)
         if isinstance(e, F.IdentExpr):
             return bool(self._vkinds.is_bool_value(e))
         if isinstance(e, F.CallExpr):
-            return bool(self._callee_is_bool(M._flat_callee(e) or "",
-                                             frozenset()))
+            fn = self._functions.get(M._flat_callee(e) or "")
+            if fn is None:
+                return False
+            return M.annotation_is_bool(getattr(fn, "return_type", None),
+                                        BOOL_TYPE_NAMES)
         if isinstance(e, F.MemberExpr):
-            cands = M.member_base_structs(e, None, self._frame_candidates,
-                                          self._image_returns_frame)
+            root = e.obj
+            if not isinstance(root, F.IdentExpr):
+                return False
+            cands = self._frame_candidates.get(root.name) or []
             if not cands:
                 return False
             return M.frame_slot_field_is_bool(cands, e.member,
@@ -6317,15 +6252,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         callee this image does not declare, and for every argument position the
         callee's parameter list cannot be lined up with.
         """
-        callee = M.callee_declaration(
-            self._functions, self._dylib_by_name, self._dylib_by_module,
-            self._dylib_forwarded, self._import_aliases, self._extern_decls,
-            name)
+        callee = self._functions.get(name)
         if callee is None:
             return
         params = list(getattr(callee, "params", None) or [])
-        if params and params[0][0] == "self" \
-                and isinstance(e.func, F.MemberExpr):
+        if params and params[0][0] == "self":
             params = params[1:]
         if not params:
             return
@@ -6748,34 +6679,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
         SysV: RDI=bits, RSI=buffer; returns RAX=buffer (out).
         The buffer is the 64-byte slot in the block `_emit_print` reserved.
-        What lies between it and RSP is what the call has pushed so far, the
-        spilled arguments and the area for those past the sixth, which
-        `_emit_call` counts. Counting it here from `position` left that area
-        out, and `print` of a float and five more values printed garbage.
+        Each earlier printf arg spills one 16-byte `_push_slot`, so the
+        offset is `16*(1+position) + 64*index` from the current RSP.
         """
-        imm = self._outgoing_bytes + 64 * fp.index
         self._emit_expr(fp.expr)
+        imm = 16 * (1 + fp.position) + 64 * fp.index
         self.asm.emit(encode_lea_r64_rm64(Reg.RSI, Reg.RSP, imm))
         self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
         self._float_repr_used = True
         self.asm.emit(encode_call_rel32(0))
         self.asm.emit_label_rel32(M.FLOAT_REPR_SYMBOL, here_offset=-4)
-
-    def _emit_guarded_print_operand(self, guarded) -> None:
-        """`model.GuardedPrintOperand`: the value in RAX, or a stop."""
-        self._emit_expr(guarded.expr)
-        for word in ((0,) if guarded.none_text else guarded.stops):
-            self._if_counter += 1
-            fine = f"{self.func_name}_gp{self._if_counter}"
-            self.asm.emit(encode_cmp_r64_imm32(Reg.RAX, word))
-            self._record_cond_branch()
-            self._emit_jcc(COND_NE, fine)
-            if guarded.none_text:
-                self._emit_expr(F.StringLiteral(M.NONE_TEXT))
-            else:
-                self._emit_stop_diagnostic(guarded.message)
-                self._emit_call_exit(1)
-            self.asm.label(fine)
 
     def _emit_template_print_operand(self, tp) -> None:
         """The `TemplatePrintOperand` arm: the struct pointer to the repr.
@@ -6937,23 +6850,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # R8=cursor, R9=c, R10=buf, R11=digits, RCX=n_sig, RDX=q,
         # RSI=p, RDI=n_dot_before/sign_e, RAX=E10, [rbp-56]=has_e
         a.label("fr_found")
-        # Seventeen digits below 1e17 are an integer to `%.17g`, and CPython
-        # writes an exponent from 1e16 up.
-        cpi(R12, 17)
-        jc("jne", "fr_layout")
-        mm64(RDX, RBP, -40)
-        for bound, past in ((1e16, "jb"), (1e17, "jae")):
-            a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(bound)))
-            cpr(RDX, RAX)
-            jc(past, "fr_layout")
-        a.emit(encode_movq_xmm_rm64(0, RDX))
-        lea64(RDI, RBP, -96)
-        mi(RSI, 32)
-        lea_rip(RDX, self._intern_string("%.16e"))
-        mi(RAX, 1)
-        self._float_repr_call_addrs.append(self._emit_extern_call("snprintf"))
-        jp("fr_parse_done")
-        a.label("fr_layout")
         lea64(R10, RBP, -96)
         lea64(R11, RBP, -64)
         m64(R8, R10)
@@ -6998,23 +6894,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         ai(RDI, 1)
         jp("fr_sig_test")
         a.label("fr_set_e")
-        # `%.*g` writes an exponent as soon as it exceeds the precision, so the
-        # one digit of 100.0 came out as `1e+02`. CPython writes one from 1e16
-        # up. Below that such a value is an integer a double holds exactly.
-        mm64(RDX, RBP, -40)
-        a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(1.0)))
-        cpr(RDX, RAX)
-        jc("jb", "fr_parse_done")
-        a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(1e16)))
-        cpr(RDX, RAX)
-        jc("jae", "fr_parse_done")
-        a.emit(encode_movq_xmm_rm64(0, RDX))
-        lea64(RDI, RBP, -96)
-        mi(RSI, 32)
-        lea_rip(RDX, self._intern_string("%.1f"))
-        mi(RAX, 1)
-        self._float_repr_call_addrs.append(self._emit_extern_call("snprintf"))
-        jp("fr_parse_done")
+        mi(RDX, 1)
+        mmr64(RBP, -56, RDX)
+        jp("fr_pnxt")
         a.label("fr_set_dot")
         t64(RDX, RDX)
         jc("jz", "fr_set_q")
@@ -7810,34 +7692,30 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.label(end)
 
     def _emit_str_concat(self, e) -> None:
-        """`a + b` on two strings: a buffer sized for both, for the program's life.
+        """`a + b` on two strings via strdup + strcat — the runtime buffer.
 
-        `ValueKinds.concatenates_strings` admits the shape, so a `char *` here
-        is a string's bytes and never a C pointer. Byte-wise, which for UTF-8
-        is concatenation of the characters. The buffer is `malloc`ed for the
-        two lengths and the NUL (`STRING_BUFFER_LIFETIME`): a `strdup` of the
-        left operand has no room for the right one, and `strcat` onto it wrote
-        past the end of the heap block."""
+        `_emit_binop` asks the lowered shape's admission
+        (`is_non_pointer_string` on both operands; `model.
+        string_concat_refusal` answers None for exactly it) before this
+        is reached, so a `char *` here is a string's bytes and never a C
+        pointer. The buffer is a `strdup` of the LEFT operand — a literal
+        is interned read+execute and cannot be appended to in place —
+        extended by `strcat`, and lives for the program
+        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
+        live under. Byte-wise by construction, so it is correct on
+        non-ASCII text in a way a cased method is not: UTF-8 concatenation
+        is byte concatenation. One slot holds the buffer while the right
+        operand evaluates; `strcat`'s return (its dest) is left in RAX.
+        """
         self._emit_expr(e.left)
-        self._push_slot(Reg.RAX)                               # left
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_extern_call("strdup")
+        self._push_slot(Reg.RAX)                        # buffer
         self._emit_expr(e.right)
-        self._push_slot(Reg.RAX)                               # right
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
-        self._push_slot(Reg.RAX)                               # right's length
-        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 2 * _SLOT))
-        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
-        self._pop_slot(Reg.RDI)
-        self.asm.emit(encode_add_r64_r64(Reg.RDI, Reg.RAX))
-        self.asm.emit(encode_add_r64_imm32(Reg.RDI, 1))
-        self._emit_extern_call("malloc")
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, _SLOT))
-        self._emit_extern_call("strcpy")                       # the buffer
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self._pop_slot(Reg.RSI)
-        self._emit_extern_call("strcat")                       # and again
-        self._pop_slot(Reg.R11)
+        self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))   # src
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # dest
+        self._emit_extern_call("strcat")
+        self._pop_slot(Reg.R11)                         # release the slot
 
     def _emit_str_case(self, e, libc_fn: str) -> None:
         """`s.upper()` / `s.lower()` via strdup + toupper/tolower."""
@@ -10886,9 +10764,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if isinstance(expr, M.FloatPrintOperand):
             self._emit_float_print_operand(expr)
             return
-        if isinstance(expr, M.GuardedPrintOperand):
-            self._emit_guarded_print_operand(expr)
-            return
         if isinstance(expr, M.TemplatePrintOperand):
             self._emit_template_print_operand(expr)
             return
@@ -11340,7 +11215,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # the backends. A pointer operand never reaches this arm (the
         # gate still refuses it); the augmented form keeps its own
         # refusal in its own emitter.
-        if self._vkinds.concatenates_strings(e, self._expr_str_kind):
+        if op == "+" and M.is_non_pointer_string(
+                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
+                self._expr_str_kind(e.right)):
             self._emit_str_concat(e)
             return
         # `|` on a container is a SET UNION only between two SETS, and it has
@@ -12035,10 +11912,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         and the running AND lives in R10 (not a local home, and nothing
         clobbers it — no call happens in this loop)."""
         operands = e.operands
-        links = M.compare_chain_links(e, self._expr_str_kind)
-        if links is not None:
-            self._emit_expr(links)
-            return
         ops = e.ops
         if len(operands) != len(ops) + 1:
             raise CodegenError("malformed compare chain")
@@ -12108,11 +11981,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         fn = self.func_name
         end_label = f"{fn}_ao{aid}_end"
         skip_label = f"{fn}_ao{aid}_skip"
-        if not self._is_its_own_truthiness(left):
-            self._emit_deciding_operand(left, is_or, end_label)
-            self._emit_expr(right)
-            self.asm.label(end_label)
-            return
         self._emit_truthy_word(left)
         self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
         self._record_cond_branch()
@@ -12141,8 +12009,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         signal). The decision and the message are `model.py`'s so the two
         backends cannot word it differently.
 
-        `/` TRUNCATES toward zero here, which is Mojo's `Int / Int`; a Python
-        unit's `/` was rewritten by `formal/true_division.py`.  `//` and `%` on a
+        `/` TRUNCATES toward zero here: there is no float on this path, so `/`
+        is the documented int-only truncation, and formal's default integer type
+        is unsigned, which truncates and floors alike.  `//` and `%` on a
         SIGNED operand apply the FLOOR correction (`_emit_floor_correction`)
         after the divide, because `IDIV` truncates and the language's `//`
         floors and `%` takes the sign of the divisor. Which of the three that
@@ -14062,8 +13931,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             callee_returns_value=self._callee_returns_value,
             callee_returns_none=self._callee_returns_none,
             callee_returned_parameter=self._callee_returned_parameter,
-            callee_handed_back=self._callee_handed_back,
-            python_source=self.python_source,
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
@@ -14093,15 +13960,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                                      float_names=FLOAT_TYPE_NAMES)
         return kind_of_deref
 
-    def _stored_members(self):
-        """`model.members_stored_outside_init` for Python, None for Mojo."""
-        if not self.python_source:
-            return None
-        if self._stored_members_memo is None:
-            self._stored_members_memo = M.members_stored_outside_init(
-                self._functions.values())
-        return self._stored_members_memo
-
     def _declared_is_dict_for(self, fn_name):
         """`declared_is_dict` bound to the function `fn_name`, for `ValueKinds`.
 
@@ -14116,12 +13974,20 @@ ctor_field_value=self._ctor_field_value_for(name),
         owner = M.method_owner_struct(self._structs, fn_name)
         frame_candidates = dict(self._frame_candidates)
         structs = self._structs
-        returned = self._image_returns_frame
+
+        def slot_candidates(expr):
+            """The structs whose FIELD `expr.member` is, or None."""
+            if not isinstance(expr, F.MemberExpr) \
+                    or not isinstance(expr.obj, F.IdentExpr):
+                return None
+            root = expr.obj.name
+            if owner is not None and root in M.struct_receivers(owner):
+                return [owner]
+            return frame_candidates.get(root)
 
         return lambda expr: M.frame_slot_field_is_dict(
-            M.member_base_structs(expr, owner, frame_candidates, returned)
-            if isinstance(expr, F.MemberExpr) else None,
-            getattr(expr, "member", None), DICT_TYPE_NAMES, structs)
+            slot_candidates(expr), getattr(expr, "member", None),
+            DICT_TYPE_NAMES, structs)
 
     def _declared_kind_for(self, fn_name):
         """`_declared_kind` bound to the function `fn_name`, for `ValueKinds`.
@@ -14154,8 +14020,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         frame_candidates = dict(self._frame_candidates)
         fdefs = dict(self._functions)
         structs = self._structs
-        returned = self._image_returns_frame
-        stored = self._stored_members()
 
         def kind_of_slot(expr):
             if isinstance(expr, F.IdentExpr):
@@ -14185,16 +14049,18 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # ONE level only.  `a.b.c` is a load of a load and the outer
                 # field's declared type is the type of the WORD, not of
                 # whatever that word points at, so a chain says nothing here.
-                cands = M.member_base_structs(expr, owner, frame_candidates,
-                                              returned)
+                if not isinstance(expr.obj, F.IdentExpr):
+                    return None
+                root = expr.obj.name
+                if owner is not None and root in M.struct_receivers(owner):
+                    cands = [owner]
+                else:
+                    cands = frame_candidates.get(root)
                 if not cands:
                     return None
                 return M.frame_slot_field_kind(
                     cands, expr.member, TYPE_NAMES, STRING_TYPE_NAMES,
-                    structs, DTYPE_TYPE_NAMES, FLOAT_TYPE_NAMES) \
-                    or M.constructed_scalar_field_kind(
-                        cands, expr.member, TYPE_NAMES, STRING_TYPE_NAMES,
-                        FLOAT_TYPE_NAMES, stored)
+                    structs, DTYPE_TYPE_NAMES, FLOAT_TYPE_NAMES)
             if isinstance(expr, F.CallExpr) and isinstance(expr.func,
                                                             F.IdentExpr):
                 return M.one_word_receiver_kind(
@@ -14576,20 +14442,9 @@ ctor_field_value=self._ctor_field_value_for(name),
                 None if fn is None else M.returned_parameter_position(fn))
         return self._returned_parameter[name]
 
-    def _callee_handed_back(self, name):
-        """`model.handed_back_arguments` of an undeclared local function."""
-        if name not in self._handed_back:
-            fn = self._functions.get(name)
-            self._handed_back[name] = (
-                None if fn is None or getattr(fn, "return_type", None)
-                else M.handed_back_arguments(fn, self._functions.get))
-        return self._handed_back[name]
-
     def _callee_kind(self, name, stack):
         """What a call to the local function `name` produces, or None."""
         fn = self._functions.get(name)
-        if fn is not None and fn.return_type in FLOAT_TYPE_NAMES:
-            return M.FLOAT_KIND              # at any depth, as declared
         if fn is None or name in stack or len(stack) >= 3:
             if fn is not None:
                 return M.INT_KIND
@@ -14634,9 +14489,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         `b = flag(); print(b)` printed `1` where CPython prints `True`, on both
         architectures.
 
-        The DECLARED return type decides when there is one. Without one, the
-        RETURN STATEMENTS do (`ValueKinds.return_is_bool`): `def small(n):
-        return n < 10` returns a bool, and `print(small(3))` printed `1`.
+        Only the DECLARED return type is read, where `_callee_is_dict` also
+        consults the RETURN STATEMENTS: `return_is_bool` would be a third
+        `return_*` axis on `ValueKinds` for a second spelling of the same fact,
+        and the declared type is what `_print_operand_is_bool` reads for the
+        same question at the same call site. A callee that returns `True`
+        without saying `-> Bool` claims nothing, which is the conservative
+        direction and leaves `print` with the number it printed.
 
         The stack is `_callee_kind`'s, for the reason `_callee_is_dict`'s is: a
         `def a(): return b()` / `def b(): return a()` cycle must stop rather
@@ -14645,10 +14504,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         fn = self._functions.get(name)
         if fn is None or name in stack or len(stack) >= 3:
             return None
-        ann = getattr(fn, "return_type", None)
-        if ann:
-            return M.annotation_is_bool(ann, BOOL_TYPE_NAMES) or None
-        return self._vkinds_for(name, fn, stack).return_is_bool or None
+        if M.annotation_is_bool(getattr(fn, "return_type", None),
+                                BOOL_TYPE_NAMES):
+            return True
+        return None
 
     def _scan_list_caps(self, fn, vkinds: M.ValueKinds):
         """({ListExpr node: slots}, {name: slots}) for `fn`'s appendable lists.
@@ -15493,14 +15352,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # A callee that a linked formal dylib provides is emitted against the
         # spelling that dylib exports, not the name the source used.
         symbol = self._extern_symbol(name)
-        if is_extern and id(e) not in self._ret_frame_sites:
-            refusal = M.imported_frame_return_refusal(
-                name, M.dylib_callee_export(
-                    self._dylib_by_name, self._dylib_by_module,
-                    self._dylib_forwarded, self._import_aliases, name),
-                getattr(self._cur_fn, "_imported_frame_whys", None))
-            if refusal:
-                raise CodegenError(refusal)
         # An unknown signature has no place for keyword arguments on a raw
         # call, so an extern call passes positionals only; those kwargs are
         # almost always literals like `flush=True`. A known callee gets them
@@ -15726,7 +15577,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # traps) has to run where the source wrote it — and `_emit_expr` may
         # call, so every argument is in memory before the next one is evaluated.
         for j, (c, slot) in enumerate(placement):
-            self._outgoing_bytes = stack_bytes + _SLOT * spilled
             if j == recv_arg:
                 self._emit_receiver_argument(args[j], name)
             else:

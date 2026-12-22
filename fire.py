@@ -1587,28 +1587,7 @@ def build_executable(input_file: str, src: str, output: str = None,
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
-        #
-        # The mixed-backend `asyncio.run` bridge is part of the same runtime
-        # and must trigger it too: `asyncio.run(f())` over a C++20-lowered
-        # async def rewrites to calls to __mojo_async_run_gen /
-        # __mojo_gen_retval (coro.py's asyncio.run rewrite), and
-        # fire_coro_gen.c holds the only implementations that can drive a
-        # C++-coroutine handle (dyn-ops registry + scheduler pointers;
-        # __mojo_async_run_gen's mixed-backend branch). Without the two
-        # names below in the trigger set the runtime is never linked, the
-        # unknown-name path's weak "unavailable in compiled mode" stub for
-        # the same calls is then the ONLY definition in the link, and a weak
-        # definition satisfies the executable's own references at static
-        # link — so the program prints "<name>: unavailable in compiled
-        # mode", returns 0 and exits 0: a silent wrong answer (measured on
-        # the variadic case of test_asyncio_run_module_scope_regress.py
-        # through this pipeline, the shape gate 288caa85c6 fell back to).
-        # With the runtime linked, its strong definitions win over the weak
-        # stubs at link time.
-        if ('__mgco_' in c_code or '__mojo_coro_yield_i' in c_code
-                or '__mojo_gen_throw' in c_code
-                or '__mojo_async_run_gen' in c_code
-                or '__mojo_gen_retval' in c_code):
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
             import target_arch as _ta
             # The file is chosen by the target arch AND the host's container:
             # the aarch64 switch is Mach-O, so an ELF host takes the portable

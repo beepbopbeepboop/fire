@@ -223,9 +223,6 @@ def run(names, jobs=4, log='-', quiet=True, budget=NO_WAIT_BUDGET_GB,
             ledger = stack.enter_context(tempfile.TemporaryDirectory())
         stack.enter_context(_SandboxEnv(MEMSLOT_DIR=ledger,
                                         MEMSLOT_BUDGET_GB=budget,
-                                        # Nor may the machine's real memory use:
-                                        # the jobs are stand-ins that use none.
-                                        MEMSLOT_SYSTEM_CAP_GB=0,
                                         MEMSLOT_HELD=''))
         with redirect_stdout(out):
             rc = suite.main(argv + ['-j', str(jobs), '-o', log])
@@ -1398,17 +1395,15 @@ def test_an_expect_marker_count_is_checked_against_the_run():
     # the fixed mojo_repr_bool spelling) all 39 cases pass and the marker is
     # gone, so a census still stating it would fail on the registry's own
     # state.
-    # `formal-x86-endtoend` left this census 2026-12-21: its marker was
-    # `3 of 68` (the three memory-ceiling/timeout stems) and the sequential
-    # emission rewrite cleared all three, so the corpus is `PASS=68 FAIL=0
-    # of 68`; the `expect=` marker was removed with the fix, and a census
-    # still listing it fails on the registry's own state. The 2026-11-19
-    # `imul` walk correction had already taken five of the nine off the
-    # failure list (annot_params, call_helper, chain, localmul, mixed_width
-    # now fork and prove); the remaining eight then were the four examples
-    # that overlay a sibling bug (multi_export, pair / call_both_arms,
-    # elif_call), the `group3:not` hmem lie (unary_ops) and the three memory
-    # ceilings.
+                     # The 2026-11-19 `imul` walk correction took five of the
+                     # nine off the failure list (annot_params, call_helper,
+                     # chain, localmul, mixed_width now fork and prove), so
+                     # the checked count moves 13 -> 8; the remaining eight
+                     # are the four examples that overlay a sibling bug
+                     # (multi_export, pair / call_both_arms, elif_call), the
+                     # `group3:not` hmem lie (unary_ops) and the three memory
+                     # ceilings.
+                     'formal-x86-endtoend': 3,
 # NEITHER `formal-os-backing` (2) NOR `formal-x86-parity` (1)
                      # is in this census any more, and that is the union of the two
                      # sides of the 2026-10-17 merge, each of which dropped one of
@@ -1461,15 +1456,14 @@ def test_an_expect_marker_count_is_checked_against_the_run():
           f'its 2026-11-13 re-run both state (`626 passed, 1 failed` of 627; '
           f'the one failure is '
           f'`c_accessor_helpers_emitted_once_across_modules`). '
-          f'`formal-x86-endtoend` was the only '
-          f'entry that was a Lean proof sweep rather than a compiled or '
-          f'interpreted one, and its count was checkable at all only because '
-          f'`formal/x86_64_endtoend_test.py` prints a `PASS=n FAIL=m of N` '
-          f'line: its previous summary (`failing    : N`) is none of '
-          f'`_SUMMARY_FAILURES`\'s three shapes, so a marker claiming a '
-          f'count against it was reported UNCHECKED, which this file '
-          f'treats as a failure; it left this census 2026-12-21 when the '
-          f'corpus went green and its marker was removed. `formal-toplevel`, '
+          f'`formal-x86-endtoend` is the only '
+            f'entry that is a Lean proof sweep rather than a compiled or '
+            f'interpreted one, and the count is checkable at all only because '
+            f'`formal/x86_64_endtoend_test.py` prints a `PASS=n FAIL=m of N` '
+            f'line: its previous summary (`failing    : N`) is none of '
+            f'`_SUMMARY_FAILURES`\'s three shapes, so a marker claiming a '
+            f'count against it was reported UNCHECKED, which this file '
+            f'treats as a failure. `formal-toplevel`, '
           f'`formal-module-attr` and '
           f'`formal-external-call` are NOT here and that is the mechanism '
           f'working: each `expect=` was removed when the rows it described '

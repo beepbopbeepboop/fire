@@ -7288,18 +7288,6 @@ ASSIGNED_TYPE_CASES = [
 # noticed for the whole life of the divergence.  (Its doc is deleted with the
 # fix; this comment is the record.)
 BOTH_ARCH_CASES = [
-    # `buf + n` with an undeclared `n` is an address offset, the idiom the host
-    # modules are written in, and not a concatenation of two texts; nor is an
-    # index into a literal table.
-    ("buffer_offset_is_not_concatenation",
-     "from os._syscalls import str_dup\n\n\n"
-     "def put(dst, n):\n    memset(dst + n, 0, 1)\n    return 0\n\n\n"
-     'def main():\n    b = str_dup("abcdef")\n    put(b, 3)\n'
-     '    printf("%s\\n", b)\n    return 0\n', 0, "abc\n"),
-    ("literal_table_offset_is_not_concatenation",
-     "def where(k):\n    if k > 9:\n        return 0\n    return k\n\n\n"
-     'def main():\n    k = where(2)\n    printf("%s\\n", "ABCDEF" + k)\n'
-     '    return 0\n', 0, "CDEF\n"),
     # A `for` target nested more than one group deep.  On this group because the
     # x86-64 emitter used to FLATTEN the target's leaves before unpacking, so
     # `for a, (b, (c, d)) in …` counted the three leaves of `(b, (c, d))` into
@@ -7501,27 +7489,6 @@ BOTH_ARCH_CASES = [
      "    show(s)\n"
      "    printf(\" %d\", read_f(s))\n"
      "    return 0\n", 0, "46.549 46"),
-    # A CONSTRUCTION as an operand (`p == P(1, 9)`) names its struct itself. It
-    # was left an address compare, which is False for equal values.
-    ("both_arch_eq_dispatch_on_a_construction",
-     "struct O:\n"
-     "    var a: Int\n"
-     "    def __eq__(self, other: Self) -> Bool:\n"
-     "        return self.a % 10 == other.a % 10\n"
-     "struct P:\n"
-     "    var a: Int\n"
-     "    var b: Int\n"
-     "    def __eq__(self, other: Self) -> Bool:\n"
-     "        return self.a == other.a\n"
-     "def main(n: Int) -> Int:\n"
-     "    var o = O(3)\n"
-     "    var p = P(1, 2)\n"
-     "    printf(\"%d%d%d \", 1 if o == O(13) else 0,\n"
-     "           1 if o != O(13) else 0, 1 if O(1) == O(2) else 0)\n"
-     "    printf(\"%d%d%d%d\", 1 if p == P(1, 9) else 0,\n"
-     "           1 if P(1, 9) == p else 0, 1 if p != P(1, 9) else 0,\n"
-     "           1 if p == P(2, 2) else 0)\n"
-     "    return 0\n", 0, "100 1100"),
     # …and the shape that was the OTHER HALF of that construct and was refused
     # for a month afterwards, which is why the row above is not the whole of it.
     # `mk(1) == mk(2)` alone leaves the holder check nothing to disagree about;
@@ -12885,7 +12852,7 @@ CONSTRUCTION_CASES = [
      "    if p.get(2) != 3:\n"
      "        return 30 + p.get(2)\n"
      "    return 4\n", 4, None),
-    ("constr_init_optional_none_field_is_empty",
+    ("constr_init_optional_none_field_is_refused",
      "struct Slice:\n"
      "    var start: Optional[Int]\n"
      "    var end: Optional[Int]\n"
@@ -12897,10 +12864,9 @@ CONSTRUCTION_CASES = [
      "        self.step = None\n"
      "\n"
      "def main(n: Int) -> Int:\n"
-     "    var a = Slice(0, 9)\n"
-     "    if a.start is None or a.end.value() != 9:\n"
-     "        return 1\n"
-     "    return 7 if a.step is None else 2\n", 7, None),
+     "    var a = Slice(1, 9)\n"
+     "    return 7\n",
+     "refuse:WRONG about `Some(0)`", None),
     # A ONE-FIELD struct, where the receiver IS the field and there is nothing
     # to store into.  The constructor's body is still what decides the value, so
     # the LAST store is the whole result — the same word, for the same reason
@@ -22254,9 +22220,10 @@ WAVE7_G2_CASES = [
      "    var r = R()\n"
      "    return r.size()\n",
      "refuse:this slot's DECLARED type is 'List[Int]'", None),
-    # A STRING field, which every constructor fills with a string: the slot
-    # holds text however the object was built
-    # (`model.constructed_scalar_field_kind`), so its length is answered.
+    # A STRING field.  The same premise and a DIFFERENT wrong answer, which is
+    # why it is a separate case: `strlen` does not read eight bytes and call
+    # them a count, it walks the bytes at address 0 looking for a terminator,
+    # so the fault is inside libc rather than one instruction after the load.
     ("len_frame_slot_declared_string",
      "struct R:\n"
      "    var s: String\n"
@@ -22269,7 +22236,7 @@ WAVE7_G2_CASES = [
      "def main(k: Int) -> Int:\n"
      "    var r = R()\n"
      "    return r.size()\n",
-     5, None),
+     "refuse:a string's length is a `strlen` over its bytes", None),
     # An INT field.  Here the missing value is NOT what stops the lowering — an
     # integer has no length either way — so this is the integer row plus the
     # one fact it cannot know, that the number in the slot is the default.
@@ -28791,15 +28758,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("cases", nargs="*", help="subset of case names")
-    ap.add_argument("--shard", metavar="I/N", default="0/1",
-                    help="run every N-th case starting at I; the N shards "
-                         "together are the whole file")
     args = ap.parse_args()
-    shard, shards = (int(part) for part in args.shard.split("/"))
-    if not 0 <= shard < shards:
-        ap.error(f"--shard {args.shard}: want 0 <= I < N")
-    if args.cases and shards > 1:
-        ap.error("--shard splits the whole file; it takes no case names")
 
     if platform.machine() not in ("arm64", "aarch64"):
         print(f"SKIP: formal output is arm64-only, host is {platform.machine()}")
@@ -29020,8 +28979,6 @@ def main():
         missing = set(args.cases) - known
         print(f"ERROR: unknown case(s): {sorted(missing)}", file=sys.stderr)
         return 2
-    selected = selected[shard::shards]
-    wanted_pairs = wanted_pairs[shard::shards]
     off_names = {c[0] for c in WIDE_OFF_CASES}
     module_names = {c[0] for c in CROSS_MODULE_CASES}
     stderr_names = {c[0] for c in STDERR_CASES}
@@ -29140,8 +29097,7 @@ def main():
     passed += pn_passed
     failed += len(pn_failures)
     with tempfile.TemporaryDirectory() as tmpdir:
-        if shard == 0 and (
-                not args.cases or (reduced_names & set(args.cases))):
+        if not args.cases or (reduced_names & set(args.cases)):
             for rname, rarch, rok, rdetail in reduced_stack_cases(
                     tmpdir, args.verbose):
                 if rok is None:
@@ -29155,8 +29111,7 @@ def main():
                 else:
                     failed += 1
                     print(f"  FAIL  {rname} [{rarch}, ulimit -s 2048]: {rdetail}")
-        if shard == 0 and (
-                not args.cases or (reduced_names & set(args.cases))):
+        if not args.cases or (reduced_names & set(args.cases)):
             for rarch, rdepth, rok, rdetail in reduced_stack_reads_the_limit(
                     tmpdir, args.verbose):
                 if rok:

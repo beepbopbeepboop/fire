@@ -1103,14 +1103,12 @@ _CONTAINER_ANN_PREFIXES = {'list': ('list', 'List'), 'dict': ('dict', 'Dict'), '
 # Tools/cases_generator failure — `node.kind` answered `name`, and
 # `assert node.kind == "op"` trapped).
 _DATACLASS_NONINIT: dict = {}
-# The nodes themselves, under the same ids: a freed node's id is given to a new one, and a
-# worker that compiles many modules would then read another class's entry for it.
-_DATACLASS_NONINIT_NODES: dict = {}
 
 
 def _struct_is_dataclass(node):
     for d in (getattr(node, 'decorators', None) or []):
-        if _decorator_name(d) == 'dataclass':
+        ds = str(d)
+        if ds == 'dataclass' or ds == '@dataclass':
             return True
     return False
 
@@ -1280,7 +1278,6 @@ def _record_dataclass_noninit(stmts):
             elif fn in info_initfalse.get(decl, ()):
                 excluded.append(fn)
         _DATACLASS_NONINIT[id(sd)] = excluded
-        _DATACLASS_NONINIT_NODES[id(sd)] = sd
 
 
 def dataclass_noninit_names(node):

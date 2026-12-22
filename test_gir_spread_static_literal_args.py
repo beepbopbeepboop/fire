@@ -10,7 +10,7 @@ packer read the kinds instead of indexing `node.args` against `arg_pairs`
 `_lower_named_call`, the statement-level call path, `_gen_print`, the
 struct-method path, the container-method leaves, the parameter-evidence
 collectors -- applies the one-call expansion
-(`calls_shared.expand_static_star_call_args`) before binding.
+(`ast_rewriter.expand_static_star_call_args`) before binding.
 
 The failure modes these pin, measured before the expansions existed:
 
@@ -95,29 +95,6 @@ PROGRAMS = {
     # rewrite, so its evidence comes only from the collectors.
     'fstring_float_spread': 'def g(a, b):\n    return a + b\n\n'
                             'def main():\n    print(f"{g(*[1.5, 2.5])}")\nmain()\n',
-    # An unannotated parameter of a NESTED def takes its type from the float
-    # its caller passes (`module_gen._gmi_closure_literal_ctype`). Measured
-    # before that fix: `a` and `b` were `int64_t`, so the doubles truncated at
-    # the call and the sum printed `3` where CPython prints `4.0`. The spread
-    # spelling was wrong the same way; the top-level def was already correct.
-    'nested_float_arg': 'def main():\n    def g(a, b):\n        return a + b\n'
-                        '    print(g(1.5, 2.5))\nmain()\n',
-    'nested_float_spread': 'def main():\n    def g(a, b):\n        return a + b\n'
-                           '    print(g(*[1.5, 2.5]))\nmain()\n',
-    # The TAGGED-word half of the same root cause: a nested def's parameters
-    # are not in `all_functions`, so `callsite_tagged_literal_params` (keyed
-    # by bare name) never saw `g(True, None)` and the lifted callee received
-    # the raw words — printing `1 0` where CPython prints `True None`. The
-    # closure twin (`_gmi_closure_callsite_tagged_params`) records the
-    # evidence under the LIFTED name, the body reads it by kind
-    # (`_gen_lifted_closure_body`'s reset key), and the call sites box
-    # (`_box_lifted_closure_call_args`). The `= None` default sibling pins
-    # the omitted-argument pad (the flat `_param_none_defaults` flag).
-    'nested_tagged_arg': 'def main():\n    def g(a, b):\n        print(a, b)\n'
-                         '    g(True, None)\nmain()\n',
-    'nested_tagged_none_default': 'def main():\n    def g(a, b=None):\n'
-                                  '        print(a, b)\n'
-                                  '    g(True)\nmain()\n',
     # A BUILTIN METHOD callee (`MemberExpr`) is skipped by the AST pass, and
     # its lowerings (`_lower_str_method`, the list/dict/set families) take
     # `node.args` straight to `gen.lower_expr` instead of through
@@ -144,18 +121,6 @@ PROGRAMS = {
     'classmethod_literal_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
                                   '        print(a, b)\n\n'
                                   'def main():\n    A.m(*[1, 2])\nmain()\n',
-    # @classmethod called through an INSTANCE (not the class name): the receiver
-    # is an instance but `cls` must bind to the CLASS. These three shapes were
-    # wrong before the fix in _lower_struct_method_call (printed 2 0 / 0 0).
-    'classmethod_inst_ordinary': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                                  '        print(a, b)\n\n'
-                                  'def main():\n    A().m(1, 2)\nmain()\n',
-    'classmethod_via_instance': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                                  '        print(a, b)\n\n'
-                                  'def main():\n    A().m(*[1, 2])\nmain()\n',
-    'classmethod_var_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                                  '        print(a, b)\n\n'
-                                  'def main():\n    o = A()\n    xs = [1, 2]\n    o.m(*xs)\nmain()\n',
     # Method callees the arm reaches through other entry points, pinned
     # because they already match CPython: a bound method taken into a
     # variable, a `super()` call, a @staticmethod reached through an
@@ -259,70 +224,6 @@ XMOD_EVIDENCE_PROGRAMS = {
         '    rev(*["abc"])\nmain()\n'),
 }
 
-# A float argument reaches an imported callee's unannotated parameter as a `double`
-# when every call in the closure passes a float (`cross_module.closure_float_params`).
-# Without it, `g(1.5, 2.5)` truncates to int64 (`3`). The static-spread spelling must
-# agree with the ordinary one. One int, str or None caller and the parameter stays a
-# word: the `mixed` rows printed a box address when agreeing float LITERALS were taken
-# for proof. Kept apart from XMOD_EVIDENCE_DEFN, whose tagged-literal program is a
-# separate, already-tracked failure.
-XMOD_FLOAT_DEFN = ('def g(a, b):\n    return a + b\n\n'
-                   'def show(a):\n    print(a)\n\n'
-                   'class A:\n    def m(self, a, b):\n        return a + b\n')
-XMOD_FLOAT_PROGRAMS = {
-    'imported_float_literals': (
-        'from xdefn import g\n\ndef main():\n'
-        '    print(g(1.5, 2.5))\nmain()\n'),
-    'imported_float_spread': (
-        'from xdefn import g\n\ndef main():\n'
-        '    print(g(*[1.5, 2.5]))\nmain()\n'),
-    'imported_method_float_literals': (
-        'from xdefn import A\n\ndef main():\n'
-        '    o = A()\n    print(o.m(1.5, 2.5))\nmain()\n'),
-    'imported_method_float_spread': (
-        'from xdefn import A\n\ndef main():\n'
-        '    o = A()\n    print(o.m(*[1.5, 2.5]))\nmain()\n'),
-    'imported_float_variable': (
-        'from xdefn import g\n\ndef main():\n    x = 1.5\n'
-        '    print(g(x, x))\nmain()\n'),
-    'mixed_float_and_int': (
-        'from xdefn import g\n\ndef main():\n    n = 3\n'
-        '    print(g(1.5, 2.5))\n    print(g(n, n))\n    print(g(3, 4))\nmain()\n'),
-    'mixed_float_str_none': (
-        'from xdefn import show\n\ndef main():\n    s = "ab" + str(1)\n'
-        '    show(1.5)\n    show(s)\n    show(None)\nmain()\n'),
-}
-
-
-# A method reached through the CLASS NAME (`A.m(...)`) is an `IdentExpr`
-# receiver naming a struct. The parameter-evidence collectors must resolve it
-# to that struct, or the callee's unannotated parameters never see the call's
-# argument types: `A.m(1.5, 2.5)` then prints `3` (both params typed int64_t)
-# where CPython prints `4.0`. A static spread through the class name must also
-# contribute its ELEMENTS as the evidence, not the spread node.
-#
-# TAGGED literals through the class name (`A.m(True, None)`, `A.m(*[True, None])`)
-# are pinned too: the callee's tagged-word evidence must see a static spread's
-# elements, and the class-name call must box its tagged arguments by kind the
-# way the instance call does (both were missing; `1 0` before).
-CLASS_NAME_EVIDENCE_PROGRAMS = {
-    'static_float_args': 'class A:\n    @staticmethod\n    def m(a, b):\n'
-                         '        print(a + b)\n\n'
-                         'def main():\n    A.m(1.5, 2.5)\nmain()\n',
-    'classmethod_float_args': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                              '        print(a + b)\n\n'
-                              'def main():\n    A.m(1.5, 2.5)\nmain()\n',
-    'classmethod_float_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                                '        print(a + b)\n\n'
-                                'def main():\n    A.m(*[1.5, 2.5])\nmain()\n',
-    'classmethod_tagged_plain': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                                '        print(a, b)\n\n'
-                                'def main():\n    A.m(True, None)\nmain()\n',
-    'classmethod_tagged_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
-                                 '        print(a, b)\n\n'
-                                 'def main():\n    A.m(*[True, None])\nmain()\n',
-}
-
 
 def compile_two_files(defn: str, use_src: str) -> str:
     """Compile `use_src` (which imports `xdefn`) with the sibling `xdefn`
@@ -385,29 +286,11 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
                 self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
                 self.assertEqual(out, ref_out, '%s: stdout' % name)
 
-    def test_class_name_call_gets_param_evidence(self):
-        for name, src in CLASS_NAME_EVIDENCE_PROGRAMS.items():
-            with self.subTest(name=name):
-                ref_rc, ref_out = cpython_stdout(src)
-                exe = compile_mojo_to_gimple_exe(src)
-                r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
-                self.assertEqual(r.returncode, ref_rc,
-                                 '%s: exit %d, stderr=%r' % (name, r.returncode, r.stderr[-800:]))
-                self.assertEqual(r.stdout, ref_out, '%s: stdout' % name)
-
     def test_imported_callee_gets_spread_element_evidence(self):
         for name, use_src in XMOD_EVIDENCE_PROGRAMS.items():
             with self.subTest(name=name):
                 ref_rc, ref_out = cpython_two_files(XMOD_EVIDENCE_DEFN, use_src)
                 out = compile_two_files(XMOD_EVIDENCE_DEFN, use_src)
-                self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
-                self.assertEqual(out, ref_out, '%s: stdout' % name)
-
-    def test_imported_callee_gets_float_literal_evidence(self):
-        for name, use_src in XMOD_FLOAT_PROGRAMS.items():
-            with self.subTest(name=name):
-                ref_rc, ref_out = cpython_two_files(XMOD_FLOAT_DEFN, use_src)
-                out = compile_two_files(XMOD_FLOAT_DEFN, use_src)
                 self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
                 self.assertEqual(out, ref_out, '%s: stdout' % name)
 

@@ -88,35 +88,6 @@ def _ident_call_name(gen, func_node) -> str:
     `isinstance(func_node, IdentExpr)`."""
     return func_node.name
 
-def ident_receiver_struct(name, caller_struct, local_type, structs):
-    """The struct that owns a method call whose receiver is the bare name
-    `name` (`recv.m(...)` with `recv` an `IdentExpr`), or None.
-
-    The three parameter-evidence passes (`module_gen._collect_method_scalar_obs`,
-    the `_mcall` observer in `gen_module_impl`, and
-    `emit_infra._pv_resolve_callee`) must agree on this, so it lives here:
-
-      * `self` is the caller's own struct;
-      * a local typed `<Struct> *` is that struct (`local_type` is the
-        inference table's answer, or None when the name is not a typed local);
-      * a bare struct name (`A.m(...)`, the classmethod / staticmethod spelling
-        through the class) names its own struct. This arm is taken ONLY when
-        the name has no typed local, so a local that shadows a class keeps
-        its own type. The caller then checks that the struct actually defines
-        the method, so a non-method name still resolves to nothing.
-    """
-    n = _as_str(name)
-    if n == 'self':
-        return caller_struct
-    if local_type:
-        if isinstance(local_type, str) and gimple_ctypes.TypeLattice.ends_in_star(local_type):
-            return local_type[:-2]
-        return None
-    if n in structs:
-        return n
-    return None
-
-
 def _isinstance_type_name(ta):
     """Bare class name for an isinstance() type argument — `IdentExpr` name
     directly, or the trailing attribute of a `module.Class` `MemberExpr`

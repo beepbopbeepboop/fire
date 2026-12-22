@@ -482,25 +482,17 @@ _C_UNIT = 'c'
 _CPP_UNIT = 'fire_async_runtime.cpp'
 _ASM_UNIT = 'asm'
 
-# ONLY the units every dylib needs. The optional units (fire_cuda.c,
-# fire_ncurses.c, fire_zlib.c, fire_sqlite3.c, fire_ssl.c, fire_metal.m) are
-# NOT here: build_config._OPTIONAL_RUNTIME_UNITS is their home, compiled
-# on demand (`referenced_optional_runtime_units`) exactly when a program
-# references their symbols, with the system dependency probed per machine.
-# Folding fire_cuda.c in unconditionally made EVERY dylib build die on
-# `cuda.h: No such file or directory` on a machine without the CUDA toolkit
-# (46f5d4e359, measured: the whole link-mode suite went red with it, because
-# `driver.compile_program` asks for this dylib on every build). fire_python.c
-# stays out for the documented reason in build_config.py: its whole surface is
-# `#if USE_PYTHON 0` stubs, so linking it trades a loud link error for a
-# silent NULL from every mojo_python_* call (test_sqlite3_runtime.py's
-# `test_fire_python_is_deliberately_excluded` says the same of the registry).
 _RUNTIME_UNITS = (
     ('fire_runtime.c', _C_UNIT),
     (_CPP_UNIT, 'c++'),
     ('fire_coro.c', _C_UNIT),
     ('fire_coro_gen.c', _C_UNIT),
     ('fire_async_sched.c', _C_UNIT),
+    ('fire_python.c', _C_UNIT),
+    ('fire_cuda.c', _C_UNIT),
+    ('fire_ncurses.c', _C_UNIT),
+    ('fire_zlib.c', _C_UNIT),
+    ('mojo_weak_stubs.c', _C_UNIT),
 )
 
 # Per-language base flags. `fire_async_runtime.cpp` is a real C++20 translation
@@ -580,6 +572,132 @@ def _excluded_platform(fname: str) -> bool:
     return False
 
 
+# ── Generic instantiation pre-pass ───────────────────────────────────────────
+#
+# Collects all concrete generic function/struct uses across the entire stdlib
+# so we can force their instantiation in the defining modules. This solves the
+# problem where generic functions like `count_leading_zeros[dtype: DType, width: SIMDLength]`
+# are only instantiated in the caller's module, but the symbol needs to be
+# exported from the defining module (e.g., `std/bit/bit.mojo`).
+
+# Target generics we know we need to instantiate (from missing symbols in GPU tests)
+# Module names use the actual module_name_for path (dots -> underscores)
+TARGET_GENERICS = {
+    'count_leading_zeros': 'std_bit_bit',
+    'count_trailing_zeros': 'std_bit_bit',
+    'pop_count': 'std_bit_bit',
+    'bit_width': 'std_bit_bit',
+    'SIMD': 'std_simd',  # generic struct
+    'Optional': 'std_builtin_optional',  # generic struct
+    'Pointer': 'std_memory_pointer',  # generic struct
+    'UnsafePointer': 'std_memory_pointer',  # generic struct
+    'OwnedPointer': 'std_memory_pointer',  # generic struct
+    'ArcPointer': 'std_memory_pointer',  # generic struct
+}
+
+def collect_generic_uses(modules: list) -> dict:
+    """Return {defining_module: {generic_name: set of type_arg_tuples}}.
+    
+    Scans all modules for calls to generic functions and instantiations of
+    generic structs, recording the concrete type arguments used at each site.
+    Groups by the module that DEFINES the generic (not the caller).
+    """
+    from collections import defaultdict
+    import re
+    
+    # Map generic name -> defining module
+    defines_generic = {}
+    for name, mod in TARGET_GENERICS.items():
+        defines_generic[name] = mod
+    
+    # For each target generic, build a pattern to find uses with concrete type args
+    uses_by_definer = defaultdict(lambda: defaultdict(set))
+    
+    for path in modules:
+        try:
+            src = open(path).read()
+        except Exception:
+            continue
+        caller_module = _module_name_for(path)
+        
+        for generic_name, defining_module in defines_generic.items():
+            if defining_module == caller_module:
+                continue  # Only cross-module uses
+            
+            # Find all uses of this generic with concrete type args
+            # Pattern: generic_name[...] but NOT preceded by def/fn (which would be a definition)
+            # Use a two-pass approach: find all matches, then filter out definitions
+            pattern = re.compile(r'\b' + re.escape(generic_name) + r'\s*\[')
+            
+            for match in pattern.finditer(src):
+                # Skip if this is a definition (preceded by 'fn ' or 'def ')
+                match_start = match.start()
+                preceding = src[max(0, match_start-10):match_start].strip()
+                if preceding.endswith('fn') or preceding.endswith('def'):
+                    continue
+                
+                # Extract type arguments with balanced bracket matching
+                start = match.end()
+                bracket_count = 1
+                i = start
+                while i < len(src) and bracket_count > 0:
+                    if src[i] == '[':
+                        bracket_count += 1
+                    elif src[i] == ']':
+                        bracket_count -= 1
+                    i += 1
+                if bracket_count != 0:
+                    continue
+                type_args_text = src[start:i-1].strip()
+                
+                # Parse type args - only accept simple concrete types
+                type_args = []
+                current = []
+                bracket_depth = 0
+                for ch in type_args_text:
+                    if ch == '[':
+                        bracket_depth += 1
+                        current.append(ch)
+                    elif ch == ']':
+                        bracket_depth -= 1
+                        current.append(ch)
+                    elif ch == ',' and bracket_depth == 0:
+                        arg = ''.join(current).strip()
+                        if arg and not any(c in arg for c in '([{') and not arg.startswith('def ') and not arg.startswith('fn '):
+                            type_args.append(arg)
+                        current = []
+                    else:
+                        current.append(ch)
+                if current:
+                    arg = ''.join(current).strip()
+                    if arg and not any(c in arg for c in '([{') and not arg.startswith('def ') and not arg.startswith('fn '):
+                        type_args.append(arg)
+                
+                # Filter: only keep simple concrete type args (no parameter names like "dtype: DType")
+                simple_args = []
+                for arg in type_args:
+                    arg = arg.strip()
+                    if not arg:
+                        continue
+                    # Skip if it looks like a parameter declaration (contains :, =, or is a known type param)
+                    if ':' in arg or '=' in arg:
+                        break
+                    # Skip if it's a known type parameter name
+                    if arg in ('dtype', 'width', 'S', 'T', 'U', 'N', 'S', 'val_type', 'int_dtype', 'step_dtype', 'src_dtype', 'uint_type', 'dtype', 'bool_mask_width', 'simd_width', 'simd_size', 'w', 'n', 'S', '_'):
+                        break
+                    simple_args.append(arg)
+                else:
+                    # Only add if all args are simple and we got the expected count
+                    if simple_args and len(simple_args) == len(type_args):
+                        uses_by_definer[defining_module][generic_name].add(tuple(simple_args))
+    
+    # Convert to regular dict with frozensets for picklability
+    result = {}
+    for def_mod, generics in uses_by_definer.items():
+        result[def_mod] = {name: frozenset(args_set) for name, args_set in generics.items()}
+    return result
+
+
 # CPython `Lib/` modules compiled into the monolithic dylib alongside the
 # Mojo stdlib's own `.mojo` modules. Each entry is a bare module name whose
 # `<name>.py` is located in the host CPython's library directory (a source
@@ -643,15 +761,6 @@ def _cpython_lib_roots() -> list:
     except Exception:
         pass
     return roots
-
-
-def _is_library_member(path: str) -> bool:
-    """True when `path` ships in a library dylib as itself (a CPython `Lib` file, or the
-    tree's own replacement for one), so callers outside the build call it."""
-    if _is_cpython_lib_file(path):
-        return True
-    _members = os.path.realpath(os.path.join(HERE, 'runtime', 'dylib_members'))
-    return os.path.realpath(path).startswith(_members + os.sep)
 
 
 def _cpython_lib_module_path(name: str):
@@ -775,8 +884,84 @@ class _DylibGeneratedCppError(RuntimeError):
     path); the root cause is that the C++20 definitions had no link line."""
 
 
+def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
+    """Publish this unit's method/function C signatures + return value class.
+
+    The importer's module text scan cannot see the defining unit's decisions:
+    an unannotated `def get(self): return self.s` scans as `int64_t`, so a
+    refs-only field's None arrives there as a word and prints `0`. Publishing
+    the DEFINITION's own answer (its C types, and `ret_class` for the
+    refs-only/mixed word classes that have no distinct C type) is the H2
+    half that makes the importer agree with what was emitted.
+
+    `ret_class`: 'mixed' when the return slot is the tagged word
+    (`_mixed_return_bodies`), 'refs' when an arm reads a refs-only field
+    (`field_value_class`), '' otherwise. Only methods are published; an
+    imported struct's methods are the per-file shape that needs it.
+    """
+    import mojo.middle.cross_module as _xm
+    import mojo.middle.types as _N
+    import mojo.backend_gimple.emit_infra as _ein
+    sigs: dict = {}
+
+    import mojo.middle.exprtypes as _ex
+
+    def _ret_class(sname, body) -> str:
+        try:
+            if body is not None and _ex._nid(body) in gen._mixed_return_bodies:
+                return 'mixed'
+        except Exception:
+            pass
+        try:
+            _acc: list = []
+            _arms: list = []
+            gen._collect_return_types(body, _acc, _arms)
+        except Exception:
+            return ''
+        for _a in _arms or ():
+            if (isinstance(_a, _N.MemberExpr)
+                    and isinstance(_a.obj, _N.IdentExpr)
+                    and _a.obj.name == 'self'):
+                try:
+                    if _ein.field_value_class(gen, sname, _a.member, 0) == 'refs':
+                        return 'refs'
+                except Exception:
+                    pass
+        return ''
+
+    for s in (stmts or []):
+        if isinstance(s, _N.StructDef):
+            _sname = s.name
+            _seen: dict = {}
+            for m in (s.methods or []):
+                if isinstance(m, _N.FunctionDef):
+                    _seen.setdefault(m.name, []).append(m)
+            for _mn in _seen:
+                if len(_seen[_mn]) != 1:
+                    continue        # an overload set: the bare key is ambiguous
+                _m = _seen[_mn][0]
+                _bare = _sname + '_' + _mn
+                _ret = gen.func_return_types.get(_bare)
+                _par = gen.func_param_types.get(_bare)
+                if not _ret or _par is None:
+                    continue
+                sigs[_sname + '.' + _mn] = {
+                    'ret': _ret, 'params': list(_par),
+                    'ret_class': _ret_class(_sname, _m.body),
+                }
+        elif isinstance(s, _N.FunctionDef):
+            _ret = gen.func_return_types.get(s.name)
+            _par = gen.func_param_types.get(s.name)
+            if _ret and _par is not None:
+                sigs[s.name] = {'ret': _ret, 'params': list(_par),
+                                'ret_class': _ret_class(None, s.body)}
+    if sigs:
+        _xm.publish_signatures(module_name, sigs)
+
+
 def compile_module_to_c(src: str, path: str, module_name: str,
                         linkable: bool = True, no_mangle: tuple = (),
+                        publish_signatures: bool = False,
                         arch: str = None, emit_struct_defs: bool = True,
                         emit_registration_functions: bool = None) -> str:
     """Compile one library module to GIMPLE C with no main/entry points.
@@ -855,12 +1040,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
             _stmts = Parser(py_tokenize(src)).parse_module()
-            # What the build's pre-pass proved of this file, as its importers read it too.
-            import mojo.middle.cross_module as _xm_types
-            _xm_types.type_module(_stmts, path)
             if path.endswith('.py'):
-                import ast_rewriter as _ast_rewriter
-                _ast_rewriter._record_dataclass_noninit(_stmts)
                 # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
                 # stack-switch lowering turns each eligible generator into plain C in THIS
                 # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
@@ -874,6 +1054,20 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                     _gc.gimple_gen_coro.register(gen, _coro_meta)
                     _gc.grsl.publish_a3_generators(gen, _coro_meta)
             box['c'] = gen.gen_module(_stmts)
+            # H2: publish what THIS unit actually emitted, for an importer's
+            # extern/signature and for the refs-only word class (below).
+            if publish_signatures:
+                # OFF by default: a process that compiles many INDEPENDENT
+                # modules (compile_stdlib) would otherwise leak one module's
+                # signatures into the next one's import scan, and two files
+                # sharing a basename (`utils`, `__init__`) would collide. The
+                # H2 pre-release path (the two-unit fixture, and any caller
+                # that compiles a definer and its importer in one process)
+                # opts in explicitly.
+                try:
+                    _publish_cross_module_signatures(gen, _stmts, module_name)
+                except Exception:
+                    pass
             box['degraded'] = list(gen._generic_struct_elaboration_failures)
             box['csyms'] = {k: sorted(v) for k, v in (getattr(gen, '_func_csym_record', None) or {}).items()}
             # In order, duplicates removed: `_emit_generic_instantiation` appends
@@ -1822,7 +2016,8 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
                          objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None, emit_registration_functions: bool = True) -> bytes:
+                         arch: str = None, emit_registration_functions: bool = True,
+                         publish_signatures: bool = False) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1842,7 +2037,8 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     _emit_registration_functions = emit_registration_functions
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
                                  arch=arch, emit_struct_defs=True,
-                                 emit_registration_functions=_emit_registration_functions)
+                                 emit_registration_functions=_emit_registration_functions,
+                                 publish_signatures=publish_signatures)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -1871,12 +2067,11 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
                          instances: dict = None, cross_snapshot: dict = None,
-                         arch: str = None, gcc: str = None):
+                         arch: str = None, gcc: str = None, emit_registration_functions: bool = True,
+                         generic_uses: dict = None):
     """Per-module independent work (source → object): read, collect exports,
-    compile (cache-or-build). Each module is fully independent — its C is a
-    function of this call's arguments, never of what the process compiled
-    before (`test_dylib_module_isolation.py`) — so this parallelizes across
-    processes the same way
+    compile (cache-or-build). Each module is fully independent — no shared
+    state — so this parallelizes across processes the same way
     compile_stdlib.py's compile_file does. Returns (path, name, ofile,
     exports, error, hit) — error is None on success; the symbol-collision
     dedup afterward (order-sensitive, so kept sequential) reads ofile.
@@ -1926,12 +2121,16 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     per-module error: every module would mismatch the same way, so treating
     it as one more `skip` would link a dylib with no modules in it and call
     that success."""
-    # The parent's whole-closure pre-pass is the ONLY cross-module evidence a
-    # module compiles against: it REPLACES whatever this process holds, so the
-    # generated C cannot depend on which modules the same worker compiled
-    # before this one.
-    import mojo.middle.cross_module as _xm_cross
-    _xm_cross.install(cross_snapshot)
+    if cross_snapshot:
+        # H2: this worker process starts with an empty registry; the parent's
+        # whole-closure pre-pass handed it the call-site evidence so THIS
+        # module (the definer) can classify its own parameters from an
+        # IMPORTER's call sites.
+        try:
+            import mojo.middle.cross_module as _xm_cross
+            _xm_cross.seed(cross_snapshot)
+        except Exception:
+            pass
     gcc = gcc or find_gcc()
     if path.endswith('.py'):
         # A CPython Lib module compiled standalone (no inlined closure)
@@ -1969,17 +2168,33 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         src = src + '\n\n\n' + '\n\n\n'.join(_parts)
         no_mangle = tuple(sorted(instances))
         _emit_registration_functions = False
+    # Generic function forced instantiation: append comptime blocks that force
+    # the elaborator to emit concrete instantiations of generic functions/structs
+    # that are used by other modules but defined in this module.
+    if generic_uses:
+        _parts = []
+        module_name = _module_name_for(path)
+        if module_name in generic_uses:
+            for generic_name, type_arg_sets in generic_uses[module_name].items():
+                for type_args in type_arg_sets:
+                    # Build a comptime instantiation
+                    type_args_str = ', '.join(type_args)
+                    _parts.append(f"comptime {{\n    _ = {generic_name}[{type_args_str}]({generic_name}[{type_args_str}](0))\n}}")
+        if _parts:
+            src = src + '\n\n\n' + '\n\n\n'.join(_parts)
+            _emit_registration_functions = False  # Don't re-emit registration for forced instances
     hit = None
     try:
         if use_cache:
             key = cas.module_key(src, _imported_sigs(src), gcc, objflags,
                                  dep_fingerprint=dep_fingerprint,
-                                 evidence=_xm_cross.evidence_text(cross_snapshot, name),
-                                 emit_registration_functions=_emit_registration_functions)
+                                 emit_registration_functions=_emit_registration_functions,
+                                 publish_signatures=True)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
                                                        objflags, no_mangle, arch,
-                                                       emit_registration_functions=_emit_registration_functions))
+                                                       emit_registration_functions=_emit_registration_functions,
+                                                       publish_signatures=True))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -2000,7 +2215,8 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
                         src, path, name, workdir, gcc, objflags, no_mangle, arch,
-                        emit_registration_functions=_emit_registration_functions))
+                        emit_registration_functions=_emit_registration_functions,
+                        publish_signatures=True))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -2011,7 +2227,8 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
                                             objflags, no_mangle, arch,
-                                            emit_registration_functions=_emit_registration_functions))
+                                            emit_registration_functions=_emit_registration_functions,
+                                            publish_signatures=True))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         # The CAS-HIT half of _compile_one_object's own check: a hit returns
@@ -2258,6 +2475,10 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 pass
         known_structs = frozenset(known_structs)
 
+        # Generic instantiation pre-pass: collect all cross-module generic uses
+        # so we can force their instantiation in the defining modules.
+        generic_uses = collect_generic_uses(modules)
+
         # H2 (stage 5c): a whole-closure PRE-PASS over every module's calls to
         # OTHER modules' callees, published in this (parent) process and
         # handed to each worker. A per-file compile otherwise sees only its
@@ -2265,12 +2486,9 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # string to is rule-3 silence in the defining unit and its field
         # keeps the bare word (`print(None)` -> `0`). See
         # `mojo.middle.cross_module`.
-        import mojo.middle.cross_module as _xm_build
-        # Put back after the last job: `build()` also runs inside another
-        # compile's process (`imports.py`), which must not see this evidence.
-        _xm_held = _xm_build.snapshot()
         cross_snapshot = None
         try:
+            import mojo.middle.cross_module as _xm_build
             _xm_build.reset()
             _xsrcs: list = []
             for _xpath in modules:
@@ -2278,14 +2496,17 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     _xsrc = open(_xpath).read()
                 except Exception:
                     continue
+                _xm_build.scan_module_calls(_xsrc, _module_name_for(_xpath))
                 _xsrcs.append((_xpath, _xsrc))
-            # The importer half: a job never sees another module's compile,
-            # so the parent publishes the one fact the text scan cannot
-            # re-derive — a method whose return arm is a REFS-ONLY field
-            # ('refs'), which is what makes the importer spell the bare 0 as
-            # None. Then the number slots: the C type of a float that more
-            # than one file touches (`cross_module.publish_number_slots`).
-            _xm_build.publish_sources(_xsrcs, _module_name_for, _is_library_member)
+            # The parallel build's importer half: a worker cannot see a
+            # sibling worker's compiled signatures, so the parent publishes
+            # the one fact the text scan cannot re-derive — a method whose
+            # return arm is a REFS-ONLY field (`ret_class: refs`), which is
+            # what makes the importer spell the bare 0 as None. The C
+            # ret/params stay the importer's own text scan (a provisional C
+            # type here would be an ABI claim; `ret_class` only changes a
+            # spelling).
+            _xm_build.publish_source_signatures(_xsrcs)
             cross_snapshot = _xm_build.snapshot()
         except Exception:
             cross_snapshot = None
@@ -2328,7 +2549,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     [objflags] * len(modules), [known_structs] * len(modules),
                     [dep_fps[p] for p in modules],
                     [None] * len(modules), [cross_snapshot] * len(modules),
-                    [arch] * len(modules), [module_gcc] * len(modules)))
+                    [arch] * len(modules), [module_gcc] * len(modules),
+                    [generic_uses] * len(modules)))
             # Merge each job's own CAS hit/miss into this process's cas.stats —
             # see _compile_module_job's docstring on why worker-process stats
             # don't propagate on their own. Only needed here: the jobs<=1 path
@@ -2343,7 +2565,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         else:
             results = [_compile_module_job(path, workdir, use_cache, objflags, known_structs,
                                            dep_fps[path], cross_snapshot=cross_snapshot,
-                                           arch=arch, gcc=module_gcc)
+                                           arch=arch, gcc=module_gcc, generic_uses=generic_uses)
                        for path in modules]
 
         # Cross-module generic FREE FUNCTION instances (bug:CODEGEN_stdlib_
@@ -2375,13 +2597,13 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _ires = _compile_module_job(
                         _ipath, workdir, use_cache, objflags, known_structs,
                         dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                        gcc=module_gcc)
+                        gcc=module_gcc, emit_registration_functions=False,
+                        generic_uses=generic_uses)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
                     continue
                 results[_idx_by_path[_ipath]] = _ires
-        _xm_build.install(_xm_held)
 
         # Greedy symbol-collision dedup: the dylib is a speed hack (a client uses a
         # symbol from it if present, else falls back to source), so it need not be
@@ -2745,24 +2967,16 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # fire.py's own link_executable(cxx=True) convention exactly.
             if link_runtime:
                 # For test modules: link against runtime dylib, all symbols must resolve
-                link = _dylink(cc, staged, objs, undefined=False, extra_libs=[rt_path],
+                link = _dylink(cc, staged, objs, undefined=False, extra_libs=[rt_path, '-lcuda', '-lncurses', '-lz'],
                                rpath=os.path.dirname(rt_path), link_driver=cxx,
                                install_name='@rpath/' + os.path.basename(out),
                                arch=arch)
             else:
-                # For production: cross-module references resolve at load time.
-                # NO `-lcuda`/`-lncurses`/`-lz` here: those are the optional
-                # units' link flags (build_config._OPTIONAL_RUNTIME_UNITS),
-                # applied per program by `referenced_optional_runtime_units`
-                # when — and only when — a program references their symbols.
-                # A blanket `-lcuda` fails the dylib link on every machine
-                # without the CUDA driver library (`ld: library 'cuda' not
-                # found` — every macOS machine, NVIDIA having never shipped
-                # CUDA for it), which is how 46f5d4e359 took the whole
-                # link-mode suite down with it.
+                # For production: cross-module references resolve at load time
+                # Link against CUDA, ncurses, and zlib for symbols used by runtime units
                 link = _dylink(cc, staged, objs, undefined=True, link_driver=cxx,
                                install_name='@rpath/' + os.path.basename(out),
-                               arch=arch)
+                               arch=arch, extra_libs=['-lcuda', '-lncurses', '-lz'])
             subprocess.run(link, check=True)
             _arch_or_die(staged, arch, 'linked dylib')
             shutil.move(staged, out)
@@ -3129,8 +3343,7 @@ def optional_runtime_dylib(unit: str, arch: str = None) -> str:
 # and a bind audit that does not know about `mojo_box_*`/`mojo_future_*` reports
 # them as symbols nothing provides, which is the same false claim in the other
 # direction.
-_RUNTIME_HEADERS = ('fire_runtime.h', 'fire_async_runtime.h', 'fire_coro_ctx.h',
-                    'fire_compiler_rt.h')
+_RUNTIME_HEADERS = ('fire_runtime.h', 'fire_async_runtime.h', 'fire_coro_ctx.h')
 
 
 def runtime_export_entries(gcc: str, objs: list) -> tuple:
