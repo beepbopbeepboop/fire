@@ -3966,7 +3966,11 @@ _KIND_HOPS = 4
 
 
 def _own_declared_kinds(path: str) -> dict:
-    """{name: "function"|"type"|"template"} for what ONE file declares.
+    """{name: "function"|"type"|"template"|"comptime"} for what ONE file
+    declares.
+
+    `"comptime"` is a `comptime_names_without_a_value` name: it has no symbol
+    to be missing, so a package may re-export it.
 
     A FUNCTION whose node is instantiation-dependent (bracket
     parameters, a variadic parameter, a `Some[…]` existential —
@@ -3995,6 +3999,8 @@ def _own_declared_kinds(path: str) -> dict:
                 or name in overloaded else "function")
         elif isinstance(st, (F.StructDef, F.TraitDef)):
             out.setdefault(name, "type")
+    for name in comptime_names_without_a_value(path):
+        out.setdefault(name, "comptime")
     return out
 
 
@@ -4394,6 +4400,7 @@ def library_free_edges(importer_path: str, stmts: list,
     root = project_root or importer_path
     defined = _defined_names(stmts)
     edges: dict = {}
+    declared_in: dict = {}      # (re-exporting path, name) -> (path, name there)
     for st, in_function in _edge_import_statements(stmts):
         if isinstance(st, F.ImportStmt):
             spellings = [st.module] + [m for m, _a in (st.extra or [])]
@@ -4437,8 +4444,20 @@ def library_free_edges(importer_path: str, stmts: list,
                     # defines wins over its own import" builds a package that
                     # re-exports `base as g` beside its own `def g`, and the
                     # program calls `base` as well as `g`.
-                    if original and original not in defined:
-                        edge[0].append((bound or original, original, spelled))
+                    if not original or original in defined:
+                        continue
+                    edge[0].append((bound or original, original, spelled))
+                    # A name the module only re-exports puts its DECLARING
+                    # module on the link line too
+                    # (`imported_modules_with_reexports`), which is a second
+                    # edge the source does not write.
+                    found = declaring_module(spelled, original, importer_path,
+                                             root)
+                    if found and os.path.abspath(found[0]) \
+                            != os.path.abspath(dep):
+                        declared_in[(os.path.abspath(dep), original)] = found
+                        edges.setdefault(os.path.abspath(found[0]), [[], ""])[
+                            0].append((bound or original, found[1], spelled))
 
     out: dict = {}
     for key, (bound, keep) in edges.items():
@@ -4449,6 +4468,15 @@ def library_free_edges(importer_path: str, stmts: list,
         templates = set(MM.demandable_template_names(
             module_source_text(key))) - boundary_overloaded_names(key)
         bindings = sorted(set(bound))
+        # A package edge whose every name is DECLARED elsewhere as such a
+        # `comptime` binds nothing through the package either.
+        valueless = comptime_names_without_a_value(key)
+        for name in {n for _b, n, _s in bindings}:
+            at = declared_in.get((key, name))
+            if at and _only_declares(key) \
+                    and not (demands or {}).get(os.path.abspath(at[0])) \
+                    and at[1] in comptime_names_without_a_value(at[0]):
+                valueless.add(name)
         # BOTH spellings, and the reason is an ALIAS: `from x import f as g`
         # binds `g` here and the symbol the link line has to carry is `x`'s
         # `f`, because the export table is keyed by the DEFINING name
@@ -4476,14 +4504,43 @@ def library_free_edges(importer_path: str, stmts: list,
                         f"binds no symbol, and each demanded existential is "
                         f"instantiated into THIS image under its witness-mangled "
                         f"name (step-22-c round 7, locus 5)")
-        elif _is_constants_only_module(key):
-            # Module declares only constants — no library needed, constants will
-            # be inlined at use sites.
+        elif (templates | valueless).issuperset(n for _b, n, _s in bindings):
+            listed = ", ".join(b for b, _n, _s in bindings)
             out[key] = (bindings,
-                        f"this module declares only module-level constants — no "
-                        f"functions, structs, or templates. No library is needed; "
-                        f"constants are inlined at the use site.")
+                        f"every name this edge binds is a `comptime` of that "
+                        f"module with no value this build knows, or a generic "
+                        f"template — {listed} — and neither is a symbol or a "
+                        f"constant its library could publish")
     return out
+
+
+def comptime_names_without_a_value(path: str) -> set:
+    """The module-level `comptime` names of `path` that no library can hand over.
+
+    A folded `comptime K = 7` crosses a boundary as a VALUE, in the manifest's
+    `constants` table, so an edge that binds one needs the library. Two kinds of
+    name have neither a value nor a symbol: a function TYPE
+    (`comptime Fn = def(Int) -> None`), and an initializer this build does not
+    fold (`std/sys/_io.mojo`'s `comptime stderr = FileDescriptor(2)`). A use of
+    one is refused where it is used, by name.
+
+    An alias (`comptime Alias = Some.Name`) is counted only in a module that
+    declares nothing else. Elsewhere it may name a struct of the module's own,
+    whose methods are symbols. The folded values come from
+    `collect_module_symbols`, the table the library's own `constants` are read
+    from.
+    """
+    from formal import model as M                   # lazy — cycle
+    stmts = module_statements(path)
+    symbols = M.collect_module_symbols(stmts, path)
+    declares = any(isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
+                   for st in stmts)
+    return {st.target for st in stmts
+            if isinstance(st, F.ComptimeVarStmt) and isinstance(st.target, str)
+            and getattr(symbols.get(st.target), "site", None) == "comptime"
+            and symbols[st.target].literal is None
+            and (not declares
+                 or isinstance(st.value, (F.FunctionType, F.CallExpr)))}
 
 
 def declaring_module(module: str, name: str, relative_to: str,
@@ -4515,25 +4572,14 @@ def declaring_module(module: str, name: str, relative_to: str,
             return None
 
 
-def _is_constants_only_module(source_path: str) -> bool:
-    """True if the module declares only module-level constants (no functions,
-    structs, traits, or templates). Such modules need no library — their
-    constants can be inlined at the use site."""
-    try:
-        with open(source_path) as f:
-            text = f.read()
-    except OSError:
-        return False
-    try:
-        stmts = F.Parser(F.py_tokenize(text)).parse_module()
-    except Exception:
-        return False
-    for st in stmts:
-        if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef)):
-            return False
-    # Also check for generic templates (comptime_params on functions)
-    # and comptime bindings that are not simple constants
-    return True
+def _only_declares(path: str) -> bool:
+    """Loading `path`'s library runs nothing: its top level is imports,
+    declarations, `comptime` bindings and docstrings."""
+    return all(isinstance(st, (F.ImportStmt, F.FromImportStmt, F.FunctionDef,
+                               F.StructDef, F.TraitDef, F.ComptimeVarStmt))
+               or (isinstance(st, F.ExprStmt)
+                   and isinstance(st.value, F.StringLiteral))
+               for st in module_statements(path))
 
 
 def _resolve_binding_alias(module_spelled: str, name: str,

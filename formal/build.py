@@ -2339,28 +2339,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                                           demands_existential=demands_exist)
         check_library_free_calls(source_path, stmts, library_free,
                                  demands_existential=demands_exist)
-        # For library-free edges that are constants-only modules, parse them and
-        # publish their constants to our symbol table so they can be inlined.
-        from formal.imports import module_source_text
-        from formal import monomorph as MM
         for mod, path in resolved:
-            abs_path = os.path.abspath(path)
-            if abs_path in library_free:
-                # Check if this is a constants-only module
-                lib_free_info = library_free[abs_path]
-                reason = lib_free_info[1] if isinstance(lib_free_info, tuple) else ""
-                if "declares only module-level constants" in reason:
-                    # Parse the module and publish its constants
-                    try:
-                        src = module_source_text(path)
-                        mod_stmts = parse_module(src, filename=path)
-                        # Collect and publish module symbols (constants)
-                        symbols = M.collect_module_symbols(mod_stmts, path)
-                        M.publish_module_symbols(symbols)
-                    except Exception:
-                        # If we can't parse/publish constants, fall through to
-                        # the normal error path which will give a proper diagnostic
-                        pass
+            if os.path.abspath(path) in library_free:
                 continue
             try:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
@@ -24057,7 +24037,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
     # name — so asking "provided" of the plain name refused every
     # namespace module forwarding a template (row 31's chain).
     functions = {n: v for n, v in reexports.items()
-                 if v[1] not in ("type", "template")}
+                 if v[1] not in ("type", "template", "comptime")}
     # A re-exported name is missing only if NO module this one imports provides
     # it — by SYMBOL or, for a constant, by VALUE. A constant has no symbol to
     # forward, so counting it missing refused every package that re-exports one

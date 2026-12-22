@@ -4825,47 +4825,62 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
           f"boundary: arm64 {seen['arm64']}, x86_64 {seen['x86_64']}")
 
 
-def test_a_constants_only_module_with_an_unfoldable_value_is_still_refused(
-        tmpdir, _shared):
-    """The half of the constants-only row that has no way across stays refused.
+def test_an_import_with_nothing_to_bind_needs_no_library(tmpdir, _shared):
+    """`std/sys/_io.mojo`'s shape: `comptime stdin = FileDescriptor(0)`.
 
-    `a_constants_only_module_is_importable` is the fix; this is its boundary,
-    and without it the fix is a hole. `std/sys/_io.mojo` — 23 of the 59 files —
-    is `comptime stdin = FileDescriptor(0)`: a struct CONSTRUCTION, which
-    `fold_module_value` has no arm for, so there is no value to publish and no
-    symbol either. A module in that shape has genuinely nothing an importer
-    could reach, and building it would put a name on a link line that resolves
-    to nothing.
+    Such a module publishes no symbol and no value, so no library can be built
+    from it (`test_formal_dylib.py`'s `the refusal names the real reason`), and
+    that refusal used to reach every importer: 23 files at once, 50 in a later
+    sweep. An importer that never uses the name asks it for nothing. The same
+    holds for a function-type alias (`std/algorithm/backend/tile.mojo`), and
+    through a package that re-exports either.
 
-    The refusal must also still be the one that names the real reason, because
-    the wrong sentence here is what `no_public_api_reason`'s docstring calls
-    "worse than no message". `test_formal_dylib.py`'s
-    `the refusal names the real reason` builds the same shape through the
-    `dylib` command; this is the same fact asked through an IMPORT, where the
-    refusal reaches a file that did not write the module at all — which is the
-    chain that put 23 files on the row.
+    The other half is what keeps the rule from being a hole: a USE of the name
+    is refused by name, and a foldable constant beside it still arrives.
     """
-    root = os.path.join(tmpdir, "unfoldable")
-    os.makedirs(root)
-    fresh_cas()
-    write_tree(root, {
-        "fdlib/__init__.mojo": "from .descriptors import stdin\n"
-                               "\n"
-                               "def main():\n"
-                               "  print(0)\n",
-        "fdlib/descriptors.mojo": "comptime stdin = FileDescriptor(0)\n",
-    })
-    result = run_fire(["build", "--formal", "--no-prove", "-o",
-                       os.path.join(root, "fdlib.aout"),
-                       os.path.join(root, "fdlib", "__init__.mojo")], cwd=root)
-    text = (result.stderr or result.stdout or "").strip()
-    check(result.returncode != 0,
-          "a module whose only names are struct constructions was built as a "
-          f"library, which publishes nothing an importer could bind: {text}")
-    check("declares no function and no type at all" in text,
-          f"the refusal does not name the shape it fired on: {text}")
-    check("descriptors.mojo" in text,
-          f"the refusal does not name the module it is about: {text}")
+    fd = ("comptime stdin = FileDescriptor(0)\n"
+          "comptime Fn = def(Int) -> None\n"
+          "comptime LIMIT = 9\n")
+    package = {"fdlib/__init__.mojo": "from .descriptors import stdin, Fn, LIMIT\n",
+               "fdlib/descriptors.mojo": fd}
+    built = [
+        ("direct, unused", "from fdlib.descriptors import stdin, Fn", "5", "5"),
+        ("re-exported, unused", "from fdlib import stdin, Fn", "5", "5"),
+        ("direct constant", "from fdlib.descriptors import LIMIT", "LIMIT", "9"),
+        ("constant beside an unused name", "from fdlib import stdin, LIMIT",
+         "LIMIT", "9"),
+    ]
+    for arch in ("arm64", "x86_64"):
+        for i, (what, line, value, want) in enumerate(built):
+            root = os.path.join(tmpdir, f"{arch}{i}")
+            os.makedirs(root)
+            fresh_cas()
+            write_tree(root, dict(package, **{
+                "prog.mojo": f"{line}\n\ndef main():\n  print({value})\n"}))
+            out = os.path.join(root, "prog.aout")
+            result = run_fire(["build", "--formal", "--no-prove",
+                               f"--backend={arch}", "-o", out,
+                               os.path.join(root, "prog.mojo")], cwd=root)
+            check(result.returncode == 0,
+                  f"{arch}, {what}: {(result.stderr or result.stdout)[-400:]}")
+            code, text = run(out)
+            check((code, text.split()) == (0, [want]),
+                  f"{arch}, {what}: exit {code}, printed {text!r}")
+
+    for i, line in enumerate(("from fdlib.descriptors import stdin",
+                              "from fdlib import stdin")):
+        root = os.path.join(tmpdir, f"used{i}")
+        os.makedirs(root)
+        fresh_cas()
+        write_tree(root, dict(package, **{
+            "prog.mojo": f"{line}\n\ndef main():\n  print(stdin.value)\n"}))
+        result = run_fire(["build", "--formal", "--no-prove", "-o",
+                           os.path.join(root, "prog.aout"),
+                           os.path.join(root, "prog.mojo")], cwd=root)
+        text = result.stderr or result.stdout or ""
+        check(result.returncode != 0 and "'stdin' is imported from" in text,
+              f"`{line}` and a use of `stdin`: exit {result.returncode}, "
+              f"{text[-400:]}")
 
 
 def test_a_clib_named_definition_is_refused_not_blamed_on_privacy(tmpdir,
@@ -5979,8 +5994,8 @@ TESTS = [
      test_a_constants_only_module_is_not_told_nothing_could_be_added),
     ("a constants-only module is imported, and its values reach the program",
      test_a_constants_only_module_is_importable),
-    ("a constants-only module with an unfoldable value is still refused",
-     test_a_constants_only_module_with_an_unfoldable_value_is_still_refused),
+    ("an import with nothing to bind needs no library",
+     test_an_import_with_nothing_to_bind_needs_no_library),
     ("a C-library-named definition is not blamed on privacy",
      test_a_clib_named_definition_is_refused_not_blamed_on_privacy),
     ("a concrete and a generic of one name are told apart",
