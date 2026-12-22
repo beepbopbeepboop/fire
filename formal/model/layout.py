@@ -911,7 +911,7 @@ MLIR_SELF_TYPE_NAMES = frozenset(("self", "this", "Self"))
 #   * **`index.divs` → `/`.** `index.divs` is a TRUNCATING signed division, and
 #     this path's `/` on a signed operand is exactly that —
 #     `division_floors("/", signed)` is False and its own docstring says why
-#     ("there is no float on this path … so `/` is the int-only truncation").
+#     (it is Mojo's `Int.__truediv__`; a `.py` unit's `/` never gets here).
 #     It was `//`, which was the same function while `//` truncated.
 #   * **`pop.rem` → `"srem"`, the shape below.** `pop.rem` is LLVM's `srem`, a
 #     remainder carrying the DIVIDEND's sign; this path's `%` carries the
@@ -4485,13 +4485,11 @@ def division_floors(op: str, signed: bool) -> bool:
         the operands' signs differ, and no encoding containing a hardware
         divide can express it — which is why it is a sequence of `CMP`/`CSET`
         on both machines rather than a different divide;
-      * **`/` on a signed operand** → False, and this is a DOCUMENTED
-        LIMIT rather than a rule: there is no float on this path
-        (`FORMAL.md` §6 Phase 7), so `/` is the int-only truncation and
-        `0 - 7 / 2` answers `-3` where CPython answers `-3.5`. Reading `/`
-        as `fdiv64` would make it agree with `//` and disagree with CPython
-        in a new place, so the row stays where the phase-7 limit already
-        puts it.
+      * **`/` on a signed operand** → False. This is MOJO's rule: `Int` is
+        `Scalar[DType.int]`, whose `__truediv__` is `pop.div` and yields an
+        `Int`, so `-7 / 2` is `-3`. Python's `/` answers a float, and
+        `formal/true_division.py` rewrites every one in a `.py` unit before
+        an emitter sees it.
 
     BOTH backends ask this, for the reason `shift_saturated_is_zero` gives
     above: that test IS the rule, and a second copy in a second backend is how

@@ -48,7 +48,8 @@ FORMAL_KNOWN = {
     'min/try_except.py': _NO_UNWINDER,
     'flow/13_try_except_builtin.py': _NO_UNWINDER,
     'flow/15_try_finally_order.py': _NO_UNWINDER,
-    'min/true_division_truncates.py': '`/` of two integers truncates',
+    'flow/35_global_constants.py': 'returning `s.upper() + "!"` hands back a '
+                                   'dead buffer',
     'min/none_vs_zero.py': 'None and 0 are the same word',
     'params/11_return_int_or_none.py': 'None and 0 are the same word: '
                                        'printing it stops',

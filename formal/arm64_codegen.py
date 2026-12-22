@@ -5856,6 +5856,8 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _callee_kind(self, name, stack):
         """What a call to the local function `name` produces, or None."""
         fn = self._functions.get(name)
+        if fn is not None and fn.return_type in FLOAT_TYPE_NAMES:
+            return M.FLOAT_KIND              # at any depth, as declared
         if fn is None or name in stack or len(stack) >= 3:
             if fn is not None:
                 return M.INT_KIND
@@ -8490,16 +8492,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.label("L_fix_frac")
         a.emit(encode_sub_xd_xn_xm(15, 4, 5))        # E = q - p (negative)
         a.label("L_sci_test")
-        a.emit(encode_cmp_xn_imm(15, 16))
-        a.emit(encode_b_cond("ge", 0))
-        a.emit_label_rel("L_write_sign", -4)
-        a.emit(encode_neg_xd_xn(8, 15))
-        a.emit(encode_cmp_xn_imm(8, 5))
-        a.emit(encode_b_cond("ge", 0))
-        a.emit_label_rel("L_write_sign", -4)
-        a.emit(encode_b(0))
-        a.emit_label_rel("L_write_sign", -4)
-        a.label("L_write_sign")
         a.emit(encode_cbz_xn(0, 12))
         a.emit_label_rel("L_nosign", -4)
         a.emit(encode_movz_xd_imm(8, 0x2d))          # '-'
@@ -8507,6 +8499,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.label("L_nosign")
         a.emit(encode_cmp_xn_imm(15, 16))
+        a.emit(encode_b_cond("ge", 0))
+        a.emit_label_rel("fr_sci", -4)
+        a.emit(encode_neg_xd_xn(8, 15))
+        a.emit(encode_cmp_xn_imm(8, 5))
         a.emit(encode_b_cond("ge", 0))
         a.emit_label_rel("fr_sci", -4)
         a.emit(encode_b(0))
@@ -8578,6 +8574,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.emit(encode_add_xd_xn_imm(9, 9, 0x30))
         a.emit(encode_strb_wd_wn(9, 16, 0))
+        a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.emit(encode_b(0))
         a.emit_label_rel("L_tail", -4)
         a.label("L_exp2")
@@ -8590,6 +8587,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.emit(encode_add_xd_xn_imm(9, 9, 0x30))
         a.emit(encode_strb_wd_wn(9, 16, 0))
+        a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.label("L_tail")
         a.emit(encode_movz_xd_imm(8, 0))
         a.emit(encode_strb_wd_wn(8, 16, 0))

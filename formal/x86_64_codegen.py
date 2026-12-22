@@ -915,6 +915,9 @@ class X86_64Codegen:
         # helper. The helper is emitted only when this is set, so an image whose
         # program formats no float carries no helper and no `snprintf`/`strtod`.
         self._float_repr_used: bool = False
+        # What the call being emitted has put below its caller's RSP when the
+        # next argument is evaluated; `_emit_float_print_operand` reads it.
+        self._outgoing_bytes: int = 0
         # The functions whose prologue carries the stack-floor guard, filled by
         # `compile()` once the whole image's call graph is known — see
         # `model.stack_floor_guarded_names`. The x86-64 twin of arm64's, from the
@@ -6752,11 +6755,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
         SysV: RDI=bits, RSI=buffer; returns RAX=buffer (out).
         The buffer is the 64-byte slot in the block `_emit_print` reserved.
-        Each earlier printf arg spills one 16-byte `_push_slot`, so the
-        offset is `16*(1+position) + 64*index` from the current RSP.
+        What lies between it and RSP is what the call has pushed so far, the
+        spilled arguments and the area for those past the sixth, which
+        `_emit_call` counts. Counting it here from `position` left that area
+        out, and `print` of a float and five more values printed garbage.
         """
+        imm = self._outgoing_bytes + 64 * fp.index
         self._emit_expr(fp.expr)
-        imm = 16 * (1 + fp.position) + 64 * fp.index
         self.asm.emit(encode_lea_r64_rm64(Reg.RSI, Reg.RSP, imm))
         self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
         self._float_repr_used = True
@@ -6939,6 +6944,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # R8=cursor, R9=c, R10=buf, R11=digits, RCX=n_sig, RDX=q,
         # RSI=p, RDI=n_dot_before/sign_e, RAX=E10, [rbp-56]=has_e
         a.label("fr_found")
+        # Seventeen digits below 1e17 are an integer to `%.17g`, and CPython
+        # writes an exponent from 1e16 up.
+        cpi(R12, 17)
+        jc("jne", "fr_layout")
+        mm64(RDX, RBP, -40)
+        for bound, past in ((1e16, "jb"), (1e17, "jae")):
+            a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(bound)))
+            cpr(RDX, RAX)
+            jc(past, "fr_layout")
+        a.emit(encode_movq_xmm_rm64(0, RDX))
+        lea64(RDI, RBP, -96)
+        mi(RSI, 32)
+        lea_rip(RDX, self._intern_string("%.16e"))
+        mi(RAX, 1)
+        self._float_repr_call_addrs.append(self._emit_extern_call("snprintf"))
+        jp("fr_parse_done")
+        a.label("fr_layout")
         lea64(R10, RBP, -96)
         lea64(R11, RBP, -64)
         m64(R8, R10)
@@ -6983,9 +7005,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         ai(RDI, 1)
         jp("fr_sig_test")
         a.label("fr_set_e")
-        mi(RDX, 1)
-        mmr64(RBP, -56, RDX)
-        jp("fr_pnxt")
+        # `%.*g` writes an exponent as soon as it exceeds the precision, so the
+        # one digit of 100.0 came out as `1e+02`. CPython writes one from 1e16
+        # up. Below that such a value is an integer a double holds exactly.
+        mm64(RDX, RBP, -40)
+        a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(1.0)))
+        cpr(RDX, RAX)
+        jc("jb", "fr_parse_done")
+        a.emit(encode_mov_r64_imm64(RAX, M.float_literal_bits(1e16)))
+        cpr(RDX, RAX)
+        jc("jae", "fr_parse_done")
+        a.emit(encode_movq_xmm_rm64(0, RDX))
+        lea64(RDI, RBP, -96)
+        mi(RSI, 32)
+        lea_rip(RDX, self._intern_string("%.1f"))
+        mi(RAX, 1)
+        self._float_repr_call_addrs.append(self._emit_extern_call("snprintf"))
+        jp("fr_parse_done")
         a.label("fr_set_dot")
         t64(RDX, RDX)
         jc("jz", "fr_set_q")
@@ -12112,9 +12148,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         signal). The decision and the message are `model.py`'s so the two
         backends cannot word it differently.
 
-        `/` TRUNCATES toward zero here: there is no float on this path, so `/`
-        is the documented int-only truncation, and formal's default integer type
-        is unsigned, which truncates and floors alike.  `//` and `%` on a
+        `/` TRUNCATES toward zero here, which is Mojo's `Int / Int`; a Python
+        unit's `/` was rewritten by `formal/true_division.py`.  `//` and `%` on a
         SIGNED operand apply the FLOOR correction (`_emit_floor_correction`)
         after the divide, because `IDIV` truncates and the language's `//`
         floors and `%` takes the sign of the divisor. Which of the three that
@@ -14560,6 +14595,8 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _callee_kind(self, name, stack):
         """What a call to the local function `name` produces, or None."""
         fn = self._functions.get(name)
+        if fn is not None and fn.return_type in FLOAT_TYPE_NAMES:
+            return M.FLOAT_KIND              # at any depth, as declared
         if fn is None or name in stack or len(stack) >= 3:
             if fn is not None:
                 return M.INT_KIND
@@ -15696,6 +15733,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # traps) has to run where the source wrote it — and `_emit_expr` may
         # call, so every argument is in memory before the next one is evaluated.
         for j, (c, slot) in enumerate(placement):
+            self._outgoing_bytes = stack_bytes + _SLOT * spilled
             if j == recv_arg:
                 self._emit_receiver_argument(args[j], name)
             else:

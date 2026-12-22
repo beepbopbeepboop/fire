@@ -47,6 +47,7 @@ from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
 from formal import optional_cells as OC
 from formal import uncompiled as UC
+from formal import true_division as TD
 from formal.named_results import lower_named_results
 
 
@@ -810,7 +811,7 @@ def _lift_lambdas(functions) -> list:
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
-        free = M.free_names_in_lambda(lam) - declared
+        free = M.free_names_in_lambda(lam) - declared - TD.INTRODUCED
         # A name the ENCLOSING function binds is a local the lifted body cannot
         # reach: the lift is to a module-level function of the lambda's own
         # parameters, and no call site passes an environment. Refused here, in
@@ -840,7 +841,8 @@ def _lift_lambdas(functions) -> list:
                 capture_types[fname] = "Int"
         
         for pname, pdefault in (lam.params or []):
-            ptype = "int"
+            ptype = "Float64" if pname in getattr(
+                lam, "_float_params", ()) else "int"
             if pdefault is not None:
                 param_has_default[pname] = True
                 param_defaults[pname] = pdefault
@@ -865,7 +867,8 @@ def _lift_lambdas(functions) -> list:
         fdef = F.FunctionDef(
             name=name,
             params=params,
-            return_type="int",
+            return_type="Float64" if getattr(
+                lam, "_float_result", False) else "int",
             body=[F.ReturnStmt(lam_body[0].value if isinstance(lam_body[0], F.ReturnStmt) else lam_body[0], line=lam.line, col=lam.col)] if lam_body else [],
             param_has_default=param_has_default,
             param_defaults=param_defaults,
@@ -3459,6 +3462,8 @@ def _contract_section(sources: dict, ordered,
         try:
             contract = CT.read_contracts(fn, path or "<source>",
                                          (sources or {}).get(path))
+            if contract.quotient:
+                raise CT.ContractError(contract.quotient)
             emission = CT.contract_theorems(
                 contract, CT._param_names(fn), fn=fn)
         except CT.ContractError as exc:
@@ -20290,6 +20295,13 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             M.fold_constant_interpolated_literals(_values)
             M.lower_interpolated_literals(_values)
             M.refuse_interpolated_literals(_values)
+    # `/` in Python source answers a float. Here because this is the last point
+    # where the statements are still the source's own: a module-level value is
+    # folded or given a slot next, and nested functions, classes and call sites
+    # are all in place for the one inference the rewrite is made from.
+    TD.lower(stmts, source_path, as_dylib, extra_functions,
+             _import_module_bindings(stmts), extra_module_functions,
+             extra_structs)
     # The unit's STRING TEXT facts, published here for the same reason and in the
     # same place as the two lines above: the consumers are a per-function walk
     # inside a backend and a refusal asked before any emitter runs, and neither
@@ -20870,7 +20882,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         [st for st in structs if id(st) in own],
         M.plain_word_callee_names(functions, structs_by_name,
                                   int_names=FT.TYPE_NAMES,
-                                  string_names=FT.STRING_TYPE_NAMES))
+                                  string_names=FT.STRING_TYPE_NAMES,
+                                  float_names=FT.FLOAT_TYPE_NAMES))
     # A method declared with NO parameters takes no receiver. `def first():`
     # inside a class is a plain function that happens to be spelled like a
     # method, and prepending `Regs` to its call passes a NAME where a value is
