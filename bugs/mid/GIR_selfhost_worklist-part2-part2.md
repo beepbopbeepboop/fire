@@ -115,7 +115,7 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 `bugs/CODEGEN_bound_method_value_ignores_kwargs.md`,
-`CODEGEN_classmethod_through_class_param_evidence.md`, `CODEGEN_closure_float_param_evidence.md`,
+the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"), `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
 `CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
@@ -319,7 +319,7 @@ reach: round 8 covered container-method leaves, not user classes.
 Still open (unchanged): the Done-when test's self-hosted half (integrator builds the binary and
 runs `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part2.py`). The float form
 `A.m(*[1.5, 2.5])` through the class is still wrong, but that is the param-evidence gap in
-`bugs/CODEGEN_classmethod_through_class_param_evidence.md`, not this arm.
+the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"), not this arm.
 
 ## Status (2026-12-11, round 8): the literals arm also reaches METHOD callees, where nothing expanded it
 
@@ -488,7 +488,7 @@ prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
 arm: `bugs/mid/CODEGEN_imported_float_param_evidence.md`; the imported-method
 spelling prints `3.0`, a call-site/definition mismatch). A classmethod
 called THROUGH THE CLASS NAME is wrong in both
-spellings too: `bugs/CODEGEN_classmethod_through_class_param_evidence.md`.
+spellings too: the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence").
 
 New regression cases in `test_gir_spread_static_literal_args.py`:
 `method_float_spread`, `method_tagged_spread`, `self_method_float_spread`,

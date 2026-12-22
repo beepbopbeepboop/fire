@@ -10,7 +10,7 @@ packer read the kinds instead of indexing `node.args` against `arg_pairs`
 `_lower_named_call`, the statement-level call path, `_gen_print`, the
 struct-method path, the container-method leaves, the parameter-evidence
 collectors -- applies the one-call expansion
-(`ast_rewriter.expand_static_star_call_args`) before binding.
+(`calls_shared.expand_static_star_call_args`) before binding.
 
 The failure modes these pin, measured before the expansions existed:
 
@@ -237,6 +237,36 @@ XMOD_EVIDENCE_PROGRAMS = {
 }
 
 
+# A method reached through the CLASS NAME (`A.m(...)`) is an `IdentExpr`
+# receiver naming a struct. The parameter-evidence collectors must resolve it
+# to that struct, or the callee's unannotated parameters never see the call's
+# argument types: `A.m(1.5, 2.5)` then prints `3` (both params typed int64_t)
+# where CPython prints `4.0`. A static spread through the class name must also
+# contribute its ELEMENTS as the evidence, not the spread node.
+#
+# TAGGED literals through the class name (`A.m(True, None)`, `A.m(*[True, None])`)
+# are pinned too: the callee's tagged-word evidence must see a static spread's
+# elements, and the class-name call must box its tagged arguments by kind the
+# way the instance call does (both were missing; `1 0` before).
+CLASS_NAME_EVIDENCE_PROGRAMS = {
+    'static_float_args': 'class A:\n    @staticmethod\n    def m(a, b):\n'
+                         '        print(a + b)\n\n'
+                         'def main():\n    A.m(1.5, 2.5)\nmain()\n',
+    'classmethod_float_args': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                              '        print(a + b)\n\n'
+                              'def main():\n    A.m(1.5, 2.5)\nmain()\n',
+    'classmethod_float_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                '        print(a + b)\n\n'
+                                'def main():\n    A.m(*[1.5, 2.5])\nmain()\n',
+    'classmethod_tagged_plain': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                '        print(a, b)\n\n'
+                                'def main():\n    A.m(True, None)\nmain()\n',
+    'classmethod_tagged_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                 '        print(a, b)\n\n'
+                                 'def main():\n    A.m(*[True, None])\nmain()\n',
+}
+
+
 def compile_two_files(defn: str, use_src: str) -> str:
     """Compile `use_src` (which imports `xdefn`) with the sibling `xdefn`
     inlined, build it with gcc -fgimple, and return its stdout."""
@@ -297,6 +327,16 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
                 out = compile_two_files(XMOD_CTOR, use_src)
                 self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
                 self.assertEqual(out, ref_out, '%s: stdout' % name)
+
+    def test_class_name_call_gets_param_evidence(self):
+        for name, src in CLASS_NAME_EVIDENCE_PROGRAMS.items():
+            with self.subTest(name=name):
+                ref_rc, ref_out = cpython_stdout(src)
+                exe = compile_mojo_to_gimple_exe(src)
+                r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, ref_rc,
+                                 '%s: exit %d, stderr=%r' % (name, r.returncode, r.stderr[-800:]))
+                self.assertEqual(r.stdout, ref_out, '%s: stdout' % name)
 
     def test_imported_callee_gets_spread_element_evidence(self):
         for name, use_src in XMOD_EVIDENCE_PROGRAMS.items():

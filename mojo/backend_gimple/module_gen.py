@@ -111,7 +111,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -26257,12 +26257,10 @@ def gen_module_impl(self, stmts: list):
                 recv = call.func.obj
                 rstruct = None
                 if isinstance(recv, IdentExpr):
-                    if recv.name == 'self':
-                        rstruct = caller_struct
-                    else:
-                        t = self._inferred_var_types.get(caller_name, {}).get(recv.name)
-                        if isinstance(t, str) and gimple_ctypes.TypeLattice.ends_in_star(t):
-                            rstruct = t[:-2]
+                    rstruct = ident_receiver_struct(
+                        recv.name, caller_struct,
+                        self._inferred_var_types.get(caller_name, {}).get(recv.name),
+                        _method_scalar_ann)
                 meth = (_method_scalar_ann.get(rstruct, {}) if rstruct else {}) \
                     .get(call.func.member)
                 if meth is None:
@@ -26294,7 +26292,9 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
-                for i, a in enumerate(call.args):
+                # A statically sized `*` spread is positional: its ELEMENTS
+                # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
+                for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
                         break
                     st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
@@ -27687,12 +27687,10 @@ def gen_module_impl(self, stmts: list):
             _mrecv = _mcall.func.obj
             _mrstruct = None
             if isinstance(_mrecv, IdentExpr):
-                if _mrecv.name == 'self':
-                    _mrstruct = caller_struct
-                else:
-                    _mt = self._inferred_var_types.get(caller_name, {}).get(_mrecv.name)
-                    if isinstance(_mt, str) and gimple_ctypes.TypeLattice.ends_in_star(_mt):
-                        _mrstruct = _mt[:-2]
+                _mrstruct = ident_receiver_struct(
+                    _mrecv.name, caller_struct,
+                    self._inferred_var_types.get(caller_name, {}).get(_mrecv.name),
+                    _method_scalar_ann)
             elif (isinstance(_mrecv, MemberExpr) and isinstance(_mrecv.obj, IdentExpr)
                     and _mrecv.obj.name == 'self' and caller_struct
                     and caller_struct in self.struct_field_types):
@@ -27721,7 +27719,7 @@ def gen_module_impl(self, stmts: list):
             if not _mpn:
                 continue
             _mcallee = f"{_gmi_as_str(_mrstruct)}_{_gmi_as_str(_mcall.func.member)}"
-            for _mi, _ma in enumerate(_mcall.args):
+            for _mi, _ma in enumerate(expand_static_star_call_args(_mcall.args)):
                 if _mi >= len(_mpn):
                     break
                 _me, _mne = _static_arg_elems(_ma, _melem, _mnested)

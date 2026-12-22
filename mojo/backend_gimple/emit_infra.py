@@ -97,7 +97,7 @@ from mojo.middle.boundnames import _lbn_compr_targets
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
 # this object to describe itself" cannot disagree about which dunder wins.
-from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner
+from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner, ident_receiver_struct, expand_static_star_call_args
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import mojo.middle.rt_call as rt_call
@@ -7684,12 +7684,9 @@ def _pv_resolve_callee(gen, call, caller_name, caller_struct, structs, defs):
     recv = f.obj
     owner = None
     if isinstance(recv, gimple_ctypes.IdentExpr):
-        if _as_str(recv.name) == 'self':
-            owner = caller_struct
-        else:
-            t = _pv_var_type(gen, caller_name, recv.name)
-            if t and gimple_ctypes.TypeLattice.ends_in_star(t):
-                owner = t[:-2]
+        owner = ident_receiver_struct(
+            recv.name, caller_struct,
+            _pv_var_type(gen, caller_name, recv.name), structs)
     elif isinstance(recv, gimple_ctypes.MemberExpr) \
             and isinstance(recv.obj, gimple_ctypes.IdentExpr) \
             and _as_str(recv.obj.name) == 'self' and caller_struct:
@@ -7886,8 +7883,12 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
             if callee is None:
                 continue
             names = pnames[callee]
+            # A statically sized `*` spread is its element nodes (`A.m(*[True])`
+            # is `A.m(True)`), so it is evidence like a written-out call; only a
+            # runtime spread leaves the call's slots unmappable.
+            _cargs = expand_static_star_call_args(call.args)
             spread = False
-            for a in call.args:
+            for a in _cargs:
                 if isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) in ('*', '**'):
                     spread = True
             for kw in (getattr(call, 'kwargs', None) or []):
@@ -7896,14 +7897,14 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
             if spread:
                 continue
             _ann = _annot.get(callee) or set()
-            for i in range(len(call.args)):
+            for i in range(len(_cargs)):
                 if i >= len(names):
                     break
                 if names[i] in _ann:
                     continue
-                if _pv_is_tagged_literal(call.args[i]):
+                if _pv_is_tagged_literal(_cargs[i]):
                     out[param_value_key(callee, names[i])] = 1
-                if is_none_literal_expr(call.args[i]):
+                if is_none_literal_expr(_cargs[i]):
                     none_out[param_value_key(callee, names[i])] = 1
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
