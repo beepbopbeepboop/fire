@@ -6783,6 +6783,13 @@ class ParamShape:
             out.append(n)
         return out
 
+    @property
+    def registers(self):
+        """`[name]` -- every parameter with a register, in register order: the
+        positional ones, then the keyword-only ones."""
+        positional = self.positional
+        return positional + [n for n in self.names if n not in positional]
+
     def index_of(self, name: str):
         """The parameter index a keyword `name` binds to, or None.
 
@@ -6859,7 +6866,8 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         written after a `*` is keyword-only and is not in that list, so a
         positional argument that would reach one is "too many positional
         arguments" -- which is what Python says, and which this used to accept
-        silently;
+        silently. It has a register all the same (`shape.registers`), filled
+        by its keyword or its default;
       * a parameter with a DEFAULT fills its own gap from the callee's own
         table (`param_defaults`), and one without is a "missing required
         argument". Every omitted parameter that has a default is FILLED, not
@@ -6914,13 +6922,13 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         # emitter evaluates them for their side effects. See the docstring.
         dropped.extend(slots[len(positional):])
         slots = slots[:len(positional)]
-    # Fill remaining slots (beyond implicit ones) with None for _fill_gaps
-    explicit_needed = len(positional) - implicit_args
-    if len(slots) < implicit_args + explicit_needed:
-        slots.extend([None] * (implicit_args + explicit_needed - len(slots)))
+    # Every other parameter starts empty, the keyword-only ones included: they
+    # have registers like the rest, and only a keyword or a default fills them.
+    registers = shape.registers
+    slots.extend([None] * (len(registers) - len(slots)))
     for k, v in kwargs:
         idx = shape.index_of(k)
-        if idx is None or shape.names[idx] not in positional:
+        if idx is None:
             if shape.kwarg is not None:
                 # `**kwargs` swallows it; no register to put it in, but the
                 # VALUE is still evaluated by CPython, so it is kept in
@@ -6935,11 +6943,11 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
             return None, [], (f"call {name}(): multiple values for argument "
                               f"{k!r}")
         slots[idx] = v
-    slots, err = _fill_gaps(name, shape, positional, slots)
+    slots, err = _fill_gaps(name, shape, registers, slots)
     return slots, dropped, err
 
 
-def _fill_gaps(name: str, shape, positional: list, slots: list) -> tuple:
+def _fill_gaps(name: str, shape, registers: list, slots: list) -> tuple:
     """Fill every unfilled slot from the callee's own defaults, or say which.
 
     NO trailing trim, which is the whole fix.  An omitted parameter with a
@@ -6955,7 +6963,7 @@ def _fill_gaps(name: str, shape, positional: list, slots: list) -> tuple:
         if s is _IMPLICIT_ARG_SENTINEL:
             # Implicit argument provided by calling convention (e.g., __env for closures)
             continue
-        pname = positional[i]
+        pname = registers[i]
         if shape.has_default.get(pname):
             slots[i] = shape.defaults[pname]
         else:
