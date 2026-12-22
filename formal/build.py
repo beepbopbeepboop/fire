@@ -16209,6 +16209,9 @@ def _refuse_withheld_originals(functions: list, structs_by_name: dict,
             if M.callee_is_a_bound_value(fn, name):
                 continue
             module, defined = (aliases or {}).get(name, (None, name))
+            if defined in M.EXTERNAL_CALL_NAMES and re.sub(
+                    r"\W", "_", module or "").startswith("std_ffi"):
+                continue        # the emitters lower it themselves, body or not
             why = M.withheld_original_refusal(defined, fn.name, manifests,
                                               module)
             if why and (module or name in instances
@@ -19845,6 +19848,11 @@ def refuse_none_comparisons(functions: list, structs_by_name: dict,
                   if getattr(sym, "none_valued", False)}
     none_consts = {(st.name, cname)
                    for st in (structs_by_name or {}).values()
+                   # The census below walks every method of the struct.
+                   if any(M.is_none_expr(value) for value in (
+                       *(getattr(f, "value", None)
+                         for f in M.struct_fields(st)),
+                       *(st.comptime_aliases or {}).values()))
                    for cname, default in M.struct_class_constants(st)
                    if M.is_none_expr(default)}
     if not none_names and not none_consts:
@@ -24963,7 +24971,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
     if missing:
         listed = ", ".join(missing[:8])
         mods = ", ".join(sorted({functions[n][0] for n in missing})[:4])
-        raise FormalBuildError(
+        error = FormalBuildError(
             f"{os.path.basename(install_name)} re-exports {listed} from {mods}, "
             f"but no module it imports exports "
             f"{'that name' if len(missing) == 1 else 'those names'}, so a "
@@ -24973,6 +24981,9 @@ def _namespace_library(output: str, install_name: str, arch: str,
             f"doc/ABI.md keeps out of the boundary — and not something this "
             f"backend can paper over: emitting a link line with no definition "
             f"behind it turns a build error into a wrong answer at run time.")
+        # `imports._compile_what_compiles` forwards them with this reason.
+        error.unprovided = {name: str(error) for name in missing}
+        raise error
     if fmt == "elf":
         # The EMPTY export table is the design here (see the docstring), so this
         # is the one caller that says so: `build_elf_dylib` refuses an empty
@@ -26098,7 +26109,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                   _method_exports(source_paths, structs_by_file,
                                                   module_prefixes))
         if not exports:
-            if left_out and not has_mod_init:
+            # A stack-floor initializer serves the functions; a module body
+            # is a program of its own.
+            if left_out and not M.module_body_functions(ordered):
                 return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         # The same DT_RUNPATH threading as the executable branch, from the
@@ -26188,7 +26201,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                   _method_exports(source_paths, structs_by_file,
                                                   module_prefixes))
         if not exports:
-            if left_out and not has_mod_init:
+            # A stack-floor initializer serves the functions; a module body
+            # is a program of its own.
+            if left_out and not M.module_body_functions(ordered):
                 return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         external_syms = info.get("external_syms") or []

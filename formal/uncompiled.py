@@ -86,20 +86,31 @@ def source_name(name: str) -> str:
 def refused_definitions(exc, statements, left_out) -> dict:
     """`{name: why}` for the definitions of `statements` that `exc` is about and
     `left_out` does not have; empty when it is about none of them."""
-    declared = {name for name, _node in _definitions(statements)}
+    bodies = list(_definitions(statements))
+    declared = {name for name, _node in bodies}
 
-    def definition(name):
-        """A nested function is lifted out as `outer_inner`."""
+    def definitions(name):
+        """The declared ones `name` is about: itself, or, for a function lifted
+        out of a body as `outer_inner` or `inner`, each it may come from."""
         if name in declared or source_name(name) in declared:
-            return name
-        return max((d for d in declared if name.startswith(f"{d}_")),
-                   key=len, default=None)
+            return [name]
+        outer = max((d for d in declared if name.startswith(f"{d}_")),
+                    key=len, default=None)
+        if outer is not None:
+            return [outer]
+        return [d for d, node in bodies if isinstance(node, F.FunctionDef)
+                and any(isinstance(inner, F.FunctionDef) and inner.name == name
+                        for inner in M.iter_nodes(node.body))]
 
-    refused = _attribute(exc, "refused") or refused_among(exc, definition)
-    named = {definition(name): why for name, why in refused.items()}
-    if None in named:                   # the module's body
-        return {}
-    return {name: why for name, why in named.items() if name not in left_out}
+    refused = _attribute(exc, "refused") or refused_among(exc, definitions)
+    return {d: why for name, why in refused.items() for d in definitions(name)
+            if d not in left_out}
+
+
+def unprovided_names(exc) -> dict:
+    """`{name: why}` for the re-exported names nothing defines, if `exc` is
+    about those."""
+    return _attribute(exc, "unprovided") or {}
 
 
 def refused_among(exc, known) -> dict:

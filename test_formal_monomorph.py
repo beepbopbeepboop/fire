@@ -2301,6 +2301,14 @@ def outer(n: Int) -> Int:
 
 def apply(n: Int) -> Int:
     return outer(n)
+
+def nest(n: Int) -> Int:
+    def inner(k: Int) -> Int:
+        return reflect[Int].name().byte_length() + k
+    return inner(n)
+
+def biggest(n: Int) -> Int:
+    return max([n, 2])
 """
 
 
@@ -2327,6 +2335,8 @@ def test_a_body_that_does_not_compile_refuses_its_uses(tmpdir):
          "def main():\n    print(apply(3))\n"),
         ("forwarded", "outer", "from pack import outer\n\n"
          "def main():\n    print(outer(3))\n"),
+        ("nested", "nest", "from boxlib import nest\n\n"
+         "def main():\n    print(nest(3))\n"),
         ("method", "Box_hidden", boxes + "    print(b.hidden())\n"),
         ("equal", "Box___eq__",
          boxes + "    var c = Box(5)\n    print(b == c)\n"),
@@ -2345,6 +2355,14 @@ def test_a_body_that_does_not_compile_refuses_its_uses(tmpdir):
                   and "'reflect' has no home" in text,
                   f"[{arch}/{tag}] does not name what was used and why it is "
                   f"not there: {text.strip()[:600]}")
+        text = run_pair_case(tmpdir, arch, "mm_uncompiled_builtin",
+                             UNCOMPILED_LIB, "from boxlib import biggest\n\n"
+                             "def main():\n    print(biggest(3))\n", "",
+                             expect_ok=False, extra=package,
+                             libname="boxlib.mojo")
+        check("`biggest` is used here" in text
+              and "`max(...)` is not lowered" in text,
+              f"[{arch}] {text.strip()[:600]}")
 
 
 def test_a_comptime_value_with_no_word_refuses_its_reads(tmpdir):

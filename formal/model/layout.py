@@ -2586,10 +2586,9 @@ def refuse_module_level_mlir_templates(stmts) -> None:
                     f"bindings are not part of the function-body expression "
                     f"walk on this path, so nothing used to refuse this and the "
                     f"binding read as an undefined name at every use site.")
-                if node is value:
-                    # A library can do without the name (`formal/uncompiled.py`):
-                    # each read or annotation of it is refused.
-                    refusal.definition = getattr(st, "target", None)
+                # A library can do without the name (`formal/uncompiled.py`):
+                # each read or annotation of it is refused.
+                refusal.definition = getattr(st, "target", None)
                 raise refusal
     return None
 

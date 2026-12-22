@@ -144,10 +144,11 @@ def _init_field_assignments(struct_def) -> dict:
     every method for the same reason this one asks it about one.
     """
     out: dict = {}
+    receivers = struct_receivers(struct_def)
     for m in struct_methods(struct_def):
         if m.name != "__init__":
             continue
-        for name, value in _method_field_stores(m, struct_receivers(struct_def)):
+        for name, value in _method_field_stores(m, receivers):
             out.setdefault(name, []).append(value)
     return out
 
@@ -410,13 +411,15 @@ def struct_nested_frame_fields(struct_def, decls: dict, depth=None):
     out = []
     if depth <= 0:
         return out
-    written = struct_fields_written_outside_init(struct_def)
+    written = None
     for name in struct_frame_slots(struct_def):
-        if name in written:
-            continue
         nested, (disagree, _rows) = frame_field_type_candidates(
             [struct_def], name, decls)
         if nested is None or disagree:
+            continue
+        if written is None:             # a walk of every method body
+            written = struct_fields_written_outside_init(struct_def)
+        if name in written:
             continue
         slot = struct_frame_slot(struct_def, name)
         if slot is None:

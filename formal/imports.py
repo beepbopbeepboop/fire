@@ -4624,10 +4624,23 @@ def comptime_names_without_a_value(path: str) -> set:
             or isinstance(st.value, (F.FunctionType, F.CallExpr))}
 
 
+_UNFOLDED: dict = {}
+
+
 def _unfolded_comptime_names(path: str) -> dict:
     """`{name: statement}` for the module-level `comptime` names of `path` this
-    build folds to no value."""
+    build folds to no value. Asked of each module once per name forwarded from
+    it, and a target query folds by the target."""
     from formal import model as M                   # lazy — cycle
+    module_statements(path)                         # which the digest is of
+    key = (os.path.abspath(path), module_statements_digest(path),
+           repr(M.target()))
+    if key not in _UNFOLDED:
+        _UNFOLDED[key] = _find_unfolded_comptime_names(path, M)
+    return _UNFOLDED[key]
+
+
+def _find_unfolded_comptime_names(path: str, M) -> dict:
     stmts = module_statements(path)
     symbols = M.collect_module_symbols(stmts, path)
     return {st.target: st for st in stmts
@@ -6799,7 +6812,7 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 compile_without, {p: _rewritten.get(p) or _lists[p]
                                   for p in _sources},
                 left_out, {n.replace(".", "_") for n in mine_originals},
-                memo.write)
+                memo.write, _unbound)
         except (FormalBuildError, CodegenError) as e:
             raise ImportBuildError(f"{os.path.basename(source_path)}: {e}")
     _BUILT[(arch, here, variant)] = out
@@ -6808,9 +6821,13 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
 
 
 def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
-                           keep: set, note=lambda left_out: None):
+                           keep: set, note=lambda left_out: None,
+                           unbound: dict = None):
     """`compile_without(left_out)`, repeated without each definition that
     refuses, which joins `left_out`; `note` is told each time.
+    A name a package forwards from a module that has none by it (std imports
+    names of its prelude from any module) joins `unbound`, and so does its
+    reason: the name is what cannot be used, not the package.
 
     `statements` is what the library is compiled from. `keep` names the template
     originals an importer asked for: one of those is `build_module_dylib`'s to
@@ -6825,6 +6842,11 @@ def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
         try:
             return compile_without(left_out)
         except (FormalBuildError, _model.CodegenError) as e:
+            absent = {name: why for name, why in UC.unprovided_names(e).items()
+                      if unbound is not None and name not in unbound}
+            if absent:
+                unbound.update(absent)
+                continue
             found = UC.refused_definitions(e, statements, left_out)
             if not found or keep & found.keys() or OC.asks_for_cells(e):
                 raise
