@@ -2001,9 +2001,6 @@ def annotated_return_ctype(gen, fn_node: gimple_ctypes.FunctionDef) -> str:
                 if _pname == _m.group(1) and isinstance(_pann, str) and _pann:
                     return gen._resolve_type(_pann)
     ret = gen._resolve_type(fn_node.return_type)
-    if os.environ.get('GIR_TRACE_T13'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf23:  # TEMP-TRACE
-            _tf23.write('T13 arc fn=' + _as_str(fn_node.name) + ' ann=' + _as_str(fn_node.return_type) + ' resolved=' + _as_str(ret) + ' is_str=' + str(isinstance(ret, str)) + '\n')  # TEMP-TRACE
     if (isinstance(ret, str) and ret.startswith('MojoTuple_')
             and not _body_builds_struct_tuple(getattr(fn_node, 'body', None))):
         return 'MojoList *'
@@ -4329,9 +4326,6 @@ def _parser_node_class_names() -> dict:
                 _nm = _as_str(gimple_ctypes._fi_name(_entry))
                 if _nm in _fc_classes:
                     _names[_nm] = True
-    if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf13:  # TEMP-TRACE
-            _tf13.write('T11 pnc fc=' + str(len(_fc_classes)) + ' names=' + str(len(_names)) + ' sd=' + _sd + '\n')  # TEMP-TRACE
     _PARSER_NODE_CLASSES['names'] = _names
     return _names
 
@@ -4581,27 +4575,15 @@ def _selfhost_parsed_source(_f: str) -> list:
     _ck = ''
     try:
         _mtime = os.path.getmtime(_f)
-        if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf16:  # TEMP-TRACE
-                _tf16.write('T11 step mtime ok f=' + _f + '\n')  # TEMP-TRACE
         _ck = _f + '@' + str(_mtime)
         if _ck in _SELFHOST_PARSE_CACHE:
             _entry = _SELFHOST_PARSE_CACHE[_ck]
         else:
             with open(_f) as _fh:
                 _src = _fh.read()
-            if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
-                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf17:  # TEMP-TRACE
-                    _tf17.write('T11 step read ok srclen=' + str(len(_src)) + '\n')  # TEMP-TRACE
             _entry = parse_module_source(_src, _f)
-            if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
-                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf14:  # TEMP-TRACE
-                    _tf14.write('T11 parse f=' + _f + ' srclen=' + str(len(_src)) + ' n=' + str(len(_entry)) + '\n')  # TEMP-TRACE
             _SELFHOST_PARSE_CACHE[_ck] = _entry
     except Exception as _e15:
-        if os.environ.get('GIR_TRACE_T11'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf15:  # TEMP-TRACE
-                _tf15.write('T11 parse EXC f=' + _f + ' e=' + str(_e15) + '\n')  # TEMP-TRACE
         _entry = _PARSE_FAILED
         if _ck:
             _SELFHOST_PARSE_CACHE[_ck] = _entry

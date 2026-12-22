@@ -2,7 +2,10 @@
 """Run ONE input through the Python reference and a self-hosted binary with the same
 env-gated trace on, and diff the trace lines.
 
-The compiler carries `# TEMP-TRACE` lines of the form
+The tree carries NO trace lines at rest (tools/strip_temp_trace.py removes them all); add them
+for one investigation, and strip them again, rebuilding and probing before the strip is
+committed (an extra field read can change what the compiled compiler infers: see the
+`fn_node` note in doc/SELFHOST_DIVERGENCE_WORKFLOW.md). A trace line has the form
 
     if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
         _t3w('T6 label field=' + str(x) + ...)

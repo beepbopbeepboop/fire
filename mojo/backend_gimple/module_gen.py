@@ -1953,13 +1953,7 @@ def _repr_cluster_reachable(parts: list[str]) -> bool:
     outside = '\n'.join(text)
     for name in REPR_CLUSTER_NAMES:
         if name in outside:
-            if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                    _tf.write('T2 cluster.reach ' + 'name=' + _as_str(name) + ' parts=' + str(len(parts)) + ' outside_len=' + str(len(outside)) + ' at=' + str(outside.find(name)) + '\n')  # TEMP-TRACE
             return True
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 cluster.none ' + 'parts=' + str(len(parts)) + ' outside_len=' + str(len(outside)) + '\n')  # TEMP-TRACE
     return False
 
 
@@ -19305,12 +19299,6 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
             break
 
 
-# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
-def _t3w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _tf.write(msg + '\n')
-
-
 def _fl_propagate_copies(fl_maybe: dict, copies: dict) -> bool:
     """One pass of the float-possible fact along `target = source` copies (`s = start`):
     a target whose source is in a function's set joins it. Returns True when a set grew.
@@ -19333,8 +19321,6 @@ def _fl_propagate_copies(fl_maybe: dict, copies: dict) -> bool:
         for i in range(len(prs)):
             tgt: str = _as_str(prs[i][0])
             src: str = _as_str(prs[i][1])
-            if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-                _t3w('T6 helper copy fn=' + fn + ' t=' + tgt + ' v=' + src + ' v_in=' + str(src in names))
             if src in names and tgt not in names:
                 names.add(tgt)
                 changed = True
@@ -19365,13 +19351,6 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
             types = _as_set(pmap[pname])   # typed view: `in`/`len` on an untyped word
             _has_dbl = 'double' in types
             _has_cs = 'char *' in types
-            if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-                _t3l = []
-                for _t3x in types:
-                    _t3l.append(str(_t3x))
-                _t3w('T3 scalar_params ' + str(callee) + '.' + str(pname) + ' n=' + str(len(types))
-                     + ' types=[' + ','.join(_t3l) + '] has_dbl=' + str(_has_dbl) + ' has_cs=' + str(_has_cs)
-                     + ' void_in=' + str('void *' in types) + ' annotated=' + str(pname in ann))
             if len(types) != 1 or not (_has_dbl or _has_cs):
                 # Disagreeing call sites (or evidence for nothing) → left at
                 # the `int64_t` default. If one of the observers was a `char *`
@@ -19705,9 +19684,6 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                         _ret_elem = self._infer_return_elem_type(
                             m.body, _base_var_types=_p2c_base_var_types,
                             rows_out=_row_out)
-                    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                            _tf.write('T2 fix.method_ret_elem ' + 'iter=' + str(_pass2c_iter) + ' key=' + _key + ' ret_elem=' + str(_ret_elem) + ' none=' + str(_ret_elem is None) + ' prepass_struct=' + str(self._prepass_struct) + ' old=' + str(self._return_elem_types.get(_key)) + ' ann=' + str(m.return_type) + '\n')  # TEMP-TRACE
                     if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
                         self._return_elem_types[_key] = _ret_elem
                         _c_changed = True
@@ -19827,17 +19803,11 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
     for s in all_functions:
         if _gmh_is_foreign_main(stmts, s):
             continue
-        if os.environ.get('GIR_TRACE_T13') and isinstance(s, FunctionDef):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf21:  # TEMP-TRACE
-                _tf21.write('T13 fn=' + _as_str(s.name) + ' has_rt=' + str(bool(s.return_type)) + ' rt=' + _as_str(s.return_type) + '\n')  # TEMP-TRACE
         if isinstance(s, FunctionDef) and s.return_type:
             funcs_shared.record_annotated_tuple_slots(self, s.name, s.return_type)
             # One routine for the annotated return (funcs_shared.annotated_return_ctype): the
             # body-sensitive rule lives there, once. A struct-tuple body also registers its typedef.
             _fn_ret_ct = funcs_shared.annotated_return_ctype(self, s)
-            if os.environ.get('GIR_TRACE_T13'):  # TEMP-TRACE
-                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf22:  # TEMP-TRACE
-                    _tf22.write('T13 ret fn=' + _as_str(s.name) + ' ct=' + _as_str(_fn_ret_ct) + '\n')  # TEMP-TRACE
             if (isinstance(_fn_ret_ct, str) and _fn_ret_ct.startswith('MojoTuple_')
                     and _body_builds_struct_tuple(getattr(s, 'body', None))):
                 self._ensure_tuple_struct(s.return_type)
@@ -22127,14 +22097,8 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 # that read `_ret_may_hold_mixed` unbox the tagged word; `refined` publishes the
                 # solver's pointer/_Bool type the definer will emit. An overload set keeps its
                 # measured answer (the decision is not asked for it).
-                if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                        _tf.write('T2 boxret.method ' + 'struct=' + _sname + ' name=' + _as_str(_md.name) + ' mi=' + str(_mi) + ' n_oids=' + str(len(_moids_e)) + ' oid_len=' + (str(len(_as_str(_moids_e[_mi]))) if _mi < len(_moids_e) else 'NA') + ' no_oid=' + (str(_no_overload_id(_moids_e[_mi])) if _mi < len(_moids_e) else 'NA') + '\n')  # TEMP-TRACE
                 if _mi < len(_moids_e) and _no_overload_id(_moids_e[_mi]):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _sname, _m)
-                    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-                        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                            _tf.write('T2 boxret.dr ' + 'struct=' + _sname + ' name=' + _as_str(_md.name) + ' ctype=' + str(_dr_ctype) + ' why=' + str(_dr_why) + '\n')  # TEMP-TRACE
                     if _dr_why == 'dyn':
                         _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
                         _names.add(_sname + '_' + _as_str(_m.name))
@@ -27591,10 +27555,6 @@ def gen_module_impl(self, stmts: list):
                     _so_inner = _scalar_obs.setdefault(callee, {})
                     _so_set = _so_inner.setdefault(pname, set())
                     _so_set.add(_gmi_as_str(st))
-                if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-                    _t3w('T3 scalar_obs.add caller=' + str(caller_name) + ' callee=' + str(callee)
-                         + ' pname=' + str(pname) + ' st=' + str(st) + ' has_st=' + str(bool(st))
-                         + ' pc_none=' + str(_pc is None) + ' n_pnames=' + str(len(pnames)))
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
                 # A bare identifier of unknown type is "not known YET", not
@@ -28382,9 +28342,6 @@ def gen_module_impl(self, stmts: list):
         # _copies.items(): _fl_maybe.get(_fname)` keyed the set by a boxed tuple-unpack
         # target, so the lookup missed, the copy `s = start` never propagated the float
         # fact and `s += n` lowered as an integer add (funcs_27, params_20/30).
-        if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-            _t3w('T6 fixedpoint n_fl=' + str(len(_fl_maybe)) + ' n_copies=' + str(len(_copies))
-                 + ' n_calls=' + str(len(_calls)))
         if _fl_propagate_copies(_fl_maybe, _copies):
             _fl_changed = True
         _fl_keys2: list = []

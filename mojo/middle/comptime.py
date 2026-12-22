@@ -2091,12 +2091,6 @@ def const_int_op(op: str, left: int, right: int):
     return v
 
 
-# TEMP-TRACE T7: env-gated writer for the const-int fold trace.
-def _t7w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _tf.write(msg + '\n')
-
-
 def _i64_lim() -> int:
     """INT64_MAX, as a function and not a module-level constant: a module-level int is
     not reliably readable in the self-hosted compiler, and the `*`/`**` overflow guards
@@ -2174,9 +2168,6 @@ def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
         # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
         if _bit_length(abs(left) - 1) * right + 1 > CONST_INT_MAX_BITS:
             return 0
-        if os.environ.get('GIR_TRACE_T7'):  # TEMP-TRACE
-            _t7w('T7 pow left=' + str(left) + ' right=' + str(right) + ' strict=' + str(strict)
-                 + ' within=' + str(_pow_within(left, right)) + ' lim=' + str(_i64_lim()))
         if strict == 1 and not _pow_within(left, right):
             return 0
         st[0] = 1
@@ -2276,8 +2267,6 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
         if st[0] == 0:
             return 0
         st[0] = 1
-        if os.environ.get('GIR_TRACE_T7'):  # TEMP-TRACE
-            _t7w('T7 unary op=' + str(node.op) + ' uv=' + str(uv))
         return fold_unary_sign(node.op, uv)
     if isinstance(node, BinaryOp):
         op = node.op
@@ -2332,8 +2321,6 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
             return 0
         st[0] = 1
         if op == '+': return l + r
-        if os.environ.get('GIR_TRACE_T7'):  # TEMP-TRACE
-            _t7w('T7 bin op=' + str(op) + ' l=' + str(l) + ' r=' + str(r))
         if op == '-': return l - r
         if op == '*': return _cio('*', l, r, st, strict)
         if op == '//':

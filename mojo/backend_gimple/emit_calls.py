@@ -76,11 +76,6 @@ from mojo.middle.methods_shared import _is_selfhost_source_file
 # `isinstance(x, bool)`'s SOURCE spelling: a Python type name, not a C type.
 _PY_BOOL_TYPE_NAME = 'bool'
 
-# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
-def _t3w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _tf.write(msg + '\n')
-
 
 def _module_generic_function_names(gen) -> set:
     """Names of this module's top-level generic FUNCTIONS (a `comptime_params`
@@ -18664,10 +18659,6 @@ def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None
             break
         _n_pos += 1
     _kwargs = {_ggc_as_str(_kn) for _kn, _ke in (getattr(node, 'kwargs', None) or [])}
-    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-        _t3w('T3 kwonly_check fn=' + _ggc_as_str(fname_raw) + ' n_kwonly=' + str(len(_kwonly))
-             + ' n_pos=' + str(_n_pos) + ' has_star_args=' + str(_has_star_args)
-             + ' n_params=' + str(len(_params)) + ' nargs=' + str(len(getattr(node, 'args', None) or [])))
     _msg = None
     # A `*args` pack absorbs every surplus positional, so only the bare-`*`
     # spelling can reject one.
@@ -19429,15 +19420,6 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
                 break
     _has_kwargs = fname_raw in gen._func_kwargs_slot
     _n_pos = len(_names_v) - len(_kwonly)
-    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-        _t3pl = []
-        for _t3pv in (getattr(_root_function_def(gen, fname_raw), 'params', None) or []):
-            _t3pl.append(_ggc_as_str(_t3pv[0] if isinstance(_t3pv, (tuple, list)) else _t3pv))
-        _t3w('T3 surplus_pos fn=' + _ggc_as_str(fname_raw) + ' has_star=' + str(_has_star)
-             + ' in_param_types=' + str(fname_raw in gen.func_param_types)
-             + ' n_names_v=' + str(len(_names_v)) + ' n_kwonly=' + str(len(_kwonly))
-             + ' n_pos=' + str(_n_pos) + ' nargs=' + str(_n_static_pos) + ' has_kwargs=' + str(_has_kwargs)
-             + ' params=[' + ','.join(_t3pl) + '] names_v=[' + ','.join([_ggc_as_str(_t3x) for _t3x in _names_v]) + ']')
     # The POSITIONAL count: plain arguments plus the elements of LITERAL `*`
     # spreads (a `**` spread contributes none -- see the static-count loop
     # above). `len(_cargs)` counted the spread ARGUMENTS themselves, which
@@ -20447,11 +20429,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # "too many arguments to function 'mojo_max'" -fgimple compile
     # error, not a subtler runtime bug.
     _STRINGY = ('char *', 'char')
-    if os.environ.get('GIR_TRACE_T3') and fname_raw in ('min', 'max'):  # TEMP-TRACE
-        for _t3i in range(len(arg_pairs)):
-            _t3p: list = arg_pairs[_t3i]
-            _t3w('T3 minmax.args ' + fname_raw + ' i=' + str(_t3i) + ' t=' + _as_str(_t3p[0]) + ' v=' + _as_str(_t3p[1])
-                 + ' direct_t=' + _as_str(arg_pairs[_t3i][0]) + ' direct_v=' + _as_str(arg_pairs[_t3i][1]))
     if (fname_raw in ('min', 'max') and len(arg_pairs) >= 2
             and all(t in _STRINGY for t, _ in arg_pairs)
             and any(gimple_ctypes.TypeLattice.is_cstr(t) for t, _ in arg_pairs)):
@@ -20461,8 +20438,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
                 return _v
             return gen._call_expr('char *', 'mojo_char_to_str', [('char', _v)])
         _mm_ap0: list = arg_pairs[0]  # two-step index: `arg_pairs[0][1]` reads the pair as a boxed value compiled (flow_24: `mojo_char_to_str (<garbage>)`)
-        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-            _t3w('T3 minmax.str t=' + _as_str(_mm_ap0[0]) + ' v=' + _as_str(_mm_ap0[1]) + ' is_cstr=' + str(gimple_ctypes.TypeLattice.is_cstr(_as_str(_mm_ap0[0]))) + ' n=' + str(len(arg_pairs)))
         acc = _as_cstr(_as_str(_mm_ap0[0]), _mm_ap0[1])
         for _ap_i in range(1, len(arg_pairs)):
             _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
@@ -20497,8 +20472,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             and all(gimple_ctypes.TypeLattice.is_list(t) for t, _ in arg_pairs)):
         _mm_ap0: list = arg_pairs[0]  # two-step index (flow_24: `mojo_list_cmp (, ...)`)
         acc = _as_str(_mm_ap0[1])
-        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-            _t3w('T3 minmax.list acc=' + acc + ' n=' + str(len(arg_pairs)))
         for _ap_i in range(1, len(arg_pairs)):
             _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
             cv = _as_str(_ap[1])

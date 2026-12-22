@@ -1907,19 +1907,10 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # that very struct (the self-host case, where the
                             # AST nodes ARE the program).
                             _sn_s = _as_str(sname)
-                            if os.environ.get('GIR_TRACE_T11') and _as_str(pname) == 'it':  # TEMP-TRACE
-                                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf12:  # TEMP-TRACE
-                                    _tf12.write('T11 cand=' + _sn_s + ' dc=' + str(_is_parser_dataclass_struct(_sn_s)) + ' local=' + str(_sn_s in getattr(gen, '_local_struct_names', ())) + '\n')  # TEMP-TRACE
                             if (_is_parser_dataclass_struct(_sn_s)
                                     and _sn_s not in getattr(gen, '_local_struct_names', ())):
                                 continue
                             matches.append(_sn_s)
-                if os.environ.get('GIR_TRACE_T11') and _as_str(pname) == 'it':  # TEMP-TRACE
-                    _t11 = ''  # TEMP-TRACE
-                    for _e11 in _evidence_fields:  # TEMP-TRACE
-                        _t11 = _t11 + '|' + _as_str(_e11)  # TEMP-TRACE
-                    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf11:  # TEMP-TRACE
-                        _tf11.write('T11 pname=' + _as_str(pname) + ' ev=' + _t11 + ' n_ev=' + str(len(_evidence_fields)) + ' n_structs=' + str(len(gen.struct_field_types)) + ' matches=' + ','.join([_as_str(_m11) for _m11 in matches]) + '\n')  # TEMP-TRACE
                 if len(matches) == 1:
                     inferred[pname] = f"{matches[0]} *"
             # A dict-only method call with no better signal: the param is a
@@ -5100,13 +5091,7 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
             from mojo.middle.resolve_shared import _infer_local_var_types as _lt_scan
             _lt_table = _lt_scan(gen, func_def)
         except Exception as _e12:
-            if os.environ.get('GIR_TRACE_T12'):  # TEMP-TRACE
-                with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf18:  # TEMP-TRACE
-                    _tf18.write('T12 lt EXC fn=' + _as_str(func_def.name) + ' e=' + str(_e12) + '\n')  # TEMP-TRACE
             _lt_table = None
-        if os.environ.get('GIR_TRACE_T12'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf19:  # TEMP-TRACE
-                _tf19.write('T12 lt fn=' + _as_str(func_def.name) + ' tbl=' + str(len(_as_dict(_lt_table)) if _lt_table else -1) + '\n')  # TEMP-TRACE
         if _lt_table:
             for _ln, _lt in _as_dict(_lt_table).items():
                 _lt_s = _as_str(_lt)
@@ -5201,9 +5186,6 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     gen._cur_func_body = body
     try:
         _rt12 = _infer_return_type_core(gen, body)
-        if os.environ.get('GIR_TRACE_T12') and func_def is not None:  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf20:  # TEMP-TRACE
-                _tf20.write('T12 ret fn=' + _as_str(func_def.name) + ' rt=' + _as_str(_rt12) + '\n')  # TEMP-TRACE
         return _rt12
     finally:
         gen._cur_func_body = _saved_cfb
