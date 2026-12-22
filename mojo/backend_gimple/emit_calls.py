@@ -19949,6 +19949,35 @@ def _lnc_bool_call(gen, node: gimple_ctypes.CallExpr, arg_pairs: list) -> tuple[
     return None
 
 
+def _lnc_min_max_cstr_arm(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str]:
+    """min/max over two or more string-ish args (char* and/or single-char): a lexicographic fold via mojo_cstr_cmp.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    def _as_cstr(t, v):
+        _v = _as_str(v)  # slot re-boxed by tuple read; re-tag (see numeric fold above)
+        if gimple_ctypes.TypeLattice.is_cstr(t):
+            return _v
+        return gen._call_expr('char *', 'mojo_char_to_str', [('char', _v)])
+    _mm_ap0: list = arg_pairs[0]  # two-step index: `arg_pairs[0][1]` reads the pair as a boxed value compiled (flow_24: `mojo_char_to_str (<garbage>)`)
+    acc = _as_cstr(_as_str(_mm_ap0[0]), _mm_ap0[1])
+    for _ap_i in range(1, len(arg_pairs)):
+        _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
+        cv = _as_cstr(_as_str(_ap[0]), _ap[1])
+        cmp_i = gen._call_expr('int', 'mojo_cstr_cmp', [('char *', _as_str(acc)), ('char *', cv)])
+        cmp64 = gen._cast('int64_t', cmp_i)
+        zero = gen._new_val('int64_t', '(int64_t)0')
+        # cmp64 < 0 means acc sorts strictly before cv (acc is the
+        # lexicographically smaller string); max wants the larger of
+        # the two, so max replaces acc with cv exactly when
+        # cmp64 < 0, min replaces when cmp64 > 0 — equal strings
+        # keep acc either way, matching the numeric fold's identical
+        # "keep acc on tie" behavior above.
+        replace_op = '<' if fname_raw == 'max' else '>'
+        cond = gen._binop('_Bool', f"{cmp64}", f"{replace_op}", zero)
+        acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
+    return 'char *', acc
+
+
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -20648,29 +20677,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if (fname_raw in ('min', 'max') and len(arg_pairs) >= 2
             and all(t in _STRINGY for t, _ in arg_pairs)
             and any(gimple_ctypes.TypeLattice.is_cstr(t) for t, _ in arg_pairs)):
-        def _as_cstr(t, v):
-            _v = _as_str(v)  # slot re-boxed by tuple read; re-tag (see numeric fold above)
-            if gimple_ctypes.TypeLattice.is_cstr(t):
-                return _v
-            return gen._call_expr('char *', 'mojo_char_to_str', [('char', _v)])
-        _mm_ap0: list = arg_pairs[0]  # two-step index: `arg_pairs[0][1]` reads the pair as a boxed value compiled (flow_24: `mojo_char_to_str (<garbage>)`)
-        acc = _as_cstr(_as_str(_mm_ap0[0]), _mm_ap0[1])
-        for _ap_i in range(1, len(arg_pairs)):
-            _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
-            cv = _as_cstr(_as_str(_ap[0]), _ap[1])
-            cmp_i = gen._call_expr('int', 'mojo_cstr_cmp', [('char *', _as_str(acc)), ('char *', cv)])
-            cmp64 = gen._cast('int64_t', cmp_i)
-            zero = gen._new_val('int64_t', '(int64_t)0')
-            # cmp64 < 0 means acc sorts strictly before cv (acc is the
-            # lexicographically smaller string); max wants the larger of
-            # the two, so max replaces acc with cv exactly when
-            # cmp64 < 0, min replaces when cmp64 > 0 — equal strings
-            # keep acc either way, matching the numeric fold's identical
-            # "keep acc on tie" behavior above.
-            replace_op = '<' if fname_raw == 'max' else '>'
-            cond = gen._binop('_Bool', f"{cmp64}", f"{replace_op}", zero)
-            acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
-        return 'char *', acc
+        return _lnc_min_max_cstr_arm(gen, fname_raw, arg_pairs)
 
     # min/max over TWO OR MORE LISTS (`min([3, 1], [2, 9])`): Python compares
     # them LEXICOGRAPHICALLY, element by element, and answers the winning
