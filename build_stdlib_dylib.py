@@ -572,132 +572,6 @@ def _excluded_platform(fname: str) -> bool:
     return False
 
 
-# ── Generic instantiation pre-pass ───────────────────────────────────────────
-#
-# Collects all concrete generic function/struct uses across the entire stdlib
-# so we can force their instantiation in the defining modules. This solves the
-# problem where generic functions like `count_leading_zeros[dtype: DType, width: SIMDLength]`
-# are only instantiated in the caller's module, but the symbol needs to be
-# exported from the defining module (e.g., `std/bit/bit.mojo`).
-
-# Target generics we know we need to instantiate (from missing symbols in GPU tests)
-# Module names use the actual module_name_for path (dots -> underscores)
-TARGET_GENERICS = {
-    'count_leading_zeros': 'std_bit_bit',
-    'count_trailing_zeros': 'std_bit_bit',
-    'pop_count': 'std_bit_bit',
-    'bit_width': 'std_bit_bit',
-    'SIMD': 'std_simd',  # generic struct
-    'Optional': 'std_builtin_optional',  # generic struct
-    'Pointer': 'std_memory_pointer',  # generic struct
-    'UnsafePointer': 'std_memory_pointer',  # generic struct
-    'OwnedPointer': 'std_memory_pointer',  # generic struct
-    'ArcPointer': 'std_memory_pointer',  # generic struct
-}
-
-def collect_generic_uses(modules: list) -> dict:
-    """Return {defining_module: {generic_name: set of type_arg_tuples}}.
-    
-    Scans all modules for calls to generic functions and instantiations of
-    generic structs, recording the concrete type arguments used at each site.
-    Groups by the module that DEFINES the generic (not the caller).
-    """
-    from collections import defaultdict
-    import re
-    
-    # Map generic name -> defining module
-    defines_generic = {}
-    for name, mod in TARGET_GENERICS.items():
-        defines_generic[name] = mod
-    
-    # For each target generic, build a pattern to find uses with concrete type args
-    uses_by_definer = defaultdict(lambda: defaultdict(set))
-    
-    for path in modules:
-        try:
-            src = open(path).read()
-        except Exception:
-            continue
-        caller_module = _module_name_for(path)
-        
-        for generic_name, defining_module in defines_generic.items():
-            if defining_module == caller_module:
-                continue  # Only cross-module uses
-            
-            # Find all uses of this generic with concrete type args
-            # Pattern: generic_name[...] but NOT preceded by def/fn (which would be a definition)
-            # Use a two-pass approach: find all matches, then filter out definitions
-            pattern = re.compile(r'\b' + re.escape(generic_name) + r'\s*\[')
-            
-            for match in pattern.finditer(src):
-                # Skip if this is a definition (preceded by 'fn ' or 'def ')
-                match_start = match.start()
-                preceding = src[max(0, match_start-10):match_start].strip()
-                if preceding.endswith('fn') or preceding.endswith('def'):
-                    continue
-                
-                # Extract type arguments with balanced bracket matching
-                start = match.end()
-                bracket_count = 1
-                i = start
-                while i < len(src) and bracket_count > 0:
-                    if src[i] == '[':
-                        bracket_count += 1
-                    elif src[i] == ']':
-                        bracket_count -= 1
-                    i += 1
-                if bracket_count != 0:
-                    continue
-                type_args_text = src[start:i-1].strip()
-                
-                # Parse type args - only accept simple concrete types
-                type_args = []
-                current = []
-                bracket_depth = 0
-                for ch in type_args_text:
-                    if ch == '[':
-                        bracket_depth += 1
-                        current.append(ch)
-                    elif ch == ']':
-                        bracket_depth -= 1
-                        current.append(ch)
-                    elif ch == ',' and bracket_depth == 0:
-                        arg = ''.join(current).strip()
-                        if arg and not any(c in arg for c in '([{') and not arg.startswith('def ') and not arg.startswith('fn '):
-                            type_args.append(arg)
-                        current = []
-                    else:
-                        current.append(ch)
-                if current:
-                    arg = ''.join(current).strip()
-                    if arg and not any(c in arg for c in '([{') and not arg.startswith('def ') and not arg.startswith('fn '):
-                        type_args.append(arg)
-                
-                # Filter: only keep simple concrete type args (no parameter names like "dtype: DType")
-                simple_args = []
-                for arg in type_args:
-                    arg = arg.strip()
-                    if not arg:
-                        continue
-                    # Skip if it looks like a parameter declaration (contains :, =, or is a known type param)
-                    if ':' in arg or '=' in arg:
-                        break
-                    # Skip if it's a known type parameter name
-                    if arg in ('dtype', 'width', 'S', 'T', 'U', 'N', 'S', 'val_type', 'int_dtype', 'step_dtype', 'src_dtype', 'uint_type', 'dtype', 'bool_mask_width', 'simd_width', 'simd_size', 'w', 'n', 'S', '_'):
-                        break
-                    simple_args.append(arg)
-                else:
-                    # Only add if all args are simple and we got the expected count
-                    if simple_args and len(simple_args) == len(type_args):
-                        uses_by_definer[defining_module][generic_name].add(tuple(simple_args))
-    
-    # Convert to regular dict with frozensets for picklability
-    result = {}
-    for def_mod, generics in uses_by_definer.items():
-        result[def_mod] = {name: frozenset(args_set) for name, args_set in generics.items()}
-    return result
-
-
 # CPython `Lib/` modules compiled into the monolithic dylib alongside the
 # Mojo stdlib's own `.mojo` modules. Each entry is a bare module name whose
 # `<name>.py` is located in the host CPython's library directory (a source
@@ -1975,8 +1849,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
                          instances: dict = None, cross_snapshot: dict = None,
-                         arch: str = None, gcc: str = None, emit_registration_functions: bool = True,
-                         generic_uses: dict = None):
+                         arch: str = None, gcc: str = None):
     """Per-module independent work (source → object): read, collect exports,
     compile (cache-or-build). Each module is fully independent — its C is a
     function of this call's arguments, never of what the process compiled
@@ -2074,21 +1947,6 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         src = src + '\n\n\n' + '\n\n\n'.join(_parts)
         no_mangle = tuple(sorted(instances))
         _emit_registration_functions = False
-    # Generic function forced instantiation: append comptime blocks that force
-    # the elaborator to emit concrete instantiations of generic functions/structs
-    # that are used by other modules but defined in this module.
-    if generic_uses:
-        _parts = []
-        module_name = _module_name_for(path)
-        if module_name in generic_uses:
-            for generic_name, type_arg_sets in generic_uses[module_name].items():
-                for type_args in type_arg_sets:
-                    # Build a comptime instantiation
-                    type_args_str = ', '.join(type_args)
-                    _parts.append(f"comptime {{\n    _ = {generic_name}[{type_args_str}]({generic_name}[{type_args_str}](0))\n}}")
-        if _parts:
-            src = src + '\n\n\n' + '\n\n\n'.join(_parts)
-            _emit_registration_functions = False  # Don't re-emit registration for forced instances
     hit = None
     try:
         if use_cache:
@@ -2377,10 +2235,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 pass
         known_structs = frozenset(known_structs)
 
-        # Generic instantiation pre-pass: collect all cross-module generic uses
-        # so we can force their instantiation in the defining modules.
-        generic_uses = collect_generic_uses(modules)
-
         # H2 (stage 5c): a whole-closure PRE-PASS over every module's calls to
         # OTHER modules' callees, published in this (parent) process and
         # handed to each worker. A per-file compile otherwise sees only its
@@ -2451,8 +2305,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     [objflags] * len(modules), [known_structs] * len(modules),
                     [dep_fps[p] for p in modules],
                     [None] * len(modules), [cross_snapshot] * len(modules),
-                    [arch] * len(modules), [module_gcc] * len(modules),
-                    [generic_uses] * len(modules)))
+                    [arch] * len(modules), [module_gcc] * len(modules)))
             # Merge each job's own CAS hit/miss into this process's cas.stats —
             # see _compile_module_job's docstring on why worker-process stats
             # don't propagate on their own. Only needed here: the jobs<=1 path
@@ -2467,7 +2320,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         else:
             results = [_compile_module_job(path, workdir, use_cache, objflags, known_structs,
                                            dep_fps[path], cross_snapshot=cross_snapshot,
-                                           arch=arch, gcc=module_gcc, generic_uses=generic_uses)
+                                           arch=arch, gcc=module_gcc)
                        for path in modules]
 
         # Cross-module generic FREE FUNCTION instances (bug:CODEGEN_stdlib_
@@ -2499,8 +2352,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _ires = _compile_module_job(
                         _ipath, workdir, use_cache, objflags, known_structs,
                         dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                        gcc=module_gcc, emit_registration_functions=False,
-                        generic_uses=generic_uses)
+                        gcc=module_gcc)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
