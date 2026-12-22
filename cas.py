@@ -180,6 +180,7 @@ for _p in _list_py_files(os.path.join(HERE, 'formal')):
 _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_runtime.h'),
     os.path.join('runtime', 'fire_runtime.c'),
+    os.path.join('runtime', 'fire_compiler_rt.h'),
     os.path.join('runtime', 'fire_metal.h'),
     os.path.join('runtime', 'fire_metal.m'),
     # Textually included into fire_runtime.c / every emitted unit, so an edit changes the object

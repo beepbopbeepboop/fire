@@ -4216,8 +4216,10 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
     `List[Int]` → `list:int`, `List[Box]` → `list` (a struct of ANOTHER image
     is not a kind this model has, and the bare prefix is the honest answer).
 
-    **Only a container answer is taken from the declaration.** An `-> Int` is
-    deliberately NOT claimed, even though the declaration states it, because
+    **Only a container or a double is taken from the declaration.** A double's
+    signature is a `double`, but the word that comes back holds its bits like
+    any other, and read as unclassified `print(mod.half(3.0))` printed
+    4609434218613702656. An `-> Int` is deliberately NOT claimed, even though the declaration states it, because
     this path cannot tell an integer from a frame address and the unclassified
     answer is the one that refuses rather than guessing; widening this to the
     scalars is a decision with its own blast radius, and the measured gap this
@@ -4246,6 +4248,8 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
         return seeded
     ann = getattr(declaration, "return_type", None) if declaration else None
     if isinstance(ann, str):
+        if word_annotation_is_float(ann):
+            return FLOAT_KIND
         kind = declared_type_kind(ann, int_names, string_names, decls)
         if is_list_kind(kind or ""):
             elem = declared_type_kind(
@@ -4643,6 +4647,30 @@ def export_call_contract(fn) -> dict:
         "required": [p for p in positional if not shape.has_default.get(p)],
         "variadic": bool(shape.variadic),
     }
+
+
+def imported_frame_return_refusal(callee: str, entry) -> str:
+    """Why a call to an imported function that returns a FRAME cannot be made, or "".
+
+    A function whose result is a struct of two or more fields copies it into a
+    block its CALLER reserves and passes as one hidden trailing word
+    (`struct_returned_frame_sites`). A caller in another image has neither the
+    struct's layout nor, before this, any notion that the word was owed: the
+    callee then copied through whatever the register held, which was a SIGSEGV
+    or a write to an unrelated address depending on the caller's registers.
+
+    The manifest has published the fact (`returns_frame`) all along; this is
+    its reader. A `heap` result is an ordinary word and owes no block.
+    """
+    struct = ((entry or {}).get("returns_frame") or {}).get("struct")
+    if not struct or struct == "heap":
+        return ""
+    return (f"{callee}() is imported and returns a {struct}, a struct of more "
+            f"than one field. Such a result is written into a block the caller "
+            f"reserves, and this image does not know the layout of a struct "
+            f"another module declares, so it can neither reserve the block nor "
+            f"read a field out of it. Return one field, or declare {struct} "
+            f"and the function in this file")
 
 
 def extern_call_count_refusal(callee: str, got: int, entry) -> str:

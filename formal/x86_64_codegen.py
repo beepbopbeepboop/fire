@@ -6315,11 +6315,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         callee this image does not declare, and for every argument position the
         callee's parameter list cannot be lined up with.
         """
-        callee = self._functions.get(name)
+        callee = M.callee_declaration(
+            self._functions, self._dylib_by_name, self._dylib_by_module,
+            self._dylib_forwarded, self._import_aliases, self._extern_decls,
+            name)
         if callee is None:
             return
         params = list(getattr(callee, "params", None) or [])
-        if params and params[0][0] == "self":
+        if params and params[0][0] == "self" \
+                and isinstance(e.func, F.MemberExpr):
             params = params[1:]
         if not params:
             return
@@ -15452,6 +15456,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         # A callee that a linked formal dylib provides is emitted against the
         # spelling that dylib exports, not the name the source used.
         symbol = self._extern_symbol(name)
+        if is_extern:
+            refusal = M.imported_frame_return_refusal(
+                name, M.dylib_callee_export(
+                    self._dylib_by_name, self._dylib_by_module,
+                    self._dylib_forwarded, self._import_aliases, name))
+            if refusal:
+                raise CodegenError(refusal)
         # An unknown signature has no place for keyword arguments on a raw
         # call, so an extern call passes positionals only; those kwargs are
         # almost always literals like `flush=True`. A known callee gets them

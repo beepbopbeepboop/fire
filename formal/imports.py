@@ -2596,7 +2596,9 @@ def external_declarations(linked: list) -> dict:
         if not source or not os.path.isfile(source):
             continue
         by_name = {}
-        for st in canonical_statements(source):
+        instantiated = [st for p in lib.get("instantiation_sources") or []
+                        if os.path.isfile(p) for st in module_statements(p)]
+        for st in canonical_statements(source) + instantiated:
             if isinstance(st, F.StructDef):
                 for meth in _struct_methods_of(st):
                     meth._owner_struct = st

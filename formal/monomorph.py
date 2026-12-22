@@ -75,6 +75,7 @@ records what that leaves.
 """
 
 import hashlib
+import os
 import re
 import copy
 import textwrap
@@ -246,9 +247,9 @@ def template_names(src: str) -> list:
                                      lambda: _template_names_of(src)))
 
 
-def _fn_template_defs_of(src: str) -> tuple:
-    """Top-level `def name[...]` names in `src`, read off the AST — the
-    private FUNCTION templates the export rule files as `private`
+def _private_template_defs_of(src: str) -> tuple:
+    """Top-level `def name[...]` and `struct _Name[...]` templates in `src`,
+    read off the AST — among them the ones the export rule files as `private`
     (which outranks `generic-template`, so `template_names` never
     returns them: measured on `std/builtin/_format_float.mojo`, only
     `FP` — `_write_float` is `private`).  One parse per source text
@@ -258,14 +259,17 @@ def _fn_template_defs_of(src: str) -> tuple:
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return ()
     return tuple(sorted({st.name for st in stmts
-                         if isinstance(st, F.FunctionDef)
-                         and getattr(st, "comptime_params", None)}))
+                         if (isinstance(st, F.FunctionDef)
+                             and getattr(st, "comptime_params", None))
+                         or (isinstance(st, F.StructDef)
+                             and st.name.startswith("_")
+                             and getattr(st, "type_param_names", None))}))
 
 
 def demandable_template_names(src: str) -> list:
-    """`template_names(src)` plus the private FUNCTION templates the
-    export rule excludes as `private` — the population an IMPORTER can
-    ask for by name (step-22-c round 11, row 31).
+    """`template_names(src)` plus the private templates the export rule
+    excludes as `private` — the population an IMPORTER can ask for by name
+    (step-22-c round 11, row 31).
 
     `template_names` stays the export rule's exact answer and every
     reader that asks the export question keeps asking it
@@ -281,11 +285,15 @@ def demandable_template_names(src: str) -> list:
     irrelevant, the name itself invisible).  This is that union, for
     the demand readers only: `instantiation_demands`' closure walk,
     `own_demands`, the bare-inferred walk's own-template filter, the
-    library-free edge rule and the dylib's own-name filters.  Struct
-    templates are not widened: `template_names`' struct half is the
-    export rule's and struct demands have their own AST readers."""
+    library-free edge rule and the dylib's own-name filters.
+
+    A private STRUCT template is here for the same reason and one more: its
+    uninstantiated body must not be compiled either.  Read as a concrete
+    struct, `std.ffi`'s `_Global[StorageType, …]` was compiled with
+    `Self.StorageType` naming nothing, and refused every importer of
+    `std.ffi` for a body no call reaches."""
     extra = {n for n in _derived_from_source(
-        "fn_template_defs", src, lambda: _fn_template_defs_of(src))
+        "private_template_defs", src, lambda: _private_template_defs_of(src))
         if n not in set(template_names(src))}
     if not extra:
         return template_names(src)
@@ -524,7 +532,7 @@ def drop_plain_bracket_demands(got: dict) -> dict:
 
 
 def template_struct_names(src: str) -> list:
-    """The names in `template_names(src)` that are STRUCT templates.
+    """The names in `demandable_template_names(src)` that are STRUCT templates.
 
     The subset that matters to `formal/model.py::subscript_index_is_a_comptime_
     parameter_list`: a bracket on a struct template's name is an explicit
@@ -542,7 +550,7 @@ def template_struct_names(src: str) -> list:
     however many front ends call this.
     """
     out = []
-    for name in template_names(src):
+    for name in demandable_template_names(src):
         try:
             kind = template_kind(src, name)
         except MonomorphError:
@@ -1086,9 +1094,8 @@ def without_template_bodies(stmts: list, src: str, keep=(),
     """
     import fire_compiler as F                        # lazy — the AST classes
     bare, bracketed = _template_call_shapes(src)
-    drop = {n for n in template_names(src)
-            if template_kind(src, n) == KIND_STRUCT
-            and not (n in bare and n not in bracketed
+    drop = {n for n in template_struct_names(src)
+            if not (n in bare and n not in bracketed
                      and _layout_independent_struct(src, n))} - set(keep or ())
     # The FUNCTION-template twin, on the executable path only
     # (`drop_dead_fn_templates`, step-22-c round 10): a function template
@@ -1161,8 +1168,7 @@ def concrete_struct_templates(src: str) -> set:
     `Marker(b.a)` — where no other mechanism names the type.
     """
     import elaborate                                # lazy — see module docstring
-    structs = [n for n in template_names(src)
-               if template_kind(src, n) == KIND_STRUCT]
+    structs = template_struct_names(src)
     if not structs:
         return set()                 # no bracket walk for a module with none
     bracketed = _bracketed_callee_bases(src)
@@ -2015,7 +2021,10 @@ def type_arg_text(expr, values=(), display_scope=()) -> str:
     stays the local machinery's, and only a mixed one becomes a demand.
     """
     if isinstance(expr, F.IdentExpr):
-        return "" if expr.name in (values or ()) else (expr.name or "")
+        # `Self` is whatever struct the reader stands in, so `f[Self.Ts[i]]()`
+        # names no type another library could instantiate `f` at.
+        return "" if expr.name in (values or ()) or expr.name == "Self" \
+            else (expr.name or "")
     if isinstance(expr, F.MemberExpr):
         obj = type_arg_text(expr.obj, values, display_scope)
         return f"{obj}.{expr.member}" if obj and expr.member else ""
@@ -2352,6 +2361,15 @@ def _function_type_return(ann) -> str:
     return ret.strip()
 
 
+def _owning_struct(stmts, method):
+    """The top-level struct of `stmts` that declares this method node."""
+    for st in stmts or ():
+        if isinstance(st, F.StructDef) \
+                and any(m is method for m in (st.methods or ())):
+            return st
+    return None
+
+
 def _constructible_structs(stmts) -> set:
     """Every struct name declared anywhere in `stmts`, nested ones included."""
     from formal import model as M                  # lazy — cycle
@@ -2391,10 +2409,16 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None,
     """
     from formal import model as M
     declared: dict = {}
+    owner = None
     if isinstance(enclosing_stmt, F.FunctionDef):
+        owner = _owning_struct(stmts, enclosing_stmt)
+        own_name = owner.name if owner is not None \
+            and not getattr(owner, "type_param_names", None) else None
         for entry in (getattr(enclosing_stmt, "params", None) or []):
             if isinstance(entry, (list, tuple)) and entry:
                 declared[entry[0]] = entry[1] if len(entry) > 1 else None
+                if own_name and declared[entry[0]] == "Self":
+                    declared[entry[0]] = own_name
                 ret = _function_type_return(
                     entry[1] if len(entry) > 1 else None)
                 if ret:
@@ -2404,6 +2428,14 @@ def _declared_types_in_scope(stmts, enclosing_stmt=None,
         return declared
     else:
         scope = stmts
+
+    if owner is not None:
+        for fld in (getattr(owner, "fields", None) or []):
+            ann = getattr(fld, "type_ann", None)
+            if isinstance(ann, str) and ann.strip():
+                declared["self." + fld.name] = ann.strip()
+        if own_name:
+            declared[_return_type_key("Self")] = own_name
 
     # Pass 1: collect function declarations' return types (16d).
     for n in M.iter_nodes(scope):
@@ -2552,7 +2584,7 @@ def _declared_type_of_expr(expr, scope) -> str | None:
     if isinstance(expr, F.MemberExpr) \
             and isinstance(getattr(expr, "obj", None), F.IdentExpr) \
             and getattr(expr.obj, "name", None) == "self":
-        return scope.get(expr.member)
+        return scope.get("self." + expr.member)
     if isinstance(expr, F.CallExpr):
         fn = getattr(expr, "func", None)
         callee_name = getattr(fn, "name", None) if isinstance(fn, F.IdentExpr) else None
@@ -2561,7 +2593,38 @@ def _declared_type_of_expr(expr, scope) -> str | None:
         ret = scope.get(_return_type_key(callee_name))
         if isinstance(ret, str) and ret.strip():
             return ret.strip()
+        # `Int(x)` constructs an `Int`: a builtin scalar's name is its type.
+        if ret is None and callee_name in _BUILTIN_SCALAR_CTORS \
+                and callee_name not in scope:
+            return callee_name
     return None
+
+
+_BUILTIN_SCALAR_CTORS = frozenset(("Int", "Float64", "Bool", "String"))
+
+
+def _literal_argument_fits(arg, ann: str) -> bool:
+    """Whether a literal argument is a value of the declared type `ann` as this
+    path passes it: one word, read by the callee with no conversion.
+
+    `pick(c, 0, x)` binds `T` from `x` alone, and the `0` then has to be one:
+    it is an `Int`, and it is not a `Float64` or a struct with an implicit
+    `__init__`, where Mojo converts and this path would hand over the 0."""
+    from formal import model as M                  # lazy — cycle
+    if isinstance(arg, F.BoolLiteral):
+        return ann == "Bool"
+    if isinstance(arg, F.IntLiteral):
+        return ann != "Bool" and M.word_annotation_is_int(ann)
+    if isinstance(arg, F.FloatLiteral):
+        return M.word_annotation_is_float(ann)
+    if isinstance(arg, F.StringLiteral):
+        return ann in M.STRING_TYPE_NAMES
+    return False
+
+
+def _is_literal(arg) -> bool:
+    return isinstance(arg, (F.BoolLiteral, F.IntLiteral, F.FloatLiteral,
+                            F.StringLiteral))
 
 
 #: `SIMD[T]` / `SIMD[T, w]` as a parameter annotation: the element type binds
@@ -2774,7 +2837,7 @@ def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
         if any(re.search(r'\b' + re.escape(tp) + r'\b', vs)
                for tp in enclosing_tparams):
             return False
-        if vs.startswith("Self.") or "Self." in vs:
+        if re.search(r"\bSelf\b", vs):
             return False
         # An existential (`Some[Writer]`) is not a concrete type: binding the
         # template's parameter to it would invent an instantiation (16e, Q2 B1).
@@ -2905,6 +2968,7 @@ def _bind_from_annotations(call, declared, tmpl, params,
     if fn is not None:
         fparams = getattr(fn, "params", None) or []
         eff = _effective_fn_args(call, fparams)
+        shared: dict = {}                # param -> [(argument, declared type)]
         for i, arg in enumerate(eff):
             if arg is None or i >= len(fparams):
                 continue
@@ -2912,15 +2976,13 @@ def _bind_from_annotations(call, declared, tmpl, params,
             pann = pentry[1] if isinstance(pentry, (list, tuple)) and len(pentry) > 1 else None
             if not isinstance(pann, str):
                 continue
-            if isinstance(arg, F.IdentExpr):
-                arg_ann = declared.get(arg.name)
-            elif isinstance(arg, (F.BinaryOp, F.UnaryOp)):
-                # An inline operator argument (`isnan(max - min)`) reads exactly
-                # as the same expression bound to a local does (row 39): its
-                # type comes from the operands' declarations, never a literal.
-                arg_ann = _declared_type_of_expr(arg, declared)
-            else:
-                continue
+            # An inline argument (`isnan(max - min)`) reads exactly as the same
+            # expression bound to a local does (row 39): its type comes from
+            # declarations, never from a literal.
+            arg_ann = _declared_type_of_expr(arg, declared)
+            bare = pann.strip().removeprefix("Self.")
+            if bare in params:
+                shared.setdefault(bare, []).append((arg, arg_ann))
             if not isinstance(arg_ann, str) or not arg_ann.strip():
                 continue
             arg_ann = arg_ann.strip()
@@ -2979,6 +3041,18 @@ def _bind_from_annotations(call, declared, tmpl, params,
                 if re.search(r'\b' + re.escape(tp) + r'\b', pann_s):
                     binding[tp] = arg_ann
                     break
+        # `def pick[T](c: Bool, a: T, b: T)`: every argument declared `T` has
+        # to be one.  Binding `T` from whichever was readable passed the others
+        # as they were, and `pick(c, n, x)` with an `Int` and a `Float64`
+        # returned the integer's word as a double.
+        for tp, uses in shared.items():
+            if tp not in binding or len(uses) < 2:
+                continue
+            want = binding[tp]
+            if not all(_literal_argument_fits(arg, want) if _is_literal(arg)
+                       else isinstance(ann, str) and ann.strip() == want
+                       for arg, ann in uses):
+                return {}
         # Origin parameters (step-22-c locus 2): bound from the argument's
         # STORAGE, not its type — an owned local or owned parameter passed
         # by name is mutable storage in this frame, and `MutOrigin`
@@ -3105,7 +3179,9 @@ def infer_bare_call(consumer_stmts, enclosing_stmt, call, template_src, kind, mo
         module_src = getattr(call, '_module_src', None)
         if module_src is None:
             module_src = template_src if isinstance(template_src, str) else ''
-        inferred = elaborate.infer_struct_type_args(module_src, func.name, arg_ctypes)
+        name = local_defining_names(consumer_stmts).get(func.name, func.name) \
+            if facts is None else facts.defining_names().get(func.name, func.name)
+        inferred = elaborate.infer_struct_type_args(module_src, name, arg_ctypes)
         if inferred and _inferred_binding_ok({str(i): v for i, v in enumerate(inferred)}, enclosing_tparams):
             return tuple(inferred)
         return None
@@ -3298,16 +3374,10 @@ def own_annotation_demands(src: str, stmts) -> dict:
     out is skipped rather than fatal — `template_names`' own documented
     imprecision — because this is a demand and not the place to report it.
     """
-    structs = set()
-    for name in template_names(src):
-        try:
-            if template_kind(src, name) == KIND_STRUCT:
-                structs.add(name)
-        except MonomorphError:
-            continue
+    structs = set(template_struct_names(src))
     out: dict = {}
     for base, args, _call in annotated_construction_demands(
-            stmts, structs, skip=template_names(src)):
+            stmts, structs, skip=demandable_template_names(src)):
         entries = out.setdefault(base, [])
         if args not in entries:
             entries.append(args)
@@ -3665,6 +3735,23 @@ def publish_source(mangled: str, concrete: str) -> str:
                        ".mojo", concrete.encode())
 
 
+def is_published_instantiation(path: str) -> bool:
+    """Whether `path` is a file `publish_source` wrote: one instantiation, in a
+    library because a demand named it.  Its name is then a boundary symbol even
+    when the template's is private -- `std.builtin.range` calls
+    `std.utils._select`'s `_select_register_value`, and the underscore is a
+    convention about who should write that call, not a rule that nobody can."""
+    import cas                                     # lazy — module docstring
+    return os.path.dirname(os.path.abspath(path)) == os.path.dirname(
+        os.path.abspath(cas.path_for("formal-mono/" + "0" * 40, ".mojo")))
+
+
+#: `{mangled name: (module source, template name)}` for every instantiation
+#: this process made, so a call-site rewrite can read the declaration behind
+#: the names it chooses between.
+_INSTANTIATED_FROM: dict = {}
+
+
 def instantiate_all(module_src: str, wanted: dict,
                     record: bool = False, bare_inferred=()) -> tuple:
     """`([(template, mangled, args, path), …], [(name, args, reason), …])`.
@@ -3717,6 +3804,7 @@ def instantiate_all(module_src: str, wanted: dict,
             except MonomorphError as e:
                 failed.append((name, tuple(args), str(e)))
                 continue
+            _INSTANTIATED_FROM[mangled] = (module_src, name)
             made.append((name, mangled, tuple(args),
                          publish_source(mangled, concrete)))
     if record:
@@ -3780,6 +3868,48 @@ def _joint_dematch(demap: dict, base: str, bracket_args, node):
     return hits[0] if len(hits) == 1 else None
 
 
+def _bare_call_choice(stmts, enclosing, call, candidates):
+    """The mangled name of the FUNCTION instantiation the bare `call` means, or
+    None when it means none of `candidates` (`[(args, mangled), …]`).
+
+    The call's own arguments decide, by the inference that made the demand.
+    Where they say nothing readable, one instantiation is still the answer
+    unless an argument contradicts it; two are not, and the call is left to be
+    refused.  Taking the first of several handed `pick(c, x, y)` over two
+    `Int`s to the `Float64` body."""
+    import elaborate
+    module_src, name = _INSTANTIATED_FROM[candidates[0][1]]
+    tmpl = _template_source(module_src, name, KIND_FN)
+    inferred = infer_bare_call(stmts, enclosing, call, tmpl, KIND_FN)
+    if inferred:
+        return dict(candidates).get(tuple(inferred))
+    if len(candidates) != 1:
+        return None
+    args, mangled = candidates[0]
+    params = elaborate.type_param_names(tmpl)
+    if len(params) != len(args):
+        return mangled
+    want = dict(zip(params, args))
+    declared = _declared_types_in_scope(stmts, enclosing)
+    fn = next((s for s in _consumer_statements(textwrap.dedent(tmpl))
+               if isinstance(s, F.FunctionDef)), None)
+    fparams = getattr(fn, "params", None) or []
+    for arg, entry in zip(_effective_fn_args(call, fparams), fparams):
+        ann = entry[1] if isinstance(entry, (list, tuple)) \
+            and len(entry) > 1 else None
+        if arg is None or ann not in want:
+            continue
+        if _is_literal(arg):
+            if not _literal_argument_fits(arg, want[ann]):
+                return None
+            continue
+        got = _declared_type_of_expr(arg, declared)
+        if isinstance(got, str) and got.strip() \
+                and got.strip() != want[ann]:
+            return None
+    return mangled
+
+
 def rewrite_instantiation_uses(stmts, demap: dict) -> int:
     """Rewrite every USE of a generic template to the mangled instantiation, in
     place: `Base[Args](…)` and `Base.<attr>` alike."""
@@ -3826,10 +3956,13 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
             shadowed = module_shadowed
         # Displays are read in the scope the demand reader read them in, or
         # the key computed here is not the one the demand was filed under.
-        scope_of = {id(n): scope for enclosing, nodes, _fn
-                    in _scoped_node_walks([st])
-                    for scope in [_DisplayScope(stmts, enclosing, "")]
-                    for n in nodes if isinstance(n, F.CallExpr)}
+        scope_of, enclosing_of = {}, {}
+        for enclosing, nodes, _fn in _scoped_node_walks([st]):
+            scope = _DisplayScope(stmts, enclosing, "")
+            for n_ in nodes:
+                if isinstance(n_, F.CallExpr):
+                    scope_of[id(n_)] = scope
+                    enclosing_of[id(n_)] = enclosing
         for node in M.iter_nodes(st):
             if isinstance(node, F.MemberExpr) \
                     and isinstance(node.obj, F.IdentExpr):
@@ -3877,11 +4010,24 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
             # Try bare call
             func = getattr(node, "func", None)
             if isinstance(func, F.IdentExpr):
-                bname = func.name
-                if bname in shadowed:
+                if func.name in shadowed:
+                    continue
+                bname = defining.get(func.name, func.name)
+                candidates = [(k[1], v) for k, v in demap.items() if k[0] == bname]
+                if candidates and all(
+                        v in _INSTANTIATED_FROM
+                        and _variadic_tag_parts(str(a[0]) if a else "") is None
+                        and template_kind(*_INSTANTIATED_FROM[v]) == KIND_FN
+                        for a, v in candidates):
+                    mangled = _bare_call_choice(
+                        stmts, enclosing_of.get(id(node)), node, candidates)
+                    if mangled is not None:
+                        node.func = F.IdentExpr(name=mangled,
+                                                line=getattr(func, "line", 0),
+                                                col=getattr(func, "col", 0))
+                        n += 1
                     continue
                 # If there's exactly one instantiation for this base in demap, use it
-                candidates = [(k[1], v) for k, v in demap.items() if k[0] == bname]
                 if len(candidates) == 1:
                     _args_cand, mangled = candidates[0]
                     node.func = F.IdentExpr(name=mangled,
@@ -4131,13 +4277,15 @@ class _ConsumerFacts:
                     bracketed.setdefault(defining.get(base, base), []).append(
                         (seq, enclosing, in_fn, node))
                 elif isinstance(node.func, F.IdentExpr):
-                    bare.setdefault(node.func.name, []).append(
-                        (seq, enclosing, in_fn, node))
+                    bare.setdefault(
+                        defining.get(node.func.name, node.func.name),
+                        []).append((seq, enclosing, in_fn, node))
         self._scoped_bare = bare
         self._scoped_bracketed = bracketed
 
     def scoped_bare_calls(self, names) -> list:
-        """`[(seq, enclosing, in_fn, call)]` of the bare calls to `names`."""
+        """`[(seq, enclosing, in_fn, call)]` of the bare calls to `names`, each
+        the DEFINING module's name for what the call spells."""
         if self._scoped_bare is None:
             self._index_scopes()
         return _in_walk_order(self._scoped_bare, names)
@@ -4494,7 +4642,7 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
     facts = _consumer_facts(consumer_src)
     module_level = facts.module_level()
     for _seq, enclosing, _in_fn, node in facts.scoped_bare_calls(wanted):
-        name = node.func.name
+        name = facts.defining_names().get(node.func.name, node.func.name)
         inferred = _bare_call_demand(module_src, name, facts.stmts, enclosing,
                                      node, module_level, tolerate_unreadable=True,
                                      consumer_src=consumer_src, facts=facts)
@@ -6066,199 +6214,200 @@ def _rewrite_variadic_node(node, var_name, arity):
 
 
 def _render_function(fn):
-    """Render a FunctionDef back to source code (simple renderer)."""
-    try:
-        # Try to use a simple string representation
-        params = []
-        _convs = getattr(fn, 'param_convs', None) or {}
-        for p in getattr(fn, 'params', []) or []:
-            if isinstance(p, (list, tuple)):
-                _conv = _convs.get(p[0]) if p else None
-                _pre = f"{_conv} " if _conv else ""
-                if len(p) == 2 and p[1] is not None:
-                    params.append(f"{_pre}{p[0]}: {p[1]}")
-                elif len(p) == 2 and p[1] is None:
-                    params.append(f"{_pre}{p[0]}")
-                elif len(p) == 1:
-                    params.append(f"{_pre}{p[0]}")
-                else:
-                    params.append(str(p[0]))
-            else:
-                params.append(str(p))
-        params_str = ', '.join(params)
-        ret = ''
-        rt = getattr(fn, 'return_type', None)
-        if rt is not None:
-            ret = f' -> {rt}'
-        out = []
-        out.append(f"def {fn.name}({params_str}){ret}:")
-        for stmt in getattr(fn, 'body', []) or []:
-            out.append(_render_stmt(stmt, 1))
-        return '\n'.join(out) + '\n'
-    except Exception as e:
-        # Fallback: try to reconstruct from template
-        return f"def {fn.name}():\n    pass\n"
+    """The source text of `fn`, or `MonomorphError` when it cannot be written.
+
+    The clone is published as SOURCE, so a construct written wrongly is a
+    program that builds and answers something else: `(a + b) * 2` written
+    without its parentheses, or a `with` written as `pass`. The text is
+    therefore read back and compared with `fn`'s own body, and what the renderer
+    has no spelling for is refused by name."""
+    convs = getattr(fn, "param_convs", None) or {}
+    params = []
+    for entry in fn.params or []:
+        name, ann = (tuple(entry) + (None,))[:2] \
+            if isinstance(entry, (list, tuple)) else (entry, None)
+        text = f"{convs[name]} {name}" if convs.get(name) else str(name)
+        params.append(text if ann is None else f"{text}: {ann}")
+    ret = f" -> {fn.return_type}" if fn.return_type is not None else ""
+    text = "\n".join([f"def {fn.name}({', '.join(params)}){ret}:"]
+                     + (_render_block(fn.body, 1) or ["    pass"])) + "\n"
+    again = next((s for s in _consumer_statements(text)
+                  if isinstance(s, F.FunctionDef)), None)
+    if again is None or _tree_shape(again.body) != _tree_shape(
+            fn.body or [F.PassStmt()]):
+        raise MonomorphError(
+            f"{fn.name}: the specialized body does not read back as the "
+            f"statements it was written from, so publishing it would compile a "
+            f"different program")
+    return text
 
 
-def _render_stmt(stmt, indent=0):
-    try:
-        sp = '    ' * indent
-        import fire_compiler as F
-        if isinstance(stmt, F.ReturnStmt):
-            if getattr(stmt, 'value') is None:
-                return sp + 'return'
-            return sp + f'return {_render_expr(stmt.value)}'
-        if isinstance(stmt, F.ExprStmt):
-            # The field is `value` (measured): `expr` named nothing and
-            # every expression statement in a variadic clone rendered as
-            # `pass` — a call silently dropped from the published body.
-            _v = getattr(stmt, 'value', None)
-            if _v is None:
-                _v = getattr(stmt, 'expr', None)
-            return sp + _render_expr(_v)
-        if isinstance(stmt, F.AssignStmt):
-            target = _render_expr(getattr(stmt, 'target'))
-            value = _render_expr(getattr(stmt, 'value'))
-            return sp + f'{target} = {value}'
-        if isinstance(stmt, F.IfStmt):
-            # Real fields are `condition`/`then_body` (measured): the old
-            # `test`/`body`/`orelse` names raised AttributeError inside the
-            # renderer's blanket except and every `if` in a variadic clone
-            # rendered as `pass`.
-            _cond = getattr(stmt, 'condition', None)
-            if _cond is None:
-                _cond = getattr(stmt, 'test', None)
-            lines = [sp + f'if {_render_expr(_cond)}:']
-            _then = getattr(stmt, 'then_body', None)
-            if _then is None:
-                _then = getattr(stmt, 'body', None) or []
-            for s in _then or []:
-                lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'elifs'):
-                for _econd, _ebody, *_rest in stmt.elifs:
-                    lines.append(sp + f'elif {_render_expr(_econd)}:')
-                    for s in _ebody or []:
-                        lines.append(_render_stmt(s, indent+1))
-            _elseb = getattr(stmt, 'else_body', None)
-            if _elseb is None:
-                _elseb = getattr(stmt, 'orelse', None)
-            if _elseb:
-                lines.append(sp + 'else:')
-                for s in _elseb:
-                    lines.append(_render_stmt(s, indent+1))
-            return '\n'.join(lines)
-        # The loop / declaration shapes (step-22-c round 7, row 27): the
-        # variadic specialization renders its body through here, and a
-        # `for`/`while`/`var` rendered as `pass` published a clone whose
-        # locals had no home — the refusal named the local, not the loop.
-        # Shapes still unhandled fall through to `pass` as before.
-        if isinstance(stmt, F.ComptimeVarStmt):
-            # `comptime n = len(sec)` (tile overload 3's shape): the node
-            # carries `target`/`value`/`type_ann` and no renderer arm —
-            # every such statement in a variadic clone rendered as
-            # `pass`, silently dropping the binding the loop below it
-            # reads (step-22-c round 9, locus W2-a; measured).
-            _tgt = stmt.target if isinstance(
-                getattr(stmt, 'target', None), str) \
-                else _render_expr(getattr(stmt, 'target', None))
-            _ann = getattr(stmt, 'type_ann', None)
-            _head = f"comptime {_tgt}"
-            if isinstance(_ann, str) and _ann.strip():
-                _head += f": {_ann}"
-            if getattr(stmt, 'value', None) is None:
-                return sp + _head
-            return sp + f"{_head} = {_render_expr(stmt.value)}"
+#: Where a node came from, not what it says.
+_POSITION_FIELDS = frozenset(("line", "col", "raw", "is_raw"))
+
+
+def _tree_shape(node):
+    """`node` without its source positions, for comparing two trees."""
+    if isinstance(node, (list, tuple)):
+        return [_tree_shape(n) for n in node]
+    names = getattr(node, "__dataclass_fields__", None)
+    if names is None:
+        return node
+    return (type(node).__name__,
+            [(n, _tree_shape(getattr(node, n)) or None) for n in names
+             if n not in _POSITION_FIELDS])
+
+
+def _render_block(stmts, indent: int) -> list:
+    return [line for s in stmts or [] for line in _render_stmt(s, indent)]
+
+
+def _render_suite(head: str, stmts, indent: int) -> list:
+    pad = "    " * indent
+    return [f"{pad}{head}:"] + (_render_block(stmts, indent + 1)
+                                or [pad + "    pass"])
+
+
+def _render_stmt(stmt, indent: int) -> list:
+    """The source lines of one statement."""
+    pad = "    " * indent
+    ex = _render_expr
+
+    def typed(name):
+        ann = getattr(stmt, "type_ann", None)
+        return f"{name}: {ann}" if ann else name
+
+    if isinstance(stmt, (F.PassStmt, F.BreakStmt, F.ContinueStmt)):
+        return [pad + type(stmt).__name__[:-len("Stmt")].lower()]
+    if isinstance(stmt, (F.ReturnStmt, F.RaiseStmt)):
+        word = "return" if isinstance(stmt, F.ReturnStmt) else "raise"
+        return [pad + (word if stmt.value is None
+                       else f"{word} {ex(stmt.value)}")]
+    if isinstance(stmt, F.ExprStmt):
+        return [pad + ex(stmt.value)]
+    if isinstance(stmt, F.AssignStmt) and not stmt.is_alias \
+            and not stmt.is_type_stmt:
+        return [f"{pad}{typed(ex(stmt.target))} = {ex(stmt.value)}"]
+    if isinstance(stmt, F.MultiAssignStmt):
+        return [pad + " = ".join([ex(t) for t in stmt.targets]
+                                 + [ex(stmt.value)])]
+    if isinstance(stmt, F.AugAssignStmt):
+        return [f"{pad}{ex(stmt.target)} {stmt.op} {ex(stmt.value)}"]
+    if isinstance(stmt, (F.VarDecl, F.ComptimeVarStmt)):
         if isinstance(stmt, F.VarDecl):
-            ann = getattr(stmt, 'type_ann', None)
-            head = f"var {stmt.name}"
-            if isinstance(ann, str) and ann.strip():
-                head += f": {ann}"
-            if getattr(stmt, 'value', None) is None:
-                return sp + head
-            return sp + f"{head} = {_render_expr(stmt.value)}"
-        if isinstance(stmt, F.AugAssignStmt):
-            return sp + (f"{_render_expr(stmt.target)} {stmt.op} "
-                         f"{_render_expr(stmt.value)}")
-        if isinstance(stmt, (F.ForStmt, F.ComptimeForStmt)):
-            kw = 'comptime for' if isinstance(stmt, F.ComptimeForStmt) else 'for'
-            lines = [sp + f"{kw} {_render_expr(stmt.target)} in "
-                     f"{_render_expr(stmt.iterable)}:"]
-            for s in getattr(stmt, 'body') or []:
-                lines.append(_render_stmt(s, indent+1))
-            # `ComptimeForStmt` carries no `else_body` attribute (measured:
-            # the bare getattr raised AttributeError, the blanket except
-            # rendered the whole loop as `pass` — step-22-c round 9).
-            if getattr(stmt, 'else_body', None):
-                lines.append(sp + 'else:')
-                for s in stmt.else_body:
-                    lines.append(_render_stmt(s, indent+1))
-            return '\n'.join(lines)
-        if isinstance(stmt, F.WhileStmt):
-            lines = [sp + f"while {_render_expr(stmt.condition)}:"]
-            for s in getattr(stmt, 'body') or []:
-                lines.append(_render_stmt(s, indent+1))
-            if getattr(stmt, 'else_body', None):
-                lines.append(sp + 'else:')
-                for s in stmt.else_body:
-                    lines.append(_render_stmt(s, indent+1))
-            return '\n'.join(lines)
-        if isinstance(stmt, F.BreakStmt):
-            return sp + 'break'
-        if isinstance(stmt, F.ContinueStmt):
-            return sp + 'continue'
-        # default
-        return sp + 'pass'
-    except Exception:
-        return '    ' * indent + 'pass'
+            head = f"var {typed(stmt.name)}"
+        else:
+            head = "comptime " + typed(
+                stmt.target if isinstance(stmt.target, str)
+                else ex(stmt.target))
+        return [pad + head + ("" if stmt.value is None
+                              else f" = {ex(stmt.value)}")]
+    if isinstance(stmt, F.AssertStmt):
+        head = "comptime assert" if stmt.is_comptime else "assert"
+        message = "" if stmt.msg is None else f", {ex(stmt.msg)}"
+        return [f"{pad}{head} {ex(stmt.value)}{message}"]
+    if isinstance(stmt, (F.IfStmt, F.ComptimeIfStmt)):
+        head = "comptime if" if isinstance(stmt, F.ComptimeIfStmt) else "if"
+        lines = _render_suite(f"{head} {ex(stmt.condition)}", stmt.then_body,
+                              indent)
+        for condition, body, *_rest in stmt.elifs or []:
+            lines += _render_suite(f"elif {ex(condition)}", body, indent)
+    elif isinstance(stmt, (F.ForStmt, F.ComptimeForStmt)) \
+            and not getattr(stmt, "is_async", False):
+        head = ("comptime for" if isinstance(stmt, F.ComptimeForStmt)
+                else "for")
+        target = stmt.target if isinstance(stmt.target, str) \
+            else ex(stmt.target)
+        lines = _render_suite(f"{head} {target} in {ex(stmt.iterable)}",
+                              stmt.body, indent)
+    elif isinstance(stmt, F.WhileStmt):
+        lines = _render_suite(f"while {ex(stmt.condition)}", stmt.body, indent)
+    else:
+        raise MonomorphError(
+            f"a specialized variadic body holds a {type(stmt).__name__}, which "
+            f"this path cannot write back as source")
+    if getattr(stmt, "else_body", None):
+        lines += _render_suite("else", stmt.else_body, indent)
+    return lines
 
 
-def _render_expr(expr):
-    try:
-        import fire_compiler as F
-        if expr is None:
-            return 'None'
-        # Try to match by class name too
-        clsname = type(expr).__name__
-        if isinstance(expr, F.IdentExpr) or clsname == 'IdentExpr':
-            return getattr(expr, 'name')
-        if isinstance(expr, F.IntLiteral) or clsname == 'IntLiteral':
-            return str(getattr(expr, 'value'))
-        if isinstance(expr, F.StringLiteral) or clsname == 'StringLiteral':
-            return repr(getattr(expr, 'value'))
-        if isinstance(expr, F.BoolLiteral) or clsname == 'BoolLiteral':
-            return 'True' if getattr(expr, 'value') else 'False'
-        if isinstance(expr, F.FloatLiteral) or clsname == 'FloatLiteral':
-            return str(getattr(expr, 'value'))
-        if isinstance(expr, F.MemberExpr) or clsname == 'MemberExpr':
-            return f"{_render_expr(getattr(expr, 'obj'))}.{expr.member}"
-        if isinstance(expr, F.TupleExpr) or clsname == 'TupleExpr':
-            elems = [_render_expr(e) for e in (getattr(expr, 'elements') or [])]
-            if len(elems) == 1:
-                return f'({elems[0]},)'
-            return '(' + ', '.join(elems) + ')'
-        if isinstance(expr, F.ListExpr) or clsname == 'ListExpr':
-            return '[' + ', '.join(
-                _render_expr(e) for e in (getattr(expr, 'elements') or [])) + ']'
-        if isinstance(expr, F.CallExpr) or clsname == 'CallExpr':
-            func = _render_expr(getattr(expr, 'func'))
-            args = [_render_expr(a) for a in (getattr(expr, 'args') or [])]
-            args += [f"{_kw[0]}={_render_expr(_kw[1])}"
-                     for _kw in (getattr(expr, 'kwargs', None) or [])
-                     if isinstance(_kw, (list, tuple)) and len(_kw) >= 2]
-            return f"{func}({', '.join(args)})"
-        if isinstance(expr, F.SubscriptExpr) or clsname == 'SubscriptExpr':
-            obj = _render_expr(getattr(expr, 'obj'))
-            idx = _render_expr(getattr(expr, 'index'))
-            return f'{obj}[{idx}]'
-        if isinstance(expr, F.BinaryOp) or clsname == 'BinaryOp' or isinstance(expr, getattr(F, 'BinOp', None)) or clsname == 'BinOp':
-            left = _render_expr(getattr(expr, 'left'))
-            right = _render_expr(getattr(expr, 'right'))
-            op = getattr(expr, 'op', '+')
-            return f'{left} {op} {right}'
-        if isinstance(expr, getattr(F, 'UnaryOp', None)) or clsname == 'UnaryOp':
-            op = getattr(expr, 'op', '-')
-            operand = _render_expr(getattr(expr, 'operand'))
-            return f'{op}{operand}'
-        return str(expr)
-    except Exception:
-        return str(expr)
+def _render_expr(expr) -> str:
+    """The source of one expression. An operand that is itself an operation is
+    parenthesized always: the tree has settled the grouping already."""
+    ex = _render_expr
+
+    def operand(node):
+        text = ex(node)
+        return f"({text})" if isinstance(node, (
+            F.BinaryOp, F.UnaryOp, F.TernaryExpr, F.CompareChain)) else text
+
+    if isinstance(expr, F.IdentExpr):
+        return expr.name
+    if isinstance(expr, F.NoneLiteral):
+        return "None"
+    if isinstance(expr, F.IntLiteral):
+        return str(expr.value)
+    if isinstance(expr, F.FloatLiteral):
+        return repr(expr.value)
+    if isinstance(expr, F.BoolLiteral):
+        return "True" if expr.value else "False"
+    if isinstance(expr, F.StringLiteral) and not expr.is_interpolated \
+            and not expr.is_tstring:
+        # The value keeps the source's own escapes, so it goes back as written.
+        quote = next((q for q in ('"', "'") if q not in expr.value), '"""')
+        if "\n" in expr.value:
+            quote = '"""'
+        return ("b" if expr.is_bytes else "") + quote + expr.value + quote
+    if isinstance(expr, F.DottedLiteral):
+        return f".{expr.path}"
+    if isinstance(expr, F.MemberExpr):
+        return f"{operand(expr.obj)}.{expr.member}"
+    if isinstance(expr, F.TupleExpr):
+        elems = [ex(e) for e in expr.elements or []]
+        return f"({elems[0]},)" if len(elems) == 1 else f"({', '.join(elems)})"
+    if isinstance(expr, F.ListExpr):
+        return f"[{', '.join(ex(e) for e in expr.elements or [])}]"
+    if isinstance(expr, F.CallExpr):
+        parts = [f"{a.op}{operand(a.operand)}"
+                 if isinstance(a, F.UnaryOp) and a.op in ("*", "**") else ex(a)
+                 for a in expr.args or []]
+        parts += [f"{kw[0]}={ex(kw[1])}" for kw in expr.kwargs or []]
+        return f"{operand(expr.func)}({', '.join(parts)})"
+    if isinstance(expr, F.SubscriptExpr) and not expr.attrs:
+        names = expr.kw_names or []
+        if names:
+            elems = expr.index.elements \
+                if isinstance(expr.index, F.TupleExpr) else [expr.index]
+            index = ", ".join(f"{n}={ex(e)}" if n else ex(e)
+                              for n, e in zip(names, elems))
+        elif isinstance(expr.index, F.TupleExpr) \
+                and len(expr.index.elements or []) > 1:
+            index = ", ".join(ex(e) for e in expr.index.elements)
+        else:
+            index = ex(expr.index)
+        return f"{operand(expr.obj)}[{index}]"
+    if isinstance(expr, F.SliceExpr):
+        bounds = [("" if b is None else ex(b))
+                  for b in (expr.start, expr.stop, expr.step)]
+        if expr.step is None:
+            bounds.pop()
+        span = ":".join(bounds)
+        return span if expr.obj is None else f"{operand(expr.obj)}[{span}]"
+    if isinstance(expr, F.BinaryOp):
+        return f"{operand(expr.left)} {expr.op} {operand(expr.right)}"
+    if isinstance(expr, F.CompareChain):
+        text = operand(expr.operands[0])
+        for op, right in zip(expr.ops, expr.operands[1:]):
+            text += f" {op} {operand(right)}"
+        return text
+    if isinstance(expr, F.UnaryOp):
+        if expr.op == "^":                      # the transfer `x^`
+            return f"{operand(expr.operand)}^"
+        gap = " " if expr.op.isalpha() else ""
+        return f"{expr.op}{gap}{operand(expr.operand)}"
+    if isinstance(expr, F.TernaryExpr):
+        return (f"{operand(expr.then_val)} if {operand(expr.condition)} "
+                f"else {operand(expr.else_val)}")
+    raise MonomorphError(
+        f"a specialized variadic body holds a {type(expr).__name__}, which "
+        f"this path cannot write back as source")

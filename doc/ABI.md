@@ -709,6 +709,11 @@ an arity has to join that digest rather than sit beside it.
 
 ## Generics
 
+A leading underscore keeps a name out of a module's exports, but not a template
+out of instantiation: an instantiation is compiled because an importer asked for
+it by name, so `_pick[Int]` is exported as `_pick_1_T_3_Int` exactly as `pick`'s
+would be.
+
 A generic is not a single symbol; each instantiation is. The boundary symbol for
 `Generic[Args]` is the **monomorphized** function, mangled as
 `Generic__method__<mangled-type-args>`, keyed in the CAS by `hash(template-id,

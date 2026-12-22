@@ -268,6 +268,118 @@ def parse_module(source: str, filename: str = "<input>") -> list:
     return stmts
 
 
+#: `std.sys.info`'s questions about being compiled FOR a GPU. This backend's
+#: targets are arm64 and x86_64 CPUs, so the answer to each is no.
+_GPU_TARGET_PREDICATES = frozenset((
+    "is_gpu", "is_nvidia_gpu", "is_amd_gpu", "is_apple_gpu"))
+
+
+def drop_gpu_target_branches(units: list) -> int:
+    """Drop the `comptime if` branches that only a GPU target compiles.
+
+    `units` is the statement lists of the files that make one image; the return
+    value is the number of `comptime if`s changed. A `comptime if` compiles the
+    branch it takes and no other, and std puts code there that no CPU has: the
+    `runtime allocation on GPU` check in `_malloc`, a call to a metal printer.
+    Compiling the dead branch refused the module for a construct it does not
+    contain on this target.
+
+    Only a name imported from `std.sys` is the predicate; a file's own
+    `is_gpu` is its own function. The names are read over all the units
+    together, because an instantiation's file carries no imports of its own. A
+    condition with any other part still in doubt keeps its branch."""
+    bound, defined = set(), set()
+    for stmts in units:
+        for st in stmts or []:
+            if isinstance(st, F.FunctionDef):
+                defined.add(st.name)
+            elif isinstance(st, F.FromImportStmt) \
+                    and st.module in ("std.sys", "std.sys.info"):
+                bound |= {local for local, _module, name
+                          in M.import_bindings(st)
+                          if name in _GPU_TARGET_PREDICATES}
+    bound -= defined
+    if not bound:
+        return 0
+    count = [0]
+
+    def truth(cond):
+        """True, False, or None for a condition this cannot decide."""
+        if isinstance(cond, F.CallExpr):
+            func = cond.func
+            if isinstance(func, F.SubscriptExpr):    # `is_amd_gpu["gfx90a"]()`
+                func = func.obj
+            if isinstance(func, F.IdentExpr) and func.name in bound:
+                return False
+        elif isinstance(cond, F.UnaryOp) and cond.op == "not":
+            value = truth(cond.operand)
+            return None if value is None else not value
+        elif isinstance(cond, F.BinaryOp) and cond.op in ("and", "or"):
+            decides = cond.op == "or"
+            sides = (truth(cond.left), truth(cond.right))
+            if decides in sides:
+                return decides
+            if None not in sides:
+                return not decides
+        return None
+
+    def taken(st):
+        """The statements `st` stands for on this target."""
+        arms = [(st.condition, st.then_body)] + [
+            (arm[0], arm[1]) for arm in st.elifs or []]
+        kept, tail = [], st.else_body
+        for cond, body in arms:
+            value = truth(cond)
+            if value:
+                tail = body
+                break
+            if value is None:
+                kept.append((cond, body))
+        if len(kept) == len(arms) and tail is st.else_body:
+            return [st]
+        count[0] += 1
+        if not kept:
+            return tail or [F.PassStmt(line=st.line, col=st.col)]
+        st.condition, st.then_body = kept[0]
+        st.elifs, st.else_body = kept[1:], tail
+        return [st]
+
+    def walk(node):
+        if isinstance(node, (list, tuple)):
+            for child in node:
+                walk(child)
+            if isinstance(node, list) and any(
+                    isinstance(child, F.ComptimeIfStmt) for child in node):
+                node[:] = [new for child in node
+                           for new in (taken(child) if isinstance(
+                               child, F.ComptimeIfStmt) else [child])]
+            return
+        for name in getattr(node, "__dataclass_fields__", ()):
+            walk(getattr(node, name))
+
+    walk(list(units))
+    return count[0]
+
+
+def _with_gpu_target_branches_dropped(source_paths, statements) -> dict:
+    """`{source: statements}` for a library, after `drop_gpu_target_branches`.
+
+    A source nobody has parsed for this build is parsed here only when its text
+    can hold such a branch, and the parse is this build's own: the memoised one
+    is shared and the drop edits in place."""
+    from formal.imports import module_source_text  # lazy — cycle
+    statements = dict(statements or {})
+    for path in source_paths:
+        if statements.get(path) is None:
+            text = module_source_text(path)
+            if "comptime if" in text and any(
+                    name in text for name in _GPU_TARGET_PREDICATES):
+                statements[path] = parse_module(text, filename=path)
+    drop_gpu_target_branches([statements[p] for p in source_paths
+                              if statements.get(p)])
+    return statements
+
+
 # The name the module body is compiled under: `model.MODULE_BODY_NAME`, which
 # is where it lives because both backends' entry selection recognises it. Bound
 # here only so the construction below reads as one idea.
@@ -1364,7 +1476,7 @@ def _audit_link_line_containers(linked, fmt: str, where: str,
                 f"{default_format(arch)!r}, the HOST's container, while this "
                 f"image was asked for {fmt!r}.")
 def _audit_bound_symbols(external_syms, dylib_syms, where: str,
-                          dylib_exports=None) -> list:
+                          dylib_exports=None, runtime_object=False) -> list:
     """Every extern must be accounted for: a C library, or a linked dependency.
 
     An image that binds a symbol nothing provides is not a working image — it
@@ -1398,6 +1510,10 @@ def _audit_bound_symbols(external_syms, dylib_syms, where: str,
     a perfectly good program from building. Everything the link line really
     provides is accounted for, whoever it belongs to.
 
+    `runtime_object` says the linker is also handed `fire_runtime.o`, as
+    `formal/link.py` does for every Mach-O image: a compiler-runtime entry that
+    file defines is then in the image itself.
+
     Returns the unaccounted names, which is empty when the image is sound. The
     caller decides how to report, because the two paths have different names to
     report it against.
@@ -1409,6 +1525,9 @@ def _audit_bound_symbols(external_syms, dylib_syms, where: str,
             name = entry.get("symbol") or entry.get("name")
             if name:
                 provided.add(name.lstrip("_"))
+    if runtime_object:
+        provided |= {n for n in M.runtime_abi()
+                     if n.startswith(M.COMPILER_RT_PREFIX)}
     return [sym for sym in sorted(set(external_syms or []))
             if sym.lstrip("_") not in provided
             and not _is_libsystem(sym)]
@@ -1819,7 +1938,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
 
     # Use all_external_syms for audit
     unaccounted = _audit_bound_symbols(all_external_syms, dylib_syms,
-                                        "image", dylib_exports)
+                                        "image", dylib_exports,
+                                        runtime_object=True)
     if unaccounted:
         raise FormalBuildError(
             _unaccounted_report(source_path or "<program>", unaccounted,
@@ -2501,6 +2621,7 @@ def compile_formal(source_path: str, output: str = None,
         stmts = parse_module(source, filename=source_path)
     except SyntaxError as e:
         raise FormalBuildError(f"parse error: {e}")
+    drop_gpu_target_branches([stmts])
 
     # The target this image is FOR, published BEFORE anything that can build a
     # module — `_imported_structs` below compiles each imported module into a
@@ -7268,11 +7389,8 @@ def _mentions_name(node, name: str) -> bool:
     well.  A name that merely APPEARS in an annotation is a string in this tree,
     not an `IdentExpr`, so a parameter declared `self: R` is not a use.
     """
-    if isinstance(node, F.IdentExpr):
-        return getattr(node, "name", None) == name
-    if isinstance(node, F.VarDecl):
-        return getattr(node, "name", None) == name
-    return False
+    return any(isinstance(n, (F.IdentExpr, F.VarDecl)) and n.name == name
+               for n in M.iter_nodes(node))
 
 
 def _receiver_unused_after(fn, name: str, stmt) -> bool:
@@ -15871,11 +15989,6 @@ def _only_plain_bindings(fn, name: str) -> list | None:
     return values or None
 
 
-def _mentions_name(target, name: str) -> bool:
-    return any(isinstance(n, F.IdentExpr) and n.name == name
-               for n in M.iter_nodes(target))
-
-
 def _dialect_cast_replacement(node, ctx: dict):
     """The node `node` becomes, or None when this pass does not answer it.
 
@@ -15903,6 +16016,97 @@ def _dialect_cast_replacement(node, ctx: dict):
     if M.mlir_type_kind(spelled) != "word":
         return None
     return args[0]
+
+
+def _lower_dialect_allocations(functions: list) -> int:
+    """Rewrite `pop.aligned_alloc` and `pop.aligned_free` to the C library.
+
+    Returns the number of sites rewritten.
+
+    `std/memory/memory.mojo::_malloc` spells every heap allocation of the
+    standard library `pop.aligned_alloc[_type=P](alignment, size)`, and `_free`
+    its release. The result is a pointer, one word, whatever `P` is, so the
+    bracket states nothing this path needs.
+
+    `aligned_alloc` (C11) wants an alignment of at least a pointer and a size
+    that is a multiple of it, and Darwin's answers NULL otherwise, so
+    `align_of[Byte]` could not be passed through: the alignment is raised to 16,
+    which is what `malloc` guarantees, and the size rounded up to it. That
+    names the alignment three times and the size once, so the alignment has to
+    be an expression with no effect; anything else keeps the refusal."""
+    done = 0
+    for fn in functions:
+        body = getattr(fn, "body", None)
+        if not isinstance(body, list):
+            continue
+        ctx = _dialect_operand_types(fn, {}, set())
+        count = [0]
+        _rewrite_dialect_in(
+            body, lambda node: _dialect_allocation_replacement(node, ctx),
+            count)
+        done += count[0]
+    return done
+
+
+def _index_operand(node, ctx: dict):
+    """The word `x.__mlir_index__()` denotes: `x`, for an `x` declared `Int`.
+
+    Method flattening may have run already, and then the receiver is the one
+    argument of a function named `<Struct>___mlir_index__`."""
+    if not isinstance(node, F.CallExpr) or node.kwargs:
+        return None
+    func, args = node.func, node.args or []
+    if isinstance(func, F.MemberExpr) and func.member == "__mlir_index__" \
+            and not args:
+        word = func.obj
+    elif isinstance(func, F.IdentExpr) \
+            and func.name.endswith("___mlir_index__") and len(args) == 1:
+        word = args[0]
+    else:
+        return None
+    if isinstance(word, F.IdentExpr) and ctx.get(word.name) == "Int":
+        return word
+    return None
+
+
+def _dialect_allocation_replacement(node, ctx: dict):
+    """The C library call `node` becomes, or None when it is not one of the two
+    dialect allocation operations over operands this pass can read."""
+    if not isinstance(node, F.CallExpr) or node.kwargs:
+        return None
+    op = M.mlir_dialect_op_name(node.func)
+    at = {"line": getattr(node, "line", 0), "col": getattr(node, "col", 0)}
+
+    def libc(symbol, ret, args):
+        bracket = F.TupleExpr(elements=[F.StringLiteral(value=symbol, **at),
+                                        F.IdentExpr(name=ret, **at)], **at)
+        return F.CallExpr(
+            func=F.SubscriptExpr(obj=F.IdentExpr(name="external_call", **at),
+                                 index=bracket, **at),
+            args=args, kwargs=[], **at)
+
+    if op == "pop.aligned_free" and len(node.args) == 1:
+        return libc("free", "NoneType", list(node.args))
+    if op != "pop.aligned_alloc" or len(node.args) != 2:
+        return None
+    align, size = (_index_operand(a, ctx) for a in node.args)
+    if align is None or size is None:
+        return None
+
+    def binary(left, operator, right):
+        return F.BinaryOp(op=operator, left=left, right=right, **at)
+
+    def number(value):
+        return F.IntLiteral(value=value, **at)
+
+    def raised():
+        return F.TernaryExpr(
+            condition=binary(copy.copy(align), "<", number(16)),
+            then_val=number(16), else_val=copy.copy(align), **at)
+
+    rounded = binary(binary(binary(binary(size, "+", raised()), "-", number(1)),
+                            "//", raised()), "*", raised())
+    return libc("aligned_alloc", "Int", [raised(), rounded])
 
 
 def _dialect_select_replacement(node, bools: set):
@@ -20818,6 +21022,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # cast pass declined reports the operand's own spelling rather than a claim
     # that it cannot establish one.
     _lower_dialect_casts(functions, structs_by_name)
+    _lower_dialect_allocations(functions)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
@@ -22543,7 +22748,8 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
                          exports: list, module: str = None,
                          constants: dict = None, source: str = None,
                          variables: list = None,
-                         containers: list = None) -> str:
+                         containers: list = None,
+                         instantiation_sources: list = None) -> str:
     """Record what a formal dylib exports, next to the dylib.
 
     An executable that links this library has to rewrite each call site's
@@ -22620,7 +22826,9 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
     expression, which only the DECLARATION has. Reading it from the path
     recorded here is what makes the two sides unable to disagree: it is the
     exact file this library was compiled from, not a module name resolved again
-    by whoever is reading."""
+    by whoever is reading. `instantiation_sources` is the same record for the
+    template instantiations compiled in beside it, whose concrete declarations
+    `source` does not spell."""
     import json
     path = dylib_manifest_path(dylib_path)
     payload = {
@@ -22635,6 +22843,8 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
         # `runtime_manifest`), which is exactly what "there is no declaration to
         # read" looks like, so a reader can tell the two apart.
         "source": os.path.abspath(source) if source else None,
+        "instantiation_sources": [os.path.abspath(p)
+                                  for p in instantiation_sources or ()],
         # The reflection payload, in the shape doc/ABI.md's table carries: the
         # boundary symbol, its signature, and the module that owns it, so a
         # client can bind a call without ever reading the module's source.
@@ -22768,6 +22978,7 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             "install_name": payload.get("load_path") or payload["dylib"],
             "path": dylib,
             "source": payload.get("source"),
+            "instantiation_sources": payload.get("instantiation_sources") or [],
             "map": amap,
             "exports": exports,
             "module": payload.get("module") or "",
@@ -23285,6 +23496,14 @@ def _runtime_word_calls(ordered: list) -> list:
                 # the conjunction at the end of this function asks for
                 # this half exactly as it asks for the `print` half.
                 saw_template_text_call.append(True)
+            if M.is_external_call_template(fn):
+                # `external_call["KGEN_CompilerRT_GetArgV", NoneType](…)`:
+                # Modular's compiler runtime, as far as this one defines it.
+                sym = (M.external_call_spec(fn) or (None,))[0]
+                if isinstance(sym, str) \
+                        and sym.startswith(M.COMPILER_RT_PREFIX) \
+                        and (abi.get(sym) or {}).get("word"):
+                    found.add(sym)
             if isinstance(fn, F.IdentExpr) and fn.name not in local \
                     and fn.name.startswith(M.GIMPLE_RUNTIME_PREFIX):
                 entry = abi.get(fn.name)
@@ -23389,10 +23608,14 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1253 entry points, 617 of them word-shaped,
+    §3.1 for the word-shaped surface (1254 entry points, 618 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
+    if fmt == "macho":
+        # The compiler-runtime entries are in the image already
+        # (`_audit_bound_symbols`'s `runtime_object`).
+        named = [n for n in named if not n.startswith(M.COMPILER_RT_PREFIX)]
 
     # Also check for capturing lambdas that need heap_malloc
     has_captures = any(
@@ -23516,14 +23739,17 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
     refused with "no function definitions to compile", which reads like a
     codegen gap rather than "this file exports nothing"."""
     import reflect          # lazy — see _abi_symbol
-    from formal import overloads                  # lazy — cycle
+    from formal import monomorph as MM            # lazy — cycle
+    from formal import overloads
     from formal.imports import module_statements
     exported: dict = {}
     for src_path in source_paths:
         prefix = (prefixes or {}).get(src_path) or _module_prefix(src_path)
         with open(src_path) as f:
             text = f.read()
-        for entry in reflect.collect_exports_src(text, prefix):
+        for entry in reflect.collect_exports_src(
+                text, prefix,
+                requested=MM.is_published_instantiation(src_path)):
             symbol = _abi_symbol(entry)
             if symbol:
                 exported.setdefault(entry["name"], (prefix, entry, symbol))
@@ -23536,6 +23762,12 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
             exported.setdefault(entry["name"],
                                 (prefix, entry, _abi_symbol(entry)))
     return exported
+
+
+def _instantiation_sources(source_paths: list) -> list:
+    """The files among a library's sources that are template instantiations."""
+    from formal import monomorph as MM            # lazy — cycle
+    return [p for p in source_paths if MM.is_published_instantiation(p)]
 
 
 def _declares_nothing_at_all(source_paths: list) -> bool:
@@ -24932,6 +25164,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # refuses for constants, and the alias case is the same fact at the callee.
     from formal.imports import module_statements as _module_statements
     from formal.overloads import canonicalize_library
+    # Before the overloads are named apart: `is_amd_gpu` has two, and a renamed
+    # call is no longer the predicate's name.
+    statements = _with_gpu_target_branches_dropped(source_paths, statements)
     try:
         statements = canonicalize_library(source_paths, statements,
                                           module_prefixes, parse_module)
@@ -25524,7 +25759,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             output, install_name, exports, source=source_paths[0],
             module=(module_prefixes or {}).get(source_paths[0])
             or _module_prefix(source_paths[0]),
-            constants=constants)
+            constants=constants,
+            instantiation_sources=_instantiation_sources(source_paths))
         if linked:
             _record_link_deps(manifest_path, linked)
         # A library that ALSO forwards names has to say so in its manifest, on
@@ -25597,7 +25833,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # import work exists to remove, just moved later. Checking here says it
     # where the library is built, and names the symbols.
     unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
-                                        "library", dylib_exports)
+                                        "library", dylib_exports,
+                                        runtime_object=True)
     if unaccounted:
         raise FormalBuildError(
             _unaccounted_report(source_paths[0], unaccounted, "library",
@@ -25717,6 +25954,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         source=source_paths[0],
         module=(module_prefixes or {}).get(source_paths[0])
         or _module_prefix(source_paths[0]),
+        instantiation_sources=_instantiation_sources(source_paths),
         constants=constants,
         variables=library_variables,
         containers=library_containers)
