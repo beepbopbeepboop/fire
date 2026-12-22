@@ -1724,13 +1724,15 @@ def test_a_private_template_demand_forms_but_the_chain_refuses(tmpdir):
     (round 6 locus 3's walk).
 
     Build half, held as the programme: the concrete chain still
-    refuses in `fmtlib`'s own build at the generic body's bare
-    `probe_nan` call.  Measured cause, two stacked walls behind
-    this pin's refusal: (i) the consumer-struct filter in
+    refuses, at the bare `probe_nan` call.  `fmtlib` itself builds
+    now (2026-12-21: it leaves out the uninstantiated original),
+    and the clone of `_write_float` this image publishes for its own
+    `W` carries the call, which states no demand on `nanlib`.  Two
+    stacked walls: (i) the consumer-struct filter in
     `instantiation_demands` drops a demand whose type argument is
-    a consumer-declared struct (`W`), so the defining library is
-    built with no `mine` demand and compiles the generic original
-    uninstantiated; (ii) with a builtin writer (`Int`) the demand
+    a consumer-declared struct (`W`), and a consumer-image clone's
+    body is not read for template demands on the modules its
+    DEFINING module imports; (ii) with a builtin writer (`Int`) the demand
     reaches the defining library but the executable's rewritten
     call binds a mangled symbol nothing on the link line provides
     (private-template publishing).  Closing sequence: publish a
@@ -1772,9 +1774,9 @@ def test_a_private_template_demand_forms_but_the_chain_refuses(tmpdir):
             tmpdir, arch, "mm_priv_chain", fmtlib, prog, "",
             expect_ok=False, libname="fmtlib.mojo",
             extra={"nanlib.mojo": nanlib})
-        check("`probe_nan` is called" in text and "fmtlib" in text,
+        check("nothing provides, so it could not be loaded: probe_nan." in text,
               f"[{arch}] the concrete private chain no longer refuses "
-              f"in the defining build: {text.strip()[-400:]}")
+              f"at the clone's probe_nan call: {text.strip()[:600]}")
 
 
 def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
@@ -1786,9 +1788,11 @@ def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
     never names a method, so round 10's drop could not reach it.
     The generalised liveness walk names generic/existential
     methods by node shape and drops the unbound original
-    executable-only; a struct NAME spelt in a live unit (a
-    constructor, an annotation) keeps its candidate methods alive
-    for trait dispatch paths that spell no member (unit half)."""
+    executable-only.  A struct NAME spelt in a live unit (a
+    constructor, an annotation) keeps its candidate DUNDER methods
+    alive, because an operator or a subscript reaches one without
+    spelling it; `write_to` is reached only by name, since neither
+    backend performs `Writable` dispatch (unit half)."""
     import fire_compiler as FC
     from formal import monomorph as MM
     src = ("trait WriterLike:\n"
@@ -1809,16 +1813,199 @@ def test_an_unbound_existential_method_is_dropped_in_the_executable(tmpdir):
                        "    var n = NT(5)\n    print(1)\n")
     stmts = FC.Parser(FC.py_tokenize(used)).parse_module()
     _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, used)
+    check(("NT", "write_to") in dead_meth,
+          f"constructing an NT kept write_to, which only a call that "
+          f"spells it can reach: {sorted(dead_meth)}")
+    dunder = used.replace("write_to", "__contains__")
+    stmts = FC.Parser(FC.py_tokenize(dunder)).parse_module()
+    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, dunder)
+    check(("NT", "__contains__") not in dead_meth,
+          f"a struct named in a live unit lost a dunder an operator may "
+          f"reach: {sorted(dead_meth)}")
+    called = used.replace("    print(1)\n", "    print(f\"{n.write_to(n)}\")\n")
+    stmts = FC.Parser(FC.py_tokenize(called)).parse_module()
+    _dead_fn, dead_meth = MM._dead_instantiation_dependent_defs(stmts, called)
     check(("NT", "write_to") not in dead_meth,
-          f"a struct named in a live unit lost its methods: "
-          f"{sorted(dead_meth)} — trait dispatch may reach write_to "
-          f"without a member spelling")
+          f"a call inside an f-string field is not read: {sorted(dead_meth)}")
     prog = (src[src.index("trait WriterLike"):])
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_exist_dead", None, prog,
                             "def main():\n    print(1)\n")
         check(got == "1\n", f"[{arch}] printed {got!r}, expected '1\\n'")
+
+
+#: A module every importer of which was refused for `Box.write_to`: its body
+#: constructs an imported struct template from an existential, which no build
+#: without a concrete writer can instantiate (`Allocation.write_to` and
+#: `Slice.write_to` in `std`).
+UNDEMANDED_LIB = """\
+from fmtlib import Fmt
+
+trait WriterLike:
+    def write_string(mut self, s: String):
+        ...
+
+struct Box:
+    var a: Int
+    def __init__(out self, a: Int):
+        self.a = a
+    def write_to(self, mut writer: Some[WriterLike]):
+        Fmt(writer, "Box").fields(self.a)
+    def tag(self, mut writer: Some[WriterLike]) -> Int:
+        writer.write_string("tag")
+        return self.a
+    def get(self) -> Int:
+        return self.a
+
+struct Pair:
+    var a: Int
+    var b: Int
+    def add(self, x: Some[Intable]) -> Int:
+        return self.a + x
+
+def bump(x: Some[Intable]) -> Int:
+    return x + 1
+
+def plain(a: Int) -> Int:
+    return a + 1
+"""
+
+UNDEMANDED_EXTRA = {"fmtlib.mojo": """\
+struct Fmt[T: AnyType]:
+    var w: T
+    def __init__(out self, w: T, name: String):
+        self.w = w
+    def fields(self, a: Int):
+        print(a)
+"""}
+
+UNDEMANDED_WRITER = """\
+struct W(WriterLike):
+    var n: Int
+    var m: Int
+    def write_string(mut self, s: String):
+        self.n += 1
+
+"""
+
+
+def test_an_undemanded_existential_original_stays_out_of_its_library(tmpdir):
+    """2026-12-21.  A definition with an existential parameter is a template
+    by its parameter, so a library leaves its uninstantiated body out unless
+    its own concrete code reaches it or an importer demands it, and an
+    importer that calls neither `write_to` builds and runs.  The demand half
+    is held by the same library: a concrete witness clones the method into
+    the program, and a call whose argument names no type (`bump(3)`, an
+    f-string field, a renamed import, the lifted `Pair_add(p, 7)`) binds the
+    original, which the library
+    then carries."""
+    uses = ("from boxlib import Box, plain\n\ndef main():\n"
+            "    var b = Box(4)\n    print(b.get())\n    print(plain(1))\n")
+    uses_py = "def main():\n    print(4)\n    print(2)\n"
+    calls = ("from boxlib import Box, Pair, WriterLike, bump, bump as up\n\n"
+             + UNDEMANDED_WRITER +
+             "def main():\n"
+             "    var b = Box(4)\n"
+             "    var w = W(10, 0)\n"
+             "    print(b.tag(w))\n"
+             "    var n: Int = w.n\n"
+             "    print(n)\n"
+             "    var k: Int = 6\n"
+             "    print(bump(k))\n"
+             "    print(bump(3))\n"
+             "    print(up(4))\n"
+             "    print(f\"v{bump(8)}\")\n"
+             "    var p = Pair()\n"
+             "    p.a = 4\n"
+             "    p.b = 5\n"
+             "    print(Pair_add(p, 7))\n")
+    calls_py = ("def main():\n    print(4)\n    print(11)\n    print(7)\n"
+                "    print(4)\n    print(5)\n    print('v9')\n"
+                "    print(11)\n")
+    for arch in ARCHES:
+        for tag, prog, ref in (("uses", uses, uses_py),
+                               ("calls", calls, calls_py)):
+            fresh_cas()
+            run_pair_case(tmpdir, arch, f"mm_undemanded_{tag}",
+                          UNDEMANDED_LIB, prog, ref, extra=UNDEMANDED_EXTRA,
+                          libname="boxlib.mojo")
+
+
+def test_a_demanded_original_that_cannot_compile_is_still_refused(tmpdir):
+    """The other half of the rule above: a method left out of a library is
+    never missing from a program that uses it.  A call through the program's
+    own existential names no witness, so it demands the original, and the
+    library's build refuses at the construct in that body.  Formatting a
+    one-field struct that declares `write_to` is refused as well: its value is
+    the field's word, so `print(b)` would have printed `4`."""
+    forward = ("from boxlib import Box, WriterLike\n\n" + UNDEMANDED_WRITER +
+               "def show(b: Box, mut w: Some[WriterLike]):\n"
+               "    b.write_to(w)\n\n"
+               "def main():\n"
+               "    var b = Box(4)\n    var w = W(10, 0)\n"
+               "    show(b, w)\n    print(w.n)\n")
+    formats = ("from boxlib import Box\n\ndef main():\n"
+               "    var b = Box(4)\n    print({})\n")
+    for arch in ARCHES:
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_undemanded_forward",
+                             UNDEMANDED_LIB, forward, "", expect_ok=False,
+                             extra=UNDEMANDED_EXTRA, libname="boxlib.mojo")
+        check("Box.write_to: `Fmt` is called" in text,
+              f"[{arch}] the demanded original does not refuse by name: "
+              f"{text.strip()[:600]}")
+        for tag, arg in (("name", "b"), ("call", "Box(4)"),
+                         ("fstring", "f\"v{b}\"")):
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_undemanded_{tag}",
+                                 UNDEMANDED_LIB, formats.format(arg), "",
+                                 expect_ok=False, extra=UNDEMANDED_EXTRA,
+                                 libname="boxlib.mojo")
+            check("Box declares `write_to`" in text,
+                  f"[{arch}/{tag}] formatting a Box did not refuse: "
+                  f"{text.strip()[:600]}")
+
+
+def test_an_unbound_scalar_parameter_makes_a_template(tmpdir):
+    """`def ceil2(val: Scalar)` leaves `Scalar`'s dtype for the call to
+    supply, so it is a template with no bracket written, and its body's bare
+    call to one (`std/bit/bit.mojo`'s `log2_ceil` over `log2_floor` over
+    `is_negative`) has no type to infer from.  A library carries neither
+    uninstantiated body; a declared argument type instantiates the bracket
+    template through both modules; and a call to `ceil2` itself demands its
+    original, which refuses at the call it cannot infer."""
+    lib = ("from masklib import is_neg\n\n"
+           "def floor2[dtype: DType, width: Int, //]"
+           "(val: SIMD[dtype, width]) -> Int:\n"
+           "    return 10 + is_neg(val)\n\n"
+           "def ceil2(val: Scalar) -> Int:\n"
+           "    return floor2(val) + 1\n\n"
+           "def plain(a: Int) -> Int:\n"
+           "    return a + 1\n")
+    extra = {"masklib.mojo": "def is_neg[dtype: DType, //]"
+                             "(value: SIMD[dtype, _]) -> Int:\n    return 1\n"}
+    prog = ("from bitlib import floor2, plain\n\ndef main():\n"
+            "    var x: Int32 = 5\n"
+            "    print(floor2(x))\n    print(plain(3))\n")
+    unused = ("from bitlib import plain\n\ndef main():\n"
+              "    print(plain(3))\n")
+    demanded = prog.replace("floor2", "ceil2")
+    for arch in ARCHES:
+        for tag, text, ref in (
+                ("unused", unused, "def main():\n    print(4)\n"),
+                ("inferred", prog,
+                 "def main():\n    print(11)\n    print(4)\n")):
+            fresh_cas()
+            run_pair_case(tmpdir, arch, f"mm_unbound_{tag}", lib, text, ref,
+                          extra=extra, libname="bitlib.mojo")
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_unbound_demanded", lib,
+                             demanded, "", expect_ok=False, extra=extra,
+                             libname="bitlib.mojo")
+        check("floor2: `is_neg` is called" in text,
+              f"[{arch}] the demanded original does not refuse by name: "
+              f"{text.strip()[:600]}")
 
 
 def test_an_unbound_generic_method_is_dropped_in_the_executable(tmpdir):
@@ -7588,6 +7775,12 @@ TESTS = [
      test_a_private_template_demand_forms_but_the_chain_refuses),
     ("unbound existential method dropped (step-22-c r11 locus B)",
      test_an_unbound_existential_method_is_dropped_in_the_executable),
+    ("an undemanded existential original stays out of its library",
+     test_an_undemanded_existential_original_stays_out_of_its_library),
+    ("a demanded original that cannot compile is still refused",
+     test_a_demanded_original_that_cannot_compile_is_still_refused),
+    ("an unbound Scalar parameter makes a template",
+     test_an_unbound_scalar_parameter_makes_a_template),
     ("unbound generic method dropped (step-22-c r11 locus C)",
      test_an_unbound_generic_method_is_dropped_in_the_executable),
     ("existential-witness demands and instantiation (step-22-c locus 5)",

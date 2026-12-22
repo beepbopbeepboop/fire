@@ -991,6 +991,33 @@ FRAME_VARIADIC_BUILTIN_CALLS = {
 }
 
 
+#: The builtins that turn a value into TEXT, so the ones that owe a struct's
+#: own `write_to`/`write_repr_to` a call.
+FORMATTING_BUILTIN_CALLS = FRAME_VARIADIC_BUILTIN_CALLS | {
+    "String", "str", "repr"}
+
+
+def one_word_formatting_refusal(callee: str, structs) -> str | None:
+    """Why `callee` cannot format a one-field struct of `structs`, or None
+    when no candidate declares `write_to`/`write_repr_to`."""
+    for st in structs or ():
+        declared = {getattr(m, "name", None)
+                    for m in (getattr(st, "methods", None) or [])}
+        declared |= getattr(st, "_undemanded_methods", frozenset())
+        for name in ("write_to", "write_repr_to"):
+            if name in declared:
+                return (
+                    f"a {st.name} value is passed to {callee}, and "
+                    f"{st.name} declares `{name}`, which is what decides "
+                    f"its text. This path does not dispatch `Writable` "
+                    f"methods, and a struct of one field is represented as "
+                    f"that field's word, so {callee} would format the FIELD "
+                    f"and never call `{name}`. Read the field out if the "
+                    f"field is what is meant (`x.field`), or call "
+                    f"`{name}` with a writer")
+    return None
+
+
 def frame_receiver_escape_refusal(callee: str, struct_names,
                                   imported_from: str = None,
                                   comptime_param_of: str = None,

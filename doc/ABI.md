@@ -716,6 +716,25 @@ mode in each case is a program that builds and computes the wrong answer:
 * **A template is never exported under its base name.** One trie entry cannot be
   two instantiations.
 
+**A template need not be written with a bracket list** (2026-12-21). A
+parameter annotated `Some[Writer]`, or with a parametric type left unbound
+(`Scalar`, `SIMD`, `SIMD[dtype, _]`), leaves a type for the CALL to supply, so
+its function or method is a template too. A module library leaves out the
+uninstantiated original of a function or non-dunder method that is a template,
+in either spelling, unless the library's own concrete code reaches it. What an
+importer gets depends on its call:
+
+* a call with a concrete witness publishes the instantiation in the importer's
+  own image, since the witness may be the importer's own type;
+* a call that states none (`g(3)`, or a forwarder whose own parameter is an
+  existential) demands the ORIGINAL (`formal/monomorph.py::original_demands`).
+  That demand is part of the library's identity like any other, and the
+  library then compiles the body, which either works or refuses naming the
+  construct in it.
+
+A method left out is therefore never silently missing from a program that calls
+it: the call is what brings the body, or its refusal, back.
+
 The mangling is `monomorphize.mangle`, and `Pair[Int]` is `Pair_1_T_3_Int` — not
 `Pair_Int`, and the difference is load-bearing: `mangle` is INJECTIVE, each
 argument emitted as `{len(name)}_{name}_{len(value)}_{value}` under the base
