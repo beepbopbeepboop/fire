@@ -2495,6 +2495,68 @@ def test_a_relative_import_binds_through_its_own_module(tmpdir, _):
                      "    return 0\n"}, "20011001")
 
 
+def test_the_closest_overload_is_taken_when_none_is_exact(tmpdir, _):
+    """`std/builtin/format_int.mojo`'s and `std/python/bindings.mojo`'s calls.
+
+    A string literal is not exactly a `StringSlice`, but both candidates take it
+    alike, so the other argument decides. And an `Int8` is a `Scalar` that is
+    not a bool one."""
+    _overload_case(tmpdir, {
+        "lib.mojo": """\
+struct A:
+    var pad: Int
+    var src: Int
+
+def arity(n: Int, a: A, name: StringSlice) -> Int:
+    return n + a.src
+
+def arity(n: Int, count: Int, name: StringSlice) -> Int:
+    return n + count + 1000
+
+def digits(num: Scalar) -> Int:
+    return 7
+
+def digits(b: Scalar[.bool]) -> Int:
+    var k: Int8 = 5
+    return digits(k) + 10
+
+def digits[T: Copyable](num: T) -> Int:
+    return 99
+
+def inner(a: A) -> Int:
+    return arity(1, a, "x") + arity(1, len("abc"), "x")
+""",
+        "prog.mojo": """\
+from lib import A, arity, digits, inner
+
+def main() -> Int:
+    var a = A(5, 40)
+    var u: UInt8 = 3
+    printf("%d %d %d %d", arity(2, a, "x"), arity(2, 3, "x"), inner(a),
+           digits(u))
+    return 0
+"""}, "42 1005 1045 7")
+
+
+def test_an_uncalled_overloaded_name_asks_for_no_library(tmpdir, _):
+    """`from std.os import abort`, and no call that means the concrete `abort()`.
+
+    The library here cannot be built at all, so a program that builds is one
+    that did not ask for it. `beside` calls the concrete overload and must."""
+    lib = ("def f() -> Int:\n    return 1\n\n"
+           "def f[T: Copyable](x: T) -> Int:\n    return 2\n\n"
+           "def broken() -> Int:\n    return nowhere(3)\n")
+    prog = "from lib import f\n\ndef main() -> Int:\n    return {}\n"
+    root = os.path.join(tmpdir, "uncalled")
+    fresh_cas()
+    write_tree(root, {"lib.mojo": lib, "prog.mojo": prog.format("7"),
+                      "beside.mojo": prog.format("f()")})
+    _result, out = build(root, "prog.aout")
+    check(run(out)[0] == 7, "the program did not return 7")
+    result, _out = build(root, "beside.aout", expect_ok=False)
+    refuses(result, "nowhere")
+
+
 #: (what is wrong with the call, library, program, words of the refusal)
 OVERLOAD_REFUSALS = [
     ("an argument of undeclared type fits several overloads", OVERLOAD_LIB,
@@ -2555,6 +2617,10 @@ TESTS = [
      test_an_overload_is_reached_by_a_dotted_or_reexported_name),
     ("a concrete overload beside a template of its name",
      test_a_concrete_overload_beside_a_template),
+    ("the closest overload is taken when none is exact",
+     test_the_closest_overload_is_taken_when_none_is_exact),
+    ("an uncalled overloaded name asks for no library",
+     test_an_uncalled_overloaded_name_asks_for_no_library),
     ("two modules overload one name",
      test_two_modules_overload_one_name),
     ("a relative import binds through its own module",

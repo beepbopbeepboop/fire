@@ -4396,10 +4396,15 @@ def library_free_edges(importer_path: str, stmts: list,
     import they are one name, and for `f as g` the boundary symbol is `f`'s.
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
-    from formal.overloads import boundary_overloaded_names
+    from formal import model as M                   # lazy — cycle
+    from formal.overloads import OVERLOAD_WHY, boundary_overloaded_names
     root = project_root or importer_path
     defined = _defined_names(stmts)
     edges: dict = {}
+    undecided = {c.func.name for c in M.iter_nodes(stmts)
+                 if isinstance(c, F.CallExpr)
+                 and isinstance(c.func, F.IdentExpr)
+                 and getattr(c.func, OVERLOAD_WHY, None)}
     declared_in: dict = {}      # (re-exporting path, name) -> (path, name there)
     for st, in_function in _edge_import_statements(stmts):
         if isinstance(st, F.ImportStmt):
@@ -4463,11 +4468,16 @@ def library_free_edges(importer_path: str, stmts: list,
     for key, (bound, keep) in edges.items():
         if keep or (demands or {}).get(key):
             continue
-        # …less the overloaded names with a concrete overload: `f` beside
-        # `f[T]` is a template and a boundary symbol at once.
-        templates = set(MM.demandable_template_names(
-            module_source_text(key))) - boundary_overloaded_names(key)
         bindings = sorted(set(bound))
+        # `f` beside `f[T]` is a template and a boundary symbol at once, and it
+        # is the CALL that says which: one that selects the concrete overload
+        # has added an import of that overload's own name to `stmts`
+        # (`formal/overloads.py`), which is no template and keeps the library.
+        # So `f` itself is a symbol here only for a call that selected nothing,
+        # whose refusal the library's own declarations word better.
+        templates = set(MM.demandable_template_names(module_source_text(key)))
+        if any(b in undecided for b, _n, _s in bindings):
+            templates -= boundary_overloaded_names(key)
         # A package edge whose every name is DECLARED elsewhere as such a
         # `comptime` binds nothing through the package either.
         valueless = comptime_names_without_a_value(key)
@@ -5842,13 +5852,16 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     from formal.build import (compile_formal_dylib, default_format,
                               FormalBuildError)
     from formal.arm64_codegen import CodegenError
+    from formal.overloads import canonical_statements
 
     # This module's own identity, which is also what a RELATIVE import of
     # its own is resolved against. Computed before the recursion so each
     # level qualifies the next (see the `_parent` note at the output name).
     module_identity = _module_identity(module_name, _parent)
 
-    stmts = module_statements(source_path)
+    # With the imports its calls to overloaded functions need: each names the
+    # module that declares the overload, which is a dependency like any other.
+    stmts = canonical_statements(source_path)
     if not stmts and os.path.isfile(source_path):
         # `module_statements` swallows a parse failure the way it swallows an
         # unreadable file, because its other callers have a better message for

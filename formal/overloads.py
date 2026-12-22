@@ -20,9 +20,10 @@ rewritten callee cannot disagree:
     ordinary function.
 
 **The selection is exact or it is not made** (`_Resolver.select`). An overload is
-chosen when every argument's type is known and equals that overload's parameter
-type, or when the call's shape (argument count, keywords, literal kinds) fits no
-other overload. Anything else leaves the callee spelled as the source spelled
+chosen when the call's shape (argument count, keywords, literal kinds) fits no
+other, or when it is the closest: on every argument it is declared like each
+other candidate or matches the argument's known type exactly where that one does
+not (`_closer`). Anything else leaves the callee spelled as the source spelled
 it and records why (`OVERLOAD_WHY`), and since no library publishes the bare name
 of an overloaded function the call is then refused rather than bound to a
 neighbour.
@@ -112,22 +113,24 @@ _CANONICAL: dict = {}
 
 
 def canonical_statements(path: str) -> list:
-    """`module_statements(path)` with the module's concrete overloads under
-    their own names, for a reader that looks a declaration up BY name.
+    """`module_statements(path)` with overload selection done: the module's
+    concrete overloads under their own names, its calls naming the overload
+    they select, and an import for each one that is another module's.
 
-    The same list when the module overloads nothing. Otherwise a copy, since
-    the memoised parse is shared with every reader in the process."""
+    The same list when no overload is involved. Otherwise a copy, since the
+    memoised parse is shared with every reader in the process."""
     from formal import imports as I               # lazy — cycle
     stmts = I.module_statements(path)
-    rows = rows_for(path)
-    if not rows.names:
-        return stmts
     key = (os.path.abspath(path), I.module_statements_digest(path))
     hit = _CANONICAL.get(key)
     if hit is None:
-        hit = copy.deepcopy(stmts)
-        _rename_definitions(hit, rows)
-        _Resolver(path, own=rows).rewrite(hit, [])
+        rows = rows_for(path)
+        resolver = _Resolver(path, own=rows)
+        hit = stmts
+        if rows.names or resolver.imported:
+            hit = copy.deepcopy(stmts)
+            _rename_definitions(hit, rows)
+            resolver.rewrite(hit, hit)
         _CANONICAL[key] = hit
     return hit
 
@@ -393,11 +396,16 @@ class _Resolver:
             if id(expr) in self._returns:
                 return self._returns[id(expr)]
             callee = expr.func
+            if isinstance(callee, F.SubscriptExpr):
+                return self._cast_type(callee, scope)
             if not isinstance(callee, F.IdentExpr) or scope.binds(callee.name):
                 return _UNKNOWN
             name = callee.name
             if _family(name) == "number" or name == "String":
                 return _Type(name, self.path)
+            if name == "len" and name not in self.functions \
+                    and name not in self._bindings:
+                return _Type("Int", self.path)      # every `len` returns it
             if self._nominal(name, self.path):
                 # A constructor of a struct with no bracket parameters. One
                 # with them has a type the bare name does not spell.
@@ -422,6 +430,19 @@ class _Resolver:
                 if expr.op in ("+", "-", "*", "&", "|", "^"):
                     return left
         return _UNKNOWN
+
+    def _cast_type(self, callee, scope):
+        """`x.cast[.int8]()` on a scalar is a scalar of the dtype it names."""
+        if not isinstance(callee.obj, F.MemberExpr) \
+                or callee.obj.member != "cast":
+            return _UNKNOWN
+        value = self.type_of(callee.obj.obj, scope)
+        if value is None or not _normal(value.text).startswith("Scalar["):
+            return _UNKNOWN
+        index = callee.index
+        dtype = f"DType.{index.path}" if isinstance(index, F.DottedLiteral) \
+            else _chain(index)
+        return _Type(f"Scalar[{dtype}]", self.path) if dtype else _UNKNOWN
 
     def _field_type(self, expr, scope):
         """The declared type of `value.field`. A parametric struct's field is
@@ -508,36 +529,30 @@ class _Resolver:
                for a in (call.args or [])):
             return None, ("the call spreads its arguments, so how many it "
                           "passes is not in the source")
-        fits, exact, by_literal = [], [], []
+        fits = []
         for fn in defs:
             pairs = self._bind_arguments(fn, call)
             if pairs is None or not self._parameters_inferable(fn):
                 continue
-            matches = [self._match(arg, _Type(ann, path), scope)
-                       for arg, ann in pairs]
-            if "never" in matches:
-                continue
-            fits.append(fn)
-            if is_concrete(fn) and "maybe" not in matches:
-                (by_literal if "literal" in matches else exact).append(fn)
+            matches = {id(arg): (self._match(arg, _Type(ann, path), scope),
+                                 _normal(ann)) for arg, ann in pairs}
+            if "never" not in [how for how, _t in matches.values()]:
+                fits.append((fn, matches))
         # Of two overloads that take the arguments alike, the one without a
         # `*rest` is the closer (the manual's second overload-resolution rule).
-        fits = [fn for fn in fits if not any(
-            other is not fn and not _is_variadic(other)
-            and self._takes_alike(fn, other, call) for other in fits)]
+        fits = [(fn, m) for fn, m in fits if not (_is_variadic(fn) and any(
+            not _is_variadic(other) and _types(m) == _types(o)
+            for other, o in fits))]
         if not fits:
             return None, "no overload takes the arguments this call passes"
-        concrete = [fn for fn in fits if is_concrete(fn)]
-        if not concrete:
+        if not any(is_concrete(fn) for fn, _m in fits):
             return None, None
-        if len(fits) == 1:
-            return fits[0], None
-        if len(exact) == 1:
-            return exact[0], None
-        # A literal converts to its parameter's type and a template takes it as
-        # it stands, so which of the two is closer is not decided here.
-        if not exact and len(by_literal) == 1 and len(concrete) == len(fits):
-            return by_literal[0], None
+        best = [fn for fn, m in fits if is_concrete(fn) and all(
+            other is fn or _closer(m, o, is_concrete(other))
+            for other, o in fits)]
+        if len(best) == 1:
+            return best[0], None
+        fits = [fn for fn, _m in fits]
         return None, (
             f"{len(fits)} overloads fit this call and the types of its "
             f"arguments do not single one out ("
@@ -562,6 +577,8 @@ class _Resolver:
             return "equal" if _strip(known.text) == want else "never"
         if {_family(known.text), _family(want)} == {"number", "string"}:
             return "never"
+        if want == "Scalar" and _normal(known.text).startswith("Scalar["):
+            return "equal"
         # `Ptr[...]` and `Span[_]` leave every parameter unbound, so any `Ptr`
         # is one.
         open_head = re.match(r"^(\w+)\[(?:\.\.\.|_)\]$", want)
@@ -572,17 +589,6 @@ class _Resolver:
         if not self._same_type(known, param):
             return "maybe"
         return "literal" if literal in _LITERALS else "equal"
-
-    def _takes_alike(self, variadic, fixed, call) -> bool:
-        """`variadic` has a `*rest`, `fixed` has not, and every argument of
-        `call` meets the same declared type in both."""
-        if not _is_variadic(variadic):
-            return False
-        a = self._bind_arguments(variadic, call)
-        b = self._bind_arguments(fixed, call)
-        return a is not None and b is not None and \
-            {id(x): _normal(t) for x, t in a} == \
-            {id(x): _normal(t) for x, t in b}
 
     # ── the walk ──
 
@@ -761,6 +767,31 @@ class _Resolver:
             module = I.imported_module_bindings(self.stmts).get(module, module)
         return I._reexport_defining_module(
             module, name, _from_path=self.path) or module
+
+
+def _types(matches) -> dict:
+    return {arg: text for arg, (_how, text) in matches.items()}
+
+
+def _closer(a, b, b_concrete) -> bool:
+    """The overload matched as `a` is a better fit than the one matched as `b`:
+    no worse on any argument and better on one.
+
+    Two parameters declared alike are a tie whatever the argument is, known or
+    not. Otherwise an exact type beats anything short of one. A literal at the
+    type it materializes to beats only another CONCRETE overload: it converts to
+    its parameter's type and a template takes it as it stands, so which of those
+    is closer is not decided here."""
+    better = False
+    for arg, (how, text) in a.items():
+        other_how, other_text = b.get(arg, ("", ""))
+        if text == other_text:
+            continue
+        if how == other_how or other_how == "equal" or not (
+                how == "equal" or (how == "literal" and b_concrete)):
+            return False
+        better = True
+    return better
 
 
 def _is_variadic(fn) -> bool:

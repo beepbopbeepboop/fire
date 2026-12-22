@@ -426,10 +426,11 @@ table above.
     the ABI symbol above. The bare name is never a row, so a call that selects
     no overload binds nothing. Library and importer compute the name with one
     function over the defining module's source (`reflect.overload_rows`).
-  - **Selection** (`formal/overloads.py`): a call binds an overload when every
-    argument's type is known and equals that overload's parameter type, or when
-    its argument count, keywords and literal kinds fit no other. Any other call
-    is refused.
+  - **Selection** (`formal/overloads.py`): a call binds an overload when its
+    argument count, keywords and literal kinds fit no other, or when on every
+    argument that overload is declared like each other candidate or matches the
+    argument's known type exactly where that one does not. Any other call is
+    refused.
 - **Struct method** `Struct.method(self, args…)` →
   `R Struct_method (Struct *self, args…);` (self first, by pointer), plus the
   same overload-hash suffix as above when the method is overloaded within its
