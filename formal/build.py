@@ -46,6 +46,7 @@ from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
 from formal import optional_cells as OC
+from formal.named_results import lower_named_results
 
 
 class FormalBuildError(Exception):
@@ -254,6 +255,7 @@ def _signature_identity(path: str) -> str:
 def parse_module(source: str, filename: str = "<input>") -> list:
     from fire_compiler import py_tokenize_named, Parser
     stmts = Parser(py_tokenize_named(source, filename)).with_filename(filename).parse_module()
+    lower_named_results(stmts)
     # One census of what this unit writes into a field, attached to every struct
     # it declares. It is what lets formal.model tell a class-level CONSTANT from
     # per-instance state (see the rule above struct_class_constants), and it has
@@ -4922,7 +4924,7 @@ def _returned_struct_declarations(stmts: list, link: tuple,
     """
     from formal.imports import (_attach_declared_census, module_statements,
                                 module_struct_defs)
-    manifests, aliases = link
+    manifests, aliases = link or ((), {})
     tables = M.dylib_export_tables(dylib_export_lists(manifests))
     have, out = set(have), []
     for node in M.iter_nodes(stmts):
@@ -16149,6 +16151,57 @@ def _lower_dialect_allocations(functions: list) -> int:
     return done
 
 
+def _declare_pointer_locals(functions: list, link: tuple) -> None:
+    """Write out the type of a `var` whose initializer is a nullable pointer, or
+    the pointer unwrapped from one.
+
+    `p.value()` is the pointer itself for an `Optional[Pointer[T]]` and the
+    first element for a `Pointer[T]`, and `q[i]` is a load whose width `T`
+    states, so both readers want a declared type (`model.nullable_pointer_unwrap`,
+    `model.pointer_pointee`). An unannotated `var` has its initializer's, which
+    is what the called function declares, in this unit or in a library."""
+    returned: dict = {}
+    for fn in functions:
+        returned.setdefault(fn.name, set()).add(fn.return_type)
+    manifests, aliases = link or ((), {})
+    tables = M.dylib_export_tables(dylib_export_lists(manifests))
+    declarations = _external_declarations(manifests)
+
+    def type_of(node, names):
+        if isinstance(node, F.IdentExpr):
+            texts = names.get(node.name) or ()
+            return next(iter(texts)) if len(texts) == 1 else None
+        if not isinstance(node, F.CallExpr):
+            return None
+        func = node.func
+        if isinstance(func, F.MemberExpr) and not node.args \
+                and func.member in ("value", "unsafe_value"):
+            return M.nullable_pointer_payload(type_of(func.obj, names))
+        callee = M.call_callee_name(func)
+        if not callee or callee in names:
+            return None
+        if callee in returned:
+            return type_of(F.IdentExpr(callee), returned)
+        entry = M.dylib_callee_export(*tables, aliases, callee)
+        return getattr(declarations.get((entry or {}).get("symbol")),
+                       "return_type", None)
+
+    for fn in functions:
+        names: dict = {}
+        for name, ann, *_ in fn.params or ():
+            names.setdefault(name, set()).add(ann)
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if not isinstance(node, F.VarDecl):
+                continue
+            if not node.type_ann:
+                text = type_of(node.value, names)
+                unwrapped = isinstance(node.value, F.CallExpr) and isinstance(
+                    node.value.func, F.MemberExpr)
+                if text and (unwrapped or M.is_nullable_pointer_type(text)):
+                    node.type_ann = text
+            names.setdefault(node.name, set()).add(node.type_ann)
+
+
 def _index_operand(node, ctx: dict):
     """The word `x.__mlir_index__()` denotes: `x`, for an `x` declared `Int`.
 
@@ -21132,6 +21185,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # that it cannot establish one.
     _lower_dialect_casts(functions, structs_by_name)
     _lower_dialect_allocations(functions)
+    _declare_pointer_locals(functions, link)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
