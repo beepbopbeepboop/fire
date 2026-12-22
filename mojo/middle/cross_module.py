@@ -745,6 +745,7 @@ def type_module(stmts, path) -> None:
 def _type_function(fn, row) -> None:
     if not row:
         return
+    import mojo.middle.exprtypes as _ex
     params = []
     for p in fn.params:
         if p[0] in row['params'] and not p[1]:
@@ -754,6 +755,7 @@ def _type_function(fn, row) -> None:
     fn.params = params
     if row['ret'] and not fn.return_type:
         fn.return_type = row['ret']
+    _ex._walk_ast_invalidate(fn)
 
 
 def _type_stores(body, fields: dict) -> None:
@@ -767,6 +769,7 @@ def _type_stores(body, fields: dict) -> None:
                 and isinstance(n.target.obj, N.IdentExpr) and _name(n.target.obj.name) == 'self'
                 and _name(n.target.member) in fields and not n.type_ann):
             n.type_ann = fields[_name(n.target.member)]
+            _ex._walk_ast_invalidate(n)
 
 
 _SLOT_CTYPES = {'float': 'double', 'list': 'MojoList *', 'tuple': 'MojoList *',
