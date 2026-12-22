@@ -133,6 +133,60 @@ ROWS = [
      ("value",)),
     ("int_expr", in_main('a = 6', 'b = 7', 'print(a * b)'), ("value",)),
 
+    # `and`/`or` yield an OPERAND, so the text is that operand's: a string
+    # printed as its address, and a bool as 0/1.
+    ("and_or_of_strings", in_main('s = ""', 't = "ab"',
+                                  'print(s or "dflt", t and "x", t or s)'),
+     ("value",)),
+    # Text built by a function that declares nothing is still text.
+    ("concat_returned_undeclared",
+     'def label(p):\n    return "[" + p + "]"\n\n\ndef join(parts):\n'
+     '    out = ""\n    for p in parts:\n        out = out + p\n    return out\n'
+     '\n\ndef main():\n    print(label("ann"), join(["a", "b"]))\n\n\nmain()\n',
+     ("value",)),
+    ("value_or_none_refused",
+     "def f(n):\n    if n > 3:\n        return n\n    return None\n\n\n"
+     "def main():\n    print(f(1))\n\n\nmain()\n",
+     ("refuse", "returns None on one path and a value on another")),
+    # The buffer holds both operands: `strdup` of the left had no room for the
+    # right, and the second concatenation wrote over the first one's bytes.
+    ("concat_results_do_not_overlap",
+     in_main('a = "x"', 'b = a + "0123456789012345678901234567890123456789"',
+             'c = a + "abcdefghijabcdefghijabcdefghijabcdefghij"',
+             'd = a + "ABCDEFGHIJABCDEFGHIJABCDEFGHIJABCDEFGHIJ"',
+             'print(b, c, d)'), ("value",)),
+    # A chain compares text by its characters, as a single comparison does.
+    ("compare_chain_of_strings",
+     in_main('a = "a"', 'b = "a" + ""', 'c = "b"',
+             'print(a == b == "a", a == b == c, a != c != a, 1 < 2 < 3)'),
+     ("value",)),
+    ("compare_chain_of_lists_refused",
+     in_main('a = [1, 2]', 'print(a == [1, 2] == [1, 2])'),
+     ("refuse", "ADDRESS")),
+    # A nested chain tests each operand by its own kind, and evaluates it once.
+    ("and_or_nested", in_main('s = ""', 't = "ab"', 'z = 0.0', 'x = 2.5',
+                              'print((s and t) or "z", (s or t) and "y")',
+                              'print((z or x) and 1.5, -z or 3.5)'),
+     ("value",)),
+    ("and_or_evaluates_once",
+     'def tick(s):\n    print("tick")\n    return s\n\n\ndef main():\n'
+     '    a = tick("") or tick("b")\n    print(a)\n    xs = [1, 2]\n'
+     '    for y in xs or [3]:\n        print(y)\n\n\nmain()\n', ("value",)),
+    ("and_or_of_ints", in_main('a = 0', 'b = 5', 'print(a or b, b and a)'),
+     ("value",)),
+    ("and_or_of_bools", in_main('a = 1', 'c = a > 0 and a < 9',
+                                'print(c, a > 3 or a > 2)'), ("value",)),
+    ("and_of_a_bool_and_an_int_refused", in_main('a = 1', 'print(a > 3 and 5)'),
+     ("refuse", "one of them is a bool and another is not")),
+    # A bool a function returns without declaring it. One that can fall off its
+    # end returns None as well, and is not claimed to be a bool.
+    ("bool_returned_undeclared",
+     "def small(n):\n    return n < 10\n\n\ndef flag(n):\n    if n > 3:\n"
+     "        return True\n    return False\n\n\ndef both(n):\n"
+     "    return small(n) and flag(n)\n\n\ndef main():\n"
+     "    x = flag(5)\n    print(small(3), flag(1), both(5), x)\n\n\nmain()\n",
+     ("value",)),
+
     # ── float: CPython's spelling is the SHORTEST decimal that round-trips,
     #    which is not a libc conversion, so the emitter computes it ─────────
     # The three rows that were the REFUSAL census for this shape, now that the

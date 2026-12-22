@@ -4361,6 +4361,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_truthy_word(expr.right)
             self.asm.label(join)
             return
+        self._refuse_untestable(expr)
+        self._emit_expr(expr)
+        self._emit_truthiness_of_value(expr, reg)
+
+    def _refuse_untestable(self, expr) -> None:
+        """Refuse a value whose truth its word does not hold."""
         # A Template `.conversion`'s TEXT has no truthiness to test: the
         # no-conversion case is falsy in CPython (`None`) and its spelling
         # `"None"` is a four-character string, so the strlen lowering below
@@ -4373,6 +4379,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if self._is_template_conversion_value(expr):
             raise CodegenError(M.template_conversion_refusal(
                 expr, "tested for truthiness"))
+
+    def _emit_truthiness_of_value(self, expr, reg: Reg = Reg.RAX) -> None:
+        """Turn `expr`'s value, in RAX, into the word `_emit_truthy_word` wants."""
         # An `Optional` is the FOURTH lowering, asked before the kind table
         # because the kind cannot carry it: an `Optional[Bool]` is INT_KIND and
         # `TRUTHY_NONZERO` would call `Some(False)` falsy and a `None` whose
@@ -4387,7 +4396,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             niche, why = M.optional_none_word(payload, self._structs)
             if niche is None:
                 raise CodegenError(why)
-            self._emit_expr(expr)
             self._emit_mov_imm(Reg.R11, niche)
             self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R11))
             self._emit_setcc_bool(reg, "setne")
@@ -4402,7 +4410,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # has nonzero bits AND is truthy, so only a negation can see the
             # difference.  The zero is `XORPD %xmm0, %xmm0`, which is zero for
             # EVERY incoming pattern rather than a load.
-            self._emit_expr(expr)
             self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
             # The ZERO goes in XMM1 and the VALUE stays in XMM0.  Zeroing
             # XMM0 instead — which is the shorter-looking line — destroys the
@@ -4423,7 +4430,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             if reg is not Reg.RAX:
                 self.asm.emit(encode_mov_r64_r64(reg, Reg.RAX))
             return
-        self._emit_expr(expr)
         if reg is not Reg.RAX:
             self.asm.emit(encode_mov_r64_r64(reg, Reg.RAX))
         if how == M.TRUTHY_FROM_STRLEN:
@@ -4431,6 +4437,53 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
         elif how == M.TRUTHY_FROM_BLOB_FIELD:
             self.asm.emit(encode_mov_r64_rm64(reg, reg, 0))
+
+    def _is_its_own_truthiness(self, expr) -> bool:
+        """Whether testing `expr` for truth leaves its VALUE in the register.
+
+        False for a string (tested by `strlen`), a blob (by its count), a
+        double and an `Optional`. A chain is its leaves, because one of them is
+        what it evaluates to."""
+        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
+            return (self._is_its_own_truthiness(expr.left)
+                    and self._is_its_own_truthiness(expr.right))
+        return (M.optional_payload_annotation(
+                    self._optional_receiver_annotation(expr)) is None
+                and M.truthy_lowering(self._expr_str_kind(expr), expr)
+                == M.TRUTHY_NONZERO)
+
+    def _emit_deciding_operand(self, expr, stop: bool, done: str) -> None:
+        """Leave `expr`'s value in RAX and go to `done` when its truth is `stop`.
+
+        Falls through otherwise, with the value no longer needed. `and`/`or`
+        yield an OPERAND, and for a string the word that says whether it is
+        empty is its length: `s or "dflt"` left that length as the result, and
+        printing it as text read address 2. So the operand is kept across its
+        own test, and each leaf of a chain is tested by its own kind."""
+        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
+            decides = expr.op == "or"
+            if decides == stop:
+                self._emit_deciding_operand(expr.left, stop, done)
+                self._emit_deciding_operand(expr.right, stop, done)
+                return
+            self._if_counter += 1
+            go_on = f"{self.func_name}_do{self._if_counter}_n"
+            self._emit_deciding_operand(expr.left, decides, go_on)
+            self._emit_deciding_operand(expr.right, stop, done)
+            self.asm.label(go_on)
+            return
+        self._refuse_untestable(expr)
+        self._emit_expr(expr)
+        tested = Reg.RAX
+        if not self._is_its_own_truthiness(expr):
+            tested = Reg.R11
+            self._push_slot(Reg.RAX)
+            self._emit_truthiness_of_value(expr)
+            self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
+            self._pop_slot(Reg.RAX)
+        self.asm.emit(encode_test_r64_r64(tested, tested))
+        self._record_cond_branch()
+        self._emit_jcc(COND_NE if stop else COND_E, done)
 
     def _emit_branch_if_false(self, label: str) -> None:
         """Jump to `label` when RAX is zero (the condition is falsy)."""
@@ -6028,6 +6081,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             is_signed=lambda a: cmp_signed(self._ttype(a)),
             is_bool=self._print_operand_is_bool,
             is_none=self._vkinds.is_none_value,
+            maybe_none=self._print_operand_may_be_none,
             is_bytes=self._vkinds.is_bytes_value,
             container_shape=self._print_container_shape,
             dict_init_of=self._print_dict_init,
@@ -6101,6 +6155,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 return got[1]
         return None
 
+    def _print_operand_may_be_none(self, e) -> bool:
+        """Whether `e` calls a function of this module that may return None."""
+        fn = (self._functions.get(M._flat_callee(e) or "")
+              if isinstance(e, F.CallExpr) else None)
+        return fn is not None and M.function_may_return_none(fn)
+
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
 
@@ -6120,14 +6180,14 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         `Bool` it renders as `True` on x86-64."""
         if M.bool_valued_shape(e):
             return True
+        arms = M.selected_operands(e)
+        if arms is not None:
+            return all(self._print_operand_is_bool(a) for a in arms)
         if isinstance(e, F.IdentExpr):
             return bool(self._vkinds.is_bool_value(e))
         if isinstance(e, F.CallExpr):
-            fn = self._functions.get(M._flat_callee(e) or "")
-            if fn is None:
-                return False
-            return M.annotation_is_bool(getattr(fn, "return_type", None),
-                                        BOOL_TYPE_NAMES)
+            return bool(self._callee_is_bool(M._flat_callee(e) or "",
+                                             frozenset()))
         if isinstance(e, F.MemberExpr):
             root = e.obj
             if not isinstance(root, F.IdentExpr):
@@ -7692,30 +7752,34 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.label(end)
 
     def _emit_str_concat(self, e) -> None:
-        """`a + b` on two strings via strdup + strcat — the runtime buffer.
+        """`a + b` on two strings: a buffer sized for both, for the program's life.
 
-        `_emit_binop` asks the lowered shape's admission
-        (`is_non_pointer_string` on both operands; `model.
-        string_concat_refusal` answers None for exactly it) before this
-        is reached, so a `char *` here is a string's bytes and never a C
-        pointer. The buffer is a `strdup` of the LEFT operand — a literal
-        is interned read+execute and cannot be appended to in place —
-        extended by `strcat`, and lives for the program
-        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
-        live under. Byte-wise by construction, so it is correct on
-        non-ASCII text in a way a cased method is not: UTF-8 concatenation
-        is byte concatenation. One slot holds the buffer while the right
-        operand evaluates; `strcat`'s return (its dest) is left in RAX.
-        """
+        `ValueKinds.concatenates_strings` admits the shape, so a `char *` here
+        is a string's bytes and never a C pointer. Byte-wise, which for UTF-8
+        is concatenation of the characters. The buffer is `malloc`ed for the
+        two lengths and the NUL (`STRING_BUFFER_LIFETIME`): a `strdup` of the
+        left operand has no room for the right one, and `strcat` onto it wrote
+        past the end of the heap block."""
         self._emit_expr(e.left)
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self._emit_extern_call("strdup")
-        self._push_slot(Reg.RAX)                        # buffer
+        self._push_slot(Reg.RAX)                               # left
         self._emit_expr(e.right)
-        self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))   # src
-        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # dest
-        self._emit_extern_call("strcat")
-        self._pop_slot(Reg.R11)                         # release the slot
+        self._push_slot(Reg.RAX)                               # right
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._push_slot(Reg.RAX)                               # right's length
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 2 * _SLOT))
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._pop_slot(Reg.RDI)
+        self.asm.emit(encode_add_r64_r64(Reg.RDI, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm32(Reg.RDI, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, _SLOT))
+        self._emit_extern_call("strcpy")                       # the buffer
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._pop_slot(Reg.RSI)
+        self._emit_extern_call("strcat")                       # and again
+        self._pop_slot(Reg.R11)
 
     def _emit_str_case(self, e, libc_fn: str) -> None:
         """`s.upper()` / `s.lower()` via strdup + toupper/tolower."""
@@ -11215,9 +11279,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # the backends. A pointer operand never reaches this arm (the
         # gate still refuses it); the augmented form keeps its own
         # refusal in its own emitter.
-        if op == "+" and M.is_non_pointer_string(
-                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
-                self._expr_str_kind(e.right)):
+        if self._vkinds.concatenates_strings(e, self._expr_str_kind):
             self._emit_str_concat(e)
             return
         # `|` on a container is a SET UNION only between two SETS, and it has
@@ -11912,6 +11974,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         and the running AND lives in R10 (not a local home, and nothing
         clobbers it — no call happens in this loop)."""
         operands = e.operands
+        links = M.compare_chain_links(e, self._expr_str_kind)
+        if links is not None:
+            self._emit_expr(links)
+            return
         ops = e.ops
         if len(operands) != len(ops) + 1:
             raise CodegenError("malformed compare chain")
@@ -11981,6 +12047,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         fn = self.func_name
         end_label = f"{fn}_ao{aid}_end"
         skip_label = f"{fn}_ao{aid}_skip"
+        if not self._is_its_own_truthiness(left):
+            self._emit_deciding_operand(left, is_or, end_label)
+            self._emit_expr(right)
+            self.asm.label(end_label)
+            return
         self._emit_truthy_word(left)
         self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
         self._record_cond_branch()
@@ -14489,13 +14560,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         `b = flag(); print(b)` printed `1` where CPython prints `True`, on both
         architectures.
 
-        Only the DECLARED return type is read, where `_callee_is_dict` also
-        consults the RETURN STATEMENTS: `return_is_bool` would be a third
-        `return_*` axis on `ValueKinds` for a second spelling of the same fact,
-        and the declared type is what `_print_operand_is_bool` reads for the
-        same question at the same call site. A callee that returns `True`
-        without saying `-> Bool` claims nothing, which is the conservative
-        direction and leaves `print` with the number it printed.
+        The DECLARED return type decides when there is one. Without one, the
+        RETURN STATEMENTS do (`ValueKinds.return_is_bool`): `def small(n):
+        return n < 10` returns a bool, and `print(small(3))` printed `1`.
 
         The stack is `_callee_kind`'s, for the reason `_callee_is_dict`'s is: a
         `def a(): return b()` / `def b(): return a()` cycle must stop rather
@@ -14504,10 +14571,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         fn = self._functions.get(name)
         if fn is None or name in stack or len(stack) >= 3:
             return None
-        if M.annotation_is_bool(getattr(fn, "return_type", None),
-                                BOOL_TYPE_NAMES):
-            return True
-        return None
+        ann = getattr(fn, "return_type", None)
+        if ann:
+            return M.annotation_is_bool(ann, BOOL_TYPE_NAMES) or None
+        return self._vkinds_for(name, fn, stack).return_is_bool or None
 
     def _scan_list_caps(self, fn, vkinds: M.ValueKinds):
         """({ListExpr node: slots}, {name: slots}) for `fn`'s appendable lists.

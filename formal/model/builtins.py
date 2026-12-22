@@ -3989,6 +3989,57 @@ def bool_valued_shape(e) -> bool:
     return False
 
 
+def compare_chain_links(e, kind_of):
+    """`a < b < c` as `a < b and b < c`, or None for a chain of integers.
+
+    A chain's own lowering compares WORDS, which is the comparison for integers
+    and nothing else: for two strings or two lists it compared their addresses,
+    where a single `==` compares text or is refused by name. So a chain over
+    anything else is its links, each answered by the ordinary comparison.
+    Refused when that would evaluate a middle operand twice."""
+    if all(kind_of(o) in (INT_KIND, None) for o in e.operands):
+        return None
+    for middle in e.operands[1:-1]:
+        node = middle
+        while isinstance(node, F.MemberExpr):
+            node = node.obj
+        if not isinstance(node, (F.IdentExpr, F.IntLiteral, F.BoolLiteral,
+                                 F.FloatLiteral, F.StringLiteral, F.ListExpr,
+                                 F.TupleExpr, F.DictExpr, F.SetExpr)):
+            raise CodegenError(
+                f"`{spelled(e)}` is refused on the formal path: "
+                f"`{spelled(middle)}` is compared twice and must be evaluated "
+                f"once, and this chain compares values that are not integers. "
+                f"Bind it to a name first")
+    links = [F.BinaryOp(op=op, left=left, right=right) for op, left, right
+             in zip(e.ops, e.operands, e.operands[1:])]
+    chained = links[0]
+    for link in links[1:]:
+        chained = F.BinaryOp(op="and", left=chained, right=link)
+    return chained
+
+
+def selected_operands(e):
+    """The two expressions one of which IS the value of `e`, or None.
+
+    `a and b` and `a or b` evaluate to an OPERAND, not to a truth value, and
+    `x if c else y` to an arm. So whatever holds of both holds of the result:
+    `"" or "last"` is text, and `f() and g()` is a bool when both calls are."""
+    if isinstance(e, F.BinaryOp) and e.op in ("and", "or"):
+        return e.left, e.right
+    if isinstance(e, F.TernaryExpr):
+        return e.then_val, e.else_val
+    return None
+
+
+def _some_operand_is_bool(e, is_bool) -> bool:
+    """Whether one of the values `e` selects between is a bool."""
+    arms = selected_operands(e)
+    if arms is None:
+        return bool(bool_valued_shape(e) or is_bool(e))
+    return any(_some_operand_is_bool(a, is_bool) for a in arms)
+
+
 def bool_print_operand(e):
     """A `%s` operand that renders the bool `e` as `True`/`False`.
 
@@ -5063,6 +5114,7 @@ def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
 
 def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                     is_signed=None, is_bool=None, is_none=None,
+                    maybe_none=None,
                     is_bytes=None, container_shape=None, dict_init_of=None,
                     dict_key_kind=None, backend="this path"):
     """One PART per `print(*args)` argument, in order — the shared loop.
@@ -5140,6 +5192,13 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         callee = no_value_callee(a) if no_value_callee else None
         if callee is not None:
             raise CodegenError(returnless_value_refusal(callee))
+        if maybe_none is not None and maybe_none(a):
+            raise CodegenError(
+                f"print() of `{spelled(a)}` is refused on the formal {backend} "
+                f"path: the function returns None on one path and a value on "
+                f"another, and None is the word 0 here, so CPython's `None` "
+                f"would print as a number. Test the result with `is None` and "
+                f"print each case in its own branch")
         # A bool that is a VALUE and not a constant — a comparison, a `not`, a
         # name a declaration says is one, a call whose callee is declared
         # `-> Bool`, a field a struct declares `Bool`. The render is a `%s`
@@ -5150,6 +5209,14 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         # the same True. The hook is asked for EVERY other operand rather than
         # for names only, because a CALL and a FIELD READ are both bools this
         # build can decide and both are decided in the emitter's tables.
+        if is_bool is not None and selected_operands(a) is not None \
+                and _some_operand_is_bool(a, is_bool) and not is_bool(a):
+            raise CodegenError(
+                f"print() of `{spelled(a)}` is refused on the formal {backend} "
+                f"path: its value is one of its operands, one of them is a "
+                f"bool and another is not, and which one it was is not in the "
+                f"word. CPython prints `False` or `0` accordingly. Print each "
+                f"case in its own branch")
         if is_bool is not None and (bool_valued_shape(a) or is_bool(a)):
             parts.append(("value", "%s", bool_print_operand(a)))
             n_values += 1
@@ -5230,7 +5297,7 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
 
 def print_call_spelling(args, *, no_value_callee=None, kind_of=None,
                         is_signed=None, is_bool=None, is_none=None,
-                        is_bytes=None, container_shape=None,
+                        maybe_none=None, is_bytes=None, container_shape=None,
                         dict_init_of=None, dict_key_kind=None,
                         backend="this path"):
     """`(fragments, operands)` for `print(*args)` — see the section above.
@@ -5259,7 +5326,7 @@ def print_call_spelling(args, *, no_value_callee=None, kind_of=None,
     parts = print_arg_parts(
         args, no_value_callee=no_value_callee, kind_of=kind_of,
         is_signed=is_signed, is_bool=is_bool, is_none=is_none,
-        is_bytes=is_bytes, container_shape=container_shape,
+        maybe_none=maybe_none, is_bytes=is_bytes, container_shape=container_shape,
         dict_init_of=dict_init_of, dict_key_kind=dict_key_kind,
         backend=backend)
     frags, operands = [], []
