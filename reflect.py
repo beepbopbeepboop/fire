@@ -558,6 +558,69 @@ def collect_exports_src(src: str, module_prefix: str = '', known_structs=None) -
             if e['name'].split('.', 1)[0] not in excluded]
 
 
+def overload_rows(parsed, is_concrete) -> list:
+    """`[(base name, [every definition], [(definition, name, published), …]), …]`
+    for the overloaded free functions of a parsed module.
+
+    THE naming rule for one overload, read by the library that defines it and by
+    every importer, so the two cannot name different ones. The third element has
+    a row per CONCRETE overload (`is_concrete`, the caller's shape test: a
+    template or variadic overload has one symbol per instantiation and no name
+    here). `name` is the base plus the ABI's own overload suffix
+    (`overload_suffix_for` over the C parameter types), behind a `__ov` marker
+    that is present even when the suffix is empty: the zero-parameter overload's
+    SYMBOL is the bare one, and a manifest row called `f` would be bound by a
+    call that selected no overload at all.
+
+    `published` is False for an overload that must not reach the boundary: a
+    private or C-library name (the rules `export_exclusions` states), and two
+    overloads whose C parameter types are equal, which the suffix cannot tell
+    apart. Those are named by position, so they still are two functions inside
+    their own image.
+    """
+    declared = {getattr(s, 'name', None) for s in parsed}
+    struct_names = {s.name for s in parsed if isinstance(s, StructDef)}
+    _generic, overloaded = _excluded_name_sets('', parsed)
+    out = []
+    for base in sorted(overloaded):
+        defs = {}
+        for s in parsed:
+            if isinstance(s, FunctionDef) and s.name == base:
+                # Equal keys are one overload written twice; the last wins.
+                defs[repr(dup_def_signature_key(s))] = s
+        defs = list(defs.values())
+        concrete = [d for d in defs if is_concrete(d)]
+        named = [f"{base}__ov" + (GimpleGen.overload_suffix_for(
+            [_param_mt(t, struct_names) for _n, t in d.params]) or '0')
+            for d in concrete]
+        rows = []
+        for i, (d, name) in enumerate(zip(concrete, named)):
+            unique = named.count(name) == 1 and name not in declared
+            rows.append((d, name if unique else f"{base}__ovd{i + 1}",
+                         unique and not base.startswith('_')
+                         and base not in _CLIB_SYMS))
+        out.append((base, defs, rows))
+    return out
+
+
+def collect_overload_exports(parsed, is_concrete, module_prefix='') -> list:
+    """Export entries for a module's published overloads, in `collect_exports`'
+    shape plus `overload_of`. `name` is `overload_rows`' and `csym` is the
+    ABI's symbol, computed by the function that names every other export."""
+    struct_names = {s.name for s in parsed if isinstance(s, StructDef)}
+    out = []
+    for base, _defs, rows in overload_rows(parsed, is_concrete):
+        for d, name, published in rows:
+            if published:
+                sig = _c_signature(base, d.return_type, d.params, struct_names)
+                out.append({'name': name, 'signature': sig,
+                            'kind': SYM_FUNCTION, 'overload_of': base,
+                            'module_prefix': module_prefix,
+                            'csym': _func_export_csym(base, sig,
+                                                      module_prefix)})
+    return out
+
+
 def _cstr(s: str) -> str:
     # Collapse internal whitespace runs to single spaces: a signature string
     # parsed from a multi-line C prototype (e.g. mojo_regex_search's wrapped

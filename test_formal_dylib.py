@@ -1237,18 +1237,16 @@ def test_overloads_do_not_collide(tmpdir, shared):
     It used to be refused outright, with a message that named the same file
     on both sides — `duplicate function 'same' in one.mojo and one.mojo` —
     because the check treated a second definition as a cross-module
-    collision. doc/ABI.md excludes an overloaded name from the export set
-    precisely because no single symbol denotes it, so there is nothing at the
-    boundary that needs disambiguating; refusing only threw away modules that
-    are fine. `std/algorithm/backend/tile.mojo` defines `tile` three times.
+    collision. doc/ABI.md gives each overload a symbol of its own.
 
     What still has to hold, and is the part worth a test:
 
       * BOTH definitions are compiled. Silently keeping the first and
         dropping the second would lose code with no diagnostic at all.
-      * The export table carries the name ONCE. Two trie entries sharing one
-        symbol is not a de-duplication nuisance, it is a corrupt table that
-        dyld resolves to whichever it finds first.
+      * The export table has a row per overload, each with its own name and
+        its own symbol, and none under the bare name. Two trie entries sharing
+        one symbol is a corrupt table that dyld resolves to whichever it finds
+        first.
     """
     one = os.path.join(tmpdir, "ovl.mojo")
     with open(one, "w") as f:
@@ -1272,6 +1270,10 @@ def test_overloads_do_not_collide(tmpdir, shared):
           f"symbol is required or dyld picks arbitrarily")
     check("other" in names,
           f"an unrelated function was lost to the overload: {names}")
+    overloads = [e for e in exports if e["name"].startswith("same")]
+    check(len(overloads) == 2 and len({e["symbol"] for e in overloads}) == 2
+          and "same" not in names,
+          f"the two overloads are not two named exports: {overloads}")
 
     # The trie must agree, and must not carry a symbol twice either.
     with open(out, "rb") as f:

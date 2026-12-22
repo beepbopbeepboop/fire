@@ -77,6 +77,7 @@ records what that leaves.
 import hashlib
 import re
 import copy
+import textwrap
 
 import fire_compiler as F
 
@@ -1211,6 +1212,28 @@ def _kind_of(src: str, name: str) -> str:
         f"template, and only a top-level one is instantiable")
 
 
+def _fn_template_source(src: str, name: str):
+    """The declaration of the function template `name`: the FIRST module-level
+    definition of that name that is a template.
+
+    `elaborate.extract_fn_source` answers with the first definition of any
+    kind, which for `def f()` beside `def f[n: Int]()` is the concrete one, and
+    for a name that is also a method can be the method. A call that means a
+    LATER template of the same name is refused before it gets here
+    (`formal/overloads.py::_Resolver._template_call`)."""
+    import elaborate
+    candidates = elaborate.extract_fn_sources(src, name)
+    if len(candidates) < 2:
+        return candidates[0] if candidates else None
+    top = [c for c in candidates if not c[:1].isspace()] or candidates
+    for text in top:
+        parsed = F.Parser(F.py_tokenize(textwrap.dedent(text))).parse_module()
+        if any(isinstance(s, F.FunctionDef) and s.name == name
+               and _instantiation_dependent_shape(s) for s in parsed):
+            return text
+    return top[0]
+
+
 def _template_source(src: str, name: str, kind: str) -> str:
     """`name`'s own declaration text, read out of `src`.
 
@@ -1226,7 +1249,7 @@ def _template_source(src: str, name: str, kind: str) -> str:
         "_template_source", src,
         lambda: (elaborate.extract_struct_source(src, name)
                  if kind == KIND_STRUCT
-                 else elaborate.extract_fn_source(src, name)),
+                 else _fn_template_source(src, name)),
         subkey=(name, kind))
     if got is None:
         raise MonomorphError(f"no {kind} template {name!r} in this module")
@@ -4750,7 +4773,7 @@ def instantiate_existential(src: str, name: str, witnesses) -> tuple:
                 f"{name}: witness `{wit}` is not a concrete type spelling")
     import elaborate
     import monomorphize
-    fn_src = elaborate.extract_fn_source(src, name) or ""
+    fn_src = _fn_template_source(src, name) or ""
     if not fn_src.strip():
         raise MonomorphError(f"no readable definition of `{name}` to clone")
     header_end = fn_src.find(":\n")

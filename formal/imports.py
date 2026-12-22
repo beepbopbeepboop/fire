@@ -2375,7 +2375,8 @@ def module_raising_names(path: str, _seen=None) -> ModuleRaises:
     if not stmts:
         _RAISING[key] = _EMPTY_RAISES
         return _EMPTY_RAISES
-    exports, methods = _own_functions(stmts)
+    from formal.overloads import canonical_statements   # lazy — cycle
+    exports, methods = _own_functions(canonical_statements(path))
     graph = _model.RaiseGraph(
         exports + methods, externs=_model.BARE_C_RETURN_KINDS,
         bound_modules=_model.imported_module_bindings(stmts),
@@ -2588,13 +2589,14 @@ def external_declarations(linked: list) -> dict:
     METHOD call was reaching a callee with no signature at all. Found in the
     SAME parse, so a declaration and its owner cannot come from two different
     reads of the file."""
+    from formal.overloads import canonical_statements   # lazy — cycle
     out: dict = {}
     for lib in linked or []:
         source = lib.get("source")
         if not source or not os.path.isfile(source):
             continue
         by_name = {}
-        for st in module_statements(source):
+        for st in canonical_statements(source):
             if isinstance(st, F.StructDef):
                 for meth in _struct_methods_of(st):
                     meth._owner_struct = st
@@ -3812,6 +3814,7 @@ def _function_def(path: str, name: str, project_root: str,
     A name nothing resolves is absent (the pre-existing behaviour) rather than
     an error, so a caller cannot be handed a fabricated declaration.
     """
+    from formal.overloads import canonical_statements   # lazy — cycle
     found = [] if found is None else found
     try:
         real = os.path.realpath(path)
@@ -3820,7 +3823,7 @@ def _function_def(path: str, name: str, project_root: str,
     if real in seen:
         return None
     seen = seen | {real}
-    stmts = module_statements(path)
+    stmts = canonical_statements(path)
     for st in stmts:
         if isinstance(st, F.FunctionDef) and st.name == name:
             if not any(f is st for f in found):
@@ -3986,20 +3989,27 @@ _KIND_HOPS = 4
 
 
 def _own_declared_kinds(path: str) -> dict:
-    """{name: "function"|"type"|"template"} for what ONE file declares.
+    """{name: "function"|"type"|"template"|"comptime"} for what ONE file
+    declares.
+
+    `"comptime"` is a `comptime_names_without_a_value` name: it has no symbol
+    to be missing, so a package may re-export it.
 
     A FUNCTION whose node is instantiation-dependent (bracket
     parameters, a variadic parameter, a `Some[…]` existential —
     `monomorph._instantiation_dependent_shape`, the one shape reader)
     is filed `"template"`, not `"function"`: no plain boundary symbol
     exists for it in the defining library (each instantiation or
-    witness clone is the symbol), so the re-export check that asks
-    "is the plain name provided" must not ask it of a template —
+    witness clone is the symbol, and each overload of an overloaded
+    name), so the re-export check that asks "is the plain name provided"
+    must not ask it of a template —
     measured on the row-31 chain, where `fmtlib` re-exporting
     `probe_nan` (a template of `nanlib`) was refused as a missing
     definition though every instantiation a consumer binds arrives
     through the demand machinery under its mangled name."""
     from formal import monomorph as MM            # lazy — pulls the middle tier
+    from formal.overloads import rows_for
+    overloaded = rows_for(path).groups
     out: dict = {}
     for st in module_statements(path):
         name = getattr(st, "name", None)
@@ -4009,9 +4019,11 @@ def _own_declared_kinds(path: str) -> dict:
             out.setdefault(
                 name,
                 "template" if MM._instantiation_dependent_shape(st)
-                else "function")
+                or name in overloaded else "function")
         elif isinstance(st, (F.StructDef, F.TraitDef)):
             out.setdefault(name, "type")
+    for name in comptime_names_without_a_value(path):
+        out.setdefault(name, "comptime")
     return out
 
 
@@ -4411,9 +4423,16 @@ def library_free_edges(importer_path: str, stmts: list,
     import they are one name, and for `f as g` the boundary symbol is `f`'s.
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
+    from formal import model as M                   # lazy — cycle
+    from formal.overloads import OVERLOAD_WHY, boundary_overloaded_names
     root = project_root or importer_path
     defined = _defined_names(stmts)
     edges: dict = {}
+    undecided = {c.func.name for c in M.iter_nodes(stmts)
+                 if isinstance(c, F.CallExpr)
+                 and isinstance(c.func, F.IdentExpr)
+                 and getattr(c.func, OVERLOAD_WHY, None)}
+    declared_in: dict = {}      # (re-exporting path, name) -> (path, name there)
     for st, in_function in _edge_import_statements(stmts):
         if isinstance(st, F.ImportStmt):
             spellings = [st.module] + [m for m, _a in (st.extra or [])]
@@ -4457,15 +4476,44 @@ def library_free_edges(importer_path: str, stmts: list,
                     # defines wins over its own import" builds a package that
                     # re-exports `base as g` beside its own `def g`, and the
                     # program calls `base` as well as `g`.
-                    if original and original not in defined:
-                        edge[0].append((bound or original, original, spelled))
+                    if not original or original in defined:
+                        continue
+                    edge[0].append((bound or original, original, spelled))
+                    # A name the module only re-exports puts its DECLARING
+                    # module on the link line too
+                    # (`imported_modules_with_reexports`), which is a second
+                    # edge the source does not write.
+                    found = declaring_module(spelled, original, importer_path,
+                                             root)
+                    if found and os.path.abspath(found[0]) \
+                            != os.path.abspath(dep):
+                        declared_in[(os.path.abspath(dep), original)] = found
+                        edges.setdefault(os.path.abspath(found[0]), [[], ""])[
+                            0].append((bound or original, found[1], spelled))
 
     out: dict = {}
     for key, (bound, keep) in edges.items():
         if keep or (demands or {}).get(key):
             continue
-        templates = set(MM.demandable_template_names(module_source_text(key)))
         bindings = sorted(set(bound))
+        # `f` beside `f[T]` is a template and a boundary symbol at once, and it
+        # is the CALL that says which: one that selects the concrete overload
+        # has added an import of that overload's own name to `stmts`
+        # (`formal/overloads.py`), which is no template and keeps the library.
+        # So `f` itself is a symbol here only for a call that selected nothing,
+        # whose refusal the library's own declarations word better.
+        templates = set(MM.demandable_template_names(module_source_text(key)))
+        if any(b in undecided for b, _n, _s in bindings):
+            templates -= boundary_overloaded_names(key)
+        # A package edge whose every name is DECLARED elsewhere as such a
+        # `comptime` binds nothing through the package either.
+        valueless = comptime_names_without_a_value(key)
+        for name in {n for _b, n, _s in bindings}:
+            at = declared_in.get((key, name))
+            if at and _only_declares(key) \
+                    and not (demands or {}).get(os.path.abspath(at[0])) \
+                    and at[1] in comptime_names_without_a_value(at[0]):
+                valueless.add(name)
         # BOTH spellings, and the reason is an ALIAS: `from x import f as g`
         # binds `g` here and the symbol the link line has to carry is `x`'s
         # `f`, because the export table is keyed by the DEFINING name
@@ -4493,35 +4541,82 @@ def library_free_edges(importer_path: str, stmts: list,
                         f"binds no symbol, and each demanded existential is "
                         f"instantiated into THIS image under its witness-mangled "
                         f"name (step-22-c round 7, locus 5)")
-        elif _is_constants_only_module(key):
-            # Module declares only constants — no library needed, constants will
-            # be inlined at use sites.
+        elif (templates | valueless).issuperset(n for _b, n, _s in bindings):
+            listed = ", ".join(b for b, _n, _s in bindings)
             out[key] = (bindings,
-                        f"this module declares only module-level constants — no "
-                        f"functions, structs, or templates. No library is needed; "
-                        f"constants are inlined at the use site.")
+                        f"every name this edge binds is a `comptime` of that "
+                        f"module with no value this build knows, or a generic "
+                        f"template — {listed} — and neither is a symbol or a "
+                        f"constant its library could publish")
     return out
 
 
-def _is_constants_only_module(source_path: str) -> bool:
-    """True if the module declares only module-level constants (no functions,
-    structs, traits, or templates). Such modules need no library — their
-    constants can be inlined at the use site."""
-    try:
-        with open(source_path) as f:
-            text = f.read()
-    except OSError:
-        return False
-    try:
-        stmts = F.Parser(F.py_tokenize(text)).parse_module()
-    except Exception:
-        return False
-    for st in stmts:
-        if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef)):
-            return False
-    # Also check for generic templates (comptime_params on functions)
-    # and comptime bindings that are not simple constants
-    return True
+def comptime_names_without_a_value(path: str) -> set:
+    """The module-level `comptime` names of `path` that no library can hand over.
+
+    A folded `comptime K = 7` crosses a boundary as a VALUE, in the manifest's
+    `constants` table, so an edge that binds one needs the library. Two kinds of
+    name have neither a value nor a symbol: a function TYPE
+    (`comptime Fn = def(Int) -> None`), and an initializer this build does not
+    fold (`std/sys/_io.mojo`'s `comptime stderr = FileDescriptor(2)`). A use of
+    one is refused where it is used, by name.
+
+    An alias (`comptime Alias = Some.Name`) is counted only in a module that
+    declares nothing else. Elsewhere it may name a struct of the module's own,
+    whose methods are symbols. The folded values come from
+    `collect_module_symbols`, the table the library's own `constants` are read
+    from.
+    """
+    from formal import model as M                   # lazy — cycle
+    stmts = module_statements(path)
+    symbols = M.collect_module_symbols(stmts, path)
+    declares = any(isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
+                   for st in stmts)
+    return {st.target for st in stmts
+            if isinstance(st, F.ComptimeVarStmt) and isinstance(st.target, str)
+            and getattr(symbols.get(st.target), "site", None) == "comptime"
+            and symbols[st.target].literal is None
+            and (not declares
+                 or isinstance(st.value, (F.FunctionType, F.CallExpr)))}
+
+
+def declaring_module(module: str, name: str, relative_to: str,
+                     project_root: str = None):
+    """`(path, name there)` of the file that DECLARES what `module` calls
+    `name`, following `from … import` re-exports, or None.
+
+    The path rather than a spelling, which is what tells `_reexport_defining_
+    module` apart: that one answers with a module name the consumer can write.
+    """
+    seen = set()
+    while True:
+        path = resolve_module_path(module, relative_to=relative_to,
+                                   project_root=project_root)
+        if path is None or (path, name) in seen:
+            return None
+        seen.add((path, name))
+        stmts = module_statements(path)
+        if any(name in (getattr(st, "name", None), getattr(st, "target", None))
+               for st in stmts
+               if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef,
+                                  F.ComptimeVarStmt, F.VarDecl))):
+            return path, name
+        for bound, original, spelled in _from_import_bindings(stmts):
+            if bound == name:
+                module, name, relative_to = spelled, original, path
+                break
+        else:
+            return None
+
+
+def _only_declares(path: str) -> bool:
+    """Loading `path`'s library runs nothing: its top level is imports,
+    declarations, `comptime` bindings and docstrings."""
+    return all(isinstance(st, (F.ImportStmt, F.FromImportStmt, F.FunctionDef,
+                               F.StructDef, F.TraitDef, F.ComptimeVarStmt))
+               or (isinstance(st, F.ExprStmt)
+                   and isinstance(st.value, F.StringLiteral))
+               for st in module_statements(path))
 
 
 def _resolve_binding_alias(module_spelled: str, name: str,
@@ -5893,13 +5988,16 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
     from formal.build import (compile_formal_dylib, default_format,
                               FormalBuildError)
     from formal.arm64_codegen import CodegenError
+    from formal.overloads import canonical_statements
 
     # This module's own identity, which is also what a RELATIVE import of
     # its own is resolved against. Computed before the recursion so each
     # level qualifies the next (see the `_parent` note at the output name).
     module_identity = _module_identity(module_name, _parent)
 
-    stmts = module_statements(source_path)
+    # With the imports its calls to overloaded functions need: each names the
+    # module that declares the overload, which is a dependency like any other.
+    stmts = canonical_statements(source_path)
     if not stmts and os.path.isfile(source_path):
         # `module_statements` swallows a parse failure the way it swallows an
         # unreadable file, because its other callers have a better message for
@@ -6274,7 +6372,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 source_path, _combined_demap)
             for _t, _m, _a, _extra_p in extra_sources:
                 _rewritten.update(_rewritten_own_statements(
-                    _extra_p, _combined_demap))
+                    _extra_p, _combined_demap, source_path))
             # Existential-witness clones and drops (round 7, locus 5).  The
             # clones THIS module demanded compile as extra sources of this
             # library under its own prefix — the consumer-image rule — and
@@ -6332,7 +6430,6 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                         continue
             if _exist_made or _tb_made or _fv_made or mine_exist \
                     or _drop_var or _drop_fn:
-                from formal.build import parse_module as _pm
                 _src_text_here = module_source_text(source_path)
                 _drop = {n for n in mine_exist
                          if n not in mine_originals
@@ -6350,8 +6447,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     _exist_made)
                 _own_stmts = _rewritten.get(source_path)
                 if _own_stmts is None:
-                    _own_stmts = _pm(module_source_text(source_path),
-                                     filename=source_path)
+                    _own_stmts = _scoped_statements(source_path, source_path)
                     if _combined_demap:
                         MM.rewrite_instantiation_uses(
                             _own_stmts, _combined_demap)
@@ -6383,7 +6479,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                         if _es is None:
                             with open(_extra_p) as _f:
                                 _es_text = _f.read()
-                            _es = _pm(_es_text, filename=_extra_p)
+                            _es = _scoped_statements(_extra_p, source_path)
                             if _combined_demap:
                                 MM.rewrite_instantiation_uses(
                                     _es, _combined_demap)
@@ -6398,7 +6494,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                 for _dp, _nm, _wit, _mg, _clone_path in _exist_made:
                     with open(_clone_path) as _f:
                         _clone_text = _f.read()
-                    _cs = _pm(_clone_text, filename=_clone_path)
+                    _cs = _scoped_statements(_clone_path, source_path)
                     if _combined_demap:
                         MM.rewrite_instantiation_uses(_cs, _combined_demap)
                     MM.rewrite_existential_uses(
@@ -6425,7 +6521,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     for _dp, _nm, _args_tb, _mg, _clone_path in _tb_made:
                         with open(_clone_path) as _f:
                             _clone_text = _f.read()
-                        _cs = _pm(_clone_text, filename=_clone_path)
+                        _cs = _scoped_statements(_clone_path, source_path)
                         if _combined_demap:
                             MM.rewrite_instantiation_uses(_cs, _combined_demap)
                         MM.rewrite_instantiation_uses(_cs, _tb_demap)
@@ -6455,7 +6551,7 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     for _dp, _nm, _args_fv, _mg, _clone_path in _fv_made:
                         with open(_clone_path) as _f:
                             _clone_text = _f.read()
-                        _cs = _pm(_clone_text, filename=_clone_path)
+                        _cs = _scoped_statements(_clone_path, source_path)
                         if _combined_demap:
                             MM.rewrite_instantiation_uses(_cs, _combined_demap)
                         MM.rewrite_function_valued_uses(
@@ -6573,7 +6669,26 @@ def _instantiated_sources(source_path: str, wanted: dict, prefix: str,
     return made, {p: prefix for _t, _m, _a, p in made}
 
 
-def _rewritten_own_statements(source_path: str, demap: dict) -> dict:
+def _scoped_statements(path: str, module_path: str) -> list:
+    """A fresh parse of `path`, a source of the library for the module at
+    `module_path`, with overload selection done.
+
+    Selection comes before any instantiation rewrite: a bare `f(x)` that
+    selects a concrete overload is not a use of the template `f[T]`, and the
+    instantiation rewrite cannot tell, since it matches the name."""
+    from formal.build import parse_module         # lazy — cycle
+    from formal.arm64_codegen import CodegenError
+    from formal.overloads import select_in_module
+    stmts = parse_module(module_source_text(path), filename=path)
+    try:
+        select_in_module(stmts, path, module_path, refuse=True)
+    except CodegenError as e:
+        raise ImportBuildError(f"{os.path.basename(module_path)}: {e}") from None
+    return stmts
+
+
+def _rewritten_own_statements(source_path: str, demap: dict,
+                              module_path: str = None) -> dict:
     """`{source_path: stmts}` for `compile_formal_dylib`, or `{}`.
 
     The module's own top-level statements with its own instantiation USES
@@ -6607,8 +6722,7 @@ def _rewritten_own_statements(source_path: str, demap: dict) -> dict:
     if not demap:
         return {}
     from formal import monomorph as MM            # lazy — pulls the middle tier
-    from formal.build import parse_module         # lazy — cycle
-    stmts = parse_module(module_source_text(source_path), filename=source_path)
+    stmts = _scoped_statements(source_path, module_path or source_path)
     MM.rewrite_instantiation_uses(stmts, demap)
     return {source_path: stmts}
 

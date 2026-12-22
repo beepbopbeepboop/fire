@@ -417,6 +417,20 @@ table above.
   from the C parameter types (`_func_csym`/`overload_suffix_for` in
   gimple_codegen.py) — e.g. `abs_a1b2c3`. Non-overloaded names, entry points,
   `@export`-decorated functions, and libc names are never mangled this way.
+  An overload has no symbol of its own when it is a template, takes a `*rest`
+  or takes a `Some[…]` (one symbol per instantiation, see Generics), or when
+  another overload has the same C parameter types.
+  - **Formal module dylibs** publish each public overload that does have one. The
+    export table's row is named `<name>__ov<suffix>` (`__ov0` for the
+    zero-parameter overload, whose symbol is the bare one) and its `symbol` is
+    the ABI symbol above. The bare name is never a row, so a call that selects
+    no overload binds nothing. Library and importer compute the name with one
+    function over the defining module's source (`reflect.overload_rows`).
+  - **Selection** (`formal/overloads.py`): a call binds an overload when its
+    argument count, keywords and literal kinds fit no other, or when on every
+    argument that overload is declared like each other candidate or matches the
+    argument's known type exactly where that one does not. Any other call is
+    refused.
 - **Struct method** `Struct.method(self, args…)` →
   `R Struct_method (Struct *self, args…);` (self first, by pointer), plus the
   same overload-hash suffix as above when the method is overloaded within its
