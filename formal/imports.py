@@ -6820,10 +6820,13 @@ def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
         try:
             return compile_without(left_out)
         except (FormalBuildError, _model.CodegenError) as e:
-            found = UC.refused_definition(e, statements, left_out)
-            if found is None or found[0] in keep or OC.asks_for_cells(e):
+            found = UC.refused_definitions(e, statements, left_out)
+            if not found or keep & found.keys() or OC.asks_for_cells(e):
                 raise
-            left_out[found[0]] = found[1]
+            cells = next(filter(OC.asks_for_cells, found.values()), None)
+            if cells:
+                raise FormalBuildError(cells) from e
+            left_out.update(found)
             note(left_out)
 
 

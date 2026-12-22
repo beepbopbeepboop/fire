@@ -30,8 +30,6 @@ import fire_compiler as F
 
 from formal import model as M
 
-_MARK = "_uncompiled"
-
 class UncompiledUse(M.CodegenError):
     """A use of a definition this library is built without; `because` is why
     that one does not compile."""
@@ -41,12 +39,23 @@ class UncompiledUse(M.CodegenError):
         self.because = why
 
 
+class Refusals(M.CodegenError):
+    """Several refusals of one library: `refused` is `{name: why}`, the text is
+    the first one's."""
+
+    def __init__(self, first, refused):
+        super().__init__(str(first))
+        self.refused = dict(refused)
+
+
 def _chain(exc):
     """`exc` and what it was raised from: a refusal is re-raised as a build
-    error made from its text, which drops everything but the text."""
+    error made from its text, which drops everything but the text. A context
+    with another text is an earlier, answered refusal that a retry ran under."""
     while exc is not None:
         yield exc
-        exc = exc.__cause__ or exc.__context__
+        inner = exc.__cause__ or exc.__context__
+        exc = inner if inner is not None and str(inner) in str(exc) else None
 
 
 def _attribute(exc, name):
@@ -55,11 +64,14 @@ def _attribute(exc, name):
 
 
 def _definitions(statements):
-    """`(name it compiles to, node)` for every body."""
+    """`(name it compiles to, node)` for every body, and every `comptime` value
+    of a module."""
     for stmts in statements.values():
         for s in stmts:
             if isinstance(s, F.FunctionDef):
                 yield s.name, s
+            elif isinstance(s, F.ComptimeVarStmt):
+                yield s.target, s
             elif isinstance(s, F.StructDef):
                 for m in M.struct_methods(s):
                     yield M.method_function_name(s.name, m.name), m
@@ -70,27 +82,73 @@ def source_name(name: str) -> str:
     return re.sub(r"__ov\d+$", "", name)
 
 
-def refused_definition(exc, statements, left_out):
-    """`(name, why)` for the definition of `statements` that `exc` is about, or
-    None when it is about none of them.
+def refused_definitions(exc, statements, left_out) -> dict:
+    """`{name: why}` for the definitions of `statements` that `exc` is about and
+    `left_out` does not have; empty when it is about none of them."""
+    declared = {name for name, _node in _definitions(statements)}
+
+    def definition(name):
+        """A nested function is lifted out as `outer_inner`."""
+        if name in declared or source_name(name) in declared:
+            return name
+        return max((d for d in declared if name.startswith(f"{d}_")),
+                   key=len, default=None)
+
+    refused = _attribute(exc, "refused") or refused_among(exc, definition)
+    named = {definition(name): why for name, why in refused.items()}
+    if None in named:                   # the module's body
+        return {}
+    return {name: why for name, why in named.items() if name not in left_out}
+
+
+def refused_among(exc, known) -> dict:
+    """`{name: why}` for the one function `exc` is about, if `known` has it.
 
     A refusal states the function as its first word; one that does not was
     raised while a pass was at a function (`M.each_function`)."""
     stated = re.match(r"([A-Za-z_][\w.]*): ", str(exc))
-    declared = {name for name, _node in _definitions(statements)}
     for name in (stated and stated.group(1).replace(".", "_"),
                  _attribute(exc, "definition")):
-        if name and name not in left_out and (
-                name in declared or source_name(name) in declared):
-            return name, _attribute(exc, "because") or str(exc)
-    return None
+        if name and known(name):
+            return {name: _attribute(exc, "because") or str(exc)}
+    return {}
+
+
+def refusals_in(exc) -> dict:
+    """`{name: why}` for the functions `exc` names, whatever unit they are of."""
+    return _attribute(exc, "refused") or refused_among(exc, bool)
+
+
+def refusing_together(check, functions):
+    """`check(functions)`, repeated without each function it refuses, and then
+    one refusal for all of them.
+
+    For a pass that only reads: each repeat of a compile costs seconds, and a
+    module of `std` can have a hundred functions that refuse."""
+    refused, first = {}, None
+    while True:
+        try:
+            check(functions)
+            break
+        except M.CodegenError as e:
+            left = {fn.name for fn in functions}
+            found = refused_among(e, lambda name: name in left)
+            if not found and first is None:
+                raise
+            first = first or e
+            refused.update(found)
+            if not found:
+                break
+            functions = [fn for fn in functions if fn.name not in refused]
+    if first is not None:
+        raise Refusals(first, refused) from first
 
 
 def mark(statements, left_out) -> None:
     """Mark the bodies `left_out` names, so that nothing compiles them."""
     for name, node in _definitions(statements):
         if name in left_out:
-            setattr(node, _MARK, left_out[name])
+            M.leave_out(node, left_out[name])
 
 
 def without(statements, left_out) -> dict:
@@ -112,21 +170,28 @@ def without(statements, left_out) -> dict:
     return out
 
 
-def is_left_out(fn) -> bool:
-    return getattr(fn, _MARK, None) is not None
-
-
 def refuse_uses(functions, left_out) -> None:
     """Refuse a function that names a definition this library is built without.
 
-    Asked after the method calls are lifted, so `x.m()` is `S_m(x)` here."""
+    Asked after the method calls are lifted, so `x.m()` is `S_m(x)` here. The
+    callers of a function refused here are refused with it."""
     if not left_out:
         return
-    for fn in functions:
-        for node in M.iter_nodes(fn.body):
-            if isinstance(node, F.IdentExpr) and node.name in left_out \
-                    and not M.callee_is_a_bound_value(fn, node.name):
-                raise UncompiledUse(fn.name, node.name, left_out[node.name])
+    used = [(fn, {node.name for node in M.iter_nodes(fn.body)
+                  if isinstance(node, F.IdentExpr)}) for fn in functions]
+    gone, refused, first = dict(left_out), {}, None
+    grew = True
+    while grew:
+        grew = False
+        for fn, names in used:
+            name = next((n for n in sorted(names & gone.keys())
+                         if not M.callee_is_a_bound_value(fn, n)), None)
+            if name is not None and fn.name not in gone:
+                first = first or UncompiledUse(fn.name, name, gone[name])
+                gone[fn.name] = refused[fn.name] = gone[name]
+                grew = True
+    if first is not None:
+        raise Refusals(first, refused)
 
 
 def refuse_symbols(symbols, left_out, functions=(), imports=None) -> None:
@@ -157,10 +222,10 @@ def forwarded(reexports, linked, cyclic) -> dict:
     that import this one in their turn and are not built yet."""
     out = {}
     for name, (module, kind, defines) in (reexports or {}).items():
-        if module in cyclic and kind == "function":
+        if module in cyclic and kind not in ("type", "template", "comptime"):
             out[name] = M.import_cycle_note(module)
         for lib in linked or ():
             for left, why in (lib.get("uncompiled") or {}).items():
-                if source_name(left) == defines:
+                if defines in (left, source_name(left)):
                     out[name + left[len(defines):]] = why
     return out

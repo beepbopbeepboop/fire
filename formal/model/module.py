@@ -2157,9 +2157,10 @@ def imported_callee_refusal(name: str, sym, fn_name: str,
                                     declared=declared)
     if alias_of and alias_of != name:
         mod = getattr(sym, "module", None) or "the module"
-        text = (f"`{name}` is this file's own alias for `{alias_of}` "
-                f"(`from {mod} import {alias_of} as {name}`); the call binds "
-                f"`{alias_of}`, so that is the name below. ") + text
+        # After the refusal, whose first word is the function it is about.
+        text += (f" (`{name}` is this file's own alias for `{alias_of}`, by "
+                 f"`from {mod} import {alias_of} as {name}`; the call binds "
+                 f"`{alias_of}`, so that is the name here.)")
     if overload_why:
         text += f" It does not: {overload_why}."
     if existential_args:

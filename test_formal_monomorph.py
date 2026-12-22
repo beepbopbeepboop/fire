@@ -2347,6 +2347,42 @@ def test_a_body_that_does_not_compile_refuses_its_uses(tmpdir):
                   f"not there: {text.strip()[:600]}")
 
 
+def test_a_comptime_value_with_no_word_refuses_its_reads(tmpdir):
+    """`std/builtin/dtype.mojo`'s `_mIsSigned` is an MLIR attribute, and it
+    refused the module to every importer.  What reads it is refused; a module
+    with nothing to export is no obstacle to a file that only imports it."""
+    lib = ("comptime _bit = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`\n"
+           "comptime SEVEN = 7\n\n"
+           "def seven() -> Int:\n    return SEVEN\n\n"
+           "def bits() -> Int:\n    return _bit\n")
+    extra = {"gen.mojo": "def twice[T: Intable](x: T) -> Int:\n"
+                         "    return Int(x) * 2\n",
+             "priv.mojo": "def _p(n: Int) -> Int:\n    return n\n"}
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_uncompiled_comptime", lib,
+                      "import gen\nimport priv\nfrom bitlib import seven\n"
+                      "from gen import twice\nfrom priv import _p\n\n"
+                      "def main():\n    print(seven())\n",
+                      "def main():\n    print(7)\n", extra=extra,
+                      libname="bitlib.mojo")
+        for tag, prog, wants in (
+                ("reader", "from bitlib import bits\n\n"
+                 "def main():\n    print(bits())\n",
+                 ("`bits` is used here", "comptime binding '_bit'")),
+                ("template", "from gen import twice\n\n"
+                 "def main():\n    print(twice(3))\n",
+                 ("`twice` is called", "a generic template")),
+                ("private", "from priv import _p\n\n"
+                 "def main():\n    print(_p(3))\n",
+                 ("`_p` is called", "is private"))):
+            text = run_pair_case(tmpdir, arch, f"mm_uncompiled_c_{tag}", lib,
+                                 prog, "", expect_ok=False, extra=extra,
+                                 libname="bitlib.mojo")
+            check(all(w in text for w in wants),
+                  f"[{arch}/{tag}] {text.strip()[:600]}")
+
+
 def test_a_program_is_refused_for_its_own_bodies(tmpdir):
     """Only a LIBRARY is built without what does not compile."""
     for arch in ARCHES:
@@ -8727,6 +8763,8 @@ TESTS = [
      test_an_original_nothing_binds_does_not_refuse_its_library),
     ("a body that does not compile refuses its uses",
      test_a_body_that_does_not_compile_refuses_its_uses),
+    ("a comptime value with no word refuses its reads",
+     test_a_comptime_value_with_no_word_refuses_its_reads),
     ("a program is refused for its own bodies",
      test_a_program_is_refused_for_its_own_bodies),
     ("an import cycle refuses only the edge back",

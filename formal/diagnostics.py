@@ -46,6 +46,20 @@ class CodegenError(Exception):
         self.definition = _AT_FUNCTION[0]
 
 
+def leave_out(node, why: str) -> None:
+    """Mark a definition its library is built without (`formal/uncompiled.py`)."""
+    node._uncompiled = why
+
+
+def is_left_out(node) -> bool:
+    return getattr(node, "_uncompiled", None) is not None
+
+
+class EmissionTried(Exception):
+    """The end of a try at emitting the functions a backend's `already_emitted`
+    does not name: there is no image without the others."""
+
+
 #: The function the innermost `each_function` loop is at.
 _AT_FUNCTION = [None]
 

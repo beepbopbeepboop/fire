@@ -1198,7 +1198,7 @@ def _extract_functions(stmts: list, synthetic: bool = True,
     `_synthetic_main` provides the entry the startup stub requires.
     """
     functions = [s for s in stmts if isinstance(s, F.FunctionDef)
-                 and not UC.is_left_out(s)]
+                 and not M.is_left_out(s)]
     if body is None:
         body = M.module_body(stmts, symbols)
     entry = ([_module_body_function(body, functions)]
@@ -3691,12 +3691,18 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
         # A module dylib needs the link line for the same reason an executable
         # does — its own functions can hand a frame to a function in one of ITS
         # imports, and `check_imported_frame_handoffs` is what decides that.
-        _run_late_checks(stmts, functions, structs, symbols, slots,
-                         imported_modules(stmts) if link_dylibs else None,
-                         link_manifests or [],
-                         _own_template_structs(source_path),
-                         _import_module_bindings(stmts)
-                         if link_dylibs else None)
+        def late_checks(functions):
+            _run_late_checks(stmts, functions, structs, symbols, slots,
+                             imported_modules(stmts) if link_dylibs else None,
+                             link_manifests or [],
+                             _own_template_structs(source_path),
+                             _import_module_bindings(stmts)
+                             if link_dylibs else None)
+
+        if left_out is None:
+            late_checks(functions)
+        else:
+            UC.refusing_together(late_checks, functions)
     except CodegenError as e:
         raise FormalBuildError(str(e))
     module = re.sub(r"[^A-Za-z0-9_]", "_",
@@ -3939,7 +3945,7 @@ def _struct_methods(stmts: list) -> list:
                 # and never called costs nothing; the refusal belongs at the
                 # call site, which is where _rewrite_method_calls puts it.
                 continue
-            if UC.is_left_out(m):
+            if M.is_left_out(m):
                 continue
             fn = copy.deepcopy(m)
             fn.name = M.method_function_name(st.name, m.name)
@@ -9614,7 +9620,7 @@ def check_frame_field_blob_premises(structs) -> None:
         if not M.struct_is_framed(st):
             continue
         # A method this library is built without does not run.
-        compiled = [m for m in M.struct_methods(st) if not UC.is_left_out(m)]
+        compiled = [m for m in M.struct_methods(st) if not M.is_left_out(m)]
         if len(compiled) != len(M.struct_methods(st)):
             st = copy.copy(st)
             st.methods = compiled
@@ -24942,7 +24948,7 @@ def _namespace_library(output: str, install_name: str, arch: str,
                      if v[2] not in provided
                      # Forwarded with the reason nothing defines it, which is
                      # what a use of it is refused with.
-                     and not any(UC.source_name(left) == n
+                     and not any(n in (left, UC.source_name(left))
                                  for left in unbound or ()))
     if missing:
         listed = ", ".join(missing[:8])
@@ -25210,6 +25216,33 @@ def _record_namespace(manifest_path: str, reexports: dict,
 
 
 @OC.retrying_with_cells
+def _emission_error(first, codegen_for, functions: list, structs: list,
+                    left_out):
+    """The build error for `first`, a refusal of the code generator, together
+    with those of the functions after the one it is about when the caller can
+    leave them out (`left_out` is not None).
+
+    Each goes on in a new code generator, since a function that refused half way
+    leaves its own in the middle of it."""
+    refused, names, at, error = {}, [fn.name for fn in functions], 0, first
+    while left_out is not None:
+        found = UC.refused_among(error, set(names[at:]).__contains__)
+        if not found:
+            break
+        refused.update(found)
+        at = names.index(next(iter(found))) + 1
+        codegen = codegen_for()
+        codegen.already_emitted = frozenset(names[:at])
+        try:
+            codegen.compile(functions, emit_startup=False, structs=structs)
+        except M.EmissionTried:
+            break
+        except CodegenError as e:
+            error = e
+    return (UC.Refusals(first, refused) if refused
+            else FormalBuildError(str(first)))
+
+
 def _unaccounted_error(source_path: str, unaccounted: list, functions: list):
     """The refusal of a library that calls what nothing provides, noting the
     first function that does (`formal/uncompiled.py`)."""
@@ -25287,7 +25320,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     library emits is a call the dependency's own export table answers.
 
     `left_out` is `{name: why}` for the definitions to build the library
-    without, because an earlier try could not compile them, and `unbound` the
+    without, because an earlier try could not compile them (None from a caller
+    that wants the whole library or the first refusal), and `unbound` the
     same for the names it re-exports (`formal/uncompiled.py`).
     """
     if not source_paths:
@@ -25544,14 +25578,23 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # attributing every function to one path would read file two against file
     # one's text.
     dylib_functions_by_source: dict = {}
+    files_refused: list = []
     for source_path in source_paths:
-        module, functions, module_source, file_structs, file_slots, \
-            file_constants = \
-            _formal_module_functions(source_path, link_dylibs, arch=arch,
-                                     fmt="macho", link_manifests=linked,
-                                     stmts=(statements or {}).get(source_path),
-                                     extra_structs=library_extra,
-                                     left_out=left_out)
+        try:
+            module, functions, module_source, file_structs, file_slots, \
+                file_constants = \
+                _formal_module_functions(source_path, link_dylibs, arch=arch,
+                                         fmt="macho", link_manifests=linked,
+                                         stmts=(statements or {}).get(source_path),
+                                         extra_structs=library_extra,
+                                         left_out=left_out)
+        except (FormalBuildError, CodegenError) as e:
+            # The other files of the library say what they refuse as well.
+            refused = UC.refusals_in(e) if left_out is not None else {}
+            if not refused:
+                raise
+            files_refused.append((e, refused))
+            continue
         if library_declared:
             file_structs = [st for st in file_structs
                             if library_declared.get(st.name) == source_path]
@@ -25609,6 +25652,10 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             if n:
                 fn.name = f"{fn.name}__ov{n + 1}"
             ordered.append(fn)
+    if files_refused:
+        raise UC.Refusals(files_refused[0][0], {
+            name: why for _e, refused in files_refused
+            for name, why in refused.items()})
 
     # The ONE rule that splits a library's merged slot table three ways —
     # CONSTANT (folded, and so in the manifest's `constants`), VARIABLE (a
@@ -25754,8 +25801,28 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             containers=library_containers,
             traits=[],
             manifests_by_module=manifests_by_module)
+    def library_without_code():
+        """The library whose every export is a definition it is built without,
+        or lives as a clone in its consumers."""
+        return _namespace_library(
+            output, install_name, arch, {}, dylib_syms, dep_install,
+            linked, fmt=fmt,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            constants={n: constants[n]
+                       for n in _publishable_constant_names(constants)},
+            variables=library_variables,
+            containers=library_containers,
+            traits=traits)
+
     if not entries and not reexports and not traits:
-        raise FormalBuildError(no_public_api_reason(source_paths))
+        if left_out is None:
+            raise FormalBuildError(no_public_api_reason(source_paths))
+        # An import alone asks for nothing: a program that imports
+        # `std/builtin/rebind.mojo`, whose functions are all templates, is
+        # refused where it calls one with no instantiation to bind.
+        return library_without_code()
     # `entries`, not a second `_export_entries` call: the gate above and this
     # branch ask the same question, and two evaluations of it are two chances
     # for the export table to disagree with itself about what the module
@@ -25800,21 +25867,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             containers=_namespace_containers(reexports, linked),
             traits=traits,
             manifests_by_module=manifests_by_module)
-
-    def library_without_code():
-        """The library whose every export is a definition it is built without,
-        or lives as a clone in its consumers."""
-        return _namespace_library(
-            output, install_name, arch, {}, dylib_syms, dep_install,
-            linked, fmt=fmt,
-            source=source_paths[0],
-            module=(module_prefixes or {}).get(source_paths[0])
-            or _module_prefix(source_paths[0]),
-            constants={n: constants[n]
-                       for n in _publishable_constant_names(constants)},
-            variables=library_variables,
-            containers=library_containers,
-            traits=traits)
 
     if not ordered:
         # Every function this module declared was DROPPED under a demand
@@ -25971,6 +26023,13 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # the initializer). `_mod_init_addrs` checks the answer afterwards.
     has_mod_init = (bool(M.module_body_functions(ordered))
                     or M.library_floor_init_needed(ordered, library_structs))
+    def codegen_for():
+        return _make_codegen(arch, fmt, test_input, dylib_syms,
+                             dylib_exports=dylib_exports,
+                             import_aliases=library_aliases,
+                             extern_decls=library_extern_decls,
+                             source_path=source_path)
+
     if fmt == "elf":
         # ONE pass, not two, and the reason is the layout: a Mach-O dylib's
         # code starts after a load-command list whose SIZE depends on whether
@@ -25983,17 +26042,14 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         from formal import elf
         elf_soname = os.path.basename(output)
         elf_deps = [os.path.basename(name) for name in dep_install]
-        codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
-                                dylib_exports=dylib_exports,
-                                import_aliases=library_aliases,
-                                extern_decls=library_extern_decls,
-                                source_path=source_path)
+        codegen = codegen_for()
         try:
             code, info = codegen.compile(ordered, base_addr=elf.DYLIB_BASE,
                                          emit_startup=False,
                                          structs=library_structs)
         except CodegenError as e:
-            raise FormalBuildError(str(e))
+            raise _emission_error(e, codegen_for, ordered, library_structs,
+                                  left_out)
         external_syms = info.get("external_syms") or []
         UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
@@ -26078,11 +26134,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                 check)
         return result
     # Emit object file first (handles relocations for system linker), then link
-    codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
-                            dylib_exports=dylib_exports,
-                            import_aliases=library_aliases,
-                            extern_decls=library_extern_decls,
-                                source_path=source_path)
+    codegen = codegen_for()
     _data = (linked_data_image("macho") if fmt == "macho" else b"")
     _seg_base = globals_base(fmt)
     _data_base = _seg_base
@@ -26109,7 +26161,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         obj_bytes = codegen._build_object_file(code, info, TEXT_BASE + code_file,
                                                exports, _data)
     except CodegenError as e:
-        raise FormalBuildError(str(e))
+        raise _emission_error(e, codegen_for, ordered, library_structs,
+                              left_out)
 
     # A library may only bind symbols it can account for. Checked by the SAME
     # function the executable path now uses, and for the same reason: every name
