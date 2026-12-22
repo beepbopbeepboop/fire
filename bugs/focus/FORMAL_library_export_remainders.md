@@ -26,7 +26,8 @@ audit. Next step, in this order:
 
 1. In `build_module_dylib`, where all of the library's sources are in hand,
    compute the function templates no source names outside their own body and
-   drop them (`monomorph._dead_fn_template_names` over the union).
+   drop them (`monomorph._dead_fn_template_names` over the union). This changes
+   what every library contains, so it needs the full formal suites.
 2. Skip those same bodies in `check_library_free_calls`.
 3. If `_warp_id` is demanded with `broadcast=True`, fold `comptime if` on the
    target predicates (`is_amd_gpu`, `is_nvidia_gpu`, `is_apple_gpu`) before the
@@ -53,6 +54,10 @@ instantiation's symbol. `std/algorithm/backend/tile.mojo` needs the same.
 `std/sys/arg.mojo::argv` calls it to fill a `Span[StaticString]`. It is Modular's
 compiler runtime; nothing on a formal link line defines it
 (`step-22-verdicts-d.md`, row 40).
+
+It is no longer one file's problem. Measured 2026-12-21, arm64:
+`std/atomic/atomic.mojo` gets past its `is_apple_gpu` calls and stops here,
+because its `std.memory.unsafe` import reaches `std/sys/arg.mojo` as a library.
 
 | option | what it takes | cost |
 |---|---|---|
