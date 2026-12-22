@@ -121,6 +121,18 @@ PROGRAMS = {
     'classmethod_literal_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
                                   '        print(a, b)\n\n'
                                   'def main():\n    A.m(*[1, 2])\nmain()\n',
+    # @classmethod called through an INSTANCE (not the class name): the receiver
+    # is an instance but `cls` must bind to the CLASS. These three shapes were
+    # wrong before the fix in _lower_struct_method_call (printed 2 0 / 0 0).
+    'classmethod_inst_ordinary': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                  '        print(a, b)\n\n'
+                                  'def main():\n    A().m(1, 2)\nmain()\n',
+    'classmethod_via_instance': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                  '        print(a, b)\n\n'
+                                  'def main():\n    A().m(*[1, 2])\nmain()\n',
+    'classmethod_var_spread': 'class A:\n    @classmethod\n    def m(cls, a, b):\n'
+                                  '        print(a, b)\n\n'
+                                  'def main():\n    o = A()\n    xs = [1, 2]\n    o.m(*xs)\nmain()\n',
     # Method callees the arm reaches through other entry points, pinned
     # because they already match CPython: a bound method taken into a
     # variable, a `super()` call, a @staticmethod reached through an
