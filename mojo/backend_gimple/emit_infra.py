@@ -98,7 +98,7 @@ from mojo.middle.boundnames import _lbn_compr_targets
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
 # this object to describe itself" cannot disagree about which dunder wins.
-from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner
+from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner, ident_receiver_struct, expand_static_star_call_args
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import mojo.middle.rt_call as rt_call
@@ -7083,9 +7083,6 @@ def param_value_class(gen, func_name, param_name) -> str:
     bits: int = 0
     if _pvk in obs:
         bits = _as_int(obs[_pvk])
-    if os.environ.get('GIR_TRACE_T9') and 'Node' in _as_str(func_name):  # TEMP-TRACE
-        _t6w('T9 pvc key=' + _as_str(func_name) + '/' + _as_str(param_name) + ' n_obs=' + str(len(obs))
-             + ' in=' + str(_pvk in obs) + ' bits=' + str(bits) + ' refs=' + str(_pv_refs()))
     if bits == _pv_refs():
         return 'refs'
     if bits == _pv_scalar():
@@ -7539,8 +7536,6 @@ def member_may_be_none_box(gen, field_name) -> bool:
         if _sn_s in _field_maps and _fname not in (_field_maps.get(_sn_s) or {}):
             continue
         _code = struct_member_none_store(gen, _sst, _fname)
-        if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
-            _t6w('T8 may_box field=' + _fname + ' struct=' + _sn_s + ' code=' + str(_code))
         if _code == 2:
             # A `=None`-parameter store writes the box bits themselves,
             # whatever this field's non-None value class: qualifies
@@ -7607,15 +7602,10 @@ def member_word_none_param_obs(gen, field_name) -> bool:
                 _v = _found[_fi][1]
                 _is_param: bool = (isinstance(_v, gimple_ctypes.IdentExpr)
                                    and param_default_is_none(_m, _as_str(_v.name)))
-                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
-                    _t6w('T8 word_param_obs field=' + _fname + ' struct=' + _sn_s
-                         + ' m=' + _as_str(_m.name) + ' is_param=' + str(_is_param))
                 if not _is_param:
                     continue
                 _ckey = _sn_s + '_' + _as_str(_m.name)
                 _pvc: str = _as_str(param_value_class(gen, _ckey, _as_str(_v.name)))
-                if os.environ.get('GIR_TRACE_T8'):  # TEMP-TRACE
-                    _t6w('T8 word_param_obs pvc=' + _pvc)
                 if _pvc == 'refs':
                     return True
     return False
@@ -7676,12 +7666,9 @@ def _pv_resolve_callee(gen, call, caller_name, caller_struct, structs, defs):
     recv = f.obj
     owner = None
     if isinstance(recv, gimple_ctypes.IdentExpr):
-        if _as_str(recv.name) == 'self':
-            owner = caller_struct
-        else:
-            t = _pv_var_type(gen, caller_name, recv.name)
-            if t and gimple_ctypes.TypeLattice.ends_in_star(t):
-                owner = t[:-2]
+        owner = ident_receiver_struct(
+            recv.name, caller_struct,
+            _pv_var_type(gen, caller_name, recv.name), structs)
     elif isinstance(recv, gimple_ctypes.MemberExpr) \
             and isinstance(recv.obj, gimple_ctypes.IdentExpr) \
             and _as_str(recv.obj.name) == 'self' and caller_struct:
@@ -7878,8 +7865,12 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
             if callee is None:
                 continue
             names = pnames[callee]
+            # A statically sized `*` spread is its element nodes (`A.m(*[True])`
+            # is `A.m(True)`), so it is evidence like a written-out call; only a
+            # runtime spread leaves the call's slots unmappable.
+            _cargs = expand_static_star_call_args(call.args)
             spread = False
-            for a in call.args:
+            for a in _cargs:
                 if isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) in ('*', '**'):
                     spread = True
             for kw in (getattr(call, 'kwargs', None) or []):
@@ -7888,14 +7879,14 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
             if spread:
                 continue
             _ann = _annot.get(callee) or set()
-            for i in range(len(call.args)):
+            for i in range(len(_cargs)):
                 if i >= len(names):
                     break
                 if names[i] in _ann:
                     continue
-                if _pv_is_tagged_literal(call.args[i]):
+                if _pv_is_tagged_literal(_cargs[i]):
                     out[param_value_key(callee, names[i])] = 1
-                if is_none_literal_expr(call.args[i]):
+                if is_none_literal_expr(_cargs[i]):
                     none_out[param_value_key(callee, names[i])] = 1
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
@@ -8038,9 +8029,6 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
                 if names[i] in _ann:
                     continue
                 cls = value_class_of(gen, call.args[i], caller_name, caller_struct, 0)
-                if os.environ.get('GIR_TRACE_T9') and 'Node' in _as_str(callee):  # TEMP-TRACE
-                    _t6w('T9 callsite callee=' + _as_str(callee) + ' caller=' + caller_name + ' i=' + str(i)
-                         + ' p=' + _as_str(names[i]) + ' cls=' + _as_str(cls) + ' bits=' + str(_pv_bits(cls)))
                 _pv_note(table, callee, names[i], _pv_bits(cls))
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
@@ -8215,9 +8203,6 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
                 if _pa != _pb:
                     same = False
                     break
-        if os.environ.get('GIR_TRACE_T9'):  # TEMP-TRACE
-            _t6w('T9 round=' + str(_round) + ' n_table=' + str(len(table)) + ' n_prev=' + str(len(prev))
-                 + ' same=' + str(same))
         gen._param_value_obs = table
         if same:
             break
@@ -10070,9 +10055,6 @@ def _quick_container_elem(gen, node) -> str | None:
         _pst: str = _as_str(_pst_raw) if _pst_raw else ''
         _sft: dict = _as_dict(gen.struct_field_types)
         _mem: str = _as_str(node.member)
-        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                _tf.write('T2 qce.member ' + 'pst=' + _pst + ' mem=' + _mem + ' pst_raw_truthy=' + str(bool(_pst_raw)) + ' in_sft=' + str(_pst in _sft) + ' mem_in_fields=' + str((_mem in _as_dict(_sft[_pst])) if _pst in _sft else 'NA') + ' ft=' + str(_as_dict(_sft[_pst]).get(_mem) if _pst in _sft else 'NA') + ' in_fet=' + str(_pst in _as_dict(gen._field_elem_types)) + ' fem=' + str(_as_dict(gen._field_elem_types).get(_pst)) + '\n')  # TEMP-TRACE
         if _pst != '' and _pst in _sft:
             _sfields: dict = _as_dict(_sft[_pst])
             if _mem in _sfields:
@@ -10190,9 +10172,6 @@ def _nested_elem_text(gen, rav: str) -> str:
 
 def _list_repr_fn(gen, rav: str) -> str:
     _lrf_res: str = _list_repr_fn_pick(gen, rav)
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 lrf ' + 'rav=' + rav + ' -> ' + _lrf_res + ' slotkinds=' + str(gen._word_has_slot_kinds(rav)) + ' elem_stored=' + str(gimple_ctypes._elem_stored(gen, rav)) + ' in_elem_types=' + str(rav in gen._elem_types) + ' runtime_kinded=' + str(gen._word_is_runtime_kinded(rav)) + ' nested_pair_len=' + str(len(_nested_pair_spec(gen, rav))) + ' nested_text=' + _nested_elem_text(gen, rav) + ' ssk_none=' + str(_struct_slot_kind_bytes(gen, rav) is None) + ' func=' + str(gen.current_func_name) + '\n')  # TEMP-TRACE
     return _lrf_res
 
 
@@ -13450,6 +13429,30 @@ def is_typing_cast_call(gen, node) -> bool:
             and not gen._locally_binds_name('cast'))
 
 
+def is_print_value_call(gen, node) -> bool:
+    """True for a `print(...)` call whose VALUE is consumed (`r = print(a, b)`,
+    `f(print(x))`). Statement-position `print` is routed to `_gen_print` by
+    `emit_stmts._gen_stmt_ExprStmt`; every other position reaches `_lower_call`,
+    where it fell through to the ordinary call lowering: that printed only the
+    first argument, with no separator and no newline, and bound the result to
+    0 instead of the None the CPython call returns. `_locally_binds_name` keeps
+    a user function named `print` on the ordinary path.
+    """
+    return (isinstance(node, CallExpr)
+            and isinstance(node.func, IdentExpr)
+            and _as_str(node.func.name) == 'print'
+            and not gen._locally_binds_name('print'))
+
+
+def lower_print_value_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """`print(...)` in value position: do the print statement (the same
+    `_gen_print` the statement fast path uses, so `sep=`/`end=`/`file=` and the
+    trailing newline behave identically), then answer the value `None`, which
+    is what CPython's `print` returns."""
+    gen._gen_print(node.args, node.kwargs)
+    return gen._lower_NoneLiteral(node)
+
+
 def lower_typing_cast_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`cast(type, value)` -> `value`: lower only the value argument and
     hand its (ctype, val) back as the call's result — the object identity
@@ -14018,15 +14021,6 @@ def _is_may_hold_float_param(gen, node) -> bool:
         # every parameter of every function (`a + 1` lowered to nothing).
         _names = _as_dict(gen._int64_may_hold_float)
         _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
-        if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-            _t6k = []
-            for _t6x in _names:
-                _t6v = []
-                for _t6y in _as_set(_names[_t6x]):
-                    _t6v.append(str(_t6y))
-                _t6k.append(str(_t6x) + ':' + '|'.join(_t6v))
-            _t6w('T6 mhf cf=' + str(_cf) + ' in_names=' + str(_cf in _names)
-                 + ' node=' + str(_as_str(_as_ident_node(node).name)) + ' names=[' + ','.join(_t6k) + ']')
         if _cf not in _names:
             return False
         _in = _as_set(_names[_cf])
@@ -14085,25 +14079,11 @@ def _is_float_arith_operand_type(t: str) -> bool:
     return t == 'int' or t == 'int64_t' or t == 'double'
 
 
-# TEMP-TRACE T6: one-line writer for GIR_TRACE_T6.
-def _t6w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _tf.write(msg + '\n')
-
-
 def _float_param_arith_applies(gen, op: str, lnode, lt: str, rnode, rt: str) -> bool:
     """Is `lnode op rnode` an arithmetic operation on a float-possible
     parameter, so `_float_param_arith` must answer it? The other operand may be
     an integer (the answer is the integer or the double one, by the box) or a
     double (the answer is always a double)."""
-    if os.environ.get('GIR_TRACE_T6'):  # TEMP-TRACE
-        _t6w('T6 fpa_applies op=' + str(op) + ' lt=' + str(lt) + ' rt=' + str(rt)
-             + ' op_ok=' + str(_is_float_param_op(op))
-             + ' lt_ok=' + str(_is_float_arith_operand_type(lt))
-             + ' rt_ok=' + str(_is_float_arith_operand_type(rt))
-             + ' lparam=' + str(_is_may_hold_float_param(gen, lnode))
-             + ' rparam=' + str(_is_may_hold_float_param(gen, rnode))
-             + ' func=' + str(getattr(gen, 'current_func_name', '')))
     if not _is_float_param_op(op):
         return False
     if not _is_float_arith_operand_type(lt) or not _is_float_arith_operand_type(rt):

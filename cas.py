@@ -716,16 +716,17 @@ def formal_fingerprint() -> str:
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
 def _tsolve_params_key() -> tuple:
-    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/focus/GIR_type_solver.md) change the
-    generated C, so each is part of every compile key it can reach. Absent from the key when off,
-    so every existing entry stays valid."""
-    out = []
-    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '1':
-        out.append('tsp:1')
-    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '1':
-        out.append('tsf:1')
-    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '1':
-        out.append('tsl:1')
+    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS (S4-S6, doc/TYPE_SOLVER.md) change the
+    generated C, so each is part of every compile key it can reach. They default ON (`=0` turns
+    one off), so the key names the switches that are OFF: an entry made with a switch off can never
+    be served to a compile with it on."""
+    out = ['tsolve-default-on']  # the default flipped: an entry made when it was off must not match
+    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '0':
+        out.append('tsp:0')
+    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '0':
+        out.append('tsf:0')
+    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '0':
+        out.append('tsl:0')
     return tuple(out)
 
 

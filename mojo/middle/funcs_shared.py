@@ -781,13 +781,14 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
 
 
 def _tsolve_flag(name: str) -> bool:
-    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches).
+    """Whether the S4-S6 adoption switch `name` is on: ON unless the environment variable is `0`.
 
-    Default OFF: flipped on 2026-12-15 (lane a20n451) and reverted the same
-    day when the closure dump bisect showed each switch breaking the self-host
-    compile at closure scale (bugs/focus/GIR_type_solver.md, 2026-12-15
-    follow-up) — the corpus evidence does not generalize to the closure yet."""
-    return _str_eq(_as_str(os.environ.get(name, '')), '1')
+    Flipped to default ON on 2026-12-21 (doc/TYPE_SOLVER.md): the closure dump with
+    all three switches is gcc-clean (0 errors, `tools/tsolve_closure_bisect.py all`), the corpus
+    runtime comparison is 297/297 OK with the switches off AND on, and the fleet build + probe
+    is identical. `FIRE_TSOLVE_<X>=0` is the way back. (Reverted once, 2026-12-15, when the
+    closure dump showed each switch breaking the self-host compile.)"""
+    return not _str_eq(_as_str(os.environ.get(name, '')), '0')
 
 
 def _tsolve_params_enabled() -> bool:
@@ -981,7 +982,25 @@ def _solver_field_class_pointer(gen, cname: str, fname: str) -> str:
     _cls = _as_str(t.name)
     if not _cls or not sol.prog.class_is_unique(_cls):
         return ''
+    if not _solver_field_class_same_home(sol, cname, _cls + ' *'):
+        return ''
     return _cls + ' *'
+
+
+def _solver_field_class_same_home(sol, cname: str, solver: str) -> bool:
+    """A field typed as an instance of ANOTHER module's class (`GimpleGen._tsolve: Solution`) keeps the
+    boxed word: a unit that compiles before the class's module has registered it has no home identity to
+    qualify the class's method symbols with, so each `self._tsolve.knows(...)` was lowered to the bare
+    `Solution_knows` (a weak "unavailable in compiled mode" stub) and the self-hosted solver answered
+    nothing. Runtime containers and `char *` have no such symbols and always adopt; a class pointer
+    adopts only when the class is defined in the same file as the class that owns the field."""
+    base = solver[:-1].strip()
+    if base == 'char' or base.startswith('Mojo'):
+        return True
+    classes = sol.prog.classes
+    if base not in classes or cname not in classes:
+        return False
+    return _str_eq(_as_str(classes[base].path), _as_str(classes[cname].path))
 
 
 def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
@@ -999,11 +1018,41 @@ def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
     solver = _as_str(sol.field_ctype(gen, cname, fname))
     if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
         return measured
+    if not _solver_field_class_same_home(sol, cname, solver):
+        return measured
     _lk = 'adopted-field:' + cname + '.' + fname
     if _lk not in gen._tsolve_logged:
         gen._tsolve_logged[_lk] = True
         gen._tsolve_ledger.append('adopted-field ' + cname + '.' + fname + ' solver=' + solver + ' measured=' + measured)
     return solver
+
+
+def _solver_container_kind(kind: str) -> bool:
+    """A solver kind whose C type is a container pointer (`MojoList *` / `MojoDict *` / `MojoSet *`).
+    Not adopted for a LOCAL: the adoption names the pointer only, so the element/value types the
+    backend tracks beside the name are not there, and a `for` over the adopted local reads every
+    element through the int accessor -- `_infer_param_types`'s `_evidence_fields = _struct_evidence_list`
+    adopted `MojoList *`, `_f0 not in sfields` then compared a pointer, and the self-hosted binary typed
+    `lambda it: it.name`'s parameter `int64_t` where the reference says `Item *`. A tuple is the same
+    (its slots are boxed per slot), as S4 already decides for a parameter."""
+    return (_str_eq(kind, 'tuple') or _str_eq(kind, 'list') or _str_eq(kind, 'dict')
+            or _str_eq(kind, 'set'))
+
+
+def _solver_local_class_ok(gen, solver: str) -> bool:
+    """May a LOCAL take the solver's pointer type `solver`? A runtime container or `char *` always;
+    a class pointer `Cls *` only when `Cls` is defined in the unit being compiled. Another module's
+    class reaches this unit without the home-module identity its method symbols are qualified by
+    (`_struct_method_qualifier`), so every method call on the adopted local was lowered to the bare
+    `Solution_knows` -- no such symbol, a weak "unavailable in compiled mode" stub -- and the
+    self-hosted binary's solver answered nothing (`sol = gen._tsolve` in emit_funcs/funcs_shared:
+    six `Solution` methods stubbed, 60 corpus programs diverged)."""
+    if not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return False
+    base = solver[:-1].strip()
+    if base == 'char' or base.startswith('Mojo'):
+        return True
+    return base in getattr(gen, '_local_struct_names', ())
 
 
 def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) -> dict:
@@ -1039,7 +1088,8 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
     if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
         return types
     out: dict = dict(types)
-    # A local the program ANNOTATES (`_is: IfStmt = _st`) keeps its annotation as its declaration:
+    # A local the program ANNOTATES (`_is: IfStmt = _st`), or binds to `None` somewhere, keeps the measured
+    # word (the dict below is named for the first case). An annotation is its declaration:
     # adopting the solver's pointer type ahead of the store makes the annotated store look like a
     # tagged generator word reaching a container-declared name, which the backend refuses
     # (`_gmi_collect_return_values`, module_shared.py: the whole module is dropped).
@@ -1055,6 +1105,24 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
             if isinstance(_as.target, gimple_ctypes.IdentExpr) and not _ann_absent(_as.type_ann):
                 _ai: gimple_ctypes.IdentExpr = _as.target
                 _annotated[_as_str(_ai.name)] = True
+            # A local bound to `None` anywhere (`in_str = None` ... `in_str = c`) holds the tagged
+            # None box word on that path; declared `char *` the store casts the box to a non-null
+            # pointer, `if in_str:` is true from the first character, and `_split_on_separators`
+            # never split a statement again (the self-hosted parser: `Unexpected SEMICOLON`).
+            if isinstance(_as.target, gimple_ctypes.IdentExpr) and gimple_exprtypes.is_none_literal_expr(_as.value):
+                _an: gimple_ctypes.IdentExpr = _as.target
+                _annotated[_as_str(_an.name)] = True
+            elif isinstance(_as.target, gimple_ctypes.TupleExpr) and isinstance(_as.value, gimple_ctypes.TupleExpr):
+                # `parts, buf, in_str, depth = [], [], None, 0`: pair the targets with the values.
+                _tt: gimple_ctypes.TupleExpr = _as.target
+                _tv: gimple_ctypes.TupleExpr = _as.value
+                _tte: list = _as_list(_tt.elements)
+                _tve: list = _as_list(_tv.elements)
+                if len(_tte) == len(_tve):
+                    for _ti in range(len(_tte)):
+                        if isinstance(_tte[_ti], gimple_ctypes.IdentExpr) and gimple_exprtypes.is_none_literal_expr(_tve[_ti]):
+                            _tn: gimple_ctypes.IdentExpr = _tte[_ti]
+                            _annotated[_as_str(_tn.name)] = True
     for lname in sol.local_names(apath, key):
         ln = _as_str(lname)
         if ln in pnames or ln not in out or ln in _annotated:
@@ -1062,7 +1130,9 @@ def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) ->
         if not _str_eq(_as_str(out[ln]), 'int64_t'):
             continue
         solver = _as_str(sol.local_ctype(gen, apath, key, ln))
-        if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        if not solver or not _solver_local_class_ok(gen, solver):
+            continue
+        if _solver_container_kind(_as_str(sol.local_kind(apath, key, ln))):
             continue
         out[ln] = solver
         _lk = 'adopted-local:' + apath + ':' + key + ':' + ln
@@ -1118,7 +1188,9 @@ def _solver_loop_target_ctype(gen, varname: str) -> str:
     if vn in pnames:
         return ''
     solver = _as_str(sol.local_ctype(gen, apath, key, vn))
-    if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+    if not solver or not _solver_local_class_ok(gen, solver):
+        return ''
+    if _solver_container_kind(_as_str(sol.local_kind(apath, key, vn))):
         return ''
     _lk = 'adopted-loop:' + apath + ':' + key + ':' + vn
     if _lk not in gen._tsolve_logged:
@@ -1228,7 +1300,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
-    # S4 (bugs/focus/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
+    # S4 (doc/TYPE_SOLVER.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
     # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer.
     # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
     # the mixed-kind box): those box to `int64_t` on purpose and must still win.
@@ -1940,7 +2012,7 @@ def py_layout_is_stated(sdef, names: list) -> bool:
     return True
 
 
-def annotated_return_ctype(gen, fn_node) -> str:
+def annotated_return_ctype(gen, fn_node: gimple_ctypes.FunctionDef) -> str:
     """The C return type of an ANNOTATED function, as its definer publishes it
     (the GIR type solver precision fix, 4.4): the annotation resolved by the backend, except a
     `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
@@ -4573,7 +4645,7 @@ def _selfhost_parsed_source(_f: str) -> list:
                 _src = _fh.read()
             _entry = parse_module_source(_src, _f)
             _SELFHOST_PARSE_CACHE[_ck] = _entry
-    except Exception:
+    except Exception as _e15:
         _entry = _PARSE_FAILED
         if _ck:
             _SELFHOST_PARSE_CACHE[_ck] = _entry
@@ -4619,7 +4691,7 @@ def _closure_candidate_paths(gen, ref: str, importer_path: str) -> list:
 
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/focus/GIR_type_solver.md, 2.3).
+    (doc/TYPE_SOLVER.md, 2.3).
 
     It returns the file `_compile_imported_module` compiles for `ref`: the first
     existing candidate of `_module_candidate_paths_from`, the same lookup the compile
