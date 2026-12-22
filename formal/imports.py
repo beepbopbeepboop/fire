@@ -36,6 +36,7 @@ import cas
 import fire_compiler as F
 
 from formal import model as _model
+from formal import true_division
 from formal.named_results import lower_named_results
 from formal.build import ImportBuildError  # noqa: E402  (cycle-free: build
 # imports this module lazily, inside the function)
@@ -2217,6 +2218,7 @@ def module_statements(path: str) -> list:
         stmts = lower_named_results(
             F.Parser(F.py_tokenize(raw.decode("utf-8", "replace")))
             .with_filename(path).parse_module())
+        true_division.declare_results(stmts, path)
     except Exception:
         stmts = []
     _PARSED[key] = stmts

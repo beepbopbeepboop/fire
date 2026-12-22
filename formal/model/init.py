@@ -4007,7 +4007,8 @@ def _callee_returns_plain_word(struct_def, callee: str) -> bool:
 
 
 def plain_word_callee_names(functions, structs_by_name=None,
-                            int_names=(), string_names=()) -> set:
+                            int_names=(), string_names=(),
+                            float_names=()) -> set:
     """The functions of a module whose declared return type is a plain word.
 
     `declared_type_kind` is asked rather than a private list of type names,
@@ -4024,8 +4025,9 @@ def plain_word_callee_names(functions, structs_by_name=None,
     decls = structs_by_name or {}
     for fn in functions or ():
         ann = getattr(fn, "return_type", None)
-        kind = declared_type_kind(ann, int_names, string_names, decls)
-        if kind in (STR_KIND, INT_KIND, "float", "bool"):
+        kind = declared_type_kind(ann, int_names, string_names, decls,
+                                  float_names=float_names)
+        if kind in (STR_KIND, INT_KIND, FLOAT_KIND):
             out.add(fn.name)
     return out
 

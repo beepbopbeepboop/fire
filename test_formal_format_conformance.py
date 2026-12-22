@@ -481,6 +481,83 @@ ROWS = [
     # boundary and not a formatting question, so the row names that.
     ("file_sys_stdout", prog('import sys', 'print("a", file=sys.stdout)'),
      ("refuse", "a module is not a value this path can place")),
+
+    # ── `/` of two integers is a float (formal/true_division.py) ──────────
+    ("div_literals", prog("print(9 / 2, 8 / 2, 1 / 3, -7 / 2, 0 / 5, 0 / -5)"),
+     ("value",)),
+    ("div_names", prog("a = 9", "b = 2", "x = a / b", "print(x, a / b * b)",
+                       "print(int(x), int(-a / b), x > 4, x == 4.5, 1 < x < 5)",
+                       "a /= b", "print(a, f'{a:.3f}')"), ("value",)),
+    ("div_params_and_returns",
+     "SCALE = 1 / 4\n\n\ndef f(a, b=2):\n    return a / b\n\n\n"
+     "def g(n):\n    x = n\n    x = x / 2\n    return x + 1\n\n\n"
+     "def outer(n):\n    def inner(k):\n        return k / 2\n"
+     "    return inner(n)\n\n\ndef main():\n"
+     "    print(f(9), f(8, 4), g(5), outer(3), f(3) * SCALE)\n"
+     "    half = lambda n: n / 2\n    print(half(5), 3 if half(4) > 1 else 4)\n"
+     "    for v in [i / 2 for i in range(3)]:\n        print(v)\n\n\nmain()\n",
+     ("value",)),
+    ("div_fields_and_containers",
+     "class A:\n    def __init__(self):\n        self.t = 0\n"
+     "        self.last = 0.0\n\n    def add(self, v):\n        self.t += v\n"
+     "        self.last = v / 3\n\n    def mean(self, n):\n"
+     "        return self.t / n\n\n\ndef main():\n    a = A()\n    a.add(3)\n"
+     "    a.add(4)\n    print(a.mean(2), a.last)\n"
+     '    d = {"a": 1 / 2, "b": 3 / 2}\n    d["a"] += 1\n'
+     '    print(d["a"], d["b"])\n    p, q = 1 / 4, 3\n    p, q = q, p / 2\n    print(p, q)\n\n\n'
+     "main()\n", ("value",)),
+    ("div_mixed_with_floats",
+     in_main("n = 9", "print(n / 2.0, 2.5 / n, n + 0.5, 3 * 1.5, 2 - 0.5)",
+             "s = 0.0", "while n > 0:", "    s = s + 1 / n", "    n -= 1",
+             "print(s, +s)"), ("value",)),
+    # Correct rounding where an operand is not a double: dividing the two
+    # nearest doubles is wrong in the last place.
+    ("div_above_2_53",
+     "def f(a, b):\n    print(a / b, b / a, a / -b)\n\n\n"
+     "f(9007199254740993, 3)\nf(9223372036854775807, 9007199254740993)\n"
+     "f(9223372036854775807, 9223372036854775806)\n"
+     "f(1234567890123456789, 987654321)\nf(4611686018427387905, 7)\n"
+     "f(-9223372036854775807 - 1, 9007199254740995)\n"
+     "f(-9223372036854775807, -9223372036854775807)\n", ("value",)),
+    # A float and an integer compare exactly, not after rounding.
+    ("div_compared_with_large_ints",
+     "def f(a, b):\n    x = a / 1\n"
+     "    print(x == b, x != b, x < b, x <= b, x > b, x >= b)\n"
+     "    print(b == x, b != x, b < x, b <= x, b > x, b >= x)\n\n\n"
+     "f(9007199254740992, 9007199254740993)\n"
+     "f(9007199254740992, 9007199254740991)\n"
+     "f(9007199254740992, 9007199254740992)\n"
+     "f(9223372036854775807, 9223372036854775807)\n"
+     "f(-9223372036854775807 - 1, -9223372036854775807 - 1)\n"
+     "f(-9223372036854775807 - 1, -9223372036854775807)\nf(3, 4)\n",
+     ("value",)),
+    ("div_compared_with_inf_and_nan",
+     "def f(x, n):\n    print(x == n, x != n, x < n, x >= n, 0.5 < n)\n\n\n"
+     "inf = 1e308 * 10.0\nf(inf, 9223372036854775807)\nf(-inf, 5)\n"
+     "f(inf - inf, 5)\nf(1e19, 9223372036854775807)\nf(5e-324, 0)\n"
+     "f(0.0, 0)\n", ("value",)),
+    # One word holds one kind, so what is an int here and a float there is
+    # refused, and so is an operand nothing states the type of.
+    ("div_called_both_ways_refused",
+     "def f(a, b):\n    return a / b\n\n\nprint(f(9, 2), f(9.5, 2))\n",
+     ("refuse", "`a` in `a / b` is an int and a float")),
+    ("div_accumulated_from_an_int_refused",
+     in_main("t = 0", "for i in range(3):", "    t += i / 2", "print(t)"),
+     ("refuse", "is an int and a float")),
+    ("div_arms_differ_refused",
+     "def f(a, b):\n    return a / b if b else 0\n\n\nprint(f(1, 2))\n",
+     ("refuse", "is an int and a float")),
+    ("div_as_an_index_refused", in_main("xs = [1, 2]", "print(xs[2 / 2])"),
+     ("refuse", "takes an integer")),
+    ("div_as_a_key_refused", in_main("d = {1: 2}", "print(d[2 / 2])"),
+     ("refuse", "compares keys as words")),
+    ("div_of_text_refused",
+     'def f(s):\n    return s / 2\n\n\nprint(f("a"))\n',
+     ("refuse", "`s` is a str")),
+    ("div_through_truediv_refused",
+     "class P:\n    def __init__(self, x):\n        self.x = x\n\n"
+     "    def __truediv__(self, k):\n        return self.x * k\n\n\n"
+     "p = P(5)\nprint(p / 3)\n", ("refuse", "`__truediv__`")),
 ]
 
 # ── the rows that PIN what is still wrong ───────────────────────────────────

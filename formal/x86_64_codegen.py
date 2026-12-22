@@ -12124,9 +12124,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         signal). The decision and the message are `model.py`'s so the two
         backends cannot word it differently.
 
-        `/` TRUNCATES toward zero here: there is no float on this path, so `/`
-        is the documented int-only truncation, and formal's default integer type
-        is unsigned, which truncates and floors alike.  `//` and `%` on a
+        `/` TRUNCATES toward zero here, which is Mojo's `Int / Int`; a Python
+        unit's `/` was rewritten by `formal/true_division.py`.  `//` and `%` on a
         SIGNED operand apply the FLOOR correction (`_emit_floor_correction`)
         after the divide, because `IDIV` truncates and the language's `//`
         floors and `%` takes the sign of the divisor. Which of the three that
