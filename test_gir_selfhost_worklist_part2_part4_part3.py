@@ -23,6 +23,17 @@ The fix stays in the decline path (`_decline_spread_dict_pair` +
 flag so binder-produced pairs are never re-read as operands); the binder
 itself is unchanged.
 
+The keyword-only round (2026-12-22, measured on master after that fix
+landed) added more shapes to the decline battery: a keyword-only
+parameter's default aligned POSITIONALLY against the slot run, so a
+`**kwargs` slot after it shifted the run and the keyword-only parameter
+read as REQUIRED (`def g2(a, *, b=1, **kw)` + `g2(*args, **{"z": 1})`
+raised where CPython prints `1|1|1`), and the `**kwargs` slot received
+the WHOLE spread dict instead of the keys no fixed parameter consumed
+(`len(kw)` printed 2 for CPython's 1). Defaults are now found BY NAME,
+and the slot's copy deletes the consumed names from the leftover it is
+given.
+
 Three halves, as in `test_gir_selfhost_worklist_part2_part4.py`:
 
 1. Reference: `python3 fire.py run` on the doc's six `funcs/28` shapes
@@ -232,6 +243,30 @@ DECLINE_PROGRAMS = {
         '    return a + sep\n'
         'args = ["x"]\n'
         'print(f(*args, **{"sep": "+"}))\n'
+    ),
+    # The keyword-only round: a keyword-only default BEHIND a `**kwargs`
+    # slot (the positional default run counted the dict slot and read `b`
+    # as required -- the second call raised where CPython prints `1|1|1`),
+    # and the `**kwargs` slot holding the WHOLE spread dict instead of the
+    # leftover keys (the first call printed len(kw)==2 for CPython's 1).
+    # The second program's pure `*` call pins the default-without-mapping
+    # arm of the same by-name read.
+    'star_kwonly_default_from_dict': (
+        'def g(a, *, b=7):\n'
+        '    return str(a) + "|" + str(b)\n'
+        'args = [1]\n'
+        'print(g(*args, **{"b": 9}))\n'
+        'print(g(*args))\n'
+    ),
+    'star_kwonly_default_and_leftover': (
+        'def g2(a, *, b=1, **kw):\n'
+        '    return str(a) + "|" + str(b) + "|" + str(len(kw))\n'
+        'args = [1]\n'
+        'empty = []\n'
+        'print(g2(*args, **{"b": 7, "z": 1}))\n'
+        'print(g2(*args, **{"z": 1}))\n'
+        'print(g2(*empty, **{"a": 2}))\n'
+        'print(g2(*args, **{"b": 7}))\n'
     ),
     'surplus_pure_dstar_raises': (
         'def add3(a, b, c):\n'

@@ -1,5 +1,5 @@
 """GIR self-host worklist part2-part4-part3-part1: bound-vs-declined
-classification of the 28 `**`-spread shapes ON THE REFERENCE COMPILER.
+classification of the 30 `**`-spread shapes ON THE REFERENCE COMPILER.
 
 This is the checked replacement for the scratch recorder
 `record_binary_shapes.py` (deleted with this test): that script read a
@@ -10,7 +10,7 @@ the self-hosted build runs, so its markers classify the shapes the same
 way. This part does NOT claim the binary agrees -- the binary verdict
 is the sibling part2 doc's measurement.
 
-Markers, measured on the reference .ci for all 28 shapes:
+Markers, measured on the reference .ci for all 30 shapes:
 
 - BINDER: `mojo_dict_pop_` present, `mojo_dict_get_` absent. The binder
   (`_try_lower_call_with_dict_spreads`) fills named slots by popping.
@@ -85,6 +85,8 @@ EXPECTED = {
     'star_only_nonlit': 'NEITHER',
     'nonlit_star_dstar_missing_default': 'DECLINE',
     'str_kwonly_decline': 'DECLINE',
+    'star_kwonly_default_from_dict': 'DECLINE',
+    'star_kwonly_default_and_leftover': 'DECLINE',
     'surplus_pure_dstar_raises': 'NEITHER',
     # Binder guards: bound pairs are never re-read as spread operands.
     'binder_bound_1param_pure': 'BINDER',
@@ -108,7 +110,7 @@ def classify_ci(ci: str) -> str:
 
 def main() -> int:
     if set(EXPECTED) != set(ALL_PROGRAMS):
-        print('FAIL: EXPECTED table drifted from the 28 programs: '
+        print('FAIL: EXPECTED table drifted from the 30 programs: '
               'missing=%s extra=%s'
               % (sorted(set(ALL_PROGRAMS) - set(EXPECTED)),
                  sorted(set(EXPECTED) - set(ALL_PROGRAMS))))

@@ -16533,6 +16533,20 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         gen._emit_label(_bb_many_done)
     _dflts = _pdefs_for(gen, fname, fname_raw)
     _first_dflt = len(expected_params) - len(_dflts)
+    # The recorded (name, default) pairs indexed BY NAME: the positional
+    # `_first_dflt` run below assumes the defaults are the LAST
+    # `len(_dflts)` slots, which a `**kwargs` slot after a keyword-only
+    # parameter breaks (`def g2(a, *, b=1, **kw)`: the run counted the dict
+    # slot, so `b`'s default aligned with the DICT slot, `b` read as
+    # REQUIRED, and `g2(*args, **{"z": 1})` raised "missing 1 required
+    # positional argument: 'b'" where CPython prints `1|1|1`). A name
+    # lookup finds the default wherever its slot sits; the positional run
+    # stays as the fallback for a callee whose slot names this compile
+    # cannot resolve (`_pn_slot` empty).
+    _dflt_by_name: dict = {}
+    for _dp3 in _dflts:
+        if isinstance(_dp3, tuple) and len(_dp3) == 2:
+            _dflt_by_name[_as_str(_dp3[0])] = _dp3[1]
     _expanded: list = []
     for _pos in range(len(expected_params)):
         _ptype = _as_str(expected_params[_pos])
@@ -16549,7 +16563,10 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             _pn_slot = _as_str(_slot_names[_pos])
         _dv = None
         _has_dflt: int = 0
-        if _dflts and 0 <= _pos - _first_dflt < len(_dflts):
+        if _dflts and _pn_slot and _pn_slot in _dflt_by_name:
+            _dv = _dflt_by_name[_pn_slot]
+            _has_dflt = 1
+        elif _dflts and 0 <= _pos - _first_dflt < len(_dflts):
             _dv = _dflts[_pos - _first_dflt][1]
             _has_dflt = 1
         # A boxed (tagged-word) parameter reads its element tagged and its
@@ -16662,8 +16679,36 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             # The `**kwargs` slot IS the forwarded dict (copied, as the
             # expression path's `_pack_kwargs_dict` copy does): a copy, so a
             # callee mutating its kwargs cannot mutate the caller's dict.
+            # MINUS the keys the fixed parameters consumed: CPython's `kw`
+            # holds the LEFTOVER (`def g2(a, *, b=1, **kw)` called with
+            # `g2(*args, **{"b": 7, "z": 1})` binds `b` from the mapping and
+            # `kw` is `{"z": 1}`, where the whole-dict copy printed
+            # len(kw)==2). The fixed slots above read their values by name
+            # without removing them, so each fixed parameter name the
+            # mapping actually carries is deleted from the copy here. The
+            # `contains` guard comes first because `mojo_dict_del_item`
+            # raises CPython's KeyError for an ABSENT key (it is the `del
+            # d[k]` lowering, not the defaulted pop), and most fixed names
+            # are absent from a `**` mapping. `del_item` carries neither
+            # the `mojo_dict_get_` nor the `mojo_dict_pop_` marker, so the
+            # shape still classifies DECLINE under part1's discriminator.
             _dval = gen._rt_call('MojoDict *', 'mojo_dict_copy',
                                  [_kwv])
+            if _kwnames:
+                for _ni6 in range(len(_kwnames)):
+                    if _ni6 == _kw_slot_pos:
+                        continue
+                    _nm6 = _as_str(_kwnames[_ni6])
+                    if not _nm6 or _nm6 == '...' or _nm6.startswith('*'):
+                        continue
+                    _has6 = gen._rt_call('int', 'mojo_dict_contains',
+                                         [_dval, gen._intern_string(_nm6)])
+                    _bb_has6, _bb_no6 = gen._new_bb(), gen._new_bb()
+                    gen._cond_goto(f"{_has6} != 0", _bb_has6, _bb_no6)
+                    gen._emit_label(_bb_has6)
+                    gen._rt_void('mojo_dict_del_item',
+                                 [_dval, gen._intern_string(_nm6)])
+                    gen._emit_label(_bb_no6)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             if not gimple_ctypes.TypeLattice.is_cstr(_dt):
                 # No string default: NULL (real Python would have raised
