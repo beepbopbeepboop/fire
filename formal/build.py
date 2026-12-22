@@ -7198,11 +7198,8 @@ def _mentions_name(node, name: str) -> bool:
     well.  A name that merely APPEARS in an annotation is a string in this tree,
     not an `IdentExpr`, so a parameter declared `self: R` is not a use.
     """
-    if isinstance(node, F.IdentExpr):
-        return getattr(node, "name", None) == name
-    if isinstance(node, F.VarDecl):
-        return getattr(node, "name", None) == name
-    return False
+    return any(isinstance(n, (F.IdentExpr, F.VarDecl)) and n.name == name
+               for n in M.iter_nodes(node))
 
 
 def _receiver_unused_after(fn, name: str, stmt) -> bool:
@@ -15789,11 +15786,6 @@ def _only_plain_bindings(fn, name: str) -> list | None:
                 return None
             values.append(node.value)
     return values or None
-
-
-def _mentions_name(target, name: str) -> bool:
-    return any(isinstance(n, F.IdentExpr) and n.name == name
-               for n in M.iter_nodes(target))
 
 
 def _dialect_cast_replacement(node, ctx: dict):
