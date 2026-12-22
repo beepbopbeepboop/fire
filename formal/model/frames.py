@@ -919,8 +919,7 @@ def is_none_expr(node) -> bool:
 # PROOF side needs nothing new: `lib/ProofLib.lean` already models a compare
 # against an immediate and a conditional branch, and `NONE_WORD` is already the
 # immediate it would carry.  That is the whole reason this is a niche and not a
-# two-word (tagged) value — see `OPTIONAL_TWO_WORD` for the alternative and for
-# what it would cost.
+# two-word (tagged) value.
 #
 # ## Why a niche is SOUND, and when there is not one
 #
@@ -960,33 +959,12 @@ def is_none_expr(node) -> bool:
 # build and compute the wrong answer now refuses; that is the direction this
 # rule moves, and the measurement above is why.
 #
-# ## `OPTIONAL_TWO_WORD`: what the no-niche row needs, and why it is not here
+# ## Cells: what a full-width scalar uses instead
 #
-# The other sound answer is a TAGGED TWO-WORD value: a pair `{tag, payload}`,
-# where `Optional[T]` is a pointer to it.  It covers every `T` including
-# `Int`, and this target already has the machinery for a multi-word value — a
-# struct of two fields IS a frame, and `struct_is_framed` /
-# `struct_constructor_sites` / `receiver_writeback_name` are the whole of it.
-# It is NOT done here for three measured reasons, each of which a later
-# session should check rather than take on trust:
-#
-#   1. `Optional` is a stdlib struct this image does NOT compile, so its frame
-#     is not in any module's `structs_by_name` — and `struct_frame_block_bytes`
-#     sizes a construction site's reservation out of `decls`, so nothing is
-#     reserved for a block whose struct the table does not know.
-#   2. `x is None` where `x` is a LOCAL holding the pair's address is a frame
-#     slot read through a word that is not a receiver.  Measured: every frame
-#     read this path has lowers from a RECEIVER (`self.f`) or from a name whose
-#     candidate struct is known, and a name declared `Optional[…]` has no
-#     candidate struct here.  See `bugs/FORMAL_a_subscript_on_a_frame_slot_is_a_
-#     pointer_dereference_and_the_two_backends_disagree.md` for the shape.
-#   3. `x = None` is then a store of a FRAME into a slot, which is
-#     `_refuse_holder_use`'s case ("it outlives the frame it names"), and that
-#     refusal is `formal13-5`'s claim to answer.
-#
-# The niche row is what this target can do SOUNDLY today, and it is what makes
-# the two-word row decidable rather than guessed at: one table says which `T`
-# the two-word form is needed for, so that work is a list and not a project.
+# `Int`, `UInt64` and `Float64` have no word left over, so a program that needs
+# their `None` holds the address of a cell with the value, and 0 for `None`.
+# `formal/optional_cells.py` makes the conversions and says when it is used;
+# `optional_none_word` still refuses here, which is what asks for it.
 #
 # ## Why `OptionalReg` is NOT in `OPTIONAL_TYPE_NAMES`
 #
@@ -1021,9 +999,7 @@ def is_none_expr(node) -> bool:
 # `_OptionalRegStorageFor[T]` selects is a TRAIT CONFORMANCE
 # (`conforms_to(T, UnsafeNicheable)`) evaluated at compile time in the stdlib
 # module, and this build reads declarations from the unit it is compiling, not
-# trait resolution.  So `optional_reg_refusal` says that, and the two-word
-# alternative is `OPTIONAL_TWO_WORD`'s — the same project this section already
-# prices for `Optional[Int]`.
+# trait resolution.  So `optional_reg_refusal` says that.
 OPTIONAL_TYPE_NAMES = frozenset({"Optional"})
 
 #: The register-passable sibling, kept as its own name because it is REFUSED
@@ -1331,12 +1307,66 @@ def optional_no_niche_refusal(payload: str, extra: str = None) -> str:
         f"anyway it would have to treat the integer 0 as the empty one, which "
         f"is WRONG about `Some(0)` — measured on both architectures: "
         f"`var z: Optional[Int] = 0; if z is None:` prints the empty branch. So "
-        f"this is refused rather than answered. What closes it is the OTHER "
-        f"representation: a tagged TWO-WORD value, `{{tag, payload}}`, where "
-        f"`Optional[T]` is the address of the pair — which is what "
-        f"`formal/model.py`'s `OPTIONAL_TWO_WORD` records, with the three "
-        f"measured reasons it is not a one-line change, and which covers every "
-        f"payload type including this one")
+        f"this is refused rather than answered. `formal/optional_cells.py` is "
+        f"what holds a payload that fills the word, and it lowers `Int`, "
+        f"`UInt` and `Float64`")
+
+
+def optional_cell_payload(payload):
+    """`payload` when an `Optional` of it is held as a CELL, else None.
+
+    The complement of `optional_none_word`'s scalar row: a scalar as wide as the
+    word leaves nothing to spell `None` with, so its `Optional` is a reference —
+    0, or the address of an immutable cell holding the value. The conversions
+    are `formal/optional_cells.py`'s, made in the AST both backends compile."""
+    return full_word_payload(payload) if _OPTIONAL_CELLS[0] else None
+
+
+def full_word_payload(payload):
+    """`payload` when it is a scalar as wide as the word, else None."""
+    text = _strip_type_decorations(payload.strip(), None) \
+        if isinstance(payload, str) and payload.strip() else None
+    width = SCALAR_TYPE_WIDTHS.get(text, (0,))[0]
+    return text if width == 64 else None
+
+
+def publish_optional_cells(on: bool) -> None:
+    """Whether this LINK CLOSURE holds such an `Optional` as a cell.
+
+    Off, its word is the bare payload and anything that observes `None` is
+    refused: right for every program that never does, and what they have always
+    been. `optional_cells.retrying_with_cells` turns it on for one that was
+    refused, for the program and every library it builds together."""
+    _OPTIONAL_CELLS[0] = bool(on)
+
+
+def optional_cells_published() -> bool:
+    return _OPTIONAL_CELLS[0]
+
+
+_OPTIONAL_CELLS = [False]
+
+
+#: What `formal/optional_cells.py`'s conversion functions are named with.
+OPTIONAL_CELL_PREFIX = "_fire_optional_"
+
+
+def is_optional_cell_call(node) -> bool:
+    """Whether `node` is a conversion `formal/optional_cells.py` inserted."""
+    return (isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr)
+            and node.func.name.startswith(OPTIONAL_CELL_PREFIX))
+
+
+def optional_empty_word(payload, decls: dict = None):
+    """`(word, None)` for `None` in an `Optional[payload]`, or `(None, why)`.
+
+    What a test for `None` compares with, whichever of the two representations
+    the payload has. A reader of the PAYLOAD asks `optional_none_word`, which
+    has no answer for a cell: that word is an address, not the value."""
+    if optional_cell_payload(payload) is not None and not (
+            decls is not None and structs_declared(payload.strip(), decls)):
+        return (NONE_WORD, None)
+    return optional_none_word(payload, decls)
 
 
 def optional_unwrap_lowering(method, annotation, decls: dict = None):
@@ -1536,7 +1566,7 @@ def optional_field_none_word(struct_def, name, decls: dict = None):
     payload = optional_payload_annotation(ann)
     if payload is None:
         return None
-    word, _why = optional_none_word(payload, decls)
+    word, _why = optional_empty_word(payload, decls)
     return word
 
 

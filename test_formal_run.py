@@ -7501,6 +7501,27 @@ BOTH_ARCH_CASES = [
      "    show(s)\n"
      "    printf(\" %d\", read_f(s))\n"
      "    return 0\n", 0, "46.549 46"),
+    # A CONSTRUCTION as an operand (`p == P(1, 9)`) names its struct itself. It
+    # was left an address compare, which is False for equal values.
+    ("both_arch_eq_dispatch_on_a_construction",
+     "struct O:\n"
+     "    var a: Int\n"
+     "    def __eq__(self, other: Self) -> Bool:\n"
+     "        return self.a % 10 == other.a % 10\n"
+     "struct P:\n"
+     "    var a: Int\n"
+     "    var b: Int\n"
+     "    def __eq__(self, other: Self) -> Bool:\n"
+     "        return self.a == other.a\n"
+     "def main(n: Int) -> Int:\n"
+     "    var o = O(3)\n"
+     "    var p = P(1, 2)\n"
+     "    printf(\"%d%d%d \", 1 if o == O(13) else 0,\n"
+     "           1 if o != O(13) else 0, 1 if O(1) == O(2) else 0)\n"
+     "    printf(\"%d%d%d%d\", 1 if p == P(1, 9) else 0,\n"
+     "           1 if P(1, 9) == p else 0, 1 if p != P(1, 9) else 0,\n"
+     "           1 if p == P(2, 2) else 0)\n"
+     "    return 0\n", 0, "100 1100"),
     # …and the shape that was the OTHER HALF of that construct and was refused
     # for a month afterwards, which is why the row above is not the whole of it.
     # `mk(1) == mk(2)` alone leaves the holder check nothing to disagree about;
@@ -12864,7 +12885,7 @@ CONSTRUCTION_CASES = [
      "    if p.get(2) != 3:\n"
      "        return 30 + p.get(2)\n"
      "    return 4\n", 4, None),
-    ("constr_init_optional_none_field_is_refused",
+    ("constr_init_optional_none_field_is_empty",
      "struct Slice:\n"
      "    var start: Optional[Int]\n"
      "    var end: Optional[Int]\n"
@@ -12876,9 +12897,10 @@ CONSTRUCTION_CASES = [
      "        self.step = None\n"
      "\n"
      "def main(n: Int) -> Int:\n"
-     "    var a = Slice(1, 9)\n"
-     "    return 7\n",
-     "refuse:WRONG about `Some(0)`", None),
+     "    var a = Slice(0, 9)\n"
+     "    if a.start is None or a.end.value() != 9:\n"
+     "        return 1\n"
+     "    return 7 if a.step is None else 2\n", 7, None),
     # A ONE-FIELD struct, where the receiver IS the field and there is nothing
     # to store into.  The constructor's body is still what decides the value, so
     # the LAST store is the whole result — the same word, for the same reason

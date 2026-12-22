@@ -3971,6 +3971,7 @@ def _attach_declared_census(struct_def, declaring_path: str) -> None:
     struct it collects, so the resolution runs more than once over the same
     module; it is idempotent, and the guard above keeps the first answer.
     """
+    struct_def._declaring_path = declaring_path
     if getattr(struct_def, "_field_evidence", None) is not None:
         return
     from formal import model as M
@@ -5158,6 +5159,8 @@ def module_dylib_path(out_dir: str, module_identity: str, source_path: str,
         src_digest = cas.hash_parts(f.read())[:12]
     comp_digest = cas.formal_fingerprint()[:12]
     dkey_part = f".{dkey}" if dkey else ""
+    if _model.optional_cells_published():
+        dkey_part += ".cells"        # another ABI for `Optional[Int]`
     return os.path.join(
         out_dir,
         f"{prefix}.{src_digest}.{comp_digest}{dkey_part}.{arch}.dylib")

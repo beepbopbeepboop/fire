@@ -1937,6 +1937,62 @@ def test_a_receiver_writeback_is_not_a_returned_frame(tmpdir, shared):
           f"image does not honour")
 
 
+def test_a_library_constructor_fills_the_callers_inner_block(tmpdir, shared):
+    """`self.inner = Inner(a, b)` writes the block the caller reserved.
+
+    The sibling of the refused case above: this `Inner` declares an `__init__`
+    that stores every field, so the assignment is those stores, made through the
+    field (`formal/build.py`'s `_store_through_sole_frame_field`). Called from C
+    on both architectures: the receiver still names the caller's block, both
+    words are in it and the word after it is untouched."""
+    src = os.path.join(tmpdir, "wholebox.mojo")
+    with open(src, "w") as f:
+        f.write("""\
+struct Inner:
+    var a: Int
+    var b: Int
+
+    def __init__(out self, a: Int, b: Int):
+        self.a = a
+        self.b = b
+
+struct Box1:
+    var inner: Inner
+
+    def __init__(out self, a: Int, b: Int):
+        self.inner = Inner(a, b)
+
+def mk(x: Int) -> Int:
+    return x + 1
+""")
+    harness = os.path.join(tmpdir, "wholebox.c")
+    with open(harness, "w") as f:
+        f.write(r"""
+#include <stdio.h>
+#include <dlfcn.h>
+int main(int c, char **v) {
+  void *h = dlopen(v[1], RTLD_NOW); if (!h) { puts(dlerror()); return 2; }
+  long (*init)(long **, long, long) = dlsym(h, v[2]); if (!init) { puts(dlerror()); return 3; }
+  long block[4] = {-1, -1, -1, -1}, *cell = block;
+  init(&cell, 11, 22);
+  printf("%d %ld %ld %ld\n", cell == block, block[0], block[1], block[2]);
+}
+""")
+    for arch, extra in (("arm64", ["--formal"]), ("x86_64", [])):
+        out = os.path.join(tmpdir, f"wholebox.{arch}.dylib")
+        result = run_fire(["dylib", "--no-prove", f"--backend={arch}", "-o",
+                           out, src] + extra)
+        check(result.returncode == 0,
+              f"{arch}: {(result.stderr + result.stdout).strip()[-400:]}")
+        symbol = manifest_exports(out)["Box1___init__"]["symbol"]
+        exe = os.path.join(tmpdir, f"wholebox.{arch}")
+        subprocess.run(["clang", "-arch", arch, "-o", exe, harness], check=True)
+        run = run_captured([exe, out, symbol])
+        check((run.returncode, run.stdout) == (0, "1 11 22 -1\n"),
+              f"{arch}: exit {run.returncode}, {run.stdout!r}, "
+              f"{run.stderr[-200:]!r}")
+
+
 def test_the_manifest_offers_nothing_the_image_does_not_define(tmpdir, shared):
     """The check on the direction that used to be unchecked, both ways.
 
@@ -3105,6 +3161,8 @@ TESTS = [
      test_the_library_admits_no_hole),
     ("a receiver write-back is not a returned frame",
      test_a_receiver_writeback_is_not_a_returned_frame),
+    ("a library constructor fills the caller's inner block",
+     test_a_library_constructor_fills_the_callers_inner_block),
     ("the dylib's mach header flags and stub/GOT metadata match ld",
      test_the_dylib_header_and_stub_metadata_match_ld),
     ("the extern executable's load commands are dyld-shaped",
