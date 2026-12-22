@@ -2509,7 +2509,7 @@ def fold_module_value(node, names=None):
     * a `#kgen.param.expr<…>` template about the target this build is emitting
       (`std/sys/info.mojo`'s `_TargetType` machinery, and the `_PLUGIN_COUNT`
       arithmetic beside it);
-    * a `FloatLiteral`, truncated toward zero;
+    * a `FloatLiteral`, signed or not, as the double it is;
     * the VALUE-SELECTING and BOOLEAN shapes — `a if c else b`, `and`, `or`,
       `not`, and a comparison — whose operands are themselves constants, in
       `fold_module_select_expr`. That one is the third bullet for a reason worth
@@ -2527,31 +2527,18 @@ def fold_module_value(node, names=None):
       answers CPython) but a body that outranked `main`. Its docstring is the
       argument; this is the caller.
 
-    **The float arm is the module-level one, and where it sits is the whole
-    argument for it.**  `formal/arm64_codegen.py` and `formal/x86_64_codegen.py`
-    each lower a `FloatLiteral` with `int(expr.value)` — "formal is int-only;
-    truncate toward zero (matches a C cast)" — and `formal/type_vocab.py` types it as
-    `DEFAULT_INT_TYPE` for the same reason, so a module-level float constant was
-    the ONE literal whose value both backends already knew and neither folder
-    answered.  The consequence was not a missing capability but a wrong
-    classification: `collect_module_symbols` got `None`, so the name was recorded
-    `rebound` rather than `assigned`, `module_body`'s `_is_folded_constant`
-    declined it, and a store the image holds became "code that has to run" — a
-    dylib was then refused for having a body at all, and told the reader that
-    "this module's API is its top-level statements", which is a statement about
-    the module's API and not about the one fact that matters (`96.0` is a
-    constant, and four of the six body statements of this repository's own
-    `tools/memslot.py` are float constants).
+    **The float arm is the module-level one.** It answers a `float`, which
+    `folded_literal_node` turns back into the `FloatLiteral` the source wrote,
+    so a read of the name is the literal written at that read: both emitters
+    materialize its IEEE binary64 pattern. (It answered `int(value)` from the
+    time the emitters truncated too. They stopped and this did not, so
+    `x = 3.14159; print(x)` printed 3.) Folding it at all is what keeps the
+    store out of the module body: `96.0` is a constant, and a dylib was refused
+    for having a body because of one.
 
-    Substituting the truncated word at a read is exactly what the same literal
-    written at that read site would produce — the folder answers a question about
-    the CONSTANT, and the emitters answer the same question the same way about a
-    literal.  That is the test this arm has to pass to live in this folder rather
-    than in `fold_literal_expr`: for `x = 2.5; return x` the image is 2 on both
-    sides of the substitution, so folding decides nothing about the value and
-    only about whether the store is redundant.  A float that is NOT a literal
-    (`X = 2.5 * other`) is still not folded, so its name stays `rebound` and a
-    read of it is refused by name rather than guessed.
+    A float is not a word, so `fold_literal_expr` neither returns one nor reads
+    one through `names`, and arithmetic on a float (`X = 2.5 * 3`, `Y = X + 1`)
+    is still not folded: its name stays `rebound`.
 
     The result is not a guess because the target is not a guess: it is the
     `arch`/`fmt` pair `compile_formal` was called with, which the linker is
@@ -2592,16 +2579,18 @@ def fold_module_value(node, names=None):
     got = target_template(node)
     if got is not None and got[0] == "value":
         return got[1]
-    # `int()`, not `round()` and not a bit pattern: it is the expression both
-    # emitters evaluate for a `FloatLiteral` and `formal/type_vocab.py`'s
-    # `DEFAULT_INT_TYPE` already means, so this arm and the emitters cannot
-    # disagree about the word a float constant is. A `bool` cannot arrive here
-    # (`fold_literal_expr` returns one for a `BoolLiteral` and returned above),
-    # and a `nan`/`inf` spelling has no literal node to reach this.
+    return _float_literal_value(node)
+
+
+def _float_literal_value(node):
+    """The `float` a literal spells, its sign included (`-2.5`), or None."""
+    if isinstance(node, F.UnaryOp) and node.op in ("+", "-"):
+        value = _float_literal_value(node.operand)
+        return None if value is None else -value if node.op == "-" else value
     if isinstance(node, F.FloatLiteral):
         try:
-            return int(node.value)
-        except (TypeError, ValueError, OverflowError):
+            return float(node.value)
+        except (TypeError, ValueError):
             return None
     return None
 

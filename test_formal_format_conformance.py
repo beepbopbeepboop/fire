@@ -145,6 +145,13 @@ ROWS = [
     # an integer-valued float (the `.0` must survive) and a fraction.
     ("float_negative", prog('print(-1.5)'), ("value",)),
     ("float_int_val", prog('print(123.0)'), ("value",)),
+    # A MODULE-level float, which printed as the integer 3 when the folder
+    # still truncated one.
+    ("float_module_level", prog('x = 3.14159', 'y = -2.5', 'z = 96.0',
+                                'print(x, y, z, x > 3)'), ("value",)),
+    ("float_module_level_in_a_function",
+     "x = 0.5\n\n\ndef f():\n    return x\n\n\ndef main():\n    print(f(), x)\n"
+     "\n\nmain()\n", ("value",)),
     ("float_fraction", prog('print(0.1)'), ("value",)),
 
     # ── bool: CPython prints a WORD, and every one of these used to print the

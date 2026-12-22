@@ -4843,16 +4843,18 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # row is made of: `std/math/__init__.mojo` is not the module that
         # declares the constants, and a fixture that imported them from a
         # top-level module would not be exercising the failing edge.
-        "constlib/__init__.mojo": "from .constants import ALPHA, BETA\n"
+        "constlib/__init__.mojo": "from .constants import ALPHA, BETA, GAMMA\n"
                                   "\n"
                                   "def main():\n"
                                   "  print(ALPHA)\n"
-                                  "  print(BETA)\n",
+                                  "  print(BETA)\n"
+                                  "  print(GAMMA)\n",
         # `ALPHA` is written the way the stdlib writes one — folded from an
         # expression rather than spelled — and `BETA` is a plain literal, so the
         # two cover `fold_module_value`'s folder and `fold_literal_expr`'s.
         "constlib/constants.mojo": "comptime ALPHA: Int = 3 + 4\n"
-                                    "comptime BETA: String = \"beta\"\n",
+                                    "comptime BETA: String = \"beta\"\n"
+                                    "comptime GAMMA: Float64 = -2.5\n",
     }
     seen = {}
     for arch in ("arm64", "x86_64"):
@@ -4882,7 +4884,8 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # GATE_run_wall_budget_still_load_reachable (deleted)).
         oracle = run_captured(
             [sys.executable, "-c",
-             "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"]
+             "ALPHA = 3 + 4\nBETA = 'beta'\nGAMMA = -2.5\n"
+             "print(ALPHA)\nprint(BETA)\nprint(GAMMA)\n"]
         ).stdout.split()
         check(seen[arch] == oracle,
               f"{arch}: the values read across the boundary are {seen[arch]}, "
@@ -4903,9 +4906,10 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         check(payload.get("exports") == [],
               f"{arch}: a module with no declarations grew an export table: "
               f"{payload.get('exports')}")
-        check(sorted(payload.get("constants") or {}) == ["ALPHA", "BETA"],
+        check(sorted(payload.get("constants") or {})
+              == ["ALPHA", "BETA", "GAMMA"],
               f"{arch}: the manifest publishes "
-              f"{sorted(payload.get('constants') or {})}, not the two folded "
+              f"{sorted(payload.get('constants') or {})}, not the three folded "
               f"names — so the program above read them from somewhere else "
               f"and this is not the route it was meant to take")
         # …and not `__file__` beside them. It is in every module's folded

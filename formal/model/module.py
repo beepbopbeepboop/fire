@@ -1268,7 +1268,21 @@ def folded_literal_node(folded, template):
         # and so never reaches here, so this arm is the target-query folder's
         # alone.
         return F.BoolLiteral(value=folded, line=line, col=col)
+    if isinstance(folded, float):
+        return F.FloatLiteral(value=folded, line=line, col=col)
     return F.IntLiteral(value=folded, line=line, col=col, raw="")
+
+
+def is_publishable_constant(value) -> bool:
+    """A folded value a library's manifest may carry to an importer.
+
+    An `int`, a `str` or a finite `float` (JSON carries a double exactly, and
+    keeps `2.0` apart from `2`). Not a `bool`: `True` and `1` are one word, and
+    only one of them can be published without the read changing meaning. Asked
+    by the writer and by the reader, which have to agree."""
+    if isinstance(value, float):
+        return value - value == 0           # neither an infinity nor a NaN
+    return isinstance(value, (int, str)) and not isinstance(value, bool)
 
 
 def import_bindings(stmt) -> list:
@@ -7170,11 +7184,8 @@ def _literal_return_truthiness(node):
       * a FLOAT literal is read from its own value, because `fold_literal_expr`
         is the word reader and has no float arm on purpose -- that folder is also
         the struct-field, class-constant and default-parameter reader, where a
-        float is not an integer word.  `fold_module_value` is the one that turns
-        a float literal into a word, by `int(...)`, and that truncation is
-        exactly what must NOT be used here: `int(0.5)` is 0 while CPython reads
-        the returned 0.5 as TRUE, so a gate built on it would answer the wrong
-        way for every fraction.  A unary `+`/`-` over one follows it (`-0.5` is
+        float is not an integer word: `int(0.5)` is 0 while CPython reads the
+        returned 0.5 as TRUE.  A unary `+`/`-` over one follows it (`-0.5` is
         a `UnaryOp`, `-0.0` is falsy in CPython).
       * `len(<string literal>)` is a constant length, and its truthiness is "the
         text is non-empty" -- which is the same answer for every encoding this
@@ -7371,8 +7382,7 @@ def context_exit_returns_truthy(method) -> bool:
     answer as the `return True` case above.  `return ""`, `return 0.0`, `return
     0`, `return False` and `return None` are all falsy in CPython and all still
     lower.  **The word reader is deliberately not reused for the float**:
-    `fold_literal_expr` has no float arm, and `fold_module_value`'s truncation
-    (`int(0.5)` is 0) would answer the truthiness the wrong way, which is why
+    `fold_literal_expr` has no float arm, which is why
     `_literal_return_truthiness` reads a float's own value.  **A return need
     not be a single literal to be decided**: a COMPARISON, `and`/`or`/`not`, a
     bitwise op, a select or `len(<string literal>)` over constants all fold, so

@@ -14219,8 +14219,8 @@ def _module_constants(symbols: dict) -> dict:
     the read picked the one that never changes.
 
     A bytes literal is deliberately still not here: `MAGIC = b"…"` folds to a
-    `char *` the module never writes, and `_module_constants` publishes `str`
-    and `int` only.
+    `char *` the module never writes, and `_module_constants` publishes
+    `is_publishable_constant` values only.
 
     The reader is `M.module_slots()` — the PUBLISHED table, not a re-derivation
     — for the reason `_module_constant_sites` gives: two answers about one name
@@ -14232,7 +14232,7 @@ def _module_constants(symbols: dict) -> dict:
             continue
         lit = getattr(sym, "literal", None)
         value = getattr(lit, "value", None) if lit is not None else None
-        if isinstance(value, bool) or not isinstance(value, (int, str)):
+        if not M.is_publishable_constant(value):
             continue
         out[name] = value
     return out
@@ -23471,11 +23471,9 @@ def _publishable_constant_names(constants: dict) -> list:
     reads a manifest, and it is asked here rather than left to that function for
     the reason the two must agree: this is the question "does this module
     publish anything at all", and a manifest full of names the consumer skips is
-    a manifest that publishes nothing. `fold_literal_expr` produces `int` and
-    `str` (and `bool`, which the reader excludes because `True` and `1` are one
-    word and only one of them can be published without the read changing
-    meaning), so anything else in the table is a value the build does not know
-    and stays refused.
+    a manifest that publishes nothing. The rule is
+    `is_publishable_constant`; anything else in the table is a value the build
+    does not know and stays refused.
 
     `__file__` is dropped for a different reason and it is not cosmetic: it is
     the path of the file THIS BUILD compiled, recorded in every module's table,
@@ -23487,8 +23485,7 @@ def _publishable_constant_names(constants: dict) -> list:
     """
     return sorted(n for n, v in (constants or {}).items()
                   if not n.startswith("__")
-                  and not isinstance(v, bool)
-                  and isinstance(v, (int, str)))
+                  and M.is_publishable_constant(v))
 
 
 def _declares_nothing_but_a_package_body(source_paths: list) -> bool:

@@ -5056,9 +5056,8 @@ def dylib_module_constants(dylib_exports: list) -> dict:
         if not module or not constants:
             continue
         for name, value in constants.items():
-            if isinstance(value, bool) or not isinstance(value, (int, str)):
-                # Only what `fold_literal_expr` can produce crosses here, and
-                # anything else in a manifest is a producer this path does not
+            if not is_publishable_constant(value):
+                # Anything else in a manifest is a producer this path does not
                 # understand. Refusing to invent a value for it is the honest
                 # answer; the read then falls through to the ordinary
                 # module-global refusal, which says so.
@@ -5180,15 +5179,12 @@ def constant_literal_node(value, line: int = 0, col: int = 0):
 
     At the READ site's line and column, not the module-level line the value was
     written on: a diagnostic raised after the substitution points at the read,
-    which is the line the reader wrote. `folded_literal_node` is the same rule for the
-    in-unit case and is deliberately not reused here — it takes a template node
-    to copy the position from, and a value that arrived through a manifest has
-    no node behind it.
+    which is the line the reader wrote. `folded_literal_node` builds it, as it
+    does for the in-unit case, so a constant is the same literal on both sides
+    of the boundary.
     """
-    if isinstance(value, str):
-        return F.StringLiteral(value=value, line=line or 0, col=col or 0,
-                               is_bytes=False)
-    return F.IntLiteral(value=value, line=line or 0, col=col or 0, raw="")
+    return folded_literal_node(value, F.IdentExpr("", line=line or 0,
+                                                  col=col or 0))
 
 
 
