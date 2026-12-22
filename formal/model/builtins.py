@@ -997,8 +997,13 @@ FRAME_VARIADIC_BUILTIN_CALLS = {
 
 #: The builtins that turn a value into TEXT, so the ones that owe a struct's
 #: own `write_to`/`write_repr_to` a call.
+# An f-string field with a format spec or a conversion, `(value, spec, conv)`.
+# Built by `lower_interpolated_literals` as an argument of `print` and rendered
+# by `print_arg_parts`; it is no function, so nothing else may emit it.
+FORMAT_FIELD_CALL = "__format_field__"
+
 FORMATTING_BUILTIN_CALLS = FRAME_VARIADIC_BUILTIN_CALLS | {
-    "String", "str", "repr"}
+    FORMAT_FIELD_CALL, "String", "str", "repr"}
 
 
 def one_word_formatting_refusal(callee: str, structs) -> str | None:
@@ -4944,6 +4949,118 @@ def print_container_loop_flags(fn) -> bool:
 # exists to stop.  For the same reason a value this build knows holds `None` is
 # asked before it too: `n = None; print(n)` classifies as an integer and used
 # to print `0`.
+_FORMAT_SPEC = re.compile(
+    r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[+\- ])?(?P<alt>#)?"
+    r"(?P<zero>0)?(?P<width>\d+)?(?P<group>[,_])?(?:\.(?P<prec>\d+))?"
+    r"(?P<type>[a-zA-Z%])?", re.S)
+
+
+def _constant_operand(e):
+    """`(True, value)` for a number, bool or text literal, sign included."""
+    if isinstance(e, F.UnaryOp) and e.op == "-":
+        known, value = _constant_operand(e.operand)
+        if known and not isinstance(value, str):
+            return True, -value
+    elif isinstance(e, F.StringLiteral):
+        if not e.is_bytes and not e.is_interpolated:
+            return True, F.decoded_literal(e)
+    elif isinstance(e, (F.IntLiteral, F.FloatLiteral, F.BoolLiteral)) \
+            and isinstance(e.value, (int, float)):
+        return True, bool(e.value) if isinstance(e, F.BoolLiteral) else e.value
+    return False, None
+
+
+def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
+    """The `print` part for one `FORMAT_FIELD_CALL`: CPython's
+    `format(value, spec)`.
+
+    A literal is formatted here, by CPython's own `format`. Any other value is
+    formatted by the C library, so only the specs `printf` renders the way
+    CPython does are accepted, and the rest are refused by name: centring, a
+    fill character, digit grouping, and the hex of a number that may be
+    negative (`printf` writes the two's complement, CPython writes `-5`)."""
+    value, spec_node, conv_node = call.args
+    spec, conv = spec_node.value, conv_node.value
+    said = "f-string field `{" + spelled(value) \
+        + (f"!{conv}" if conv else "") + (f":{spec}" if spec else "") + "}`"
+
+    def refuse(why):
+        return CodegenError(
+            f"the {said} is refused on this path: {why}. The text is written "
+            f"by the C library's printf, and printing something else in its "
+            f"place would be a silent wrong answer")
+
+    known, constant = _constant_operand(value)
+    if known:
+        try:
+            shown = {"": lambda v: v, "s": str, "r": repr,
+                     "a": ascii}[conv](constant)
+            return ("text", print_literal_text(format(shown, spec)))
+        except (KeyError, ValueError) as e:
+            raise refuse(f"CPython rejects it ({e})") from None
+
+    kind = kind_of(value) if kind_of else None
+    boolean = bool(is_bool and (bool_valued_shape(value) or is_bool(value)))
+    if is_none and is_none(value):
+        raise refuse("the value is None, which takes no format spec")
+    text = string_operand_is_string(kind) and not boolean
+    if conv and conv not in "rsa":
+        raise refuse("the conversion is not one of !r, !s and !a")
+    if conv in ("r", "a") and text:
+        raise refuse("the repr of a string is quoted and escaped, and only a "
+                     "literal's is known when the image is built")
+    if conv and spec and not text:
+        raise refuse("the conversion makes a string of the value first, and "
+                     "there is no buffer to hold one")
+    if conv and not text:
+        return None                     # `str(x)`, which `print` writes itself
+
+    m = _FORMAT_SPEC.fullmatch(spec)
+    if m is None:
+        raise refuse("the format spec is not one this path reads")
+    g = m.groupdict()
+    if g["group"]:
+        raise refuse("printf does not group digits")
+    if g["align"] in ("^", "="):
+        raise refuse(f"printf has no `{g['align']}` alignment")
+    if g["fill"] not in (None, " ") or (g["zero"] and g["align"]):
+        raise refuse("printf pads with spaces, or with zeros after the sign")
+    width, sign = g["width"] or "", (g["sign"] or "").replace("-", "")
+    prec = f".{g['prec']}" if g["prec"] is not None else ""
+
+    if text:
+        if g["type"] not in (None, "s") or sign or g["alt"] or g["zero"]:
+            raise refuse("the value is a string and the spec is a number's")
+        if (width or prec) and non_ascii_strings():
+            raise refuse("printf counts bytes and CPython counts characters, "
+                         "and this program holds text where the two differ")
+        flags = "" if g["align"] == ">" or not width else "-"
+        return ("value", f"%{flags}{width}{prec}s", value)
+
+    flags = ("-" if g["align"] == "<" else "") + sign + ("0" if g["zero"] else "")
+    if kind == FLOAT_KIND and not boolean:
+        if g["type"] not in ("f", "F", "e", "E", "g", "G"):
+            raise refuse("printf writes a double only as f, e or g")
+        return ("value", f"%{flags}{'#' if g['alt'] else ''}{width}{prec}"
+                         f"{g['type']}", value)
+    if not (is_number_kind(kind) or boolean):
+        raise refuse("the value's kind is not known to be a number, a bool or "
+                     "a string")
+    if prec or g["type"] not in (None, "d", "x", "X", "o"):
+        raise refuse("the value is an integer, and printf formats one only as "
+                     "d, x, X or o")
+    signed = not boolean and bool(is_signed and is_signed(value))
+    if g["type"] in (None, "d"):
+        return ("value", f"%{flags}{width}{'lld' if signed else 'llu'}"
+                if signed or not sign else f"%{flags}{width}lld", value)
+    if signed:
+        raise refuse("the value may be negative, and printf writes a negative "
+                     "number's two's complement where CPython writes a sign")
+    if g["alt"] or sign:
+        raise refuse("printf's prefix and sign differ from CPython's here")
+    return ("value", f"%{flags}{width}ll{g['type']}", value)
+
+
 def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                     is_signed=None, is_bool=None, is_none=None,
                     is_bytes=None, container_shape=None, dict_init_of=None,
@@ -4988,6 +5105,15 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
     float_index = 0
     n_values = 0
     for a in args:
+        if isinstance(a, F.CallExpr) and isinstance(a.func, F.IdentExpr) \
+                and a.func.name == FORMAT_FIELD_CALL:
+            part = format_field_part(a, kind_of=kind_of, is_signed=is_signed,
+                                     is_bool=is_bool, is_none=is_none)
+            if part is not None:
+                parts.append(part)
+                n_values += part[0] == "value"
+                continue
+            a = a.args[0]
         if isinstance(a, F.StringLiteral):
             # `print_literal` renders a `str` literal's text and a `bytes`
             # literal's CPython `repr()`, and refuses the one `bytes` literal

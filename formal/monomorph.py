@@ -738,7 +738,7 @@ def _is_dunder(name) -> bool:
 def _interpolated_nodes(nodes) -> list:
     """The nodes spelled inside the `{…}` fields of the interpolated literals
     among `nodes`.  The parser keeps an f-string as one token, so a call in a
-    field is no node of the tree; `rewrite_interpolated_literals_to_printf`
+    field is no node of the tree; `lower_interpolated_literals`
     makes it one after the liveness questions here have been answered."""
     from formal import model as M                    # lazy — cycle
     out: list = []

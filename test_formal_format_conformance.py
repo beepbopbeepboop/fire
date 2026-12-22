@@ -317,16 +317,47 @@ ROWS = [
     # The formatting MINI-LANGUAGE: the format spec, `%`, `.format()`, the
     # conversions, `!r`/`!s`/`!a`, and `str()`/`repr()`/`format()` by name.
     # Each is a distinct missing thing and each row names its own.
-    ("fstring_refused", prog('print(f"{1}")'),
-     ("refuse", "an f-string literal on line 1 is refused")),
-    ("fstring_spec_refused", prog('print(f"{1:5d}")'),
-     ("refuse", "an f-string literal on line 1 is refused")),
-    ("fstring_repr_refused", prog('print(f"{1!r}")'),
-     ("refuse", "an f-string literal on line 1 is refused")),
-    ("fstring_str_refused", prog('print(f"{1!s}")'),
-     ("refuse", "an f-string literal on line 1 is refused")),
-    ("fstring_ascii_refused", prog('print(f"{1!a}")'),
-     ("refuse", "an f-string literal on line 1 is refused")),
+    # `print` writes an f-string's pieces one after another, so it needs no
+    # buffer. A literal's format spec is CPython's own `format`; any other
+    # value's is printf's, where the two agree.
+    ("fstring_int", prog('print(f"{1}")'), ("value",)),
+    ("fstring_literal_specs", prog(
+        'print(f"{1:5d}|{-3:^5}|{255:#x}|{1234567:,}|{2.5:8.2f}|{\'ab\':*^6}")'),
+     ("value",)),
+    ("fstring_conversions", prog('print(f"{1!r} {1!s} {1!a} {\'a\'!r}")'),
+     ("value",)),
+    ("fstring_kinds", in_main('s = "ab"', 'x = 2.5', 'n = -3', 'b = n < 0',
+                              'print(f"{s} {x} {n} {b} {None} {n + 1}")'),
+     ("value",)),
+    ("fstring_string_specs", in_main(
+        's = "ab"', 'print(f"[{s:<5}][{s:>5}][{s:5}][{s:.1}][{s:s}]")'),
+     ("value",)),
+    ("fstring_int_specs", in_main(
+        'n = -3', 'print(f"[{n:<5}][{n:>5}][{n:5}][{n:04d}][{n:+d}][{n: d}]")'),
+     ("value",)),
+    ("fstring_float_specs", in_main(
+        'x = 3.14159', 'print(f"[{x:.2f}][{x:8.3f}][{x:<8.1f}][{x:.3e}]")'),
+     ("value",)),
+    ("fstring_nested_spec", in_main('v = 7', 'print(f"{v:>{4}}|")'),
+     ("value",)),
+    ("fstring_beside_other_arguments", in_main(
+        'n = 3', 'print("a", f"{n}%", "b", f"x{n}", sep="-", end="!\\n")'),
+     ("value",)),
+    ("fstring_hex_of_a_signed_refused", in_main('n = -5', 'print(f"{n:x}")'),
+     ("refuse", "the value may be negative")),
+    ("fstring_centre_refused", in_main('s = "ab"', 'print(f"{s:^6}")'),
+     ("refuse", "printf has no `^` alignment")),
+    ("fstring_fill_refused", in_main('n = -3', 'print(f"{n:0>5}")'),
+     ("refuse", "printf pads with spaces")),
+    ("fstring_group_refused", in_main('n = 1234', 'print(f"{n:,}")'),
+     ("refuse", "printf does not group digits")),
+    ("fstring_repr_of_a_string_refused", in_main('s = "ab"', 'print(f"{s!r}")'),
+     ("refuse", "the repr of a string is quoted")),
+    # Not an argument of `print`: these printed the text and went on.
+    ("fstring_return_refused",
+     "def f(n):\n    return f\"n={n}\"\n\n\ndef main():\n    print(f(1))\n\n\n"
+     "main()\n",
+     ("refuse", "an f-string literal on line 2 is refused")),
     ("percent_refused", prog('print("%d" % 1)'),
      ("refuse", "print() cannot tell whether BinaryOp")),
     ("dot_format_refused", prog('print("{}".format(1))'),
