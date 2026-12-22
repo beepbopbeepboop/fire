@@ -921,10 +921,11 @@ def exception_type_spelling(handler) -> str:
     return f"{head} as {alias}" if alias else head
 
 
-def refuse_dropped_handler_arm(fn, found) -> str:
+def refuse_dropped_handler_arm(fn, found, where: str = None) -> str:
     """Why this `try`'s handler arm is not in the image, in the reader's terms.
 
-    `found` is `unemitted_handler_arm`'s `(handler, statement, try_stmt)`.
+    `found` is `unemitted_handler_arm`'s `(handler, statement, try_stmt)`, and
+    `where` says where the statement is when its own line number does not.
 
     The refusal exists because the alternative was SILENCE, and this file has
     been shown what that costs: a handler body can store, call and print, and
@@ -954,7 +955,8 @@ def refuse_dropped_handler_arm(fn, found) -> str:
     """
     handler, stmt, _try = found
     line = getattr(stmt, "line", 0) or 0
-    where = f"line {line}: " if line else ""
+    if where is None:
+        where = f"line {line}: " if line else ""
     return (
         f"{where}{exception_type_spelling(handler)} is a handler arm with a body "
         f"this path cannot put in the image, so it is refused rather than "

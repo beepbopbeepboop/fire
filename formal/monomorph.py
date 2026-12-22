@@ -3810,6 +3810,28 @@ def is_published_instantiation(path: str) -> bool:
 #: the names it chooses between.
 _INSTANTIATED_FROM: dict = {}
 
+#: `{mangled name: how many lines its text has}`, for `template_line`.
+_INSTANTIATED_LINES: dict = {}
+
+
+def template_line(name: str, line: int, module_src: str):
+    """`(template, line)`: where `module_src` writes `line` of the function
+    `name`, which was instantiated from it; None for any other function.
+
+    An instantiation is a text of its own, and its lines are no lines of a file
+    the reader has. The bracket goes from the header and the body stays, so the
+    two texts agree from the end."""
+    import elaborate                                # lazy — see module docstring
+    made_from, template = _INSTANTIATED_FROM.get(name) or (None, None)
+    if made_from != module_src or not line:
+        return None
+    headers = elaborate._fn_header_lines(module_src).get(template) or ()
+    if len(headers) != 1:
+        return None
+    text = elaborate.extract_fn_source(module_src, template)
+    dropped = len(text.splitlines()) - _INSTANTIATED_LINES[name]
+    return template, headers[0] + dropped + line
+
 
 def instantiate_all(module_src: str, wanted: dict,
                     record: bool = False, bare_inferred=()) -> tuple:
@@ -3864,6 +3886,7 @@ def instantiate_all(module_src: str, wanted: dict,
                 failed.append((name, tuple(args), str(e)))
                 continue
             _INSTANTIATED_FROM[mangled] = (module_src, name)
+            _INSTANTIATED_LINES[mangled] = len(concrete.splitlines())
             made.append((name, mangled, tuple(args),
                          publish_source(mangled, concrete)))
     if record:

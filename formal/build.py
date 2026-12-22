@@ -20245,6 +20245,19 @@ def _publish_imported_raisers(source_path, stmts) -> None:
             continue
 
 
+def _place_in_template(fn, stmt, source_path: str):
+    """`file: template: line N: ` for a statement of a function that this file's
+    own template was instantiated to, whose line number is no line of the file;
+    None for any other."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    from formal.imports import module_source_text  # lazy — cycle
+    if fn.name not in MM._INSTANTIATED_FROM or not source_path:
+        return None
+    at = MM.template_line(fn.name, getattr(stmt, "line", 0),
+                          module_source_text(source_path))
+    return at and f"{os.path.basename(source_path)}: {at[0]}: line {at[1]}: "
+
+
 def _prepare_functions(stmts: list, synthetic: bool = True,
                        extra_structs: list = None,
                        as_dylib: bool = False,
@@ -20505,7 +20518,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
 
         found = M.unemitted_handler_arm(fn)
         if found is not None:
-            raise CodegenError(M.refuse_dropped_handler_arm(fn, found))
+            raise CodegenError(M.refuse_dropped_handler_arm(
+                fn, found, _place_in_template(fn, found[1], source_path)))
         # And the OTHER half of the same missing edge, asked in the same loop
         # because it is the same fact seen from the raise site: an arm whose
         # body is `pass` loses nothing by being dropped, but a `raise` that was
