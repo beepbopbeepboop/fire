@@ -273,6 +273,38 @@ def function_returns_none_resolver(functions):
     return resolve
 
 
+def function_return_statements(fn) -> list:
+    """Every `return` of `fn` itself, a nested function's excluded."""
+    out, todo = [], list(getattr(fn, "body", None) or [])
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (list, tuple)):
+            todo.extend(node)
+        elif isinstance(node, F.ReturnStmt):
+            out.append(node)
+        elif not isinstance(node, (F.FunctionDef, F.StructDef, F.LambdaExpr)):
+            todo.extend(getattr(node, name) for name in
+                        getattr(node, "__dataclass_fields__", ()))
+    return out
+
+
+def function_may_return_none(fn) -> bool:
+    """Whether undeclared `fn` returns a value on one path and None on another.
+
+    None is a written `return None` or bare `return`, or a body whose last
+    statement plainly runs off the end. Only a last statement that always does
+    is read that way: a `while True` or a call to `exit` may never get there."""
+    if getattr(fn, "return_type", None) or getattr(fn, "is_generator", False):
+        return False
+    absent = [r.value is None or is_none_expression(r.value)
+              for r in function_return_statements(fn)]
+    if all(absent):
+        return False
+    last = fn.body[-1]
+    return any(absent) or isinstance(last, (F.ForStmt, F.AssignStmt)) or (
+        isinstance(last, F.IfStmt) and not last.else_body)
+
+
 def function_returns_a_value(fn, callee_returns_value=None) -> bool:
     """Whether a call to `fn` produces a value this path can carry."""
     if getattr(fn, "is_generator", False) or getattr(fn, "is_async", False):
@@ -774,6 +806,8 @@ class ValueKinds:
         # The recursion cut-off `_element_kind_in_flow` uses; see that method.
         self._resolving = False
         self._param_names: set = set()
+        # …and those of them the signature gives a type.
+        self._typed_params = {p for p, ann in _param_list(fn) if ann}
         for pname, pann in _param_list(fn):
             self._param_names.add(pname)
             # An unannotated parameter is a word arriving from the caller, and
@@ -862,6 +896,13 @@ class ValueKinds:
         # returns a dict on one path and a list on another has no shape for
         # `d["k"]` and guessing is the fault this axis exists to remove.
         self.return_is_dict = self._returns_dict == {True}
+        # …and on the bool axis, where "every return" includes the one Python
+        # adds: a body that can fall off its end also returns None.
+        returned = [getattr(s, "value", None)
+                    for s in function_return_statements(fn)]
+        self.return_is_bool = (
+            bool(returned) and returns_on_every_path(fn.body)
+            and all(self.is_bool_value(v) for v in returned))
         # Whether this function produces a value at all — the question
         # `returnless_value_refusal` is about, and a different one from
         # `return_kind`: a function with no `return` has no kind to be
@@ -1915,6 +1956,10 @@ class ValueKinds:
             return True
         if isinstance(e, self._NOT_A_BOOL):
             return False
+        arms = selected_operands(e)
+        if arms is not None:
+            found = {self.is_bool_value(a) for a in arms}
+            return found.pop() if len(found) == 1 else None
         if isinstance(e, F.IdentExpr):
             if e.name in self._bool_conflicts:
                 return None
@@ -1923,10 +1968,7 @@ class ValueKinds:
             # A `-> Bool` CALLEE, which is the `callee_is_dict` hook read on this
             # axis and for the same reason: the evidence is about ANOTHER
             # function, so it is the emitter's table and its recursion guard.
-            # Only the DECLARED return type is read — a callee that returns
-            # `True` from every `return` without saying `-> Bool` claims
-            # nothing, which is the conservative direction and keeps a new
-            # `return_*` axis out of this class for one spelling of one fact.
+            # The callee's declared return type, or its `return_is_bool`.
             callee = _flat_callee(e) or subscript_callee_name(e)
             if callee is None:
                 return None
@@ -2125,6 +2167,31 @@ class ValueKinds:
             self._appended_names = frozenset(out)
         return self._appended_names
 
+    def concatenates_strings(self, e, kind_of=None) -> bool:
+        """Whether `e` is `+` building text, rather than adding two words.
+
+        Two strings do. So does a string and an operand nothing in the source
+        calls an integer: `"[" + p + "]"` with an unannotated `p` can only be
+        text, and adding the two ADDRESSES printed garbage. A string plus an
+        operand that IS an integer (`s + 1`) is C pointer arithmetic, which
+        this path supports, and is not claimed. `kind_of` is the emitter's
+        flow-sensitive reader where there is one."""
+        if not isinstance(e, F.BinaryOp) or e.op != "+":
+            return False
+        kind_of = kind_of or self.kind_of
+        text = [is_non_pointer_string(kind_of(o)) for o in (e.left, e.right)]
+        return all(text) or (any(text) and all(
+            known or self._is_unsaid_word(o, kind_of(o))
+            for o, known in zip((e.left, e.right), text)))
+
+    def _is_unsaid_word(self, e, kind) -> bool:
+        """Whether `e` is a value whose type no part of the source states."""
+        if isinstance(e, F.IdentExpr):
+            return (kind in (INT_KIND, None) and e.name in self.locals
+                    and e.name not in self._typed_params
+                    and self.own_shape_kind(e.name) is None)
+        return kind is None and isinstance(e, (F.MemberExpr, F.SubscriptExpr))
+
     def own_shape_kind(self, name: str):
         """What a statement of THIS function bound `name` to, on the EVIDENCE
         of that statement alone — or None when no such statement says.
@@ -2295,8 +2362,13 @@ class ValueKinds:
             # A lambda expression evaluates to a closure (function pointer + environment)
             return CLOSURE_KIND
         if isinstance(e, F.BinaryOp):
-            if e.op in _COMPARISON_OPS or e.op in ("and", "or"):
-                return INT_KIND          # a comparison or a bool is 0/1
+            if e.op in _COMPARISON_OPS:
+                return INT_KIND          # a comparison is 0/1
+            if e.op in ("and", "or"):
+                # One of the two operands, unchanged (`selected_operands`).
+                return _unify(self.kind_of(e.left), self.kind_of(e.right))
+            if self.concatenates_strings(e):
+                return STR_KIND
             return _unify(self.kind_of(e.left), self.kind_of(e.right), e.op)
         if isinstance(e, F.CompareChain):
             return INT_KIND

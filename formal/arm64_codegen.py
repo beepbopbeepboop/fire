@@ -5901,13 +5901,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         `b = flag(); print(b)` printed `1` where CPython prints `True`, on both
         architectures.
 
-        Only the DECLARED return type is read, where `_callee_is_dict` also
-        consults the RETURN STATEMENTS: `return_is_bool` would be a third
-        `return_*` axis on `ValueKinds` for a second spelling of the same fact,
-        and the declared type is what `_print_operand_is_bool` reads for the
-        same question at the same call site. A callee that returns `True`
-        without saying `-> Bool` claims nothing, which is the conservative
-        direction and leaves `print` with the number it printed.
+        The DECLARED return type decides when there is one. Without one, the
+        RETURN STATEMENTS do (`ValueKinds.return_is_bool`): `def small(n):
+        return n < 10` returns a bool, and `print(small(3))` printed `1`.
 
         The stack is `_callee_kind`'s, for the reason `_callee_is_dict`'s is: a
         `def a(): return b()` / `def b(): return a()` cycle must stop rather
@@ -5916,10 +5912,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         fn = self._functions.get(name)
         if fn is None or name in stack or len(stack) >= 3:
             return None
-        if M.annotation_is_bool(getattr(fn, "return_type", None),
-                                BOOL_TYPE_NAMES):
-            return True
-        return None
+        ann = getattr(fn, "return_type", None)
+        if ann:
+            return M.annotation_is_bool(ann, BOOL_TYPE_NAMES) or None
+        return self._vkinds_for(name, fn, stack).return_is_bool or None
 
     def _scan_list_caps(self, fn, vkinds: M.ValueKinds):
         """({ListExpr node: slots}, {name: slots}) for `fn`'s appendable lists.
@@ -7855,8 +7851,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             is_signed=lambda a: cmp_signed(self._ttype(a)),
             is_bool=self._print_operand_is_bool,
             is_none=self._vkinds.is_none_value,
+            maybe_none=self._print_operand_may_be_none,
             is_bytes=self._vkinds.is_bytes_value,
             backend="arm64")
+
+    def _print_operand_may_be_none(self, e) -> bool:
+        """Whether `e` calls a function of this module that may return None."""
+        fn = (self._functions.get(M._flat_callee(e) or "")
+              if isinstance(e, F.CallExpr) else None)
+        return fn is not None and M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -7868,8 +7871,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         EMITTER's tables rather than the model's — which is why they are here
         and not in `is_bool_value`:
 
-          * a CALL to a function of this module, whose declared return type is
-            `formal/arm64_codegen.py`'s own `_functions` table to read. The
+          * a CALL to a function of this module (`_callee_is_bool`), which is
+            the emitter's own `_functions` table to read. The
             model cannot: `formal/build.py` lifts a method to one flat name
             (`Box.put`), so only the emitter knows which flat name is a `Bool`
             one;
@@ -7882,14 +7885,14 @@ ctor_field_value=self._ctor_field_value_for(name),
         operand to be printed as the number it is, exactly as before."""
         if M.bool_valued_shape(e):
             return True
+        arms = M.selected_operands(e)
+        if arms is not None:
+            return all(self._print_operand_is_bool(a) for a in arms)
         if isinstance(e, F.IdentExpr):
             return bool(self._vkinds.is_bool_value(e))
         if isinstance(e, F.CallExpr):
-            fn = self._functions.get(M._flat_callee(e) or "")
-            if fn is None:
-                return False
-            return M.annotation_is_bool(getattr(fn, "return_type", None),
-                                        BOOL_TYPE_NAMES)
+            return bool(self._callee_is_bool(M._flat_callee(e) or "",
+                                             frozenset()))
         if isinstance(e, F.MemberExpr):
             root = e.obj
             if not isinstance(root, F.IdentExpr):
@@ -9507,30 +9510,33 @@ ctor_field_value=self._ctor_field_value_for(name),
         _emit_add_imm(self.asm, 31, 31, 48)
 
     def _emit_str_concat(self, e: F.BinaryOp) -> None:
-        """`a + b` on two strings via strdup + strcat — the runtime buffer.
+        """`a + b` on two strings: a buffer sized for both, for the program's life.
 
-        `_emit_binop` asks the lowered shape's admission
-        (`is_non_pointer_string` on both operands; `model.
-        string_concat_refusal` answers None for exactly it) before this
-        is reached, so a `char *` here is a string's bytes and never a C
-        pointer. The buffer is a `strdup` of the LEFT operand — a literal
-        is interned read+execute and cannot be appended to in place —
-        extended by `strcat`, and lives for the program
-        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
-        live under. Byte-wise by construction, so it is correct on
-        non-ASCII text in a way a cased method is not: UTF-8 concatenation
-        is byte concatenation. Stack: `[SP+0]` = the buffer while the
-        right operand evaluates (nested emits work below SP and restore
-        it), X0 = the result on exit, `strcat`'s return being its dest.
-        """
+        `ValueKinds.concatenates_strings` admits the shape, so a `char *` here
+        is a string's bytes and never a C pointer. Byte-wise, which for UTF-8
+        is concatenation of the characters. The buffer is `malloc`ed for the
+        two lengths and the NUL (`STRING_BUFFER_LIFETIME`): a `strdup` of the
+        left operand has no room for the right one, and `strcat` onto it wrote
+        past the end of the heap block."""
+        # [SP+0] left, [SP+8] right, [SP+16] left's length, then the buffer.
         _emit_sub_imm(self.asm, 31, 31, 32)
         self._emit_expr(e.left)
-        self._emit_extern_call("strdup")
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))   # [SP+0] = buffer
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
         self._emit_expr(e.right)
-        self.asm.emit(encode_mov_zr_xn(1, 0))           # X1 = right
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))   # X0 = buffer
-        self._emit_extern_call("strcat")
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 16))
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))
+        self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))
+        self.asm.emit(encode_add_xd_xn_imm(0, 0, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))
+        self._emit_extern_call("strcpy")                # returns the buffer
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 8))
+        self._emit_extern_call("strcat")                # and so does this
         _emit_add_imm(self.asm, 31, 31, 32)
 
     def _emit_str_case(self, e: F.CallExpr, libc_fn: str) -> None:
@@ -10154,7 +10160,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_str_xt_xn_imm(0, 31, 24))     # cap = 256
         self._emit_mov_imm("X0", 257)
         self._emit_extern_call("malloc")
-        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit(encode_cbz_xn(0, 0))
         self.asm.emit_label_rel(empty_label, here_offset=-4)
         self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # buf
         self._emit_mov_imm("X0", 0)
@@ -10175,7 +10181,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_xm(1, 1, 1))        # 2*cap
         self.asm.emit(encode_add_xd_xn_imm(1, 1, 1))       # +1 for the NUL
         self._emit_extern_call("realloc")
-        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit(encode_cbz_xn(0, 0))
         self.asm.emit_label_rel(done_label, here_offset=-4)
         self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # grown buf
         self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 24))
@@ -11074,9 +11080,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # the backends. A pointer operand never reaches this arm (the
         # gate still refuses it); the augmented form keeps its own
         # refusal in its own emitter.
-        if op == "+" and M.is_non_pointer_string(
-                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
-                self._expr_str_kind(e.right)):
+        if self._vkinds.concatenates_strings(e, self._expr_str_kind):
             self._emit_str_concat(e)
             return
         # `|` on a container is a SET UNION only between two SETS, and it must
@@ -11898,6 +11902,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_truthy_word(expr.right)
             self.asm.label(join)
             return
+        self._refuse_untestable(expr)
+        self._emit_expr(expr)
+        self._emit_truthiness_of_value(expr, reg)
+
+    def _refuse_untestable(self, expr) -> None:
+        """Refuse a value whose truth its word does not hold."""
         # A Template `.conversion`'s TEXT has no truthiness to test: the
         # no-conversion case is falsy in CPython (`None`) and its spelling
         # `"None"` is a four-character string, so the strlen lowering below
@@ -11909,6 +11919,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._is_template_conversion_value(expr):
             raise CodegenError(M.template_conversion_refusal(
                 expr, "tested for truthiness"))
+
+    def _emit_truthiness_of_value(self, expr, reg: str = "X0") -> None:
+        """Turn `expr`'s value, in X0, into the word `_emit_truthy_word` wants."""
         # An `Optional` is the FOURTH lowering, and it is asked before the kind
         # table because the kind cannot carry it: an `Optional[Bool]` is
         # INT_KIND, and `TRUTHY_NONZERO` — "the word itself" — would say that
@@ -11925,7 +11938,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             niche, why = M.optional_none_word(payload, self._structs)
             if niche is None:
                 raise CodegenError(why)
-            self._emit_expr(expr)
             self._emit_mov_imm("X2", niche)
             self.asm.emit(encode_cmp_xn_xm(0, 2))
             self.asm.emit(encode_cset_xd_cond(0, "ne"))
@@ -11944,7 +11956,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             # The `FCMP` reads X0 against a `+0.0` that `FMOV D1, XZR`
             # materialises, because the integer zero register IS the double
             # zero's pattern.
-            self._emit_expr_to(expr, reg)
+            if reg != "X0":
+                self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
             self.asm.emit(encode_fmov_gpr_to_v(0, _reg_num(reg)))
             self.asm.emit(encode_fmov_gpr_to_v(1, 31))
             self.asm.emit(encode_fcmp_dn_dm(0, 1))
@@ -11952,7 +11965,8 @@ ctor_field_value=self._ctor_field_value_for(name),
                 _reg_num(reg), ARM64_FLOAT_READINGS[M.FLOAT_NE]))
             self._signed = False
             return
-        self._emit_expr_to(expr, reg)
+        if reg != "X0":
+            self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
         if how == M.TRUTHY_FROM_STRLEN:
             if reg != "X0":
                 self.asm.emit(encode_mov_zr_xn(0, _reg_num(reg)))
@@ -11960,6 +11974,54 @@ ctor_field_value=self._ctor_field_value_for(name),
         elif how == M.TRUTHY_FROM_BLOB_FIELD:
             self.asm.emit(encode_ldr_xt_xn_imm(
                 _reg_num(reg), _reg_num(reg), 0))
+
+    def _is_its_own_truthiness(self, expr) -> bool:
+        """Whether testing `expr` for truth leaves its VALUE in the register.
+
+        False for a string (tested by `strlen`), a blob (by its count), a
+        double and an `Optional`. A chain is its leaves, because one of them is
+        what it evaluates to."""
+        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
+            return (self._is_its_own_truthiness(expr.left)
+                    and self._is_its_own_truthiness(expr.right))
+        return (M.optional_payload_annotation(
+                    self._optional_receiver_annotation(expr)) is None
+                and M.truthy_lowering(self._expr_str_kind(expr), expr)
+                == M.TRUTHY_NONZERO)
+
+    def _emit_deciding_operand(self, expr, stop: bool, done: str) -> None:
+        """Leave `expr`'s value in X0 and go to `done` when its truth is `stop`.
+
+        Falls through otherwise, with the value no longer needed. `and`/`or`
+        yield an OPERAND, and for a string the word that says whether it is
+        empty is its length: `s or "dflt"` left that length as the result, and
+        printing it as text read address 2. So the operand is kept across its
+        own test, and each leaf of a chain is tested by its own kind."""
+        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
+            decides = expr.op == "or"
+            if decides == stop:
+                self._emit_deciding_operand(expr.left, stop, done)
+                self._emit_deciding_operand(expr.right, stop, done)
+                return
+            self._if_counter += 1
+            go_on = f"{self.func_name}_do{self._if_counter}_n"
+            self._emit_deciding_operand(expr.left, decides, go_on)
+            self._emit_deciding_operand(expr.right, stop, done)
+            self.asm.label(go_on)
+            return
+        self._refuse_untestable(expr)
+        self._emit_expr(expr)
+        if self._is_its_own_truthiness(expr):
+            tested = 0
+        else:
+            tested = 1
+            self.asm.emit(encode_stp_sp_pre(0, 31))
+            self._emit_truthiness_of_value(expr)
+            self.asm.emit(encode_mov_zr_xn(1, 0))
+            self.asm.emit(encode_ldp_sp_post(0, 31))
+        self.asm.emit(encode_cbnz_xn(0, tested) if stop
+                      else encode_cbz_xn(0, tested))
+        self.asm.emit_label_rel(done, here_offset=-4)
 
     def _static_bit_mask(self, e):
         """The bit number `e` selects, or None when `e` is not a single bit.
@@ -12487,8 +12549,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # or a list left falls through to the branching form at the end, which
         # is not the slower answer — it is the only one of the two that can
         # compute a length.
-        if (M.truthy_lowering(self._expr_str_kind(left), left)
-                == M.TRUTHY_NONZERO
+        if (self._is_its_own_truthiness(left)
                 and self._is_pure_expr(left) and self._is_pure_expr(right)):
             # Branchless, and it also removes the block the proof generator
             # used to mistake for an `if`'s entry condition: a short-circuit
@@ -12534,6 +12595,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         fn = self.func_name
         end_label = f"{fn}_ao{aid}_end"
         skip_label = f"{fn}_ao{aid}_skip"
+        if not self._is_its_own_truthiness(left):
+            self._emit_deciding_operand(left, is_or, end_label)
+            self._emit_expr(right)
+            self.asm.label(end_label)
+            return
         self._emit_truthy_word(left)
         self.asm.emit(encode_cmp_xn_imm(0, 0))
         # or: nonzero → done (skip right); and: zero → done.
@@ -15856,6 +15922,10 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         Left of link i is the right of link i-1 (kept on the stack).
         Result 0/1 in X0."""
+        links = M.compare_chain_links(e, self._expr_str_kind)
+        if links is not None:
+            self._emit_expr(links)
+            return
         ops = e.ops
         operands = e.operands
         if len(operands) != len(ops) + 1:
