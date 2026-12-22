@@ -623,11 +623,68 @@ def main():
         external_call["write", Int](1, "|", 1)
 """
 
+# `pop.aligned_alloc` is the standard library's one allocator. An alignment
+# below a pointer's, and a size that is not a multiple of it, are both what
+# Darwin's `aligned_alloc` answers NULL for.
+ALIGNED_ALLOC = """\
+def grab(size: Int, alignment: Int) -> Int:
+    var p: Int = __mlir_op.`pop.aligned_alloc`[_type=__mlir_type.index](
+        alignment.__mlir_index__(), size.__mlir_index__())
+    return p
+
+def give(p: Int):
+    __mlir_op.`pop.aligned_free`(p)
+
+def main():
+    var bad = 0
+    for a in [1, 8, 16, 64, 4096]:
+        for n in [0, 1, 3, 100]:
+            var p = grab(n, a)
+            if p == 0 or p % a != 0:
+                bad += 1
+            external_call["memset", Int](p, 7, n)
+            give(p)
+    print(bad)
+"""
+
+# The untaken arms name functions nothing defines, so they are compiled by no
+# target or the build fails.
+GPU_BRANCHES = """\
+from std.sys import is_gpu, is_nvidia_gpu
+
+def f(x: Int) -> Int:
+    comptime if is_gpu() and x > 0:
+        return metal_print(x)
+    elif not is_nvidia_gpu():
+        return x + 1
+    else:
+        return metal_print(x)
+
+def main():
+    comptime if is_gpu():
+        nothing_here()
+    print(f(3))
+"""
+
+OWN_GPU_PREDICATE = """\
+def is_gpu() -> Bool:
+    return True
+
+def main():
+    comptime if is_gpu():
+        print(1)
+    else:
+        print(2)
+"""
+
 # (name, source, arguments, stdout) -- built and RUN on both architectures.
 BOTH_ARCH_CASES = [
     ("compiler_rt_get_argv", GET_ARGV, ["one", "two words", "", "\u00e9"],
      "5\none|two words||\u00e9|"),
     ("compiler_rt_get_argv_no_arguments", GET_ARGV, [], "1\n"),
+    ("dialect_aligned_alloc_is_aligned", ALIGNED_ALLOC, [], "0\n"),
+    ("gpu_target_branches_are_not_compiled", GPU_BRANCHES, [], "4\n"),
+    ("a_files_own_is_gpu_is_its_own", OWN_GPU_PREDICATE, [], "1\n"),
 ]
 
 

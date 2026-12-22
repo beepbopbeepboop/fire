@@ -267,6 +267,118 @@ def parse_module(source: str, filename: str = "<input>") -> list:
     return stmts
 
 
+#: `std.sys.info`'s questions about being compiled FOR a GPU. This backend's
+#: targets are arm64 and x86_64 CPUs, so the answer to each is no.
+_GPU_TARGET_PREDICATES = frozenset((
+    "is_gpu", "is_nvidia_gpu", "is_amd_gpu", "is_apple_gpu"))
+
+
+def drop_gpu_target_branches(units: list) -> int:
+    """Drop the `comptime if` branches that only a GPU target compiles.
+
+    `units` is the statement lists of the files that make one image; the return
+    value is the number of `comptime if`s changed. A `comptime if` compiles the
+    branch it takes and no other, and std puts code there that no CPU has: the
+    `runtime allocation on GPU` check in `_malloc`, a call to a metal printer.
+    Compiling the dead branch refused the module for a construct it does not
+    contain on this target.
+
+    Only a name imported from `std.sys` is the predicate; a file's own
+    `is_gpu` is its own function. The names are read over all the units
+    together, because an instantiation's file carries no imports of its own. A
+    condition with any other part still in doubt keeps its branch."""
+    bound, defined = set(), set()
+    for stmts in units:
+        for st in stmts or []:
+            if isinstance(st, F.FunctionDef):
+                defined.add(st.name)
+            elif isinstance(st, F.FromImportStmt) \
+                    and st.module in ("std.sys", "std.sys.info"):
+                bound |= {local for local, _module, name
+                          in M.import_bindings(st)
+                          if name in _GPU_TARGET_PREDICATES}
+    bound -= defined
+    if not bound:
+        return 0
+    count = [0]
+
+    def truth(cond):
+        """True, False, or None for a condition this cannot decide."""
+        if isinstance(cond, F.CallExpr):
+            func = cond.func
+            if isinstance(func, F.SubscriptExpr):    # `is_amd_gpu["gfx90a"]()`
+                func = func.obj
+            if isinstance(func, F.IdentExpr) and func.name in bound:
+                return False
+        elif isinstance(cond, F.UnaryOp) and cond.op == "not":
+            value = truth(cond.operand)
+            return None if value is None else not value
+        elif isinstance(cond, F.BinaryOp) and cond.op in ("and", "or"):
+            decides = cond.op == "or"
+            sides = (truth(cond.left), truth(cond.right))
+            if decides in sides:
+                return decides
+            if None not in sides:
+                return not decides
+        return None
+
+    def taken(st):
+        """The statements `st` stands for on this target."""
+        arms = [(st.condition, st.then_body)] + [
+            (arm[0], arm[1]) for arm in st.elifs or []]
+        kept, tail = [], st.else_body
+        for cond, body in arms:
+            value = truth(cond)
+            if value:
+                tail = body
+                break
+            if value is None:
+                kept.append((cond, body))
+        if len(kept) == len(arms) and tail is st.else_body:
+            return [st]
+        count[0] += 1
+        if not kept:
+            return tail or [F.PassStmt(line=st.line, col=st.col)]
+        st.condition, st.then_body = kept[0]
+        st.elifs, st.else_body = kept[1:], tail
+        return [st]
+
+    def walk(node):
+        if isinstance(node, (list, tuple)):
+            for child in node:
+                walk(child)
+            if isinstance(node, list) and any(
+                    isinstance(child, F.ComptimeIfStmt) for child in node):
+                node[:] = [new for child in node
+                           for new in (taken(child) if isinstance(
+                               child, F.ComptimeIfStmt) else [child])]
+            return
+        for name in getattr(node, "__dataclass_fields__", ()):
+            walk(getattr(node, name))
+
+    walk(list(units))
+    return count[0]
+
+
+def _with_gpu_target_branches_dropped(source_paths, statements) -> dict:
+    """`{source: statements}` for a library, after `drop_gpu_target_branches`.
+
+    A source nobody has parsed for this build is parsed here only when its text
+    can hold such a branch, and the parse is this build's own: the memoised one
+    is shared and the drop edits in place."""
+    from formal.imports import module_source_text  # lazy — cycle
+    statements = dict(statements or {})
+    for path in source_paths:
+        if statements.get(path) is None:
+            text = module_source_text(path)
+            if "comptime if" in text and any(
+                    name in text for name in _GPU_TARGET_PREDICATES):
+                statements[path] = parse_module(text, filename=path)
+    drop_gpu_target_branches([statements[p] for p in source_paths
+                              if statements.get(p)])
+    return statements
+
+
 # The name the module body is compiled under: `model.MODULE_BODY_NAME`, which
 # is where it lives because both backends' entry selection recognises it. Bound
 # here only so the construction below reads as one idea.
@@ -2500,6 +2612,7 @@ def compile_formal(source_path: str, output: str = None,
         stmts = parse_module(source, filename=source_path)
     except SyntaxError as e:
         raise FormalBuildError(f"parse error: {e}")
+    drop_gpu_target_branches([stmts])
 
     # The target this image is FOR, published BEFORE anything that can build a
     # module — `_imported_structs` below compiles each imported module into a
@@ -15817,6 +15930,97 @@ def _dialect_cast_replacement(node, ctx: dict):
     return args[0]
 
 
+def _lower_dialect_allocations(functions: list) -> int:
+    """Rewrite `pop.aligned_alloc` and `pop.aligned_free` to the C library.
+
+    Returns the number of sites rewritten.
+
+    `std/memory/memory.mojo::_malloc` spells every heap allocation of the
+    standard library `pop.aligned_alloc[_type=P](alignment, size)`, and `_free`
+    its release. The result is a pointer, one word, whatever `P` is, so the
+    bracket states nothing this path needs.
+
+    `aligned_alloc` (C11) wants an alignment of at least a pointer and a size
+    that is a multiple of it, and Darwin's answers NULL otherwise, so
+    `align_of[Byte]` could not be passed through: the alignment is raised to 16,
+    which is what `malloc` guarantees, and the size rounded up to it. That
+    names the alignment three times and the size once, so the alignment has to
+    be an expression with no effect; anything else keeps the refusal."""
+    done = 0
+    for fn in functions:
+        body = getattr(fn, "body", None)
+        if not isinstance(body, list):
+            continue
+        ctx = _dialect_operand_types(fn, {}, set())
+        count = [0]
+        _rewrite_dialect_in(
+            body, lambda node: _dialect_allocation_replacement(node, ctx),
+            count)
+        done += count[0]
+    return done
+
+
+def _index_operand(node, ctx: dict):
+    """The word `x.__mlir_index__()` denotes: `x`, for an `x` declared `Int`.
+
+    Method flattening may have run already, and then the receiver is the one
+    argument of a function named `<Struct>___mlir_index__`."""
+    if not isinstance(node, F.CallExpr) or node.kwargs:
+        return None
+    func, args = node.func, node.args or []
+    if isinstance(func, F.MemberExpr) and func.member == "__mlir_index__" \
+            and not args:
+        word = func.obj
+    elif isinstance(func, F.IdentExpr) \
+            and func.name.endswith("___mlir_index__") and len(args) == 1:
+        word = args[0]
+    else:
+        return None
+    if isinstance(word, F.IdentExpr) and ctx.get(word.name) == "Int":
+        return word
+    return None
+
+
+def _dialect_allocation_replacement(node, ctx: dict):
+    """The C library call `node` becomes, or None when it is not one of the two
+    dialect allocation operations over operands this pass can read."""
+    if not isinstance(node, F.CallExpr) or node.kwargs:
+        return None
+    op = M.mlir_dialect_op_name(node.func)
+    at = {"line": getattr(node, "line", 0), "col": getattr(node, "col", 0)}
+
+    def libc(symbol, ret, args):
+        bracket = F.TupleExpr(elements=[F.StringLiteral(value=symbol, **at),
+                                        F.IdentExpr(name=ret, **at)], **at)
+        return F.CallExpr(
+            func=F.SubscriptExpr(obj=F.IdentExpr(name="external_call", **at),
+                                 index=bracket, **at),
+            args=args, kwargs=[], **at)
+
+    if op == "pop.aligned_free" and len(node.args) == 1:
+        return libc("free", "NoneType", list(node.args))
+    if op != "pop.aligned_alloc" or len(node.args) != 2:
+        return None
+    align, size = (_index_operand(a, ctx) for a in node.args)
+    if align is None or size is None:
+        return None
+
+    def binary(left, operator, right):
+        return F.BinaryOp(op=operator, left=left, right=right, **at)
+
+    def number(value):
+        return F.IntLiteral(value=value, **at)
+
+    def raised():
+        return F.TernaryExpr(
+            condition=binary(copy.copy(align), "<", number(16)),
+            then_val=number(16), else_val=copy.copy(align), **at)
+
+    rounded = binary(binary(binary(binary(size, "+", raised()), "-", number(1)),
+                            "//", raised()), "*", raised())
+    return libc("aligned_alloc", "Int", [raised(), rounded])
+
+
 def _dialect_select_replacement(node, bools: set):
     """The node `node` becomes, or None when this pass does not answer it.
 
@@ -20709,6 +20913,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # cast pass declined reports the operand's own spelling rather than a claim
     # that it cannot establish one.
     _lower_dialect_casts(functions, structs_by_name)
+    _lower_dialect_allocations(functions)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
@@ -24843,6 +25048,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # refuses for constants, and the alias case is the same fact at the callee.
     from formal.imports import module_statements as _module_statements
     from formal.overloads import canonicalize_library
+    # Before the overloads are named apart: `is_amd_gpu` has two, and a renamed
+    # call is no longer the predicate's name.
+    statements = _with_gpu_target_branches_dropped(source_paths, statements)
     try:
         statements = canonicalize_library(source_paths, statements,
                                           module_prefixes, parse_module)

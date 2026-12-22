@@ -29,9 +29,10 @@ audit. Next step, in this order:
    drop them (`monomorph._dead_fn_template_names` over the union). This changes
    what every library contains, so it needs the full formal suites.
 2. Skip those same bodies in `check_library_free_calls`.
-3. If `_warp_id` is demanded with `broadcast=True`, fold `comptime if` on the
-   target predicates (`is_amd_gpu`, `is_nvidia_gpu`, `is_apple_gpu`) before the
-   callee check. No such fold exists on this path.
+3. `comptime if is_amd_gpu():` and the other GPU predicates are folded when an
+   image is compiled (`build.drop_gpu_target_branches`), but
+   `check_library_free_calls` reads the module's own parse, before that. Give it
+   the folded statements, so `_warp_id` demanded with `broadcast=True` passes.
 
 Proof: a library with an undemanded template calling an overloaded imported
 template builds; the same template demanded is still refused.
