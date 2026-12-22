@@ -143,8 +143,15 @@ class _Solver:
                     # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
                     # refuse such an answer; absorption hid it from the guard.
                     return sty.BOT
-                out = sty.join(out, v)
+                out = sty.arith(out, v) if t.name == 'arith' else sty.join(out, v)
             return out
+        if op == 'pow':
+            base = self.ev(t.args[0])
+            expo = self.ev(t.args[1])
+            if base.kind == 'bot' or expo.kind == 'bot':
+                return sty.BOT
+            # Two ints: an int, or a float for a negative exponent. Not claimed.
+            return sty.FLOAT if sty.arith(base, expo).kind == 'float' else sty.DYN
         if op == 'mul':
             return mul_of(self.ev(t.args[0]), self.ev(t.args[1]))
         if op == 'cont':
@@ -364,7 +371,7 @@ def mul_of(l, r):
             return rep
     if l.kind == 'bot' or r.kind == 'bot':
         return sty.BOT
-    return sty.join(l, r)
+    return sty.arith(l, r)
 
 
 def join_all(types: list) -> sty.STy:

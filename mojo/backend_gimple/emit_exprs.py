@@ -56,6 +56,8 @@ def _is_none_literal(e) -> bool:
     return is_none_literal_expr(e)
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
+import mojo.middle.cross_module as _cross_module
+import mojo.middle.funcs_shared as _gfs
 import gimple_codegen
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -2862,6 +2864,9 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
                 _rc.add(_rk + '|refs')
             if _param_box == 1:
                 _rc.add(_rk + '|box')
+        if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(node.member)) == 'null':
+            _is_refs = 1
+            _param_box = 1
         if _is_refs:
             gen._word_mark_refs_none(t)
             if _param_box:
@@ -5369,7 +5374,8 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # compile-time guess — it doesn't need `ot` to be right at all,
         # only the object's own tag to be one of the registered structs.
         vp = gen._cast('void *', f"{ov}")
-        _boxed_ft = gen._known_field_type(node.member)
+        _boxed_ft = ('double' if _cross_module.float_field(struct_name, node.member)
+                     else gen._known_field_type(node.member))
         # `_known_field_type` answers None when a member name is shared by
         # struct families that type it differently (`methods` is a
         # `MojoList *` on the AST's StructDef/TraitDef but a `MojoDict *` on
@@ -5390,11 +5396,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                               [('void *', vp), ('char *', f'"{node.member}"')])
         if _boxed_ft is not None and not gimple_ctypes.TypeLattice.is_word(_boxed_ft):
-            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
-                t = gen._cast(_boxed_ft, raw)
-            else:
-                t = gen._new_temp(_boxed_ft)
-                gen._cast_into(f"{t}", _boxed_ft, raw)
+            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
             if _boxed_guess:
                 # The container kind is a name-based GUESS (the attribute is a list on some
@@ -5524,11 +5526,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # attribute against 0x646e696b ("kind" as an int) and crash.
             raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                                   [('void *', vp), ('char *', f'"{node.member}"')])
-            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
-                t = gen._cast(_boxed_ft, raw)
-            else:
-                t = gen._new_temp(_boxed_ft)
-                gen._cast_into(f"{t}", _boxed_ft, raw)
+            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
             if _boxed_guess:
                 # The container kind is a name-based GUESS (the attribute is a list on some
@@ -9675,6 +9673,11 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                     _maybe_none = True
             except Exception:
                 pass
+        if (not _maybe_none and not _mixed_none and _sn_sb
+                and _gfs.dataclass_def(gen, _sn_sb) is not None):
+            # A constructor argument of a dataclass is stored as it is, so a `None` read from
+            # another field arrives here as the box, whatever the annotation says.
+            _get_bound = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word

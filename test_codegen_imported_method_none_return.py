@@ -134,82 +134,84 @@ def _cpython_stdout(td: str, entry: str) -> str:
     return r.stdout
 
 
-def _run_case(name: str, helper_src: str, main_src: str, want: str) -> None:
+def run_per_file(name: str, files: dict, want: str, td: str, runtime_obj: str = '',
+                 inspect=None) -> None:
+    """Build `files` ({module: source}, `main` last) one file at a time and compare the run
+    with CPython. `inspect(module, c_text)` looks at each module's C."""
     gcc = find_gcc()
-    with tempfile.TemporaryDirectory() as td:
-        helper_path = _write(td, 'helper.py', helper_src)
-        main_path = _write(td, 'main.py', main_src)
-        # Oracle: the fixture itself must be a valid program.
-        assert _cpython_stdout(td, main_path) == want, f'[{name}] fixture'
+    sources = [(_write(td, module + '.py', src), src) for module, src in files.items()]
+    main_path = os.path.join(td, 'main.py')
+    # Oracle: the fixture itself must be a valid program.
+    assert _cpython_stdout(td, main_path) == want, f'[{name}] fixture'
 
-        # H2's pre-pass: publish BOTH modules' calls to the other's callees
-        # before either compiles (the whole-closure evidence pass), plus the
-        # parent-side return classes ('refs') — exactly what
-        # `build_stdlib_dylib.build` does in the parent process.
-        cross_module.reset()
-        cross_module.scan_module_calls(helper_src, 'helper')
-        cross_module.scan_module_calls(main_src, 'main')
-        cross_module.publish_source_ret_classes(
-            [(helper_path, helper_src), (main_path, main_src)])
-        snap_path = os.path.join(td, 'evidence.json')
-        with open(snap_path, 'w') as f:
-            json.dump(cross_module.snapshot(), f)
+    # The pre-pass `build_stdlib_dylib.build` runs in the parent process: every module's
+    # calls, return classes and number slots, before any module compiles.
+    cross_module.reset()
+    cross_module.publish_sources(sources)
+    snap_path = os.path.join(td, 'evidence.json')
+    with open(snap_path, 'w') as f:
+        json.dump(cross_module.snapshot(), f)
 
-        objs = []
-        for module, src, path in (('helper', helper_src, helper_path),
-                                  ('main', main_src, main_path)):
-            if module == 'main':
-                # The IMPORTER is compiled in a FRESH process seeded only
-                # from the parent's snapshot — the multi-process build's
-                # shape. If this path did not carry `ret_class=refs`, the
-                # importer would print the unset value as `0` and the case
-                # below would fail.
-                c_file = os.path.join(td, module + '.gen.c')
-                r = subprocess.run(
-                    [sys.executable, os.path.abspath(__file__),
-                     '--compile-seeded', path, module, snap_path, c_file],
-                    capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-                assert r.returncode == 0, (
-                    f'[{name}] seeded importer compile failed:\n{r.stderr[:2000]}')
-                with open(c_file) as f:
-                    c_text = f.read()
-                if 'refs_only' in name:
-                    # The structural half of the proof: the fresh process
-                    # used the refs-only spelling, which only the parent's
-                    # published `ret_class` can have told it.
-                    assert 'mojo_word_str_or_none' in c_text, (
-                        f'[{name}] the seeded importer never used the '
-                        f'refs-only spelling:\n{c_text[:2000]}')
-            else:
-                # The definer compiles in the parent with the evidence
-                # registry filled.
-                c_text = compile_module_to_c(src, path, module)
-            assert c_text.strip(), f'[{name}] compile_module_to_c({module}) empty'
-            c_file = os.path.join(td, module + '.gen.c')
+    objs = []
+    for path, src in sources:
+        module = os.path.basename(path)[:-3]
+        c_file = os.path.join(td, module + '.gen.c')
+        if module == 'main':
+            # The IMPORTER is compiled in a FRESH process seeded only from the parent's
+            # snapshot, the multi-process build's shape: a fact the snapshot does not
+            # carry does not reach it.
+            r = subprocess.run(
+                [sys.executable, os.path.abspath(__file__),
+                 '--compile-seeded', path, module, snap_path, c_file],
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            assert r.returncode == 0, (
+                f'[{name}] seeded importer compile failed:\n{r.stderr[:2000]}')
+            with open(c_file) as f:
+                c_text = f.read()
+        else:
+            # The definers compile in the parent with the evidence registry filled.
+            c_text = compile_module_to_c(src, path, module)
             with open(c_file, 'w') as f:
                 f.write(c_text)
-            obj = c_file + '.o'
-            r = subprocess.run([gcc, '-fgimple', f'-I{RUNTIME_DIR}', '-c',
-                                c_file, '-o', obj],
-                               capture_output=True, text=True,
-                               timeout=COMPILE_TIMEOUT_S)
-            assert r.returncode == 0, (
-                f'[{name}] gcc -fgimple rejected {module}.py:\n'
-                f'{r.stderr[:2000]}\n---\n{c_text}')
-            objs.append(obj)
-
-        entry_c = _write(td, 'entry.c', ENTRY_SRC)
-        exe = os.path.join(td, 'prog')
-        r = subprocess.run([gcc, '-o', exe, *objs, entry_c, RUNTIME_C, '-lm'],
+        assert c_text.strip(), f'[{name}] compile_module_to_c({module}) empty'
+        if inspect is not None:
+            inspect(module, c_text)
+        obj = c_file + '.o'
+        r = subprocess.run([gcc, '-fgimple', f'-I{RUNTIME_DIR}', '-c',
+                            c_file, '-o', obj],
                            capture_output=True, text=True,
                            timeout=COMPILE_TIMEOUT_S)
         assert r.returncode == 0, (
-            f'[{name}] link failed:\n{r.stderr[:2000]}')
-        r = run_captured([exe])
-        assert r.returncode == 0, (name, r.returncode, r.stdout, r.stderr)
-        assert r.stdout == want, (
-            f'[{name}] the built program printed {r.stdout!r}; CPython '
-            f'printed {want!r}')
+            f'[{name}] gcc -fgimple rejected {module}.py:\n'
+            f'{r.stderr[:2000]}\n---\n{c_text}')
+        objs.append(obj)
+
+    entry_c = _write(td, 'entry.c', ENTRY_SRC)
+    exe = os.path.join(td, 'prog')
+    r = subprocess.run([gcc, '-o', exe, *objs, entry_c, runtime_obj or RUNTIME_C, '-lm'],
+                       capture_output=True, text=True,
+                       timeout=COMPILE_TIMEOUT_S)
+    assert r.returncode == 0, (
+        f'[{name}] link failed:\n{r.stderr[:2000]}')
+    r = run_captured([exe])
+    assert r.returncode == 0, (name, r.returncode, r.stdout, r.stderr)
+    assert r.stdout == want, (
+        f'[{name}] the built program printed {r.stdout!r}; CPython '
+        f'printed {want!r}')
+
+
+def _run_case(name: str, helper_src: str, main_src: str, want: str) -> None:
+    def refs_spelling(module, c_text):
+        # The structural half of the proof: the fresh process used the refs-only
+        # spelling, which only the parent's published `ret_class` can have told it.
+        assert module != 'main' or 'refs_only' not in name \
+            or 'mojo_word_str_or_none' in c_text, (
+                f'[{name}] the seeded importer never used the '
+                f'refs-only spelling:\n{c_text[:2000]}')
+
+    with tempfile.TemporaryDirectory() as td:
+        run_per_file(name, {'helper': helper_src, 'main': main_src}, want, td,
+                     inspect=refs_spelling)
 
 
 def test_imported_method_none_return():
