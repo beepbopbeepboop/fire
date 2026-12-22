@@ -6284,7 +6284,8 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
 
     from formal import uncompiled as UC           # lazy — cycle
     from formal.build import (compile_formal_dylib, default_format,
-                              FormalBuildError, load_dylib_manifests)
+                              FormalBuildError, load_dylib_manifests,
+                              manifest_in_one_write)
     from formal.arm64_codegen import CodegenError
     from formal.overloads import canonical_statements
 
@@ -6914,7 +6915,8 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                                            source_path, arch, variant)
                 with _model.unbuilt_imports(cyclic), (
                         contextlib.nullcontext() if target == out
-                        else _dylib_lock(target)):
+                        else _dylib_lock(target)), (
+                        manifest_in_one_write(_manifest_path(target))):
                     compile_formal_dylib(
                         _sources, output=target, prove=False, check=False,
                         statements=lists, borrowed_structs=structs,

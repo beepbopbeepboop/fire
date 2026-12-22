@@ -22,6 +22,7 @@ fire AST via aliases (no AST-to-AST translation), one generator per
 architecture: formal.arm64_proof_gen and formal.x86_64_proof_gen.
 """
 
+import contextlib
 import copy
 import functools
 import gc
@@ -23167,6 +23168,32 @@ def _write_json_atomic(path: str, payload) -> None:
         raise
 
 
+#: `{manifest path: payload so far}` of the manifests being put together.
+_MANIFESTS_IN_PROGRESS: dict = {}
+
+
+@contextlib.contextmanager
+def manifest_in_one_write(manifest_path: str):
+    """The manifest written, updated and only then published.
+
+    What a library lacks, forwards and depends on is recorded after its exports,
+    and other processes read the file with no lock. A library that exports
+    nothing and does not say yet that it is a namespace was refused as one whose
+    build went wrong, in a build beside the one that was writing it."""
+    manifest_path = os.path.abspath(manifest_path)
+    if manifest_path in _MANIFESTS_IN_PROGRESS:
+        yield                           # the caller's caller publishes
+        return
+    _MANIFESTS_IN_PROGRESS[manifest_path] = None
+    try:
+        yield
+        payload = _MANIFESTS_IN_PROGRESS[manifest_path]
+        if payload is not None:
+            _write_json_atomic(manifest_path, payload)
+    finally:
+        del _MANIFESTS_IN_PROGRESS[manifest_path]
+
+
 def update_dylib_manifest(manifest_path: str, mutate) -> None:
     """Read `<dylib>.manifest.json`, apply `mutate(payload)`, write it back.
 
@@ -23189,6 +23216,11 @@ def update_dylib_manifest(manifest_path: str, mutate) -> None:
     leaves behind.
     """
     import json
+    in_progress = _MANIFESTS_IN_PROGRESS.get(
+        os.path.abspath(manifest_path))
+    if in_progress is not None:
+        mutate(in_progress)
+        return
     try:
         with open(manifest_path) as f:
             payload = json.load(f)
@@ -23331,7 +23363,10 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
     # processes read while they link (see `_write_json_atomic`), and it is the
     # write that makes the file exist at all, so a reader in its window would
     # read an empty manifest rather than a stale one.
-    _write_json_atomic(path, payload)
+    if os.path.abspath(path) in _MANIFESTS_IN_PROGRESS:
+        _MANIFESTS_IN_PROGRESS[os.path.abspath(path)] = payload
+    else:
+        _write_json_atomic(path, payload)
     return path
 
 
@@ -25202,14 +25237,15 @@ def _namespace_library(output: str, install_name: str, arch: str,
     # too, because an ELF image needs no signature and `_ad_hoc_sign` returns
     # immediately off Darwin.
     _publish_signed_image(output, binary)
-    manifest_path = write_dylib_manifest(output, install_name, [], source=source,
-                                         module=module, constants=constants,
-                                         variables=variables,
-                                         containers=containers)
-    _record_namespace(manifest_path, reexports, dylib_syms, traits=traits,
-                      manifests_by_module=manifests_by_module)
-    if linked:
-        _record_link_deps(manifest_path, linked)
+    with manifest_in_one_write(dylib_manifest_path(output)):
+        manifest_path = write_dylib_manifest(output, install_name, [], source=source,
+                                             module=module, constants=constants,
+                                             variables=variables,
+                                             containers=containers)
+        _record_namespace(manifest_path, reexports, dylib_syms, traits=traits,
+                          manifests_by_module=manifests_by_module)
+        if linked:
+            _record_link_deps(manifest_path, linked)
     return {
         "manifest_path": manifest_path,
         "path": output,
@@ -26355,21 +26391,22 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         # No signature is added, and none is expected — `codesign` is a Mach-O
         # container's business, and its absence is what makes the file readable
         # by `ld` at all.
-        manifest_path = write_dylib_manifest(
-            output, install_name, exports, source=source_paths[0],
-            module=(module_prefixes or {}).get(source_paths[0])
-            or _module_prefix(source_paths[0]),
-            constants=constants,
-            instantiation_sources=_instantiation_sources(source_paths))
-        if linked:
-            _record_link_deps(manifest_path, linked)
-        # A library that ALSO forwards names has to say so in its manifest, on
-        # this container exactly as on Mach-O: `dylib_export_tables` builds one
-        # `forwarded` table from both, and a name the manifest omits is a name
-        # no consumer can bind. See `_record_reexports`.
-        if reexports:
-            _record_reexports(manifest_path, reexports, dylib_syms,
-                              manifests_by_module=manifests_by_module)
+        with manifest_in_one_write(dylib_manifest_path(output)):
+            manifest_path = write_dylib_manifest(
+                output, install_name, exports, source=source_paths[0],
+                module=(module_prefixes or {}).get(source_paths[0])
+                or _module_prefix(source_paths[0]),
+                constants=constants,
+                instantiation_sources=_instantiation_sources(source_paths))
+            if linked:
+                _record_link_deps(manifest_path, linked)
+            # A library that ALSO forwards names has to say so in its manifest, on
+            # this container exactly as on Mach-O: `dylib_export_tables` builds one
+            # `forwarded` table from both, and a name the manifest omits is a name
+            # no consumer can bind. See `_record_reexports`.
+            if reexports:
+                _record_reexports(manifest_path, reexports, dylib_syms,
+                                  manifests_by_module=manifests_by_module)
         result = {
             "manifest_path": manifest_path,
             "path": output,
@@ -26549,31 +26586,32 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     if absent:
         raise FormalBuildError(
             _advertised_absent_report(source_paths[0], absent))
-    manifest_path = write_dylib_manifest(
-        output, install_name, exports,
-        source=source_paths[0],
-        module=(module_prefixes or {}).get(source_paths[0])
-        or _module_prefix(source_paths[0]),
-        instantiation_sources=_instantiation_sources(source_paths),
-        constants=constants,
-        variables=library_variables,
-        containers=library_containers)
-    if linked:
-        _record_link_deps(manifest_path, linked)
-    # **The library has code AND forwards names, and both belong in its
-    # manifest.**  `reexports` used to be written only by `_record_namespace`,
-    # which is reachable only when the export table is EMPTY — so the ordinary
-    # module that re-exports one thing and defines another published nothing
-    # about it, every consumer read an empty `forwarded` table for it, and a
-    # call to the forwarded name was refused with `doc/ABI.md`'s export-rule
-    # paragraph (a leading `_`, a generic template, an overload, a C library
-    # name) — four exclusions, none of which applied. Measured, three flat
-    # modules: `leaf` defines `base`, `mid` does `from leaf import base as
-    # aliased` and defines `own`, `prog` does `from mid import aliased` and
-    # calls it. Correct Mojo, refused. Same tree with the alias removed builds.
-    if reexports:
-        _record_reexports(manifest_path, reexports, dylib_syms,
-                          manifests_by_module=manifests_by_module)
+    with manifest_in_one_write(dylib_manifest_path(output)):
+        manifest_path = write_dylib_manifest(
+            output, install_name, exports,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            instantiation_sources=_instantiation_sources(source_paths),
+            constants=constants,
+            variables=library_variables,
+            containers=library_containers)
+        if linked:
+            _record_link_deps(manifest_path, linked)
+        # **The library has code AND forwards names, and both belong in its
+        # manifest.**  `reexports` used to be written only by `_record_namespace`,
+        # which is reachable only when the export table is EMPTY — so the ordinary
+        # module that re-exports one thing and defines another published nothing
+        # about it, every consumer read an empty `forwarded` table for it, and a
+        # call to the forwarded name was refused with `doc/ABI.md`'s export-rule
+        # paragraph (a leading `_`, a generic template, an overload, a C library
+        # name) — four exclusions, none of which applied. Measured, three flat
+        # modules: `leaf` defines `base`, `mid` does `from leaf import base as
+        # aliased` and defines `own`, `prog` does `from mid import aliased` and
+        # calls it. Correct Mojo, refused. Same tree with the alias removed builds.
+        if reexports:
+            _record_reexports(manifest_path, reexports, dylib_syms,
+                              manifests_by_module=manifests_by_module)
 
     result = {
         "manifest_path": manifest_path,

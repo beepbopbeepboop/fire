@@ -4941,6 +4941,47 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
           f"boundary: arm64 {seen['arm64']}, x86_64 {seen['x86_64']}")
 
 
+def test_a_manifest_is_published_complete(tmpdir, _shared):
+    """Another build reads a library's manifest with no lock.
+
+    It used to be written with the exports and then updated with what the
+    library forwards, depends on and was built without, so a build beside it
+    could read a package as "manifest lists no exports", or a definition that
+    was left out as one that is there."""
+    from formal import build as FB
+    from formal import imports as FI
+    write_tree(tmpdir, {
+        "wholelib/__init__.mojo": "from .leaf import seven\n",
+        "wholelib/leaf.mojo": ("def seven() -> Int:\n    return 7\n\n\n"
+                               "def lost(x: Int) -> Int:\n"
+                               "    return nothing_declares_this(x)\n")})
+    written = []
+    publish = FB._write_json_atomic
+
+    def recording(path, payload):
+        written.append((os.path.basename(path), dict(payload)))
+        publish(path, payload)
+
+    FB._write_json_atomic = recording
+    try:
+        FI.build_module_dylib(
+            "wholelib", os.path.join(tmpdir, "wholelib", "__init__.mojo"),
+            os.path.join(tmpdir, "out"), "arm64", project_root=tmpdir)
+    finally:
+        FB._write_json_atomic = publish
+    names = [name for name, _payload in written]
+    check(len(names) == 2 and len(set(names)) == 2,
+          f"two libraries wrote {names}")
+    for name, payload in written:
+        check("depends_on" in payload and "uncompiled" in payload,
+              f"{name} was published without what it depends on or lacks: "
+              f"{sorted(payload)}")
+    check(any(p.get("kind") == "namespace" for _n, p in written),
+          "the package is not marked as a namespace")
+    check(any("lost" in p["uncompiled"] for _n, p in written),
+          "no library says that `lost` is left out")
+
+
 def test_an_import_with_nothing_to_bind_needs_no_library(tmpdir, _shared):
     """`std/sys/_io.mojo`'s shape: `comptime stdin = FileDescriptor(0)`.
 
@@ -6314,6 +6355,8 @@ TESTS = [
      test_a_constants_only_module_is_not_told_nothing_could_be_added),
     ("a constants-only module is imported, and its values reach the program",
      test_a_constants_only_module_is_importable),
+    ("a manifest is published complete",
+     test_a_manifest_is_published_complete),
     ("an import with nothing to bind needs no library",
      test_an_import_with_nothing_to_bind_needs_no_library),
     ("a C-library-named definition is not blamed on privacy",
