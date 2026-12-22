@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""CPython's argument-binding TypeError at a method or constructor call.
+
+A call whose arity is a compile-time fact must raise the same TypeError
+CPython raises, so that `except TypeError` catches it. Before the fix an
+ordinary constructor call `C(1, 2, 3)` against `__init__(self, a, b)` reached
+gcc as a too-many-arguments call (a compile error), and `C(1)` was silently
+zero-padded and constructed. Free functions and the splat spellings already
+raised correctly; this file pins the ordinary constructor shapes, the method
+shapes that are the same judgement, and the valid calls that must NOT raise.
+
+Each program wraps the call in `try: ... except TypeError: print("caught")`,
+is compiled with the reference GIMPLE backend and run; stdout and exit code
+must equal CPython's on the same text.
+
+Run under `python3 tools/memslot.py --gb 8 --label x --`.
+"""
+import os
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+from test_gimple_runner import compile_mojo_to_gimple_exe  # noqa: E402
+
+A = ('class A:\n'
+     '    def m(self, a, b):\n'
+     '        print(a, b)\n'
+     '    def n(self, a, b=2):\n'
+     '        print(a, b)\n\n')
+C = ('class C:\n'
+     '    def __init__(self, a, b):\n'
+     '        self.a = a\n'
+     '        self.b = b\n\n')
+D = ('class D:\n'
+     '    def __init__(self, a, b=1, *, k):\n'
+     '        print(a, b, k)\n\n')
+E = ('class E:\n'
+     '    def __init__(self, a, b=2):\n'
+     '        print(a, b)\n\n')
+K = ('class K:\n'
+     '    def __init__(self, a, **kw):\n'
+     '        print(a, len(kw))\n\n')
+F = 'def f(a, b):\n    print(a, b)\n\n'
+
+
+def prog(defs, body):
+    """`defs` followed by `main` running `body` inside the caught-TypeError try."""
+    lines = ''.join('        ' + ln + '\n' for ln in body)
+    return (defs + 'def main():\n    try:\n' + lines
+            + '    except TypeError:\n        print("caught")\nmain()\n')
+
+
+PROGRAMS = {
+    # B1/B2: method, too many, ordinary and static spread.
+    'B1_method_too_many': prog(A, ['o = A()', 'o.m(1, 2, 3)']),
+    'B2_method_too_many_spread': prog(A, ['o = A()', 'o.m(*[1, 2, 3])']),
+    # B3: constructor, too many, ordinary spelling.
+    'B3_ctor_too_many': prog(C, ['c = C(1, 2, 3)']),
+    # B4 control: constructor, too many, splat spelling (the splat binder's).
+    'B4_ctor_too_many_splat': prog(C, ['c = C(*[1, 2, 3])']),
+    # B5 control: free function, too many.
+    'B5_free_too_many': prog(F, ['f(1, 2, 3)']),
+    # B6: method, too few, silently zero-padded before the fix.
+    'B6_method_too_few': prog(A, ['o = A()', 'o.m(1)']),
+    # B7: constructor, too few, silently constructed before the fix.
+    'B7_ctor_too_few': prog(C, ['c = C(1)']),
+    # B8 control: free function, too few.
+    'B8_free_too_few': prog(F, ['f(1)']),
+    # The same constructor shapes in every position a value is consumed.
+    'ctor_too_few_assigned': prog(C, ['x = C(1)']),
+    'ctor_too_many_bare_statement': prog(C, ['C(1, 2, 3)']),
+    'ctor_too_few_bare_statement': prog(C, ['C(1)']),
+    'ctor_too_few_as_argument': prog(C, ['print(C(1).a)']),
+    # Missing keyword-only parameter of a constructor.
+    'ctor_kwonly_missing': prog(D, ['d = D(1)']),
+    # Constructor keyword the signature does not accept.
+    'ctor_unexpected_keyword': prog(C, ['c = C(1, 2, z=3)']),
+    # No arguments at all against two required parameters.
+    'ctor_no_args': prog(C, ['c = C()']),
+    # Valid calls that must NOT raise: defaults, keywords, `**kwargs`, `*args`.
+    'ctor_default_used': prog(E, ['E(1)']),
+    'ctor_keyword_binds': prog(C, ['c = C(b=2, a=1)', 'print(c.a, c.b)']),
+    'ctor_kwonly_given': prog(D, ['D(1, k=3)']),
+    'ctor_kwargs_accepts_any_keyword': prog(K, ['K(1, z=2, y=3)']),
+    'method_default_used': prog(A, ['o = A()', 'o.n(1)']),
+}
+
+
+def cpython_stdout(src: str) -> tuple:
+    py = subprocess.run([sys.executable, '-c', src], capture_output=True, text=True, timeout=60)
+    return py.returncode, py.stdout
+
+
+class CallArityBinding(unittest.TestCase):
+    def test_each_program_matches_cpython(self):
+        for name, src in PROGRAMS.items():
+            with self.subTest(name=name):
+                ref_rc, ref_out = cpython_stdout(src)
+                exe = compile_mojo_to_gimple_exe(src)
+                r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, ref_rc,
+                                 '%s: exit %d, stderr=%r' % (name, r.returncode, r.stderr[-800:]))
+                self.assertEqual(r.stdout, ref_out, '%s: stdout' % name)
+
+
+if __name__ == '__main__':
+    unittest.main()
