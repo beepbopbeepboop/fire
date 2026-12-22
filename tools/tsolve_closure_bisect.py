@@ -11,7 +11,7 @@ A config is `off` (no switch), `all` (params+fields+locals), or any comma list o
 `gcc -fgimple -fsyntax-only` over it and writes the compiler's errors to
 `<out_dir>/<config>.err`. The one-line verdict per config is `<config> errors=<n>`.
 
-This is the method doc/TYPE_SOLVER.md used on 2026-12-15 (the corpus runtime harness does not
+This is the method GIR_type_solver.md used on 2026-12-15 (the corpus runtime harness does not
 generalize to the closure: lifted closures, temp-gen layouts and multi-module signature
 snapshots only show up here). A flip of a default is safe only when `all` reports 0 errors AND
 the fleet build + probe is `identical`. Each dump is ~12-15 GB and several minutes, so run it

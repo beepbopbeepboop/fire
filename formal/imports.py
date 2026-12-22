@@ -4586,11 +4586,15 @@ def comptime_names_without_a_value(path: str) -> set:
     """The module-level `comptime` names of `path` that no library can hand over.
 
     A folded `comptime K = 7` crosses a boundary as a VALUE, in the manifest's
-    `constants` table, so an edge that binds one needs the library. Two kinds of
+    `constants` table, so an edge that binds one needs the library. Three kinds of
     name have neither a value nor a symbol: a function TYPE
     (`comptime Fn = def(Int) -> None`), and an initializer this build does not
     fold (`std/sys/_io.mojo`'s `comptime stderr = FileDescriptor(2)`). A use of
     one is refused where it is used, by name.
+
+    The third is an alias with parameters (`comptime downcast[T: AnyType, …] = …`
+    in `std/builtin/rebind.mojo`): each application has a value and the name
+    has none.
 
     An alias (`comptime Alias = Some.Name`) is counted only in a module that
     declares nothing else. Elsewhere it may name a struct of the module's own,
@@ -4607,7 +4611,7 @@ def comptime_names_without_a_value(path: str) -> set:
             if isinstance(st, F.ComptimeVarStmt) and isinstance(st.target, str)
             and getattr(symbols.get(st.target), "site", None) == "comptime"
             and symbols[st.target].literal is None
-            and (not declares
+            and (not declares or st.comptime_params
                  or isinstance(st.value, (F.FunctionType, F.CallExpr)))}
 
 

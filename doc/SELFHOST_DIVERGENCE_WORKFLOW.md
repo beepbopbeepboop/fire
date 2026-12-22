@@ -96,30 +96,6 @@ complementary, label-gated approach for a *specific decision*.
 - **`selfhost_gate_trace.py` diffs trace lines as a SET**: a line the reference writes twice and
   the binary once (or with an identical twin) does not show. Put the receiver/key in every line.
 
-## Quirks found by the type-solver flip (2026-12-21/22)
-
-- **`is not None` on a tuple slot / `FunctionDef` word is always true** in the compiled compiler: use `isinstance`.
-  (`scope_index(0)` segfaults in 144 programs.)
-- **A local bound to `None` must not be adopted as a pointer**: the None box word cast to `char *` made `if in_str:`
-  always true, so the compiled parser never split `a; b` (`Unexpected SEMICOLON`) and the parser class table came out
-  empty. Plain `x = None` and tuple-assign `a, b = x, None` both.
-- **A container-kind local loses its element types when adopted**; `x: T = v` is an `AssignStmt` with `type_ann`, not a `VarDecl`.
-- **A class pointer adopted for another file's class makes its method calls bare stubs.** A unit that compiles before the
-  class's module has registered it lowers `sol.knows(...)` to `Solution_knows`, a weak "unavailable in compiled mode" stub.
-  Detector: `grep -c '= Solution_knows (' <build>/work/.fire.build/fire.ci` is 0, and
-  `grep 'unavailable in compiled mode' fire.ci | grep Solution` is empty. Guard: `_solver_field_class_same_home` /
-  `_solver_local_class_ok`, on BOTH field paths (`_solver_field_adoption` and the `GimpleGen` seed
-  `_solver_field_class_pointer`; fixing one alone changes nothing).
-- **Usage-evidence struct matching can type a parameter as the wrong class.** `infra_infer` matches a param's accessed
-  attribute names against `struct_field_types`; a parser dataclass that is not local is skipped, so the one remaining
-  struct with those fields wins (`fn_node.return_type` -> `FunctionType *`, wrong offsets, `int64_t` returns in the
-  binary). It surfaced only when the strip removed trace lines that had added an extra attribute read, i.e. the
-  inference is sensitive to unrelated source. Annotate the parameter (`fn_node: gimple_ctypes.FunctionDef`) rather than
-  rely on the match. Look for it with `awk` over `fire.ci` comparing a function's declared param type between two builds.
-- **A refused unit is invisible to `gcc -fsyntax-only`** (the dump keeps an `extern` stub and prints `# ERROR: compiling
-  imported module`); count `# ERROR:` lines. Some refusals reproduce only in link mode, with P+L both on.
-- **Stripping instrumentation is a behaviour change until probed**: build and probe the stripped tree before committing it.
-
 ## Landing and worktrees
 
 - Work in `../work-gir-rN`, never `/tmp`; durable artifacts in `../gir-artifacts`.

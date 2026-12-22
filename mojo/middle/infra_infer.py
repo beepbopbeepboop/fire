@@ -2504,15 +2504,9 @@ def callsite_tagged_literal_params(module_stmts, all_functions,
     return out
 
 
-def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
+def _tag_literal_call_args(fd, cn, out: dict) -> None:
     """Record into `out` the parameters of `fd` that call `cn` binds a bool or
-    None literal to (positionally, then by keyword name).
-
-    `key` is the row the parameters are recorded under: the callee's own bare
-    name by default (the free-function collector's table), or the LIFTED name
-    for a nested def — a nested def has no bare-name row of its own, and a
-    module-level `def g` beside a nested `def g` must not share one row
-    (`module_gen._gmi_closure_callsite_tagged_params`)."""
+    None literal to (positionally, then by keyword name)."""
     for _a in (cn.args or []):
         if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
             return
@@ -2531,10 +2525,9 @@ def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
         _pairs.append((_pn, _a))
     for _kw in (cn.kwargs or []):
         _pairs.append((_as_str(_kw[0]), _kw[1]))
-    _rk = _as_str(fd.name) if key is None else _as_str(key)
     for _pn, _node in _pairs:
         if _is_bool_or_none_literal(_node):
-            out.setdefault(_rk, set()).add(_pn)
+            out.setdefault(_as_str(fd.name), set()).add(_pn)
 
 
 def param_tagged_defaults(func, names: set[str]) -> dict:
@@ -5097,7 +5090,7 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
         try:
             from mojo.middle.resolve_shared import _infer_local_var_types as _lt_scan
             _lt_table = _lt_scan(gen, func_def)
-        except Exception as _e12:
+        except Exception:
             _lt_table = None
         if _lt_table:
             for _ln, _lt in _as_dict(_lt_table).items():
@@ -5192,8 +5185,7 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     _saved_cfb = getattr(gen, '_cur_func_body', None)
     gen._cur_func_body = body
     try:
-        _rt12 = _infer_return_type_core(gen, body)
-        return _rt12
+        return _infer_return_type_core(gen, body)
     finally:
         gen._cur_func_body = _saved_cfb
         gen._cur_untyped_params = _saved_up

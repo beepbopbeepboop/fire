@@ -4417,6 +4417,29 @@ def test_a_package_edge_that_binds_only_templates_needs_no_library(tmpdir,
           f"{(result.stdout + result.stderr)[-300:]}")
 
 
+def test_an_alias_with_parameters_is_no_missing_symbol(tmpdir, _shared):
+    """`std/traits/movable.mojo` imports `downcast`, and re-exports it.
+
+    `comptime downcast[T: AnyType, …] = …` is a parametric alias beside
+    `std/builtin/rebind.mojo`'s functions. It has no symbol and no value of its
+    own, and it was reported as a definition its module had left out.
+    """
+    root = os.path.join(tmpdir, "paramalias")
+    os.makedirs(root)
+    write_tree(root, {
+        "lib.mojo": "comptime Same[T: AnyType] = T\n\n"
+                    "def one() -> Int:\n  return 1\n",
+        "mid.mojo": "from lib import Same\n\n"
+                    "trait Named:\n  def name(self) -> Int: ...\n",
+        "both.mojo": "from lib import Same, one\n",
+        "prog.mojo": "import mid\nfrom both import one\n"
+                     "def main():\n  print(one())\n"})
+    fresh_cas()
+    _result, out = build(root, "prog.aout")
+    ran = run(out)
+    check(ran == (0, "1\n"), f"ran to {ran!r}")
+
+
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -6061,6 +6084,8 @@ TESTS = [
      test_a_reexport_through_a_plain_module_resolves_beside_it),
     ("a package edge that binds only templates needs no library",
      test_a_package_edge_that_binds_only_templates_needs_no_library),
+    ("an alias with parameters is no missing symbol",
+     test_an_alias_with_parameters_is_no_missing_symbol),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",

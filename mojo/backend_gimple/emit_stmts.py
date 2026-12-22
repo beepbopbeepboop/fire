@@ -5316,6 +5316,9 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         if (gen._word_is_runtime_kinded(v)
                 or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
             gen._return_runtime_kinded.add(gen.current_func_name)
+        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
+            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
+                _tf.write('T2 ret.pub ' + 'func=' + str(gen.current_func_name) + ' v=' + str(v) + ' vtype=' + str(vtype) + ' v_in_elem=' + str(v in gen._elem_types) + ' elem=' + str(gimple_ctypes._elem_stored(gen, v)) + ' empty_lit=' + str(_is_empty_container_literal(node.value)) + ' node=' + type(node.value).__name__ + ' old_ret_elem=' + str(gen._return_elem_types.get(gen.current_func_name)) + '\n')  # TEMP-TRACE
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
             # `dict[str, str]` of SPELLINGS. Storing the `Type` object itself
