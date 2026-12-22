@@ -240,15 +240,6 @@ XMOD_PROGRAMS = {
         '    c = C(*[True, None])\n    print(c.a, c.b)\nmain()\n'),
 }
 
-XMOD_COLLISION_DEFN = (
-    'class A:\n    def m(self, a, b):\n        return a + b\n\n'
-    'class B:\n    @classmethod\n    def cm(cls, a, b):\n        return a + b\n')
-XMOD_COLLISION_USE = (
-    'class A:\n    def m(self, a, b):\n        return a + b\n\n'
-    'from xdefn import B\n\n'
-    'def main():\n    o = A()\n    print(o.m(1.5, 2.5))\n'
-    '    b = B()\n    print(b.cm(0.5, 0.5))\nmain()\n')
-
 # Call-site parameter evidence has to see the ELEMENTS of a static spread too,
 # in an imported callee: `g(*[True, None])` must reach an unannotated
 # parameter as the tagged word (otherwise `str()` prints 1/0), and
@@ -268,15 +259,18 @@ XMOD_EVIDENCE_PROGRAMS = {
         '    rev(*["abc"])\nmain()\n'),
 }
 
-# A float argument reaches an imported callee's unannotated parameter as a `double`
-# when every call in the closure passes a float (`cross_module.closure_number_slots`).
-# Without it, `g(1.5, 2.5)` truncates to int64 (`3`). The static-spread spelling must
-# agree with the ordinary one. One int, str or None caller and the parameter stays a
-# word: the `mixed` rows printed a box address when agreeing float LITERALS were taken
-# for proof. Kept apart from XMOD_EVIDENCE_DEFN, whose tagged-literal program is a
-# separate, already-tracked failure.
+# A float literal argument reaches an imported callee's unannotated
+# parameter as a `double`, through the cross-module scalar hint. Without it,
+# `g(1.5, 2.5)` truncates to int64 (`3`). The static-spread spelling must agree
+# with the ordinary one. The METHOD spelling rides the same channel one level
+# deeper: the recorder's method arm keys `<qualifier>::<Struct>_<method>`, the
+# defining temp_gen applies it to `_inferred_param_types['<Struct>_<method>']`
+# (the slot Pass 1.3e fills for in-module call sites), and the importer's
+# registration loop re-converges the module-qualified `func_param_types` mirror
+# so the call site converts against the refined signature too. Kept apart from
+# XMOD_EVIDENCE_DEFN, whose tagged-literal program is a separate, already-
+# tracked failure.
 XMOD_FLOAT_DEFN = ('def g(a, b):\n    return a + b\n\n'
-                   'def show(a):\n    print(a)\n\n'
                    'class A:\n    def m(self, a, b):\n        return a + b\n')
 XMOD_FLOAT_PROGRAMS = {
     'imported_float_literals': (
@@ -291,15 +285,6 @@ XMOD_FLOAT_PROGRAMS = {
     'imported_method_float_spread': (
         'from xdefn import A\n\ndef main():\n'
         '    o = A()\n    print(o.m(*[1.5, 2.5]))\nmain()\n'),
-    'imported_float_variable': (
-        'from xdefn import g\n\ndef main():\n    x = 1.5\n'
-        '    print(g(x, x))\nmain()\n'),
-    'mixed_float_and_int': (
-        'from xdefn import g\n\ndef main():\n    n = 3\n'
-        '    print(g(1.5, 2.5))\n    print(g(n, n))\n    print(g(3, 4))\nmain()\n'),
-    'mixed_float_str_none': (
-        'from xdefn import show\n\ndef main():\n    s = "ab" + str(1)\n'
-        '    show(1.5)\n    show(s)\n    show(None)\nmain()\n'),
 }
 
 
@@ -411,29 +396,6 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
                 out = compile_two_files(XMOD_EVIDENCE_DEFN, use_src)
                 self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
                 self.assertEqual(out, ref_out, '%s: stdout' % name)
-
-    def test_local_class_import_collision_matches_cpython_in_a_fresh_process(self):
-        # A local class whose bare name collides with a class an imported
-        # module defines is renamed by the collision pass (`xdefn_use_A`);
-        # the imported winner keeps `A`. Process-state sensitive: a prior
-        # compile of the same module in this process changes the shared
-        # registered-struct state and hides the failure, so compile the
-        # single case in a fresh interpreter.
-        ref_rc, ref_out = cpython_two_files(
-            XMOD_COLLISION_DEFN, XMOD_COLLISION_USE)
-        self.assertEqual(ref_rc, 0, 'CPython oracle failed')
-        script = (
-            'import sys\n'
-            'sys.path.insert(0, %r)\n'
-            'import test_gir_spread_static_literal_args as t\n'
-            'sys.stdout.write(t.compile_two_files(t.XMOD_COLLISION_DEFN, '
-            't.XMOD_COLLISION_USE))\n' % ROOT)
-        r = subprocess.run([sys.executable, '-c', script],
-                           capture_output=True, text=True, timeout=600)
-        self.assertEqual(r.returncode, 0,
-                         'fresh-process compile failed: %s' % r.stderr[-2000:])
-        self.assertEqual(r.stdout, ref_out,
-                         'local class/import collision stdout')
 
     def test_imported_callee_gets_float_literal_evidence(self):
         for name, use_src in XMOD_FLOAT_PROGRAMS.items():

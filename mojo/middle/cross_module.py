@@ -13,24 +13,14 @@ This module is the missing channel: a SEPARATE, serializable registry of
     keyword, in `mojo.middle.coro`'s kind alphabet (`'i'` int, `'d'` float,
     `'b'` bool, `'p'` str/bytes, `'w'` unknown pointer word);
   * per-module method RETURN CLASSES ('refs' / 'mixed'), which the importer's
-    text scan cannot derive;
-  * the NUMBER SLOTS of each Python file: the parameters, fields, returns, locals
-    and module variables whose every value in the program is a float ('float'), or an
-    int at one time and a float at another ('num'), and the returns of an imported file
-    that are always a list, a tuple, a dict or a set.
+    text scan cannot derive.
 
-All are produced by a pre-pass over the whole build's SOURCES (`publish_sources`):
-the first is consumed where the defining module classifies its parameters
+Both are produced by a pre-pass over the whole build's SOURCES
+(`scan_module_calls`, `publish_source_ret_classes`): the first is consumed
+where the defining module classifies its parameters
 (`emit_infra.collect_param_value_obs`), the second by the imported-method
-extern path. A module with no published row compiles exactly as it does alone.
-
-The number slots are the one row that decides a C TYPE, so they are proved
-(`mojo.tsolve.exact`) and both sides take them from the same place: `type_module`
-writes each one into the module's statements as the annotation a programmer would
-have written, in the unit that defines the file and in every unit that parses it for
-an import. The definer and its importers then agree by construction, in whatever order
-and process they are compiled. Without it `Box(1.5)` reached `def __init__(self, w)`
-as the integer `1`.
+extern path. Both are best-effort: a module with no published row behaves
+exactly as before (today's rule-3 fallback).
 
 A module's COMPILE never writes here. It once published its C signatures for
 whichever module the same process compiled next, so a module's C depended on
@@ -50,17 +40,11 @@ from __future__ import annotations
 CALL_KINDS: dict = {}
 # module -> { "<Class>.<method>" / "<func>": 'refs' | 'mixed' }
 RET_CLASSES: dict = {}
-# realpath of a file -> {'name': <label>, 'fns': {'f' | 'Cls.m': {'params': {name: kind},
-# 'ret': kind, 'locals': [names]}}, 'fields': {'Cls': {name: kind}}, 'globals': [names]};
-# a kind is 'float' (only floats, a C double) or 'num' (ints and floats, the tagged word),
-# or for a return also 'list' | 'tuple' | 'dict' | 'set'. 'locals' and 'globals' are 'num'.
-NUMBER_SLOTS: dict = {}
 
 
 def reset() -> None:
     CALL_KINDS.clear()
     RET_CLASSES.clear()
-    NUMBER_SLOTS.clear()
 
 
 def snapshot() -> dict:
@@ -68,25 +52,7 @@ def snapshot() -> dict:
     return {
         'kinds': {k: {p: list(v) for p, v in d.items()} for k, d in CALL_KINDS.items()},
         'ret_classes': {m: dict(d) for m, d in RET_CLASSES.items()},
-        'number_slots': _copy_slots(NUMBER_SLOTS),
     }
-
-
-def _copy_slots(slots: dict) -> dict:
-    """A deep copy of a `NUMBER_SLOTS` table."""
-    out: dict = {}
-    for path in slots:
-        row = slots[path]
-        fns: dict = {}
-        for f in row['fns']:
-            fns[f] = {'params': dict(row['fns'][f]['params']), 'ret': row['fns'][f]['ret'],
-                      'locals': list(row['fns'][f]['locals'])}
-        fields: dict = {}
-        for c in row['fields']:
-            fields[c] = dict(row['fields'][c])
-        out[path] = {'name': row['name'], 'fns': fns, 'fields': fields,
-                     'globals': list(row['globals'])}
-    return out
 
 
 def seed(snap) -> None:
@@ -102,7 +68,6 @@ def seed(snap) -> None:
                     slot[p].append(kind)
     for m, d in (snap.get('ret_classes') or {}).items():
         RET_CLASSES.setdefault(m, {}).update(d or {})
-    NUMBER_SLOTS.update(_copy_slots(snap.get('number_slots') or {}))
 
 
 def install(snap) -> None:
@@ -115,8 +80,8 @@ def install(snap) -> None:
 def evidence_text(snap, module: str) -> str:
     """The part of `snap` that `module`'s own compile can read, as canonical
     text for its cache key: the call kinds published FOR its callees, and every
-    return class and number slot (which of them it imports is the compile's question).
-    '' when there is none."""
+    return class (which of them it imports is the compile's question). '' when
+    there is none."""
     if not isinstance(snap, dict):
         return ''
     lines: list = []
@@ -131,24 +96,6 @@ def evidence_text(snap, module: str) -> str:
         row = classes[mod]
         for callee in sorted(row):
             lines.append('ret ' + mod + ' ' + callee + ' ' + _name(row[callee]))
-    slots = snap.get('number_slots') or {}
-    typed: list = []
-    for path in slots:
-        # Labelled by module name, never by path: a checkout's location is not evidence.
-        row = slots[path]
-        for f in row['fns']:
-            for p in row['fns'][f]['params']:
-                typed.append('slot ' + row['name'] + ' ' + f + ' ' + p + ' ' + row['fns'][f]['params'][p])
-            if row['fns'][f]['ret']:
-                typed.append('slot ' + row['name'] + ' ' + f + ' -> ' + row['fns'][f]['ret'])
-            for v in row['fns'][f]['locals']:
-                typed.append('slot ' + row['name'] + ' ' + f + ' local ' + _name(v))
-        for c in row['fields']:
-            for f in row['fields'][c]:
-                typed.append('slot ' + row['name'] + ' ' + c + ' .' + f + ' ' + row['fields'][c][f])
-        for v in row['globals']:
-            typed.append('slot ' + row['name'] + ' global ' + _name(v))
-    lines.extend(sorted(typed))
     return '\n'.join(lines)
 
 
@@ -543,411 +490,3 @@ def publish_source_ret_classes(sources) -> None:
                 publish_ret_classes(mod, rows)
         except Exception:
             continue
-
-
-# ── number slots: the C type of a slot more than one file touches ───────────
-
-class _SourceSet:
-    """The loader of the exact solve: an import resolves to a file of THIS build, looked
-    for beside the importer and then in each directory above it."""
-
-    def __init__(self):
-        self.stmts: dict = {}       # realpath -> parsed statements
-
-    def resolve(self, ref: str, importer: str):
-        from mojo.tsolve.summarize import ModuleFile
-        if ref in self.stmts:       # the synthetic root names each file by its path
-            return ModuleFile(ref, self.stmts[ref])
-        path = self.find(ref, importer)
-        if not path:
-            return None
-        return ModuleFile(path, self.stmts[path])
-
-    def find(self, ref: str, importer: str) -> str:
-        import os
-        rel = ref.lstrip('.')
-        level = len(ref) - len(rel)
-        base = os.path.dirname(importer)
-        for _i in range(level - 1):
-            base = os.path.dirname(base)
-        tail = rel.replace('.', os.sep)
-        while base:
-            stem = os.path.join(base, tail) if tail else base
-            for cand in (stem + '.py', stem + '.mojo', os.path.join(stem, '__init__.py'),
-                         os.path.join(stem, '__init__.mojo')):
-                if cand in self.stmts:
-                    return cand
-            up = os.path.dirname(base)
-            if level > 0 or up == base:
-                break
-            base = up
-        return ''
-
-
-def publish_sources(sources, name_of=None, library=None) -> None:
-    """The whole pre-pass over `[(path, src)]`, every module of one build.
-
-    `name_of(path)` is the module name the build compiles a file under. `library(path)` is
-    True for a file whose callers are not all in the build (a CPython `Lib` module shipped
-    in the stdlib dylib): its call kinds are evidence, but no C type is decided from them."""
-    label = name_of if name_of is not None else _module_name_for
-    for path, src in sources or ():
-        scan_module_calls(src, label(path))
-    publish_source_ret_classes(sources)
-    publish_number_slots(sources, label, library)
-
-
-def publish_number_slots(sources, name_of, library=None) -> None:
-    """Prove and publish the number slots of every Python file of the build.
-
-    If any source does not parse, nothing is published: the calls it makes are unknown."""
-    import os
-    typed: list = []
-    for path, _src in sources or ():
-        if path.endswith('.py') and not (library is not None and library(path)):
-            typed.append(path)
-    if not typed:
-        return
-    from fire_compiler import ImportStmt
-    from mojo.middle.module_parse import parse_module_source
-    from mojo.tsolve.exact import solve_exact
-    loader = _SourceSet()
-    root: list = []
-    try:
-        for path, src in sources:
-            real = os.path.realpath(path)
-            loader.stmts[real] = parse_module_source(src, path)
-            root.append(ImportStmt(module=real, alias=None))
-    except Exception:
-        return                  # its own compile reports the error
-    solved = solve_exact('', root, loader)
-    imported: dict = {}
-    for importer in solved.mods:
-        if importer:
-            for ref in solved.mods[importer].imports:
-                imported[solved.mods[importer].imports[ref]] = True
-    for path in typed:
-        real = os.path.realpath(path)
-        row = _slots_row(solved, real, real in imported)
-        if row['fns'] or row['fields'] or row['globals']:
-            row['name'] = name_of(path)
-            NUMBER_SLOTS[real] = row
-
-
-def closure_number_slots(root: str, stmts: list, loader) -> dict:
-    """{file: row}, as in `NUMBER_SLOTS`, for a compile that has the whole import closure of
-    `root` in hand: the parameters, fields and returns of its Python files, `root` included,
-    that hold only floats ('float') or ints and floats ('num'). It belongs to that compile,
-    which passes it to `type_stmts`; nothing is published."""
-    from mojo.tsolve.exact import solve_exact
-    out: dict = {}
-    solved = solve_exact(root, stmts, loader)
-    for path in solved.mods:
-        if path.endswith('.py'):
-            row = _slots_row(solved, path, False)
-            if row['fns'] or row['fields'] or row['globals']:
-                out[path] = row
-    return out
-
-
-def slots_have_numbers(slots: dict) -> bool:
-    """Does any slot of `slots` hold ints and floats?"""
-    for path in slots:
-        row = slots[path]
-        if row['globals']:
-            return True
-        for c in row['fields']:
-            for f in row['fields'][c]:
-                if row['fields'][c][f] == 'num':
-                    return True
-        for n in row['fns']:
-            fn = row['fns'][n]
-            if fn['ret'] == 'num' or fn['locals']:
-                return True
-            for p in fn['params']:
-                if fn['params'][p] == 'num':
-                    return True
-    return False
-
-
-def _slots_row(solved, path: str, containers: bool) -> dict:
-    """The number slots of the file at `path`, and with `containers` its functions that
-    always return a list, tuple, dict or set."""
-    fns: dict = {}
-    fields: dict = {}
-    for key in solved.prog.fns:
-        fs = solved.prog.fns[key]
-        if fs.path != path or key == '':
-            continue
-        params = solved.param_kinds(fs)
-        ret = solved.ret_kind(fs)
-        if not containers and ret != 'float' and ret != 'num':
-            ret = ''            # the only reader compiles the definition, and infers it
-        locs = solved.number_locals(fs)
-        if params or ret or locs:
-            fns[(fs.cls + '.' if fs.cls else '') + fs.name] = {'params': params, 'ret': ret,
-                                                               'locals': locs}
-    for cs in solved.class_list:
-        if cs.path == path:
-            kinds = solved.field_kinds(cs)
-            if kinds:
-                fields[cs.name] = kinds
-    return {'name': '', 'fns': fns, 'fields': fields, 'globals': solved.number_globals(path)}
-
-
-def slots_of(path) -> dict:
-    """The published row of the file at `path`, or {}."""
-    import os
-    if not path or not NUMBER_SLOTS:
-        return {}
-    return NUMBER_SLOTS.get(os.path.realpath(path)) or {}
-
-
-def float_field(cls, field) -> bool:
-    """Is `field` of the Python class `cls` a proven float slot (a C `double` in the class's
-    layout)? A class name with two definitions in the build has no number slots at all."""
-    c = _name(cls)
-    f = _name(field)
-    for path in NUMBER_SLOTS:
-        fields = NUMBER_SLOTS[path]['fields']
-        if c in fields:
-            return f in fields[c] and fields[c][f] == 'float'
-    return False
-
-
-def field_slot_kind(slots: dict, bases: dict, cls, field) -> str:
-    """The kind of `cls.field` in `slots` (`NUMBER_SLOTS`, or one compile's
-    `closure_number_slots`), or ''. A class that never stores the field itself (`bases`:
-    {class: [base names]}) has its base's slot."""
-    f = _name(field)
-    todo: list = [_name(cls)]
-    seen: dict = {}
-    while todo:
-        c = _name(todo.pop())
-        if c in seen:
-            continue
-        seen[c] = True
-        for path in slots:
-            fields = slots[path]['fields']
-            if c in fields and f in fields[c]:
-                return _name(fields[c][f])
-        if c in bases:
-            for b in bases[c]:
-                todo.append(_name(b))
-    return ''
-
-
-def number_member(slots: dict, field) -> bool:
-    """Does `field` of some class in `slots` hold ints and floats?"""
-    f = _name(field)
-    for path in slots:
-        fields = slots[path]['fields']
-        for c in fields:
-            if f in fields[c] and fields[c][f] == 'num':
-                return True
-    return False
-
-
-def float_member(field) -> bool:
-    """Does `field` of some class of the build hold floats, always or beside ints?"""
-    f = _name(field)
-    for path in NUMBER_SLOTS:
-        fields = NUMBER_SLOTS[path]['fields']
-        for c in fields:
-            if f in fields[c]:
-                return True
-    return False
-
-
-def float_callee(name) -> bool:
-    """Does some method `name`, or the constructor of some class `name`, take a parameter
-    that holds floats, always or beside ints?"""
-    n = _name(name)
-    for path in NUMBER_SLOTS:
-        fns = NUMBER_SLOTS[path]['fns']
-        for f in fns:
-            if fns[f]['params'] and '.' in f:
-                parts = f.split('.')
-                if parts[1] == n or (parts[1] == '__init__' and parts[0] == n):
-                    return True
-    return False
-
-
-def type_module(stmts, path) -> None:
-    """Write the number slots of the file at `path` into its parsed statements, as the
-    annotations they amount to. Called on every parse of the file that a compile reads."""
-    row = slots_of(path)
-    if row:
-        type_stmts(stmts, row)
-
-
-def type_stmts(stmts, row) -> None:
-    """Write the number slots `row` of one file into its parsed statements."""
-    import mojo.middle.types as N
-    for s in stmts or []:
-        if isinstance(s, N.FunctionDef):
-            _type_function(s, row['fns'].get(_name(s.name)))
-        elif isinstance(s, N.StructDef):
-            cls = _name(s.name)
-            fields = row['fields'].get(cls) or {}
-            for m in (s.methods or []):
-                if isinstance(m, N.FunctionDef):
-                    _type_function(m, row['fns'].get(cls + '.' + _name(m.name)))
-                    _type_stores(m.body, fields)
-
-
-def number_locals_of(stmts, row) -> list:
-    """`[(function, [names])]` of the locals in the file of `row` that hold ints and floats."""
-    import mojo.middle.types as N
-    out: list = []
-    for s in stmts or []:
-        if isinstance(s, N.FunctionDef):
-            _add_number_locals(out, s, row['fns'].get(_name(s.name)))
-        elif isinstance(s, N.StructDef):
-            for m in (s.methods or []):
-                if isinstance(m, N.FunctionDef):
-                    _add_number_locals(out, m, row['fns'].get(_name(s.name) + '.' + _name(m.name)))
-    return out
-
-
-def _add_number_locals(out: list, fn, row) -> None:
-    if row and row['locals']:
-        out.append((fn, row['locals']))
-
-
-def _annotation(kind: str) -> str:
-    """The annotation that says what a slot of `kind` holds."""
-    import mojo.middle.types as N
-    return N.NUMBER_UNION_ANN if kind == 'num' else kind
-
-
-def _type_function(fn, row) -> None:
-    if not row or fn.is_generator or fn.is_async:
-        return
-    import mojo.middle.exprtypes as _ex
-    params: list = []
-    for p in fn.params:
-        if p[0] in row['params'] and not p[1]:
-            params.append((p[0], _annotation(row['params'][p[0]])))
-        else:
-            params.append(p)
-    fn.params = params
-    if row['ret'] and not fn.return_type:
-        kind = row['ret']
-        if kind == 'num' and _returns_quotients(fn):
-            kind = 'float'
-        fn.return_type = _annotation(kind)
-    _ex._walk_ast_invalidate(fn)
-
-
-def _returns_quotients(fn) -> bool:
-    """Is every `return` of `fn` a float by itself (`return a / b`), or the name that the
-    statement before it made one (`x /= 2` then `return x`)? The solve keeps one kind for the
-    whole life of a name, so an `x = 9` above makes it answer 'num'."""
-    import mojo.middle.exprtypes as _ex
-    import mojo.middle.types as N
-    total = 0
-    for n in _ex._walk_ast(fn.body or []):
-        if isinstance(n, N.ReturnStmt):
-            total += 1
-    found = 0
-    prev = None
-    for s in fn.body or []:
-        if isinstance(s, N.ReturnStmt):
-            if _is_quotient(s.value):
-                found += 1
-            elif isinstance(s.value, N.IdentExpr) and prev is not None:
-                if (isinstance(prev, N.AugAssignStmt) and prev.op == '/='
-                        and isinstance(prev.target, N.IdentExpr)
-                        and _name(prev.target.name) == _name(s.value.name)):
-                    found += 1
-                elif (isinstance(prev, N.AssignStmt) and _is_quotient(prev.value)
-                        and isinstance(prev.target, N.IdentExpr)
-                        and _name(prev.target.name) == _name(s.value.name)):
-                    found += 1
-        prev = s
-    return total > 0 and found == total
-
-
-def _is_quotient(e) -> bool:
-    import mojo.middle.types as N
-    return isinstance(e, N.FloatLiteral) or (isinstance(e, N.BinaryOp) and e.op == '/')
-
-
-def _type_stores(body, fields: dict) -> None:
-    """Annotate each `self.<field> = ...` of the number fields `fields`."""
-    if not fields:
-        return
-    import mojo.middle.exprtypes as _ex
-    import mojo.middle.types as N
-    for n in _ex._walk_ast(body or []):
-        if (isinstance(n, N.AssignStmt) and isinstance(n.target, N.MemberExpr)
-                and isinstance(n.target.obj, N.IdentExpr) and _name(n.target.obj.name) == 'self'
-                and _name(n.target.member) in fields and not n.type_ann):
-            n.type_ann = _annotation(fields[_name(n.target.member)])
-            _ex._walk_ast_invalidate(n)
-
-
-_SLOT_CTYPES = {'float': 'double', 'num': 'int64_t', 'list': 'MojoList *', 'tuple': 'MojoList *',
-                'dict': 'MojoDict *', 'set': 'MojoSet *'}
-
-
-def returns_from_typed_file(csym) -> bool:
-    """Is the C symbol `csym` a function or method of a file that has number slots?"""
-    from mojo.middle.module_shared import module_qualifier
-    s = _name(csym)
-    for path in NUMBER_SLOTS:
-        if s.startswith(module_qualifier(NUMBER_SLOTS[path]['name']) + '_') and not s.startswith('mojo_'):
-            return True
-    return False
-
-
-def typed_exports(exports, stmts, path) -> dict:
-    """`exports` (the text scan of the file at `path`) with the number slots of its
-    functions. The scan reads the source, which does not carry them; `stmts` does."""
-    row = slots_of(path)
-    if not exports:
-        return exports
-    import mojo.middle.types as N
-    from mojo.middle.funcs_shared import number_params
-    out = dict(exports)
-    for s in stmts or []:
-        if not isinstance(s, N.FunctionDef):
-            continue
-        name = _name(s.name)
-        info = out.get(name)
-        if not isinstance(info, dict):
-            continue
-        if number_params(s):
-            info = dict(info)
-            info['fn_node'] = s         # its callers box a float for such a parameter
-            out[name] = info
-        if not row or name not in row['fns']:
-            continue
-        info = dict(info)
-        kind = row['fns'][name]['ret']
-        if kind and s.return_type == _annotation(kind):
-            info['return_type'] = _annotation(kind)
-            info['c_return_type'] = _SLOT_CTYPES[kind]
-        # Like the scan, list only the annotated parameters.
-        params: list = []
-        c_params: list = []
-        old: dict = {}
-        old_c = info.get('c_parameters') or []
-        for i in range(len(info.get('parameters') or [])):
-            if i < len(old_c):
-                old[info['parameters'][i][0]] = (info['parameters'][i], old_c[i])
-        for p in s.params:
-            if p[0] in old:
-                params.append(old[p[0]][0])
-                c_params.append(old[p[0]][1])
-            elif p[0] in row['fns'][name]['params']:
-                kind = row['fns'][name]['params'][p[0]]
-                params.append((p[0], _annotation(kind)))
-                c_params.append(_SLOT_CTYPES[kind] + ' ' + p[0])
-        info['parameters'] = params
-        info['c_parameters'] = c_params
-        info['signature'] = (info['c_return_type'] + ' ' + name + ' ('
-                             + (', '.join(c_params) if c_params else 'void') + ')')
-        out[name] = info
-    return out

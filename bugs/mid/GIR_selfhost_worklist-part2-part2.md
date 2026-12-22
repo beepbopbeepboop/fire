@@ -116,16 +116,13 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"),
 `CODEGEN_fnptr_spread_double_slot_crash.md`,
-the method/constructor arity TypeError (ordinary constructor calls, fixed by `test_gir_call_arity_binding.py`),
-the runtime-spread `print` bug (`print(*xs)` printed the list repr instead of
-the elements; fixed 2026-12-22, `_gen_print`'s `_emit_runtime_spread`, pinned
-by `test_gir_print_runtime_spread.py`; its doc was deleted with the fix),
+`CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
 `SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
 `work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
 Check each against master before working it. (An imported-float-param-
-evidence doc was on this list too; it is FIXED — 2026-12-22, free functions
-and imported methods, whole-program and per-file — and was deleted with the
-fix.)
+evidence doc was on this list too; it is FIXED — 2026-12-22, both the
+free-function and the imported-method float spellings — and was deleted
+with the fix.)
 `CODEGEN_closure_float_param_evidence` was carried here too; it is FIXED as of 2026-12-22 and its doc is deleted.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
@@ -422,7 +419,7 @@ No code changed. What this round did:
 - Re-measured round 6's two "measured non-shapes" controls (reference GIMPLE
   backend, compile+run vs CPython on the same text) and FILED them, each with
   the exact programs, the verdict table and the code-path pointers:
-  - the method/constructor arity TypeError (since fixed; see `test_gir_call_arity_binding.py`) -- and the too-few facet is
+  - `bugs/mid/CODEGEN_method_ctor_arity_typeerror.md` -- and the too-few facet is
     WORSE than round 6 recorded: `o.m(1)` prints `1 0` and `C(1)` constructs
     silently (exit 0, no raise), where CPython raises a catchable TypeError;
     the too-many facet is the gcc error round 6 described. The free-function
@@ -492,7 +489,8 @@ part 1. Two measured non-shapes, pinned by controls, NOT fixed here (both
 FILED in round 7 -- see the Status entry above):
 an ordinary method/constructor too-many call (`o.m(1, 2, 3)`) is a gcc
 error exactly like its literal spelling (a free function's is a TypeError;
-the method arity check was a separate gap (since fixed; see `test_gir_call_arity_binding.py`), whose too-few facet was worse
+the method arity check is a separate gap:
+`bugs/mid/CODEGEN_method_ctor_arity_typeerror.md`, whose too-few facet is worse
 than recorded -- it silently zero-pads), and an imported unannotated
 free function/method called with floats (`g(1.5, 2.5)` from another module)
 prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
@@ -642,9 +640,8 @@ Still open:
 - The Done-when test's self-hosted half (`SELFHOST_OUT` + probe) has NOT been
   run; the ~15-minute binary build is the integrator's. Record the per-shape
   verdict here when it exists.
-- `print(*xs)` for a runtime-sized `xs` printed the list repr; fixed 2026-12-22
-  (`_gen_print`'s `_emit_runtime_spread`, mixed arguments included; pinned by
-  `test_gir_print_runtime_spread.py`).
+- `print(*xs)` for a runtime-sized `xs` still prints the list repr:
+  `bugs/mid/CODEGEN_print_runtime_list_spread.md`.
 - `print` in VALUE position (`r = print(1, 2, 3)`) prints one argument and
   yields 0: fixed (`emit_infra.lower_print_value_call`, pinned by
   `test_gir_print_value_position.py`).

@@ -59,3 +59,108 @@ lambda through the same path. Measure each against CPython; record the
 verdicts here. Not the part2-part2 arm: that arm's expansion sites all
 succeed or decline cleanly here — the crash is inside master's runtime
 packing helper for callable values.
+
+## Done when
+
+A new pin in `test_codegen_fnptr_spread_double.py` (to be written with the fix;
+see Status) compiles and runs the program below through `fire.py build` and
+requires stdout identical to CPython's, and this doc is then deleted:
+
+```python
+def main():
+    f = lambda a, b: a * b
+    print(f(*[1.5, 2.5]))
+    g = lambda a, b: a + b
+    print(g(*[1, 2]))
+    print(g(*[1, 2.5]))
+    print(f(*[1.5, 2.5]) + 1.0)
+    print(f(1.5, 2.5))
+main()
+```
+
+CPython prints `3.75`, `3`, `3.5`, `4.75`, `3.75`.
+
+## Status (2026-12-22, round 1: diagnosed, planned, no fix landed)
+
+**The root read above is wrong.** `mojo_list_append_double_kinded`'s `prior`
+argument is not involved. Measured on this branch (23943745b):
+
+- `f(*[1.5, 2.5])` does NOT crash in the callee. `mojo_dyn_call`
+  (`runtime/fire_runtime.c`) REFUSES the call: its positional list carries a
+  'd' kind, and the non-generator arm raises
+  `TypeError: a float argument cannot be passed through a dynamic call to a
+  function value that is not a compiled generator`. Exit 1, with a stack
+  trace through `mojo_dyn_call` from `_gimple_main`. The `_lower_fnptr_spread_call`
+  packing is correct; the refusal is the only thing that fires.
+- The refusal exists because a plain function pointer has no way to receive a
+  double: `mojo_dyn_call` dispatches on integer words only, and the typed
+  `mojo_fnptr_call_DN` twins exist only for call sites whose argument TYPES
+  are static. A spread's element kinds are known only at run time.
+
+**The real defect is one level down: the lambda's parameters are int64 words.**
+An untyped `lambda a, b: ...` is lifted with integer parameters, so a double
+handed to it in an FP register is read from an integer register that holds 0.
+Evidence from a probe built on the fixed tree (below):
+
+- `g = lambda a, b: a + b; g(*[1, 2.5])` printed `1`; CPython `3.5`. That is
+  `1 + 0`: `1` went to `x0`, `2.5` to `d0`, and `b` read `x1`.
+- `f(*[1.5, 2.5])` printed `0` (`0 * 0`).
+- `f(1.5, 2.5)` with NO spread, which never reaches `mojo_dyn_call`, ALSO
+  prints `0` on this branch (the doc's "prints 3.75 correctly" does not hold
+  here). It is the typed `_fnptr_family 'D'` path (`mojo_fnptr_call_D2`):
+  it passes doubles to an int-typed lambda. So this is a second, pre-existing
+  symptom of the same root, not something the spread packing introduced.
+
+### Tried and reverted (do NOT retry as-is)
+
+A mixed-register route in `mojo_dyn_call`: pass ints in six integer
+registers and doubles in eight FP registers, via one 6-word + 8-double
+signature (correct under AAPCS64 / SysV for a callee whose parameters are
+typed). Built and run: the program then prints `0 3 1 1.0 0` instead of
+`3.75 3 3.5 4.75 3.75`. It turned a LOUD refusal into SILENT WRONG ANSWERS
+because the lambda's parameters are int words, so the mixed route is only
+sound when the callee's parameter classes match the list's kinds — which
+nothing at the spread site knows. Reverted; the refusal stays.
+
+### Decision for the controller (the fix needs one)
+
+The doubles have to reach an untyped lambda in a form its int-typed parameters
+can carry. Two readings, to choose between:
+
+- **(B, recommended) box the double as a word.** For an UNTYPED callee (a
+  plain lambda or def with no float annotation), pack each double as a double
+  BOX (`mojo_box_double`), appended with `mojo_list_append_int` so it stays
+  kind 'i' and is not refused. The int-typed body then receives a box word;
+  the existing float-box arithmetic (`mojo_float_arith_select`, "operands may
+  be float boxes") computes `a * b` / `a + b` as doubles, and the result is
+  a box word the caller narrows via `_callable_ret_types` /
+  `_narrow_callable_result`. Typed generator parameters keep the raw 'd'
+  bit route (`test_link_mode.py::test_generator_value_called_with_double_beside_star_spread`
+  must stay green). The packing choice (box vs raw bits) is per CALLEE, so
+  `_lower_fnptr_spread_call` needs the callee's parameter typing, or the
+  runtime needs a per-callee registry bit; this is the design to settle.
+- **(A) type the lambda's untyped parameters double** when any call site (or
+  the spread's element kinds) says so. Not available at a spread site (the
+  element kinds are run-time), so this only fixes non-spread calls. Does NOT
+  close the doc.
+
+### Exact next steps
+
+1. Read `_lower_LambdaExpr` (`mojo/backend_gimple/emit_calls.py`) for how an
+   untyped lambda's parameter and return types are chosen, and whether a
+   per-callee "untyped, takes boxed words" marker can be recorded next to
+   `_callable_ret_types` (the same way `_kind_tested_params` is stamped).
+2. Decide (B) vs (A) with the owner; (B) is the implementation sketch above.
+3. Write `test_codegen_fnptr_spread_double.py`: compile and run the Done-when
+   program through `fire.py build` (wrap in `python3 tools/memslot.py --gb 8`)
+   and compare to CPython. Confirm it FAILS on this tree first (it does:
+   TypeError, then wrong values).
+4. Implement (B) in `_lower_fnptr_spread_call` plus the lambda marker, make
+   the Done-when test pass, delete this doc, `python3 tools/dangling_doc_refs.py --ratchet`.
+
+### Probe (for the next round)
+
+`FIRE_KEEP_BUILD_SCRATCH=1` did NOT keep the scratch dir on this branch (the
+`.<stem>.build` directory was gone after the build), so reading the lifted
+lambda's C needs another route (e.g. a `.ci` dump option, or printing
+`_lower_LambdaExpr`'s chosen param types under a debug env var).
