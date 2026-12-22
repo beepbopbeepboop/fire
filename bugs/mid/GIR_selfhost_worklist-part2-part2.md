@@ -416,7 +416,7 @@ No code changed. What this round did:
 - Re-measured round 6's two "measured non-shapes" controls (reference GIMPLE
   backend, compile+run vs CPython on the same text) and FILED them, each with
   the exact programs, the verdict table and the code-path pointers:
-  - `bugs/CODEGEN_method_ctor_arity_typeerror.md` -- and the too-few facet is
+  - `bugs/mid/CODEGEN_method_ctor_arity_typeerror.md` -- and the too-few facet is
     WORSE than round 6 recorded: `o.m(1)` prints `1 0` and `C(1)` constructs
     silently (exit 0, no raise), where CPython raises a catchable TypeError;
     the too-many facet is the gcc error round 6 described. The free-function
@@ -486,7 +486,7 @@ FILED in round 7 -- see the Status entry above):
 an ordinary method/constructor too-many call (`o.m(1, 2, 3)`) is a gcc
 error exactly like its literal spelling (a free function's is a TypeError;
 the method arity check is a separate gap:
-`bugs/CODEGEN_method_ctor_arity_typeerror.md`, whose too-few facet is worse
+`bugs/mid/CODEGEN_method_ctor_arity_typeerror.md`, whose too-few facet is worse
 than recorded -- it silently zero-pads), and an imported unannotated
 free function/method called with floats (`g(1.5, 2.5)` from another module)
 prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
