@@ -1975,7 +1975,7 @@ def py_class_init_fields(sdef) -> list | None:
     return [VarDecl(name=_n, type_ann=_anns[_n], value=None) for _n in _order]
 
 
-def annotated_return_ctype(gen, fn_node) -> str:
+def annotated_return_ctype(gen, fn_node: gimple_ctypes.FunctionDef) -> str:
     """The C return type of an ANNOTATED function, as its definer publishes it
     (the GIR type solver precision fix, 4.4): the annotation resolved by the backend, except a
     `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
