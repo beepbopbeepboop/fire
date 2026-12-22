@@ -981,6 +981,8 @@ def _solver_field_class_pointer(gen, cname: str, fname: str) -> str:
     _cls = _as_str(t.name)
     if not _cls or not sol.prog.class_is_unique(_cls):
         return ''
+    if not _solver_field_class_same_home(sol, cname, _cls + ' *'):
+        return ''
     return _cls + ' *'
 
 
