@@ -18,6 +18,7 @@ arm64 params/14_list_of_strings_vs_ints.py
 arm64 params/21_early_returns.py
 arm64 params/24_result_used_as_index.py
 arm64 params/38_mutual_recursion.py
+arm64 params/42_keyword_only_registers.py
 arm64 strings/06_fstring_align.py
 x86_64 classes/05_return_values.py
 x86_64 classes/31_setter_methods_validation.py
@@ -39,5 +40,6 @@ x86_64 params/14_list_of_strings_vs_ints.py
 x86_64 params/21_early_returns.py
 x86_64 params/24_result_used_as_index.py
 x86_64 params/38_mutual_recursion.py
+x86_64 params/42_keyword_only_registers.py
 x86_64 strings/06_fstring_align.py
 x86_64 strings/21_print_args_sep_end.py

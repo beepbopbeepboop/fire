@@ -1993,6 +1993,268 @@ int main(int c, char **v) {
               f"{run.stderr[-200:]!r}")
 
 
+RETURNED_STRUCT_FILES = {
+    "base.mojo": """\
+struct P:
+    var x: Int
+    var y: Int
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+    def sum(self) -> Int:
+        return self.x + self.y
+    def scaled(self, k: Int) -> P:
+        return P(self.x * k, self.y * k)
+
+struct Box:
+    var p: P
+    var tag: Int
+    def tagged(self) -> Int:
+        return self.tag + self.p.x
+
+def mk(a: Int, b: Int = 40) -> P:
+    return P(a, b)
+def box(a: Int) -> Box:
+    var b = Box()
+    b.tag = a * 7
+    b.p.x = a
+    b.p.y = a + 1
+    return b
+def total(p: P) -> Int:
+    return p.x * 1000 + p.y
+""",
+    # Imports the function without the struct it returns, and hands that struct
+    # on across a second boundary.
+    "mid.mojo": """\
+from base import mk, P
+def via(a: Int) -> P:
+    var t = mk(a)
+    t.y = t.y + 1
+    return t
+def tail(a: Int) -> P:
+    return mk(a, 5)
+""",
+    "fields.mojo": """\
+struct P:
+    var x: Int
+    var y: Int
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+    def sum(self) -> Int:
+        return self.x + self.y
+
+struct N:
+    var name: String
+    var opt: Optional[Int]
+    var k: Int
+    def __init__(out self, name: String, opt: Optional[Int], k: Int):
+        self.name = name
+        self.opt = opt
+        self.k = k
+
+def mk(a: Int) -> P:
+    return P(a, a * 2)
+
+def mn(s: String, k: Int) -> N:
+    if k > 5:
+        return N(s, None, k)
+    return N(s, k * 10, k)
+""",
+    "other.mojo": """\
+struct P:
+    var y: Int
+    var x: Int
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+def omk(a: Int) -> P:
+    return P(a, 9)
+""",
+    "pkg/__init__.mojo": """\
+from .impl import make, make as fabricate
+""",
+    "pkg/impl.mojo": """\
+struct Q:
+    var a: Int
+    var s: String
+    def __init__(out self, a: Int, s: String):
+        self.a = a
+        self.s = s
+def make(a: Int) -> Q:
+    return Q(a, "q")
+""",
+}
+
+# (name, program, what it prints)
+RETURNED_STRUCT_PROGRAMS = (
+    ("calls", """\
+from base import mk as make2, total, box
+from base import P
+from mid import via, tail
+import base as B
+def show(a: Int, b: Int, c: Int):
+    print(a, b, c)
+def main():
+    var p = make2(b=3, a=1)
+    print(p.x, p.y, make2(8).y)
+    print(total(p), total(make2(2)))
+    var s = p.scaled(10)
+    print(s.x, s.y, p.sum(), s.sum())
+    var v = via(6)
+    var t = tail(7)
+    print(v.x, v.y, t.x, t.y, via(3).y)
+    var bx = box(5)
+    var by = box(6)
+    show(bx.tag, bx.p.x, bx.p.y)
+    show(by.tag, by.p.x, by.p.y)
+    print(bx.tagged())
+    print(B.mk(4).y, B.mk(4, 6).y)
+    p.x = 77
+    print(p.x, s.x, total(p))
+    p = make2(100)
+    print(p.x)
+""", """\
+1 3 40
+1003 2040
+10 30 4 40
+6 41 7 5 41
+35 5 6
+42 6 7
+40
+40 6
+77 10 77003
+100
+"""),
+    ("fields", """\
+from fields import mk, mn
+import fields
+
+def show(x: Int, y: Int):
+    print(x, y)
+
+def wrap(a: Int):
+    return mk(a + 1)
+
+def total(p) -> Int:
+    return p.x * 100 + p.y
+
+def has(o: Optional[Int]) -> Int:
+    if o is None:
+        return -1
+    return o.value()
+
+def text(s: String):
+    print(s, len(s))
+
+def main():
+    var p = mk(5)
+    var q = mk(7)
+    show(p.x, p.y)
+    show(q.x, q.y)
+    show(mk(9).x, mk(9).y)
+    var w = wrap(1)
+    show(w.x, w.y)
+    print(total(p), total(q), total(mk(3)))
+    var r = fields.mk(4)
+    show(r.x, r.y)
+    show(fields.mk(6).x, r.sum())
+    var a = mn("one", 3)
+    var b = mn("three", 9)
+    text(a.name)
+    text(b.name)
+    print(has(a.opt), has(b.opt), has(mn("x", 2).opt))
+    text(mn("direct", 1).name)
+    for i in range(3):
+        var z = mk(i)
+        show(z.x, z.y)
+""", """\
+5 10
+7 14
+9 18
+2 4
+510 714 306
+4 8
+6 12
+one 3
+three 5
+30 -1 20
+direct 6
+0 0
+1 2
+2 4
+"""),
+    ("reexport", """\
+from pkg import make, fabricate
+import pkg
+def main():
+    var q = make(3)
+    var r = fabricate(4)
+    print(q.a, q.s, r.a, pkg.make(9).a)
+""", "3 q 4 9\n"),
+)
+
+# (name, program, what the refusal has to say)
+RETURNED_STRUCT_REFUSALS = (
+    ("own_struct_of_that_name", """\
+from base import mk
+struct P:
+    var y: Int
+    var x: Int
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+def main():
+    var p = mk(5)
+    print(p.x)
+""", "mk() is imported and returns a P declared in"),
+    ("two_modules_structs_of_that_name", """\
+from base import mk
+from other import omk
+def main():
+    var p = mk(5)
+    var q = omk(5)
+    print(p.x, q.x)
+""", "omk() is imported and returns a P declared in"),
+)
+
+
+def test_a_struct_returned_by_an_imported_function(tmpdir, shared):
+    """`from lib import mk; p = mk(5)`, where `mk` returns two fields or more.
+
+    The callee copies the struct into a block its caller reserves and passes as
+    a hidden trailing word. Nothing reserved it for an imported callee, so the
+    call crashed. Run on both architectures: the result stored, passed on, read
+    directly, returned again, and two of them live at once."""
+    root = os.path.join(tmpdir, "returned_struct")
+    os.makedirs(os.path.join(root, "pkg"))
+    sources = dict(RETURNED_STRUCT_FILES)
+    for name, prog, _want in RETURNED_STRUCT_PROGRAMS + RETURNED_STRUCT_REFUSALS:
+        sources[name + "_main.mojo"] = prog
+    for name, text in sources.items():
+        with open(os.path.join(root, name), "w") as f:
+            f.write(text)
+
+    def build(name, arch):
+        out = os.path.join(root, f"{name}.{arch}")
+        result = run_fire(["build", "--formal", "--no-prove",
+                           f"--backend={arch}", "-o", out,
+                           os.path.join(root, name + "_main.mojo")])
+        return out, result, (result.stderr + result.stdout).strip()
+
+    for arch in ("arm64", "x86_64"):
+        for name, _prog, want in RETURNED_STRUCT_PROGRAMS:
+            out, result, text = build(name, arch)
+            check(result.returncode == 0, f"{arch} {name}: {text[-400:]}")
+            run = run_captured([out])
+            check((run.returncode, run.stdout) == (0, want),
+                  f"{arch} {name}: exit {run.returncode}, {run.stdout!r}")
+        for name, _prog, needle in RETURNED_STRUCT_REFUSALS:
+            _out, result, text = build(name, arch)
+            check(result.returncode != 0 and needle in text,
+                  f"{arch} {name}: not refused by name: {text[-400:]}")
+
+
 def test_the_manifest_offers_nothing_the_image_does_not_define(tmpdir, shared):
     """The check on the direction that used to be unchecked, both ways.
 
@@ -3163,6 +3425,8 @@ TESTS = [
      test_a_receiver_writeback_is_not_a_returned_frame),
     ("a library constructor fills the caller's inner block",
      test_a_library_constructor_fills_the_callers_inner_block),
+    ("a struct returned by an imported function is the caller's to hold",
+     test_a_struct_returned_by_an_imported_function),
     ("the dylib's mach header flags and stub/GOT metadata match ld",
      test_the_dylib_header_and_stub_metadata_match_ld),
     ("the extern executable's load commands are dyld-shaped",

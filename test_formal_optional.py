@@ -807,6 +807,133 @@ def main():
     var x = A(-3, 1)
     print(x.f(2), x.f(9))
 """}, "0 6\n"),
+    # `out r: T` is the function's result and not a parameter
+    # (`formal/named_results.py`). It used to be compiled as one, so a call
+    # printed `None`.
+    ("named_results", {"prog.mojo": """\
+struct P:
+    var x: Int
+    var y: Int
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+    def twice(self, out r: Self):
+        r = P(self.x * 2, self.y * 2)
+    def pick(self, first: Bool, out r: Int):
+        r = self.y
+        if first:
+            r = self.x
+            return
+        r += 100
+    @staticmethod
+    def origin(out r: P):
+        r = P(0, 0)
+        r.x = 5
+def name(a: Int, out s: String):
+    if a > 1:
+        s = "many"
+    else:
+        s = "one"
+def opt(a: Int, out o: Optional[Int]):
+    o = None
+    if a > 2:
+        o = a
+def main():
+    var p = P(3, 4)
+    var q = p.twice()
+    print(q.x, q.y, p.pick(True), p.pick(False))
+    var z = P.origin()
+    print(z.x, z.y)
+    print(name(1), name(2))
+    print(opt(1).or_else(-1), opt(3).or_else(-1))
+"""},
+     "6 8 3 104\n5 0\none many\n-1 3\n"),
+    ("named_result_with_an_early_return", {"prog.mojo": """\
+def f(a: Int, out r: Int):
+    r = 7
+    if a > 3:
+        return
+    r = r + a
+def g(a: Int, *, k: Int = 2, out r: Int):
+    r = a * k
+def main():
+    print(f(3), f(9))
+    print(g(5), g(5, k=4))
+"""},
+     "10 7\n10 20\n"),
+    # `std/memory/memory.mojo::_malloc`: a named result, the pointer type inside
+    # an `Optional[Pointer]` given a local name, and the bit-cast between the
+    # two, which are one word.
+    ("malloc_returns_an_optional_pointer", {"prog.mojo": """\
+from mem import raw_malloc
+def main():
+    var p = raw_malloc[Int64](80)
+    if p is None:
+        print("null")
+        return
+    var q = p.value()
+    q[0] = 41
+    q[1] = 1
+    var t: Int64 = q[0] + q[1]
+    print(t)
+    if not p:
+        print("bad")
+    var b = raw_malloc[UInt8](4, alignment=1)
+    var c = b.unsafe_value()
+    c[1] = 7
+    var u: UInt8 = c[1]
+    print(u)
+""", "mem.mojo": """\
+def raw_malloc[
+    type: AnyType,
+    /,
+](
+    size: Int,
+    /,
+    *,
+    alignment: Int = 8,
+    out result: OptionalPointer[
+        type,
+        MutUntrackedOrigin,
+        address_space=.GENERIC,
+    ],
+):
+    comptime MlirPointerType = type_of(result).T._mlir_type
+    var mlir_pointer: MlirPointerType
+
+    comptime if False:
+        mlir_pointer = external_call["malloc", MlirPointerType](size)
+    else:
+        mlir_pointer = __mlir_op.`pop.aligned_alloc`[_type=MlirPointerType](
+            alignment.__mlir_index__(), size.__mlir_index__()
+        )
+    result = Pointer(to=mlir_pointer).unsafe_bitcast[type_of(result)]()[]
+"""},
+     "42\n7\n"),
+    ("a_null_pointer_is_none", {"prog.mojo": """\
+def raw(n: Int, out r: OptionalPointer[Int32]):
+    if n < 0:
+        r = None
+    else:
+        r = external_call["malloc", OptionalPointer[Int32]](n)
+def none(p: OptionalPointer[Int32]) -> Bool:
+    return p is None
+def main():
+    var a = raw(32)
+    var b = raw(-1)
+    print(none(a), none(b))
+    if not b:
+        print("empty")
+    if a:
+        print("full")
+    var q = a.unsafe_value()
+    q[0] = -5
+    q[1] = 7
+    var x: Int32 = q[0]
+    var y: Int32 = q[1]
+    print(x, y)
+"""},
+     "False True\nempty\nfull\n-5 7\n"),
 ]
 
 # Programs whose only answer with cells would be a guess or a misread address.

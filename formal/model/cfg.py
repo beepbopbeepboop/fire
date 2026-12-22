@@ -149,7 +149,22 @@ def _cfg_block_defs(stmts) -> tuple:
             #'s own per-block walk asks the same question and a second answer
             # here would be a graph that disagrees with the walk over it.
             defs |= _loop_target_defs(s)
+        elif kind == "ComptimeIfStmt":
+            defs |= _comptime_if_defs(s)
     return defs, kills
+
+
+def _comptime_if_defs(s) -> set:
+    """What a `comptime if` has stored when it is done: the names EVERY arm
+    stores, and nothing when there is no `else`.
+
+    The statement is not a branch of the image, so the graph keeps it whole:
+    the build picks one arm, and whichever it picks, these names are bound."""
+    if not getattr(s, "else_body", None):
+        return set()
+    arms = [s.then_body, *(body for _cond, body in (s.elifs or ())),
+            s.else_body]
+    return set.intersection(*(_cfg_block_defs(arm)[0] for arm in arms))
 
 
 
@@ -2281,6 +2296,7 @@ def read_before_store(fn, params: set = None, placed: set = None,
                 continue
             if kind == "ComptimeIfStmt":
                 walk_expr(getattr(s, "condition", None), live)
+                live |= _comptime_if_defs(s)
                 continue
             if kind == "WithStmt":
                 for it in (getattr(s, "items", None) or []):
@@ -2448,6 +2464,8 @@ def _stmt_store_names(s) -> set:
         return out
     if kind == "ComptimeVarStmt":
         return _store_names(getattr(s, "target", None))
+    if kind == "ComptimeIfStmt":
+        return _comptime_if_defs(s)
     return set()
 
 

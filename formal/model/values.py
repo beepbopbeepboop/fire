@@ -3783,6 +3783,104 @@ def frame_slot_field_kind(candidates, name, int_names=(), string_names=(),
     return kinds.pop() if len(kinds) == 1 else None
 
 
+def member_base_structs(expr, owner, frame_candidates: dict,
+                        returned: dict) -> list:
+    """The structs whose field `expr` reads, for a base ONE level deep.
+
+    `self` inside a method of `owner`, a name the frame analysis placed, or a
+    call to a function that returns a frame (`returned`, the image's
+    `{callee: struct}`): `mk(5).x` reads the slot `var p = mk(5); p.x` does.
+    """
+    base = getattr(expr, "obj", None)
+    if isinstance(base, F.IdentExpr):
+        if owner is not None and base.name in struct_receivers(owner):
+            return [owner]
+        return list((frame_candidates or {}).get(base.name) or ())
+    if isinstance(base, F.CallExpr):
+        st = (returned or {}).get(call_callee_name(base.func))
+        return [st] if isinstance(st, F.StructDef) else []
+    return []
+
+
+def members_stored_outside_init(functions) -> frozenset:
+    """Every member name a statement of the image assigns, constructors aside."""
+    out = set()
+    for fn in functions:
+        if fn.name.endswith("__init__"):
+            continue
+        for node in iter_nodes(getattr(fn, "body", None)):
+            if not isinstance(node, (F.AssignStmt, F.AugAssignStmt,
+                                     F.MultiAssignStmt)):
+                continue
+            targets = [getattr(node, "target", None),
+                       *(getattr(node, "targets", None) or ())]
+            for t in iter_nodes([t for t in targets if t is not None]):
+                if isinstance(t, F.MemberExpr):
+                    out.add(t.member)
+    return frozenset(out)
+
+
+def constructed_scalar_field_kind(candidates, name, int_names, string_names,
+                                  float_names, stored=None):
+    """A scalar field's declared kind, where every constructor states it.
+
+    `frame_slot_field_kind` believes a declaration only when the slot's value is
+    a class-level default, because `S()` leaves the default there. A struct that
+    declares its constructors has no other way to be built, so when each of them
+    stores into the field a literal, or a parameter declared with the field's
+    own kind, the slot holds what the declaration says wherever the object came
+    from: a parameter, a call's result, another module.
+
+    `stored` is `members_stored_outside_init` for Python, whose annotations
+    bind nothing, and None for Mojo, which checks every store against the
+    field's type. An integer field of a Mojo struct is therefore an integer
+    whatever expression a constructor stores; text and floats still want one of
+    the two spellings above, because this path may hold those another way.
+
+    An unsigned 64-bit field answers None: a kind says "integer" and its readers
+    take the sign from `infer_expr`, which reads no field declaration.
+    """
+    kinds = set()
+    for st in candidates or ():
+        ann = next((getattr(f, "type_ann", None) for f in struct_fields(st)
+                    if struct_field_name(f) == name), None)
+        if name in (stored or ()) or not isinstance(ann, str) \
+                or ann.strip() not in (
+                *int_names, *string_names, *float_names):
+            return None
+        width = TYPE_NAMES.get(ann.strip())
+        if width is not None and width.width == 64 and not width.signed:
+            return None
+        kind = declared_type_kind(ann, int_names, string_names,
+                                  float_names=float_names)
+        ctors = [m for m in struct_methods(st) if m.name == "__init__"]
+        if kind is None or not ctors:
+            return None
+        receivers = struct_receivers(st)
+        for ctor in ctors:
+            values = [value for stmt in (ctor.body or ())
+                      for target, value in
+                      (_init_statement_field_stores(stmt, receivers) or ())
+                      if isinstance(target, F.MemberExpr)
+                      and target.member == name]
+            rebound = stmt_bound_names(ctor.body or [])
+            whole = any(isinstance(stmt, F.AssignStmt)
+                        and isinstance(stmt.target, F.IdentExpr)
+                        and stmt.target.name in receivers
+                        for stmt in ctor.body or ())
+            if (values or whole) and stored is None and kind == INT_KIND:
+                continue
+            if not values or not all(
+                    kind == (declared_type_kind(
+                        param_annotation(ctor, v.name), int_names,
+                        string_names, float_names=float_names)
+                        if isinstance(v, F.IdentExpr) and v.name not in rebound
+                        else _kind_of_simple(v)) for v in values):
+                return None
+        kinds.add(kind)
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 def method_owner_struct(structs, fn_name):
     """The struct whose method compiles to `fn_name`, or None.
 

@@ -22254,10 +22254,9 @@ WAVE7_G2_CASES = [
      "    var r = R()\n"
      "    return r.size()\n",
      "refuse:this slot's DECLARED type is 'List[Int]'", None),
-    # A STRING field.  The same premise and a DIFFERENT wrong answer, which is
-    # why it is a separate case: `strlen` does not read eight bytes and call
-    # them a count, it walks the bytes at address 0 looking for a terminator,
-    # so the fault is inside libc rather than one instruction after the load.
+    # A STRING field, which every constructor fills with a string: the slot
+    # holds text however the object was built
+    # (`model.constructed_scalar_field_kind`), so its length is answered.
     ("len_frame_slot_declared_string",
      "struct R:\n"
      "    var s: String\n"
@@ -22270,7 +22269,7 @@ WAVE7_G2_CASES = [
      "def main(k: Int) -> Int:\n"
      "    var r = R()\n"
      "    return r.size()\n",
-     "refuse:a string's length is a `strlen` over its bytes", None),
+     5, None),
     # An INT field.  Here the missing value is NOT what stops the lowering — an
     # integer has no length either way — so this is the integer row plus the
     # one fact it cannot know, that the number in the slot is the default.

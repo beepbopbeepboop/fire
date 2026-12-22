@@ -763,6 +763,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._handed_back: dict = {}
         # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
         self.python_source = False
+        self._stored_members_memo = None
         # Lazily filled by `_callee_returned_parameter`: `{name: index or None}`
         # for the call whose result is its own argument handed back. Computed
         # once per callee, because it walks the callee's body.
@@ -5379,6 +5380,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         frame_candidates = dict(self._frame_candidates)
         fdefs = dict(self._functions)
         structs = self._structs
+        returned = self._image_returns_frame
+        stored = self._stored_members()
 
         def kind_of_slot(expr):
             if isinstance(expr, F.IdentExpr):
@@ -5408,18 +5411,16 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # ONE level only.  `a.b.c` is a load of a load and the outer
                 # field's declared type is the type of the WORD, not of
                 # whatever that word points at, so a chain says nothing here.
-                if not isinstance(expr.obj, F.IdentExpr):
-                    return None
-                root = expr.obj.name
-                if owner is not None and root in M.struct_receivers(owner):
-                    cands = [owner]
-                else:
-                    cands = frame_candidates.get(root)
+                cands = M.member_base_structs(expr, owner, frame_candidates,
+                                              returned)
                 if not cands:
                     return None
                 return M.frame_slot_field_kind(
                     cands, expr.member, TYPE_NAMES, STRING_TYPE_NAMES,
-                    structs, DTYPE_TYPE_NAMES, FLOAT_TYPE_NAMES)
+                    structs, DTYPE_TYPE_NAMES, FLOAT_TYPE_NAMES) \
+                    or M.constructed_scalar_field_kind(
+                        cands, expr.member, TYPE_NAMES, STRING_TYPE_NAMES,
+                        FLOAT_TYPE_NAMES, stored)
             if isinstance(expr, F.CallExpr) and isinstance(expr.func,
                                                             F.IdentExpr):
                 return M.one_word_receiver_kind(
@@ -5429,6 +5430,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             return None
 
         return kind_of_slot
+
+    def _stored_members(self):
+        """`model.members_stored_outside_init` for Python, None for Mojo."""
+        if not self.python_source:
+            return None
+        if self._stored_members_memo is None:
+            self._stored_members_memo = M.members_stored_outside_init(
+                self._functions.values())
+        return self._stored_members_memo
 
     def _declared_is_dict_for(self, fn_name):
         """`declared_is_dict` bound to the function `fn_name`, for `ValueKinds`.
@@ -5447,20 +5457,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         owner = M.method_owner_struct(self._structs, fn_name)
         frame_candidates = dict(self._frame_candidates)
         structs = self._structs
-
-        def slot_candidates(expr):
-            """The structs whose FIELD `expr.member` is, or None."""
-            if not isinstance(expr, F.MemberExpr) \
-                    or not isinstance(expr.obj, F.IdentExpr):
-                return None
-            root = expr.obj.name
-            if owner is not None and root in M.struct_receivers(owner):
-                return [owner]
-            return frame_candidates.get(root)
+        returned = self._image_returns_frame
 
         return lambda expr: M.frame_slot_field_is_dict(
-            slot_candidates(expr), getattr(expr, "member", None),
-            DICT_TYPE_NAMES, structs)
+            M.member_base_structs(expr, owner, frame_candidates, returned)
+            if isinstance(expr, F.MemberExpr) else None,
+            getattr(expr, "member", None), DICT_TYPE_NAMES, structs)
 
     def _ctor_field_value_for(self, fn_name):
         """`ctor_field_value` bound to `fn_name`, for `ValueKinds`.
@@ -7911,10 +7913,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             return bool(self._callee_is_bool(M._flat_callee(e) or "",
                                              frozenset()))
         if isinstance(e, F.MemberExpr):
-            root = e.obj
-            if not isinstance(root, F.IdentExpr):
-                return False
-            cands = self._frame_candidates.get(root.name) or []
+            cands = M.member_base_structs(e, None, self._frame_candidates,
+                                          self._image_returns_frame)
             if not cands:
                 return False
             return M.frame_slot_field_is_bool(cands, e.member,
@@ -14547,10 +14547,11 @@ ctor_field_value=self._ctor_field_value_for(name),
             # the BL, the GOT slot and the bind stream all name the symbol the
             # library actually defines.
             symbol = self._extern_symbol(name)
-            refusal = M.imported_frame_return_refusal(
+            refusal = sret_site is None and M.imported_frame_return_refusal(
                 name, M.dylib_callee_export(
                     self._dylib_by_name, self._dylib_by_module,
-                    self._dylib_forwarded, self._import_aliases, name))
+                    self._dylib_forwarded, self._import_aliases, name),
+                getattr(self._cur_fn, "_imported_frame_whys", None))
             if refusal:
                 raise CodegenError(refusal)
             # A VARIADIC callee whose arguments overflow the registers is
