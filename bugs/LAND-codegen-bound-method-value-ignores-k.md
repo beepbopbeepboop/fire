@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-22 07:16:40: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 2 behind it; task started 2026-12-22 06:13:33)
   Branch: work/bug-codegen-bound-method-value-ignores-k
-  Conflicting files: bugs/GIR_selfhost_worklist-part2-part2.md
+  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md

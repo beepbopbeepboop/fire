@@ -38,5 +38,5 @@ test next to `test_gir_spread_static_literal_args.py` compiling and running
 
 * `bugs/CODEGEN_print_runtime_list_spread.md` — the statement form with a
   runtime-sized spread; that one is `_gen_print`'s missing runtime loop.
-* `bugs/GIR_selfhost_worklist-part2-part2.md` — the statically sized literal
+* `bugs/mid/GIR_selfhost_worklist-part2-part2.md` — the statically sized literal
   spread, fixed 2026-12-11.

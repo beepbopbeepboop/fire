@@ -418,7 +418,7 @@ No code changed. What this round did:
     controls (both directions) and the ctor SPLAT spellings already raise
     correctly (`_direct_call_binding_message` is gated to this module's free
     functions; `_bind_call_with_star_splat` owns the splat shapes).
-  - `bugs/CODEGEN_imported_float_param_evidence.md` -- the imported free
+  - `bugs/mid/CODEGEN_imported_float_param_evidence.md` -- the imported free
     function prints `3` in both spellings as recorded; the imported METHOD
     prints `3.0` (its definition is double-typed while the call site
     truncated the literals). Root read: the cross-module scalar-hint
@@ -485,7 +485,7 @@ the method arity check is a separate gap:
 than recorded -- it silently zero-pads), and an imported unannotated
 free function/method called with floats (`g(1.5, 2.5)` from another module)
 prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
-arm: `bugs/CODEGEN_imported_float_param_evidence.md`; the imported-method
+arm: `bugs/mid/CODEGEN_imported_float_param_evidence.md`; the imported-method
 spelling prints `3.0`, a call-site/definition mismatch). A classmethod
 called THROUGH THE CLASS NAME is wrong in both
 spellings too: `bugs/CODEGEN_classmethod_through_class_param_evidence.md`.

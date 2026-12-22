@@ -50,4 +50,4 @@ existing `mojo_repr_list` produces the bracketed `[...]` form the bug prints.
    `print(*xs, sep="-")`, compiled and run, stdout must equal CPython's.
 
 The literal half of the same shape is pinned by `test_gir_spread_static_literal_args.py`
-and the doc `bugs/GIR_selfhost_worklist-part2-part2.md`.
+and the doc `bugs/mid/GIR_selfhost_worklist-part2-part2.md`.
