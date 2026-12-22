@@ -635,6 +635,12 @@ ROWS = [
      "class P:\n    def __init__(self, x):\n        self.x = x\n\n"
      "    def __truediv__(self, k):\n        return self.x / k\n\n\n"
      "p = P(5)\nprint(p / 3, p / 5)\n", ("value",)),
+    # `zip` has no lowering here. Reading the kinds of the pair's two halves
+    # did not end, so the build did not get as far as saying so.
+    ("div_a_pair_walked_is_refused",
+     "def f(xs):\n    for p in zip([1, 2], xs):\n        for v in p:\n"
+     "            print(v)\n\n\nf([5 / 2, 1 / 2])\n",
+     ("refuse", "`zip(...)` is not lowered")),
 ]
 
 # ── the rows that PIN what is still wrong ───────────────────────────────────

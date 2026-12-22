@@ -173,6 +173,28 @@ class _Scope:
         self.names, self.globals, self.nonlocals = set(), set(), set()
 
 
+class _Watched(dict):
+    """What the inference knows, with which part of the unit read each entry."""
+
+    def __init__(self):
+        super().__init__()
+        self.reader, self.readers = None, {}
+
+    def _read(self, key):
+        held = self.readers.get(key)
+        if held is None:
+            held = self.readers[key] = set()
+        held.add(self.reader)
+
+    def get(self, key, default=None):
+        self._read(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self._read(key)
+        return super().__getitem__(key)
+
+
 class _Unit:
     """The inference. A type is a set of atoms: the scalars above,
     `("box", id)`, `("obj", class)`, `("cls", class)` and `("fn", id)`.
@@ -217,13 +239,19 @@ class _Unit:
         self.structs: dict = {}
         self.methods: dict = {}
         self.defs: dict = {}
-        self.boxes: dict = {}
-        self.vars: dict = {}
+        self.boxes = _Watched()
+        self.vars = _Watched()
+        #: The parts of the unit that read what has changed since their walk.
+        self.stale: set = set()
         self.types: dict = {}
         self.scopes: dict = {}
         self.module = _Scope(None, None)
         self.called: set = set()
         self.opened: set = set()
+        #: The atoms code this unit cannot see has been handed.
+        self.escaped: set = set()
+        #: `{(id of a scope, name): the function defined there}`.
+        self.inner: dict = {}
         self.changed = False
         self.foreign_float = False
         self.temporaries = 0
@@ -326,6 +354,8 @@ class _Unit:
         scope = _Scope(fn, parent, owner)
         self.defs[id(fn)] = fn
         self.scopes[id(fn)] = scope
+        if isinstance(fn, F.FunctionDef):
+            self.inner.setdefault((id(parent), fn.name), id(fn))
         scope.names.update(n for n, _a in self._params(fn))
         self._declare(fn.body, scope, owner)
 
@@ -398,9 +428,10 @@ class _Unit:
     # ── the lattice ──
 
     def _join(self, key, types):
-        old = self.vars.get(key, _EMPTY)
+        old = dict.get(self.vars, key, _EMPTY)
         if not types <= old:
             self.vars[key] = old | types
+            self.stale |= self.vars.readers.get(key, _EMPTY)
             self.changed = True
 
     def _box(self, node, tag=""):
@@ -410,12 +441,11 @@ class _Unit:
         return key
 
     def _fill(self, key, elem=_EMPTY, k=_EMPTY):
-        box = self.boxes[key]
-        if not elem <= box.elem:
+        box = dict.__getitem__(self.boxes, key)
+        if not (elem <= box.elem and k <= box.key):
             box.elem |= elem
-            self.changed = True
-        if not k <= box.key:
             box.key |= k
+            self.stale |= self.boxes.readers.get(key, _EMPTY)
             self.changed = True
         return frozenset({("box", key)})
 
@@ -456,14 +486,24 @@ class _Unit:
                 out |= _T
         return out
 
+    def _place(self, key, items):
+        """The container holds these, one for each place. Like all else here a
+        place only gains: one walk may know less than the last."""
+        box = dict.__getitem__(self.boxes, key)
+        if box.items is not None and len(box.items) == len(items):
+            items = [a | b for a, b in zip(items, box.items)]
+        if items != box.items:
+            box.items = items
+            self.stale |= self.boxes.readers.get(key, _EMPTY)
+            self.changed = True
+
     def _whole(self, key):
         """An element of this container is read without saying which one, so its
         elements are one kind of word."""
         box = self.boxes[key]
         if box.items is not None and FLOAT in box.elem \
                 and any(i != box.elem for i in box.items):
-            box.items = [box.elem] * len(box.items)
-            self.changed = True
+            self._place(key, [box.elem] * len(box.items))
 
     def _annotation(self, ann):
         """The atoms an annotation states, or the empty set."""
@@ -508,17 +548,28 @@ class _Unit:
         return _EMPTY
 
     def _solve(self):
+        """Walk every part of the unit, then those that read what a walk
+        changed. A walk of everything that changes nothing is the answer."""
+        parts = {None: lambda: self._block(self.stmts, self.module)}
+        for fid, fn in self.defs.items():
+            parts[fid] = lambda fid=fid, fn=fn: self._define(fid, fn)
+        for st in self.structs.values():
+            parts[id(st)] = lambda st=st: self._class(st)
+        todo = parts
         while True:
-            self.changed = False
-            self._block(self.stmts, self.module)
-            for fid, fn in self.defs.items():
-                self._define(fid, fn)
-            for st in self.structs.values():
-                self._class(st)
-            if not self.changed:
+            self.changed, self.stale = False, set()
+            for part in parts:
+                if part not in todo and part not in self.stale:
+                    continue
+                self.stale.discard(part)
+                self.vars.reader = self.boxes.reader = part
+                parts[part]()
+            if not self.changed and todo is parts:
                 self._level()
-            if not self.changed:
-                return
+                if not self.changed:
+                    return
+            # A change that names no reader is one to look for everywhere.
+            todo = self.stale or parts
 
     def _level(self):
         """One kind of word where one read may reach several containers, or one
@@ -544,10 +595,8 @@ class _Unit:
                         self._whole(key)
                     continue
                 joined = [frozenset().union(*at) for at in zip(*items)]
-                for box in boxes:
-                    if box.items != joined:
-                        box.items = list(joined)
-                        self.changed = True
+                for key in types:
+                    self._place(key, joined)
         for fids in {tuple(sorted(v)) for v in self.sites.values()}:
             if len(fids) < 2:
                 continue
@@ -870,10 +919,7 @@ class _Unit:
             if isinstance(node, F.TupleExpr) and not any(
                     isinstance(e, F.UnaryOp) and e.op == "*"
                     for e in node.elements):
-                box = self.boxes[(id(node), "")]
-                # Each only grows, also where `_level` or `_whole` widened it.
-                box.items = [a | b for a, b in zip(
-                    items, box.items or [_EMPTY] * len(items))]
+                self._place((id(node), ""), items)
             return made
         if isinstance(node, F.DictExpr):
             pairs = [(self.eval(k, scope) if k is not None else _T,
@@ -969,10 +1015,7 @@ class _Unit:
                 if home is self.module and name in self.functions:
                     fid = self.functions[name]
                 elif home is not self.module:
-                    fid = next((i for i, f in self.defs.items()
-                                if isinstance(f, F.FunctionDef)
-                                and f.name == name
-                                and self.scopes[i].parent is home), None)
+                    fid = self.inner.get((id(home), name))
                 if fid is not None:
                     held |= frozenset({("fn", fid)})
                 if name in self.structs:
@@ -1231,7 +1274,9 @@ class _Unit:
     def _escape(self, values):
         """Values handed to code this unit cannot see."""
         for types in values:
-            for a in types:
+            fresh = types - self.escaped
+            self.escaped |= fresh
+            for a in fresh:
                 if isinstance(a, tuple) and a[0] == "fn":
                     self._open_params(a[1])
                 elif isinstance(a, tuple) and a[0] == "box" \
@@ -1398,7 +1443,7 @@ class _Unit:
             return self._made(node, box.elem, tag="values")
         if name in ("items", "popitem"):
             pair = self._made(node, box.key | box.elem, tag="pair")
-            self.boxes[(id(node), "pair")].items = [box.key, box.elem]
+            self._place((id(node), "pair"), [box.key, box.elem])
             return pair if name == "popitem" else self._made(
                 node, pair, tag="items")
         if name in ("copy", "difference", "intersection"):
@@ -1434,12 +1479,12 @@ class _Unit:
             return self._made(node, _EMPTY, tag="dict")
         if name == "enumerate" and args:
             pair = self._made(node, _I | self._elements(args[0]), tag="pair")
-            self.boxes[(id(node), "pair")].items = [_I, self._elements(args[0])]
+            self._place((id(node), "pair"), [_I, self._elements(args[0])])
             return self._made(node, pair)
         if name == "zip" and args:
             items = [self._elements(a) for a in args]
             pair = self._made(node, frozenset().union(*items), tag="pair")
-            self.boxes[(id(node), "pair")].items = items
+            self._place((id(node), "pair"), items)
             return self._made(node, pair)
         if name == "abs" and args:
             return frozenset(a if a in (INT, FLOAT) else TOP for a in args[0])
@@ -2177,8 +2222,10 @@ class _Abi:
     @staticmethod
     def _described(unit, types, depth=0):
         """`types` in terms another unit can read. A container is
-        `("box", which, elements, keys, one for each item or None)`."""
-        out = set()
+        `("box", which, elements, keys, one for each item or None)`, and there
+        is one of each kind: `_level` gave those that one read may reach the
+        same words."""
+        out, kinds = set(), {}
         for a in types:
             if isinstance(a, str):
                 out.add(a)
@@ -2186,15 +2233,22 @@ class _Abi:
                 out.add(("ext", a[1]))
             elif a[0] == "box" and depth < 4 \
                     and unit.holds_floats(frozenset({a})):
-                box = unit.boxes[a[1]]
-                elem, k = (_Abi._described(unit, t, depth + 1)
-                           for t in (box.elem, box.key))
-                out.add(("box", unit.shapes.get(a[1]), elem, k,
-                         None if box.items is None else tuple(
-                             _Abi._described(unit, t, depth + 1)
-                             for t in box.items)))
+                kinds.setdefault(unit.shapes.get(a[1]), []).append(
+                    unit.boxes[a[1]])
             elif a[0] != "par":
                 out.add(TOP)
+        for which, boxes in kinds.items():
+            elem, k = (_Abi._described(unit, frozenset().union(*held), depth + 1)
+                       for held in ([b.elem for b in boxes],
+                                    [b.key for b in boxes]))
+            items = [b.items for b in boxes]
+            if None in items or len({len(i) for i in items}) > 1:
+                items = None
+            else:
+                items = tuple(_Abi._described(
+                    unit, frozenset().union(*at), depth + 1)
+                    for at in zip(*items))
+            out.add(("box", which, elem, k, items))
         return frozenset(out)
 
     def is_method(self, fn):
