@@ -766,7 +766,7 @@ def _flatten_closures(functions, closures):
             # Rewrite calls in this lifted def
             _rewrite_closures_in_body(inner.body, child_keys, closures)
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         prepare(fn, [fn.name])
         _rewrite_closures_in_body(fn.body, [fn.name], closures)
 
@@ -1159,7 +1159,7 @@ def _name_lifted_lambda_values(functions) -> None:
                          for x in item)
         return swap(item) or item
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         swap(getattr(fn, "body", None))
 
 
@@ -1548,7 +1548,7 @@ def _image_bare_callee_symbols(functions) -> set:
     named, which is where this started.
     """
     out = set()
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for name in (getattr(fn, "_bare_callee_names", None) or ()):
             out.add(name)
             sym = M.module_symbol(name)
@@ -2258,7 +2258,7 @@ def _has_try_with_arms(functions: list) -> bool:
     flag would be a second statement of the same fact and the two could disagree
     about a `try` a rewrite introduced.
     """
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if isinstance(node, F.TryStmt) and getattr(node, "handlers", None):
                 return True
@@ -4164,7 +4164,7 @@ def _check_holder_agreements(functions, holders, hstruct, params_of,
                 site_fn, structs_by_name or {}, returns_frame, functions)
         return got
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         by_name = hstruct.get(_fn_key(fn)) or {}
         for node in M.iter_nodes(fn.body):
@@ -4899,7 +4899,7 @@ def _imported_frame_returns(functions, link, structs_by_name: dict) -> tuple:
     tables = M.dylib_export_tables(dylib_export_lists(manifests))
     own = {fn.name for fn in functions}
     table, whys = {}, {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         bound = None
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.CallExpr):
@@ -5059,7 +5059,7 @@ def _widen_printf_integer_conversions(functions: list) -> int:
     its own right.
     """
     count = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
             lit = M.printf_call_format_literal(node)
             if lit is None:
@@ -5102,7 +5102,7 @@ def _one_word_return_structs(functions, structs_by_name, one_field=None) -> dict
     not declare takes the whole name out.
     """
     by_name = {}
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         name = getattr(fn, "name", None)
         if name:
             by_name.setdefault(name, []).append(fn)
@@ -6885,7 +6885,7 @@ def _park_construction_mismatches(functions, framed) -> None:
     the analysis turned the field store into a store through it.
     """
     fns = [f.name for f in functions]
-    for fn in functions:
+    for fn in M.each_function(functions):
         used_as_receiver = set()
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.MemberExpr):
@@ -6938,7 +6938,7 @@ def _mark_string_frame_readings(functions, framed):
     """Put `_string_frame_reading` on every call `string_frame_reading_calls`
     names, BEFORE any binding analysis runs (step 10)."""
     names = [fn.name for fn in functions]
-    for fn in functions:
+    for fn in M.each_function(functions):
         for call in M.string_frame_reading_calls(fn, framed, names):
             call._string_frame_reading = True
 
@@ -7308,7 +7308,7 @@ def _collect_receiver_rebinds(functions, structs_by_name: dict,
     other finding in this family, so the refusal does not preempt the import
     diagnosis (`_run_late_checks` is called after imports resolve)."""
     owners = M.method_owner_names(list((structs_by_name or {}).values()))
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = owners.get(fn.name)
         if owner is None:
             continue
@@ -7662,7 +7662,7 @@ def _collect_holder_rebinds(functions, holders, hstruct, structs_by_name,
     `inout self` are covered by the same rule rather than by a second one.
     """
     owners = M.method_owner_names(list((structs_by_name or {}).values()))
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         if not hs:
             continue
@@ -8038,7 +8038,7 @@ def _rewrite_identity_intrinsic_calls(functions) -> None:
     defines, which the link check reported as an unbound symbol rather than as
     anything to do with the construct.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         _erase_identity_intrinsics(getattr(fn, "body", None))
 
 
@@ -8153,7 +8153,7 @@ def _rewrite_literal_attribute_reads(functions, stmts) -> None:
         return
     shadowed = _shadowing_attribute_read_names(stmts)
     if not shadowed:
-        for fn in functions:
+        for fn in M.each_function(functions):
             _erase_literal_attribute_reads(getattr(fn, "body", None))
 
 
@@ -8257,7 +8257,7 @@ def _rewrite_isinstance_literal_answers(functions, stmts) -> None:
     module_shadow |= set(imported_bound_names(stmts))
     if "isinstance" in module_shadow:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         _erase_isinstance_literal_answers(getattr(fn, "body", None),
                                           fn, module_shadow)
 
@@ -8345,7 +8345,7 @@ def _rewrite_gpu_introspection_answers(functions, stmts) -> None:
                      if isinstance(st, (F.FunctionDef, F.StructDef))}
     module_shadow.discard(None)
     module_shadow |= set(imported_bound_names(stmts))
-    for fn in functions:
+    for fn in M.each_function(functions):
         _erase_call_rewrites(getattr(fn, "body", None),
                              fn, module_shadow,
                              _gpu_introspection_replacement)
@@ -8695,7 +8695,7 @@ def _rewrite_eq_on_frame_receivers(functions, holders, hstruct, one_word=None,
     moved = 0
     functions_by_name = {fn.name: fn for fn in functions
                          if getattr(fn, "name", None)}
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         by_name = hstruct.get(_fn_key(fn)) or {}
         # NOT `one_word = (one_word or {}).get(...)`: rebinding the parameter
@@ -8886,7 +8886,7 @@ def _hoist_eq_chain_middle_calls(functions, structs_by_name: dict) -> int:
     functions_by_name = {fn.name: fn for fn in functions
                          if getattr(fn, "name", None)}
     count = [0]
-    for fn in functions:
+    for fn in M.each_function(functions):
         used = _fn_spelled_names(fn)
         counter = [0]
 
@@ -8975,7 +8975,7 @@ def _hoist_value_type_construction_operands(functions, structs_by_name: dict,
     structs_by_name = structs_by_name or {}
     value_names = set(value_types)
     count = [0]
-    for fn in functions:
+    for fn in M.each_function(functions):
         used = _fn_spelled_names(fn)
         counter = [0]
 
@@ -10669,7 +10669,7 @@ def check_imported_blob_stores(functions, link_line) -> None:
     returns_blob = {}
     for _round in range(_BLOB_PROPAGATION_ROUNDS):
         grew = False
-        for fn in fns:
+        for fn in M.each_function(fns):
             me = getattr(fn, "name", None)
             for node in M.iter_nodes(getattr(fn, "body", None) or []):
                 if isinstance(node, F.VarDecl):
@@ -10744,7 +10744,7 @@ def check_imported_blob_stores(functions, link_line) -> None:
             break
 
     # ── the stores, one finding each function.
-    for fn in fns:
+    for fn in M.each_function(fns):
         mine = blobs.get(getattr(fn, "name", None)) or {}
         if not mine:
             continue
@@ -10954,7 +10954,7 @@ def substitute_none_into_an_imported_optional(functions, link_line,
     if not params_of and not returns_of:
         return 0
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
             if not isinstance(node, F.CallExpr):
                 continue
@@ -10992,7 +10992,7 @@ def _check_returned_frame_budget(functions, returns_frame, params_of) -> None:
     answer, and `model.returned_frame_convention_refusal` is the message for
     it.  Counted from the DECLARED parameter list rather than from a call site,
     because the callee is compiled once and every call site has to agree."""
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         if returns_frame.get(_fn_key(fn)) is None:
             continue
         names = params_of.get(_fn_key(fn)) or []
@@ -11336,7 +11336,7 @@ def _unique_functions_by_name(functions) -> dict:
     the defect this shape exists to prevent.
     """
     by_name, overloaded = {}, set()
-    for f in functions or ():
+    for f in M.each_function(functions or ()):
         name = getattr(f, "name", None)
         if not name:
             continue
@@ -11790,7 +11790,7 @@ def _collect_one_word_frame_receivers(functions, structs_by_name,
     `check_holder_agreements` asks for containers and this pass cannot.
     """
     owners = M.method_owner_names(structs_by_name.values())
-    for fn in functions:
+    for fn in M.each_function(functions):
         _park_one_word_frame_receivers(fn, owners, structs_by_name,
                                        returns_frame, one_field)
 
@@ -14738,7 +14738,7 @@ def _substitute_module_constants(functions: list) -> int:
     if not sites:
         return 0
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         local = _function_locals(fn)
         mine = {n: lit for n, lit in sites.items() if n not in local}
         if not mine:
@@ -14797,7 +14797,7 @@ def _publish_imported_constants(functions: list, symbols: dict,
     if sites:
         M.publish_module_symbols(merged)
         _substitute_module_constants(functions)
-    for fn in functions:
+    for fn in M.each_function(functions):
         _apply_imported_constant_sites(fn.body, tables,
                                        _function_locals(fn))
     return merged
@@ -15282,7 +15282,7 @@ def _lower_dialect_select(functions: list) -> int:
     two messages for a program this build cannot answer.
     """
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15408,7 +15408,7 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     at_module = set(module_names or ())
     compiled = {f.name for f in functions}
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15639,7 +15639,7 @@ def _lower_dialect_arith(functions: list, structs_by_name: dict = None) -> int:
     fields = _unit_field_annotations(structs_by_name)
     struct_names = set(structs_by_name or {})
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15928,7 +15928,7 @@ def _lower_dialect_casts(functions: list, structs_by_name: dict = None) -> int:
     fields = _unit_field_annotations(structs_by_name)
     struct_names = set(structs_by_name or {})
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15976,7 +15976,7 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
     own; neither is this conversion, and both keep the refusal."""
     fields = _unit_field_annotations(structs_by_name)
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -16170,7 +16170,7 @@ def _lower_dialect_allocations(functions: list) -> int:
     names the alignment three times and the size once, so the alignment has to
     be an expression with no effect; anything else keeps the refusal."""
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -16201,12 +16201,13 @@ def _refuse_withheld_originals(functions: list, structs_by_name: dict,
     # mangle, which no import binds.
     instances = {name for lib in manifests
                  for name in lib.get("uncompiled_instances") or ()}
+    layouts = {M.method_function_name(st.name, m.name): UC.field_type_names(st)
+               for st in structs_by_name.values() for m in M.struct_methods(st)}
     for fn in M.each_function(functions):
-        for used in M.iter_nodes(fn.body):
-            if not isinstance(used, F.IdentExpr) or used.name in own \
-                    or M.callee_is_a_bound_value(fn, used.name):
+        for name in sorted((UC.names_used(fn)
+                            | layouts.get(fn.name, set())) - own):
+            if M.callee_is_a_bound_value(fn, name):
                 continue
-            name = used.name
             module, defined = (aliases or {}).get(name, (None, name))
             why = M.withheld_original_refusal(defined, fn.name, manifests,
                                               module)
@@ -16226,7 +16227,7 @@ def _declare_pointer_locals(functions: list, link: tuple) -> None:
     `model.pointer_pointee`). An unannotated `var` has its initializer's, which
     is what the called function declares, in this unit or in a library."""
     returned: dict = {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         returned.setdefault(fn.name, set()).add(fn.return_type)
     manifests, aliases = link or ((), {})
     tables = M.dylib_export_tables(dylib_export_lists(manifests))
@@ -16251,7 +16252,7 @@ def _declare_pointer_locals(functions: list, link: tuple) -> None:
         return getattr(declarations.get((entry or {}).get("symbol")),
                        "return_type", None)
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         names: dict = {}
         for name, ann, *_ in fn.params or ():
             names.setdefault(name, set()).add(ann)
@@ -16442,7 +16443,7 @@ def _fold_target_queries(functions: list) -> int:
     missing plugin into one that names an argument. Refusing a whole template
     is the honest answer, so the walk leaves it whole."""
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         count = [0]
         body = getattr(fn, "body", None)
         if isinstance(body, list):
@@ -16646,7 +16647,7 @@ def _collect_shadowed_global_reads(functions) -> None:
     globals_ = set(M.module_symbols())
     if not globals_:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         stmts = list(getattr(fn, "body", None) or ())
         if not stmts:
             continue
@@ -16752,7 +16753,7 @@ def _materialize_entry_dunder_name(functions: list) -> int:
     sites = {"__name__": F.StringLiteral(value="__main__", line=0, col=0,
                                          is_bytes=False)}
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         if getattr(fn, "name", None) != M.MODULE_BODY_NAME:
             continue
         stores = _assigned_names(fn.body)
@@ -19001,7 +19002,7 @@ def _refuse_try_handlers(functions, fn) -> None:
     loop or a `with` is found — which is where a real one lives, since a `try`
     at the top of a body is not what anyone writes."""
     raisers = set()
-    for f in functions or ():
+    for f in M.each_function(functions or ()):
         name = getattr(f, "name", None)
         if name and _raises_somewhere(getattr(f, "body", None), set()):
             raisers.add(name)
@@ -20457,9 +20458,18 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # module-level `def max` is a function this unit compiles, and the rewrite
     # and the refusal have to agree about which programs spell their own `max`.
     _lower_builtin_extremum(functions, symbols)
-    why_builtin = M.not_lowered_builtin_refusal(functions, symbols)
-    if why_builtin is not None:
-        raise CodegenError(why_builtin)
+    defined = {*(symbols or ()), *(fn.name for fn in functions)}
+
+    def refuse_builtins(functions):
+        for fn in M.each_function(functions):
+            why = M.not_lowered_builtin_refusal([fn], defined)
+            if why is not None:
+                raise CodegenError(why)
+
+    if left_out is None:
+        refuse_builtins(functions)
+    else:
+        UC.refusing_together(refuse_builtins, functions)
     # NAMED for what it holds, because the two tables in this function have the
     # same SUBJECTS and incompatible SHAPES and were interchanged once already
     # (`FORMAL_frame_receivers_is_handed_the_method_name_table`):
@@ -21260,7 +21270,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _lower_dialect_allocations(functions)
     _declare_pointer_locals(functions, link)
     _refuse_withheld_originals(functions, structs_by_name, link)
-    UC.refuse_uses(functions, left_out)
+    UC.refuse_uses(functions, left_out, structs_by_name)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
@@ -21357,7 +21367,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         _refuse_two_hidden_word_conventions(functions, writebacks)
     # Again, for the calls an operator became (`b == c` -> `Box___eq__(b, c)`).
     _refuse_withheld_originals(functions, structs_by_name, link)
-    UC.refuse_uses(functions, left_out)
+    UC.refuse_uses(functions, left_out, structs_by_name)
     # The slot table is RETURNED as well as published, for the reason
     # `symbols` is: building an import compiles the imported module through this
     # same function, and that nested call publishes ITS globals over ours, so
@@ -25239,22 +25249,38 @@ def _emission_error(first, codegen_for, functions: list, structs: list,
             break
         except CodegenError as e:
             error = e
+    refused = _names_outside(functions, refused)
     return (UC.Refusals(first, refused) if refused
             else FormalBuildError(str(first)))
 
 
+def _names_outside(functions, refused: dict) -> dict:
+    """`refused` by the names the source has: bodies that share one were told
+    apart by `compile_formal_dylib`, and nothing outside it can."""
+    shared = {fn.name: fn.source_name for fn in functions
+              if getattr(fn, "source_name", None)}
+    return {shared.get(name, name): why for name, why in refused.items()}
+
+
 def _unaccounted_error(source_path: str, unaccounted: list, functions: list):
-    """The refusal of a library that calls what nothing provides, noting the
-    first function that does (`formal/uncompiled.py`)."""
-    error = FormalBuildError(_unaccounted_report(
-        source_path, unaccounted, "library",
-        _image_bare_callee_symbols(functions)))
+    """The refusal of a library that calls what nothing provides, about the
+    functions that do (`formal/uncompiled.py`)."""
+    text = _unaccounted_report(source_path, unaccounted, "library",
+                               _image_bare_callee_symbols(functions))
     missing = {n.lstrip("_") for n in unaccounted}
-    error.definition = next(
-        (fn.name for fn in functions
-         if missing & {n.lstrip("_")
-                       for n in _image_bare_callee_symbols([fn])}), None)
-    return error
+
+    def calls(fn):
+        for name in _image_bare_callee_symbols([fn]):
+            yield name
+        for node in M.iter_nodes(fn.body):
+            if M.is_external_call_template(node):
+                yield M.external_call_spec(node)[0] or ""
+
+    refused = {fn.name: text for fn in functions
+               if any(name.lstrip("_") in missing for name in calls(fn))}
+    error = FormalBuildError(text)
+    return (UC.Refusals(error, _names_outside(functions, refused)) if refused
+            else error)
 
 
 def compile_formal_dylib(source_paths: list, output: str = None,
@@ -25466,9 +25492,14 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     statements = _with_gpu_target_branches_dropped(source_paths, statements)
     try:
         statements = canonicalize_library(source_paths, statements,
-                                          module_prefixes, parse_module)
+                                          module_prefixes, parse_module,
+                                          leave_out=left_out is not None)
     except CodegenError as e:
         raise FormalBuildError(str(e))
+    refused = {name: why for name, why in UC.marked(statements).items()
+               if name not in (left_out or ())}
+    if refused:
+        raise UC.Refusals(next(iter(refused.values())), refused)
     if left_out:
         for source_path in source_paths:
             if statements.get(source_path) is None:
@@ -25650,6 +25681,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             n = seen.get(fn.name, 0)
             seen[fn.name] = n + 1
             if n:
+                fn.source_name = fn.name
                 fn.name = f"{fn.name}__ov{n + 1}"
             ordered.append(fn)
     if files_refused:
@@ -25817,11 +25849,16 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             traits=traits)
 
     if not entries and not reexports and not traits:
-        if left_out is None:
+        from formal.imports import module_statements as declared_in
+        if left_out is None or not any(
+                isinstance(s, (F.FunctionDef, F.StructDef))
+                for path in source_paths for s in declared_in(path)):
             raise FormalBuildError(no_public_api_reason(source_paths))
         # An import alone asks for nothing: a program that imports
         # `std/builtin/rebind.mojo`, whose functions are all templates, is
-        # refused where it calls one with no instantiation to bind.
+        # refused where it calls one with no instantiation to bind. A module
+        # that declares no definition at all stands for a host module's names
+        # (`imports.unresolvable_import_error`).
         return library_without_code()
     # `entries`, not a second `_export_entries` call: the gate above and this
     # branch ask the same question, and two evaluations of it are two chances

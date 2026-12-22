@@ -65,7 +65,7 @@ def _attribute(exc, name):
 
 def _definitions(statements):
     """`(name it compiles to, node)` for every body, and every `comptime` value
-    of a module."""
+    of a module and struct."""
     for stmts in statements.values():
         for s in stmts:
             if isinstance(s, F.FunctionDef):
@@ -73,13 +73,14 @@ def _definitions(statements):
             elif isinstance(s, F.ComptimeVarStmt):
                 yield s.target, s
             elif isinstance(s, F.StructDef):
+                yield s.name, s
                 for m in M.struct_methods(s):
                     yield M.method_function_name(s.name, m.name), m
 
 
 def source_name(name: str) -> str:
     """`f` for the overload `f__ov1` (`overloads.canonicalize_library`)."""
-    return re.sub(r"__ov\d+$", "", name)
+    return re.sub(r"__ov\w+$", "", name)
 
 
 def refused_definitions(exc, statements, left_out) -> dict:
@@ -151,6 +152,12 @@ def mark(statements, left_out) -> None:
             M.leave_out(node, left_out[name])
 
 
+def marked(statements) -> dict:
+    """`{name: why}` for the bodies marked in `statements` already."""
+    return {name: node._uncompiled for name, node in _definitions(statements)
+            if M.is_left_out(node)}
+
+
 def without(statements, left_out) -> dict:
     """`statements` without the bodies `left_out` names, copied where one goes."""
     if not left_out:
@@ -170,19 +177,57 @@ def without(statements, left_out) -> dict:
     return out
 
 
-def refuse_uses(functions, left_out) -> None:
+def _type_words(annotation) -> set:
+    return set(re.findall(r"[A-Za-z_]\w*", annotation or "")) \
+        if annotation is None or isinstance(annotation, str) \
+        else {n.name for n in M.iter_nodes([annotation])
+              if isinstance(n, F.IdentExpr)}
+
+
+def names_used(fn) -> set:
+    """The names `fn` reads, and those its annotations are written with."""
+    names = _type_words(fn.return_type)
+    for _name, annotation in fn.params or ():
+        names |= _type_words(annotation)
+    for node in M.iter_nodes(fn.body):
+        if isinstance(node, F.IdentExpr):
+            names.add(node.name)
+        elif isinstance(node, F.VarDecl):
+            names |= _type_words(node.type_ann)
+    return names
+
+
+def field_type_names(struct) -> set:
+    """The names the types of its fields are written with."""
+    return set().union(*(_type_words(getattr(f, "type_ann", None))
+                         for f in M.struct_fields(struct)))
+
+
+def refuse_uses(functions, left_out, structs_by_name=None) -> None:
     """Refuse a function that names a definition this library is built without.
+
+    A struct with a field of a type left out has no layout here, so it is left
+    out as well, with its methods.
 
     Asked after the method calls are lifted, so `x.m()` is `S_m(x)` here. The
     callers of a function refused here are refused with it."""
     if not left_out:
         return
-    used = [(fn, {node.name for node in M.iter_nodes(fn.body)
-                  if isinstance(node, F.IdentExpr)}) for fn in functions]
+    used = [(fn, names_used(fn)) for fn in functions]
+    layouts = [(st, field_type_names(st))
+               for st in (structs_by_name or {}).values()]
     gone, refused, first = dict(left_out), {}, None
     grew = True
     while grew:
         grew = False
+        for st, names in layouts:
+            name = next(iter(sorted(names & gone.keys())), None)
+            if name is not None and st.name not in gone:
+                first = first or UncompiledUse(st.name, name, gone[name])
+                for thing in (st.name, *(M.method_function_name(st.name, m.name)
+                                         for m in M.struct_methods(st))):
+                    gone[thing] = refused[thing] = gone[name]
+                grew = True
         for fn, names in used:
             name = next((n for n in sorted(names & gone.keys())
                          if not M.callee_is_a_bound_value(fn, n)), None)

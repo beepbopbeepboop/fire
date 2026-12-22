@@ -46,6 +46,12 @@ class CodegenError(Exception):
         self.definition = _AT_FUNCTION[0]
 
 
+def at_no_function() -> None:
+    """Forget the function a refusal ended a loop at: its traceback keeps the
+    loop, and so the note, alive."""
+    _AT_FUNCTION[0] = None
+
+
 def leave_out(node, why: str) -> None:
     """Mark a definition its library is built without (`formal/uncompiled.py`)."""
     node._uncompiled = why

@@ -35,7 +35,7 @@ import fire_compiler as F
 from formal.type_vocab import (BOOL_TYPE_NAMES, DTYPE_TYPE_NAMES,
                           FLOAT_TYPE_NAMES, STRING_TYPE_NAMES, TYPE_NAMES)
 from formal.diagnostics import (CodegenError, MATCH_REFUSED_KINDS,  # noqa: F401
-                                    EmissionTried, each_function, is_left_out, leave_out, spelled,
+                                    EmissionTried, at_no_function, each_function, is_left_out, leave_out, spelled,
                                     match_pattern_kind, match_pattern_refusal,
                                     _flat_callee)
 

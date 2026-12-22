@@ -6725,8 +6725,11 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # demanded leave the compile (`MM.without_undemanded_originals`),
             # asked last: the calls above name their clones by now.
             from formal.build import parse_module as _parse_source
-            _sources = ([source_path] + [p for _t, _m, _a, p in extra_sources]
-                        + _exist_clone_paths)
+            # A body is named by its content, so one demanded by two routes (a
+            # bracket, and a trait-bound call) is one file.
+            _sources = list(dict.fromkeys(
+                [source_path] + [p for _t, _m, _a, p in extra_sources]
+                + _exist_clone_paths))
             _lists = {p: (_rewritten[p] if p in _rewritten
                           else _parse_source(module_source_text(p),
                                              filename=p))
@@ -6767,9 +6770,9 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     compile_formal_dylib(
                         _sources, output=target, prove=False, check=False,
                         statements=lists, borrowed_structs=structs,
-                        module_prefixes=dict(
-                            {source_path: prefix}, **extra_prefixes,
-                            **_exist_prefixes),
+                        module_prefixes={
+                            source_path: prefix, **extra_prefixes,
+                            **_exist_prefixes},
                         link_dylibs=dep_dylibs, arch=arch,
                         fmt=default_format(arch), reexports=_reexports,
                         left_out=left_out, unbound=_unbound)
@@ -6816,7 +6819,9 @@ def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
     from formal import optional_cells as OC       # lazy — cycle
     from formal import uncompiled as UC
     from formal.build import FormalBuildError
+    left_out.update(UC.marked(statements))
     while True:
+        _model.at_no_function()
         try:
             return compile_without(left_out)
         except (FormalBuildError, _model.CodegenError) as e:
@@ -6929,7 +6934,7 @@ def _scoped_statements(path: str, module_path: str) -> list:
     from formal.overloads import select_in_module
     stmts = parse_module(module_source_text(path), filename=path)
     try:
-        select_in_module(stmts, path, module_path, refuse=True)
+        select_in_module(stmts, path, module_path, refuse=True, leave_out=True)
     except CodegenError as e:
         raise ImportBuildError(f"{os.path.basename(module_path)}: {e}") from None
     return stmts

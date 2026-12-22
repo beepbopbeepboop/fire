@@ -2354,7 +2354,12 @@ def test_a_comptime_value_with_no_word_refuses_its_reads(tmpdir):
     lib = ("comptime _bit = __mlir_attr.`#kgen.simd<1> : !kgen.scalar<ui8>`\n"
            "comptime SEVEN = 7\n\n"
            "def seven() -> Int:\n    return SEVEN\n\n"
-           "def bits() -> Int:\n    return _bit\n")
+           "def bits() -> Int:\n    return _bit\n\n"
+           "comptime KS = __mlir_type.`!kgen.string`\n\n"
+           "def through(x: KS) -> Int:\n    return 1\n\n"
+           "struct Holder:\n    var s: KS\n    var n: Int\n"
+           "    def __init__(out self, s: KS):\n"
+           "        self.s = s\n        self.n = 1\n")
     extra = {"gen.mojo": "def twice[T: Intable](x: T) -> Int:\n"
                          "    return Int(x) * 2\n",
              "priv.mojo": "def _p(n: Int) -> Int:\n    return n\n"}
@@ -2370,6 +2375,22 @@ def test_a_comptime_value_with_no_word_refuses_its_reads(tmpdir):
                 ("reader", "from bitlib import bits\n\n"
                  "def main():\n    print(bits())\n",
                  ("`bits` is used here", "comptime binding '_bit'")),
+                ("typed", "from bitlib import through\n\n"
+                 "def main():\n    print(through(3))\n",
+                 ("`through` is used here", "comptime binding 'KS'")),
+                ("layout", "from bitlib import Holder\n\n"
+                 "def main():\n    var h = Holder(3)\n    print(h.n)\n",
+                 ("`Holder` is used here", "comptime binding 'KS'")),
+                ("annotation", "from bitlib import KS\n\n"
+                 "def f(x: KS) -> Int:\n    return 4\n\n"
+                 "def main():\n    print(f(3))\n",
+                 ("`KS` is used here", "comptime binding 'KS'")),
+                ("field", "from bitlib import KS\n\n"
+                 "struct Q:\n    var k: KS\n    var n: Int\n"
+                 "    def __init__(out self, n: Int):\n"
+                 "        self.k = n\n        self.n = n\n\n"
+                 "def main():\n    var q = Q(3)\n    print(q.n)\n",
+                 ("`KS` is used here", "comptime binding 'KS'")),
                 ("template", "from gen import twice\n\n"
                  "def main():\n    print(twice(3))\n",
                  ("`twice` is called", "a generic template")),
@@ -7558,7 +7579,8 @@ def test_a_pack_the_bracket_omits_is_empty_or_unstated(tmpdir):
                              "from packlib import cnt\n\n"
                              "def main():\n    print(cnt[Int](1, 2, 3))\n",
                              "", expect_ok=False, libname="packlib.mojo")
-        check("Traceback" not in said and "GENERIC template (cnt)" in said,
+        check("Traceback" not in said and "`cnt" in said
+              and "nothing on the link line to catch it" in said,
               f"[{arch}] a filled pack read by the body was not refused: "
               f"{said[-300:]}")
 
