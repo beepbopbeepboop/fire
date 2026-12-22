@@ -1031,13 +1031,7 @@ def _solver_local_class_ok(gen, solver: str) -> bool:
     base = solver[:-1].strip()
     if base == 'char' or base.startswith('Mojo'):
         return True
-    return base in _as_dict_or_set(getattr(gen, '_local_struct_names', None))
-
-
-def _as_dict_or_set(x):
-    if x is None:
-        return ()
-    return x
+    return base in getattr(gen, '_local_struct_names', ())
 
 
 def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) -> dict:
