@@ -2441,5 +2441,36 @@ class AdoptLoopLocals(unittest.TestCase):
         self.assertEqual(got.stdout, expected.stdout)
 
 
+def _exact(files, root='main'):
+    from mojo.tsolve.exact import solve_exact
+    return solve_exact('/t/' + root + '.py', _parse(files[root]), _Files(files))
+
+
+class ExactNumbers(unittest.TestCase):
+    """`mojo/tsolve/exact.py`: a slot is `float` only when every value it can hold is one."""
+
+    BOX = ('class Box:\n    def __init__(self, w):\n        self.w = w\n'
+           '    def get(self):\n        return self.w\n')
+
+    def _fields(self, main):
+        solved = _exact({'main': 'from box import Box\n' + main, 'box': self.BOX})
+        return solved.field_kinds([c for c in solved.class_list if c.name == 'Box'][0])
+
+    def test_a_float_from_another_file(self):
+        self.assertEqual(self._fields('Box(1.5).get()\n'), {'w': 'float'})
+
+    def test_an_int_beside_it_is_not_a_float(self):
+        self.assertEqual(self._fields('Box(1.5)\nBox(3)\n'), {'w': 'num'})
+
+    def test_a_store_through_an_unknown_receiver_counts(self):
+        self.assertNotEqual(
+            self._fields('def f(b):\n    b.w = "s"\nBox(1.5)\n').get('w'), 'float')
+
+    def test_a_class_that_escapes_is_open(self):
+        self.assertNotEqual(
+            self._fields('def f(k, v):\n    return k(v)\nBox(1.5)\nf(Box, "s")\n').get('w'),
+            'float')
+
+
 if __name__ == '__main__':
     sys.exit(main())
