@@ -2504,9 +2504,15 @@ def callsite_tagged_literal_params(module_stmts, all_functions,
     return out
 
 
-def _tag_literal_call_args(fd, cn, out: dict) -> None:
+def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
     """Record into `out` the parameters of `fd` that call `cn` binds a bool or
-    None literal to (positionally, then by keyword name)."""
+    None literal to (positionally, then by keyword name).
+
+    `key` is the row the parameters are recorded under: the callee's own bare
+    name by default (the free-function collector's table), or the LIFTED name
+    for a nested def — a nested def has no bare-name row of its own, and a
+    module-level `def g` beside a nested `def g` must not share one row
+    (`module_gen._gmi_closure_callsite_tagged_params`)."""
     for _a in (cn.args or []):
         if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
             return
@@ -2525,9 +2531,10 @@ def _tag_literal_call_args(fd, cn, out: dict) -> None:
         _pairs.append((_pn, _a))
     for _kw in (cn.kwargs or []):
         _pairs.append((_as_str(_kw[0]), _kw[1]))
+    _rk = _as_str(fd.name) if key is None else _as_str(key)
     for _pn, _node in _pairs:
         if _is_bool_or_none_literal(_node):
-            out.setdefault(_as_str(fd.name), set()).add(_pn)
+            out.setdefault(_rk, set()).add(_pn)
 
 
 def param_tagged_defaults(func, names: set[str]) -> dict:
