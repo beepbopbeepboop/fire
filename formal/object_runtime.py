@@ -8,10 +8,6 @@ block on the heap:
         -1970324836974588   a name nothing is bound to
                      …587   the end of an iterator
                      …586   an element a generator expression leaves out
-                     …585   NotImplemented
-                     …584   a guarded block ended with `break`
-                     …583   and one with `continue`
-                     …582   a generator stopped at a `yield`
         -1688849860263936+p the object at p
 
 An object is a block of 64-bit words whose first word is its kind:
@@ -27,8 +23,6 @@ An object is a block of 64-bit words whose first word is its kind:
     14 iterator          which, and up to four words of state
     15 property, 16 staticmethod, 17 classmethod     the function
     18 super             class, receiver
-    20 slice             start, stop, step
-    21 traceback         nothing: only that there is one
     30 dict              entries in use, entries made, their capacity, address
                          of the entries (hash, key, value), address of the
                          places by hash, places used
@@ -51,7 +45,6 @@ The text is source in the dialect both backends compile, so it exists once and
 neither backend knows about it. `P_` stands for `PREFIX`, and the words in
 capitals for the numbers in `_WORDS`."""
 
-import builtins
 import re
 
 import fire_compiler as F
@@ -62,36 +55,25 @@ from formal import number_words as NW
 PREFIX = M.OBJECT_PREFIX
 
 NONE, FALSE, TRUE = (NW.small_word(v) for v in (None, False, True))
-UNBOUND, STOP, SKIP, NOT_IMPLEMENTED, BREAK, CONTINUE, YIELD = (
-    NONE + n for n in range(4, 11))
+UNBOUND, STOP, SKIP = NONE + 4, NONE + 5, NONE + 6
 TEXT = -1829587348619264
 OBJECT = -1688849860263936
 _OBJECT_END = -1548112371908608
-#: The words of the integers held in the word itself: `ZERO` + n, between these.
-ZERO, SMALLEST, LARGEST = (NW.small_word(0) + n for n in (
-    0, 1 - (1 << 49), (1 << 49) - 1))
 
 LIST, TUPLE, INSTANCE, CLASS, FUNCTION, METHOD, BUILTIN, TYPE, RANGE, ITER, \
     PROPERTY, STATIC, CLASSMETHOD, SUPER = range(5, 19)
-SLICE, TRACEBACK = 20, 21
 DICT, SET, FROZENSET, KEYS, VALUES, ITEMS = 30, 31, 34, 36, 37, 38
 _WORDS = {
     "NONE": NONE, "FALSE": FALSE, "TRUE": TRUE, "UNBOUND": UNBOUND,
-    "STOP": STOP, "SKIP": SKIP, "BREAK": BREAK, "CONTINUE": CONTINUE,
-    "YIELD": YIELD,
-    "NOT_IMPLEMENTED": NOT_IMPLEMENTED, "TEXT": TEXT, "OBJECT": OBJECT,
-    "OBJECT_END": _OBJECT_END, "ZERO": ZERO, "SMALLEST": SMALLEST,
-    "LARGEST": LARGEST,
-    # In 64-bit words, for `P_get`: the object at p is `OBJECT` + p.
-    "OBJECT_WORDS": -OBJECT // 8}
+    "STOP": STOP, "SKIP": SKIP, "TEXT": TEXT, "OBJECT": OBJECT,
+    "OBJECT_END": _OBJECT_END}
 
 #: The kinds of value, as `P_kind` answers them, and the name of each type.
 TYPE_NAMES = {0: "NoneType", 1: "bool", 2: "int", 3: "float", 4: "str",
               LIST: "list", TUPLE: "tuple", CLASS: "type",
               FUNCTION: "function", METHOD: "method",
               BUILTIN: "builtin_function_or_method", TYPE: "type",
-              RANGE: "range", 19: "NotImplementedType", SLICE: "slice",
-              TRACEBACK: "traceback", DICT: "dict", SET: "set", 32: "bytes",
+              RANGE: "range", DICT: "dict", SET: "set", 32: "bytes",
               33: "object", FROZENSET: "frozenset", 35: "complex",
               KEYS: "dict_keys", VALUES: "dict_values", ITEMS: "dict_items"}
 
@@ -137,17 +119,9 @@ def P_die(why: String) -> Int:
 
 def P_raise(name: Int, why: Int) -> Int:
     if P_byte(why, 0) == 0:
-        return P_throw_with(name, UNBOUND, why)
-    return P_throw_with(name, P_lit(why), why)
-
-def P_die_of(name: Int, why: Int) -> Int:
-    if P_byte(why, 0) == 0:
         P_die(name)
     P_die(P_cat(P_cat(name, _fire_num_word(": ")), why))
     return NONE
-
-def P_inexact(name: String, why: Int) -> Int:
-    return P_throw_with(_fire_num_word(name), SKIP, why)
 
 def P_length(s: Int) -> Int:
     return external_call["strlen", Int](s)
@@ -219,8 +193,6 @@ def P_built(b: Int) -> Int:
     return P_load(b, 0)
 
 def P_int(n: Int) -> Int:
-    if n > -562949953421312 and n < 562949953421312:
-        return ZERO + n
     return _fire_num_word(_fire_num_of_int(n))
 
 def P_bool(b: Bool) -> Int:
@@ -234,8 +206,6 @@ def P_float(x: Float64) -> Int:
     return _fire_num_word(x)
 
 def P_num(w: Int) -> Int:
-    if w >= SMALLEST and w <= LARGEST:
-        return w - ZERO
     return _fire_num_int(w)
 
 def P_is_object(w: Int) -> Bool:
@@ -246,28 +216,24 @@ def P_new(kind: Int, n: Int) -> Int:
     P_store(p, 0, kind)
     return OBJECT + p
 
-def P_get(w: UnsafePointer[Int64], i: Int) -> Int:
-    return w[i + OBJECT_WORDS]
+def P_get(w: Int, i: Int) -> Int:
+    return P_load(w - OBJECT, i)
 
-def P_set(w: UnsafePointer[Int64], i: Int, v: Int) -> Int:
-    w[i + OBJECT_WORDS] = v
+def P_set(w: Int, i: Int, v: Int) -> Int:
+    P_store(w - OBJECT, i, v)
     return w
 
 def P_kind(w: Int) -> Int:
-    if w >= 0 or w < NONE:
+    if _fire_num_is_float(w):
         return 3
-    if w >= OBJECT_END:
-        return 2
-    if w >= OBJECT:
-        return P_get(w, 0)
+    if w >= OBJECT and w < OBJECT_END:
+        return P_load(w - OBJECT, 0)
     if w >= TEXT and w < OBJECT:
         return 4
     if w == NONE:
         return 0
     if w == TRUE or w == FALSE:
         return 1
-    if w == NOT_IMPLEMENTED:
-        return 19
     if w < TEXT:
         P_die("a word that is no value was read")
     return 2
@@ -277,9 +243,6 @@ def P_is_whole(k: Int) -> Bool:
 
 def P_is_number(k: Int) -> Bool:
     return k >= 1 and k <= 3
-
-def P_are_floats(a: Int, b: Int) -> Bool:
-    return (a >= 0 or a < NONE) and (b >= 0 or b < NONE)
 
 def P_double(w: Int) -> Float64:
     return _fire_num_to_float(w)
@@ -292,14 +255,6 @@ def P_type_name(w: Int) -> Int:
     return P_kind_name(k)
 
 def P_wrong(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
-    if P_kind(a) == 14 or b != UNBOUND and P_kind(b) == 14:
-        return P_wrongly(head, a, middle, b, tail)
-    return P_raise(_fire_num_word("TypeError"), P_wrong_text(head, a, middle, b, tail))
-
-def P_wrongly(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
-    return P_inexact("TypeError", P_wrong_text(head, a, middle, b, tail))
-
-def P_wrong_text(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
     t: Int = P_builder()
     P_puts(t, head)
     P_puts(t, P_type_name(a))
@@ -307,30 +262,11 @@ def P_wrong_text(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
     if b != UNBOUND:
         P_puts(t, P_type_name(b))
     P_puts(t, tail)
-    return P_built(t)
+    return P_raise(_fire_num_word("TypeError"), P_built(t))
 
 def P_no_operator(op: Int, a: Int, b: Int) -> Int:
     head: Int = P_cat(P_cat(_fire_num_word("unsupported operand type(s) for "), op), _fire_num_word(": '"))
     return P_wrong(head, a, _fire_num_word("' and '"), b, _fire_num_word("'"))
-
-def P_operate_by(op: Int, sign: Int, a: Int, b: Int) -> Int:
-    r: Int = P_special_operator(op, a, b)
-    if r == UNBOUND:
-        return P_no_operator(sign, a, b)
-    return r
-
-def P_matmul(a: Int, b: Int) -> Int:
-    return P_operate_by(12, _fire_num_word("@"), a, b)
-
-def P_wrong_place(name: String, before: String, n: Int, middle: String, m: Int, after: String) -> Int:
-    t: Int = P_builder()
-    P_puts(t, _fire_num_word(before))
-    P_puts(t, P_int_text(n))
-    P_puts(t, _fire_num_word(middle))
-    if m >= 0:
-        P_puts(t, P_int_text(m))
-    P_puts(t, _fire_num_word(after))
-    return P_raise(_fire_num_word(name), P_built(t))
 
 def P_error(name: String, why: String) -> Int:
     return P_raise(_fire_num_word(name), _fire_num_word(why))
@@ -366,26 +302,6 @@ def P_item(w: Int, i: Int) -> Int:
 def P_seq_of(kind: Int, v: Int) -> Int:
     out: Int = P_seq(kind, 4)
     P_extend(out, v)
-    return out
-
-def P_splice(out: Int, v: Int) -> Int:
-    k: Int = P_kind(v)
-    if k < 4 or k > 7 and k < 13 or k == 7 and P_find_special(v, 64) == UNBOUND and P_find_special(v, 60) == UNBOUND:
-        return P_wrong(_fire_num_word("Value after * must be an iterable, not "), v, _fire_num_word(""), UNBOUND, _fire_num_word(""))
-    return P_extend_list(out, v)
-
-def P_extend_list(out: Int, v: Int) -> Int:
-    it: Int = v
-    if P_kind(v) == 7:
-        it = P_iter(v)
-        n: Int = P_by(v, 58, 0, 0, 0)
-        if n != UNBOUND and P_is_whole(P_kind(n)) and P_num(n) < 0:
-            P_error("ValueError", "__len__() should return >= 0")
-    return P_extend(out, it)
-
-def P_new_list(v: Int) -> Int:
-    out: Int = P_seq(5, 4)
-    P_extend_list(out, v)
     return out
 
 def P_extend(out: Int, v: Int) -> Int:
@@ -442,10 +358,6 @@ def P_iterator(which: Int, a: Int, b: Int, c: Int, d: Int) -> Int:
 
 def P_iter(v: Int) -> Int:
     k: Int = P_kind(v)
-    if k == 7:
-        it: Int = P_special_iter(v)
-        if it != UNBOUND:
-            return it
     if k == 14:
         return v
     if k == 5 or k == 6:
@@ -459,17 +371,14 @@ def P_iter(v: Int) -> Int:
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not iterable"), UNBOUND, _fire_num_word(""))
 
 def P_next(it: Int) -> Int:
-    return P_next_at(it - OBJECT, it)
-
-def P_next_at(p: UnsafePointer[Int64], it: Int) -> Int:
-    which: Int = p[1]
-    a: Int = p[2]
-    b: Int = p[3]
+    which: Int = P_get(it, 1)
+    a: Int = P_get(it, 2)
+    b: Int = P_get(it, 3)
     if which == 0:
         if b < 0 or b >= P_get(a, 1):
-            p[3] = -1
+            P_set(it, 3, -1)
             return STOP
-        p[3] = b + 1
+        P_set(it, 3, b + 1)
         return P_item(a, b)
     if which == 1:
         if P_byte(a, b) == 0:
@@ -501,10 +410,6 @@ def P_reversed(v: Int) -> Int:
     if k == 4:
         v = P_seq_of(5, v)
         k = 5
-    if P_find_special(v, 71) != UNBOUND:
-        return P_by(v, 71, 0, 0, 0)
-    if P_find_special(v, 60) != UNBOUND and P_find_special(v, 58) != UNBOUND:
-        P_die("reversed() of an object by its __getitem__ is not lowered on this path")
     if k != 5 and k != 6:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not reversible"), UNBOUND, _fire_num_word(""))
     return P_iterator(4, v, P_get(v, 1) - 1, 0, 0)
@@ -548,8 +453,6 @@ def P_call_one(f: Int, a: Int) -> Int:
     return P_call(f, 1, P_store(P_block(1), 0, a), 0)
 
 def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
-    if which < 0 or which >= 20:
-        return P_next_by(it, which, a, b)
     if which >= 10:
         return P_hashed_next(it, which, a, b)
     f: Int = P_get(it, 4)
@@ -600,43 +503,31 @@ def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
     return STOP
 
 def P_next_value(it: Int, fallback: Int) -> Int:
-    if P_kind(it) == 7 and fallback == UNBOUND and P_find_special(it, 65) != UNBOUND:
-        return P_by(it, 65, 0, 0, 0)
-    if P_kind(it) != 14 and P_find_special(it, 65) == UNBOUND:
+    if P_kind(it) != 14:
         return P_wrong(_fire_num_word("'"), it, _fire_num_word("' object is not an iterator"), UNBOUND, _fire_num_word(""))
     e: Int = P_next(it)
     if e != STOP:
         return e
     if fallback == UNBOUND:
-        if P_get(it, 1) == 21:
-            return P_gen_ended(it, STOP)
         P_error("StopIteration", "")
     return fallback
 
-def P_need_many(v: Int) -> Int:
-    k: Int = P_kind(v)
-    if k < 4 or k > 7 and k < 13 or k == 7 and P_find_special(v, 64) == UNBOUND and P_find_special(v, 60) == UNBOUND:
-        P_wrong(_fire_num_word("cannot unpack non-iterable "), v, _fire_num_word(" object"), UNBOUND, _fire_num_word(""))
-    return v
-
 def P_unpack(v: Int, n: Int) -> Int:
-    k: Int = P_kind(P_need_many(v))
+    k: Int = P_kind(v)
     if k != 5 and k != 6:
         v = P_seq_of(5, v)
     held: Int = P_get(v, 1)
     if held < n:
-        P_wrong_place("ValueError", "not enough values to unpack (expected ", n, ", got ", held, ")")
-    if held > n and (k == 5 or k == 6 or k == 30):
-        P_wrong_place("ValueError", "too many values to unpack (expected ", n, ", got ", held, ")")
+        P_error("ValueError", "not enough values to unpack")
     if held > n:
-        P_wrong_place("ValueError", "too many values to unpack (expected ", n, ")", -1, "")
+        P_error("ValueError", "too many values to unpack")
     return P_get(v, 3)
 
 def P_unpack_rest(v: Int, before: Int, after: Int) -> Int:
-    v = P_as_seq(P_need_many(v))
+    v = P_as_seq(v)
     n: Int = P_get(v, 1)
     if n < before + after:
-        P_wrong_place("ValueError", "not enough values to unpack (expected at least ", before + after, ", got ", n, ")")
+        P_error("ValueError", "not enough values to unpack")
     out: Int = P_block(before + after + 1)
     i: Int = 0
     while i < before:
@@ -662,9 +553,6 @@ def P_len(v: Int) -> Int:
         return P_int(P_range_len(v))
     if k >= 30:
         return P_int(P_hashed_len(v))
-    n: Int = P_special_len(v)
-    if n != UNBOUND:
-        return n
     return P_wrong(_fire_num_word("object of type '"), v, _fire_num_word("' has no len()"), UNBOUND, _fire_num_word(""))
 
 def P_truth(v: Int) -> Bool:
@@ -681,10 +569,6 @@ def P_truth(v: Int) -> Bool:
         return P_range_len(v) != 0
     if k >= 30:
         return P_hashed_len(v) != 0
-    if k == 7:
-        return P_special_truth(v)
-    if k == 19:
-        P_error("TypeError", "NotImplemented should not be used in a boolean context")
     return True
 
 def P_not(v: Int) -> Int:
@@ -717,8 +601,6 @@ def P_extend_by(out: Int, v: Int, n: Int) -> Int:
     return out
 
 def P_add(a: Int, b: Int) -> Int:
-    if P_are_floats(a, b):
-        return P_float(_fire_float_word(a) + _fire_float_word(b))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
@@ -731,76 +613,17 @@ def P_add(a: Int, b: Int) -> Int:
         out: Int = P_seq(j, P_get(a, 1) + P_get(b, 1))
         P_extend_by(out, a, P_get(a, 1))
         return P_extend_by(out, b, P_get(b, 1))
-    return P_add_other(a, b, _fire_num_word("+"))
-
-def P_add_other(a: Int, b: Int, sign: Int) -> Int:
-    r: Int = P_special_operator(0, a, b)
-    if r != UNBOUND:
-        return r
-    j: Int = P_kind(a)
-    if j == 5 or j == 6:
-        return P_wrong(P_cat(P_cat(_fire_num_word("can only concatenate "), P_type_name(a)), _fire_num_word(" (not \"")), b, P_cat(_fire_num_word("\") to "), P_type_name(a)), UNBOUND, _fire_num_word(""))
     if j == 4:
         return P_wrong(_fire_num_word("can only concatenate str (not \""), b, _fire_num_word("\") to str"), UNBOUND, _fire_num_word(""))
-    return P_no_operator(sign, a, b)
-
-def P_onto(op: Int, a: Int, b: Int) -> Int:
-    j: Int = P_kind(a)
-    own: Bool = (j == 7 or P_kind(b) == 7) and not (op == 5 and j == 4)
-    if own or P_refuses(op, j, P_kind(b)):
-        s: Int = P_say("+=  -=  *=  /=  //= %=  **= <<= >>= &=  |=  ^=  @=  ")
-        s = P_text(P_str_strip(P_lit(P_part(P_text(s), 4 * op, 4 * op + 4)), NONE))
-        if op == 0 and j != 5:
-            return P_add_other(a, b, s)
-        if op == 2 and j != 7:
-            return P_mul_other(a, b, s)
-        if op != 0:
-            return P_operate_by(op, s, a, b)
-    if op == 0:
-        return P_add_to(a, b)
-    if op == 1:
-        return P_sub_to(a, b)
-    if op == 2:
-        return P_mul_to(a, b)
-    if op == 3:
-        return P_truediv(a, b)
-    if op == 4:
-        return P_floordiv(a, b)
-    if op == 5:
-        return P_mod(a, b)
-    if op == 6:
-        return P_pow(a, b)
-    if op == 7:
-        return P_lshift(a, b)
-    if op == 8:
-        return P_rshift(a, b)
-    if op == 12:
-        return P_matmul(a, b)
-    return P_bits_to(op - 9, a, b)
-
-def P_refuses(op: Int, j: Int, k: Int) -> Bool:
-    if P_is_number(j) and P_is_number(k):
-        return op == 12 or op >= 7 and (j == 3 or k == 3)
-    if op == 0 or op == 2:
-        return (j < 4 or j > 6) and (op == 0 or k < 4 or k > 6)
-    if op == 5:
-        return j != 4
-    if op == 1 or op >= 9 and op < 12:
-        return j < 30 or k < 30
-    return True
+    return P_no_operator(_fire_num_word("+"), a, b)
 
 def P_add_to(a: Int, b: Int) -> Int:
     if P_kind(a) == 5:
-        r: Int = P_special_operator(0, a, b)
-        if r != UNBOUND:
-            return r
-        P_extend_list(a, b)
+        P_extend(a, b)
         return a
     return P_add(a, b)
 
 def P_sub(a: Int, b: Int) -> Int:
-    if P_are_floats(a, b):
-        return P_float(_fire_float_word(a) - _fire_float_word(b))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
@@ -809,11 +632,9 @@ def P_sub(a: Int, b: Int) -> Int:
         return P_float(P_double(a) - P_double(b))
     if j >= 30 or k >= 30:
         return P_set_operator(3, a, b, False)
-    return P_operate_by(1, _fire_num_word("-"), a, b)
+    return P_no_operator(_fire_num_word("-"), a, b)
 
 def P_mul(a: Int, b: Int) -> Int:
-    if P_are_floats(a, b):
-        return P_float(_fire_float_word(a) * _fire_float_word(b))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
@@ -824,17 +645,7 @@ def P_mul(a: Int, b: Int) -> Int:
         return P_repeat(a, b)
     if k >= 4 and k <= 6 and P_is_whole(j):
         return P_repeat(b, a)
-    return P_mul_other(a, b, _fire_num_word("*"))
-
-def P_mul_other(a: Int, b: Int, sign: Int) -> Int:
-    r: Int = P_special_operator(2, a, b)
-    if r != UNBOUND:
-        return r
-    if P_kind(a) >= 4 and P_kind(a) <= 6:
-        return P_wrong(_fire_num_word("can't multiply sequence by non-int of type '"), b, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
-    if P_kind(b) >= 4 and P_kind(b) <= 6:
-        return P_wrong(_fire_num_word("can't multiply sequence by non-int of type '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
-    return P_no_operator(sign, a, b)
+    return P_no_operator(_fire_num_word("*"), a, b)
 
 def P_mul_to(a: Int, b: Int) -> Int:
     if P_kind(a) != 5 or not P_is_whole(P_kind(b)):
@@ -857,7 +668,7 @@ def P_truediv(a: Int, b: Int) -> Int:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if not P_is_number(j) or not P_is_number(k):
-        return P_operate_by(3, _fire_num_word("/"), a, b)
+        return P_no_operator(_fire_num_word("/"), a, b)
     P_divides(b)
     if P_is_whole(j) and P_is_whole(k):
         return P_float(_fire_int_truediv(P_num(a), P_num(b)))
@@ -867,7 +678,7 @@ def P_floordiv(a: Int, b: Int) -> Int:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if not P_is_number(j) or not P_is_number(k):
-        return P_operate_by(4, _fire_num_word("//"), a, b)
+        return P_no_operator(_fire_num_word("//"), a, b)
     P_divides(b)
     if P_is_whole(j) and P_is_whole(k):
         if P_num(b) == -1:
@@ -881,7 +692,7 @@ def P_mod(a: Int, b: Int) -> Int:
     if j == 4:
         return P_percent(a, b)
     if not P_is_number(j) or not P_is_number(k):
-        return P_operate_by(5, _fire_num_word("%"), a, b)
+        return P_no_operator(_fire_num_word("%"), a, b)
     P_divides(b)
     if P_is_whole(j) and P_is_whole(k):
         if P_num(b) == -1:
@@ -890,15 +701,13 @@ def P_mod(a: Int, b: Int) -> Int:
     return P_float(_fire_num_float_mod(P_double(a), P_double(b)))
 
 def P_divmod(a: Int, b: Int) -> Int:
-    if not P_is_number(P_kind(a)) or not P_is_number(P_kind(b)):
-        return P_no_operator(_fire_num_word("divmod()"), a, b)
     return P_push(P_push(P_seq(6, 2), P_floordiv(a, b)), P_mod(a, b))
 
 def P_pow(a: Int, b: Int) -> Int:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if not P_is_number(j) or not P_is_number(k):
-        return P_operate_by(6, _fire_num_word("** or pow()"), a, b)
+        return P_no_operator(_fire_num_word("** or pow()"), a, b)
     if P_is_whole(j) and P_is_whole(k) and P_num(b) >= 0:
         return P_int(P_int_pow(P_num(a), P_num(b)))
     if not P_truth(a) and P_double(b) < 0.0:
@@ -959,12 +768,12 @@ def P_set_operator(op: Int, a: Int, b: Int, onto: Bool) -> Int:
         if r != UNBOUND:
             return r
     if op == 0:
-        return P_operate_by(9, _fire_num_word("&"), a, b)
+        return P_no_operator(_fire_num_word("&"), a, b)
     if op == 1:
-        return P_operate_by(10, _fire_num_word("|"), a, b)
+        return P_no_operator(_fire_num_word("|"), a, b)
     if op == 2:
-        return P_operate_by(11, _fire_num_word("^"), a, b)
-    return P_operate_by(1, _fire_num_word("-"), a, b)
+        return P_no_operator(_fire_num_word("^"), a, b)
+    return P_no_operator(_fire_num_word("-"), a, b)
 
 def P_bits_to(op: Int, a: Int, b: Int) -> Int:
     if P_kind(a) >= 30:
@@ -978,7 +787,7 @@ def P_sub_to(a: Int, b: Int) -> Int:
 
 def P_lshift(a: Int, b: Int) -> Int:
     if not P_is_whole(P_kind(a)) or not P_is_whole(P_kind(b)):
-        return P_operate_by(7, _fire_num_word("<<"), a, b)
+        return P_no_operator(_fire_num_word("<<"), a, b)
     m: Int = P_num(a)
     n: Int = P_num(b)
     if n < 0:
@@ -992,7 +801,7 @@ def P_lshift(a: Int, b: Int) -> Int:
 
 def P_rshift(a: Int, b: Int) -> Int:
     if not P_is_whole(P_kind(a)) or not P_is_whole(P_kind(b)):
-        return P_operate_by(8, _fire_num_word(">>"), a, b)
+        return P_no_operator(_fire_num_word(">>"), a, b)
     n: Int = P_num(b)
     if n < 0:
         P_error("ValueError", "negative shift count")
@@ -1006,8 +815,6 @@ def P_neg(a: Int) -> Int:
         return P_int(0 - P_num(a))
     if k == 3:
         return P_float(-_fire_float_word(a))
-    if P_find_special(a, 54) != UNBOUND:
-        return P_by(a, 54, 0, 0, 0)
     return P_wrong(_fire_num_word("bad operand type for unary -: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_pos(a: Int) -> Int:
@@ -1016,15 +823,11 @@ def P_pos(a: Int) -> Int:
         return P_int(P_num(a))
     if k == 3:
         return a
-    if P_find_special(a, 55) != UNBOUND:
-        return P_by(a, 55, 0, 0, 0)
     return P_wrong(_fire_num_word("bad operand type for unary +: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_invert(a: Int) -> Int:
     if P_is_whole(P_kind(a)):
         return P_int(-1 - P_num(a))
-    if P_find_special(a, 56) != UNBOUND:
-        return P_by(a, 56, 0, 0, 0)
     return P_wrong(_fire_num_word("bad operand type for unary ~: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_abs(a: Int) -> Int:
@@ -1038,8 +841,6 @@ def P_abs(a: Int) -> Int:
         if a < 0:
             return P_float(-_fire_float_word(a))
         return a
-    if P_find_special(a, 57) != UNBOUND:
-        return P_by(a, 57, 0, 0, 0)
     return P_wrong(_fire_num_word("bad operand type for abs(): '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_equal(a: Int, b: Int) -> Bool:
@@ -1049,11 +850,6 @@ def P_equal(a: Int, b: Int) -> Bool:
         return _fire_num_cmp(a, b) == 0.0
     if j >= 30 and k >= 30:
         return P_hashed_equal(a, b)
-    if j == 7 or k == 7:
-        r: Int = P_special_compare(4, a, b)
-        if r != UNBOUND:
-            return P_truth(r)
-        return a == b
     if j != k:
         return False
     if j == 4:
@@ -1074,8 +870,6 @@ def P_equal(a: Int, b: Int) -> Bool:
         return P_get(a, 1) == P_get(b, 1) and P_get(a, 2) == P_get(b, 2)
     if j == 11 or j == 12:
         return P_get(a, 1) == P_get(b, 1)
-    if j == 20:
-        return P_equal(P_get(a, 1), P_get(b, 1)) and P_equal(P_get(a, 2), P_get(b, 2)) and P_equal(P_get(a, 3), P_get(b, 3))
     if j == 13:
         n = P_range_len(a)
         if n != P_range_len(b):
@@ -1092,20 +886,6 @@ def P_eq(a: Int, b: Int) -> Int:
     return P_bool(P_equal(a, b))
 
 def P_ne(a: Int, b: Int) -> Int:
-    return P_bool(not P_equal(a, b))
-
-def P_equal_word(a: Int, b: Int) -> Int:
-    r: Int = P_special_compare(4, a, b)
-    if r == UNBOUND:
-        return P_bool(P_equal(a, b))
-    return r
-
-def P_unequal_word(a: Int, b: Int) -> Int:
-    r: Int = P_special_compare(5, a, b)
-    if r != UNBOUND:
-        return r
-    if P_kind(a) == 7 or P_kind(b) == 7:
-        return P_bool(a != b)
     return P_bool(not P_equal(a, b))
 
 def P_same(a: Int, b: Int) -> Bool:
@@ -1153,10 +933,6 @@ def P_less(a: Int, b: Int, op: Int) -> Int:
             return P_less(P_item(a, i), P_item(b, i), op)
         c = n - m
     else:
-        if j == 7 or k == 7:
-            c = P_special_compare(op, a, b)
-            if c != UNBOUND:
-                return c
         if j >= 30 and k >= 30:
             c = P_hashed_less(a, b, op)
             if c != UNBOUND:
@@ -1177,21 +953,8 @@ def P_less(a: Int, b: Int, op: Int) -> Int:
         return P_bool(c > 0)
     return P_bool(c >= 0)
 
-def P_hash_word(w: Int) -> Int:
-    return P_int(P_hash(w))
-
-def P_iter_in(v: Int) -> Int:
-    if P_find_special(v, 64) == UNBOUND:
-        return P_iter(v)
-    it: Int = P_by(v, 64, 0, 0, 0)
-    if P_kind(it) != 14 and P_find_special(it, 65) == UNBOUND:
-        P_wrong(_fire_num_word("argument of type '"), v, _fire_num_word("' is not a container or iterable"), UNBOUND, _fire_num_word(""))
-    return it
-
 def P_in(e: Int, v: Int) -> Bool:
     k: Int = P_kind(v)
-    if k == 7 and P_find_special(v, 63) != UNBOUND:
-        return P_truth(P_by(v, 63, 1, e, 0))
     if k == 4:
         if P_kind(e) != 4:
             P_wrong(_fire_num_word("'in <string>' requires string as left operand, not "), e, _fire_num_word(""), UNBOUND, _fire_num_word(""))
@@ -1202,9 +965,9 @@ def P_in(e: Int, v: Int) -> Bool:
         return n % step == 0 and n // step >= 0 and n // step < P_range_len(v)
     if k >= 30:
         return P_hashed_in(e, v)
-    if k < 5 or k > 7 and k != 13 and k != 14 or k == 7 and P_find_special(v, 64) == UNBOUND and P_find_special(v, 60) == UNBOUND:
-        P_wrong(_fire_num_word("argument of type '"), v, _fire_num_word("' is not a container or iterable"), UNBOUND, _fire_num_word(""))
-    it: Int = P_iter_in(v)
+    if k != 5 and k != 6 and k != 13 and k != 14:
+        P_wrong(_fire_num_word("argument of type '"), v, _fire_num_word("' is not iterable"), UNBOUND, _fire_num_word(""))
+    it: Int = P_iter(v)
     x: Int = P_next(it)
     while x != STOP:
         if P_holds(x, e):
@@ -1214,25 +977,17 @@ def P_in(e: Int, v: Int) -> Bool:
 
 def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
     if not P_is_whole(P_kind(at)):
-        if P_kind(v) == 4:
-            return P_wrong(_fire_num_word("string indices must be integers, not '"), at, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
         return P_wrong(P_cat(P_type_name(v), _fire_num_word(" indices must be integers or slices, not ")), at, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     i: Int = P_num(at)
     if i < 0:
         i = i + n
     if i < 0 or i >= n:
-        if P_kind(v) == 4:
-            P_error("IndexError", "string index out of range")
         P_raise(_fire_num_word("IndexError"), P_cat(P_type_name(v), why))
     return i
 
 def P_at(v: Int, at: Int) -> Int:
     k: Int = P_kind(v)
-    if k == 5 and at >= ZERO and at - ZERO < P_get(v, 1):
-        return P_item(v, at - ZERO)
     i: Int = 0
-    if P_kind(at) == 20 and k >= 4 and k < 30 and k != 7:
-        return P_slice(v, P_get(at, 1), P_get(at, 2), P_get(at, 3))
     if k == 5 or k == 6:
         return P_item(v, P_place(v, at, P_get(v, 1), _fire_num_word(" index out of range")))
     if k == 4:
@@ -1243,18 +998,11 @@ def P_at(v: Int, at: Int) -> Int:
         return P_int(P_get(v, 1) + i * P_get(v, 3))
     if k >= 30:
         return P_hashed_at(v, at)
-    if P_find_special(v, 60) != UNBOUND:
-        return P_by(v, 60, 1, at, 0)
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
 
 def P_set_at(v: Int, at: Int, e: Int) -> Int:
-    if P_kind(v) == 5 and at >= ZERO and at - ZERO < P_get(v, 1):
-        P_store(P_get(v, 3), at - ZERO, e)
-        return NONE
     if P_kind(v) >= 30:
         return P_hashed_set_at(v, at, e)
-    if P_find_special(v, 61) != UNBOUND:
-        return P_by(v, 61, 2, at, e)
     if P_kind(v) != 5:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
     P_store(P_get(v, 3), P_place(v, at, P_get(v, 1), _fire_num_word(" assignment index out of range")), e)
@@ -1263,8 +1011,6 @@ def P_set_at(v: Int, at: Int, e: Int) -> Int:
 def P_delete_at(v: Int, at: Int) -> Int:
     if P_kind(v) >= 30:
         return P_hashed_delete_at(v, at)
-    if P_find_special(v, 62) != UNBOUND:
-        return P_by(v, 62, 1, at, 0)
     if P_kind(v) != 5:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object doesn't support item deletion"), UNBOUND, _fire_num_word(""))
     P_take(v, P_place(v, at, P_get(v, 1), _fire_num_word(" assignment index out of range")))
@@ -1282,7 +1028,7 @@ def P_bound_of(w: Int, n: Int, step: Int, missing: Int) -> Int:
     if w == NONE:
         return missing
     if not P_is_whole(P_kind(w)):
-        P_error("TypeError", "slice indices must be integers or have an __index__ method")
+        P_error("TypeError", "slice indices must be integers or None or have an __index__ method")
     i: Int = P_num(w)
     if i < 0:
         i = i + n
@@ -1296,12 +1042,6 @@ def P_bound_of(w: Int, n: Int, step: Int, missing: Int) -> Int:
             i = n - 1
     return i
 
-def P_slice_object(start: Int, stop: Int, by: Int) -> Int:
-    s: Int = P_new(20, 3)
-    P_set(s, 1, start)
-    P_set(s, 2, stop)
-    return P_set(s, 3, by)
-
 def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
     k: Int = P_kind(v)
     n: Int = 0
@@ -1311,8 +1051,6 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
         n = P_get(v, 1)
     elif k == 13:
         n = P_range_len(v)
-    elif P_find_special(v, 60) != UNBOUND:
-        return P_by(v, 60, 1, P_slice_object(start, stop, by), 0)
     else:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
     step: Int = 1
@@ -1348,13 +1086,9 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
     return out
 
 def P_replace_slice(v: Int, start: Int, stop: Int, new: Int) -> Int:
-    if P_find_special(v, 61) != UNBOUND:
-        return P_by(v, 61, 2, P_slice_object(start, stop, NONE), new)
     if P_kind(v) != 5:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
     n: Int = P_get(v, 1)
-    if P_kind(new) < 4 or P_kind(new) > 7 and P_kind(new) < 13:
-        P_error("TypeError", "must assign iterable to extended slice")
     given: Int = P_seq_of(5, new)
     i: Int = P_bound_of(start, n, 1, 0)
     j: Int = P_bound_of(stop, n, 1, n)
@@ -1543,7 +1277,7 @@ def P_show(v: Int, depth: Int) -> Int:
     b: Int = P_builder()
     if k == 8 or k == 12:
         P_puts(b, _fire_num_word("<class '"))
-        if k == 8 and not P_is_builtin_class(v):
+        if k == 8:
             P_puts(b, _fire_num_word("__main__."))
         P_puts(b, P_name_of(v))
         P_puts(b, _fire_num_word("'>"))
@@ -1552,17 +1286,6 @@ def P_show(v: Int, depth: Int) -> Int:
         P_puts(b, _fire_num_word("<built-in function "))
         P_puts(b, P_get(v, 2))
         P_puts(b, _fire_num_word(">"))
-        return P_built(b)
-    if k == 19:
-        return _fire_num_word("NotImplemented")
-    if k == 20:
-        P_puts(b, _fire_num_word("slice("))
-        P_puts(b, P_show(P_get(v, 1), depth + 1))
-        P_puts(b, _fire_num_word(", "))
-        P_puts(b, P_show(P_get(v, 2), depth + 1))
-        P_puts(b, _fire_num_word(", "))
-        P_puts(b, P_show(P_get(v, 3), depth + 1))
-        P_puts(b, _fire_num_word(")"))
         return P_built(b)
     if k == 13:
         P_puts(b, _fire_num_word("range("))
@@ -1608,14 +1331,9 @@ def P_str(v: Int) -> Int:
 def P_repr(v: Int) -> Int:
     return P_lit(P_show(v, 0))
 
-def P_wrong_result(o: Int, name: Int, what: String, w: Int) -> Int:
-    t: Int = P_cat(P_cat(P_type_name(o), _fire_num_word(".")), name)
-    t = P_cat(P_cat(t, _fire_num_word("() must return ")), _fire_num_word(what))
-    return P_wrong(P_cat(t, _fire_num_word(", not ")), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
-
-def P_text_result(o: Int, w: Int, name: Int) -> Int:
+def P_text_result(w: Int, name: Int) -> Int:
     if P_kind(w) != 4:
-        P_wrong_result(o, name, "a str", w)
+        P_wrong(P_cat(name, _fire_num_word(" returned non-string (type ")), w, _fire_num_word(")"), UNBOUND, _fire_num_word(""))
     return P_text(w)
 
 def P_type(v: Int) -> Int:
@@ -1676,17 +1394,12 @@ def P_issubclass(c: Int, t: Int) -> Bool:
 
 def P_callable(v: Int) -> Bool:
     k: Int = P_kind(v)
-    if k == 7:
-        return P_find_special(v, 66) != UNBOUND
     return k >= 8 and k <= 12
 
 def P_class(name: String, base: Int) -> Int:
-    return P_class_named(_fire_num_word(name), base)
-
-def P_class_named(name: Int, base: Int) -> Int:
     slots: Int = P_slots()
     c: Int = P_new(8, slots + 2)
-    P_set(c, 1, name)
+    P_set(c, 1, _fire_num_word(name))
     P_set(c, 2, base)
     i: Int = 0
     while i < slots:
@@ -1762,14 +1475,6 @@ def P_own_attribute(o: Int, slot: Int, name: String, missing: Int, id: Int, havi
         P_die("an attribute of a builtin type is not lowered on this path")
     return P_attribute(o, slot, name, missing)
 
-def P_part_attribute(o: Int, slot: Int, name: String, missing: Int, i: Int) -> Int:
-    k: Int = P_kind(o)
-    if k == 13:
-        return P_int(P_get(o, i))
-    if k == 20:
-        return P_get(o, i)
-    return P_attribute(o, slot, name, missing)
-
 def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
     k: Int = P_kind(o)
     v: Int = UNBOUND
@@ -1793,52 +1498,28 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
             if P_kind(P_get(o, 2)) == 8:
                 return P_bind(v, 0, P_get(o, 2))
             return P_bind(v, P_get(o, 2), P_get(P_get(o, 2), 1))
-    if k == 7:
-        v = P_error_attribute(o, name)
-        if v != UNBOUND:
-            return v
-    if slot < 6:
-        P_die("a method every object has is not lowered on this path as a value")
     if missing != UNBOUND:
         return missing
     t: Int = P_builder()
-    if k == 8 or k == 12:
-        P_puts(t, _fire_num_word("type object '"))
-        P_puts(t, P_name_of(o))
-        P_puts(t, _fire_num_word("' has no attribute '"))
-    else:
-        if k == 18:
-            P_puts(t, _fire_num_word("'super"))
-        else:
-            P_put(t, 39)
-            P_puts(t, P_type_name(o))
-        P_puts(t, _fire_num_word("' object has no attribute '"))
+    P_put(t, 39)
+    P_puts(t, P_type_name(o))
+    P_puts(t, _fire_num_word("' object has no attribute '"))
     P_puts(t, _fire_num_word(name))
     P_put(t, 39)
     return P_raise(_fire_num_word("AttributeError"), P_built(t))
-
-def P_has_method(o: Int, slot: Int) -> Bool:
-    k: Int = P_kind(o)
-    if k == 18:
-        return P_find_in_class(P_get(P_get(o, 1), 2), slot) != UNBOUND
-    if k == 7:
-        o = P_get(o, 1)
-    elif k != 8:
-        return False
-    return P_find_in_class(o, slot) != UNBOUND
 
 def P_set_attribute(o: Int, slot: Int, v: Int) -> Int:
     k: Int = P_kind(o)
     if k == 7:
         held: Int = P_find_in_class(P_get(o, 1), slot)
         if held != UNBOUND and P_kind(held) == 15:
-            return P_inexact("AttributeError", _fire_num_word("property has no setter"))
+            return P_error("AttributeError", "property has no setter")
         P_set(o, slot, v)
         return NONE
     if k == 8:
         P_set(o, slot, v)
         return NONE
-    return P_inexact("AttributeError", P_wrong_text(_fire_num_word("'"), o, _fire_num_word("' object has no such attribute to set"), UNBOUND, _fire_num_word("")))
+    return P_wrong(_fire_num_word("'"), o, _fire_num_word("' object has no such attribute to set"), UNBOUND, _fire_num_word(""))
 
 def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
     k: Int = P_kind(o)
@@ -1850,11 +1531,6 @@ def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
 def P_given(v: Int, name: String) -> Int:
     if v == UNBOUND:
         P_raise(_fire_num_word("NameError"), P_cat(P_cat(_fire_num_word("name '"), _fire_num_word(name)), _fire_num_word("' is not defined")))
-    return v
-
-def P_given_free(v: Int, name: String) -> Int:
-    if v == UNBOUND:
-        P_raise(_fire_num_word("NameError"), P_cat(P_cat(_fire_num_word("cannot access free variable '"), _fire_num_word(name)), _fire_num_word("' where it is not associated with a value in enclosing scope")))
     return v
 
 def P_given_local(v: Int, name: String) -> Int:
@@ -1870,7 +1546,7 @@ def P_cell(v: Int) -> Int:
     return P_store(P_block(1), 0, v)
 
 def P_call_error(name: Int, why: String, what: Int) -> Int:
-    return P_inexact("TypeError", P_cat(P_cat(name, _fire_num_word(why)), what))
+    return P_raise(_fire_num_word("TypeError"), P_cat(P_cat(name, _fire_num_word(why)), what))
 
 def P_named(name: String, n: Int, args: Int, names: Int, at: Int, key: String, fallback: Int) -> Int:
     i: Int = 0
@@ -1889,145 +1565,12 @@ def P_named(name: String, n: Int, args: Int, names: Int, at: Int, key: String, f
     return found
 
 def P_argument(f: Int, n: Int, args: Int, names: Int, at: Int, key: String, default: Int) -> Int:
-    i: Int = 0
-    if names != 0:
-        while i < P_load(names, 0):
-            if P_same_text(P_load(names, i + 1), _fire_num_word(key)):
-                if at >= 0 and at < n:
-                    return UNBOUND
-                return P_load(args, n + i)
-            i = i + 1
-    if at >= 0 and at < n:
-        return P_load(args, at)
+    v: Int = P_named(P_get(f, 2), n, args, names, at, key, UNBOUND)
+    if v != UNBOUND:
+        return v
     if default >= 0:
         return P_load(P_get(f, 3), default)
-    return UNBOUND
-
-def P_takes(n: Int, names: Int, most: Int, known: String) -> Bool:
-    i: Int = 0
-    if most >= 0 and n > most:
-        return False
-    while names != 0 and i < P_load(names, 0):
-        if external_call["strstr", Int](known, P_cat(P_cat(_fire_num_word(","), P_load(names, i + 1)), _fire_num_word(","))) == 0:
-            return False
-        i = i + 1
-    return True
-
-def P_place_among(v: Int, name: Int) -> Int:
-    i: Int = 0
-    while i < P_get(v, 1):
-        if P_same_text(P_trimmed_mark(P_item(v, i)), name):
-            return i
-        i = i + 1
-    return -1
-
-def P_trimmed_mark(w: Int) -> Int:
-    s: Int = P_text(w)
-    n: Int = P_length(s)
-    if n > 0 and P_byte(s, n - 1) == 61:
-        return P_part(s, 0, n - 1)
-    return s
-
-def P_needed(v: Int, start: Int, names: Int) -> Int:
-    out: Int = P_seq(5, 4)
-    while start < P_get(v, 1):
-        s: Int = P_text(P_item(v, start))
-        named: Bool = P_byte(s, P_length(s) - 1) == 61
-        i: Int = 0
-        while names != 0 and i < P_load(names, 0):
-            if P_same_text(P_load(names, i + 1), s):
-                named = True
-            i = i + 1
-        if not named:
-            P_push(out, P_item(v, start))
-        start = start + 1
-    return out
-
-def P_plural(b: Int, n: Int, one: String) -> Int:
-    P_puts(b, _fire_num_word(one))
-    if n != 1:
-        P_put(b, 115)
-    return b
-
-def P_missing(name: String, v: Int, kind: String) -> Int:
-    n: Int = P_get(v, 1)
-    b: Int = P_builder()
-    P_puts(b, _fire_num_word(name))
-    P_puts(b, _fire_num_word("() missing "))
-    P_puts(b, P_int_text(n))
-    P_puts(b, _fire_num_word(" required "))
-    P_puts(b, _fire_num_word(kind))
-    P_plural(b, n, " argument")
-    P_puts(b, _fire_num_word(": "))
-    i: Int = 0
-    while i < n:
-        if i > 0 and n > 2:
-            P_puts(b, _fire_num_word(","))
-        if i > 0:
-            P_put(b, 32)
-        if i > 0 and i == n - 1:
-            P_puts(b, _fire_num_word("and "))
-        P_put(b, 39)
-        P_puts(b, P_text(P_item(v, i)))
-        P_put(b, 39)
-        i = i + 1
-    return P_raise(_fire_num_word("TypeError"), P_built(b))
-
-def P_bad_call(name: String, places: String, keys: String, more: Int, n: Int, names: Int) -> Int:
-    v: Int = P_str_split(P_say(places), NONE, P_int(-1))
-    ks: Int = P_str_split(P_say(keys), NONE, P_int(-1))
-    many: Int = P_get(v, 1)
-    b: Int = P_builder()
-    P_puts(b, _fire_num_word(name))
-    i: Int = 0
-    given: Int = 0
-    while names != 0 and i < P_load(names, 0):
-        key: Int = P_load(names, i + 1)
-        at: Int = P_place_among(v, key)
-        if at >= 0 and at < n:
-            P_puts(b, _fire_num_word("() got multiple values for argument '"))
-            P_puts(b, key)
-            P_put(b, 39)
-            return P_raise(_fire_num_word("TypeError"), P_built(b))
-        if P_place_among(ks, key) >= 0:
-            given = given + 1
-        elif at < 0 and more & 2 == 0:
-            P_puts(b, _fire_num_word("() got an unexpected keyword argument '"))
-            P_puts(b, key)
-            P_put(b, 39)
-            return P_inexact("TypeError", P_built(b))
-        i = i + 1
-    if n > many and more & 1 == 0:
-        least: Int = 0
-        while least < many and P_same_text(P_trimmed_mark(P_item(v, least)), P_text(P_item(v, least))):
-            least = least + 1
-        P_puts(b, _fire_num_word("() takes "))
-        if least < many:
-            P_puts(b, _fire_num_word("from "))
-            P_puts(b, P_int_text(least))
-            P_puts(b, _fire_num_word(" to "))
-        P_puts(b, P_int_text(many))
-        if least < many:
-            P_plural(b, 2, " positional argument")
-        else:
-            P_plural(b, many, " positional argument")
-        P_puts(b, _fire_num_word(" but "))
-        P_puts(b, P_int_text(n))
-        if given > 0:
-            P_plural(b, n, " positional argument")
-            P_puts(b, _fire_num_word(" (and "))
-            P_puts(b, P_int_text(given))
-            P_plural(b, given, " keyword-only argument")
-            P_puts(b, _fire_num_word(")"))
-        if n == 1 and given == 0:
-            P_puts(b, _fire_num_word(" was given"))
-        else:
-            P_puts(b, _fire_num_word(" were given"))
-        return P_raise(_fire_num_word("TypeError"), P_built(b))
-    v = P_needed(v, n, names)
-    if P_get(v, 1) > 0:
-        return P_missing(name, v, "positional")
-    return P_missing(name, P_needed(ks, 0, names), "keyword-only")
+    return P_call_error(P_get(f, 2), "() missing a required argument: ", _fire_num_word(key))
 
 def P_check_call(name: String, n: Int, names: Int, most: Int, known: String) -> Int:
     i: Int = 0
@@ -2066,8 +1609,6 @@ def P_call(f: Int, n: Int, args: Int, names: Int) -> Int:
         return P_enter_builtin(P_get(f, 1), n, args, names)
     if k == 12:
         return P_enter_type(P_get(f, 1), n, args, names)
-    if P_find_special(f, 66) != UNBOUND:
-        return P_call(P_bind(P_find_special(f, 66), f, P_get(f, 1)), n, args, names)
     if k != 8 and k != 10:
         return P_wrong(_fire_num_word("'"), f, _fire_num_word("' object is not callable"), UNBOUND, _fire_num_word(""))
     m: Int = n
@@ -2081,13 +1622,11 @@ def P_call(f: Int, n: Int, args: Int, names: Int) -> Int:
     o: Int = P_instance(f)
     P_store(more, 0, o)
     init: Int = P_find_in_class(f, 5)
-    made: Bool = P_begin_error(o, n, more + 8, names, init)
     if init != UNBOUND:
-        r: Int = P_call(init, n + 1, more, names)
-        if r != NONE:
-            P_wrong(_fire_num_word("__init__() should return None, not '"), r, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
-    elif not made and m > 0:
-        P_raise(_fire_num_word("TypeError"), P_cat(P_get(f, 1), _fire_num_word("() takes no arguments")))
+        if P_call(init, n + 1, more, names) != NONE:
+            P_error("TypeError", "__init__() should return None")
+    elif m > 0:
+        P_call_error(P_get(f, 1), "() takes no arguments", _fire_num_word(""))
     return o
 
 def P_call_attribute(o: Int, slot: Int, name: String, n: Int, args: Int, names: Int) -> Int:
@@ -2098,10 +1637,6 @@ def P_call_attribute(o: Int, slot: Int, name: String, n: Int, args: Int, names: 
         if f != UNBOUND and P_kind(f) == 9:
             P_store(args, 0, o)
             return P_enter(P_get(f, 1), f, n + 1, args, names)
-    if slot < 6:
-        f = P_error_method(o, slot, n, args, names)
-        if f != UNBOUND:
-            return f
     if slot == 5 and k == 18 and n == 0 and names == 0 and P_find_in_class(P_get(P_get(o, 1), 2), 5) == UNBOUND:
         return NONE
     return P_call(P_attribute(o, slot, name, UNBOUND), n, args + 8, names)
@@ -2111,17 +1646,13 @@ def P_show_instance(o: Int, plain: Int) -> Int:
     if plain != 0:
         f = P_find_in_class(P_get(o, 1), 4)
         if f != UNBOUND:
-            return P_text_result(o, P_call_one(f, o), _fire_num_word("__str__"))
-        if P_is_exception(o):
-            return P_error_text(o)
+            return P_text_result(P_call_one(f, o), _fire_num_word("__str__"))
     f = P_find_in_class(P_get(o, 1), 3)
     if f == UNBOUND:
-        if P_is_exception(o):
-            return P_error_repr(o)
         t: Int = P_bytes(P_length(P_type_name(o)) + 64)
         external_call["sprintf", Int32](t, "<__main__.%s object at 0x%llx>", P_type_name(o), o - OBJECT)
         return t
-    return P_text_result(o, P_call_one(f, o), _fire_num_word("__repr__"))
+    return P_text_result(P_call_one(f, o), _fire_num_word("__repr__"))
 
 def P_print_text(w: Int, usual: Int, what: Int) -> Int:
     if w == NONE:
@@ -2227,9 +1758,7 @@ def P_extreme(v: Int, key: Int, fallback: Int, op: Int) -> Int:
     best: Int = P_next(it)
     if best == STOP:
         if fallback == UNBOUND:
-            if op == 0:
-                P_error("ValueError", "min() iterable argument is empty")
-            P_error("ValueError", "max() iterable argument is empty")
+            P_error("ValueError", "min() or max() iterable argument is empty")
         return fallback
     held: Int = P_key_of(key, best)
     e: Int = P_next(it)
@@ -2242,7 +1771,7 @@ def P_extreme(v: Int, key: Int, fallback: Int, op: Int) -> Int:
     return best
 
 def P_sorted(v: Int, key: Int, reverse: Int) -> Int:
-    out: Int = P_new_list(v)
+    out: Int = P_seq_of(5, v)
     P_sort(out, key, reverse)
     return out
 
@@ -2390,11 +1919,6 @@ def P_to_int(w: Int) -> Int:
         return P_int(P_num(w))
     if k == 4:
         return P_parse_int(w, 10)
-    if P_find_special(w, 68) != UNBOUND:
-        r: Int = P_by(w, 68, 0, 0, 0)
-        if not P_is_whole(P_kind(r)):
-            P_wrong_result(w, _fire_num_word("__int__"), "an int", r)
-        return P_int(P_num(r))
     if k != 3:
         return P_wrong(_fire_num_word("int() argument must be a string, a bytes-like object or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     x: Float64 = _fire_float_word(w)
@@ -2427,11 +1951,6 @@ def P_to_float(w: Int) -> Int:
     k: Int = P_kind(w)
     if P_is_number(k):
         return P_float(P_double(w))
-    if P_find_special(w, 69) != UNBOUND:
-        r: Int = P_by(w, 69, 0, 0, 0)
-        if P_kind(r) != 3:
-            P_wrong_result(w, _fire_num_word("__float__"), "a float", r)
-        return r
     if k != 4:
         return P_wrong(_fire_num_word("float() argument must be a string or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     s: Int = P_trimmed(P_text(w))
@@ -2468,8 +1987,6 @@ def P_round(w: Int) -> Int:
     k: Int = P_kind(w)
     if P_is_whole(k):
         return P_int(P_num(w))
-    if P_find_special(w, 70) != UNBOUND:
-        return P_by(w, 70, 0, 0, 0)
     if k != 3:
         return P_wrong(_fire_num_word("type "), w, _fire_num_word(" doesn't define __round__ method"), UNBOUND, _fire_num_word(""))
     x: Float64 = _fire_float_word(w)
@@ -2489,8 +2006,6 @@ def P_round(w: Int) -> Int:
     return P_int(n)
 
 def P_round_to(w: Int, places: Int) -> Int:
-    if P_find_special(w, 70) != UNBOUND:
-        return P_by(w, 70, 1, places, 0)
     if places == NONE:
         return P_round(w)
     n: Int = P_index_of(places)
@@ -2610,10 +2125,8 @@ def P_chr(w: Int) -> Int:
     return P_lit(P_set_byte(P_set_byte(P_bytes(1), 0, n), 1, 0))
 
 def P_ord(w: Int) -> Int:
-    if P_kind(w) != 4:
-        P_wrong(_fire_num_word("ord() expected string of length 1, but "), w, _fire_num_word(" found"), UNBOUND, _fire_num_word(""))
-    if P_length(P_text(w)) != 1:
-        P_wrong_place("TypeError", "ord() expected a character, but string of length ", P_length(P_text(w)), " found", -1, "")
+    if P_kind(w) != 4 or P_length(P_text(w)) != 1:
+        P_error("TypeError", "ord() expected a character")
     return P_int(P_byte(P_text(w), 0))
 
 def P_is_integer(w: Int) -> Int:
@@ -2740,8 +2253,6 @@ def P_format(w: Int, given: Int) -> Int:
 
 def P_formatted(w: Int, s: Int) -> Int:
     k: Int = P_kind(w)
-    if P_find_special(w, 72) != UNBOUND:
-        return P_text_result(w, P_by(w, 72, 1, P_lit(s), 0), _fire_num_word("__format__"))
     if P_byte(s, 0) == 0:
         return P_plain(w)
     if k == 0 or k > 4:
@@ -2807,7 +2318,7 @@ def P_format_text(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int
     if c != 0 and c != 115:
         P_bad_format(w, c)
     if align == 61:
-        P_inexact("ValueError", _fire_num_word("'=' alignment not allowed in string format specifier"))
+        P_error("ValueError", "'=' alignment not allowed in string format specifier")
     if align == 0:
         align = 60
     t: Int = P_text(w)
@@ -2824,7 +2335,7 @@ def P_format_number(w: Int, c: Int, align: Int, fill: Int, width: Int, places: I
         align = 62
     if c == 99 and k != 3:
         if sign != 45:
-            P_inexact("ValueError", _fire_num_word("Sign not allowed with integer format specifier 'c'"))
+            P_error("ValueError", "Sign not allowed with integer format specifier 'c'")
         body = P_text(P_chr(w))
         if align == 61 or align == 62:
             align = 60
@@ -2847,7 +2358,7 @@ def P_format_number(w: Int, c: Int, align: Int, fill: Int, width: Int, places: I
         negative = n < 0
         body = P_digits(n, base)
         if group == 44 and base != 10:
-            P_inexact("ValueError", _fire_num_word("Cannot specify ',' with this format code"))
+            P_error("ValueError", "Cannot specify ',' with this format code")
         if group != 0:
             if base == 10:
                 body = P_grouped(body, group, 3)
@@ -2907,11 +2418,11 @@ def P_percent(f: Int, given: Int) -> Int:
         w: Int = UNBOUND
         if P_byte(s, i) == 40:
             if P_kind(given) < 30:
-                P_wrong(_fire_num_word("format requires a mapping, not "), given, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+                P_error("TypeError", "format requires a mapping")
             start: Int = i + 1
             while P_byte(s, i) != 41:
                 if P_byte(s, i) == 0:
-                    P_inexact("ValueError", _fire_num_word("incomplete format key"))
+                    P_error("ValueError", "incomplete format key")
                 i = i + 1
             w = P_hashed_at(given, P_lit(P_part(s, start, i)))
             i = i + 1
@@ -2961,21 +2472,19 @@ def P_percent(f: Int, given: Int) -> Int:
                 places = P_spec_int(s, i)
                 i = P_spec_end(s, i)
         c = P_byte(s, i)
-        if c == 0:
-            P_inexact("ValueError", _fire_num_word("stray %"))
         i = i + 1
         if w == UNBOUND:
             w = P_percent_argument(args, used)
         P_puts(b, P_converted(w, c, align, fill, width, places, sign, marked))
         used = used + 1
     if used < P_get(args, 1):
-        if used > 0 or P_kind(given) != 5 and P_kind(given) != 13 and P_kind(given) != 30 and P_find_special(given, 60) == UNBOUND:
-            P_wrong_place("TypeError", "not all arguments converted during string formatting (required ", used, ", got ", P_get(args, 1), ")")
+        if used > 0 or P_kind(given) != 5 and P_kind(given) != 13 and P_kind(given) != 30:
+            P_error("TypeError", "not all arguments converted during string formatting")
     return P_lit(P_built(b))
 
 def P_percent_argument(args: Int, i: Int) -> Int:
     if i >= P_get(args, 1):
-        P_wrong_place("TypeError", "not enough arguments for format string (got ", P_get(args, 1), ")", -1, "")
+        P_error("TypeError", "not enough arguments for format string")
     return P_item(args, i)
 
 def P_converted(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int, sign: Int, marked: Bool) -> Int:
@@ -2998,12 +2507,12 @@ def P_converted(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int, 
     whole: Bool = c == 100 or c == 120 or c == 88 or c == 111
     low: Int = c | 32
     if not whole and low != 102 and low != 101 and low != 103:
-        P_inexact("ValueError", _fire_num_word("unsupported format character"))
+        P_error("ValueError", "unsupported format character")
     if not P_is_number(k):
-        P_wrongly(_fire_num_word("% format: a real number is required, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+        P_wrong(_fire_num_word("% format: a real number is required, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     if whole and k == 3:
         if c != 100:
-            P_wrongly(_fire_num_word("% format: an integer is required, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+            P_wrong(_fire_num_word("% format: an integer is required, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
         w = P_to_int(w)
     if whole and places >= 0:
         P_die("a precision with an integer % conversion is not lowered on this path")
@@ -3017,7 +2526,7 @@ def P_converted(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int, 
 _TEXT = r'''
 def P_need_text(w: Int) -> Int:
     if P_kind(w) != 4:
-        P_wrongly(_fire_num_word("a str is needed, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+        P_wrong(_fire_num_word("a str is needed, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     return P_text(w)
 
 def P_is_lower(c: Int) -> Bool:
@@ -3328,8 +2837,6 @@ def P_str_rpartition(w: Int, sep: Int) -> Int:
     return P_parted(w, sep, True)
 
 def P_str_join(w: Int, v: Int) -> Int:
-    if P_kind(v) < 4 or P_kind(v) > 7 and P_kind(v) < 13:
-        P_error("TypeError", "can only join an iterable")
     b: Int = P_builder()
     vs: Int = P_as_seq(v)
     i: Int = 0
@@ -3445,7 +2952,7 @@ def P_list_append(v: Int, e: Int) -> Int:
     return NONE
 
 def P_list_extend(v: Int, more: Int) -> Int:
-    return P_extend_list(v, more)
+    return P_extend(v, more)
 
 def P_list_insert(v: Int, at: Int, e: Int) -> Int:
     n: Int = P_get(v, 1)
@@ -3497,8 +3004,6 @@ def P_list_index(v: Int, e: Int, start: Int, stop: Int) -> Int:
     return P_int(i)
 
 def P_range_index(v: Int, e: Int) -> Int:
-    if not P_in(e, v):
-        P_error("ValueError", "range.index(x): x not in range")
     return P_list_index(P_seq_of(5, v), e, NONE, NONE)
 
 def P_range_count(v: Int, e: Int) -> Int:
@@ -3534,34 +3039,6 @@ def P_list_clear(v: Int) -> Int:
 
 
 _HASHED = r'''
-def P_unhashable(w: Int) -> Int:
-    k: Int = P_kind(w)
-    i: Int = 0
-    if k == 5 or k == 30 or k == 31 or k == 36 or k == 38 or k == 7 and P_find_special(w, 67) == NONE:
-        return w
-    while k == 6 and i < P_get(w, 1):
-        e: Int = P_unhashable(P_item(w, i))
-        if e != UNBOUND:
-            return e
-        i = i + 1
-    return UNBOUND
-
-def P_hash_key(w: Int) -> Int:
-    if P_kind(w) > 4:
-        P_need_hash(w, "' as a dict key (unhashable type: '")
-    return P_hash(w)
-
-def P_hash_element(w: Int) -> Int:
-    if P_kind(w) > 4:
-        P_need_hash(w, "' as a set element (unhashable type: '")
-    return P_hash(w)
-
-def P_need_hash(w: Int, what: String) -> Int:
-    e: Int = P_unhashable(w)
-    if e != UNBOUND:
-        P_wrong(_fire_num_word("cannot use '"), w, _fire_num_word(what), e, _fire_num_word("')"))
-    return w
-
 def P_hash(w: Int) -> Int:
     k: Int = P_kind(w)
     if k == 0:
@@ -3587,16 +3064,6 @@ def P_hash(w: Int) -> Int:
         return k * 100 + P_get(w, 1)
     if k == 10:
         return P_get(w, 2) & 1152921504606846975
-    if k == 7 and P_find_special(w, 67) != UNBOUND:
-        if P_find_special(w, 67) == NONE:
-            return P_wrong(_fire_num_word("unhashable type: '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
-        n = P_by(w, 67, 0, 0, 0)
-        if not P_is_whole(P_kind(n)):
-            P_inexact("TypeError", _fire_num_word("__hash__ method should return an integer"))
-        n = P_num(n)
-        if n == -1:
-            return -2
-        return n
     if k == 5 or k == 30 or k == 31 or k == 36 or k == 38:
         return P_wrong(_fire_num_word("unhashable type: '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     return w - OBJECT
@@ -3813,7 +3280,7 @@ def P_set_put(s: Int, key: Int, h: Int) -> Int:
     return NONE
 
 def P_set_with(s: Int, key: Int) -> Int:
-    P_set_put(s, key, P_hash_element(key))
+    P_set_put(s, key, P_hash(key))
     return s
 
 def P_set_drop(s: Int, key: Int, h: Int) -> Bool:
@@ -3892,7 +3359,7 @@ def P_set_and(kind: Int, s: Int, v: Int) -> Int:
     it: Int = P_iter(v)
     e: Int = P_next(it)
     while e != STOP:
-        h: Int = P_hash_element(e)
+        h: Int = P_hash(e)
         if P_set_slot(s, e, h) >= 0:
             P_set_put(out, e, h)
         e = P_next(it)
@@ -3912,7 +3379,7 @@ def P_set_remove_all(s: Int, v: Int) -> Int:
     it: Int = P_iter(v)
     e: Int = P_next(it)
     while e != STOP:
-        P_set_drop(s, e, P_hash_element(e))
+        P_set_drop(s, e, P_hash(e))
         e = P_next(it)
     if P_get(s, 4) - P_get(s, 1) > P_get(s, 2) // 4:
         P_set_roomier(s)
@@ -3943,7 +3410,7 @@ def P_set_toggle(s: Int, v: Int) -> Int:
     it: Int = P_iter(v)
     e: Int = P_next(it)
     while e != STOP:
-        h: Int = P_hash_element(e)
+        h: Int = P_hash(e)
         if not P_set_drop(s, e, h):
             P_set_put(s, e, h)
         e = P_next(it)
@@ -3977,16 +3444,16 @@ def P_set_discard(s: Int, e: Int) -> Int:
 def P_hash_sought(e: Int) -> Int:
     if P_kind(e) == 31:
         return P_hash_frozen(e)
-    return P_hash_element(e)
+    return P_hash(e)
 
 def P_set_remove(s: Int, e: Int) -> Int:
     if not P_set_drop(s, e, P_hash_sought(e)):
-        P_no_key(e)
+        P_raise(_fire_num_word("KeyError"), P_show(e, 0))
     return NONE
 
 def P_set_pop(s: Int) -> Int:
     if P_get(s, 1) == 0:
-        P_no_key(P_say("pop from an empty set"))
+        P_error("KeyError", "'pop from an empty set'")
     t: Int = P_get(s, 3)
     mask: Int = P_get(s, 2)
     i: Int = P_get(s, 5) & mask
@@ -4159,7 +3626,7 @@ def P_dict_make_room(d: Int) -> Int:
     return d
 
 def P_dict_put(d: Int, key: Int, v: Int) -> Int:
-    h: Int = P_hash_key(key)
+    h: Int = P_hash(key)
     i: Int = P_dict_find(d, key, h)
     if i >= 0:
         P_store(P_get(d, 4), 3 * i + 2, v)
@@ -4169,7 +3636,7 @@ def P_dict_put(d: Int, key: Int, v: Int) -> Int:
     return P_dict_insert(d, key, h, v)
 
 def P_dict_seek(d: Int, key: Int, missing: Int) -> Int:
-    i: Int = P_dict_find(d, key, P_hash_key(key))
+    i: Int = P_dict_find(d, key, P_hash(key))
     if i < 0:
         return missing
     return P_load(P_get(d, 4), 3 * i + 2)
@@ -4191,13 +3658,13 @@ def P_dict_drop(d: Int, i: Int) -> Int:
     return v
 
 def P_no_key(key: Int) -> Int:
-    return P_throw_with(_fire_num_word("KeyError"), key, P_show(key, 0))
+    return P_raise(_fire_num_word("KeyError"), P_show(key, 0))
 
 def P_dict_get(d: Int, key: Int, missing: Int) -> Int:
     return P_dict_seek(d, key, missing)
 
 def P_dict_pop(d: Int, key: Int, missing: Int) -> Int:
-    i: Int = P_dict_find(d, key, P_hash_key(key))
+    i: Int = P_dict_find(d, key, P_hash(key))
     if i >= 0:
         return P_dict_drop(d, i)
     if missing == UNBOUND:
@@ -4207,7 +3674,7 @@ def P_dict_pop(d: Int, key: Int, missing: Int) -> Int:
 def P_dict_popitem(d: Int) -> Int:
     n: Int = P_get(d, 2) - 1
     if n < 0:
-        P_no_key(P_say("popitem(): dictionary is empty"))
+        P_error("KeyError", "'popitem(): dictionary is empty'")
     pair: Int = P_dict_entry(d, n, 38)
     P_dict_drop(d, n)
     return pair
@@ -4236,22 +3703,15 @@ def P_dict_take_in(d: Int, v: Int) -> Int:
         return d
     it: Int = P_iter(v)
     e: Int = P_next(it)
-    i = 0
     while e != STOP:
-        if P_kind(e) < 4 or P_kind(e) > 7 and P_kind(e) < 13:
-            P_error("TypeError", "object is not iterable")
-        e = P_as_seq(e)
-        if P_get(e, 1) != 2:
-            P_wrong_place("ValueError", "dictionary update sequence element #", i, " has length ", P_get(e, 1), "; 2 is required")
-        i = i + 1
-        pair: Int = P_get(e, 3)
+        pair: Int = P_unpack(e, 2)
         P_dict_put(d, P_load(pair, 0), P_load(pair, 1))
         e = P_next(it)
     return d
 
 def P_dict_splat(d: Int, v: Int) -> Int:
     if P_kind(v) != 30:
-        P_wrongly(_fire_num_word("'"), v, _fire_num_word("' object is not a mapping"), UNBOUND, _fire_num_word(""))
+        P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not a mapping"), UNBOUND, _fire_num_word(""))
     return P_dict_take_in(d, v)
 
 def P_dict_update(d: Int, n: Int, args: Int, names: Int) -> Int:
@@ -4305,12 +3765,12 @@ def P_keyword(d: Int, key: Int, v: Int) -> Int:
     if P_kind(key) != 4:
         P_error("TypeError", "keywords must be strings")
     if P_dict_seek(d, key, UNBOUND) != UNBOUND:
-        P_inexact("TypeError", _fire_num_word("a keyword argument was given twice"))
+        P_error("TypeError", "a keyword argument was given twice")
     return P_dict_put(d, key, v)
 
 def P_keywords_of(d: Int, v: Int) -> Int:
     if P_kind(v) != 30:
-        P_wrong(_fire_num_word("Value after ** must be a mapping, not "), v, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+        P_error("TypeError", "the argument after ** must be a mapping")
     it: Int = P_iter(v)
     e: Int = P_next(it)
     while e != STOP:
@@ -4400,11 +3860,11 @@ def P_hashed_len(v: Int) -> Int:
 def P_hashed_in(e: Int, v: Int) -> Bool:
     k: Int = P_kind(v)
     if k == 30:
-        return P_dict_find(v, e, P_hash_key(e)) >= 0
+        return P_dict_find(v, e, P_hash(e)) >= 0
     if k == 31 or k == 34:
         return P_set_slot(v, e, P_hash_sought(e)) >= 0
     if k == 36:
-        return P_dict_find(P_get(v, 1), e, P_hash_key(e)) >= 0
+        return P_dict_find(P_get(v, 1), e, P_hash(e)) >= 0
     x: Int = 0
     if k == 38:
         if P_kind(e) != 6 or P_get(e, 1) != 2:
@@ -4561,547 +4021,6 @@ def P_hashed_show(v: Int, depth: Int) -> Int:
 '''
 
 
-#: The methods an operation looks for in the class of its operands, by the
-#: number the runtime asks with: a binary operator, 16 more for the reflected
-#: one and 32 more for the one of an assignment.
-_OPERATORS = ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow",
-              "lshift", "rshift", "and", "or", "xor", "matmul")
-SPECIAL = {
-    **{f"__{r}{n}__": more + i for more, r in ((0, ""), (16, "r"), (32, "i"))
-       for i, n in enumerate(_OPERATORS)},
-    **{f"__{n}__": 48 + i for i, n in enumerate((
-        "lt", "le", "gt", "ge", "eq", "ne", "neg", "pos", "invert", "abs",
-        "len", "bool", "getitem", "setitem", "delitem", "contains", "iter",
-        "next", "call", "hash", "int", "float", "round", "reversed",
-        "format", "enter", "exit"))}}
-
-# What an operation does with an instance of a class that has methods for it.
-# `P_special_slot`, where a class keeps method number k, is the program's.
-_SPECIAL = r'''
-def P_find_special(o: Int, k: Int) -> Int:
-    if P_kind(o) != 7:
-        return UNBOUND
-    return P_find_special_in(P_get(o, 1), k)
-
-def P_find_special_in(c: Int, k: Int) -> Int:
-    slot: Int = P_special_slot(k)
-    if slot == 0 or c == 0:
-        return UNBOUND
-    return P_find_in_class(c, slot)
-
-def P_by(o: Int, k: Int, n: Int, x: Int, y: Int) -> Int:
-    f: Int = P_find_special(o, k)
-    if f == UNBOUND:
-        return UNBOUND
-    args: Int = P_block(n + 1)
-    P_store(args, 0, o)
-    if n > 0:
-        P_store(args, 1, x)
-    if n > 1:
-        P_store(args, 2, y)
-    if P_kind(f) == 9:
-        return P_enter(P_get(f, 1), f, n + 1, args, 0)
-    return P_call(P_bind(f, o, P_get(o, 1)), n, args + 8, 0)
-
-def P_class_or_none(o: Int) -> Int:
-    if P_kind(o) == 7:
-        return P_get(o, 1)
-    return 0
-
-def P_answered(r: Int) -> Bool:
-    return r != UNBOUND and r != NOT_IMPLEMENTED
-
-def P_goes_first(c: Int, d: Int, k: Int) -> Bool:
-    if c == 0 or d == 0 or c == d or not P_issubclass(d, c):
-        return False
-    return P_find_special_in(d, k) != UNBOUND
-
-def P_special_operator(op: Int, a: Int, b: Int) -> Int:
-    c: Int = P_class_or_none(a)
-    d: Int = P_class_or_none(b)
-    r: Int = UNBOUND
-    first: Bool = P_goes_first(c, d, 16 + op) and P_find_special_in(d, 16 + op) != P_find_special_in(c, 16 + op)
-    if first:
-        r = P_by(b, 16 + op, 1, a, 0)
-        if P_answered(r):
-            return r
-    r = P_by(a, op, 1, b, 0)
-    if P_answered(r):
-        return r
-    if c != d and not first:
-        r = P_by(b, 16 + op, 1, a, 0)
-        if P_answered(r):
-            return r
-    return UNBOUND
-
-def P_special_in_place(op: Int, a: Int, b: Int) -> Int:
-    r: Int = P_by(a, 32 + op, 1, b, 0)
-    if P_answered(r):
-        return r
-    return UNBOUND
-
-def P_compare_one(op: Int, a: Int, b: Int) -> Int:
-    if op == 5 and P_find_special(a, 53) == UNBOUND:
-        r: Int = P_by(a, 52, 1, b, 0)
-        if P_answered(r):
-            return P_not(r)
-        return UNBOUND
-    r = P_by(a, 48 + op, 1, b, 0)
-    if P_answered(r):
-        return r
-    return UNBOUND
-
-def P_special_compare(op: Int, a: Int, b: Int) -> Int:
-    back: Int = op
-    if op < 4:
-        back = op ^ 2
-    c: Int = P_class_or_none(a)
-    d: Int = P_class_or_none(b)
-    if c == 0 and d == 0:
-        return UNBOUND
-    r: Int = UNBOUND
-    first: Bool = P_goes_first(c, d, 48 + back) or op == 5 and P_goes_first(c, d, 52)
-    if first:
-        r = P_compare_one(back, b, a)
-        if r != UNBOUND:
-            return r
-    r = P_compare_one(op, a, b)
-    if r == UNBOUND and not first:
-        r = P_compare_one(back, b, a)
-    return r
-
-def P_special_len(v: Int) -> Int:
-    n: Int = P_by(v, 58, 0, 0, 0)
-    if n == UNBOUND:
-        return n
-    if P_index_of(n) < 0:
-        P_error("ValueError", "__len__() should return >= 0")
-    return P_int(P_num(n))
-
-def P_special_truth(v: Int) -> Bool:
-    r: Int = P_by(v, 59, 0, 0, 0)
-    if r != UNBOUND:
-        if P_kind(r) != 1:
-            P_wrong_result(v, _fire_num_word("__bool__"), "a bool", r)
-        return r == TRUE
-    r = P_special_len(v)
-    return r == UNBOUND or P_num(r) != 0
-
-def P_special_iter(v: Int) -> Int:
-    it: Int = P_by(v, 64, 0, 0, 0)
-    if it == UNBOUND:
-        if P_find_special(v, 60) != UNBOUND:
-            return P_iterator(20, v, 0, 0, 0)
-        return it
-    if P_kind(it) != 14 and P_find_special(it, 65) == UNBOUND:
-        P_wrong_result(v, _fire_num_word("__iter__"), "an iterator", it)
-    return it
-'''
-
-
-# The classes of exceptions the program does not make itself: `\\nclass base`.
-_EXCEPTION_BASES = {
-    c.__name__: c.__base__.__name__ for c in vars(builtins).values()
-    if isinstance(c, type) and issubclass(c, BaseException)
-    and not issubclass(c, BaseExceptionGroup)}
-EXCEPTIONS = frozenset(_EXCEPTION_BASES)
-
-# Exceptions as objects, for a program that raises, handles or names one.
-#
-# `P_state()` is the program's: a block of the handler an exception goes to,
-# the last exception thrown, the classes made so far, the root of them, and
-# the first handler ever made. A handler is the one around it, the one made
-# inside it before, and where to go on (`_setjmp`). A guarded block is a
-# function of the program, so that nothing the machine keeps in registers for
-# the function around it is lost on the way: `P_guarded` answers what the block
-# did, `UNBOUND` for an exception.
-_THROWN = r'''
-def P_guarded(id: Int, cells: Int) -> Int:
-    h: Int = P_new_handler(P_load(P_state(), 0))
-    if external_call["_setjmp", Int32](h + 16) != 0:
-        return UNBOUND
-    r: Int = P_run_block(id, cells)
-    P_store(P_state(), 0, P_load(P_load(P_state(), 0), 0))
-    return r
-
-def P_new_state() -> Int:
-    s: Int = P_block(6)
-    i: Int = 0
-    while i < 6:
-        P_store(s, i, 0)
-        i = i + 1
-    return s
-
-def P_new_handler(top: Int) -> Int:
-    held: Int = P_state()
-    at: Int = 4
-    if top != 0:
-        held = top
-        at = 1
-    h: Int = P_load(held, at)
-    if h == 0:
-        h = P_block(64)
-        P_store(h, 1, 0)
-        P_store(held, at, h)
-    P_store(h, 0, top)
-    P_store(P_state(), 0, h)
-    return h
-
-def P_run_block(id: Int, cells: Int) -> Int:
-    if id == -1:
-        return P_by(cells, 65, 0, 0, 0)
-    if id == -2:
-        return P_by(P_get(cells, 2), 60, 1, P_int(P_get(cells, 3)), 0)
-    return P_enter_block(id, cells)
-
-def P_generator_of(id: Int, cells: Int) -> Int:
-    return P_iterator(21, id, cells, 0, NONE)
-
-def P_gen_run(it: Int, sent: Int) -> Int:
-    at: Int = P_load(P_get(it, 3), 0)
-    if P_get(it, 4) == -2:
-        P_error("ValueError", "generator already executing")
-    P_store(at, 0, sent)
-    P_set(it, 4, -2)
-    r: Int = P_guarded(P_get(it, 2), P_get(it, 3))
-    P_set(it, 4, -1)
-    if r == YIELD:
-        P_set(it, 4, 1)
-    elif r == SKIP:
-        r = NONE
-    return r
-
-def P_gen_step(it: Int, sent: Int) -> Int:
-    P_set(it, 5, NONE)
-    if P_get(it, 4) == -1:
-        if sent == UNBOUND:
-            return P_throw(P_thrown())
-        return STOP
-    r: Int = P_gen_run(it, sent)
-    if r == YIELD:
-        return P_load(P_load(P_get(it, 3), 0), 0)
-    if r == UNBOUND:
-        r = P_thrown()
-        if P_is_a(r, "StopIteration"):
-            P_error("RuntimeError", "generator raised StopIteration")
-        return P_throw(r)
-    P_set(it, 5, r)
-    return STOP
-
-def P_is_generator(it: Int) -> Bool:
-    return P_kind(it) == 14 and P_get(it, 1) == 21
-
-def P_need_generator(it: Int, name: String) -> Int:
-    if not P_is_generator(it):
-        P_inexact("AttributeError", P_wrong_text(_fire_num_word("'"), it, _fire_num_word("' object has no attribute '"), UNBOUND, P_cat(_fire_num_word(name), _fire_num_word("'"))))
-    return it
-
-def P_gen_ended(it: Int, e: Int) -> Int:
-    if e != STOP:
-        return e
-    if P_get(it, 5) == NONE:
-        P_error("StopIteration", "")
-    return P_throw_with(_fire_num_word("StopIteration"), P_get(it, 5), 0)
-
-def P_gen_send(it: Int, v: Int) -> Int:
-    P_need_generator(it, "send")
-    if v != NONE and P_get(it, 4) == 0:
-        P_error("TypeError", "can't send non-None value to a just-started generator")
-    return P_gen_ended(it, P_gen_step(it, v))
-
-def P_gen_throw_in(it: Int, e: Int) -> Int:
-    if P_get(it, 4) == 0:
-        P_set(it, 4, -1)
-    P_store(P_state(), 1, e)
-    return P_gen_step(it, UNBOUND)
-
-def P_gen_throw(it: Int, e: Int) -> Int:
-    P_need_generator(it, "throw")
-    if P_kind(e) == 8 and P_is_exception_class(e):
-        e = P_call(e, 0, P_block(1), 0)
-    if not P_is_exception(e):
-        P_inexact("TypeError", _fire_num_word("exceptions must be classes or instances deriving from BaseException"))
-    return P_gen_ended(it, P_gen_throw_in(it, e))
-
-def P_gen_close(it: Int) -> Int:
-    P_need_generator(it, "close")
-    if P_get(it, 4) == 0:
-        P_set(it, 4, -1)
-    if P_get(it, 4) == -1:
-        return NONE
-    P_store(P_state(), 1, P_call(P_exception_class(_fire_num_word("GeneratorExit")), 0, P_block(1), 0))
-    r: Int = P_gen_run(it, UNBOUND)
-    if r == YIELD:
-        P_error("RuntimeError", "generator ignored GeneratorExit")
-    if r != UNBOUND:
-        return r
-    r = P_thrown()
-    if P_is_a(r, "GeneratorExit") or P_is_a(r, "StopIteration"):
-        return NONE
-    return P_throw(r)
-
-def P_delegate(it: Int, sent: Int) -> Int:
-    if sent == UNBOUND:
-        if not P_is_generator(it):
-            return P_throw(P_thrown())
-        if P_is_a(P_thrown(), "GeneratorExit"):
-            e: Int = P_thrown()
-            P_gen_close(it)
-            return P_throw(e)
-        return P_gen_throw_in(it, P_thrown())
-    if P_is_generator(it):
-        return P_gen_step(it, sent)
-    if sent != NONE:
-        P_need_generator(it, "send")
-    return P_next(it)
-
-def P_delegated(it: Int) -> Int:
-    if P_is_generator(it):
-        return P_get(it, 5)
-    if P_kind(it) == 7:
-        return P_error_attribute(P_thrown(), "value")
-    return NONE
-
-def P_suspended(by: Int) -> Int:
-    return P_store(P_state(), 5, P_load(P_state(), 5) + by)
-
-def P_finish() -> Int:
-    if P_load(P_state(), 5) != 0:
-        P_die("a generator that is left inside a `try` or `with` is closed when CPython frees it, which is not lowered on this path")
-    return 0
-
-def P_next_by(it: Int, which: Int, a: Int, b: Int) -> Int:
-    if which == 21:
-        return P_gen_step(it, NONE)
-    if which == 20 and b < 0:
-        return STOP
-    if which == 20:
-        which = -2
-    else:
-        which = -1
-    r: Int = P_guarded(which, it)
-    if r != UNBOUND:
-        if which == -2:
-            P_set(it, 3, b + 1)
-        return r
-    e: Int = P_thrown()
-    if P_is_a(e, "StopIteration") or which == -2 and P_is_a(e, "IndexError"):
-        if which == -2:
-            P_set(it, 3, -1)
-        return STOP
-    return P_throw(e)
-
-def P_thrown() -> Int:
-    return P_load(P_state(), 1)
-
-def P_throw(e: Int) -> Int:
-    s: Int = P_state()
-    h: Int = P_load(s, 0)
-    if h == 0:
-        return P_uncaught(e)
-    P_store(s, 1, e)
-    P_store(s, 0, P_load(h, 0))
-    external_call["_longjmp", Int](h + 16, 1)
-    return NONE
-
-def P_throw_with(name: Int, word: Int, shown: Int) -> Int:
-    o: Int = P_instance(P_exception_class(name))
-    if word == UNBOUND:
-        P_set(o, 6, P_seq(6, 1))
-    elif word == SKIP:
-        P_set(o, 2, shown)
-        P_set(o, 6, P_seq(6, 1))
-    else:
-        P_set(o, 6, P_push(P_seq(6, 1), word))
-    return P_throw(o)
-
-def P_raise_value(w: Int) -> Int:
-    if P_kind(w) == 8 and P_is_exception_class(w):
-        w = P_call(w, 0, P_block(1), 0)
-    if not P_is_exception(w):
-        P_error("TypeError", "exceptions must derive from BaseException")
-    return P_throw(w)
-
-def P_exception_class(name: Int) -> Int:
-    s: Int = P_state()
-    at: Int = P_load(s, 2)
-    while at != 0:
-        if P_same_text(P_get(P_load(at, 0), 1), name):
-            return P_load(at, 0)
-        at = P_load(at, 1)
-    row: Int = external_call["strstr", Int]({BASES}, P_cat(P_cat(_fire_num_word("\n"), name), _fire_num_word(" ")))
-    base: Int = 0
-    if row == 0:
-        P_die("an exception class that is not known on this path")
-    row = row + P_length(name) + 2
-    n: Int = external_call["strcspn", Int](row, "\n")
-    if n > 0:
-        base = P_exception_class(P_part(row, 0, n))
-    c: Int = P_class_named(name, base)
-    if base == 0:
-        P_store(s, 3, c)
-    at = P_store(P_block(2), 0, c)
-    P_store(at, 1, P_load(s, 2))
-    P_store(s, 2, at)
-    return c
-
-def P_is_builtin_class(c: Int) -> Bool:
-    at: Int = P_load(P_state(), 2)
-    while at != 0:
-        if P_load(at, 0) == c:
-            return True
-        at = P_load(at, 1)
-    return False
-
-def P_is_exception_class(c: Int) -> Bool:
-    while P_get(c, 2) != 0:
-        c = P_get(c, 2)
-    return c == P_load(P_state(), 3)
-
-def P_is_exception(o: Int) -> Bool:
-    return P_kind(o) == 7 and P_is_exception_class(P_get(o, 1))
-
-def P_is_a(e: Int, name: String) -> Bool:
-    return P_issubclass(P_get(e, 1), P_exception_class(_fire_num_word(name)))
-
-def P_handles(e: Int, t: Int) -> Bool:
-    i: Int = 0
-    found: Bool = False
-    if P_kind(t) == 6:
-        while i < P_get(t, 1):
-            if P_kind(P_item(t, i)) == 6:
-                P_handles(e, 0)
-            if P_handles(e, P_item(t, i)):
-                found = True
-            i = i + 1
-        return found
-    if P_kind(t) != 8 or not P_is_exception_class(t):
-        P_error("TypeError", "catching classes that do not inherit from BaseException is not allowed")
-    return P_issubclass(P_get(e, 1), t)
-
-def P_begin_error(o: Int, n: Int, args: Int, names: Int, init: Int) -> Bool:
-    if not P_is_exception(o):
-        return False
-    P_set(o, 6, P_rest(n, args, 0))
-    if names != 0 and init == UNBOUND:
-        P_die("a keyword argument of an exception is not lowered on this path")
-    if n > 1 and (P_is_a(o, "OSError") or P_is_a(o, "SyntaxError")) or P_is_a(o, "UnicodeEncodeError") or P_is_a(o, "UnicodeDecodeError") or P_is_a(o, "UnicodeTranslateError"):
-        P_die("the arguments of this exception are not lowered on this path")
-    return True
-
-def P_error_args(o: Int) -> Int:
-    if P_get(o, 2) != 0:
-        P_die(P_cat(_fire_num_word("the text of this exception is not CPython's on this path: "), P_get(o, 2)))
-    if P_kind(P_get(o, 6)) != 6:
-        P_die("`args` of an exception that are no tuple are not lowered on this path")
-    return P_get(o, 6)
-
-def P_error_text(o: Int) -> Int:
-    a: Int = P_error_args(o)
-    n: Int = P_get(a, 1)
-    if n == 0:
-        return _fire_num_word("")
-    if n == 1 and P_is_a(o, "KeyError"):
-        return P_show(P_item(a, 0), 0)
-    if n == 1:
-        return P_plain(P_item(a, 0))
-    return P_show(a, 0)
-
-def P_error_repr(o: Int) -> Int:
-    a: Int = P_error_args(o)
-    if P_get(a, 1) != 1:
-        return P_cat(P_type_name(o), P_show(a, 0))
-    return P_cat(P_cat(P_cat(P_type_name(o), _fire_num_word("(")), P_show(P_item(a, 0), 0)), _fire_num_word(")"))
-
-def P_among(name: String, names: String) -> Bool:
-    return external_call["strstr", Int](names, P_cat(P_cat(_fire_num_word(" "), _fire_num_word(name)), _fire_num_word(" "))) != 0
-
-def P_error_attribute(o: Int, name: String) -> Int:
-    if not P_is_exception(o):
-        return UNBOUND
-    if P_among(name, " args "):
-        return P_error_args(o)
-    a: Int = P_get(o, 6)
-    if P_among(name, " value ") and P_is_a(o, "StopIteration") or P_among(name, " code ") and P_is_a(o, "SystemExit"):
-        a = P_error_args(o)
-        if P_get(a, 1) == 0:
-            return NONE
-        if P_get(a, 1) == 1 or P_among(name, " value "):
-            return P_item(a, 0)
-        return a
-    if P_among(name, " with_traceback add_note ") or P_among(name, " name obj msg path name_from ") and (P_is_a(o, "NameError") or P_is_a(o, "AttributeError") or P_is_a(o, "ImportError")) or P_among(name, " errno strerror filename filename2 characters_written ") and P_is_a(o, "OSError") or P_among(name, " msg filename lineno offset text end_lineno end_offset print_file_and_line ") and P_is_a(o, "SyntaxError"):
-        P_die("this attribute of an exception is not lowered on this path")
-    return UNBOUND
-
-def P_error_method(o: Int, slot: Int, n: Int, args: Int, names: Int) -> Int:
-    k: Int = P_kind(o)
-    me: Int = o
-    c: Int = 0
-    args = args + 8
-    if k == 7:
-        c = P_get(o, 1)
-    elif k == 18:
-        me = P_get(o, 2)
-        c = P_get(P_get(o, 1), 2)
-    elif k == 8 and n > 0:
-        me = P_load(args, 0)
-        c = o
-        n = n - 1
-        args = args + 8
-    if c == 0 or not P_is_exception(me) or P_find_in_class(c, slot) != UNBOUND:
-        return UNBOUND
-    if names != 0:
-        P_die("a keyword argument of an exception is not lowered on this path")
-    if slot == 5:
-        P_set(me, 2, 0)
-        P_set(me, 6, P_rest(n, args, 0))
-        return NONE
-    if slot == 4:
-        return P_lit(P_error_text(me))
-    return P_lit(P_error_repr(me))
-
-def P_uncaught(e: Int) -> Int:
-    P_finish()
-    a: Int = 0
-    if P_is_a(e, "SystemExit"):
-        a = P_error_attribute(e, "code")
-        if a == NONE:
-            exit(0)
-        if P_is_whole(P_kind(a)):
-            exit(P_num(a) & 255)
-        P_die(P_plain(a))
-    name: Int = P_type_name(e)
-    if P_get(e, 2) != 0:
-        return P_die_of(name, P_get(e, 2))
-    a = P_plain(e)
-    if P_is_a(e, "KeyboardInterrupt"):
-        external_call["fflush", Int32](0)
-        external_call["raise", Int32](2)
-    return P_die_of(name, a)
-
-def P_enter_context(m: Int) -> Int:
-    if P_find_special(m, 74) == UNBOUND:
-        return P_wrong(_fire_num_word("'"), m, _fire_num_word("' object does not support the context manager protocol (missed __exit__ method)"), UNBOUND, _fire_num_word(""))
-    if P_find_special(m, 73) == UNBOUND:
-        return P_wrong(_fire_num_word("'"), m, _fire_num_word("' object does not support the context manager protocol (missed __enter__ method)"), UNBOUND, _fire_num_word(""))
-    return P_by(m, 73, 0, 0, 0)
-
-def P_leave_context(m: Int, e: Int) -> Int:
-    args: Int = P_block(4)
-    P_store(args, 0, m)
-    P_store(args, 1, e)
-    P_store(args, 2, e)
-    P_store(args, 3, e)
-    if e != NONE:
-        P_store(args, 1, P_get(e, 1))
-        P_store(args, 3, P_new(21, 1))
-    f: Int = P_find_special(m, 74)
-    if P_kind(f) == 9:
-        return P_enter(P_get(f, 1), f, 4, args, 0)
-    return P_call(P_bind(f, m, P_get(m, 1)), 3, args + 8, 0)
-'''
-
-
 def _spelled(text: str) -> str:
     text = re.sub(r"\bP_", PREFIX, text)
     return re.sub(r"\b(%s)\b" % "|".join(_WORDS),
@@ -5121,13 +4040,9 @@ def _functions(source: str) -> dict:
             if part.startswith("def ")}
 
 
-_HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
-    _HASHED, _SPECIAL, _THROWN.replace("{BASES}", '"%s\\n"' % "".join(
-        f"\\n{name} {base if base != 'object' else ''}"
-        for name, base in _EXCEPTION_BASES.items()))))
+_HASHED_TEXTS = _functions(_HASHED)
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
-                       + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS,
-          **_SPECIAL_TEXTS, **_THROWN_TEXTS}
+                       + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS}
 NAMES = frozenset(_TEXTS)
 #: What the functions of the other sections call for a dict or a set. A program
 #: that makes neither has these instead, and none of the rest.
@@ -5140,34 +4055,13 @@ _NOT_HASHED = {
     if name.startswith(PREFIX + "hashed_")}
 
 
-#: And what they call for an instance, where no class has such a method.
-_NOT_SPECIAL = {
-    name: re.sub(r":\n.*", ":\n    return %s\n" % (
-        "True" if "-> Bool:" in text else str(UNBOUND)), text, count=1,
-        flags=re.S)
-    for name, text in _SPECIAL_TEXTS.items()}
-
-
-#: And what they call for exceptions, in a program that has none of its own.
-_NOT_THROWN = {
-    name: re.sub(r":\n.*", ":\n    return %s\n" % (
-        PREFIX + "die_of(name, shown)" if name.endswith("throw_with")
-        else "False" if "-> Bool:" in text else str(UNBOUND)), text, count=1,
-        flags=re.S)
-    for name, text in _THROWN_TEXTS.items()}
-
-
 def source_of(text: str) -> tuple:
     """`(the text of every function here that the program `text` reaches, the
     `formal/number_words.py` ones both reach)`."""
     held, numbers, todo = {}, set(), [text]
     texts = _TEXTS
     if not _HASHED_TEXTS.keys() & set(re.findall(r"\b_fire_\w+", text)):
-        texts = {**texts, **_NOT_HASHED}
-    if PREFIX + "special_slot(" not in text:
-        texts = {**texts, **_NOT_SPECIAL}
-    if PREFIX + "state() ->" not in text:
-        texts = {**texts, **_NOT_THROWN}
+        texts = {**_TEXTS, **_NOT_HASHED}
     while todo:
         for name in re.findall(r"\b_fire_\w+", todo.pop()):
             if name in texts and name not in held:

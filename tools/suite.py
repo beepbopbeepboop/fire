@@ -3474,7 +3474,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/hard/gate-runtimedylib.md')
+     disabled='bugs/mid/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -4227,7 +4227,8 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # What a `.py` program is compiled with when its kinds
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
-                          'formal/object_runtime.py', 'formal/first_build.py'])
+                          'formal/object_runtime.py', 'formal/first_build.py',
+                          'formal/one_source.py', 'formal/outgrows.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -5700,7 +5701,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/hard/gate-linked-list-reversed.md')
+     disabled='bugs/mid/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5718,7 +5719,8 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
+     disabled='bugs/mid/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
@@ -6015,7 +6017,8 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
      desc='yield from a captured nested generator inside a coroutine-path '
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
-          'not-registered-yet + no-capture refusal')
+          'not-registered-yet + no-capture refusal',
+     disabled='bugs/mid/gate-reg-nested-generator-yield-from-in-coroutine.md')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',

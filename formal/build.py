@@ -49,7 +49,9 @@ from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
 from formal import operators as OPS
 from formal import paths as PATHS
+from formal import one_source as OS
 from formal import optional_cells as OC
+from formal import outgrows as OG
 from formal import python_objects as PO
 from formal import uncompiled as UC
 from formal import kept_blocks as KB
@@ -2598,6 +2600,7 @@ def _with_compile_lock(fn):
 
 
 @_with_compile_lock
+@OS.retrying_as_one
 @PO.retrying_with_objects
 @OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
@@ -20539,6 +20542,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      _import_module_bindings(stmts), extra_module_functions,
                      extra_structs)
     TD.spell_defaults(whole)
+    OG.gives_way(stmts, whole)
     TD.bring_texts_in(whole)
     for _ in range(8):               # each may give the other something to do
         spelled = SO.write(stmts, whole)
@@ -24205,7 +24209,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1264 entry points, 624 of them word-shaped,
+    §3.1 for the word-shaped surface (1261 entry points, 623 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

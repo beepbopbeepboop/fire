@@ -114,14 +114,17 @@ def _kinds(unit, types) -> set:
     return out
 
 
+def _several(kinds) -> bool:
+    """Whether one word cannot tell these apart. `formal/number_words.py` has
+    a word for an integer or a float."""
+    return len(kinds) > 1 and kinds != _NUMBERS
+
+
 class _Reasons:
     """The places of a program where a word is read as one kind of several."""
 
     def __init__(self, stmts):
         self.stmts, self.unit = stmts, _Kinds(stmts)
-        #: Whether `formal/true_division.py` rewrites the program, and an
-        #: integer or a float is then in a word that says which.
-        self.told = TD._converts(self.unit, stmts)
         #: What each container holds: its elements, and the keys of a dict.
         self.boxes = {k: (b.elem, b.key) for k, b in dict.items(
             self.unit.boxes)}
@@ -132,10 +135,6 @@ class _Reasons:
         self.inner = {a[1] for sides in self.boxes.values()
                       for held in sides for a in held
                       if isinstance(a, tuple) and a[0] == "box"}
-
-    def several(self, kinds) -> bool:
-        """Whether one word cannot tell these apart."""
-        return len(kinds) > 1 and not (self.told and kinds == _NUMBERS)
 
     def loses_kind(self, key) -> bool:
         """Whether the first build does not know what `key` holds: a variable
@@ -148,7 +147,7 @@ class _Reasons:
         return _kinds(self.unit, self.unit.of(node))
 
     def found(self) -> bool:
-        return any(self.several(_kinds(self.unit, types))
+        return any(_several(_kinds(self.unit, types))
                    for held in (self.unit.vars, self.unit.types)
                    for types in dict.values(held)) \
             or any(_kinds(self.unit, types) >= _NUMBERS

@@ -4,12 +4,15 @@
 that carry their kind, over the runtime in `formal/object_runtime.py`. What it
 does not lower leaves the first refusal standing (`_Declined`), or stops the
 running program by name. Largest first, with the programs of
-`tools/pydiff_corpus` that need it (2026-12-23):
+`tools/pydiff_corpus` that need it (2026-12-22):
 
 | missing | programs |
 |---|---|
-| integers past 64 bits (stop when they are made) | 8 |
-| text outside ASCII | 6 |
+| integers past 64 bits (stop when they are made) | 9 |
+| `try`, `raise` of a class of the program, `with` | 11 |
+| methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
+| generators (`yield`) | 6 |
+| text outside ASCII | 5 |
 | bytes, `**` to a builtin, keywords after a `**` argument, `import sys` | 4 |
 
 ## Wrong answers that remain
@@ -28,15 +31,17 @@ imports. Closing a gap above closes this for the programs that need it.
   function of the runtime already asks for the kinds of its operands, and the
   typed `+ - *` it uses for two small ones stop on overflow; they have to ask
   before (`P_add`, `P_sub`, `P_mul`, `P_int_pow`, `P_lshift`, `P_neg`).
-- **What an exception still lacks.** The texts that are not known to be
-  CPython's (`P_inexact`) stop a program that asks for one; so do keyword
-  arguments, `errno` and the like, `add_note` and `__cause__`. A recursion too
-  deep crashes as before, so a handler of `RecursionError` is refused, and the
-  typed operations' own stop on an overflow cannot be caught.
-- **A generator left inside a `try` or `with`.** CPython closes it when the last
-  reference goes; nothing here counts references, so such a program stops at
-  its end and says so (`P_finish`). A `yield` after an operand it may change is
-  refused (`_Lift`), and so is a generator expression with two `for`s.
+- **`try`.** `P_raise` and the typed path's own stops end the process. The
+  choice to make first: `_setjmp` from generated code, which needs every
+  variable of a function with a handler kept in a cell because the registers
+  come back old, or a pending exception tested after each call.
+- **Operators of a class.** `_OWN_SLOTS` gives `__repr__`, `__str__` and
+  `__init__` fixed places in a class; the others need the same, and the
+  runtime's `P_no_operator`, `P_equal`, `P_less`, `P_len`, `P_at`, `P_truth` and
+  `P_iter` then ask an instance's class.
+- **Generators.** A function that keeps its place: its variables in a block,
+  its body a switch on where it stopped. `P_generator` is the iterator that
+  would call it. The same block holds the state of a `try`.
 - **Text outside ASCII.** A string is a C string of bytes. `len`, an index, a
   slice, `ord`, padding and `upper` have to count characters.
 

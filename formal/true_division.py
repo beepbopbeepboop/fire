@@ -338,6 +338,8 @@ class _Unit:
                 scope.names.add(node.name)
                 self.structs[node.name] = node
                 inner = _Scope(node, scope)
+                self._declare([m.param_defaults
+                               for m in M.struct_methods(node)], scope, None)
                 for m in M.struct_methods(node):
                     self._function(m, scope, node)
                     self.methods.setdefault(m.name, []).append(id(m))

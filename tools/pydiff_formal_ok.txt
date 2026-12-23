@@ -20,10 +20,7 @@ arm64 classes/18_inheritance_mixed_list.py
 arm64 classes/19_super_init.py
 arm64 classes/20_override_return_str.py
 arm64 classes/21_str_and_repr.py
-arm64 classes/22_eq_comparison.py
-arm64 classes/23_len_method.py
 arm64 classes/24_contains_method.py
-arm64 classes/25_getitem_method.py
 arm64 classes/26_isinstance_hierarchy.py
 arm64 classes/27_vector_add_new_object.py
 arm64 classes/28_helper_functions_objects.py
@@ -31,9 +28,6 @@ arm64 classes/29_no_shared_state.py
 arm64 classes/30_sum_field_over_list.py
 arm64 classes/31_setter_methods_validation.py
 arm64 classes/32_builder_chaining.py
-arm64 classes/33_bool_truthiness.py
-arm64 classes/34_lt_sorting_objects.py
-arm64 classes/35_add_sub_operators.py
 arm64 classes/36_class_level_counter.py
 arm64 classes/37_identity_vs_equality.py
 arm64 classes/38_method_returns_none_and_list.py
@@ -93,12 +87,6 @@ arm64 flow/09_for_else.py
 arm64 flow/10_nested_break.py
 arm64 flow/11_range_step_countdown.py
 arm64 flow/12_early_return_loop.py
-arm64 flow/13_try_except_builtin.py
-arm64 flow/14_try_else_finally.py
-arm64 flow/15_try_finally_order.py
-arm64 flow/16_nested_try.py
-arm64 flow/17_custom_exception.py
-arm64 flow/18_exception_propagation.py
 arm64 flow/21_bit_ops.py
 arm64 flow/22_float_round_format.py
 arm64 flow/23_mixed_int_float.py
@@ -137,16 +125,11 @@ arm64 funcs/15_sort_named_function_key.py
 arm64 funcs/16_map_lambda_list.py
 arm64 funcs/17_filter_lambda_list.py
 arm64 funcs/18_min_max_key.py
-arm64 funcs/19_gen_loop_yield.py
-arm64 funcs/20_gen_list_and_next.py
-arm64 funcs/21_gen_two_yields_return.py
-arm64 funcs/22_gen_with_args.py
 arm64 funcs/23_genexpr_sum_any_all.py
 arm64 funcs/24_genexpr_join_max.py
 arm64 funcs/25_varargs_counts.py
 arm64 funcs/27_normal_plus_varargs.py
 arm64 funcs/28_star_double_star_unpack.py
-arm64 funcs/29_keyword_only_params.py
 arm64 funcs/30_dispatch_dict_by_string.py
 arm64 funcs/31_function_passed_applied_twice.py
 arm64 funcs/32_recursion_accumulator.py
@@ -163,7 +146,6 @@ arm64 funcs/43_kwargs_statement_default_view.py
 arm64 min/big_int.py
 arm64 min/bool_call_values.py
 arm64 min/bool_print.py
-arm64 min/class_dunder.py
 arm64 min/float_arith.py
 arm64 min/fs_align.py
 arm64 min/fs_divmod.py
@@ -200,7 +182,6 @@ arm64 min/str_strip_chars.py
 arm64 min/str_sumstart.py
 arm64 min/str_zfill.py
 arm64 min/true_division_truncates.py
-arm64 min/try_except.py
 arm64 min/type_name.py
 arm64 min/type_name_static.py
 arm64 min/varargs.py
@@ -211,7 +192,6 @@ arm64 params/04_default_bool_flags.py
 arm64 params/05_empty_list_made_inside.py
 arm64 params/06_mutable_default_shared.py
 arm64 params/07_kwargs_order.py
-arm64 params/08_keyword_only_args.py
 arm64 params/09_empty_vs_full_list.py
 arm64 params/10_none_or_value_arg.py
 arm64 params/11_return_int_or_none.py
@@ -244,7 +224,6 @@ arm64 params/37_immutable_arg_rebind.py
 arm64 params/38_mutual_recursion.py
 arm64 params/39_sorted_copy_vs_inplace.py
 arm64 params/40_dispatch_table_of_defs.py
-arm64 params/41_mutable_default_beside_module_global.py
 arm64 params/42_keyword_only_registers.py
 arm64 strings/01_fstring_ints.py
 arm64 strings/02_fstring_floats.py
@@ -300,10 +279,7 @@ x86_64 classes/18_inheritance_mixed_list.py
 x86_64 classes/19_super_init.py
 x86_64 classes/20_override_return_str.py
 x86_64 classes/21_str_and_repr.py
-x86_64 classes/22_eq_comparison.py
-x86_64 classes/23_len_method.py
 x86_64 classes/24_contains_method.py
-x86_64 classes/25_getitem_method.py
 x86_64 classes/26_isinstance_hierarchy.py
 x86_64 classes/27_vector_add_new_object.py
 x86_64 classes/28_helper_functions_objects.py
@@ -311,9 +287,6 @@ x86_64 classes/29_no_shared_state.py
 x86_64 classes/30_sum_field_over_list.py
 x86_64 classes/31_setter_methods_validation.py
 x86_64 classes/32_builder_chaining.py
-x86_64 classes/33_bool_truthiness.py
-x86_64 classes/34_lt_sorting_objects.py
-x86_64 classes/35_add_sub_operators.py
 x86_64 classes/36_class_level_counter.py
 x86_64 classes/37_identity_vs_equality.py
 x86_64 classes/38_method_returns_none_and_list.py
@@ -373,12 +346,6 @@ x86_64 flow/09_for_else.py
 x86_64 flow/10_nested_break.py
 x86_64 flow/11_range_step_countdown.py
 x86_64 flow/12_early_return_loop.py
-x86_64 flow/13_try_except_builtin.py
-x86_64 flow/14_try_else_finally.py
-x86_64 flow/15_try_finally_order.py
-x86_64 flow/16_nested_try.py
-x86_64 flow/17_custom_exception.py
-x86_64 flow/18_exception_propagation.py
 x86_64 flow/21_bit_ops.py
 x86_64 flow/22_float_round_format.py
 x86_64 flow/23_mixed_int_float.py
@@ -417,16 +384,11 @@ x86_64 funcs/15_sort_named_function_key.py
 x86_64 funcs/16_map_lambda_list.py
 x86_64 funcs/17_filter_lambda_list.py
 x86_64 funcs/18_min_max_key.py
-x86_64 funcs/19_gen_loop_yield.py
-x86_64 funcs/20_gen_list_and_next.py
-x86_64 funcs/21_gen_two_yields_return.py
-x86_64 funcs/22_gen_with_args.py
 x86_64 funcs/23_genexpr_sum_any_all.py
 x86_64 funcs/24_genexpr_join_max.py
 x86_64 funcs/25_varargs_counts.py
 x86_64 funcs/27_normal_plus_varargs.py
 x86_64 funcs/28_star_double_star_unpack.py
-x86_64 funcs/29_keyword_only_params.py
 x86_64 funcs/30_dispatch_dict_by_string.py
 x86_64 funcs/31_function_passed_applied_twice.py
 x86_64 funcs/32_recursion_accumulator.py
@@ -443,7 +405,6 @@ x86_64 funcs/43_kwargs_statement_default_view.py
 x86_64 min/big_int.py
 x86_64 min/bool_call_values.py
 x86_64 min/bool_print.py
-x86_64 min/class_dunder.py
 x86_64 min/float_arith.py
 x86_64 min/fs_align.py
 x86_64 min/fs_divmod.py
@@ -480,7 +441,6 @@ x86_64 min/str_strip_chars.py
 x86_64 min/str_sumstart.py
 x86_64 min/str_zfill.py
 x86_64 min/true_division_truncates.py
-x86_64 min/try_except.py
 x86_64 min/type_name.py
 x86_64 min/type_name_static.py
 x86_64 min/varargs.py
@@ -491,7 +451,6 @@ x86_64 params/04_default_bool_flags.py
 x86_64 params/05_empty_list_made_inside.py
 x86_64 params/06_mutable_default_shared.py
 x86_64 params/07_kwargs_order.py
-x86_64 params/08_keyword_only_args.py
 x86_64 params/09_empty_vs_full_list.py
 x86_64 params/10_none_or_value_arg.py
 x86_64 params/11_return_int_or_none.py
@@ -524,7 +483,6 @@ x86_64 params/37_immutable_arg_rebind.py
 x86_64 params/38_mutual_recursion.py
 x86_64 params/39_sorted_copy_vs_inplace.py
 x86_64 params/40_dispatch_table_of_defs.py
-x86_64 params/41_mutable_default_beside_module_global.py
 x86_64 params/42_keyword_only_registers.py
 x86_64 strings/01_fstring_ints.py
 x86_64 strings/02_fstring_floats.py
