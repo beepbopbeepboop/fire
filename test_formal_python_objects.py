@@ -779,6 +779,242 @@ xs[-2] = 5
 print(xs)
 '''
 
+# The methods of a class that an operation calls.
+OPERATORS = r'''
+class V:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+    def __repr__(self):
+        return f"V({self.x}, {self.y})"
+    def __add__(self, o):
+        if not isinstance(o, V):
+            return NotImplemented
+        return V(self.x + o.x, self.y + o.y)
+    def __sub__(self, o):
+        return V(self.x - o.x, self.y - o.y)
+    def __mul__(self, k):
+        if isinstance(k, V):
+            return self.x * k.x + self.y * k.y
+        return V(self.x * k, self.y * k)
+    def __rmul__(self, k):
+        return V(k * self.x, k * self.y)
+    def __radd__(self, o):
+        return self if o == 0 else NotImplemented
+    def __truediv__(self, k):
+        return V(self.x / k, self.y / k)
+    def __floordiv__(self, k):
+        return V(self.x // k, self.y // k)
+    def __mod__(self, k):
+        return V(self.x % k, self.y % k)
+    def __pow__(self, k):
+        return self.x ** k + self.y ** k
+    def __matmul__(self, o):
+        return ("mat", self.x, o)
+    def __and__(self, o):
+        return "and"
+    def __ror__(self, o):
+        return ("ror", o)
+    def __xor__(self, o):
+        return "xor"
+    def __lshift__(self, o):
+        return ("<<", o)
+    def __rshift__(self, o):
+        return (">>", o)
+    def __neg__(self):
+        return V(-self.x, -self.y)
+    def __pos__(self):
+        return self
+    def __invert__(self):
+        return V(self.y, self.x)
+    def __abs__(self):
+        return (self.x ** 2 + self.y ** 2) ** 0.5
+    def __eq__(self, o):
+        return isinstance(o, V) and self.x == o.x and self.y == o.y
+    def __hash__(self):
+        return hash((self.x, self.y))
+    def __bool__(self):
+        return bool(self.x or self.y)
+    def __iter__(self):
+        return iter((self.x, self.y))
+    def __len__(self):
+        return 2
+    def __getitem__(self, i):
+        return (self.x, self.y)[i]
+    def __call__(self, *a, k=1, **kw):
+        return (self.x, a, k, kw)
+    def __contains__(self, v):
+        return v == self.x or v == self.y
+    def __int__(self):
+        return self.x
+    def __float__(self):
+        return self.x + 0.5
+    def __round__(self, n=None):
+        return ("round", n)
+    def __format__(self, spec):
+        return f"<{spec}|{self.x}>"
+    def __reversed__(self):
+        return iter([self.y, self.x])
+a = V(3, 4)
+b = V(1, 2)
+print(a + b, a - b, a * 2, 2 * a, a * b, a / 2, a // 2, a % 2, a ** 2, a @ 7, a & 1, 5 | a, a ^ b, a << 1, a >> 2)
+print(-a, +a, ~a, abs(a), a == b, a == V(3, 4), a != b, a != V(3, 4), a == 3, 3 != a)
+print(bool(V(0, 0)), not a, "yes" if b else "no", len(a), a[0], a[-1], a[0:1], a[::-1], 4 in a, 9 in a, 9 not in a)
+print(a(), a(1, 2), a(5, k=2, z=3), a(*[1, 2], **{"q": 1}), int(a), float(a), round(a), round(a, 2))
+print(f"{a:>5}", f"{a}", format(a, "x"), str(a), list(reversed(a)), list(a), [*a], sum([a, b]), sum([a, b], V(1, 1)))
+x, y = a
+print(x, y, {a: 1}[V(3, 4)], len({a, b, V(1, 2)}), a in [b, V(3, 4)], [b, a].index(V(3, 4)), callable(a), dict([a]))
+a += b
+print(a)
+a *= 3
+print(a, sorted([3, 1], key=lambda v: -v))
+def f(v):
+    if v:
+        return "t"
+    return "f"
+print(f(a), f(V(0, 0)), f([]), f(1))
+print(a.__add__(b), a.__len__(), a.__eq__(b), V.__mul__(a, 2))
+class M:
+    def __init__(self):
+        self.d = {}
+        self.log = []
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            return ("slice", k.start, k.stop, k.step, [0, 1, 2, 3, 4][k], k)
+        if isinstance(k, tuple):
+            return len(k)
+        return self.d[k]
+    def __setitem__(self, k, v):
+        self.d[str(k)] = v
+    def __delitem__(self, k):
+        del self.d[k]
+    def __iadd__(self, o):
+        self.log.append(o)
+        return self
+    def __len__(self):
+        return len(self.d)
+m = M()
+m["a"] = 1
+m["b"] = 5
+m["b"] += 2
+m[1:3] = "s"
+n = m
+m += 4
+m += "x"
+print(m.d, m.log, m is n, m["b"], m[1:3], m[::2], m[1, 2], len(m), bool(M()), bool(m))
+del m["a"]
+print(m.d)
+class O:
+    def __init__(self, n):
+        self.n = n
+    def __lt__(self, o):
+        return self.n < o.n
+    def __le__(self, o):
+        return self.n <= o.n
+    def __repr__(self):
+        return f"O{self.n}"
+class P(O):
+    def __gt__(self, o):
+        return "P.gt"
+    def __eq__(self, o):
+        return "eq"
+    def __ne__(self, o):
+        return []
+print(sorted([O(3), O(1), O(2)]), min(O(3), O(1)), max([O(3), O(1)]), O(1) < O(2), O(1) > O(2), O(1) >= O(2))
+print(O(1) < P(2), P(1) > O(3), P(1) == 1, P(1) != 1, 1 == P(1), O(1) == P(1), O(1) == O(1), P(1) in [2], O(1) < O(2) < O(3))
+if P(1) != 1:
+    print("truthy")
+else:
+    print("falsy")
+i = 0
+while O(i) < O(3):
+    i += 1
+print(i, NotImplemented, range(3, 9, 2).stop, slice(3), slice(1, 2) == slice(1, 2), "hello"[slice(1, 3)])
+class R:
+    def __radd__(self, o):
+        return ("radd", o)
+    def __rsub__(self, o):
+        return ("rsub", o)
+print(1 + R(), "a" + R(), [1] + R(), 2.5 - R(), None + R())
+z = [1]
+z += R()
+print(z)
+'''
+OPERATORS_INHERITED = r'''
+class E:
+    def __init__(self, v):
+        self.v = v
+    def __eq__(self, o):
+        return self.v == o.v
+class S(E):
+    def __str__(self):
+        return "S" + str(self.v)
+    def __format__(self, s):
+        return s + "!"
+print(E(1) == E(1), E(1) != E(1), [E(1)] == [E(1)], E(2) in [E(1), E(2)], (E(1), 2) == (E(1), 2), S(1) == E(1))
+print(f"{S(2)} {S(2):a} {S(2)!s} {S(2)!s:>4}", "{} {:q}".format(S(3), S(3)), "%s" % S(4))
+class Stack:
+    def __init__(self, *items):
+        self._items = list(items)
+    def __len__(self):
+        return len(self._items)
+    def __iter__(self):
+        return iter(self._items)
+    def __contains__(self, x):
+        return x in self._items
+    def __getitem__(self, i):
+        return self._items[i]
+    def __bool__(self):
+        return len(self._items) > 0
+s = Stack(1, 2, 3)
+print(len(s), list(s), 2 in s, s[-1], s[0:2], sum(s), max(s), [x * 2 for x in s], sorted(s, reverse=True), tuple(s), set(s), any(s))
+for i, x in enumerate(s):
+    print(i, x)
+print(list(zip(s, "abc")), dict(zip("ab", s)), " ".join(map(str, s)))
+while not Stack():
+    print("empty")
+    break
+class Card:
+    order = "23456789TJQKA"
+    def __init__(self, r):
+        self.r = r
+    def __lt__(self, o):
+        return Card.order.index(self.r) < Card.order.index(o.r)
+    def __gt__(self, o):
+        return o < self
+    def __hash__(self):
+        return ord(self.r)
+    def __eq__(self, o):
+        if isinstance(o, str):
+            return self.r == o
+        return self.r == o.r
+    def __repr__(self):
+        return self.r
+cs = [Card(c) for c in "K3AT2"]
+print(sorted(cs), max(cs), min(cs), sorted(cs, reverse=True), {Card("3"): 1}[Card("3")], Card("4") == "4", len({Card("5"), Card("5")}))
+class Poly:
+    def __init__(self, *c):
+        self.c = c
+    def __call__(self, x):
+        t = 0
+        for k in self.c:
+            t = t * x + k
+        return t
+p = Poly(1, 2, 3)
+print(p(2), p(0.5), list(map(p, [0, 1])), sorted([3, 1, 2], key=Poly(-1, 0)))
+class Base:
+    def __add__(self, o):
+        return "base"
+    def __len__(self):
+        return 3
+class Derived(Base):
+    def __add__(self, o):
+        return "derived+" + super().__add__(o)
+    def __radd__(self, o):
+        return "r"
+print(Derived() + 1, Base() + Derived(), 1 + Derived(), len(Derived()), Derived() + Derived())
+'''
+
 # One place, values of several kinds: the first build has one word for them,
 # and took `"a" + "b"` for a sum of numbers.
 MIXED = [
@@ -968,7 +1204,8 @@ names = "a b".split()
 print(names, fact(5))
 """
 
-PROGRAMS = [("powers", POWERS), ("small_integers", SMALL), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
+PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
+            ("operators", OPERATORS), ("operators_inherited", OPERATORS_INHERITED), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
 
@@ -1020,10 +1257,29 @@ print(sorted([first()]))
 
 # Built by neither, and the reason given is the typed path's own.
 BUILT_WITHOUT = {"try", "big_literal"}      # by the typed path, on x86_64
+# The same, of a method an operation calls.
+METHOD_STOPS = [
+    "class A:\n    def __len__(self): return -1\nlen(A())",
+    "class A:\n    def __len__(self): return 'a'\nlen(A())",
+    "class A:\n    def __bool__(self): return 1\nif A(): print([1])",
+    "class A:\n    def __eq__(self, o): return True\n{A(): 1}",
+    "class A:\n    def __hash__(self): return 'a'\n{A()}",
+    "class A:\n    def __add__(self, o): return NotImplemented\nA() + 1",
+    "class A:\n    def __add__(self, o): return 1\n1 + A()",
+    "class A:\n    def __lt__(self, o): return 1\nA() <= A()",
+    "class A:\n    def __iter__(self): return [1]\nfor x in A(): pass",
+    "class A:\n    def __add__(self, o): return 1\nfor x in A(): pass",
+    "class A:\n    def __int__(self): return 'a'\nint(A())",
+    "class A:\n    def __str__(self): return 1\nstr(A())",
+    "class A:\n    def __getitem__(self, i): return [1][i]\nA()[3]",
+    "class A:\n    def __len__(self): return 1\nA()[0]",
+    "class A:\n    def __len__(self): return 1\nA()()",
+    "if NotImplemented: pass",
+]
+
 REFUSED = [
-    ("hash", "print(hash(1), sorted([2, 1]))\n"),
-    ("operator_method", "class A:\n    def __add__(self, o):\n"
-     "        return 'sum'\nprint(A() + A(), sorted([2, 1]))\n"),
+    ("get_attribute", "class A:\n    def __getattr__(self, n):\n"
+     "        return 'sum'\nprint(A().b, sorted([2, 1]))\n"),
     ("generator", "def g():\n    yield 1\nprint(list(g()), [2, 1])\n"),
     ("try", "try:\n    print([1])\nexcept ValueError:\n    print(2)\n"),
     ("not_ascii", "print(sorted(['\u00e9', 'a']))\n"),
@@ -1188,6 +1444,11 @@ def main():
         body = STOP.replace("print(%s)", s.replace("\n", "\n    "))
         cases.append((f"statement_{i}", lambda d, i=i, b=body:
                       against_cpython(f"statement_{i}", b, d, stops=True)))
+    for i, body in enumerate(METHOD_STOPS):
+        cases.append((f"method_stop_{i}", lambda d, i=i, b=body:
+                      against_cpython(f"method_stop_{i}",
+                                      "print([1, 'a'])\n" + b + "\n", d,
+                                      stops=True)))
     cases.append(("too_early", lambda d: against_cpython(
         "too_early", TOO_EARLY, d, stops=True)))
     cases += [("refused_" + n, lambda d, n=n, s=s: refused(n, s, d))

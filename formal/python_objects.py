@@ -22,8 +22,7 @@ without proofs, that imports nothing and does something at its top level.
 Whatever this module does not compile (`_Declined`) leaves the first refusal as
 the answer; with proofs asked for, that refusal stands as well.
 
-Not compiled here, and so still refused: a class with operator,
-truth or container methods, a class that extends anything but a class of the
+Not compiled here, and so still refused: a class that extends anything but a class of the
 file, `try`, `with`, generators, imports, text outside ASCII.
 
 The output is source text in the dialect both backends compile. A Python
@@ -48,8 +47,11 @@ from formal import object_runtime as R
 P = R.PREFIX
 _BINARY = {"+": "add", "-": "sub", "*": "mul", "/": "truediv",
            "//": "floordiv", "%": "mod", "**": "pow", "<<": "lshift",
-           ">>": "rshift"}
+           ">>": "rshift", "@": "matmul"}
 _BITS = {"&": 0, "|": 1, "^": 2}
+_NAMES_OF_BITS = {"&": "and", "|": "or", "^": "xor"}
+#: What `slice` and `range` objects keep, by the word they keep it in.
+_PARTS = {"start": 1, "stop": 2, "step": 3}
 _ORDER = {"<": 0, "<=": 1, ">": 2, ">=": 3}
 #: What the code around an operation does itself with two small integers, whose
 #: words are `R.ZERO` + n: `+ - *` leave a word outside the small ones for the
@@ -247,6 +249,12 @@ class _Program:
         self.enter: list = []
         self.module = _Scope(None, None)
         self.classes = {s.name: s for s in stmts if isinstance(s, F.StructDef)}
+        #: The methods of these classes an operation calls (`R.SPECIAL`).
+        self.special = {m.name for c in self.classes.values()
+                        for m in c.methods if m.name in R.SPECIAL
+                        and not getattr(m, "_synthesized", False)}
+        if "__eq__" in self.special:
+            self.special.add("__hash__")
         self._declare(stmts, self.module)
         self._resolve(stmts, self.module)
         self.globals = {n: i for i, n in enumerate(self.module.names)}
@@ -565,13 +573,19 @@ class _Program:
         if not spec:
             word = self.expr(node, scope)
             return _call("show", word, 0) if conv == "r" \
-                else _call("plain", word)
+                else self._unformatted(word, conv)
         word, given = self.operands(
             [node, spec], scope, lambda x, s: self._composed(x, s)
             if isinstance(x, list) else self.expr(x, s))
         if conv:
             word = _call("repr" if conv == "r" else "str", word)
         return _call("formatted", word, _call("text", given))
+
+    def _unformatted(self, word, conv=None) -> str:
+        """The address of the text of a field with no format of its own."""
+        if "__format__" in self.special and not conv:
+            return _call("formatted", word, f'{NW.PREFIX}word("")')
+        return _call("plain", word)
 
     def _pieces(self, node) -> list:
         """`[text | (expression, conversion, pieces of its spec)]`, once for
@@ -632,6 +646,8 @@ class _Program:
         return self._read(node.name, scope)
 
     def _builtin_value(self, name) -> str:
+        if name == "NotImplemented":
+            return _const(R.NOT_IMPLEMENTED)
         if name == "__name__":
             return _call("say", _quoted("__main__"))
         if name in _KIND_OF_TYPE:
@@ -646,6 +662,9 @@ class _Program:
         if node.op in ("and", "or"):
             return self._short_circuit(node, scope)
         if node.op in _COMPARE:
+            if self._own_answer(node.op):
+                return self._answer(node.op, *self.operands(
+                    [node.left, node.right], scope))
             return _call("bool", self.cond(node, scope))
         a, b = self.operands([node.left, node.right], scope)
         return self._operate(node.op, a, b)
@@ -686,11 +705,22 @@ class _Program:
                 fn.add(f"    {t} = " + _INLINE[op].format(
                     a=a, m=self._counted(a), n=self._counted(b)))
                 fn.add(f"if {t} < {R.SMALLEST} or {t} > {R.LARGEST}:")
-                fn.add(f"    {t} = {self._called(op, a, b, onto)}")
+                with self._indented():
+                    fn.add(f"{t} = {self._called(op, a, b, onto)}")
                 return t
         return self._called(op, a, b, onto)
 
     def _called(self, op, a, b, onto=False) -> str:
+        name = _BINARY.get(op) or _NAMES_OF_BITS.get(op)
+        if onto and f"__i{name}__" in self.special:
+            t = self.fn.temp(_call("special_in_place", R.SPECIAL[
+                f"__{name}__"], *self._kept([a, b])))
+            self.fn.add(f"if {t} == {_const(R.UNBOUND)}:")
+            self.fn.add(f"    {t} = {self._applied(op, a, b, True)}")
+            return t
+        return self._applied(op, a, b, onto)
+
+    def _applied(self, op, a, b, onto) -> str:
         if op in _BITS:
             return _call("bits_to" if onto else "bits", _BITS[op], a, b)
         if op not in _BINARY:
@@ -709,6 +739,17 @@ class _Program:
     def _indented(self):
         return _Indented(self.fn)
 
+    def _own_answer(self, op) -> bool:
+        """Whether a class may answer the comparison `op` with any value."""
+        names = {"==": "eq", "!=": "eq ne", "<": "lt gt", ">": "lt gt",
+                 "<=": "le ge", ">=": "le ge"}.get(op, "")
+        return any(f"__{n}__" in self.special for n in names.split())
+
+    def _answer(self, op, a, b) -> str:
+        """The word of a comparison that `_own_answer` says yes to."""
+        return _call("less", a, b, _ORDER[op]) if op in _ORDER else _call(
+            "equal_word" if op == "==" else "unequal_word", a, b)
+
     def _compare(self, op, a, b) -> str:
         """A comparison as a condition."""
         if op in _ORDER or op in ("==", "!="):
@@ -725,6 +766,8 @@ class _Program:
         return self._asked(op, a, b)
 
     def _asked(self, op, a, b) -> str:
+        if op == "!=" and "__ne__" in self.special:
+            return _call("truth", self._answer(op, a, b))
         if op in _ORDER:
             return _call("truth", _call("less", a, b, _ORDER[op]))
         name = {"==": "equal", "!=": "equal", "is": "same", "is not": "same",
@@ -747,13 +790,16 @@ class _Program:
         if not _atom(b):
             a = a if _atom(a) else self.fn.temp(a)
             b = self.fn.temp(b)
-        t = self.fn.temp(_call("bool", self._compare(node.ops[0], a, b)))
+        def said(op, a, b):
+            return self._answer(op, a, b) if self._own_answer(op) \
+                else _call("bool", self._compare(op, a, b))
+        t = self.fn.temp(said(node.ops[0], a, b))
         depth = self.fn.depth
         for op, operand in zip(node.ops[1:], node.operands[2:]):
-            self.fn.add(f"if {t} == {R.TRUE}:")
+            self.fn.add(f"if {_call('truth', t)}:")
             self.fn.depth += 1
             c = self.fn.temp(self.expr(operand, scope))
-            self.fn.add(f"{t} = {_call('bool', self._compare(op, b, c))}")
+            self.fn.add(f"{t} = {said(op, b, c)}")
             b = c
         self.fn.depth = depth
         return t
@@ -871,7 +917,7 @@ class _Program:
                 and not name.endswith("__"):
             name = f"_{s.owner.name.lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
-                and name not in _OWN_SLOTS:
+                and name not in _OWN_SLOTS and name not in self.special:
             raise _Declined(f"the attribute {name}")
         return self.slots.setdefault(name, _FIRST_SLOT + len(self.slots))
 
@@ -889,6 +935,11 @@ class _Program:
                                scope, _const(R.UNBOUND))
 
     def _attribute(self, obj, name, scope, missing) -> str:
+        if name in _PARTS:
+            return _call("part_attribute", obj, self._slot(name, scope),
+                         _quoted(name), missing, _PARTS[name])
+        if name in R.SPECIAL:
+            raise _Declined(f"{name} as a value")
         # A builtin type may have this one: `x.append` kept as a value.
         having = sum(1 << k for kinds, *_ in _METHODS.get(name, ())
                      for k in kinds)
@@ -1174,6 +1225,10 @@ class _Program:
                                                    _quoted(name))]
             out.append("        return " + _call(
                 callee, "o", *(f"a{i}" for i in range(len(params)))))
+        if name in R.SPECIAL:
+            out += [f"    if not {_call('has_method', 'o', slot)}:",
+                    "        " + _call("die", _quoted(
+                        f"this {name} is not lowered on this path"))]
         out.append("    return " + (_call(
             "call_attribute", "o", slot, _quoted(name), "n", "args", "names")
             if not name.startswith("format") else
@@ -1305,7 +1360,7 @@ class _Program:
                 if conv:
                     w = _call("repr" if conv == "r" else "str", w)
                 code = _call("puts", code, _call("formatted", w, compose(
-                    spec, depth + 1)) if spec else _call("plain", w))
+                    spec, depth + 1)) if spec else self._unformatted(w, conv))
             return _call("built", code)
         return _call("lit", compose(text, 0))
 
@@ -1668,8 +1723,13 @@ class _Program:
             raise _Declined("a class of this shape")
         for m in st.methods:
             if m.name.startswith("__") and m.name.endswith("__") \
-                    and m.name not in _OWN_SLOTS:
+                    and m.name not in (*_OWN_SLOTS, *R.SPECIAL):
                 raise _Declined(f"the method {m.name}")
+        for f in st.fields:
+            name = f.name if isinstance(f, F.VarDecl) else getattr(
+                getattr(f, "target", None), "name", "")
+            if name.startswith("__") and name.endswith("__"):
+                raise _Declined(f"the class variable {name}")
 
     def _StructDef(self, s, scope):
         bases = [str(b) for b in s.bases if str(b) != "object"]
@@ -1702,6 +1762,9 @@ class _Program:
                     raise _Declined("a method decorator")
                 code = _call("wrap", kind, code)
             self.fn.add(_call("set", c, self._slot(m.name, own), code))
+        if "__eq__" in own.names and "__hash__" not in own.names:
+            self.fn.add(_call("set", c, self._slot("__hash__", own),
+                              _const(R.NONE)))
         self._write(s.name, c, scope)
 
     def _reads(self, node, names) -> bool:
@@ -1730,10 +1793,21 @@ class _Program:
                *(self._method_text(code, *held, hashed)
                  for code, held in self.methods.items()),
                f"def {P}slots() -> Int:\n    return {len(self.slots)}\n",
+               *self._special_slots(),
                self._enter("enter", "f: Int, ", self.enter),
                self._enter("enter_builtin", "", self._builtin_arms()),
                self._enter("enter_type", "", self._type_arms())]
         return "\n".join(out)
+
+    def _special_slots(self) -> list:
+        """The function that says where a class keeps each of them."""
+        if not self.special:
+            return []
+        return [f"def {P}special_slot(k: Int) -> Int:\n" + "".join(
+            f"    if k == {R.SPECIAL[n]}:\n        return "
+            f"{self._slot(n, self.module)}\n"
+            for n in sorted(self.special, key=R.SPECIAL.get))
+            + "    return 0\n"]
 
     @staticmethod
     def _enter(name, more, arms) -> str:
@@ -2007,9 +2081,17 @@ def _with_first(name, first):
         else _call(name, first, args[0])
 
 
+def _slice(args, kwargs):
+    if kwargs or not 1 <= len(args) <= 3:
+        return None
+    args = [_NONE, *args] if len(args) == 1 else args
+    return _call("slice_object", *args, *([_NONE] * (3 - len(args))))
+
+
 _ZERO = _const(NW.small_word(0))
 #: `{builtin: (words, {keyword: word}) -> its text, or None}`.
 _BUILTINS = {
+    "slice": _slice, "hash": _fixed("hash_word", 1),
     "len": _fixed("len", 1), "abs": _fixed("abs", 1),
     "repr": _fixed("repr", 1), "chr": _fixed("chr", 1),
     "ord": _fixed("ord", 1), "type": _fixed("type", 1),

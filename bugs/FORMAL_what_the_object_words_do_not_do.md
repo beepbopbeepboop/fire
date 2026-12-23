@@ -10,7 +10,6 @@ running program by name. Largest first, with the programs of
 |---|---|
 | integers past 64 bits (stop when they are made) | 9 |
 | `try`, `raise` of a class of the program, `with` | 11 |
-| methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
 | generators (`yield`) | 6 |
 | text outside ASCII | 5 |
 | bytes, `**` to a builtin, keywords after a `**` argument, `import sys` | 4 |
@@ -35,10 +34,6 @@ imports. Closing a gap above closes this for the programs that need it.
   choice to make first: `_setjmp` from generated code, which needs every
   variable of a function with a handler kept in a cell because the registers
   come back old, or a pending exception tested after each call.
-- **Operators of a class.** `_OWN_SLOTS` gives `__repr__`, `__str__` and
-  `__init__` fixed places in a class; the others need the same, and the
-  runtime's `P_no_operator`, `P_equal`, `P_less`, `P_len`, `P_at`, `P_truth` and
-  `P_iter` then ask an instance's class.
 - **Generators.** A function that keeps its place: its variables in a block,
   its body a switch on where it stopped. `P_generator` is the iterator that
   would call it. The same block holds the state of a `try`.
