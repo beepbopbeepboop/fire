@@ -137,6 +137,35 @@ def truth_method(struct_def, structs_by_name: dict):
             or dunder_owner(struct_def, "__len__", structs_by_name))
 
 
+#: What Python makes of the answer of these, whatever the method says.
+_ANSWERS = {"__str__": "str", "__repr__": "str", "__bool__": "bool",
+            "__contains__": "bool"}
+
+
+def answer_kind(method) -> str | None:
+    """The type name of what `method` answers: declared, fixed by its name, or
+    `bool` when all it returns are tests."""
+    if method.return_type is not None:
+        return annotation_base_name(method.return_type)
+    if method.name in _ANSWERS:
+        return _ANSWERS[method.name]
+
+    def tests(node) -> bool:
+        if isinstance(node, F.BinaryOp) and node.op in ("and", "or"):
+            return tests(node.left) and tests(node.right)
+        return isinstance(node, (F.BoolLiteral, F.CompareChain)) \
+            or isinstance(node, F.UnaryOp) and node.op == "not" \
+            or isinstance(node, F.BinaryOp) and (
+                node.op in COMPARE_DUNDERS
+                or node.op in ("in", "not in", "is", "is not")) \
+            or isinstance(node, F.CallExpr) and isinstance(
+                node.func, F.IdentExpr) and node.func.name in (
+                "bool", "isinstance")
+    returns = [n.value for n in iter_nodes(method.body)
+               if isinstance(n, F.ReturnStmt)]
+    return "bool" if returns and all(map(tests, returns)) else None
+
+
 _COMPARED = {"==": int.__eq__, "!=": int.__ne__, "<": int.__lt__,
              "<=": int.__le__, ">": int.__gt__, ">=": int.__ge__}
 

@@ -48,6 +48,7 @@ from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
 from formal import operators as OPS
+from formal import paths as PATHS
 from formal import optional_cells as OC
 from formal import uncompiled as UC
 from formal import true_division as TD
@@ -2193,6 +2194,19 @@ def _imported_structs(source_path: str, stmts: list, arch: str,
     return out
 
 
+def _unit_structs(stmts: list, extra_structs) -> list:
+    """The structs a unit's statements declare, then the ones it imports."""
+    return [*(s for s in stmts if isinstance(s, F.StructDef)),
+            *(extra_structs or ())]
+
+
+def _compared_by_field(stmts: list, extra_structs) -> set:
+    """The dataclasses and named tuples, whose comparisons are generated."""
+    structs = _unit_structs(stmts, extra_structs)
+    return {*DC.dataclass_classes(stmts, structs),
+            *DC.namedtuple_classes(structs)} if structs else set()
+
+
 def _import_aliases(stmts: list) -> dict:
     """`{local name: (module as spelled, defining name)}` for this file's imports.
 
@@ -2734,16 +2748,23 @@ def compile_formal(source_path: str, output: str = None,
     # which had only the same-image spelling until now. Gated on Mach-O for the
     # same reason `_imported_structs` is: a target with no module concept has
     # nothing to import and nothing to bind.
-    if fmt_wants_macho(arch):
+    def imported_definitions():
+        if not fmt_wants_macho(arch):
+            return {}, {}
         from formal.imports import (imported_function_defs,
                                     imported_module_function_defs)
-        imported_functions = imported_function_defs(source_path, stmts,
-                                                    project_root=source_path)
-        imported_module_functions = imported_module_function_defs(
-            source_path, stmts, project_root=source_path)
-    else:
-        imported_functions = {}
-        imported_module_functions = {}
+        return (imported_function_defs(source_path, stmts,
+                                       project_root=source_path),
+                imported_module_function_defs(source_path, stmts,
+                                              project_root=source_path))
+
+    # A copy of an imported function made for this file's structs is this
+    # file's own from here on, and can import more.
+    PATHS.settle(stmts, _unit_structs(stmts, imported_structs), source_path,
+                 *imported_definitions(),
+                 _compared_by_field(stmts, imported_structs),
+                 reload=imported_definitions)
+    imported_functions, imported_module_functions = imported_definitions()
     # …and the source's own GENERIC TEMPLATE bodies leave the statement list
     # here, after `_imported_structs` has APPENDED the instantiated ones. The
     # order is the whole content: an instantiated body is a top-level statement
@@ -3682,6 +3703,9 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     # the body is lowered here like any other function and the library carries a
     # `__init_offsets` section (Mach-O) or `.init_array` (ELF) entry pointing at
     # it.
+    PATHS.settle(stmts, _unit_structs(stmts, extra_structs), source_path,
+                 skip_compare=_compared_by_field(stmts, extra_structs),
+                 library=True)
     functions, structs, symbols, slots = _prepare_functions(
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
         source_path=source_path,
@@ -4247,7 +4271,12 @@ def _argument_is_frame_address(arg, hs, frame_calls) -> bool:
     whose two `A___eq__` call sites hand argument 0 a holder and a
     frame-returning call, with the message asserting the call was "something
     that is not a frame address" — a sentence about a call that returns one.
+
+    A receiver whose struct `formal/operators.py` or `formal/paths.py` settled
+    says so itself: an element of a list is a frame no holder table lists.
     """
+    if hasattr(arg, "frame_of"):
+        return True
     if isinstance(arg, F.IdentExpr):
         return arg.name in hs
     return id(arg) in frame_calls
@@ -4429,6 +4458,9 @@ def _argument_frames(site_fn, arg, holders, hstruct, structs_by_name,
     8k` is one layout, and reading another struct's word through it is the wrong
     answer rather than a failure.
     """
+    settled = getattr(arg, "frame_of", None)
+    if settled is not None:              # `_argument_is_frame_address` says who
+        return ([settled], f"a {settled} frame")
     if isinstance(arg, F.IdentExpr):
         if arg.name not in (holders.get(_fn_key(site_fn)) or ()):
             return ([], _describe_value(arg))
@@ -20368,12 +20400,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # are all in place for the one inference the rewrite is made from.
     # An operation on a struct is its method's, and has to be that call first: a
     # `/` between two objects is no division of numbers.
-    _declared = [s for s in stmts if isinstance(s, F.StructDef)]
-    OPS.lower(stmts, [*_declared, *(extra_structs or ())], source_path,
+    OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
               extra_functions, extra_module_functions,
-              {*DC.dataclass_classes(stmts, [*_declared, *(extra_structs or ())]),
-               *DC.namedtuple_classes([*_declared, *(extra_structs or ())])}
-              if _declared or extra_structs else (), as_dylib)
+              _compared_by_field(stmts, extra_structs), as_dylib)
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)

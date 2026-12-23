@@ -88,6 +88,7 @@ class Unit:
     def __init__(self, structs_by_name, functions, python, foreign=None,
                  modules=None, skip_compare=(), local=()):
         self.local = frozenset(local)
+        self.stored: dict = {}          # name -> [(scope, value put in it)]
         self.structs = structs_by_name
         self.python = python
         self.foreign = foreign or {}
@@ -99,6 +100,7 @@ class Unit:
         self.calls: dict = {}           # function -> [(scope, call)] seen here
         self.library = False            # and others may call it
         self._trials: dict = {}
+        self.homes = lambda fn: {}      # the functions beside an imported one
         self._framed: dict = {}
         self._natural: dict = {}
         self._asked: set = set()
@@ -173,11 +175,14 @@ class Unit:
         found = self.functions.get(name)
         return found[0] if isinstance(found, tuple) else found
 
-    def answers(self, fn, param, held) -> bool:
+    def answers(self, fn, param, held, through=False) -> bool:
         """Whether an operation in `fn` on its undeclared `param` is a method's
-        when it is given a value of `held`: `fn` is compiled without knowing."""
-        key = id(fn), param, tuple(s.name for s in held.structs)
+        when it is given a value of `held`: `fn` is compiled without knowing.
+        `through` also asks the functions `fn` hands it on to."""
+        key = (id(fn), param, tuple(s.name for s in held.structs), held.none,
+               through)
         if key not in self._trials:
+            self._trials[key] = False        # a call of itself adds nothing
             counts = []
             for how in (None, held):
                 body = copy.deepcopy(fn.body)
@@ -185,10 +190,39 @@ class Unit:
                 scope._bound[param] = [how]
                 trial = Rewriter(scope, lifted=False)
                 trial.trial = True
+                trial.through = self.siblings(fn) if through else None
                 trial.body(body)
                 counts.append(trial.moved)
             self._trials[key] = counts[0] != counts[1]
         return self._trials[key]
+
+    def siblings(self, fn) -> dict:
+        """The functions the body of `fn` calls by name."""
+        return self.functions if self.functions.get(fn.name) is fn \
+            else self.homes(fn)
+
+    def given_structs(self, node, scope, through=False, named=None):
+        """`(function, index, name, argument, type)` for each undeclared
+        parameter the call `node` gives a struct whose methods answer there."""
+        func = node.func
+        if isinstance(func, F.IdentExpr):
+            fn = named.get(func.name) if named is not None else (
+                self.functions.get(func.name) or self.foreign.get(func.name))
+        elif isinstance(func, F.MemberExpr) and isinstance(
+                func.obj, F.IdentExpr) and named is None:
+            fn = (self.modules.get(func.obj.name) or {}).get(func.member)
+        else:
+            return
+        fn = fn[0] if isinstance(fn, tuple) else fn
+        if not isinstance(fn, F.FunctionDef):
+            return
+        for index, (name, ann) in enumerate(M.function_param_shape(fn).fixed):
+            if ann is not None:
+                continue
+            arg = _argument(node, index, fn)
+            held = None if arg is None else scope.of(arg)
+            if isinstance(held, Obj) and self.answers(fn, name, held, through):
+                yield fn, index, name, arg, held
 
     def returned(self, fn, owner=None):
         """The type `fn` returns: declared, or what its returns agree on."""
@@ -274,6 +308,9 @@ class Scope:
                 held = ("handed", self.fn.name, index)
                 if name in defaults:
                     self._add(name, defaults[name])
+            stated = getattr(self.fn, "holds_exactly", {}).get(name)
+            if stated is not None:
+                held = self.unit.obj(stated, exact=True)
             self._add(name, held)
         for name in (shape.vararg, shape.kwarg):
             if name:
@@ -324,9 +361,16 @@ class Scope:
                 self._add(node.name, None)
             elif isinstance(node, (F.ComptimeVarStmt, F.ComptimeForStmt)):
                 self._bind_target(node.target, None)
+            name, value = stored_item(node)
+            if name is not None:
+                self.unit.stored.setdefault(name, []).append((self, value))
 
-    def binds(self, name) -> bool:
-        return name in self._bound
+    def home(self, name):
+        """The scope whose name `name` is here, or None."""
+        scope = self
+        while scope is not None and name not in scope._bound:
+            scope = scope.parent
+        return scope
 
     def bound_anywhere(self, name) -> bool:
         """A module's own `def` or class is what its name means."""
@@ -350,6 +394,10 @@ class Scope:
             out = _join(out, self._held(how))
             if out is None:
                 break
+        if isinstance(out, Items):
+            for scope, value in self.unit.stored.get(name, ()):
+                if scope.home(name) is self:
+                    out = _join(out, Items(scope.of(value)))
         self._reading.discard(name)
         if not self._reading:
             self._types[name] = out
@@ -366,10 +414,12 @@ class Scope:
                 BOTTOM if held is BOTTOM else None)
         if isinstance(how, F.AugAssignStmt):
             left, right = self.of(how.target), self.of(how.value)
-            if isinstance(left, Obj) and _method(
-                    self.unit, left, f"__i{M.BINARY_DUNDERS.get(how.op.rstrip('='))}__"):
-                return left
-            return self._operation(how.op.rstrip("="), left, right)
+            op, out = how.op.rstrip("="), BOTTOM
+            for one in _each(left):
+                out = _join(out, one if isinstance(one, Obj) and _method(
+                    self.unit, one, f"__i{M.BINARY_DUNDERS.get(op)}__")
+                    else self._operation(op, one, right))
+            return out
         return self.of(how)
 
     def _operation(self, op, left, right):
@@ -380,8 +430,13 @@ class Scope:
         if not isinstance(left, Obj) and not isinstance(right, Obj):
             return WORD if left is right is WORD else None
         found = decide(self.unit, op, left, right)
-        return self.unit.returned(found[1], found[0]) \
-            if isinstance(found, tuple) else None
+        if not isinstance(found, str):
+            return self.unit.returned(found[1], found[0]) if found else None
+        out = BOTTOM                         # each by its own method
+        for a in _each(left):
+            for b in _each(right):
+                out = _join(out, self._operation(op, a, b))
+        return out
 
     def of(self, node):
         """The type of an expression, None when nothing says."""
@@ -486,6 +541,26 @@ class Held(Scope):
                    isinstance(known, Obj) and known.exact)
 
 
+def stored_item(node):
+    """`(list, value)` when `node` puts `value` into the list a name holds."""
+    if isinstance(node, F.AssignStmt) and isinstance(
+            node.target, F.SubscriptExpr) and isinstance(
+            node.target.obj, F.IdentExpr):
+        return node.target.obj.name, node.value
+    if isinstance(node, F.CallExpr) and isinstance(node.func, F.MemberExpr) \
+            and isinstance(node.func.obj, F.IdentExpr) and (
+                node.func.member, len(node.args)) in (("append", 1),
+                                                      ("insert", 2)):
+        return node.func.obj.name, node.args[-1]
+    return None, None
+
+
+def _each(held) -> list:
+    """The types `held` is one of."""
+    return [Obj((st,), False, held.exact) for st in held.structs] \
+        if isinstance(held, Obj) else [held]
+
+
 def _method(unit, held, name):
     """`(owner, method)` of the one method `name` a value of `held` has."""
     if not isinstance(held, Obj) or not name:
@@ -548,7 +623,8 @@ class Rewriter:
         self.scope, self.unit = scope, scope.unit
         self.lifted, self.final = lifted, final
         self.moved = 0
-        self.trial = False
+        # `through`: the functions a trial's calls name, when it asks them too.
+        self.trial, self.through = False, None
 
     # ── making calls ──
 
@@ -561,6 +637,10 @@ class Rewriter:
                 f"declares several `{method.name}`, and a call of a method on "
                 f"this path does not choose between them")
         self.moved += 1
+        held = None if self.lifted else self.scope.of(receiver)
+        if isinstance(held, Obj) and not held.none \
+                and len(held.structs) == 1 and self.unit.framed(held.structs[0]):
+            receiver.frame_of = held.structs[0].name
         if self.lifted:
             return F.CallExpr(F.IdentExpr(M.method_function_name(
                 owner.name, method.name)), [receiver, *args], [])
@@ -599,6 +679,10 @@ class Rewriter:
         node = self.expr(node)
         held = self.scope.of(node)
         if not isinstance(held, Obj):
+            return node
+        if isinstance(node, F.TernaryExpr) and len(held.structs) > 1:
+            node.then_val = self.truth(node.then_val)
+            node.else_val = self.truth(node.else_val)
             return node
         try:
             out = self._truth_of(node, held)
@@ -781,8 +865,9 @@ class Rewriter:
                                 why=found)
         owner, method, reflected, negate = found
         if self.trial and not self.unit.framed(owner) \
-                and M.is_word_operation(owner, method, op):
-            return node
+                and M.is_word_operation(owner, method, op) \
+                and not (compares and self.through is not None):
+            return node                  # but a comparison answers a `bool`
         held = right if reflected else left
         if self.overridden(held, method.name):
             return self._derived(node, held, method.name)
@@ -796,7 +881,8 @@ class Rewriter:
     def _flag(self, call, owner, method):
         """The answer of another unit's method, saying that it is a `Bool` or a
         string: nothing at the call does."""
-        kind = M.annotation_base_name(method.return_type)
+        kind = M.answer_kind(method) if self.unit.python \
+            else M.annotation_base_name(method.return_type)
         if owner.name not in self.unit.local:
             if kind in ("Bool", "bool"):
                 return F.BinaryOp("!=", call, F.IntLiteral(0))
@@ -871,32 +957,17 @@ class Rewriter:
     def _handed(self, node):
         """Refuse a struct given to a function compiled without its type whose
         operations on it are the struct's methods."""
-        func, unit = node.func, self.unit
-        if isinstance(func, F.IdentExpr):
-            fn = unit.functions.get(func.name) or unit.foreign.get(func.name)
-        elif isinstance(func, F.MemberExpr) and isinstance(
-                func.obj, F.IdentExpr):
-            fn = (unit.modules.get(func.obj.name) or {}).get(func.member)
-        else:
-            return
-        fn = fn[0] if isinstance(fn, tuple) else fn
-        if not isinstance(fn, F.FunctionDef):
-            return
-        for index, (name, ann) in enumerate(M.function_param_shape(fn).fixed):
-            if ann is not None:
-                continue
-            arg = _argument(node, index, fn)
-            held = None if arg is None else self.scope.of(arg)
-            if isinstance(held, Obj) and unit.answers(fn, name, held):
-                self.refused(arg, [held], (), why=f"`{fn.name}` is compiled "
-                             f"without knowing the type of its parameter "
-                             f"`{name}`, and an operation it does on it is a "
-                             f"method of `{held.structs[0].name}`; declare the "
-                             f"parameter's type")
+        for fn, _index, name, arg, held in self.unit.given_structs(
+                node, self.scope, self.through is not None, self.through):
+            self.refused(arg, [held], (), why=f"`{fn.name}` is compiled "
+                         f"without knowing the type of its parameter "
+                         f"`{name}`, and an operation it does on it is a "
+                         f"method of `{held.structs[0].name}`; declare the "
+                         f"parameter's type")
 
     def _builtin(self, node):
         func = node.func
-        if self.final and self.unit.python:
+        if self.unit.python and (self.final or self.through is not None):
             self._handed(node)
         if not isinstance(func, F.IdentExpr) or node.kwargs and \
                 func.name != "print" or self.scope.bound_anywhere(func.name) \
@@ -1100,14 +1171,15 @@ def _has_operators(structs) -> bool:
     return any(not M.is_native_struct(st) for st in structs)
 
 
-def lower(stmts, structs, source_path=None, foreign=None, modules=None,
-          skip_compare=(), library=False) -> None:
-    """Rewrite the operations in a unit's statements, in place."""
+def unit_of(stmts, structs, source_path=None, foreign=None, modules=None,
+            skip_compare=(), library=False):
+    """`(Unit, [Scope])` of a source's own statements, or None when it has no
+    struct whose operations are methods."""
     structs_by_name: dict = {}
     for st in structs:
         structs_by_name.setdefault(st.name, st)
     if not _has_operators(structs_by_name.values()):
-        return
+        return None
     functions = {s.name: s for s in stmts if isinstance(s, F.FunctionDef)}
     unit = Unit(structs_by_name, functions,
                 str(source_path or "").endswith(".py"), foreign, modules,
@@ -1132,7 +1204,13 @@ def lower(stmts, structs, source_path=None, foreign=None, modules=None,
 
     enter(stmts, None, None, None)
     unit.escapes(M.iter_nodes(stmts))
-    for scope in scopes:
+    return unit, scopes
+
+
+def lower(*args, **kwargs) -> None:
+    """Rewrite the operations in a unit's statements, in place; `unit_of` says
+    what it takes."""
+    for scope in (unit_of(*args, **kwargs) or ((), ()))[1]:
         Rewriter(scope, lifted=False).body(scope.body)
 
 
