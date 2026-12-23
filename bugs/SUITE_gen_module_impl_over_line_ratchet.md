@@ -68,10 +68,58 @@ Not verified here: byte-identical generated C for the five moves. The tool
 guarantees the moved statement is the same syntax tree, but the annotations
 decide the self-hosted C types, so the `c_oracle` check is still owed.
 
+## Status (2026-12-22, round 2): two-site calls resolved by option (a)
+
+Landed: the module-object accessor block is now emitted from ONE call site in
+`gen_module_impl`. The three helpers (`_gmp_from_import_accessor_extras`,
+`_gmp_own_function_accessor_arms`, `_gmp_module_object_accessors`) are computed
+once, just after `_mo_acc_emitted = False`, into `_mo_lines`. The globals block
+splices `_mo_lines` at the position it always used (`extend` into
+`globals_struct_lines`, then `_mo_acc_emitted = True`), and the no-globals
+tail inserts the same `_mo_lines` at `_module_globals_insert_idx`. `globals_list`
+is now computed unconditionally (`_unique_module_globals([])` is `[]`), so the
+helpers see the same list the old second site passed as `[]`.
+`safe_name == _mo_obj_safe` whenever `_mo_obj_name` is set, so the one spelling
+is equivalent.
+
+Verification (quick, not the byte-oracle):
+- `python3 test_gimple_module_passes.py`: the three "called 2 times" failures
+  are gone; now 1 failure, `gen_module_impl 9283/8421`.
+- `fire --dump` of two sample modules (`.tmp/cmp`, a with-globals module and a
+  no-globals one) against a `git archive HEAD` copy: `.ci` byte-identical.
+- `test_dylib_no_globals_module_object.py` (3/3) and
+  `test_instance_module_object_links_sidecar.py` (4/4) pass.
+- NOT done: `tools/c_oracle.py check` byte-identity over the corpus for the
+  globals-with-module-object shape. The samples above do not emit the
+  `_mojo_moduleattr_*` accessors, so that shape is only covered by the two
+  tests above, not by the byte compare. The integrator's stdlib compile is the
+  first real check.
+
+Still open: the 860 lines (the test's "over the ratchet" failure). The
+`--list-phases` output after this round (every statement is a refusal):
+
+    23903 48 binds _imp_stmts          27545 231 calls _note_arg_kind, ...
+    24271 70 binds stmts               28717 212 calls _note_struct_cand
+    24362 102 binds stmts              30471 155 calls _phase17_*
+    25516 98 binds _changed            30997 318 calls _flatten_resolved_conditionals
+    25743 209 binds _gg_sigs, param_ctypes   31350 230 binds parts
+    25953 157 binds param_ctypes       31628 94 binds _util_pairs
+    26646 152 binds param_ctypes       32101 129 reads _tm (not on every path)
+    29188..29641 (7 statements, ~430 lines) read base/cpp_text/param_ctypes/value_ctype
+                  not bound on every path, and bind them again later
+    32327 139 binds _mo_acc_emitted, parts
+
+Each needs a hand refactor (return the bound names, or lift the nested
+function with its free variables passed), then `extract_arm.py --phase`, then a
+pin row in `ROUND_*`. Largest single wins first: 30997 (318), 27545 (231),
+25743 (209), 28717 (212).
+
 ## Next step
 
-1. Decide option (a) or (b) for the two-site calls (see 1).
-2. Work the 860 remaining lines: pick statements whose blockers are "binds read
-   later" or "nested function", return/lift the needed names, extract, pin.
+1. Work the remaining lines (list above): pick statements whose blockers are
+   "binds read later" or "nested function", return/lift the needed names,
+   extract, pin.
+2. Run `python3 fire.py --dump mojo/backend_gimple/module_gen.py` and check the
+   C types of the five `ROUND_2026_12_22` annotations (see the test header).
 3. Re-run `python3 test_gimple_module_passes.py` until it is green; only then
    delete this doc (`git rm`, then `python3 tools/dangling_doc_refs.py --ratchet`).

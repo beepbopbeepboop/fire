@@ -32301,9 +32301,30 @@ def gen_module_impl(self, stmts: list):
     _mo_obj_name = str(current_mod_name) if len(self.module_name) > 0 else ''
     _mo_obj_safe = _c_field_name(_mo_obj_name) if _mo_obj_name else ''
     _mo_acc_emitted = False
+    globals_list = _unique_module_globals(_mg_list)
+    # `sys.modules`: this module's own live-globals accessors (see
+    # `_gmp_module_object_accessors`). ONE call site for both shapes: with
+    # globals they ride the globals struct's insert (spliced in below, before
+    # the per-global accessors); with none, the tail after the globals block
+    # inserts them alone. `safe_name == _mo_obj_safe` whenever `_mo_obj_name`
+    # is set (`current_mod_name` is `self.module_name`, non-empty then), and
+    # `globals_list` is `[]` when there are no globals, so one spelling
+    # serves both. The from-imported names this module re-exports get
+    # delegated arms beside its own fields (`_gmp_from_import_accessor_extras`)
+    # -- without them `sys.modules["warnings"]` missed every `_py_warnings`
+    # name, including the ones `_py_warnings`' machinery reads back through
+    # the handle.
+    _mo_lines = []
+    if _mo_obj_name:
+        _mo_own = [_as_str(_gt2[0]) for _gt2 in globals_list]
+        _mo_decls, _mo_arms, _mo_fbs = _gmp_from_import_accessor_extras(self, stmts, _mo_own, _mo_obj_name)
+        _of_decls, _of_arms = _gmp_own_function_accessor_arms(self, stmts, _mo_own)
+        _mo_decls = _mo_decls + _of_decls
+        _mo_arms = _mo_arms + _of_arms
+        _mo_lines = _gmp_module_object_accessors(_mo_obj_name, _mo_obj_safe, globals_list,
+                                                 _mo_decls, _mo_arms, _mo_fbs)
 
     if len(_mg_list) > 0 or _overflow_here:
-        globals_list = _unique_module_globals(_mg_list)
         typedef_name = f"_{safe_name}_toplev"
 
         globals_struct_lines = []
@@ -32382,22 +32403,9 @@ def gen_module_impl(self, stmts: list):
         globals_struct_lines.append("")
 
         if _mo_obj_name:
-            # `sys.modules`: this module's own live-globals accessors (see
-            # `_gmp_module_object_accessors`). Ride the same insert as the
-            # globals struct, so the accessors can see it. The from-imported
-            # names this module re-exports get delegated arms beside its
-            # own fields (`_gmp_from_import_accessor_extras`) -- without
-            # them `sys.modules["warnings"]` missed every `_py_warnings`
-            # name, including the ones `_py_warnings`' machinery reads
-            # back through the handle.
-            _mo_own = [_as_str(_gt2[0]) for _gt2 in globals_list]
-            _mo_decls, _mo_arms, _mo_fbs = _gmp_from_import_accessor_extras(self, stmts, _mo_own, _mo_obj_name)
-            _of_decls, _of_arms = _gmp_own_function_accessor_arms(self, stmts, _mo_own)
-            _mo_decls = _mo_decls + _of_decls
-            _mo_arms = _mo_arms + _of_arms
-            globals_struct_lines.extend(
-                _gmp_module_object_accessors(_mo_obj_name, safe_name, globals_list,
-                                             _mo_decls, _mo_arms, _mo_fbs))
+            # Rides the same insert as the globals struct, so the accessors
+            # can see it.
+            globals_struct_lines.extend(_mo_lines)
             _mo_acc_emitted = True
 
         for _gt in globals_list:
@@ -32461,12 +32469,6 @@ def gen_module_impl(self, stmts: list):
         # `sys.modules[__name__]` must answer it (an empty accessor pair is
         # the honest answer -- CPython raises AttributeError for any name
         # such a module does not bind, and this getter answers "miss").
-        _mo_decls, _mo_arms, _mo_fbs = _gmp_from_import_accessor_extras(self, stmts, [], _mo_obj_name)
-        _of_decls, _of_arms = _gmp_own_function_accessor_arms(self, stmts, [])
-        _mo_decls = _mo_decls + _of_decls
-        _mo_arms = _mo_arms + _of_arms
-        _mo_lines = _gmp_module_object_accessors(_mo_obj_name, _mo_obj_safe, [],
-                                                 _mo_decls, _mo_arms, _mo_fbs)
         insert_idx = _module_globals_insert_idx
         if insert_idx is not None and insert_idx <= len(parts):
             parts = parts[:insert_idx] + _mo_lines + parts[insert_idx:]
