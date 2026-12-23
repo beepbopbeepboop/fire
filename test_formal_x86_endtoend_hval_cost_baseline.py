@@ -92,9 +92,18 @@ STEMS = ("wide_expr", "list_literal_index")
 #: 2026-12-19 (with the budget line emitted): image chars 405806 / 306165,
 #: max native_decide on a line 1253 / 799.  A host of neither format refuses
 #: rather than guessing.
+#: 2026-12-23, Mach-O char refresh (`FORMAL_x86_endtoend_cost_baseline_pins_
+#: stale`): the Mach-O text of both stems moved after the pins were set
+#: (`wide_expr` 385659 -> 385818, `list_literal_index` 311396 -> 311393).  Every
+#: structural count is unchanged and the ELF text is unchanged (`_ELF_PINS`
+#: still matches it exactly).  The move comes from the x86-64 codegen churn
+#: since the pins (`formal/x86_64_codegen.py` and the Python-program lane); it
+#: is intended, not a regression: the current texts were proved by Lean 4.32.2
+#: on arm64-darwin, returncode 0, 2026-12-23 (`formal/proof_memory_peaks.json`:
+#: `wide_expr` sha256 3015a501..., `list_literal_index` sha256 722eefc0...).
 PINNED = {
     "wide_expr": {
-        "chars": 385659,
+        "chars": 385818,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -115,7 +124,7 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 311396,
+        "chars": 311393,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
