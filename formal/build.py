@@ -20546,13 +20546,15 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             whole.again()
         if not TV.write(stmts, whole) and not spelled:
             break
+        M.give_way()
     KB.note(stmts, whole)
     KT.note(stmts, whole)
     PK.note(stmts, whole)
     PK.note_variables(stmts, whole)
     TI.note(stmts, whole)
     DW.note(stmts, whole)
-    LM.write(stmts, whole)
+    if LM.write(stmts, whole):
+        M.give_way()
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)

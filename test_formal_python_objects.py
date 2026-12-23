@@ -908,9 +908,18 @@ names = "a b".split()
 print(names, fact(5))
 """
 
+# The first build lowers this one.
+OPERATOR_METHOD = '''\
+class A:
+    def __add__(self, o):
+        return 'sum'
+print(A() + A(), sorted([2, 1]))
+'''
+
 PROGRAMS = [("powers", POWERS), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
-            ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
+            ("deep_recursion", DEEP), ("module_level", NO_PRINT),
+            ("operator_method", OPERATOR_METHOD)]
 
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.
@@ -962,8 +971,6 @@ print(sorted([first()]))
 BUILT_WITHOUT = {"try", "big_literal"}      # by the typed path, on x86_64
 REFUSED = [
     ("hash", "print(hash(1), sorted([2, 1]))\n"),
-    ("operator_method", "class A:\n    def __add__(self, o):\n"
-     "        return 'sum'\nprint(A() + A(), sorted([2, 1]))\n"),
     ("generator", "def g():\n    yield 1\nprint(list(g()), [2, 1])\n"),
     ("try", "try:\n    print([1])\nexcept ValueError:\n    print(2)\n"),
     ("not_ascii", "print(sorted(['\u00e9', 'a']))\n"),

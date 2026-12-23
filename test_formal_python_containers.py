@@ -654,9 +654,51 @@ def stops(arch, folder, file, _want):
     out = O.runs(arch, folder, file, "nothing")
     return None if out and "exit 1" in out else out or "it ran to its end"
 
+#: What has no room in the build that reads the kinds from the source.
+OUTGROWN = {
+    "a_thousand_appended": '''out = []
+for i in range(1000):
+    out.append(i)
+print(out[999], len(out))
+print(out == [1])
+print(sorted(out)[0], str(out)[:5])
+''',
+    "a_long_comprehension": '''def f(n):
+    return [i * 2 for i in range(n)]
+x = f(500)
+print(x[499], sorted(x)[1])
+print(x)
+''',
+    "a_large_dict": '''d = {}
+for i in range(700):
+    d[i] = i * i
+print(d)
+print(len(d), sum(d.values()))
+''',
+    "found_primes": '''def primes(n):
+    out = []
+    for i in range(2, n):
+        for p in out:
+            if i % p == 0:
+                break
+        else:
+            out.append(i)
+    return out
+print(primes(3000))
+''',
+    "nine_hundred_calls_deep": '''def down(n):
+    x = [n, 1]
+    return 0 if n == 0 else down(n - 1) + x[1]
+print(down(900))
+''',
+}
+
 
 def cases():
     for name, text in PROGRAMS.items():
+        files = {"p.py": text}
+        yield name, files, "p.py", O.runs_first, O.by_cpython(files, "p.py")
+    for name, text in OUTGROWN.items():
         files = {"p.py": text}
         yield name, files, "p.py", O.runs, O.by_cpython(files, "p.py")
     yield "a_library", LIBRARY, "p.py", O.runs, O.by_cpython(LIBRARY, "p.py")

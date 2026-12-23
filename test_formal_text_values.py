@@ -309,7 +309,7 @@ print(tell("3"), tell("a", "z"), pad("x"), pad("x", "-"))
 def cases():
     for name, text in {**PROGRAMS, "edges": EDGES}.items():
         files = {"p.py": text}
-        yield name, files, "p.py", O.runs, O.by_cpython(files, "p.py")
+        yield name, files, "p.py", O.runs_first, O.by_cpython(files, "p.py")
     yield "a_library", LIBRARY, "p.py", O.runs, O.by_cpython(LIBRARY, "p.py")
     yield ("a_library_that_declares_nothing", UNDECLARED, "p.py", O.runs,
            O.by_cpython(UNDECLARED, "p.py"))

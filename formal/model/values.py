@@ -1619,7 +1619,7 @@ def container_escape_sites(fn, returns_container=None, copied=None) -> list:
                 and isinstance(getattr(stmt, "value", None), F.CallExpr):
             callee = call_callee_name(stmt.value.func)
             if callee and returns_container.get(callee) \
-                    and not answers_a_kept(stmt.value) \
+                    and not _is_kept_for_us(stmt.value) \
                     and id(stmt.value) not in copied:
                 # A `VarDecl` records no line of its own, so the CALL's is what
                 # the message quotes: same statement, and the one a reader can
@@ -1651,6 +1651,13 @@ def container_escape_sites(fn, returns_container=None, copied=None) -> list:
                     f", after the call on line "
                     f"{_stmt_line(body, first)} has run"))
     return out
+
+
+def _is_kept_for_us(call) -> bool:
+    if answers_a_kept(call):
+        give_way()
+        return True
+    return False
 
 
 def _container_reads(stmt) -> set:

@@ -125,17 +125,19 @@ class _Lists:
                 self._call(n, _TAKE if n.args else _POP, n.func.obj, *n.args)
 
 
-def write(stmts, whole) -> None:
-    """Rewrite `stmts` in place, after all that is noted of them."""
+def write(stmts, whole) -> bool:
+    """Rewrite `stmts` in place, after all that is noted of them. Whether
+    anything was."""
     from formal import true_division as TD                     # lazy — cycle
     if not whole.python or any(getattr(s, "name", None) in _SOURCE
                                for s in stmts):
-        return
+        return False
     nodes = list(TD._everything(stmts))
     if not _calls(nodes, "append", (1,)) and not _calls(nodes, "pop", (0, 1)):
-        return
+        return False
     lists = _Lists(stmts, whole.unit(), TD)
     lists.appends(nodes)
     lists.pops(nodes)
     for name in sorted(lists.used):
         stmts += F.Parser(F.py_tokenize(_SOURCE[name])).parse_module()
+    return bool(lists.used)

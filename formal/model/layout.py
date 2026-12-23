@@ -1,4 +1,5 @@
 from . import *
+import contextlib
 import threading
 
 # ── Aggregate layout ──────────────────────────────────────────────────────
@@ -567,6 +568,31 @@ def pairs_once(node):
 #: The function of the image that copies a finished block to one that outlives
 #: the frame it was made in: `formal/kept_blocks.py`.
 KEEP_BLOCK = "_fire_keep_block"
+
+
+#: Whether another build of this program is there to be asked first, and whether
+#: this one gave way to it.
+_OTHER_BUILD = {"there": False, "asked": False}
+
+
+@contextlib.contextmanager
+def other_build():
+    """While this runs, `give_way` ends the build. Yields what says it did."""
+    held = dict(_OTHER_BUILD)
+    _OTHER_BUILD.update(there=True, asked=False)
+    try:
+        yield _OTHER_BUILD
+    finally:
+        _OTHER_BUILD["there"] = held["there"]
+
+
+def give_way() -> None:
+    """What was just lowered has bounds: a list that a loop fills has room for
+    256 elements. `formal/python_objects.py` has none, and compiles a program of
+    one file first where this says so."""
+    if _OTHER_BUILD["there"]:
+        _OTHER_BUILD["asked"] = True
+        raise CodegenError("this program is left to its build with object words")
 
 
 def note_answers_a_kept(call) -> None:

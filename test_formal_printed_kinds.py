@@ -404,7 +404,7 @@ def cases():
             files, "p.py")
     for name, text in BOTH.items():
         files = {"p.py": text}
-        yield "int_and_float_" + name, files, "p.py", O.runs, O.by_cpython(
+        yield "int_and_float_" + name, files, "p.py", O.runs_first, O.by_cpython(
             files, "p.py")
     whole = {"lib_kinds.py": LIB,
              "p.py": "from lib_kinds import names\nprint(names())\n"}

@@ -493,8 +493,14 @@ def build(arch, folder, name, first=False):
     return out, r
 
 
-def runs(arch, folder, name, want):
-    out, r = build(arch, folder, name)
+def runs_first(arch, folder, name, want):
+    """`runs`, of the build that reads the kinds from the source: a program with
+    imports, one with proofs and a `.mojo` file have no other."""
+    return runs(arch, folder, name, want, first=True)
+
+
+def runs(arch, folder, name, want, first=False):
+    out, r = build(arch, folder, name, first)
     if r.returncode:
         return "did not build: " + (r.stderr or r.stdout).strip()[-400:]
     ran = run_captured([out])
