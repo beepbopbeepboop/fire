@@ -646,7 +646,7 @@ MEASURED_PEAK_GB = {
     'formal-external-call':   (0.08, 'measured'),   # 3 s, 29 cases
     'formal-receiver-position': (0.07, 'measured'),  # 16 s, 38 cases (was "2 s, 12 cases")
     'formal-value-model':     (0.07, 'measured'),   # 9 s, 19 cases
-    'formal-python-objects':  (0.4, 'measured'),    # 4 builds at a time (2026-12-22)
+    'formal-python-objects':  (0.6, 'measured'),    # 4 builds of 150 MB at a time (2026-12-22)
     'formal-pydiff-ratchet':  (0.9, 'measured'),    # 42 s, 8 builds at a time (memcap peak, 2026-12-21)
     'formal-x86-dylib':       (0.09, 'measured'),   # 2 s, 9 cases
     # The x86-64 PARITY differential, measured 2026-10-06 under
