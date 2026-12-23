@@ -189,7 +189,17 @@ class _Reasons:
             isinstance(a, tuple) and a[0] == "box"
             for a in self.unit.of(node)) > 1
 
+    def gives_keys(self, node) -> bool:
+        """Whether a loop over `node` reads the keys of a dict, which the first
+        build takes for its values, and not all of either are integers."""
+        return any(_kinds(self.unit, a_key) and _kinds(
+            self.unit, a_key | an_element) != {TD.INT}
+            for a in self.unit.of(node) if isinstance(a, tuple)
+            and a[0] == "box" for an_element, a_key in [self.boxes[a[1]]])
+
     def reads_wrong(self, n) -> bool:
+        if isinstance(n, (F.ForStmt, F.Generator)):
+            return self.gives_keys(n.iterable)
         if isinstance(n, F.BinaryOp) and n.op in ("is", "is not"):
             # `None` is the word of 0, of False and of 0.0.
             for a, b in ((n.left, n.right), (n.right, n.left)):

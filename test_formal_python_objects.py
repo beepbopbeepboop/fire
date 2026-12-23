@@ -832,6 +832,37 @@ m()
 s()
 m()
 """),
+    ("keys", """\
+d = {"a": 3, "b": 7}
+for k in d:
+    print(f"<{k}>", d[k])
+def f(d):
+    for e in d:
+        print(e, -d[e])
+f({1: 2.5, 2: 1.5})
+"""),
+    ("lost_kind", """\
+f = lambda x: x
+y = f("3")
+print(y + y, not f([]), not f([1]))
+def o():
+    x = "ab"
+    def i():
+        print(f"<{x}>", "yes" if x else "no")
+    i()
+    x = ""
+    i()
+o()
+G = 3
+def s():
+    global G
+    G = 7
+def m():
+    print(str(G))
+m()
+s()
+m()
+"""),
     ("truth_value", """\
 def m():
     xs = [False, True]
