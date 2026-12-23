@@ -53,7 +53,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
 
-### `formal/mixed_kinds` — 1 document, 0 claimed
+### `formal/last_words` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
@@ -65,11 +65,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_none_is_a_one_field_structs_zero.md` | **unclaimed** | None and a one-field struct holding 0 are the same word |
 
-### `formal/object_runtime` — 1 document, 1 claimed
+### `formal/object_runtime` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_literal_past_64_bits_wraps.md` | `bug-formal-a-literal-past-64-bits-wraps` | a Python integer literal past 64 bits wraps silently |
+| `bugs/FORMAL_a_literal_past_64_bits_wraps.md` | **unclaimed** | a Python integer literal past 64 bits wraps silently |
 
 ### `formal/overloads` — 1 document, 0 claimed
 
@@ -83,11 +83,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
 
-### `unclassified` — 2 documents, 0 claimed
+### `unclassified` — 2 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_x86_endtoend_cost_baseline_pins_stale.md` | **unclaimed** | FORMAL x86 endtoend: cost-baseline char pins are stale, gated `formal-x86-cost-baseline` is red |
+| `bugs/FORMAL_x86_endtoend_cost_baseline_pins_stale.md` | `bug-formal-x86-endtoend-cost-baseline-pi` | FORMAL x86 endtoend: cost-baseline char pins are stale, gated `formal-x86-cost-baseline` is red |
 | `bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md` | **unclaimed** | FORMAL x86 endtoend: bigbody_proof's peak record is stale |
 
 ---

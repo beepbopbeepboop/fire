@@ -43,7 +43,9 @@ import collections
 import fire_compiler as F
 import mojo.middle.comptime as comptime_eval
 from formal import model as M
+from formal import last_words as LW
 from formal import monomorph
+from formal.last_words import X8664LastWords
 from formal.model import CodegenError, IDENTITY_TYPE_CTORS
 from mojo.middle.boundnames import bound_names_in_order
 
@@ -690,7 +692,7 @@ def _for_target_refusal(tree):
     return None
 
 
-class X86_64Codegen:
+class X86_64Codegen(X8664LastWords):
     """x86-64 code generator over the fire_compiler AST."""
 
     def __init__(self, test_input: int = 10, extern_style: str = "stub",
@@ -2199,6 +2201,7 @@ class X86_64Codegen:
             if falls:
                 self._emit_jmp(falls)
             self.asm.label(self._lb_unbound_label)
+            self._say_unbound(self._lb_flags)
             self._emit_call_exit(1)
             if falls:
                 self.asm.label(falls)
@@ -3013,6 +3016,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_jmp(ok_label)
             self.asm.label(fail_label)
             msg = getattr(stmt, "msg", None)
+            said = self._assert_line(msg)
+            if isinstance(said, LW.Words):
+
+                def leave():
+                    self._emit_expr(msg)
+                    self._emit_diverge()
+                self._emit_leaving(said, leave)
+                self.asm.label(ok_label)
+                return
             if msg is not None:
                 self._emit_expr(msg)
             if getattr(self, '_pending_try_handlers', None):
@@ -3055,6 +3067,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 except Exception:
                     pass
             self._flush_pending_finally()
+            self._say(said)
             self._emit_call_exit(1)
             self.asm.label(ok_label)
             return
@@ -3710,6 +3723,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._flush_pending_finally()
             if getattr(self, '_exception_in_flight', False):
                 self._exception_in_flight = False
+                self._say_leaving()
                 self._emit_call_exit(status)
                 return
             else:
@@ -3742,7 +3756,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_expr(arg)
         self._emit_diverge(None)
 
-    def _emit_raise(self, stmt: F.RaiseStmt) -> None:
+    def _emit_raise_as_it_is(self, stmt: F.RaiseStmt) -> None:
         """`raise <expr>` — run the expression's effects, then leave the process.
 
         The mirror of `formal/arm64_codegen.py`'s method of the same name, and
@@ -3831,6 +3845,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                         return
                     if getattr(self, '_exception_in_flight', False):
                         self._exception_in_flight = prev
+                        self._say_leaving()
                         self._emit_call_exit(1)
                         return
                     self._exception_in_flight = prev
@@ -3846,6 +3861,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     return
                 if getattr(self, '_exception_in_flight', False):
                     self._exception_in_flight = prev
+                    self._say_leaving()
                     self._emit_call_exit(1)
                     return
                 self._exception_in_flight = prev
@@ -3887,6 +3903,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     return
                 if getattr(self, '_exception_in_flight', False):
                     self._exception_in_flight = prev
+                    self._say_leaving()
                     self._emit_call_exit(1)
                     return
                 self._exception_in_flight = prev
@@ -3902,6 +3919,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 return
             if getattr(self, '_exception_in_flight', False):
                 self._exception_in_flight = prev
+                self._say_leaving()
                 self._emit_call_exit(1)
                 return
             self._exception_in_flight = prev
@@ -3935,6 +3953,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                         return
                     if getattr(self, '_exception_in_flight', False):
                         self._exception_in_flight = prev
+                        self._say_leaving()
                         self._emit_call_exit(None, computed=True)
                         return
                     self._exception_in_flight = prev
@@ -3957,8 +3976,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     if getattr(self, '_exception_in_flight', False):
                         self._exception_in_flight = prev
                         if getattr(self, '_pending_try_handlers', None) and exc_name not in ("SystemExit",):
+                            self._say_leaving()
                             self._emit_call_exit(1)
                             return
+                        self._say_leaving()
                         self._emit_call_exit(None, computed=True)
                         return
                     self._exception_in_flight = prev
@@ -4024,6 +4045,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     return
                 if getattr(self, '_exception_in_flight', False):
                     self._exception_in_flight = prev
+                    self._say_leaving()
                     self._emit_call_exit(1)
                     return
                 self._exception_in_flight = prev
@@ -4041,6 +4063,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 return
             if getattr(self, '_exception_in_flight', False):
                 self._exception_in_flight = prev
+                self._say_leaving()
                 self._emit_call_exit(status)
                 return
             self._exception_in_flight = prev
@@ -4659,6 +4682,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             if lit_step is None:
                 self._emit_expr(step_val)
                 self._store_var(step_tmp, Reg.RAX)
+                if self.python_source:
+                    self._emit_no_zero_step(Reg.RAX)
             self._emit_expr(start_val)
             if M.expr_is_repeatable(start_val):
                 bind_after_test = True
@@ -4690,7 +4715,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 leave_cc = COND_LE if descending else COND_GE
                 self._emit_for_test(
                     start_val if bind_after_test else F.IdentExpr(target),
-                    end_tmp, leave_cc, false_label)
+                    end_tmp, leave_cc, false_label,
+                    step_tmp if lit_step is None else None)
                 if bind_after_test:
                     self.asm.label(init_label)
                     self._emit_expr(start_val)
@@ -4710,7 +4736,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # with the opposite polarity, emitted by the same helper, so the
                 # two cannot drift into disagreeing about when the loop ends.
                 self._emit_for_test(F.IdentExpr(target), end_tmp,
-                                    cond_negated(leave_cc), body_label)
+                                    cond_negated(leave_cc), body_label,
+                                    step_tmp if lit_step is None else None)
                 self._emit_for_restore(target, step_val, step_tmp, lit_step)
                 self._emit_jmp(false_label)
             else:
@@ -4727,8 +4754,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 self._for_depth -= 1
             self._loops.pop()
 
+    def _emit_no_zero_step(self, reg) -> None:
+        """Stop, as CPython does, if the step of a `range` in `reg` is 0."""
+        self._if_counter += 1
+        ok = f"{self.func_name}_step{self._if_counter}_ok"
+        self.asm.emit(encode_test_r64_r64(reg, reg))
+        self._emit_jcc(COND_NE, ok)
+        self._say(LW.NO_RANGE_STEP)
+        self._emit_call_exit(1)
+        self.asm.label(ok)
+
     def _emit_for_test(self, left, end_tmp: str, cc: int,
-                       label: str) -> None:
+                       label: str, step_tmp=None) -> None:
         """CMP the loop's left operand against the bound and jump to `label`
         on `cc`.
 
@@ -4746,9 +4783,22 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         (The `while` form cannot get this wrong, because it branches on the
         negation of a value the condition expression already produced.) Signed,
         since the counter and the bound are int64 values.
+
+        `step_tmp` holds a step that only the run knows. The caller's condition
+        is an ascending loop's then, and a negative step trades the two sides.
         """
         self._emit_expr(left)
         self._load_var(end_tmp, Reg.R11)
+        if step_tmp is not None:
+            self._if_counter += 1
+            up = f"{self.func_name}_step{self._if_counter}_up"
+            self._load_var(step_tmp, Reg.R10)
+            self.asm.emit(encode_test_r64_r64(Reg.R10, Reg.R10))
+            self._emit_jcc(COND_GE, up)
+            self.asm.emit(encode_mov_r64_r64(Reg.R10, Reg.RAX))
+            self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R11))
+            self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.R10))
+            self.asm.label(up)
         self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R11))
         self._record_cond_branch()
         self._emit_jcc(cc, label)
@@ -6951,6 +7001,39 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         mm64(RCX, RBP, -40)
         cpr(RAX, RCX)
         jc("je", "fr_found")
+        # Below a power of two the numbers are closer together than above it:
+        # the 16 digits that are x again can be the ones after the nearest.
+        cpi(R12, 16)
+        jc("jne", "fr_next")
+        mm64(RDX, RBP, -40)
+        a.emit(encode_movq_xmm_rm64(0, RDX))
+        lea64(RDI, RBP, -96)
+        mi(RSI, 32)
+        lea_rip(RDX, self._intern_string("%.15e"))
+        mi(RAX, 1)
+        self._float_repr_call_addrs.append(self._emit_extern_call("snprintf"))
+        lea64(R8, RBP, -96)
+        a.label("fr_last")          # behind the last digit
+        mvz(RAX, R8, 0)
+        cpi(RAX, 0x65)
+        jc("je", "fr_bump")
+        ai(R8, 1)
+        jp("fr_last")
+        a.label("fr_bump")
+        si(R8, 1)
+        mvz(RAX, R8, 0)
+        cpi(RAX, 0x39)              # '9' has none after it
+        jc("je", "fr_next")
+        ai(RAX, 1)
+        mvb(R8, 0, RAX)
+        lea64(RDI, RBP, -96)
+        lea64(RSI, RBP, -48)
+        self._float_repr_call_addrs.append(self._emit_extern_call("strtod"))
+        a.emit(encode_movq_r64_xmm(RAX, 0))
+        mm64(RCX, RBP, -40)
+        cpr(RAX, RCX)
+        jc("je", "fr_found")
+        a.label("fr_next")
         ai(R12, 1)
         cpi(R12, 18)
         jc("jne", "fr_scan")
@@ -8379,10 +8462,17 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit_label_rel8(trap, here_offset=-1)
         self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 16))
         self.asm.emit(encode_add_r64_imm32(Reg.RSP, 32))
-        self.asm.emit(encode_jmp_rel8(0))
-        self.asm.emit_label_rel8(endl, here_offset=-1)
+        if self.python_source:                      # the trap is longer
+            self._emit_jmp(endl)
+        else:
+            self.asm.emit(encode_jmp_rel8(0))
+            self.asm.emit_label_rel8(endl, here_offset=-1)
         self.asm.label(trap)
         self._emit_stop_diagnostic(M.int_parse_trap_message(base))
+        if self.python_source:
+            self.asm.emit(encode_mov_r64_rm64(Reg.RBX, Reg.RSP, 0))
+            self._say_text("ValueError: invalid literal for int() with base "
+                           f"{base}: ", Reg.RBX)
         self._emit_call_exit(M.SHIFT_TRAP_STATUS)
         # ONCE, and the arm64 twin is the reason to say so: this carried a
         # second, identical `self.asm.label(endl)` from the commit that added the
@@ -8396,7 +8486,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # `test_formal_x86_64_parity.py`'s `int_parse_*` rows are the pin.
         self.asm.label(endl)
 
-    def _emit_stop_diagnostic(self, text: str) -> None:
+    def _emit_stop_diagnostic(self, text: str, saving=None) -> None:
         """`write(2, text, len)` — say WHAT was hit before stopping.
 
         Named for what it is: it was `_emit_overflow_diagnostic` while only the
@@ -8427,6 +8517,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         machines cannot write a different number of bytes of the same sentence,
         and `test_formal_run.py`'s `STDERR_EXACT_CASES` is the row that keeps
         it honest."""
+        if self.python_source and not text.endswith("\n"):
+            text += "\n"
+        if saving is not None and self.python_source:
+            self.asm.emit(encode_mov_r64_r64(Reg.RBX, saving))
         self.asm.emit(encode_lea_r64_rip(Reg.RSI, 0))
         self.asm.emit_label_rip(self._intern_string(text), here_offset=-4)
         self._emit_mov_imm(Reg.RDI, 2)                 # fd = stderr
@@ -8743,6 +8837,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         done_label = f"{self.func_name}_rdone{rid}"
         abs_label = f"{self.func_name}_rabs{rid}"
         spanok_label = f"{self.func_name}_rspanok{rid}"
+        if self.python_source and exact is None:
+            self._emit_no_zero_step(Reg.R11)
         self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
         self._emit_jcc_bool(Reg.R11, COND_E, zero_label)
         # Directional span: stop-start for a positive step, start-stop for a
@@ -9234,7 +9330,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_bounds_check(
             Reg.RAX, Reg.R11,
             M.subscript_out_of_range_message(
-                M.spelled(e), M.subscript_container_name(e.obj, obj_kind)))
+                M.spelled(e), M.subscript_container_name(e.obj, obj_kind)),
+            LW.out_of_range(e.obj, self._sequence(e.obj),
+                            for_store or self._storing_at)
+            if self.python_source else None)
         # The blob's OWN element stride, and `_sub_width` from the same number:
         # a byte blob steps one byte per element and loads a byte, and a
         # right address with a word load would read seven bytes of whatever
@@ -9249,7 +9348,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                              header=M.BLOB_HEADER_BYTES,
                              scale=M.walk_shift(False, stride))
 
-    def _emit_bounds_check(self, index_reg: Reg, count_reg: Reg, message: str):
+    def _emit_bounds_check(self, index_reg: Reg, count_reg: Reg, message: str,
+                           line=None):
         """Stop with `message` unless `index_reg` is a valid element index.
 
         A negative index counts from the end, Python-style: it is added to
@@ -9293,6 +9393,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_jmp(ok_label)
         self.asm.label(bad_label)
         self._emit_stop_diagnostic(message)
+        self._say(line)
         self._emit_call_exit(1)
         self.asm.label(ok_label)
 
@@ -10766,7 +10867,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_stop_diagnostic(
                 why_no_room if why_no_room is not None else M.dict_lookup_miss_message(
                     M.spelled(getattr(e, "obj", None)),
-                    M.spelled(getattr(e, "index", None))))
+                    M.spelled(getattr(e, "index", None))), saving=Reg.RDI)
+            if why_no_room is None:
+                self._say_key(e.index, Reg.RBX)
             self._emit_call_exit(1)
         else:
             # The INSERT arm of a dict store, and it is the one that answers
@@ -10875,6 +10978,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_jcc(COND_NE, bad_label)
         self._emit_jmp(ok_label)     # arity matches: skip the exit
         self.asm.label(bad_label)
+        self._say_unpacked(Reg.R11, n_fixed if star_i >= 0 else len(targets),
+                           star_i >= 0)
         self._emit_call_exit(1)
         self.asm.label(ok_label)
         for i, target in enumerate(targets):
@@ -11936,6 +12041,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # The C library's `exit(1)`, which is the shape every other failing
         # check on this backend uses (`_emit_call_exit`), so "the program
         # stopped here" has one shape and its output is flushed.
+        self._say(LW.DIVISION)
         self._emit_call_exit(1)
         self.asm.label(ok_label)
 
@@ -12375,6 +12481,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if needs_guard:
             self._emit_jmp(ok_label)
             self.asm.label(div0_label)
+            self._say(LW.DIVISION)
             self._emit_call_exit(1)
             self.asm.label(ok_label)
 
@@ -12647,6 +12754,7 @@ preference.
         # the other. The same `exit` (and the same status) the divide-by-zero
         # arm of `_emit_div_mod` emits.
         self.asm.label(neg_label)
+        self._say(LW.NEGATIVE_SHIFT)
         self._emit_call_exit(M.SHIFT_TRAP_STATUS)
         self.asm.label(end_label)
 
@@ -13145,7 +13253,9 @@ preference.
         index is recovered from that address rather than re-evaluated, which is
         what keeps a `del lst[f()]` from calling `f` twice.
         """
+        self._storing_at = True
         self._emit_subscript_addr(target)             # RAX = &elem
+        self._storing_at = False
         self._push_slot(Reg.RAX)                      # [rsp] = elem address
         # The base is read straight into R11 and NOT pushed: the one slot on
         # the stack has to be the element address, and a second push here put
@@ -13328,7 +13438,8 @@ preference.
         # tree, both backends, `del d["a"]` twice — the second of which misses —
         # exited 1 with nothing on stdout and nothing on stderr.
         self._emit_stop_diagnostic(M.dict_lookup_miss_message(
-            M.spelled(target.obj), M.spelled(target.index)))
+            M.spelled(target.obj), M.spelled(target.index)), saving=Reg.R10)
+        self._say_key(target.index, Reg.RBX)
         self._emit_call_exit(1)
         self.asm.label(end_label)
 

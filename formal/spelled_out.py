@@ -40,8 +40,8 @@ _FOLDS = {
             best = x
         n = 1
     if n == 0:
-        nothing_to_choose_from = [0]
-        return nothing_to_choose_from[n + 1]
+        nothing_to_choose_the_largest_from = [0]
+        return nothing_to_choose_the_largest_from[n + 1]
     return best
 """,
     "any": """(xs):
@@ -66,7 +66,8 @@ _FOLDS = {
         n = 1
     return text
 """}
-_FOLDS["min"] = _FOLDS["max"].replace("x > best", "x < best")
+_FOLDS["min"] = _FOLDS["max"].replace("x > best", "x < best").replace(
+    "the_largest", "the_smallest")
 #: And `a == b` of two containers, by what they are.
 _SAME = {
     "": """(a, b):
