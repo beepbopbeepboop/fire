@@ -42,6 +42,7 @@ import fire_compiler as F
 
 from formal import model as M
 from formal import number_words as NW
+from formal import object_modules
 from formal import object_runtime as R
 
 P = R.PREFIX
@@ -267,8 +268,12 @@ class _Function:
 
 
 class _Program:
-    def __init__(self, stmts):
+    def __init__(self, stmts, identities=None):
         self.stmts = stmts = _Lift(stmts).stmts
+        #: `{name: (its module, its name there)}` of a library's variables.
+        self.identities = identities or {}
+        #: `{number of a function: (its module, its qualified name)}`.
+        self.functions_of: dict = {}
         self.functions: list = []
         self.scopes: dict = {}
         self.ids: dict = {}
@@ -652,7 +657,8 @@ class _Program:
             return self._builtin_value(name)
         if home is self.module:
             return _call("given", _call("load", f"{P}globals()",
-                                        self.globals[name]), _quoted(name))
+                                        self.globals[name]),
+                         _quoted(self._own_name(name)))
         var = self._local(home, name)
         if name in home.cells:
             return _call("given_local" if home.function() is scope.function()
@@ -1106,7 +1112,7 @@ class _Program:
             s = s.parent
         if s is not None and name.startswith("__") \
                 and not name.endswith("__"):
-            name = f"_{s.owner.name.lstrip('_')}{name}"
+            name = f"_{self._own_name(s.owner.name).lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
                 and name not in _OWN_SLOTS and name not in self.special:
             raise _Declined(f"the attribute {name}")
@@ -1115,6 +1121,9 @@ class _Program:
     def _MemberExpr(self, node, scope):
         if node.member == "__name__":
             return _call("lit", _call("name_of", self.expr(node.obj, scope)))
+        if node.member in ("__module__", "__qualname__"):
+            return _call("lit", _call(node.member.strip("_") + "_of",
+                                      self.expr(node.obj, scope)))
         if node.member == "__class__":
             return _call("type", self.expr(node.obj, scope))
         if isinstance(node.obj, F.IdentExpr) and node.obj.name == "str" \
@@ -1573,7 +1582,11 @@ class _Program:
             raise _Declined("many parameters")
         defaults = self.operands([v for _n, v in _defaults_of(node)], scope)
         fid = self._number(node)
-        self._compile(node, inner, fid, _qualified(name, inner, scope))
+        if scope is self.module and inner.owner is None:
+            name = self._own_name(name)
+        qualified = self._qualified(name, inner, scope)
+        self.functions_of[fid] = (self._module_of(node, inner), qualified)
+        self._compile(node, inner, fid, qualified)
         return _call("function", fid, _quoted(name),
                      self._block_of(defaults), self._captured(inner))
 
@@ -1613,6 +1626,36 @@ class _Program:
             self.block(node.body, inner)
         self._finish(fid, params, name, shape)
         self.fn = outer
+
+    def _qualified(self, name, inner, scope) -> str:
+        """The name of a function made in `scope` as its errors say it."""
+        if inner.owner is not None:
+            name = f"{self._own_name(inner.owner.name)}.{name}"
+        s = scope.function()
+        while s.parent is not None:
+            around = getattr(s.node, "name", "<lambda>") if not isinstance(
+                s.node, F.Comprehension) else "<genexpr>"
+            if s.owner is not None:
+                around = f"{self._own_name(s.owner.name)}.{around}"
+            elif s.parent is self.module:
+                around = self._own_name(around)
+            name, s = f"{around}.<locals>.{name}", s.parent.function()
+        return name
+
+    def _own_name(self, name) -> str:
+        """What Python calls the module variable `name`."""
+        return self.identities.get(name, (None, name))[1]
+
+    def _module_of(self, node, inner):
+        """The module a function is written in; None for one that no name of
+        the module leads to, where there are several."""
+        while inner.parent is not self.module and inner.owner is None:
+            inner = inner.parent
+        name = inner.owner.name if inner.owner is not None else getattr(
+            inner.node, "name", None)
+        if name in self.identities or not self.identities:
+            return self.identities.get(name, ("__main__",))[0]
+        return "__main__" if name is not None else None
 
     def _enter_function(self, scope, params):
         for name in scope.names:
@@ -2371,8 +2414,14 @@ class _Program:
 
     def _StructDef(self, s, scope):
         bases = [str(b) for b in s.bases if str(b) != "object"]
-        c = self.fn.temp(_call("class", _quoted(s.name), self._read(
-            bases[0], scope) if bases else 0))
+        c = self.fn.temp(_call(
+            "class", _quoted(self._own_name(s.name)),
+            self._read(bases[0], scope) if bases else 0))
+        if self.identities:
+            self.fn.add(_call("set", c, self.slots.setdefault(
+                "__module__", _FIRST_SLOT + len(self.slots)), _call(
+                    "say", _quoted(self.identities.get(
+                        s.name, ("__main__",))[0]))))
         own = _Scope(s, self.module)
         own.owner = s
         for f in s.fields:
@@ -2443,6 +2492,8 @@ class _Program:
                *(self._method_text(code, *held, hashed)
                  for code, held in self.methods.items()),
                f"def {P}slots() -> Int:\n    return {len(self.slots)}\n",
+               *object_modules.tables(self.functions_of,
+                                      self.slots.get("__module__", 0)),
                *self._special_slots(),
                self._enter("enter", "f: Int, ", self.enter),
                self._enter("enter_builtin", "", self._builtin_arms()),
@@ -2756,20 +2807,6 @@ def _ident(name):
     return F.IdentExpr(name=name)
 
 
-def _qualified(name, inner, scope) -> str:
-    """The name of a function made in `scope` as its errors say it."""
-    if inner.owner is not None:
-        name = f"{inner.owner.name}.{name}"
-    s = scope.function()
-    while s.parent is not None:
-        around = getattr(s.node, "name", "<lambda>") if not isinstance(
-            s.node, F.Comprehension) else "<genexpr>"
-        if s.owner is not None:
-            around = f"{s.owner.name}.{around}"
-        name, s = f"{around}.<locals>.{name}", s.parent.function()
-    return name
-
-
 def _alias(item) -> str:
     name = item.alias if isinstance(item.alias, str) else getattr(
         item.alias, "name", "")
@@ -3080,7 +3117,8 @@ def lowered(source: str):
     if not _reads_as_python(source):
         return None
     try:
-        text = _Program(_parsed(source)).text()
+        text = _Program(_parsed(source),
+                        object_modules.identities(source)).text()
     except (_Declined, SyntaxError):
         return None
     runtime, numbers = R.source_of(text)

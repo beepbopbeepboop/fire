@@ -8,11 +8,10 @@ these, because a program whose values are all true is right.
 
 A `.py` program built without proofs is not concerned where object words can
 take it: `formal/unasked.py` ends the typed build when such an operation is
-left, and the program is compiled as one file (`formal/one_source.py`) with its
-methods called by name (`formal/special_methods.py`). What is left is a build
-with proofs, a library built by itself, and a program that build declines (a
-class with a decorator, `__call__`, `__iter__`, `__hash__`; `try`; a module used
-as a value). There these are still answered from the word:
+left, and the program is compiled as one file (`formal/one_source.py`) in
+object words (`formal/python_objects.py`). What is left is a build with proofs,
+a library built by itself, and a program that build declines (a class with a
+decorator, a module used as a value). There these are still answered from the word:
 
 * A library that gives its own struct to a function it imports, whose class has
   `__bool__`. `_formal_module_functions` (`formal/build.py`) calls

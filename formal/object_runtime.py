@@ -58,6 +58,7 @@ import fire_compiler as F
 
 from formal import model as M
 from formal import number_words as NW
+from formal import object_modules
 
 PREFIX = M.OBJECT_PREFIX
 
@@ -1544,7 +1545,7 @@ def P_show(v: Int, depth: Int) -> Int:
     if k == 8 or k == 12:
         P_puts(b, _fire_num_word("<class '"))
         if k == 8 and not P_is_builtin_class(v):
-            P_puts(b, _fire_num_word("__main__."))
+            P_puts(b, P_cat(P_module_of(v), _fire_num_word(".")))
         P_puts(b, P_name_of(v))
         P_puts(b, _fire_num_word("'>"))
         return P_built(b)
@@ -2118,8 +2119,9 @@ def P_show_instance(o: Int, plain: Int) -> Int:
     if f == UNBOUND:
         if P_is_exception(o):
             return P_error_repr(o)
-        t: Int = P_bytes(P_length(P_type_name(o)) + 64)
-        external_call["sprintf", Int32](t, "<__main__.%s object at 0x%llx>", P_type_name(o), o - OBJECT)
+        c: Int = P_dotted_name(P_get(o, 1))
+        t: Int = P_bytes(P_length(c) + 64)
+        external_call["sprintf", Int32](t, "<%s object at 0x%llx>", c, o - OBJECT)
         return t
     return P_text_result(o, P_call_one(f, o), _fire_num_word("__repr__"))
 
@@ -5070,7 +5072,7 @@ def P_uncaught(e: Int) -> Int:
         if P_is_whole(P_kind(a)):
             exit(P_num(a) & 255)
         P_die(P_plain(a))
-    name: Int = P_type_name(e)
+    name: Int = P_shown_name(e)
     if P_get(e, 2) != 0:
         return P_die_of(name, P_get(e, 2))
     a = P_plain(e)
@@ -5125,7 +5127,8 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
     _HASHED, _SPECIAL, _THROWN.replace("{BASES}", '"%s\\n"' % "".join(
         f"\\n{name} {base if base != 'object' else ''}"
         for name, base in _EXCEPTION_BASES.items()))))
-_TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
+_TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES)
+                       + object_modules.RUNTIME + _NUMBERS
                        + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}
 NAMES = frozenset(_TEXTS)

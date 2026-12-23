@@ -1,5 +1,5 @@
 """A Python program with imports, compiled as one file (`formal/one_source.py`),
-and one whose classes have methods that Python asks (`formal/special_methods.py`).
+and programs whose classes have methods that Python asks.
 
 Each program is checked twice: the one file is run by CPython and has to print
 what the modules print, and the program is built for both architectures and has
@@ -11,7 +11,6 @@ import sys
 import tempfile
 
 from formal import one_source as ONE
-from formal import special_methods
 import test_formal_operators as O
 
 _R = '''class R:
@@ -183,20 +182,13 @@ DECLINED = {
     "modules_that_import_each_other": {
         "lib.py": "import two\nN = 1\n", "two.py": "import lib\nM = 2\n",
         "p.py": "import lib\n\nprint(lib.N)\n"},
-    "a_class_that_is_printed": {
-        "lib.py": "class A:\n    pass\n",
-        "p.py": "from lib import A\n\nprint(A, type(A()))\n"},
     "a_name_the_module_lacks": {
         "lib.py": "N = 1\n",
         "p.py": "import lib\n\ntry:\n    print(lib.M)\n"
                 "except AttributeError:\n    print('none')\n"},
-    "a_name_that_says_its_function": {
-        "lib.py": "def f():\n    return 1\n",
-        "p.py": "import lib\n\n\ndef f():\n    return 2\n\n\n"
-                "print(lib.f.__name__, f())\n"},
 }
 
-#: The same, with operators on objects written as calls first.
+#: Programs whose operators ask a class.
 METHODS = {
     "operators_of_a_class": {"p.py": '''class V:
     def __init__(self, x, y):
@@ -361,19 +353,71 @@ for k in d:
     if d[k]:
         print(k)
 ''',
+    "a_call_and_an_index": '''class A:
+    def __call__(self):
+        return 1
+    def __eq__(self, o):
+        return True
+    def _bool(self):
+        return 2
+print(A()(), [1].index(A()), A()._bool())
+''',
 }.items()})
 
-#: Where a built-in would ask a method and find none.
-UNASKED = {
-    "a_method_not_known": "class A:\n    def __call__(self):\n"
-                          "        return 1\n\n\nprint(A()())\n",
-    "an_index_of_objects": "class A:\n    def __eq__(self, o):\n"
-                           "        return True\n\n\n"
-                           "print([1].index(A()))\n",
-    "a_method_named_so_already": "class A:\n    def __bool__(self):\n"
-                                 "        return True\n\n"
-                                 "    def _bool(self):\n        return 1\n\n\n"
-                                 "print(bool(A()))\n",
+#: What Python says of a name: the module it is of, and what it is there. The
+#: one file run by CPython would say something else, so only the image is run;
+#: the last line of its error text has to be CPython's too.
+IDENTITIES = {
+    "names_of_classes_and_functions": {
+        "pack/__init__.py": "from .inner import Same, f\n\n\n"
+                            "class Bad(ValueError):\n    pass\n",
+        "pack/inner.py": '''class Same:
+    def go(self):
+        return "inner"
+
+    @classmethod
+    def c(cls):
+        return cls.__name__
+
+
+def f():
+    def g():
+        return 1
+    return g
+''',
+        "p.py": '''import pack
+from pack.inner import Same as Other
+
+
+class Same:
+    def go(self):
+        return "main"
+
+
+def f():
+    return 0
+
+
+print(Same, Other, pack.Same is Other, repr(Other())[:18], repr(Same())[:15])
+print(Other.go.__qualname__, Other.go.__module__, Same().go.__qualname__)
+print(pack.f.__name__, pack.f().__qualname__, pack.f().__module__)
+print(f.__module__, f.__name__, Other.c(), {Other: 1}, [Same], Other().__module__)
+print(int.__module__, ValueError.__qualname__, len.__module__)
+try:
+    raise pack.Bad("a")
+except ValueError as e:
+    print(repr(e), type(e), e.__class__.__module__, type(e).__qualname__)
+raise pack.Bad("b", 2)
+'''},
+    "the_name_of_a_library_and_its_error": {
+        "lib.py": "class Err(Exception):\n    pass\n\n\n"
+                  "def f(x):\n    if x > 2:\n        raise Err('too big')\n"
+                  "    return x\n\n\nprint(__name__)\n"
+                  "if __name__ == '__main__':\n    print('no')\n",
+        "p.py": "from lib import f\n\nprint(__name__, f(1))\nf(5)\n"},
+    "an_object_shown_by_default": {
+        "lib.py": "class X:\n    pass\n",
+        "p.py": "from lib import X\n\nprint(str(X())[:14], X)\n"},
 }
 
 #: Containers whose length the source bounds: the first build has the room.
@@ -423,11 +467,9 @@ def main():
             path = written(folder, files)
             code, want, err = run(path)
             assert code == 0, (name, err)
-            text, _first = ONE.as_one(path)
-            if name in METHODS:
-                text = ONE._plainly(path, text)
+            text = ONE._OneFile(path).text
             if text is None:
-                got = "declined"
+                got = (code, want, err) if len(files) == 1 else "declined"
             else:
                 one = os.path.join(folder, "one_file.py")
                 with open(one, "w") as f:
@@ -439,14 +481,30 @@ def main():
             for arch in ("arm64", "x86_64"):
                 count += 1
                 check(f"{name} {arch}", O.runs(arch, folder, "p.py", want))
+    for name, files in IDENTITIES.items():
+        with tempfile.TemporaryDirectory() as folder:
+            code, want, err = run(written(folder, files))
+            for arch in ("arm64", "x86_64"):
+                count += 1
+                image = os.path.join(folder, arch)
+                built = subprocess.run(
+                    [sys.executable, "fire.py", "build", "--formal",
+                     "--no-prove", f"--backend={arch}", "-o", image,
+                     os.path.join(folder, "p.py")],
+                    capture_output=True, text=True)
+                if built.returncode:
+                    check(f"{name} {arch}", built.stdout + built.stderr)
+                    continue
+                r = subprocess.run([image], capture_output=True, text=True)
+                got = r.returncode, r.stdout, r.stderr.splitlines()[-1:]
+                right = code, want, err.splitlines()[-1:]
+                check(f"{name} {arch}", None if got == right
+                      else f"{got}, want {right}")
     for name, files in DECLINED.items():
         with tempfile.TemporaryDirectory() as folder:
-            text, _first = ONE.as_one(written(folder, files))
+            text = ONE._OneFile(written(folder, files)).text
             count += 1
             check(f"{name} is not one file", text)
-    for name, text in UNASKED.items():
-        count += 1
-        check(f"{name} is not rewritten", special_methods.plainly(text))
     for name, text in FITS.items():
         count += 1
         check(f"{name} fits", None if fits(text) else "it does not")
