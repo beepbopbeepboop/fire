@@ -578,7 +578,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # of a set did not carry the names across, so `_is_dyn_word` was false for an
     # untyped parameter and `1 + a` lowered through the plain-add arm.
     gen._dyn_word_locals: set = set()
-    gen._capture_word_reads: set = set()
     for _up in gen._cur_untyped_params:
         gen._dyn_word_locals.add(_as_str(_up))
     # Temp names `_ldm_get` boxed for a no-default `d.get(k)`: a store of one
@@ -856,7 +855,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._dict_item_int_key_vars: set = set()
     gen._int_key_loop_vars: set = set()
     gen._tuple_slot_types: dict[str, list] = {}
-    gen._tuple_bool_slots: dict[str, list] = {}
     # NOTE: `gen._return_slot_types` (the name-keyed, CROSS-function half of
     # per-slot tuple types, written at a return and read at a later call
     # site) is deliberately NOT re-created here. It is initialized once per
@@ -1244,7 +1242,6 @@ class FuncState:
         self.fs_owned_box_names: set = set()
         self.fs_emit_frames: list = []
         self.fs_dyn_word_locals: set = set()
-        self.fs_capture_word_reads: set = set()
         self.fs_dict_get_boxed_temps: set = set()
         self.fs_dict_slot_reads: dict = {}
         self.fs_untyped_keep_none: dict = {}
@@ -1272,7 +1269,6 @@ class FuncState:
         self.fs_dict_item_int_key_vars: set = set()
         self.fs_int_key_loop_vars: set = set()
         self.fs_tuple_slot_types: dict = {}
-        self.fs_tuple_bool_slots: dict = {}
         self.fs_dict_item_pair_vars: dict = {}
         self.fs_list_iter_cursor: dict = {}
         self.fs_span_mut_params: dict = {}
@@ -1383,7 +1379,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_owned_box_names = gen._owned_box_names
     st.fs_emit_frames = gen._emit_frames
     st.fs_dyn_word_locals = gen._dyn_word_locals
-    st.fs_capture_word_reads = gen._capture_word_reads
     st.fs_dict_get_boxed_temps = gen._dict_get_boxed_temps
     st.fs_dict_slot_reads = gen._dict_slot_reads
     st.fs_untyped_keep_none = gen._untyped_keep_none
@@ -1412,7 +1407,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_dict_item_int_key_vars = gen._dict_item_int_key_vars
     st.fs_int_key_loop_vars = gen._int_key_loop_vars
     st.fs_tuple_slot_types = gen._tuple_slot_types
-    st.fs_tuple_bool_slots = gen._tuple_bool_slots
     st.fs_dict_item_pair_vars = gen._dict_item_pair_vars
     st.fs_list_iter_cursor = gen._list_iter_cursor
     st.fs_span_mut_params = gen._span_mut_params
@@ -1531,7 +1525,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._owned_box_names = st.fs_owned_box_names
     gen._emit_frames = st.fs_emit_frames
     gen._dyn_word_locals = st.fs_dyn_word_locals
-    gen._capture_word_reads = st.fs_capture_word_reads
     gen._dict_get_boxed_temps = st.fs_dict_get_boxed_temps
     gen._dict_slot_reads = st.fs_dict_slot_reads
     gen._untyped_keep_none = st.fs_untyped_keep_none
@@ -1560,7 +1553,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dict_item_int_key_vars = st.fs_dict_item_int_key_vars
     gen._int_key_loop_vars = st.fs_int_key_loop_vars
     gen._tuple_slot_types = st.fs_tuple_slot_types
-    gen._tuple_bool_slots = st.fs_tuple_bool_slots
     gen._dict_item_pair_vars = st.fs_dict_item_pair_vars
     gen._list_iter_cursor = st.fs_list_iter_cursor
     gen._span_mut_params = st.fs_span_mut_params
@@ -3236,8 +3228,6 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._actual_types[dst] = gen._actual_types[src]
     if src in gen._tuple_slot_types and dst not in gen._tuple_slot_types:
         gen._tuple_slot_types[dst] = gen._tuple_slot_types[src]
-    if src in gen._tuple_bool_slots:
-        gen._tuple_bool_slots[dst] = gen._tuple_bool_slots[src]
     if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
         gen._struct_slot_kinds[dst] = gen._struct_slot_kinds[src]
     if src in gen._struct_formats and dst not in gen._struct_formats:
@@ -16105,162 +16095,6 @@ def _imported_struct_bases(gen, name):
     if sd is None:
         return None
     return list(getattr(sd, 'bases', None) or [])
-
-
-def _per_file_base_structdefs(gen, own_stmts):
-    """The base StructDefs a PER-FILE unit's inheritance merge needs but the
-    unit's own `all_struct_defs` does not carry, plus the method provenance
-    the forwarder emission needs. Returns `(pool, definers, homes)`.
-
-    Per file (`do_imports=False`) a unit sees only its own statements, so
-    `class Sub(Box)` whose `Box` lives in another file has no StructDef to
-    merge from: `Sub` loses every field and method of its base — `Sub(3)`
-    runs no `__init__` and `b.read()` raises (the bug doc
-    CODEGEN_perfile_subclass_of_imported_class.md is deleted with the fix;
-    pin: test_codegen_perfile_subclass_of_imported_class.py). This walks the
-    import graph from the unit's own statements: for each StructDef's bases,
-    a base name resolves first as a StructDef in the SAME module's statements (a local base —
-    already in the merge's by-name map, so never pooled, but followed for
-    recursion), then through the module's top-level `from M import N [as L]`
-    edges via `_find_symbol_home_pair` (re-export chains included) to the
-    DEFINING module, whose parsed source supplies the StructDef. The
-    worklist continues into every pooled StructDef, so a chain that crosses
-    files (C(B) where B(A) is defined in yet another file) reaches A too.
-
-    `pool` feeds `_merge_struct_inheritance`'s `base_pool`; the graft it
-    produces is the merge's normal same-unit graft, so the subclass's
-    layout and method list come out exactly as a same-file inheritance
-    would. `definers` maps `id(method node)` -> `(home module ref, defining
-    struct name)` for every method of every pooled StructDef: a grafted
-    method's BODY is written against its home module's scope (its globals,
-    its functions, its classes), so the importer must not recompile it —
-    it forwards to the definer's own symbol, and this map is what names
-    that symbol's two halves (see module_gen's method emission loop).
-    `homes` maps `id(StructDef)` -> the home module ref of each pooled
-    entry, for the caller's materialization pass (a pooled base must carry
-    the definer's typedef and method externs in this TU for the forwarder
-    to have something to call).
-
-    Scope limits, measured decisions (the bug doc is deleted with the fix;
-    these limits are the record):
-      * `.py` homes only — a `.mojo` home is not probed here; its bases
-        keep the pre-fix behaviour (no merge) until a `.mojo` probe is
-        measured, because grafting a `.mojo` base's methods would strand
-        them the same way an unmerged base does;
-      * generic classes (`bracket_params`) are skipped — their instantiations
-        go through the elaboration machinery, not the raw merge;
-      * a home that does not parse supplies nothing (`_find_imported_struct`
-        answers None) and is skipped.
-
-    First definition wins for a name already seen (the merge's own pool
-    rule): a StructDef is pooled and queued at most once, so a diamond or
-    a cycle terminates.
-    """
-    pool: list = []
-    definers: dict = {}
-    homes: dict = {}
-    seen: set = set()
-    for _st0 in (own_stmts or []):
-        if isinstance(_st0, StructDef):
-            seen.add(id(_st0))
-    # Worklist entries: (home module ref, the home's statements, StructDef).
-    # The home ref '' names the unit being compiled: its own statements are
-    # the entry's, and a base resolved there is a LOCAL struct the merge's
-    # by-name map already carries — never pooled, but followed for recursion.
-    work: list = []
-    for _st0 in (own_stmts or []):
-        if isinstance(_st0, StructDef):
-            work.append(('', own_stmts, _st0))
-    while work:
-        _home, _stmts, _sdef = work.pop()
-        for _bn0 in (getattr(_sdef, 'bases', None) or []):
-            _bn = _as_str(_bn0)
-            if not _bn:
-                continue
-            _found = None
-            _fhome = _home
-            _fstmts = _stmts
-            # 1. A StructDef in this entry's own statements.
-            for _st1 in _stmts:
-                if isinstance(_st1, StructDef) and _as_str(_st1.name) == _bn:
-                    _found = _st1
-                    break
-            if _found is None:
-                # 2. The entry module's top-level from-import edges, walked
-                # to the DEFINING module through re-exports.
-                for _st2 in _stmts:
-                    if not isinstance(_st2, FromImportStmt) \
-                            or getattr(_st2, 'wildcard', False):
-                        continue
-                    for _fip in (getattr(_st2, 'name_alias_strs', None) or []):
-                        _orig = _as_str(gimple_ctypes._fi_name(_fip))
-                        _alias = _as_str(gimple_ctypes._fi_alias(_fip) or _orig)
-                        if not _orig or _alias != _bn:
-                            continue
-                        _ref = _as_str(_st2.module)
-                        if not _ref:
-                            continue
-                        if _ref.startswith('.'):
-                            # The same absolutizing `_find_symbol_home_pair`'s
-                            # own walk does for a relative hop; the base is
-                            # the entry's home, or the unit's module name for
-                            # the unit's own statements.
-                            try:
-                                _ref = gen._abs_module(_ref, _home or gen.module_name)
-                            except Exception:
-                                _ref = _ref.lstrip('.')
-                        try:
-                            _pair = _gfs._find_symbol_home_pair(
-                                gen, _ref, _orig, 'struct', 0, True)
-                        except Exception:
-                            _pair = ()
-                        if not _pair:
-                            continue
-                        _hm = _as_str(_pair[0])
-                        _hn = _as_str(_pair[1])
-                        if not _hm or not _hn:
-                            continue
-                        # `.py` homes only (the doc's scope limit): the path
-                        # check is on the RESOLVED file, so a `.mojo` home
-                        # never reaches the pool.
-                        _hp = gen._parsed_import(_hm)[0] or ''
-                        if not _hp.endswith('.py'):
-                            continue
-                        _sd2 = gen._find_imported_struct(_hm, _hn)
-                        if not _sd2:
-                            continue
-                        _found = _sd2
-                        _fhome = _hm
-                        _fstmts = gen._parsed_import(_hm)[2] or []
-                        break
-                    if _found is not None:
-                        break
-            if _found is None:
-                continue
-            # A generic class: its fields/methods reference its type
-            # parameters abstractly; the elaboration machinery (not the raw
-            # merge) owns its instantiations.
-            if getattr(_found, 'bracket_params', None):
-                continue
-            _fid = id(_found)
-            if _fid in seen:
-                continue
-            seen.add(_fid)
-            if _fhome:
-                # A FOREIGN home: the merge's by-name map does not carry it
-                # (the unit's own statements never parsed it), so it joins
-                # the pool — and its methods join the definer map, read
-                # BEFORE the merge grafts (the pool entries' method lists
-                # are still their own declared ones at this point).
-                pool.append(_found)
-                homes[id(_found)] = _fhome
-                _fname = _as_str(_found.name)
-                for _fm in (getattr(_found, 'methods', None) or []):
-                    _fmid = id(_fm)
-                    if _fmid not in definers:
-                        definers[_fmid] = (_fhome, _fname)
-            work.append((_fhome, _fstmts, _found))
-    return pool, definers, homes
 
 
 def _struct_deinit_trivial(gen, name):

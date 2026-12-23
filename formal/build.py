@@ -59,7 +59,6 @@ from formal import key_text as KT
 from formal import printed_kinds as PK
 from formal import dict_walks as DW
 from formal import list_methods as LM
-from formal import shadowed_functions as SF
 from formal import spelled_out as SO
 from formal import text_items as TI
 from formal import text_values as TV
@@ -20534,8 +20533,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # where the statements are still the source's own: a module-level value is
     # folded or given a slot next, and nested functions, classes and call sites
     # are all in place for the one inference the rewrite is made from.
-    if str(source_path or "").endswith(".py"):
-        SF.lower(stmts, _function_locals)
     # An operation on a struct is its method's, and has to be that call first: a
     # `/` between two objects is no division of numbers.
     OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
@@ -24214,7 +24211,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1271 entry points, 630 of them word-shaped,
+    §3.1 for the word-shaped surface (1264 entry points, 624 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

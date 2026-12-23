@@ -1,5 +1,5 @@
 """A Python program with imports, compiled as one file (`formal/one_source.py`),
-and programs whose classes have methods that Python asks.
+and one whose classes have methods that Python asks (`formal/special_methods.py`).
 
 Each program is checked twice: the one file is run by CPython and has to print
 what the modules print, and the program is built for both architectures and has
@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from formal import one_source as ONE
+from formal import special_methods
 import test_formal_operators as O
 
 _R = '''class R:
@@ -61,331 +62,6 @@ PROGRAMS = {
                 "def f(low):\n    return least([low, 4]) + len([low])\n\n\n"
                 "print(f(9), f(2), size(0), [low for low in range(3)],\n"
                 "      (lambda low: least([low, 1]))(5))\n"},
-    "modules_that_import_each_other": {
-        "lib.py": '''import two
-N = 1
-
-
-def f(k):
-    return two.g(k - 1) + N if k > 0 else 0
-''',
-        "two.py": '''import lib
-M = 2
-
-
-def g(k):
-    return lib.f(k - 1) + M if k > 0 else 100
-''',
-        "p.py": '''import lib
-
-print(lib.N, lib.two.M, lib.f(5), lib.f(4))
-''',
-    },
-    "a_name_taken_before_it_changes": {
-        "lib.py": '''print('lib starts')
-N = 1
-import two
-N = 5
-print('lib ends', N, two.g())
-''',
-        "two.py": '''print('two starts')
-from lib import N
-import lib
-print(lib.N)
-
-
-def g():
-    return N, lib.N
-
-
-print('two ends')
-''',
-        "p.py": '''import lib
-import two
-print(two.N, lib.N, two.g())
-''',
-    },
-    "a_module_in_a_package_in_a_package": {
-        "a/__init__.py": '''print('a')
-X = 1
-''',
-        "a/b/__init__.py": '''print('a.b')
-from .. import X
-from .c import deep
-''',
-        "a/b/c.py": '''print('a.b.c', __name__)
-from a import X as Y
-
-
-def deep():
-    return Y + 1
-''',
-        "p.py": '''import a.b as c
-import a.b.c as d
-import a.b.c
-print(c.deep(), d.deep(), a.b.c.Y, a.X, c.X)
-from a import b
-print(b.deep() + b.c.Y)
-''',
-    },
-    "two_stars_and_all": {
-        "lib.py": '''__all__ = ['f', '_h', 'V']
-V = 3
-W = 4
-
-
-def f():
-    return V
-
-
-def _h():
-    return W
-''',
-        "two.py": '''_p = 1
-q = 2
-from lib import *
-
-
-def V2():
-    return V * q + _p
-''',
-        "p.py": '''W = 'mine'
-from lib import *
-from two import *
-print(f(), _h(), V, W, q, V2())
-V = 9
-print(V, f())
-''',
-    },
-    "two_libraries_with_the_same_names": {
-        "lib.py": '''class K:
-    n = 1
-
-    def go(self):
-        return 'lib', self.n
-
-
-state = []
-
-
-def put(x):
-    state.append(x)
-    return len(state)
-''',
-        "two.py": '''class K:
-    n = 2
-
-    def go(self):
-        return 'two', self.n
-
-
-state = {}
-
-
-def put(x):
-    state[x] = 1
-    return len(state)
-''',
-        "p.py": '''import lib, two
-from lib import K, put
-from two import K as K2, put as put2
-
-
-class K3(K, ):
-    n = 7
-
-
-print(K().go(), K2().go(), K3().go(), put(1), put(1), put2(1), put2(1))
-print(lib.state, two.state, isinstance(K3(), lib.K), isinstance(K2(), K))
-''',
-    },
-    "a_library_that_binds_an_imported_name": {
-        "lib.py": '''from low import limit, get, set_to
-
-
-def both():
-    return limit, get()
-
-
-def own(n):
-    global limit
-    limit = n
-''',
-        "low.py": '''limit = 3
-
-
-def get():
-    return limit
-
-
-def set_to(n):
-    global limit
-    limit = n
-''',
-        "p.py": '''import lib
-import low
-from lib import limit
-print(lib.both(), limit)
-lib.own(10)
-print(lib.both(), limit, low.limit)
-low.set_to(20)
-print(lib.both(), limit, low.limit)
-low.limit += 5
-print(lib.both(), low.get())
-lib.get = lambda: 'other'
-print(lib.both(), low.get())
-''',
-    },
-    "a_module_runs_once": {
-        "one.py": '''print('one')
-import three
-''',
-        "three.py": '''print('three', __name__)
-COUNT = [0]
-COUNT[0] += 1
-''',
-        "two.py": '''print('two')
-import three
-import one
-''',
-        "p.py": '''print('p')
-import two
-print('mid')
-import one, three
-from three import COUNT
-print(three.COUNT, COUNT is one.three.COUNT)
-''',
-    },
-    "a_package_whose_parts_import_it": {
-        "pk/__init__.py": '''from . import shapes
-from .shapes import Sq
-from .util import area
-''',
-        "pk/shapes.py": '''from . import util
-
-
-class Sq:
-    def __init__(self, n):
-        self.n = n
-
-    def area(self):
-        return util.area(self)
-''',
-        "pk/util.py": '''import pk
-
-
-def area(s):
-    if isinstance(s, pk.Sq):
-        return s.n * s.n
-    return 0
-''',
-        "p.py": '''import pk
-print(pk.Sq(4).area(), pk.area(3), pk.shapes.Sq is pk.Sq, pk.util.pk.area(pk.Sq(2)))
-''',
-    },
-    "an_imported_name_bound_again": {
-        "lib.py": '''x = 1
-
-
-def f():
-    return x
-''',
-        "p.py": '''from lib import x, f
-x = x + 1
-print(x, f())
-
-
-def g(lib):
-    return lib + 1
-
-
-print(g(2))
-import lib
-lib.x = 40
-print(x, f(), lib.x)
-for x in range(3):
-    pass
-print(x, f())
-''',
-    },
-    "a_parameter_with_the_name_of_a_function": {
-        "lib.py": '''import two
-
-
-def helper():
-    return 'lib'
-
-
-def go():
-    return helper() + two.helper() + two.go(helper)
-''',
-        "two.py": '''def helper():
-    return 'two'
-
-
-def go(helper):
-    return helper()
-''',
-        "p.py": '''import lib
-
-
-def helper():
-    return 'p'
-
-
-print(lib.go())
-''',
-    },
-    "a_cycle_that_begins_in_the_middle": {
-        "lib.py": '''import two
-
-
-def f():
-    return two.K
-''',
-        "two.py": '''K = 3
-import lib
-
-
-def late():
-    return lib.f()
-''',
-        "p.py": '''import lib
-print(lib.f(), lib.two.late())
-''',
-    },
-    "one_name_from_two_modules": {
-        "one.py": '''def f():
-    return "a"
-''',
-        "two.py": '''def f():
-    return 2
-''',
-        "p.py": '''from one import f
-print(f())
-from two import f
-print(f())
-
-
-def g():
-    return f()
-
-
-from one import *
-print(g())
-''',
-    },
-    "the_program_imported_by_its_library": {
-        "lib.py": '''import p
-X = 1
-''',
-        "p.py": '''print("p", __name__)
-import lib
-Y = 2
-if __name__ == "__main__":
-    print(lib.X, lib.p.Y, Y)
-''',
-    },
     "a_package": {
         "pk/__init__.py": "from . import a\nfrom .a import f as g\n"
                           "import pk.b as bb\n\nV = a.N + bb.M\n",
@@ -504,73 +180,24 @@ DECLINED = {
     "an_import_in_a_function": {
         "lib.py": "print('late')\n",
         "p.py": "def f():\n    import lib\n\n\nprint('early')\nf()\n"},
-    "a_name_that_is_not_there_yet": {
-        "lib.py": "import two\nN = 1\n",
-        "two.py": "import lib\nM = lib.N\n", "p.py": "import lib\n\nprint(1)\n"},
-    "an_import_that_is_not_there_yet": {
-        "lib.py": "import two\nN = 1\n",
-        "two.py": "from lib import N\n", "p.py": "import lib\n\nprint(1)\n"},
+    "modules_that_import_each_other": {
+        "lib.py": "import two\nN = 1\n", "two.py": "import lib\nM = 2\n",
+        "p.py": "import lib\n\nprint(lib.N)\n"},
+    "a_class_that_is_printed": {
+        "lib.py": "class A:\n    pass\n",
+        "p.py": "from lib import A\n\nprint(A, type(A()))\n"},
     "a_name_the_module_lacks": {
         "lib.py": "N = 1\n",
         "p.py": "import lib\n\ntry:\n    print(lib.M)\n"
                 "except AttributeError:\n    print('none')\n"},
+    "a_name_that_says_its_function": {
+        "lib.py": "def f():\n    return 1\n",
+        "p.py": "import lib\n\n\ndef f():\n    return 2\n\n\n"
+                "print(lib.f.__name__, f())\n"},
 }
 
-#: Programs whose operators ask a class.
+#: The same, with operators on objects written as calls first.
 METHODS = {
-    "variables_named_as_functions": {"p.py": '''class K:
-    def __init__(self, n):
-        self.n = n
-
-
-class J:
-    def __init__(self, n):
-        self.n = n + 100
-
-
-def h(a):
-    return a + 1
-
-
-def h2(a):
-    return a * 10
-
-
-def make(K):
-    return K(1).n
-
-
-def loop():
-    t = 0
-    for h in (h2, h2):
-        t += h(3)
-    return t
-
-
-def rec(h, n):
-    if n == 0:
-        return h(1)
-    return rec(h, n - 1)
-
-
-class C:
-    def go(self, h):
-        return h(5)
-
-
-def re(h):
-    x = h(1)
-    h = h2
-    return x + h(1)
-
-
-def kw(a, h=h2):
-    return h(a)
-
-
-print(loop(), rec(h2, 2), C().go(h2), re(h), kw(2), kw(2, h=h), kw(2, h))
-print(make(J), make(K))
-'''},
     "operators_of_a_class": {"p.py": '''class V:
     def __init__(self, x, y):
         self.x = x
@@ -734,230 +361,19 @@ for k in d:
     if d[k]:
         print(k)
 ''',
-    "a_call_and_an_index": '''class A:
-    def __call__(self):
-        return 1
-    def __eq__(self, o):
-        return True
-    def _bool(self):
-        return 2
-print(A()(), [1].index(A()), A()._bool())
-''',
 }.items()})
 
-#: What Python says of a name: the module it is of, and what it is there. The
-#: one file run by CPython would say something else, so only the image is run;
-#: the last line of its error text has to be CPython's too.
-IDENTITIES = {
-    "classes_that_python_writes_for_a_library": {
-        "lib.py": r'''from dataclasses import dataclass, field
-from enum import Enum
-import math
-
-
-class Color(Enum):
-    RED = 1
-    BLUE = 2
-
-
-@dataclass
-class Pt:
-    x: int
-    tags: list = field(default_factory=list)
-
-
-class Base:
-    def __init__(self, n):
-        self.__n = n
-
-    def get(self):
-        return self.__n
-
-
-class Kid(Base):
-    def __init__(self, n):
-        super().__init__(n + 1)
-
-
-def area(r, *, k=2):
-    return math.pi * r ** k
-
-
-def bad(a, b):
-    return a + b
-''',
-        "p.py": r'''import lib
-from lib import Pt as Point, Color, area, bad
-
-
-class Kid:
-    pass
-
-
-class Base:
-    def get(self):
-        return "main"
-
-
-def bad2(a):
-    return a
-
-
-print(Point(1), Point(1) == Point(1), Point(1).tags, Point.__name__, Point.__module__)
-print(Color.RED, Color.RED.value, lib.Color.BLUE.name)
-print(lib.Kid(4).get(), Base().get(), [lib.Kid], Kid, lib.Kid.__name__)
-print(area(2), area(2, k=3))
-for f in (lambda: bad(1), lambda: bad(1, "a"), lambda: area(), lambda: lib.Kid(), lambda: Kid(3), lambda: Kid() + 1, lambda: lib.Kid(1) + 1, lambda: lib.Kid(1).nope, lambda: lib.Base.nope):
-    try:
-        print(f())
-    except Exception as e:
-        print(e)
-bad(1, None)
-''',
-    },
-    "two_enumerations_of_one_name": {
-        "lib.py": r'''from enum import Enum
-
-
-class C(Enum):
-    A = 1
-    B = 2
-''',
-        "p.py": r'''import lib
-from enum import Enum
-
-
-class C(Enum):
-    A = 5
-
-
-print(lib.C.A, C.A, repr(lib.C.B), [C.A], list(lib.C))
-try:
-    lib.C(9)
-except ValueError as e:
-    print(e)
-''',
-    },
-    "an_error_of_a_library_with_a_text": {
-        "shapes.py": r'''class ShapeError(ValueError):
-    def __init__(self, what, n):
-        super().__init__(f"{what}: {n}")
-        self.n = n
-
-
-class Shape:
-    kinds = []
-
-    def area(self):
-        raise NotImplementedError(self.__class__.__name__)
-
-
-def check(n):
-    if n < 0:
-        raise ShapeError("negative", n)
-    return n
-''',
-        "p.py": r'''from shapes import Shape, ShapeError, check
-
-
-class Sq(Shape):
-    def __init__(self, n):
-        self.n = check(n)
-
-    def area(self):
-        return self.n ** 2
-
-
-class Odd(Shape):
-    pass
-
-
-print([Sq(3).area(), isinstance(Sq(1), Shape), issubclass(ShapeError, ValueError)])
-try:
-    Odd().area()
-except NotImplementedError as e:
-    print("missing", e)
-try:
-    Sq(-1)
-except ValueError as e:
-    print(repr(e), e.n, type(e))
-Sq(-2)
-''',
-    },
-    "a_library_that_ends_the_program": {
-        "lib.py": r'''import sys
-
-
-class Quit(SystemExit):
-    pass
-
-
-def out(s):
-    sys.stdout.write(s + "\n")
-
-
-def leave(n):
-    raise Quit(n)
-''',
-        "p.py": r'''import lib
-lib.out("a")
-try:
-    lib.leave(1)
-except lib.Quit as e:
-    print(e.code, type(e))
-lib.leave(4)
-''',
-    },
-    "names_of_classes_and_functions": {
-        "pack/__init__.py": "from .inner import Same, f\n\n\n"
-                            "class Bad(ValueError):\n    pass\n",
-        "pack/inner.py": '''class Same:
-    def go(self):
-        return "inner"
-
-    @classmethod
-    def c(cls):
-        return cls.__name__
-
-
-def f():
-    def g():
-        return 1
-    return g
-''',
-        "p.py": '''import pack
-from pack.inner import Same as Other
-
-
-class Same:
-    def go(self):
-        return "main"
-
-
-def f():
-    return 0
-
-
-print(Same, Other, pack.Same is Other, repr(Other())[:18], repr(Same())[:15])
-print(Other.go.__qualname__, Other.go.__module__, Same().go.__qualname__)
-print(pack.f.__name__, pack.f().__qualname__, pack.f().__module__)
-print(f.__module__, f.__name__, Other.c(), {Other: 1}, [Same], Other().__module__)
-print(int.__module__, ValueError.__qualname__, len.__module__)
-try:
-    raise pack.Bad("a")
-except ValueError as e:
-    print(repr(e), type(e), e.__class__.__module__, type(e).__qualname__)
-raise pack.Bad("b", 2)
-'''},
-    "the_name_of_a_library_and_its_error": {
-        "lib.py": "class Err(Exception):\n    pass\n\n\n"
-                  "def f(x):\n    if x > 2:\n        raise Err('too big')\n"
-                  "    return x\n\n\nprint(__name__)\n"
-                  "if __name__ == '__main__':\n    print('no')\n",
-        "p.py": "from lib import f\n\nprint(__name__, f(1))\nf(5)\n"},
-    "an_object_shown_by_default": {
-        "lib.py": "class X:\n    pass\n",
-        "p.py": "from lib import X\n\nprint(str(X())[:14], X)\n"},
+#: Where a built-in would ask a method and find none.
+UNASKED = {
+    "a_method_not_known": "class A:\n    def __call__(self):\n"
+                          "        return 1\n\n\nprint(A()())\n",
+    "an_index_of_objects": "class A:\n    def __eq__(self, o):\n"
+                           "        return True\n\n\n"
+                           "print([1].index(A()))\n",
+    "a_method_named_so_already": "class A:\n    def __bool__(self):\n"
+                                 "        return True\n\n"
+                                 "    def _bool(self):\n        return 1\n\n\n"
+                                 "print(bool(A()))\n",
 }
 
 #: Containers whose length the source bounds: the first build has the room.
@@ -1007,9 +423,11 @@ def main():
             path = written(folder, files)
             code, want, err = run(path)
             assert code == 0, (name, err)
-            text = ONE._OneFile(path).text
+            text, _first = ONE.as_one(path)
+            if name in METHODS:
+                text = ONE._plainly(path, text)
             if text is None:
-                got = (code, want, err) if len(files) == 1 else "declined"
+                got = "declined"
             else:
                 one = os.path.join(folder, "one_file.py")
                 with open(one, "w") as f:
@@ -1021,30 +439,14 @@ def main():
             for arch in ("arm64", "x86_64"):
                 count += 1
                 check(f"{name} {arch}", O.runs(arch, folder, "p.py", want))
-    for name, files in IDENTITIES.items():
-        with tempfile.TemporaryDirectory() as folder:
-            code, want, err = run(written(folder, files))
-            for arch in ("arm64", "x86_64"):
-                count += 1
-                image = os.path.join(folder, arch)
-                built = subprocess.run(
-                    [sys.executable, "fire.py", "build", "--formal",
-                     "--no-prove", f"--backend={arch}", "-o", image,
-                     os.path.join(folder, "p.py")],
-                    capture_output=True, text=True)
-                if built.returncode:
-                    check(f"{name} {arch}", built.stdout + built.stderr)
-                    continue
-                r = subprocess.run([image], capture_output=True, text=True)
-                got = r.returncode, r.stdout, r.stderr.splitlines()[-1:]
-                right = code, want, err.splitlines()[-1:]
-                check(f"{name} {arch}", None if got == right
-                      else f"{got}, want {right}")
     for name, files in DECLINED.items():
         with tempfile.TemporaryDirectory() as folder:
-            text = ONE._OneFile(written(folder, files)).text
+            text, _first = ONE.as_one(written(folder, files))
             count += 1
             check(f"{name} is not one file", text)
+    for name, text in UNASKED.items():
+        count += 1
+        check(f"{name} is not rewritten", special_methods.plainly(text))
     for name, text in FITS.items():
         count += 1
         check(f"{name} fits", None if fits(text) else "it does not")

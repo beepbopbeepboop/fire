@@ -7171,25 +7171,7 @@ def _struct_method_csym_static(qualifier: str, struct_name: str, method_name: st
     return f"{qualifier}_{bare}" if qualifier else bare
 
 
-def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, overload_id: str = '',
-                       forward=None) -> str:
-    """Emit one struct method's C definition.
-
-    `forward`: None for an ordinary body, or `(home module ref, defining
-    struct name)` for a FORWARDER — a method node the per-file inheritance
-    merge grafted in from a base class of ANOTHER file. The bug doc
-    CODEGEN_perfile_subclass_of_imported_class.md is deleted with the fix;
-    pin: test_codegen_perfile_subclass_of_imported_class.py. A forwarder
-    keeps this function's whole signature machinery (the prototype, the
-    registered param/return tables and the call sites all read the same
-    state, so the definition cannot drift from them) and replaces only the
-    body: instead of recompiling the node — which is written against its
-    HOME module's scope and would read this unit's unbound globals as 0,
-    call this unit's missing functions through the weak stub and construct
-    this unit's missing classes to nothing — it passes straight through to
-    the definer's own symbol, which the definer compiles once in its own
-    scope and which this TU's materialization pass has declared.
-    """
+def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, overload_id: str = '') -> str:
     gen._reset_func(node.body, node.params,
                     default_none_params=ginf.param_default_none_names(
                         gen, node,
@@ -7617,12 +7599,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             f"{ctype} {gen._mut_boxed_param_c[bare]}"
             if bare in gen._mut_boxed_param_c else f"{ctype} {safe_bare}")
 
-    # The DEFIVER's own parameter count, snapshotted before the threaded
-    # additions below: a forwarder's forwarded call passes exactly these
-    # (node.params is the definer's FunctionDef — the merge grafted the
-    # node in as-is), and the definer's symbol does not take this unit's
-    # threaded comptime arguments.
-    _fw_nparams = len(param_strs)
     # Thread any function-typed, actually-used comptime bracket
     # parameter(s) through as ordinary trailing C parameters (opaque
     # callable pointers) — see _method_threaded_comptime_params'
@@ -7655,16 +7631,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # knows. The candidates computed here replace the empty set
     # `reset_no_candidates` left above.
     gen._begin_function(node)
-    if forward is None:
-        gen._frame_enter(node)
-        gen._cattr_restore_begin(node.body)
-    else:
-        # A forwarder runs none of the body: no runtime frame record (the
-        # body's returns would be the only thing popping it, and there are
-        # none — the single forwarded call is it), no class-cell save (the
-        # body's `class` statements never run, so nothing repoints a cell).
-        gen._frame_func = ''
-        gen._cattr_restores = []
+    gen._frame_enter(node)
+    gen._cattr_restore_begin(node.body)
     if _suppress_inapplicable:
         gen._comptime_runtime_depth = getattr(gen, '_comptime_runtime_depth', 0) + 1
         gimple_ctypes._debug_note(
@@ -7674,73 +7642,24 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         gen._in_custom_self_method = getattr(gen, '_in_custom_self_method', 0) + 1
     gen._in_struct_method_body = getattr(gen, '_in_struct_method_body', 0) + 1
     try:
-        if forward is None:
-            for stmt in node.body:
-                gen.gen_stmt(stmt)
-                if getattr(gen, '_function_ended', False):
-                    break
-        else:
-            # FORWARDER (CODEGEN_perfile_subclass_of_imported_class.md deleted
-            # with the fix; design B): this method node was grafted in from a
-            # base class of ANOTHER file, and its body is written against that
-            # file's scope — its globals, its functions, its classes — none
-            # of which are bound in this unit. Recompiling it here is wrong
-            # by construction (a home-global read prints 0, a home function
-            # call hits the weak "unavailable" stub, a home class
-            # constructor raises), so the body is not compiled at all: the
-            # single statement is a pass-through to the definer's own
-            # symbol, which the definer compiles once in its own scope and
-            # which this TU's materialization pass has declared with the
-            # signatures the signature pass registers. `forward` is the
-            # pool's definer-map entry (home module ref, defining struct
-            # name); the symbol is the one the importer's existing
-            # imported-class call sites compose — `_struct_method_csym`
-            # over the materialized base, whose `_imported_struct_home`
-            # entry the pool's materialization pass guarantees. The call
-            # passes the DEFIVER's own parameters (the snapshot taken
-            # before the threaded comptime additions, which belong to this
-            # unit's call sites and are not part of the definer's
-            # signature); `self` crosses as a `void *`, the one cast that
-            # needs no typedef of the base (this TU may not carry one) and
-            # converts to the definer's parameter pointer implicitly.
-            _fw_home, _fw_sname = forward
-            _fw_csym = gen._struct_method_csym(_fw_sname, node.name, overload_id)
-            _fw_args: list = []
-            _fw_i = 0
-            while _fw_i < _fw_nparams:
-                # param_strs entries are "<ctype> <cname>"; the C name is
-                # the last token (a ctype never ends in a space).
-                _fw_parts = _as_str(param_strs[_fw_i]).rsplit(' ', 1)
-                _fw_cname = _fw_parts[len(_fw_parts) - 1]
-                if _fw_i == 0 and _fw_cname == 'self':
-                    _fw_args.append(gen._cast('void *', 'self'))
-                else:
-                    _fw_args.append(_fw_cname)
-                _fw_i += 1
-            if gimple_ctypes.TypeLattice.is_void(ret_type):
-                gen._rt_void(_fw_csym, _fw_args)
-            else:
-                gen._ret(gen._rt_call(ret_type, _fw_csym, _fw_args))
+        for stmt in node.body:
+            gen.gen_stmt(stmt)
+            if getattr(gen, '_function_ended', False):
+                break
     finally:
         gen._in_struct_method_body = getattr(gen, '_in_struct_method_body', 0) - 1
         if _is_custom_self:
             gen._in_custom_self_method = getattr(gen, '_in_custom_self_method', 0) - 1
         if _suppress_inapplicable:
             gen._comptime_runtime_depth = getattr(gen, '_comptime_runtime_depth', 0) - 1
-    if forward is None:
-        gen._emit_fallthrough_frees(node)
-        gen._cattr_restore_fallthrough(node)
+    gen._emit_fallthrough_frees(node)
+    gen._cattr_restore_fallthrough(node)
     gen._cattr_restore_end()
 
     # Stage 5c: the implicit `return None` epilogue (gen_func's identical
     # block). A method whose return slot is proven scalar beside None reaches
     # the end of its body as the shared None box, not an uninitialised word.
-    # A forwarder's return IS the definer's symbol's own answer (which
-    # carried that unit's epilogue decision into its body), so the epilogue
-    # is the definer's alone — emitting it here would be dead C after the
-    # forwarded `return`.
-    if (forward is None
-            and gimple_ctypes.TypeLattice.is_word(ret_type)
+    if (gimple_ctypes.TypeLattice.is_word(ret_type)
             and gimple_exprtypes._nid(node.body) in gen._mixed_return_bodies
             and ginf.body_may_fall_off(node.body)):
         gen._ret(gen._call_expr('int64_t', 'mojo_box_none', []))

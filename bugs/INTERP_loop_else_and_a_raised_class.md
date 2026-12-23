@@ -1,16 +1,15 @@
-# INTERP: the `else` of a `try` is not run, and `raise` of a user's class is not caught
+# INTERP: the `else` of a loop or a `try` is not run, and `raise` of a user's class is not caught
 
 Two programs `python3 fire.py run` answers unlike CPython, found while the
 one-line bodies of the parser were compared (2026-12-23). Both are there with
 bodies on lines of their own too.
 
     def main():
-        try:
-            pass
-        except ValueError:
+        for i in [1]:
             pass
         else:
-            print("try else")          # not printed
+            print("for else")          # not printed; the same after `while` and
+                                       # after `try ... except ...`
 
     class E(Exception):
         pass
@@ -20,8 +19,9 @@ bodies on lines of their own too.
         except E:                      # `raise E()` is
             print("e")
 
-- The `else` body: `_execute_try_stmt_inner` in `myinterpreter.py` has to run
-  `node.else_body` when the body raised nothing.
+- The `else` body: `execute_ForStmt` and `execute_WhileStmt` in
+  `myinterpreter.py` have to run `node.else_body` when no `break` ended the loop, and
+  `_execute_try_stmt_inner` when the body raised nothing.
 - The class: `execute_RaiseStmt` makes an instance of a host exception class
   only; a user's class has to be called with no arguments first.
 

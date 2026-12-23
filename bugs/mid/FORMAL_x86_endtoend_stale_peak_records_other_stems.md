@@ -66,16 +66,6 @@ records and now include codegen changes (for example 81d48f874, 501b48c30,
 e95a9397a). If the move is a regression rather than an intended change, that
 needs its own look; re-measuring only makes the records fresh again.
 
-**Resolved for wide_expr and list_literal_index (2026-12-23, cost-baseline
-fix).** The Mach-O text of both stems moved with the x86-64 codegen churn
-since the pins were set (`formal/x86_64_codegen.py`, plus the Python-program
-lane's commits); the ELF text did not move (`_ELF_PINS` still matches it).
-The current texts (sha256 `3015a501...` and `722eefc0...`) were proved by
-Lean 4.32.2 on arm64-darwin with returncode 0 (the records above), so the
-move is intended codegen output, not a proof-breaking regression. The
-cost-baseline pins were refreshed to the measured Mach-O counts. bigbody_proof's
-text move is not covered by this resolution and stays open with this doc.
-
 ## Status
 
 2026-12-23: wide_recv and list_literal_index re-measured and landed (ADAPT of

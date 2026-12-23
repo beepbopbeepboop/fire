@@ -65,9 +65,7 @@ import fire_compiler as F
 
 from formal import model as M
 from formal import number_words as NW
-from formal import object_modules
 from formal import python_modules as PM
-from formal import python_numbers
 
 PREFIX = M.OBJECT_PREFIX
 
@@ -343,10 +341,10 @@ def P_wrongly(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
 def P_wrong_text(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
     t: Int = P_builder()
     P_puts(t, head)
-    P_puts(t, P_said_type(a))
+    P_puts(t, P_type_name(a))
     P_puts(t, middle)
     if b != UNBOUND:
-        P_puts(t, P_said_type(b))
+        P_puts(t, P_type_name(b))
     P_puts(t, tail)
     return P_built(t)
 
@@ -1487,17 +1485,6 @@ def P_float_text(x: Float64) -> Int:
     while digits < 17 and P_parse_double(t) != x:
         digits = digits + 1
         t = P_scientific(x, digits)
-    if digits == 17:
-        # Below a power of two the numbers are closer together than above it:
-        # the text of 16 digits that is x again can be the one after x.
-        near: Int = P_scientific(x, 16)
-        i: Int = P_length(near)
-        while P_byte(near, i) != 101:
-            i = i - 1
-        if P_byte(near, i - 1) != 57:
-            P_set_byte(near, i - 1, P_byte(near, i - 1) + 1)
-            if P_parse_double(near) == x:
-                return P_lay_out(near, 16)
     return P_lay_out(t, 16)
 
 def P_lay_out(t: Int, most: Int) -> Int:
@@ -1645,7 +1632,7 @@ def P_show(v: Int, depth: Int) -> Int:
     if k == 8 or k == 12:
         P_puts(b, _fire_num_word("<class '"))
         if k == 8 and not P_is_builtin_class(v):
-            P_puts(b, P_cat(P_module_of(v), _fire_num_word(".")))
+            P_puts(b, _fire_num_word("__main__."))
         P_puts(b, P_name_of(v))
         P_puts(b, _fire_num_word("'>"))
         return P_built(b)
@@ -1765,7 +1752,7 @@ def P_issubclass(c: Int, t: Int) -> Bool:
         if j == 33:
             return True
         if P_kind(c) != 12:
-            return P_builtin_base(c) == j
+            return False
         i = P_get(c, 1)
         return i == j or i == 1 and j == 2
     if P_kind(t) != 8:
@@ -1931,7 +1918,7 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
             P_puts(t, _fire_num_word("'super"))
         else:
             P_put(t, 39)
-            P_puts(t, P_said_type(o))
+            P_puts(t, P_type_name(o))
         P_puts(t, _fire_num_word("' object has no attribute '"))
     P_puts(t, _fire_num_word(name))
     P_put(t, 39)
@@ -2238,9 +2225,8 @@ def P_show_instance(o: Int, plain: Int) -> Int:
     if f == UNBOUND:
         if P_is_exception(o):
             return P_error_repr(o)
-        c: Int = P_dotted_name(P_get(o, 1))
-        t: Int = P_bytes(P_length(c) + 64)
-        external_call["sprintf", Int32](t, "<%s object at 0x%llx>", c, o - OBJECT)
+        t: Int = P_bytes(P_length(P_type_name(o)) + 64)
+        external_call["sprintf", Int32](t, "<__main__.%s object at 0x%llx>", P_type_name(o), o - OBJECT)
         return t
     return P_text_result(o, P_call_one(f, o), _fire_num_word("__repr__"))
 
@@ -3055,7 +3041,6 @@ def P_format_number(w: Int, c: Int, align: Int, fill: Int, width: Int, places: I
     return P_padded(P_built(head), body, width, align, fill)
 
 def P_percent(f: Int, given: Int) -> Int:
-    given = P_held(given)
     s: Int = P_text(f)
     b: Int = P_builder()
     args: Int = given
@@ -4464,7 +4449,6 @@ def P_dict_copy(d: Int) -> Int:
     return P_dict_take_in(P_dict(), d)
 
 def P_dict_take_in(d: Int, v: Int) -> Int:
-    v = P_held(v)
     i: Int = 0
     if P_kind(v) == 30:
         while i < P_get(v, 2):
@@ -4488,7 +4472,6 @@ def P_dict_take_in(d: Int, v: Int) -> Int:
     return d
 
 def P_dict_splat(d: Int, v: Int) -> Int:
-    v = P_held(v)
     if P_kind(v) != 30:
         P_wrongly(_fire_num_word("'"), v, _fire_num_word("' object is not a mapping"), UNBOUND, _fire_num_word(""))
     return P_dict_take_in(d, v)
@@ -4582,7 +4565,6 @@ def P_keyword(d: Int, key: Int, v: Int) -> Int:
     return P_dict_put(d, key, v)
 
 def P_keywords_of(d: Int, v: Int) -> Int:
-    v = P_held(v)
     if P_kind(v) != 30:
         P_wrong(_fire_num_word("Value after ** must be a mapping, not "), v, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     it: Int = P_iter(v)
@@ -5360,7 +5342,7 @@ def P_uncaught(e: Int) -> Int:
         if P_is_whole(P_kind(a)):
             exit(P_num(a) & 255)
         P_die(P_plain(a))
-    name: Int = P_shown_name(e)
+    name: Int = P_type_name(e)
     if P_get(e, 2) != 0:
         return P_die_of(name, P_get(e, 2))
     a = P_plain(e)
@@ -6132,7 +6114,7 @@ def P_copied(w: Int) -> Int:
         while i > 1:
             P_set(o, i, P_get(w, i))
             i = i - 1
-        return P_copy_held(o)
+        return o
     if k == 7 or k > 9 and k != 11 and k != 12 and k != 13 and k != 23 and k != 34:
         P_die("a copy of this object is not lowered on this path")
     return w
@@ -6244,10 +6226,8 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
     _HASHED, _SPECIAL, _THROWN.replace("{BASES}", '"%s\\n"' % "".join(
         f"\\n{name} {base if base != 'object' else ''}"
         for name, base in _EXCEPTION_BASES.items()))))
-_TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES)
-                       + object_modules.RUNTIME + _NUMBERS
+_TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
                        + _FORMAT + _TEXT + _LIST + _MODULES
-                       + python_numbers.RUNTIME
                        + "".join(map(_of_the_c_library, PM.LIBM))),
           **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}

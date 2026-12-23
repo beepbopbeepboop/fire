@@ -95,9 +95,7 @@ def run_case(src):
 
 
 def cases(args):
-    # A leading underscore marks a helper module that a case imports.
-    srcs = sorted(s for s in glob.glob(os.path.join(CASES, '*.py'))
-                  if not os.path.basename(s).startswith('_'))
+    srcs = sorted(glob.glob(os.path.join(CASES, '*.py')))
     if args.names:
         srcs = [s for s in srcs if any(n in os.path.basename(s) for n in args.names)]
     if not srcs:

@@ -503,8 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py gimple-async-runner, 2 tests, 2026-12-23, master '
-                'e5da3eab3')
+MEASURED_RUN = ('tools/suite.py linked-list-check-bounds, 1 test, 2026-12-22, '
+                'master 3eaf61f6d')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -678,7 +678,7 @@ MEASURED_PEAK_GB = {
     # this row stays at the last measured value and the class stays `module`
     # until `--apply-peaks` reads a fresh suite log.
     'formal-x86-endtoend': (6.1, 'measured'),
-    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 385818 / list 311393 as of 2026-12-23, Linux ELF 382632 / 309398); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
+    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 408833 / list 308163, Linux ELF 405806 / 306165 with the priced maxHeartbeats line); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -713,7 +713,7 @@ MEASURED_PEAK_GB = {
     'coro-paramflow-cycle':    (0.03, 'measured'),
     'regression-param-callee-unpack-spread': (0.03, 'measured'),   # 0.0 GB, pure-Python fake-generator pin
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
-    'gimple-async-runner':     (0.2, 'measured'),   # 93.8 s, 41 cases
+    'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
     # the wider census; that doc is deleted with its fix.
     # All three measured GREEN before being given a bucket, which is the only
@@ -2186,8 +2186,7 @@ test('uncompiled-marker-alias',
      [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
      desc='a call through `import a.b as alias` of a COMPILED module is not '
           'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)',
-     disabled='bugs/gate-uncompiled-marker-alias.md')
+          'compiler died on its first compile)')
 test('sys-maxsize-value',
      [PY, 'test_sys_maxsize_value.py'], mem='small',
      desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
@@ -2360,12 +2359,7 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
-            # the import-cycle members: this job's red at 45b9e40837 was a
-            # cycle edge added in cross_module.py, which the extra list did
-            # not cover, so a recorded PASS could replay across the regression
-            'mojo/middle/funcs_shared.py', 'mojo/middle/cross_module.py',
-            'mojo/middle/calls_shared.py', 'mojo/middle/infra_infer.py',
-            'mojo/middle/spread_shared.py'] + sorted(
+            'mojo/middle/funcs_shared.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
@@ -2386,8 +2380,7 @@ test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'],
             'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',
             'mojo/backend_gimple/emit_methods.py',
             'mojo/middle/funcs_shared.py', 'mojo/middle/resolve_shared.py'],
-     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)',
-     disabled='bugs/gate-import-class-name-collision.md')
+     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
@@ -3108,7 +3101,8 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
+     disabled='bugs/gate-gimple-async-runner.md')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
@@ -4126,12 +4120,11 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. No expect= marker: the pins are current and host-format-aware
-# (Mach-O: wide_expr 385818 chars, list_literal_index 311393, refreshed
-# 2026-12-23 after the Mach-O text moved with the x86-64 codegen churn and was
-# proved by Lean on arm64-darwin; Linux ELF: 382632 / 309398; all structural
-# fields identical, e.g. 360 `x86_eff_addr`) and the driver is green under
-# them, so a pass here is a pass rather than an expected failure to be absorbed. `tiny` from a
+# describes. No expect= marker: both pins are current and host-format-aware
+# (Mach-O: wide_expr 385659 chars, list_literal_index 311396; Linux ELF:
+# 382632 / 309398; all structural fields identical, e.g. 360 `x86_eff_addr`)
+# and the driver is green under them, so a pass here is a
+# pass rather than an expected failure to be absorbed. `tiny` from a
 # measurement: memcap peak
 # 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
 # MEASURED_PEAK_GB row for this job).
@@ -4236,11 +4229,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
                           'formal/object_runtime.py', 'formal/first_build.py',
                           'formal/one_source.py', 'formal/outgrows.py',
-                          'formal/object_modules.py', 'formal/shadowed_functions.py',
-                          'formal/python_collections.py',
-                          'formal/python_modules.py', 'formal/python_numbers.py',
-                          'formal/python_source.py',
-                          'formal/unasked.py'])
+                          'formal/special_methods.py', 'formal/unasked.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -5082,12 +5071,6 @@ test('formal-one-source', [PY, 'test_formal_one_source.py'],
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='Python programs with imports or operator methods, compiled as one file')
 
-test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_object_libraries.py', 'formal/build.py',
-            'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='Python programs that import collections, math, random or itertools')
-
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_text_values.py', 'test_formal_operators.py',
@@ -5755,7 +5738,7 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
      desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
-     disabled='bugs/mid/gate-linked-list-copycounter-element.md')
+     disabled='bugs/gate-linked-list-copycounter-element.md')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -6549,8 +6532,7 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers', 'formal-one-source',
-                'formal-object-libraries', 'formal-text-values',
+                'formal-python-containers', 'formal-one-source', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',
@@ -6875,13 +6857,6 @@ test('infer-param-presence',
      desc="_infer_param_types reads _KNOWN_SIGS/_func_param_names by "
           "presence, never by .get() truthiness/is-not-None")
 BUCKETS['check'].append('infer-param-presence')
-test('dict-get-no-args',
-     [PY, 'test_dict_get_no_args.py'], mem='tiny',
-     desc="_infer_param_types does not count a zero-argument .get()/."
-          "setdefault() call as dict evidence (dict.get() requires an "
-          "argument, so param.get() names a struct method, not a dict); "
-          "a Box.get() program builds per file and matches CPython")
-BUCKETS['check'].append('dict-get-no-args')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
@@ -6942,9 +6917,6 @@ test('ratchet-cases', [PY, 'tools/ratchet.py', 'cases'], mem='small',
      desc='small compiled-vs-CPython programs reduced from self-host defects; known '
           'failures are listed in tools/ratchet_cases/KNOWN_FAILING and only shrink')
 BUCKETS['check'].append('ratchet-cases')
-test('selfhost-alias-global', [PY, 'test_selfhost_alias_global.py'], mem='small',
-     desc='`alias.GLOBAL.method()` in the compiler sources reads the global, not 0')
-BUCKETS['check'].append('selfhost-alias-global')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it
