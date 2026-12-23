@@ -34,5 +34,20 @@ its tests (`formal/told_tests.py`), or given the field its tests are about
 (`truth_only.field_asked`), or copied with calls that read and set the variables
 (`formal/module_variables.py`). The copy cannot hold a dict whose keys are not
 integers: a string key is found by its address, and each image has its own
-strings. So `D["a"] if x else 0` is refused by name when finding `x`'s truth
-early would not be the same program (`__bool__` prints, or calls a function).
+strings. So with `D = {"a": 1}`
+
+    def ask(x):
+        return D["a"] if x else 0
+
+is refused by name when `x`'s method is not one that `truth_only._only_reads`
+can find early: it loops, divides by something other than a literal, indexes, or
+prints. Before the operators were methods such a program built, and was right
+when the word's own truth happened to be the method's:
+
+    class R:
+        def __init__(self, n): self.n = n
+        def __bool__(self): return 20 // self.n > 0
+    print(ask(R(9)))
+
+A loop over `range` could be let through in `_only_reads`. The rest needs keys
+compared by their text in the dict lookups of both backends.
