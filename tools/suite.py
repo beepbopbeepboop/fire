@@ -3462,7 +3462,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/gate-runtimedylib.md')
+     disabled='bugs/mid/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -5932,7 +5932,7 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
           'not-registered-yet + no-capture refusal',
-     disabled='bugs/gate-reg-nested-generator-yield-from-in-coroutine.md')
+     disabled='bugs/mid/gate-reg-nested-generator-yield-from-in-coroutine.md')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
