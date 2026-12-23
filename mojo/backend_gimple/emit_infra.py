@@ -307,6 +307,14 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._fresh_vals = set()
     gen._fresh_str_tmps = set()
     gen._func_global_reads = set()
+    # The float-boxing record is keyed by temp NAME too, so it restarts with
+    # the counter for the same reason (`_literal_arg_nodes` above): a name an
+    # earlier function's `_box_float_call_args` recorded is the SAME SPELLING
+    # as an unrelated temp this function allocates. Within a function the
+    # pairing itself keeps it current (the float boxer clears at its head, the
+    # param boxer consumes at its own), but the per-function reset is the
+    # guarantee that no cross-function entry can ever be read as this one's.
+    gen._float_boxed_call_vals = set()
     # The word facts are the same shape of per-function table and were the
     # bug the list above documents: `temp_counter` restarts at 0 for every
     # function, so a temp name an earlier function recorded as "this
@@ -1310,6 +1318,7 @@ class FuncState:
         self.fs_func_declared_globals: set = set()
         self.fs_func_declared_nonlocals: set = set()
         self.fs_func_global_reads: set = set()
+        self.fs_float_boxed_call_vals: set = set()
         self.fs_in_toplevel_gen: bool = False
         self.fs_toplevel_bound_globals: list = []
         self.fs_cstr_key_src: dict = {}
@@ -1446,6 +1455,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_func_declared_globals = gen._func_declared_globals
     st.fs_func_declared_nonlocals = gen._func_declared_nonlocals
     st.fs_func_global_reads = gen._func_global_reads
+    st.fs_float_boxed_call_vals = gen._float_boxed_call_vals
     st.fs_in_toplevel_gen = gen._in_toplevel_gen
     st.fs_toplevel_bound_globals = gen._toplevel_bound_globals
     st.fs_cstr_key_src = gen._cstr_key_src
@@ -1592,6 +1602,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._func_declared_globals = st.fs_func_declared_globals
     gen._func_declared_nonlocals = st.fs_func_declared_nonlocals
     gen._func_global_reads = st.fs_func_global_reads
+    gen._float_boxed_call_vals = st.fs_float_boxed_call_vals
     gen._in_toplevel_gen = st.fs_in_toplevel_gen
     gen._toplevel_bound_globals = st.fs_toplevel_bound_globals
     gen._cstr_key_src = st.fs_cstr_key_src
@@ -14274,7 +14285,26 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     `_func_param_names` row -- a lifted closure, whose nested `def` is in no
     function table (`emit_calls._box_lifted_closure_call_args` passes
     `_closure_param_names(ci)`); the same override `_box_param_call_args`
-    takes for the same reason."""
+    takes for the same reason.
+
+    Every temp this pass builds is recorded in `gen._float_boxed_call_vals`:
+    the param boxer runs right after this one at every entry point (the
+    pairing is FLOAT FIRST), and a may-hold-float slot that a bool/None
+    literal ALSO tagged would otherwise have its box re-boxed by
+    `_box_param_call_args` -- `box_word_value`'s never-re-box guard reads a
+    word fact the `_rt_call` temp carries neither of, and its int-word arm
+    emits `mojo_box_int` of a 'd' box, which answers the truncated integer
+    (the top-level `g(1.5); g(True)` printing `1`; the closure path dodged
+    it by yielding the may-hold-float row to the tagged evidence, the free-
+    function and generator-start paths pair the boxers unconditionally).
+    The record is cleared at the head of EVERY call, so it only ever holds
+    the call being lowered."""
+    _fb = getattr(gen, '_float_boxed_call_vals', None)
+    if _fb is None:
+        _fb = set()
+        gen._float_boxed_call_vals = _fb
+    else:
+        _fb.clear()
     _all_names = _as_dict(gen._int64_may_hold_float)
     if _as_str(callee) not in _all_names:
         return arg_pairs
@@ -14287,7 +14317,9 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
         if _pn is not None and _pn in _names and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
-            out.append(('int64_t', gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])))
+            _bv = gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])
+            _fb.add(_bv)
+            out.append(('int64_t', _bv))
         else:
             out.append((_at, _av))
     return out
@@ -14390,9 +14422,9 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
     return 0
 
 
-def _preserve_tagged_arg_vals(gen, arg_pairs: list) -> None:
+def _preserve_tagged_arg_vals(gen, arg_pairs: list, into: set = None) -> None:
     """Record every already-tagged word among `arg_pairs` in
-    `gen._tagged_call_arg_vals`, so `_emit_call` keeps its box.
+    `gen._tagged_call_arg_vals` (or `into`), so `_emit_call` keeps its box.
 
     A spread expansion (the vararg binder /
     `_expand_sole_spread_into_fixed_slots`) puts tagged words in slots
@@ -14403,7 +14435,7 @@ def _preserve_tagged_arg_vals(gen, arg_pairs: list) -> None:
     for _ap in arg_pairs:
         _av = _as_str(_ap[1])
         if gen._word_is_tagged(_av):
-            gen._tagged_call_arg_vals.add(_av)
+            (gen._tagged_call_arg_vals if into is None else into).add(_av)
 
 
 def _box_param_call_args(gen, callee: str, arg_pairs: list,
@@ -14432,6 +14464,25 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     computes them from the ORIGINAL `FunctionDef` and passes them here
     (`emit_calls._box_generator_start_args`)."""
     gen._tagged_call_arg_vals = set()
+    # CONSUME the float boxer's record (see `_box_float_call_args`): snapshot
+    # into a local and clear the gen set, so this call's never-re-box skip
+    # reads exactly its own floats, and a later param-boxer-only site (a
+    # method or ctor call pairs no float boxer) can never match a stale
+    # name -- `temp_counter` restarts at 0 in every function, so temp names
+    # repeat across functions (`_reset_func` resets the set too; this is the
+    # per-pairing half of the same guarantee).
+    _fb = getattr(gen, '_float_boxed_call_vals', None)
+    _float_boxed: set = set(_fb) if _fb else set()
+    if _fb is not None:
+        _fb.clear()
+    # The tags this call's arguments keep, collected LOCALLY and merged into
+    # `gen._tagged_call_arg_vals` only once every argument is boxed. Boxing an
+    # argument can emit a runtime call (`mojo_box_from_bool` for a `False`
+    # literal), and `_emit_call` consumes and RESETS that shared set at its
+    # start: a tag recorded for an earlier argument was dropped, so the earlier
+    # argument's box was unboxed at the call (`g(x, False)` forwarding a tagged
+    # `x` printed `1`).
+    _kept_tags: set = set()
     # The pointer-view identity helpers (`_as_str(e: object) -> str` & co.) exist to put a
     # STATIC type on a value without changing it. Their `e` parameter reads as box-holding
     # (the body returns it as `str` against an `object` annotation), so a call with an
@@ -14577,7 +14628,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # pointer is nonzero, so it read back True; params/30's
             # `verbose=False` under `**{"x": 1}`).
             if gen._word_is_tagged(_av):
-                gen._tagged_call_arg_vals.add(_as_str(_av))
+                _kept_tags.add(_as_str(_av))
                 out.append((_at, _av))
                 continue
             if _has_pdef:
@@ -14597,7 +14648,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                     _bv, _bt = box_word_value(gen, _pdef, _at, _av,
                                               kind_word=(_pn in _kind_names))
                 out.append((_bt, _bv))
-                gen._tagged_call_arg_vals.add(_as_str(_bv))
+                _kept_tags.add(_as_str(_bv))
                 continue
             # A spread expansion (the vararg binder /
             # `_expand_sole_spread_into_fixed_slots`) already PUT a tagged
@@ -14605,8 +14656,21 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # boxes it, but the word already is the box the callee reads,
             # so record it or `_emit_call` unboxes it back to the bare
             # word (`g(*[False])` against a tagged `a` printed 0).
-            _preserve_tagged_arg_vals(gen, [(_at, _av)])
+            _preserve_tagged_arg_vals(gen, [(_at, _av)], _kept_tags)
             out.append((_at, _av))
+            continue
+        # A word `_box_float_call_args` ALREADY boxed for this same call (a
+        # may-hold-float slot a bool/None literal ALSO tagged -- every entry
+        # point pairs the two boxers FLOAT FIRST): it IS the box the callee
+        # reads, and `box_word_value` below would re-box it -- the temp
+        # carries no word fact the never-re-box guard reads, so the int-word
+        # arm emits `mojo_box_int` of a 'd' box, which answers the truncated
+        # integer (`g(1.5); g(True)` printed `1`). Keep the pair and record
+        # it so `_emit_call` keeps the box and binds it for the `int64_t`
+        # slot the definition declares.
+        if _av in _float_boxed:
+            out.append((_at, _av))
+            _kept_tags.add(_av)
             continue
         # The kind-'v' spelling is only for a value that IS an integer: a
         # literal, or a word this compile recorded as one. Boxing an arbitrary
@@ -14620,7 +14684,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             or gen._word_is_int_word(_av))
         _bv, _bt = box_word_value(gen, _node, _at, _av, kind_word=_kind_p)
         out.append((_bt, _bv))
-        gen._tagged_call_arg_vals.add(_as_str(_bv))
+        _kept_tags.add(_as_str(_bv))
+    gen._tagged_call_arg_vals.update(_kept_tags)
     return out
 
 

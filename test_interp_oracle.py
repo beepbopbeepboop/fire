@@ -44,6 +44,73 @@ TIMEOUT = 120
 # the only reason the dict form can exist at all. The sources are therefore
 # annotation-free: `def f(v):` is a Mojo parameter list and a Python one.
 CORPUS = {
+    # A body on the line of its header is every statement of that line: what
+    # followed an expression statement ran after the loop, or not at all.
+    'one_line_bodies': '''
+class A:
+    def f(self, x): print("f", x); return x + 1
+
+def g(x): print("g"); y = x * 2; return y
+
+def main():
+    print(A().f(1), g(4))
+    for i in range(2): print(i); print("in")
+    n = 0
+    while True: n += 1; print("w"); break
+    if n: print("a"); print("b")
+    if not n: print("never"); print("nor this")
+    elif n > 5: print("no"); print("no")
+    else: print("c"); print("d")
+    try: n = 5; raise ValueError("v")
+    except ValueError as e: print("caught", e); n += 1
+    else: print("no"); n = 0
+    finally: print("fin"); n += 1
+    for i in range(2): n += i
+    else: print("done", n)
+    print("end")
+
+main()
+''',
+    # A loop's `else` runs unless the loop was left by `break`; the interpreter
+    # never ran one.
+    'loop_else': '''
+def main():
+    n = 0
+    while n < 2:
+        n += 1
+    else:
+        print("while else", n)
+    for i in range(3):
+        if i == 1:
+            break
+    else:
+        print("not this")
+    for i in []:
+        pass
+    else:
+        print("empty")
+    for i in range(3):
+        for j in range(2):
+            if j == 0:
+                continue
+            print(i, j)
+        else:
+            print("inner else")
+            if i == 1:
+                break
+    else:
+        print("nor this")
+    for i in range(2):
+        for j in range(2):
+            if j == i:
+                break
+        else:
+            return "no"
+    else:
+        return "returned"
+
+print(main())
+''',
     # `@classmethod` binds the CLASS. The interpreter had no classmethod
     # support at all: `Paths.who()` returned the raw unbound function, so the
     # call bound the first real ARGUMENT to `cls` — `Paths.gen(5)` made

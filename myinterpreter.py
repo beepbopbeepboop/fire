@@ -10402,6 +10402,10 @@ class Interpreter:
                 break
             except ContinueException:
                 continue
+        else:
+            # Outside the `try`: a `break` here leaves the loop around this one.
+            for stmt in node.else_body or []:
+                self.execute(stmt)
         return None
 
     def execute_ForStmt(self, node):
@@ -10446,6 +10450,10 @@ class Interpreter:
                 break
             except ContinueException:
                 continue
+        else:
+            # Outside the `try`: a `break` here leaves the loop around this one.
+            for stmt in node.else_body or []:
+                self.execute(stmt)
         return None
 
     def execute_ComptimeForStmt(self, node):

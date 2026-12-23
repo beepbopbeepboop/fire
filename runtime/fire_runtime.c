@@ -6293,6 +6293,53 @@ int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw
     for (int64_t i = 0; a && i < mojo_list_len(a); i++) mojo_list_append_int(all, mojo_list_get_int(a, i));
     return _gen_sig_call(sg, all, kw);
 }
+/* ── Function values whose parameters are all untyped words ────────────────
+ * A lifted untyped lambda (every parameter an int64_t word — `_word_params`
+ * in `_lower_LambdaExpr`) takes a double as a double BOX word: that is the
+ * representation its own arithmetic answers over (`mojo_mul_word`,
+ * `mojo_float_arith_select`), and it is what a call site that can NAME the
+ * callee packs (`mojo_args_box_double_slots`, via `_lam_word_params`). A call
+ * site whose callee is a PARAMETER cannot know that at compile time, so the
+ * record travels with the VALUE instead: the lambda's own constructor calls
+ * `mojo_fnval_word_params_register` with its address, and `mojo_dyn_call`
+ * consults the table before its double guard, rewriting the packed 'd' slots
+ * as box words so the call proceeds down the ordinary word path.
+ *
+ * A plain open-addressed SET of addresses, like the generator-sig table
+ * above — deliberately NOT a `_PtrReg`: those are WEAK for the collector
+ * (`_pr_gc_sweep` drops entries whose block it frees), and a function address
+ * is not a collector block. Registration happens once per lifted lambda, at
+ * program start; the table is never swept or freed. */
+static void **_fwp_tab = 0; static size_t _fwp_cap = 0, _fwp_n = 0;
+static size_t _fwp_home(void *p, size_t cap) { return (((uintptr_t)p >> 4) * 11400714819323198485ull) & (cap - 1); }
+void mojo_fnval_word_params_register(void *fn)
+{
+    if (!fn) return;
+    if (_fwp_n * 2 >= _fwp_cap) {
+        size_t nc = _fwp_cap ? _fwp_cap * 2 : 64;
+        void **nt = (void **)calloc(nc, sizeof *nt);
+        for (size_t i = 0; i < _fwp_cap; i++) if (_fwp_tab[i]) {
+            size_t j = _fwp_home(_fwp_tab[i], nc);
+            while (nt[j]) j = (j + 1) & (nc - 1);
+            nt[j] = _fwp_tab[i];
+        }
+        free(_fwp_tab); _fwp_tab = nt; _fwp_cap = nc;
+    }
+    size_t j = _fwp_home(fn, _fwp_cap);
+    while (_fwp_tab[j]) {
+        if (_fwp_tab[j] == fn) return;   /* idempotent: one record per address */
+        j = (j + 1) & (_fwp_cap - 1);
+    }
+    _fwp_tab[j] = fn; _fwp_n++;
+}
+static int _fnval_word_params(void *fn)
+{
+    if (!_fwp_cap) return 0;
+    size_t j = _fwp_home(fn, _fwp_cap);
+    while (_fwp_tab[j]) { if (_fwp_tab[j] == fn) return 1; j = (j + 1) & (_fwp_cap - 1); }
+    return 0;
+}
+
 /* Call a function VALUE with an already-packed argument list and keyword dict:
  * the one entry for a call whose callee is only known at run time and whose
  * call site has `*args` / `**kwargs` / keywords (`_walk(*a, walk=_files, **k)`).
@@ -6346,6 +6393,12 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     void *fp = (void *)(intptr_t)fn;
     int64_t n = args ? mojo_list_len(args) : 0;
     { MojoGenSig *_sg = _gen_sig_lookup(fp); if (_sg) return _gen_sig_call(_sg, args, kw); }
+    /* A registered word-parameter function value (a lifted untyped lambda —
+     * see `mojo_fnval_word_params_register`) takes a double as a double BOX,
+     * exactly as a call site that can name it packs one. Rewrite the packed
+     * 'd' slots here so the guard below sees words and the call proceeds
+     * down the ordinary integer path; any other callee keeps the refusal. */
+    if (_fnval_word_params(fp)) mojo_args_box_double_slots(args, kw);
     /* Past a registered generator (which routes a double to a float register)
      * every callee takes its arguments as integer words: a plain function
      * pointer in integer registers, a variadic thunk as packed words. A double

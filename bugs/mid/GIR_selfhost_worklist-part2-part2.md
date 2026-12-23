@@ -122,7 +122,7 @@ the method/constructor arity TypeError (ordinary constructor calls, fixed by `te
 the runtime-spread `print` bug (`print(*xs)` printed the list repr instead of
 the elements; fixed 2026-12-22, `_gen_print`'s `_emit_runtime_spread`, pinned
 by `test_gir_print_runtime_spread.py`; its doc was deleted with the fix),
-`SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
+the value-position `print` bug (fixed on
 `work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
 Check each against master before working it. (An imported-float-param-
 evidence doc was on this list too; it is FIXED — 2026-12-22, free functions

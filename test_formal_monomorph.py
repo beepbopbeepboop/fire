@@ -133,13 +133,6 @@ def main():
     print(a.get_first())
 """
 
-# The reference spells `int()` where the Mojo side does not: a formal Bool is
-# ONE WORD and prints as 1, where Python's `True` is its own object. That is a
-# fact about the value model this backend has (`formal/model.py`'s one-word
-# value), not about monomorphization, and the two programs are the same
-# computation — so the difference is spelled in the reference rather than
-# asserted away, because a case that quietly accepted `True` and `1` as equal
-# would stop being a differential for every other line.
 PAIR_CPYTHON_MAIN = """\
 def main():
     a = Pair()
@@ -148,7 +141,7 @@ def main():
     a.second = 3
     b.first = True
     print(a.get_first())
-    print(int(b.get_first()))
+    print(b.get_first())
     a.swap()
     print(a.get_first())
 """
@@ -325,7 +318,7 @@ def test_the_dotted_applications_remedy_is_lowered(tmpdir):
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_dottedremedy", PAIR_LIB, bare,
                             PAIR_CPYTHON + "\n" + PAIR_CPYTHON_MAIN)
-        check(got == "7\n1\n3\n",
+        check(got == "7\nTrue\n3\n",
               f"[{arch}] the remedy the new refusal recommends printed {got!r}, "
               f"not the three answers this case is about — so the message is "
               f"recommending a spelling nothing checks")
@@ -415,7 +408,7 @@ def test_a_builtin_type_argument_is_still_instantiated(tmpdir):
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_builtin_ok", lib, prog, cpython)
-        check(got == "7\n1\n3\n",
+        check(got == "7\nTrue\n3\n",
               f"[{arch}] printed {got!r}")
 
 
@@ -4076,7 +4069,7 @@ def test_an_aliased_import_of_a_template_is_instantiated(tmpdir):
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_alias", PAIR_LIB, aliased,
                             PAIR_CPYTHON + "\n" + PAIR_CPYTHON_MAIN)
-        check(got == "7\n1\n3\n",
+        check(got == "7\nTrue\n3\n",
               f"[{arch}] the aliased import printed {got!r}, not CPython's "
               f"three answers — the demand and the rewrite read the call site "
               f"by a different name than the import binds")
@@ -4121,13 +4114,13 @@ def test_a_generic_struct_template_is_instantiated_at_the_importers_type(
     Two type arguments in one program, because the failure this feature has to
     not have is two instantiations collapsing onto one symbol: `Pair[Int]` and
     `Pair[Bool]` are two concrete structs with two sets of methods, and a
-    program that prints 7, 1, 3 has bound both of them.
+    program that prints 7, True, 3 has bound both of them.
     """
     for arch in ARCHES:
         fresh_cas()
         got = run_pair_case(tmpdir, arch, "mm_pair", PAIR_LIB, PAIR_PROG,
                             PAIR_CPYTHON + "\n" + PAIR_CPYTHON_MAIN)
-        check(got == "7\n1\n3\n",
+        check(got == "7\nTrue\n3\n",
               f"[{arch}] printed {got!r}, which is neither CPython's answer nor "
               f"anything this case wrote down")
 

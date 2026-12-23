@@ -2863,6 +2863,7 @@ int64_t   mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw);
 MojoList *mojo_args_extend_word(MojoList *dst, int64_t src);
 MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src);
 void        mojo_args_box_double_slots(MojoList *args, MojoDict *kw);   /* double slots -> box words, for a callee whose params are all untyped words (`_word_params`) */
+void        mojo_fnval_word_params_register(void *fn);   /* record that a function value's params are all untyped words, so `mojo_dyn_call` boxes its doubles; called by each lifted word-parameter lambda's constructor */
 
 /* Dict iterator — advance, then read key/value via accessor calls.
  * Walks in insertion order (via `order`, from mojo_dict_order_indices()),

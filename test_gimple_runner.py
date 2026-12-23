@@ -5442,6 +5442,52 @@ run(gb, [1, 2, 3])
 run2([ga, gb], [1, 2])
 """, "1 None\n2 None\n2 big\n3 big\n1 None\n2 None\n2 big\n")
 
+    # A module name bound once by a constant decides a top-level `if` at build
+    # time; one bound again in a loop, a branch, a `try` or a function does not.
+    test_gimple_stdout("toplevel_if_on_a_rebound_name", """\
+n = 0
+while n < 2:
+    n += 1
+if n:
+    print("while", n)
+if not n:
+    print("wrong: while")
+f = 0
+for i in range(3):
+    f = i
+if f:
+    print("for", f)
+b = False
+if n > 1:
+    b = True
+if b:
+    print("branch")
+else:
+    print("wrong: branch")
+t = 0
+try:
+    t = 4
+finally:
+    pass
+if t:
+    print("try", t)
+g = 0
+def up():
+    global g
+    g = 3
+up()
+if g:
+    print("global", g)
+a = n
+if a:
+    print("alias", a)
+once = 0
+if once:
+    print("wrong: once")
+else:
+    print("once")
+""", "while 2\nfor 2\nbranch\ntry 4\nglobal 3\nalias 2\nonce\n")
+
     # The `else` clause of a loop (runs when the loop ends without a `break`) used to be dropped by
     # every loop lowering. Desugared to a flag + loop + `if flag:`; a `break` in a nested loop's own
     # `else` belongs to the OUTER loop, and `else: continue` / `break` pairs (itertools-style
@@ -17402,6 +17448,7 @@ def main():
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
+                  test_forwarded_tagged_box_survives_the_hop,
                   test_copy_of_a_tagged_none_keeps_it,
                   test_copy_of_a_dynamic_word_keeps_it,
                   test_fstring_format_specs_match_cpython,
@@ -19578,6 +19625,67 @@ def main():
     print(h(0) is None, h(1) is None)
     print(h(0) == 0)
     print(f(1) + 1)
+main()
+""")
+
+
+def test_forwarded_tagged_box_survives_the_hop():
+    """A parameter holding a tagged word (a bool/None literal reached its own
+    call site) that is FORWARDED to another function's unannotated parameter
+    lost its box at that hop: `g(x, False)` inside `h(x)` with `h(True)` called
+    `g` with the bare word, and `print(a)` printed `1` where CPython prints
+    `True`. The destination parameter is now tagged too
+    (`infra_infer.forwarded_tagged_dest_names`), at module level and in nested
+    defs alike; a nested def two levels down also gets its literal evidence
+    (`module_gen._gmi_scope_call_edges`), and a kept tag survives the boxing
+    of the next argument (`emit_infra._box_param_call_args`).
+
+    The forwarding of a `None` default into `_isdir(dir_fd)` (the `glob`
+    shape `forwarded_param_names` records) and an arithmetic destination must
+    keep CPython's output too."""
+    test_gimple_matches_cpython("gimple_forwarded_tagged_box_top_level", """\
+def g(a, b):
+    print(a, b)
+
+def h(x):
+    g(x, False)
+
+def main():
+    h(True)
+main()
+""")
+    test_gimple_matches_cpython("gimple_forwarded_tagged_box_nested", """\
+def main():
+    def h(x):
+        def g(a, b):
+            print(a, b)
+        g(x, False)
+    h(True)
+main()
+""")
+    test_gimple_matches_cpython("gimple_forwarded_tagged_box_arithmetic_dest", """\
+def g(a, b):
+    print(a + 1, b)
+
+def h(x):
+    g(x, False)
+
+def main():
+    h(True)
+main()
+""")
+    test_gimple_matches_cpython("gimple_forwarded_none_default_reaches_is_none", """\
+def _isdir(p, dir_fd):
+    if dir_fd is None:
+        return 'none ' + p
+    return 'fd'
+
+def _glob2(d, pat, dir_fd, dironly):
+    return _isdir(d, dir_fd)
+
+def main():
+    print(_glob2('r', '**', None, False))
+    print(_glob2('r', '**', 3, False))
 main()
 """)
 

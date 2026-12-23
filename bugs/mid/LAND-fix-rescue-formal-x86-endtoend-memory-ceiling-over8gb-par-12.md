@@ -1,8 +1,8 @@
-# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4 land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12 land?
 
-**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-22 20:48:54
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-formal-x86-endtoend-memory-ceili carries 5 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-8743). I
+**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12`, so dropping it loses nothing).
+**Age:** last commit 2026-12-23, first unlanded commit 2026-12-23; 1 commit(s) ahead of master, 0 behind it; task started 2026-12-23 01:31:18
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4 carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/c
 **Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 21:12:19: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-22 20:48:54)
-  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4
+- 2026-12-23 01:33:21: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-23, first unlanded commit 2026-12-23; 1 commit(s) ahead of master, 0 behind it; task started 2026-12-23 01:31:18)
+  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12

@@ -734,6 +734,1335 @@ def tables():
 tables()
 '''
 
+# What is done in place with small integers, and where that ends.
+SMALL = r'''
+def same(x):
+    return x
+def ops(a, b):
+    r = [a + b, a - b, a * b, a & b, a | b, a ^ b, a < b, a <= b, a > b, a >= b, a == b, a != b]
+    if b != 0:
+        r += [a // b, a % b]
+    return r
+def aug(a, b):
+    x = a
+    x += b
+    x *= 3
+    x -= b
+    x //= 7
+    x %= 5
+    return x
+H = 1 << 48
+V = [0, 1, -1, 7, -7, 255, H - 1, H, H + 1, 2 * H - 1, 2 * H, 1 - 2 * H, -2 * H, (1 << 31) - 1, 1 << 31, -(1 << 31), 3037000499, 1 << 40]
+for a in V:
+    for b in V:
+        if abs(a) < 1 << 30 or abs(b) < 1 << 29:
+            print(a, b, ops(a, b), aug(a, b))
+for a in [1, 2.5, True, -3, 0.0, 1 << 50]:
+    for b in [2, 0.5, False, -1.5]:
+        print(a + b, a - b, a * b, a < b, a == b, a >= b)
+for i in range(5, 0, -2):
+    print(i)
+for i in range(2 * H - 2, 2 * H + 2):
+    print(i, i + 1, -i - 1)
+for i in range(0):
+    print(i)
+else:
+    print("else")
+print([i * j for i in range(4) for j in range(i, 9, 3) if i != j])
+xs = [1, 2, 3]
+for x in xs:
+    if x < 4 and len(xs) < 9:
+        xs.append(x * 10)
+print(xs, xs[-1], xs[True], same("a"))
+xs[0] = xs[2]
+xs[-2] = 5
+print(xs)
+'''
+
+# The methods of a class that an operation calls.
+OPERATORS = r'''
+class V:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+    def __repr__(self):
+        return f"V({self.x}, {self.y})"
+    def __add__(self, o):
+        if not isinstance(o, V):
+            return NotImplemented
+        return V(self.x + o.x, self.y + o.y)
+    def __sub__(self, o):
+        return V(self.x - o.x, self.y - o.y)
+    def __mul__(self, k):
+        if isinstance(k, V):
+            return self.x * k.x + self.y * k.y
+        return V(self.x * k, self.y * k)
+    def __rmul__(self, k):
+        return V(k * self.x, k * self.y)
+    def __radd__(self, o):
+        return self if o == 0 else NotImplemented
+    def __truediv__(self, k):
+        return V(self.x / k, self.y / k)
+    def __floordiv__(self, k):
+        return V(self.x // k, self.y // k)
+    def __mod__(self, k):
+        return V(self.x % k, self.y % k)
+    def __pow__(self, k):
+        return self.x ** k + self.y ** k
+    def __matmul__(self, o):
+        return ("mat", self.x, o)
+    def __and__(self, o):
+        return "and"
+    def __ror__(self, o):
+        return ("ror", o)
+    def __xor__(self, o):
+        return "xor"
+    def __lshift__(self, o):
+        return ("<<", o)
+    def __rshift__(self, o):
+        return (">>", o)
+    def __neg__(self):
+        return V(-self.x, -self.y)
+    def __pos__(self):
+        return self
+    def __invert__(self):
+        return V(self.y, self.x)
+    def __abs__(self):
+        return (self.x ** 2 + self.y ** 2) ** 0.5
+    def __eq__(self, o):
+        return isinstance(o, V) and self.x == o.x and self.y == o.y
+    def __hash__(self):
+        return hash((self.x, self.y))
+    def __bool__(self):
+        return bool(self.x or self.y)
+    def __iter__(self):
+        return iter((self.x, self.y))
+    def __len__(self):
+        return 2
+    def __getitem__(self, i):
+        return (self.x, self.y)[i]
+    def __call__(self, *a, k=1, **kw):
+        return (self.x, a, k, kw)
+    def __contains__(self, v):
+        return v == self.x or v == self.y
+    def __int__(self):
+        return self.x
+    def __float__(self):
+        return self.x + 0.5
+    def __round__(self, n=None):
+        return ("round", n)
+    def __format__(self, spec):
+        return f"<{spec}|{self.x}>"
+    def __reversed__(self):
+        return iter([self.y, self.x])
+a = V(3, 4)
+b = V(1, 2)
+print(a + b, a - b, a * 2, 2 * a, a * b, a / 2, a // 2, a % 2, a ** 2, a @ 7, a & 1, 5 | a, a ^ b, a << 1, a >> 2)
+print(-a, +a, ~a, abs(a), a == b, a == V(3, 4), a != b, a != V(3, 4), a == 3, 3 != a)
+print(bool(V(0, 0)), not a, "yes" if b else "no", len(a), a[0], a[-1], a[0:1], a[::-1], 4 in a, 9 in a, 9 not in a)
+print(a(), a(1, 2), a(5, k=2, z=3), a(*[1, 2], **{"q": 1}), int(a), float(a), round(a), round(a, 2))
+print(f"{a:>5}", f"{a}", format(a, "x"), str(a), list(reversed(a)), list(a), [*a], sum([a, b]), sum([a, b], V(1, 1)))
+x, y = a
+print(x, y, {a: 1}[V(3, 4)], len({a, b, V(1, 2)}), a in [b, V(3, 4)], [b, a].index(V(3, 4)), callable(a), dict([a]))
+a += b
+print(a)
+a *= 3
+print(a, sorted([3, 1], key=lambda v: -v))
+def f(v):
+    if v:
+        return "t"
+    return "f"
+print(f(a), f(V(0, 0)), f([]), f(1))
+print(a.__add__(b), a.__len__(), a.__eq__(b), V.__mul__(a, 2))
+class M:
+    def __init__(self):
+        self.d = {}
+        self.log = []
+    def __getitem__(self, k):
+        if isinstance(k, slice):
+            return ("slice", k.start, k.stop, k.step, [0, 1, 2, 3, 4][k], k)
+        if isinstance(k, tuple):
+            return len(k)
+        return self.d[k]
+    def __setitem__(self, k, v):
+        self.d[str(k)] = v
+    def __delitem__(self, k):
+        del self.d[k]
+    def __iadd__(self, o):
+        self.log.append(o)
+        return self
+    def __len__(self):
+        return len(self.d)
+m = M()
+m["a"] = 1
+m["b"] = 5
+m["b"] += 2
+m[1:3] = "s"
+n = m
+m += 4
+m += "x"
+print(m.d, m.log, m is n, m["b"], m[1:3], m[::2], m[1, 2], len(m), bool(M()), bool(m))
+del m["a"]
+print(m.d)
+class O:
+    def __init__(self, n):
+        self.n = n
+    def __lt__(self, o):
+        return self.n < o.n
+    def __le__(self, o):
+        return self.n <= o.n
+    def __repr__(self):
+        return f"O{self.n}"
+class P(O):
+    def __gt__(self, o):
+        return "P.gt"
+    def __eq__(self, o):
+        return "eq"
+    def __ne__(self, o):
+        return []
+print(sorted([O(3), O(1), O(2)]), min(O(3), O(1)), max([O(3), O(1)]), O(1) < O(2), O(1) > O(2), O(1) >= O(2))
+print(O(1) < P(2), P(1) > O(3), P(1) == 1, P(1) != 1, 1 == P(1), O(1) == P(1), O(1) == O(1), P(1) in [2], O(1) < O(2) < O(3))
+if P(1) != 1:
+    print("truthy")
+else:
+    print("falsy")
+i = 0
+while O(i) < O(3):
+    i += 1
+print(i, NotImplemented, range(3, 9, 2).stop, slice(3), slice(1, 2) == slice(1, 2), "hello"[slice(1, 3)])
+class R:
+    def __radd__(self, o):
+        return ("radd", o)
+    def __rsub__(self, o):
+        return ("rsub", o)
+print(1 + R(), "a" + R(), [1] + R(), 2.5 - R(), None + R())
+z = [1]
+z += R()
+print(z)
+'''
+OPERATORS_INHERITED = r'''
+class E:
+    def __init__(self, v):
+        self.v = v
+    def __eq__(self, o):
+        return self.v == o.v
+class S(E):
+    def __str__(self):
+        return "S" + str(self.v)
+    def __format__(self, s):
+        return s + "!"
+print(E(1) == E(1), E(1) != E(1), [E(1)] == [E(1)], E(2) in [E(1), E(2)], (E(1), 2) == (E(1), 2), S(1) == E(1))
+print(f"{S(2)} {S(2):a} {S(2)!s} {S(2)!s:>4}", "{} {:q}".format(S(3), S(3)), "%s" % S(4))
+class Stack:
+    def __init__(self, *items):
+        self._items = list(items)
+    def __len__(self):
+        return len(self._items)
+    def __iter__(self):
+        return iter(self._items)
+    def __contains__(self, x):
+        return x in self._items
+    def __getitem__(self, i):
+        return self._items[i]
+    def __bool__(self):
+        return len(self._items) > 0
+s = Stack(1, 2, 3)
+print(len(s), list(s), 2 in s, s[-1], s[0:2], sum(s), max(s), [x * 2 for x in s], sorted(s, reverse=True), tuple(s), set(s), any(s))
+for i, x in enumerate(s):
+    print(i, x)
+print(list(zip(s, "abc")), dict(zip("ab", s)), " ".join(map(str, s)))
+while not Stack():
+    print("empty")
+    break
+class Card:
+    order = "23456789TJQKA"
+    def __init__(self, r):
+        self.r = r
+    def __lt__(self, o):
+        return Card.order.index(self.r) < Card.order.index(o.r)
+    def __gt__(self, o):
+        return o < self
+    def __hash__(self):
+        return ord(self.r)
+    def __eq__(self, o):
+        if isinstance(o, str):
+            return self.r == o
+        return self.r == o.r
+    def __repr__(self):
+        return self.r
+cs = [Card(c) for c in "K3AT2"]
+print(sorted(cs), max(cs), min(cs), sorted(cs, reverse=True), {Card("3"): 1}[Card("3")], Card("4") == "4", len({Card("5"), Card("5")}))
+class Poly:
+    def __init__(self, *c):
+        self.c = c
+    def __call__(self, x):
+        t = 0
+        for k in self.c:
+            t = t * x + k
+        return t
+p = Poly(1, 2, 3)
+print(p(2), p(0.5), list(map(p, [0, 1])), sorted([3, 1, 2], key=Poly(-1, 0)))
+class Base:
+    def __add__(self, o):
+        return "base"
+    def __len__(self):
+        return 3
+class Derived(Base):
+    def __add__(self, o):
+        return "derived+" + super().__add__(o)
+    def __radd__(self, o):
+        return "r"
+print(Derived() + 1, Base() + Derived(), 1 + Derived(), len(Derived()), Derived() + Derived())
+'''
+
+# `try`, `with`, `raise`, and the classes of exceptions.
+EXCEPTIONS = r'''
+def f(x):
+    try:
+        if x == 0:
+            raise ValueError("zero")
+        if x == 1:
+            return 10 // 0
+        if x == 2:
+            return [1][5]
+        r = "ok" + str(x)
+    except ValueError as e:
+        r = "V " + str(e)
+    except (ZeroDivisionError, IndexError) as e:
+        return type(e).__name__, repr(e), e.args
+    else:
+        r += " else"
+    finally:
+        print("fin", x)
+    return r
+for i in range(4):
+    print(f(i))
+class MyErr(Exception):
+    pass
+class Sub(MyErr):
+    def __init__(self, a, b):
+        super().__init__(a, b)
+        self.a = a
+    def __str__(self):
+        return f"Sub<{self.a}>"
+def g():
+    for i in range(6):
+        try:
+            if i == 1:
+                continue
+            if i == 4:
+                break
+            if i == 3:
+                raise Sub(i, "b")
+            print("body", i)
+        except MyErr as e:
+            print("caught", e, repr(e), e.args, e.a, isinstance(e, Exception))
+        finally:
+            print("finally", i)
+    else:
+        print("never")
+    return i
+print(g())
+def h():
+    try:
+        return "try"
+    finally:
+        print("h fin")
+print(h())
+def k():
+    try:
+        try:
+            raise KeyError("k")
+        except KeyError as e:
+            print("inner", e)
+            raise
+        finally:
+            print("inner fin")
+    except LookupError as e:
+        print("outer", repr(e))
+        try:
+            raise RuntimeError("second")
+        except RuntimeError as e2:
+            print(e2)
+    try:
+        print(e)
+    except UnboundLocalError as u:
+        print(u)
+k()
+try:
+    {}["x"]
+except KeyError as e:
+    print(e, e.args)
+try:
+    int("zz")
+except ValueError as e:
+    print(e)
+try:
+    print(e)
+except NameError as n:
+    print(n)
+class CM:
+    def __init__(self, n, eat):
+        self.n = n
+        self.eat = eat
+    def __enter__(self):
+        print("enter", self.n)
+        return self.n
+    def __exit__(self, t, v, tb):
+        print("exit", self.n, t, v, tb is None)
+        return self.eat
+with CM(1, False) as a, CM(2, True) as b:
+    print(a, b)
+    raise MyErr("in with")
+def w():
+    for i in range(3):
+        with CM(i, False):
+            if i == 1:
+                return "ret"
+            continue
+print(w())
+def out():
+    raise Sub(7, 8)
+out()
+'''
+HANDLERS = r'''
+# names and handlers
+def a():
+    e = 5
+    try:
+        try:
+            1 // 0
+        except ZeroDivisionError as e:
+            raise ValueError("v")
+    except ValueError as v:
+        try:
+            print(e)
+        except UnboundLocalError:
+            print("e is gone")
+    e = 6
+    try:
+        try:
+            pass
+        except ZeroDivisionError as e:
+            raise ValueError("v")
+        raise KeyError(1)
+    except KeyError as v:
+        print("still", e)
+a()
+def b():
+    for i in range(3):
+        try:
+            raise ValueError(i)
+        except ValueError as x:
+            if i == 1:
+                break
+    try:
+        print(x)
+    except NameError as n:
+        print(type(n).__name__, n)
+b()
+def c(n):
+    while True:
+        try:
+            try:
+                n += 1
+                if n % 2:
+                    continue
+                if n > 6:
+                    return n
+                raise IndexError(n)
+            finally:
+                print("f", n, end=" ")
+        except IndexError as e:
+            print("ix", e, end=" ")
+            continue
+        else:
+            print("no")
+print(c(0))
+def counter():
+    n = 0
+    def inc():
+        nonlocal n
+        try:
+            n += 1
+            if n == 2:
+                raise RuntimeError("two")
+        except RuntimeError as e:
+            return "err " + str(e)
+        return n
+    return inc
+f = counter()
+print(f(), f(), f())
+total = 0
+def g():
+    global total
+    try:
+        total += 1
+        int("q")
+    except ValueError:
+        total += 10
+g(); g()
+print(total)
+def rec(n):
+    if n == 0:
+        raise LookupError("deep")
+    try:
+        rec(n - 1)
+    except KeyError:
+        print("no")
+    finally:
+        print(n, end=";")
+try:
+    rec(4)
+except LookupError as e:
+    print(e)
+def nested():
+    try:
+        try:
+            raise KeyError("a")
+        except KeyError:
+            try:
+                raise ValueError("b")
+            except ValueError as e:
+                print("v", e)
+            raise
+    except KeyError as e:
+        print("k", e)
+nested()
+def comp():
+    try:
+        xs = [10 // x for x in [1, 2, 0]]
+    except ZeroDivisionError:
+        xs = [y for y in range(3)]
+    return xs, [lambda: 1 for _ in xs][0]()
+print(comp())
+class Res:
+    log = []
+    def __init__(self, n):
+        self.n = n
+    def __enter__(self):
+        Res.log.append("+" + self.n)
+        return self
+    def __exit__(self, t, v, tb):
+        Res.log.append("-" + self.n + (t.__name__ if t else ""))
+        return t is KeyError
+def use():
+    with Res("a") as r, Res("b"):
+        print(r.n)
+        {}["zz"]
+    print("after")
+    with Res("c"):
+        return "from with"
+print(use(), Res.log)
+class Base(Exception):
+    code = 1
+    def __init__(self, msg="base", **extra):
+        super().__init__(msg)
+        self.extra = extra
+class Child(Base):
+    code = 2
+    def __repr__(self):
+        return "Child!"
+try:
+    raise Child("c", k=3)
+except (KeyError, Base) as e:
+    print(e.code, e.extra, str(e), repr(e), [e], e.args, f"{e} {e!r}")
+print(repr(Child()), str(Base()), Base("x") == Base("x"), isinstance(Child(), Exception), issubclass(Child, Base), Child.__name__, ValueError, Child)
+ERRORS = (ValueError, TypeError)
+for bad in ["x", None, "7"]:
+    try:
+        print(int(bad))
+    except ERRORS as e:
+        print(type(e) is ValueError, type(e))
+def validate(age):
+    if age < 0:
+        raise ValueError(f"neg {age}")
+    return age
+for q in (5, -1):
+    try:
+        r = validate(q)
+    except ValueError as err:
+        print("Error:", err)
+    else:
+        print("ok", r)
+    finally:
+        print("done")
+try:
+    assert 1 == 2, "math"
+except AssertionError as e:
+    print("assert", e)
+class It:
+    def __init__(self, n):
+        self.i = 0
+        self.n = n
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.i >= self.n:
+            raise StopIteration
+        self.i += 1
+        return self.i
+print(list(It(3)), [x * 2 for x in It(2)], sum(It(4)), 2 in It(3), max(It(5)), next(It(1)), next(It(0), "dflt"), list(zip(It(2), "ab")), [*It(2)], dict(enumerate(It(2))))
+for x in It(3):
+    for y in It(2):
+        print(x, y, end=" ")
+print()
+it = It(1)
+next(it)
+try:
+    next(it)
+except StopIteration as e:
+    print("stop", e.value)
+class Sq:
+    def __len__(self):
+        return 3
+    def __getitem__(self, i):
+        if i >= 3:
+            raise IndexError
+        return i * i
+print(list(Sq()), 4 in Sq(), [a for a in Sq()], sorted(Sq(), reverse=True))
+x1, *y1 = It(4)
+print(x1, y1)
+raise SystemExit(4)
+'''
+GENERATORS = r'''
+def count(n):
+    i = 0
+    while i < n:
+        yield i
+        i += 1
+    return "end"
+print(list(count(3)), sum(count(5)), [x * x for x in count(4)])
+g = count(2)
+print(next(g), next(g))
+try:
+    next(g)
+except StopIteration as e:
+    print("stop", e.value)
+print(next(g, "dflt"))
+def fib():
+    a, b = 0, 1
+    while True:
+        yield a
+        a, b = b, a + b
+for x in fib():
+    if x > 50:
+        break
+    print(x, end=" ")
+print()
+def echo():
+    got = None
+    while True:
+        got = yield got
+        if got is None:
+            return
+        print("got", got)
+e = echo()
+next(e)
+print(e.send(1), e.send("a"))
+def outer(n):
+    yield "start"
+    r = yield from count(n)
+    yield r
+    yield from [10, 20]
+    for a in range(2):
+        for b in "xy":
+            if a and b == "x":
+                continue
+            yield a, b
+        else:
+            yield "else"
+    yield from (i * 2 for i in range(2))
+print(list(outer(2)))
+def guard(xs):
+    for x in xs:
+        try:
+            yield 10 // x
+        except ZeroDivisionError as err:
+            yield str(err)
+        except ValueError as v:
+            print("thrown in", v)
+            yield "v"
+        else:
+            yield "ok"
+        finally:
+            print("fin", x)
+    yield "done"
+print(list(guard([5, 0, 2])))
+gg = guard([1, 2])
+print(next(gg), gg.throw(ValueError("hey")), next(gg))
+gg.close()
+print(list(gg))
+class Tree:
+    def __init__(self, v, l=None, r=None):
+        self.v = v
+        self.l = l
+        self.r = r
+    def __iter__(self):
+        if self.l:
+            yield from self.l
+        yield self.v
+        if self.r:
+            yield from self.r
+print(list(Tree(2, Tree(1), Tree(3))), 3 in Tree(2, None, Tree(3)))
+def avg():
+    total = n = 0
+    r = None
+    while True:
+        total += yield r
+        n += 1
+        r = total / n
+a = avg()
+next(a)
+print(a.send(10), a.send(20), a.send(3))
+def lazy():
+    print("running")
+    yield 1
+    print("more")
+z = lazy()
+print("made")
+for q in z:
+    print(q)
+def bad():
+    yield 1
+    raise KeyError("k")
+try:
+    for q in bad():
+        print(q)
+except KeyError as k:
+    print("K", k)
+def stopit():
+    yield 1
+    raise StopIteration
+try:
+    list(stopit())
+except RuntimeError as r:
+    print(r)
+def cond(x):
+    if x == 1:
+        yield "one"
+    elif x == 2:
+        yield "two"
+        yield "two2"
+    else:
+        yield "other"
+    yield "after"
+print([list(cond(i)) for i in range(4)])
+def mapper(f, *xs, scale=1):
+    for x in xs:
+        yield f(x) * scale
+print(list(mapper(lambda v: v + 1, 1, 2, 3, scale=2)))
+def zipper(a, b):
+    ia, ib = iter(a), iter(b)
+    while True:
+        try:
+            yield next(ia), next(ib)
+        except StopIteration:
+            return
+print(list(zipper([1, 2, 3], "ab")), dict(zipper("ab", [1, 2])))
+def closing():
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("closed")
+c = closing()
+print(next(c))
+print(c.close())
+try:
+    e2 = echo()
+    e2.send(5)
+except TypeError as t:
+    print(t)
+def take(n, it):
+    out = []
+    for x in it:
+        if len(out) == n:
+            return out
+        out.append(x)
+    return out
+print(take(5, fib()), max(count(4)), sorted(count(3), reverse=True), tuple(count(2)), ",".join(str(x) for x in count(3)))
+def recv():
+    items = []
+    while len(items) < 3:
+        items.append((yield len(items)))
+    return items
+r = recv()
+next(r)
+r.send("a")
+r.send("b")
+try:
+    r.send("c")
+except StopIteration as s:
+    print(s.value)
+class Ctx:
+    def __enter__(self):
+        return 5
+    def __exit__(self, *a):
+        print("exit", a[0])
+def withgen():
+    with Ctx() as v:
+        yield v
+        yield v + 1
+print(list(withgen()))
+print(next(count(0)))
+'''
+GENERATOR_STEPS = r'''
+def a():
+    for i in range(3):
+        for j in range(5):
+            if j == 2:
+                break
+            if i == 1:
+                continue
+            yield i, j
+        else:
+            yield "never"
+        yield "row", i
+    else:
+        yield "for else"
+    n = 0
+    while n < 2:
+        n += 1
+        yield n
+    else:
+        yield "while else"
+print(list(a()))
+def perms(xs):
+    if len(xs) <= 1:
+        yield xs
+        return
+    for i in range(len(xs)):
+        for rest in perms(xs[:i] + xs[i + 1:]):
+            yield [xs[i]] + rest
+print(list(perms([1, 2, 3])))
+def flat(x):
+    for e in x:
+        if isinstance(e, list):
+            yield from flat(e)
+        else:
+            yield e
+print(list(flat([1, [2, [3, [4]], 5], []])))
+def deleg():
+    try:
+        r = yield from inner()
+        print("r", r)
+    except KeyError as e:
+        print("outer caught", e)
+        yield "after"
+def inner():
+    try:
+        x = yield 1
+        print("x", x)
+        yield 2
+    except ValueError as e:
+        print("inner caught", e)
+        yield "recovered"
+    return "ret"
+d = deleg()
+print(next(d), d.send("hi"), d.throw(ValueError("ve")), next(d, "end"))
+d = deleg()
+next(d)
+print(d.throw(KeyError("ke")), list(d))
+def nested_try():
+    try:
+        try:
+            yield 1
+            raise IndexError("i")
+        finally:
+            yield "in finally"
+    except IndexError as e:
+        yield str(e)
+    try:
+        yield "x"
+    finally:
+        yield "y"
+print(list(nested_try()))
+def loops():
+    for i in range(4):
+        try:
+            if i == 1:
+                continue
+            if i == 3:
+                break
+            yield i
+        finally:
+            yield "f%d" % i
+    yield "end"
+print(list(loops()))
+def early(n):
+    for i in range(n):
+        try:
+            if i == 2:
+                return "early"
+            yield i
+        except TypeError:
+            pass
+    return "late"
+def show(n):
+    r = yield from early(n)
+    yield r
+print(list(show(2)), list(show(5)))
+def closures():
+    fs = []
+    for i in range(3):
+        fs.append(lambda: i)
+        yield fs[-1]()
+    yield [f() for f in fs]
+print(list(closures()))
+def ignoring():
+    while True:
+        try:
+            yield 1
+        except GeneratorExit:
+            print("ge")
+            return
+g = ignoring()
+next(g)
+g.close()
+def stubborn():
+    try:
+        yield 1
+    except GeneratorExit:
+        yield 2
+g = stubborn()
+next(g)
+try:
+    g.close()
+except RuntimeError as e:
+    print(e)
+def me():
+    try:
+        next(it)
+    except ValueError as e:
+        yield str(e)
+it = me()
+print(list(it))
+class Repo:
+    def __init__(self):
+        self.items = {"a": 1, "b": 2}
+    def pairs(self, k=1):
+        for key, v in self.items.items():
+            yield key, v * k
+    @staticmethod
+    def st(n):
+        yield n
+    def __iter__(self):
+        return iter(self.items)
+r = Repo()
+print(dict(r.pairs(3)), list(r), list(Repo.st(4)), [k for k, _ in r.pairs()])
+def cond():
+    while (x := (yield "ask")) != "stop":
+        print("x is", x)
+    y = [(yield "a"), (yield "b")]
+    print(y)
+    z = (yield "c") or "dflt"
+    print(z)
+    print("got", (yield "d"))
+c = cond()
+next(c)
+for v in [1, 2, "stop", "A", "B", 0, "D"]:
+    print(c.send(v) if v != "D" else next(c, "over"))
+def pipeline():
+    nums = (n for n in range(10))
+    ev = (n for n in nums if n % 2 == 0)
+    for n in ev:
+        yield n * n
+total = 0
+for p in pipeline():
+    total += p
+print(total)
+def globalgen():
+    global total
+    for _ in range(3):
+        total += 1
+        yield total
+print(list(globalgen()), total)
+def win(xs, n):
+    buf = []
+    for x in xs:
+        buf.append(x)
+        if len(buf) == n:
+            yield tuple(buf)
+            buf.pop(0)
+for w in win(range(5), 3):
+    print(w, end=" ")
+print()
+def dflt(x, *args, y=2, **kw):
+    yield x
+    yield args
+    yield y
+    yield sorted(kw.items())
+print(list(dflt(1, 5, 6, z=3)), list(dflt(1)))
+m, *n = dflt(1)
+print(m, n, all(count > 0 for count in [1, 2]), any(x == 2 for x in early(5)))
+def uncaught():
+    yield 1
+    int("bad")
+for u in uncaught():
+    print(u)
+'''
+# What CPython says when each of these is run, with `str(e)` and `e.args`.
+MESSAGE_CLASSES = r'''
+def f3(a, b, c=1, *, d): pass
+def f2(a, b): pass
+def f0(): pass
+def fd(a=1): pass
+def fk(*, d): pass
+class A:
+    y = 5
+    def m(self): pass
+    @property
+    def p(self): return 1
+class B:
+    def __init__(self, x): pass
+class N:
+    def __init__(self): return 1
+class P0:
+    @property
+    def v(self): return self.nope
+class E1(Exception): pass
+class E2(ValueError):
+    def __init__(self, n):
+        self.n = n
+class E3(E1):
+    def __init__(self, m, k=1):
+        super().__init__(m)
+        self.k = k
+class E4(LookupError):
+    def __init__(self, m="dflt"):
+        Exception.__init__(self, "E4 " + m)
+    def __str__(self): return "<" + super().__str__() + ">"
+'''
+MESSAGES = [
+    'min([])',
+    'max(())',
+    'min(iter([]), key=len)',
+    "ord('ab')",
+    'ord(1)',
+    'a,b=1,2,3',
+    'a,b=[1]',
+    'a,*b=[]',
+    'a,b=(i for i in range(5))',
+    'a,b=iter([1,2,3])',
+    'a,b=1',
+    'a,b={1:2}',
+    'a,b=range(5)',
+    'f3()',
+    'f3(1)',
+    'f3(1,2,3,4,5)',
+    'f2(1)',
+    'f2()',
+    'f2(1,2,3)',
+    'f2(1,2,3,b=3)',
+    'f0(1)',
+    'f0(1,2)',
+    'f2(1,a=2)',
+    'fd(1,2)',
+    'fd(1,2,3)',
+    'fk()',
+    'fk(1)',
+    'fk(1,2,d=3)',
+    'A().m(1)',
+    'B()',
+    'B(1,2)',
+    'A(1)',
+    '(lambda x:x)()',
+    "int('x')",
+    "int('')",
+    "int('1',99)",
+    "int('z',10)",
+    "int('12x', 16)",
+    "float('x')",
+    "float('')",
+    '[].pop()',
+    '[1][5]',
+    '(1,)[5]',
+    "'a'[5]",
+    "{}['a']",
+    '{1}.remove(2)',
+    "{1}.remove('b')",
+    'set().pop()',
+    '{}.popitem()',
+    '{}.pop((1,2))',
+    '1/0',
+    '1//0',
+    '1%0',
+    '1.0/0',
+    '1.0//0',
+    '1.0%0',
+    'divmod(1,0)',
+    'divmod(1.0,0)',
+    '0**-1',
+    '0.0**-1',
+    '[].remove(1)',
+    '[].index(1)',
+    '(1,).index(2)',
+    "'a'.index('b')",
+    "'a'.rindex('b')",
+    'range(3)[5]',
+    'range(0,1,0)',
+    "1+'a'",
+    "'a'+1",
+    '[1]+(1,)',
+    '(1,)+[1]',
+    "'a'<1",
+    '[1]<[None]',
+    'None.x',
+    '(1).foo',
+    'A().x',
+    'A.x',
+    'A.y.z',
+    'int([])',
+    'iter(1)',
+    'for x in 1: pass',
+    'for x in None: pass',
+    'next([])',
+    'next(iter([]))',
+    'next(5)',
+    '{[]:1}',
+    '{[1]}',
+    '{}[[]]',
+    '{1:2}.get([])',
+    '[] in {1:2}',
+    '[] in {1}',
+    'hash([])',
+    'hash({})',
+    "'a'*'b'",
+    "'a'*2.0",
+    '[1]*[2]',
+    "-'a'",
+    '~1.5',
+    '+[]',
+    'len(1)',
+    '(1)()',
+    'A()()',
+    "'a'['b']",
+    "'a'[1.5]",
+    "[1]['a']",
+    "(1,)['a']",
+    '1[0]',
+    'None[0]',
+    'A()[0]',
+    'f0[1]',
+    'chr(-1)',
+    "'%s %s'%1",
+    "'%s'%(1,2)",
+    "'%s %s %s'%(1,2)",
+    "'%(a)s' % 5",
+    "'%(a)s' % {}",
+    "format('a','d')",
+    "format(1,'s')",
+    "format(1.5,'d')",
+    "format(1.5,'x')",
+    "format('a','+')",
+    "format(1,'.3d')",
+    "format('a',',')",
+    "format(True,'s')",
+    "format([], 'd')",
+    "format(A(), '5')",
+    "'{:d}'.format('a')",
+    "sorted([1,'a'])",
+    '[None, 1].sort()',
+    "max(1, 'a')",
+    "sum(['a'])",
+    'sum(1)',
+    'sum([[1]])',
+    "sum(['a'], '')",
+    "' '.join([1])",
+    "' '.join(['a', None])",
+    "' '.join(1)",
+    '1<<-1',
+    '1>>-1',
+    "round('a')",
+    "round(1.5, 'a')",
+    "abs('a')",
+    'int(None)',
+    'float([])',
+    'float(None)',
+    "int(float('nan'))",
+    "int(float('inf'))",
+    "[1,2].insert('a',1)",
+    "[1].pop('a')",
+    '[1,2].pop(5)',
+    '[].pop(0)',
+    'assert 0',
+    'assert 0, (1,2)',
+    'assert 0, "msg"',
+    'A().q',
+    '1 in 1',
+    "1 in 'a'",
+    '1 in A()',
+    '[].x',
+    '[].append(1).x',
+    '[0][0:1:0]',
+    "[0]['a':]",
+    "'abc'.split('')",
+    "'abc'.partition('')",
+    "'abc'.ljust('a')",
+    "'abc'.ljust(5, 'ab')",
+    "'abc'.zfill('b')",
+    "'abc'.nothing()",
+    '[].nothing()',
+    '{}.nothing()',
+    'A().nothing()',
+    'A.nothing()',
+    'del [][0]',
+    "del {}['a']",
+    'del (1,)[0]',
+    "del 'a'[0]",
+    'del l5[9]',
+    'l5[9]=1',
+    "l5['a']=1",
+    'l5[0:1]=3',
+    '(1,)[0]=1',
+    "'a'[0]=1",
+    'None[0]=1',
+    'A()[0]=1',
+    'del A()[0]',
+    'pow(2,3,0)',
+    "pow('a',2)",
+    "2**'a'",
+    'print(1, sep=1)',
+    'print(1, end=2)',
+    'N()',
+    'enumerate(1)',
+    'zip(1)',
+    'zip([1], 2)',
+    'list(map(1,[1]))',
+    'list(filter(1,[1]))',
+    '2.5 & 1',
+    '2.5 | True',
+    "'a' - 'b'",
+    "'a' / 2",
+    '{} + {}',
+    '{1} + {2}',
+    '[1] - [2]',
+    'None + 1',
+    '1 + None',
+    "1 // 'a'",
+    "1 % 'a'",
+    '5 % None',
+    'l5 += 1',
+    'l5 += None',
+    "x5 += 'a'",
+    's5 += 1',
+    'x5 -= []',
+    'x5 *= None',
+    'list(1)',
+    'tuple(1)',
+    'dict([1])',
+    'dict([(1,2,3)])',
+    "dict(['ab', 'c'])",
+    'set(1)',
+    '{1}.update(1)',
+    '{}.update([1])',
+    '{}.update([(1,2,3)])',
+    '[].extend(1)',
+    'isinstance(1,2)',
+    'isinstance(1,(2,))',
+    'issubclass(1,int)',
+    'issubclass(int,1)',
+    'raise 1',
+    'raise int',
+    'raise A()',
+    'raise A',
+    'raise ValueError',
+    'raise ValueError(1, 2)',
+    "raise ValueError([1, 'a'])",
+    'raise KeyError',
+    'raise KeyError(1, 2)',
+    "raise KeyError('a')",
+    'raise StopIteration(3)',
+    'raise NotImplementedError("x")',
+    'raise OSError("disk")',
+    'raise SystemExit(3)',
+    'raise KeyboardInterrupt',
+    'raise GeneratorExit',
+    'raise E1("a")',
+    'raise E1',
+    'raise E2(5)',
+    'raise E2',
+    'raise E3("x", k=3)',
+    'raise E4("m")',
+    'raise E4',
+    'E1("a").foo',
+    'E1("a").value',
+    'ValueError.foo',
+    'f2(*[1])',
+    'f2(*[1,2,3])',
+    'f2(**5)',
+    "f2(1, **{'a': 1})",
+    'f2(**{1: 2})',
+    'reversed(1)',
+    'reversed({1})',
+    "chr('a')",
+    'chr(1.5)',
+    "range('a')",
+    'range(1.5)',
+    "bin('a')",
+    'hex(1.5)',
+    'sorted(1)',
+    'sorted([1], key=1)',
+    'any(1)',
+    'all(None)',
+    'min(1)',
+    'max(None)',
+    'min(1, 2, key=3)',
+    "divmod('a', 1)",
+    'f"{1:q}"',
+    'f"{1:s}"',
+    'f"{\'a\':d}"',
+    'int("1_")',
+    'int("9" * 5, 8)',
+    '"abc"[slice(0, \'a\')]',
+    'A() < A()',
+    'A() < 1',
+    'A() + 1',
+    '1 + A()',
+    '-A()',
+    'int(A())',
+    'float(A())',
+    'len(A())',
+    'iter(A())',
+    'next(A())',
+    'A() @ A()',
+    '1 @ 2',
+    'P0().v',
+    '[1, 2] < 3',
+    '{1} < 3',
+    '{} < {}',
+    "(1, 'a') < (1, 2)",
+    'None < None',
+    "True < 'a'",
+    "1.5 >= 'a'",
+    '1 is not None and 1 < None',
+    "[1, 'a', None].index('b')",
+    "sum([1, 'a'])",
+    'sum([1.5, None])',
+    "sum('ab')",
+    "{}.pop('a')",
+    '"a b".split(maxsplit=\'a\')',
+]
+
+
+def messages() -> str:
+    """One program that catches what every line of `MESSAGES` raises."""
+    out = [MESSAGE_CLASSES]
+    for i, s in enumerate(MESSAGES):
+        out.append(f"""def c{i}():
+    l5, x5, s5 = [1, 2], 1, "a"
+    try:
+        {s}
+    except BaseException as e:
+        print({i}, type(e).__name__, str(e), e.args)
+    else:
+        print({i}, "fine")
+c{i}()
+""")
+    return "".join(out)
+
+
 # One place, values of several kinds: the first build has one word for them,
 # and took `"a" + "b"` for a sum of numbers.
 MIXED = [
@@ -842,6 +2171,20 @@ def f(d):
         print(e, -d[e])
 f({1: 2.5, 2: 1.5})
 """),
+    ("int_or_float", """\
+def same(x):
+    return x
+def total(x):
+    t = 0
+    for i in range(3):
+        t += x
+    return t
+def pick(n):
+    if n > 2:
+        return 1.5
+    return 2
+print((lambda a, b: a * b)(1.5, 2), same(1), same(2.5), total(1), total(2.5), pick(1), pick(3))
+"""),
     ("arms", """\
 def m(n):
     x = 3 if n else 2.5
@@ -890,7 +2233,8 @@ m()
 # Right in the first build, whose word is enough for them.
 ONE_KIND = [
     "def g(a, b):\n    return a + b\nprint(g(1, 2), g(3, 4))\n",
-    "def g(a, b):\n    return a * b\nprint(g(1, 2), g(1.5, 2))\n",
+    # A program that mixes the two has a word for either.
+    "t = 0\nfor i in range(3):\n    t = t + i * 0.5\nprint(t)\n",
     "xs = [1, 2, 3]\nfor x in xs:\n    print(x)\nprint(len(xs))\n",
     "s = 'ab'\nn = 0\nwhile n < 3:\n    n += 1\nprint(s, n, n == 3)\n",
 ]
@@ -908,6 +2252,55 @@ names = "a b".split()
 print(names, fact(5))
 """
 
+# What an operator method answers wrongly, whose message it is when nobody has
+# one, and where CPython asks an object for its length.
+OPERATOR_ANSWERS = r'''
+def show(f):
+    try:
+        print(f())
+    except Exception as e:
+        print(type(e).__name__, e)
+class Bad:
+    def __int__(self): return 1.5
+    def __float__(self): return 4
+    def __bool__(self): return 1
+    def __len__(self): return -1
+    def __str__(self): return 1
+    def __repr__(self): return 2
+    def __format__(self, s): return 3
+    def __iter__(self): return [1]
+    def __add__(self, o): return NotImplemented
+    def __radd__(self, o): return NotImplemented
+    def __rmul__(self, o): return NotImplemented
+    def __ne__(self, o): return NotImplemented
+b = Bad()
+show(lambda: int(b)); show(lambda: float(b)); show(lambda: bool(b)); show(lambda: len(b))
+show(lambda: str(b)); show(lambda: repr(b)); show(lambda: f"{b}"); show(lambda: "%s" % b)
+show(lambda: iter(b)); show(lambda: 1 in b); show(lambda: list(b)); show(lambda: sum(b))
+show(lambda: "s" + b); show(lambda: [1] + b); show(lambda: b + "s"); show(lambda: 1 + b)
+show(lambda: "s" * b); show(lambda: b * "s"); show(lambda: [1] * b); show(lambda: b * 2)
+print(b != b, b != 1)
+def aug(k, x, y):
+    if k == 0: x += y
+    elif k == 1: x *= y
+    else: x %= y
+    return x
+for k in range(3):
+    show(lambda: aug(k, "s", b)); show(lambda: aug(k, b, "s")); show(lambda: aug(k, [1], b)); show(lambda: aug(k, 1, b))
+class Loud:
+    def __len__(self): print("len", end=" "); return 2
+    def __iter__(self): print("iter", end=" "); return iter([1, 2])
+k = Loud()
+show(lambda: list(k)); show(lambda: tuple(k)); show(lambda: sorted(k)); show(lambda: set(k)); show(lambda: [x for x in k])
+class Mapped:
+    def __getitem__(self, i): return [7, 8][i]
+    def __contains__(self, x): return "yes"
+    def __mod__(self, o): return "mod"
+    def __rmod__(self, o): return "rmod"
+m = Mapped()
+show(lambda: "s" % m); show(lambda: m % 1); show(lambda: 1 % m); show(lambda: 9 in m); show(lambda: list(m))
+'''
+
 # The first build lowers this one.
 OPERATOR_METHOD = '''\
 class A:
@@ -916,7 +2309,11 @@ class A:
 print(A() + A(), sorted([2, 1]))
 '''
 
-PROGRAMS = [("powers", POWERS), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
+PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
+            ("operators", OPERATORS), ("messages", messages()),
+            ("operators_inherited", OPERATORS_INHERITED),
+            ("operator_answers", OPERATOR_ANSWERS), ("hashed", HASHED),
+            ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT),
             ("operator_method", OPERATOR_METHOD)]
@@ -969,10 +2366,47 @@ print(sorted([first()]))
 
 # Built by neither, and the reason given is the typed path's own.
 BUILT_WITHOUT = {"try", "big_literal"}      # by the typed path, on x86_64
+# The same, of a method an operation calls.
+METHOD_STOPS = [
+    "class A:\n    def __len__(self): return -1\nlen(A())",
+    "class A:\n    def __len__(self): return 'a'\nlen(A())",
+    "class A:\n    def __bool__(self): return 1\nif A(): print([1])",
+    "class A:\n    def __eq__(self, o): return True\n{A(): 1}",
+    "class A:\n    def __hash__(self): return 'a'\n{A()}",
+    "class A:\n    def __add__(self, o): return NotImplemented\nA() + 1",
+    "class A:\n    def __add__(self, o): return 1\n1 + A()",
+    "class A:\n    def __lt__(self, o): return 1\nA() <= A()",
+    "class A:\n    def __iter__(self): return [1]\nfor x in A(): pass",
+    "class A:\n    def __add__(self, o): return 1\nfor x in A(): pass",
+    "class A:\n    def __int__(self): return 'a'\nint(A())",
+    "class A:\n    def __str__(self): return 1\nstr(A())",
+    "class A:\n    def __getitem__(self, i): return [1][i]\nA()[3]",
+    "class A:\n    def __len__(self): return 1\nA()[0]",
+    "class A:\n    def __len__(self): return 1\nA()()",
+    "if NotImplemented: pass",
+]
+
+# The exception is CPython's and can be caught; its text is not known to be,
+# and a program that asks for it stops and says so.
+INEXACT = ["f(1, 2, c=3)", "'%d' % 'a'", "'a'.upper(1)", "'a'.split(5)"]
+# CPython closes this generator as soon as the loop drops it.
+GENERATOR_LEFT = """\
+def g():
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("cleanup")
+for x in g():
+    print(x)
+    break
+print("after")
+"""
 REFUSED = [
-    ("hash", "print(hash(1), sorted([2, 1]))\n"),
-    ("generator", "def g():\n    yield 1\nprint(list(g()), [2, 1])\n"),
-    ("try", "try:\n    print([1])\nexcept ValueError:\n    print(2)\n"),
+    ("get_attribute", "class A:\n    def __getattr__(self, n):\n"
+     "        return 'sum'\nprint(A().b, sorted([2, 1]))\n"),
+    ("yield_order", "def g(xs):\n    print(xs.pop() + (yield 1), [2])\n"
+     "print(list(g([1, 'a'])))\n"),
     ("not_ascii", "print(sorted(['\u00e9', 'a']))\n"),
     ("big_literal", "print([1, 99999999999999999999])\n"),
 ]
@@ -1018,6 +2452,31 @@ def against_cpython(name, source, d, stops=False):
         if stops and stopped_by(got.stderr) != stopped_by(want.stderr):
             return (f"[{arch}] {got.stderr[-200:]!r}, CPython "
                     f"{stopped_by(want.stderr)}")
+    return ""
+
+
+def inexact(expr) -> str:
+    return ("def f(a, b): return [a, 'b']\nfor text in (False, True):\n"
+            f"    try:\n        print({expr})\n    except TypeError as e:\n"
+            "        print('caught')\n        if text: print(e)\n")
+
+
+def stopped_unanswered(name, source, said, why, d):
+    """The program prints `said` and then stops, with `why` as the reason."""
+    src = os.path.join(d, name + ".py")
+    with open(src, "w") as f:
+        f.write(source)
+    for arch in ARCHES:
+        here = os.path.join(d, arch)
+        os.makedirs(here, exist_ok=True)
+        out = os.path.join(here, name)
+        rc, text = build(src, out, arch, "--no-prove")
+        if rc:
+            return f"[{arch}] refused: {text.strip()[-300:]}"
+        got = run_captured([out])
+        if got.stdout != said or got.returncode != 1 \
+                or why not in got.stderr:
+            return f"[{arch}] {got.returncode} {got.stdout!r} {got.stderr!r}"
     return ""
 
 
@@ -1135,6 +2594,21 @@ def main():
         body = STOP.replace("print(%s)", s.replace("\n", "\n    "))
         cases.append((f"statement_{i}", lambda d, i=i, b=body:
                       against_cpython(f"statement_{i}", b, d, stops=True)))
+    for i, body in enumerate(METHOD_STOPS):
+        cases.append((f"method_stop_{i}", lambda d, i=i, b=body:
+                      against_cpython(f"method_stop_{i}",
+                                      "print([1, 'a'])\n" + b + "\n", d,
+                                      stops=True)))
+    cases += [(n, lambda d, n=n, b=b: against_cpython(n, b, d, stops=True))
+              for n, b in (("exceptions", EXCEPTIONS), ("handlers", HANDLERS),
+                           ("generators", GENERATORS),
+                           ("generator_steps", GENERATOR_STEPS))]
+    cases += [(f"inexact_{i}", lambda d, i=i, s=s: stopped_unanswered(
+        f"inexact_{i}", inexact(s), "caught\ncaught\n",
+        "is not CPython's on this path", d)) for i, s in enumerate(INEXACT)]
+    cases.append(("generator_left", lambda d: stopped_unanswered(
+        "generator_left", GENERATOR_LEFT, "1\nafter\n",
+        "a generator that is left inside a `try`", d)))
     cases.append(("too_early", lambda d: against_cpython(
         "too_early", TOO_EARLY, d, stops=True)))
     cases += [("refused_" + n, lambda d, n=n, s=s: refused(n, s, d))

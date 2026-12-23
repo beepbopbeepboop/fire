@@ -10631,7 +10631,6 @@ class Parser:
     def _parse_block(self) -> list:
         # Support inline single-statement body: "def foo(): return x" on one line
         if self._peek().kind != "NEWLINE":
-            start_line = self._peek().line
             # Collected through `_parse_stmt_into`, like the indented path
             # below: `[stmt]` over `_parse_stmt()`'s result gave the list the
             # static element type of ONE of that function's return shapes once
@@ -10651,15 +10650,26 @@ class Parser:
             # anything after the first ';' (here, "continue") silently became
             # a sibling statement instead — executing unconditionally on every
             # loop iteration regardless of `x`. Detected via physical line
-            # number: every ';'-split piece from the same source line shares
-            # the same `line`, so a NEWLINE followed by a token still on the
-            # same line means "more of this same-line body", not a new line.
-            while (self._peek().kind == "NEWLINE"
-                   and self._peek(1).line == start_line
-                   and self._peek(1).kind not in ("DEDENT", "EOF")):
-                self._advance()  # consume the semicolon-split NEWLINE
-                start_line = self._peek().line
+            # number: a NEWLINE has the line of the token before it, so one
+            # followed by a token still on that line means "more of this
+            # same-line body", not a new line. Some statements (an expression
+            # statement, `return`) take their NEWLINE with them, so the one
+            # that ends the piece may be the token just consumed.
+            while True:
+                end = self._pos
+                if self._tok[end].kind != "NEWLINE":
+                    end = end - 1
+                if self._tok[end].kind != "NEWLINE" or end + 1 >= len(self._tok):
+                    break
+                after = self._tok[end + 1]
+                if (after.line != self._tok[end].line
+                        or after.kind in ("NEWLINE", "DEDENT", "EOF")):
+                    break
+                self._pos = end + 1
                 self._parse_stmt_into(stmts)
+            # The line end belongs to the body, as DEDENT does below: left
+            # there after `try: raise E` it hid the `except` that follows.
+            self._skip_newlines()
             return stmts
         self._expect("NEWLINE")
         self._skip_newlines()
