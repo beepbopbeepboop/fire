@@ -82,6 +82,7 @@ from mojo.middle.calls_shared import _RUNTIME_CALLABLE_VALUES as _RUNTIME_CALLAB
 from mojo.middle.calls_shared import _py_box_expr
 from mojo.middle.calls_shared import _struct_operator_receiver, _STRUCT_OP_DUNDER
 from mojo.middle.calls_shared import FRAME_SETTABLE_IDS
+from mojo.middle.methods_shared import _hub_member_is_global
 
 
 def _extract_type_from_kgen_attr(attr_text: str) -> str:
@@ -3751,7 +3752,10 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # (→ AttributeError) or an UNRESOLVED-class-attr stub.
     if (isinstance(node.obj, gimple_ctypes.MemberExpr)
             and isinstance(node.obj.obj, gimple_ctypes.IdentExpr)
-            and gmp._is_selfhost_sibling_alias(gen, node.obj.obj.name)):
+            and gmp._is_selfhost_sibling_alias(gen, node.obj.obj.name)
+            and not _hub_member_is_global(
+                gen, _as_str(gen.imported_symbols.get(node.obj.obj.name, {}).get('module') or ''),
+                _as_str(node.obj.member))):
         # `_as_str` on BOTH member reads: they are boxed AST field reads, and
         # passing the boxed values straight into the re-dispatched
         # `IdentExpr(member=...)` / `MemberExpr(member=...)` made the later

@@ -6915,6 +6915,9 @@ test('ratchet-cases', [PY, 'tools/ratchet.py', 'cases'], mem='small',
      desc='small compiled-vs-CPython programs reduced from self-host defects; known '
           'failures are listed in tools/ratchet_cases/KNOWN_FAILING and only shrink')
 BUCKETS['check'].append('ratchet-cases')
+test('selfhost-alias-global', [PY, 'test_selfhost_alias_global.py'], mem='small',
+     desc='`alias.GLOBAL.method()` in the compiler sources reads the global, not 0')
+BUCKETS['check'].append('selfhost-alias-global')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it

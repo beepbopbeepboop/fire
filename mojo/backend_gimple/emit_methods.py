@@ -80,6 +80,7 @@ from mojo.middle.types import (
 )
 from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names, expand_static_star_call_args
 from mojo.middle.methods_shared import poly_dispatch_plan
+from mojo.middle.methods_shared import _hub_member_is_global
 from mojo.middle.methods_shared import *  # noqa: F401,F403
 from mojo.middle.methods_shared import (
     _SELFHOST_SIBLING_MODULE_PREFIXES, _as_str, _gmm_callexpr_node, _is_selfhost_sibling_alias, _is_selfhost_source_file, _sms_key
@@ -5935,17 +5936,18 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
         # `def lower` / `def register` are real registrations.
         _hub_ref = _lmc_hub_module_ref(gen, inner_obj.obj.name)
         _hub_attr = resolve_module_attr_ref(gen, _hub_ref, inner_obj.member)
-        _rewritten = gimple_ctypes.CallExpr(
-            func=gimple_ctypes.MemberExpr(
-                obj=gimple_ctypes.MemberExpr(
-                    obj=gimple_ctypes.IdentExpr(
-                        name=_hub_attr or inner_obj.member,
-                        line=getattr(node, 'line', 0)),
-                    member=inner_member),
-                member=outer_member),
-            args=list(node.args),
-            kwargs=list(getattr(node, 'kwargs', None) or []))
-        return gen._lower_method_call(_rewritten)
+        if _hub_attr or not _hub_member_is_global(gen, _hub_ref, inner_obj.member):
+            _rewritten = gimple_ctypes.CallExpr(
+                func=gimple_ctypes.MemberExpr(
+                    obj=gimple_ctypes.MemberExpr(
+                        obj=gimple_ctypes.IdentExpr(
+                            name=_hub_attr or inner_obj.member,
+                            line=getattr(node, 'line', 0)),
+                        member=inner_member),
+                    member=outer_member),
+                args=list(node.args),
+                kwargs=list(getattr(node, 'kwargs', None) or []))
+            return gen._lower_method_call(_rewritten)
 
     # Self-hosting bootstrap: `gimple_ctypes.ast_rewriter.rewrite(...)`,
     # `gimple_ctypes.mlir.lower_op(...)`, `gimple_ctypes.Parser(...)` etc.
@@ -5957,15 +5959,16 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             and _is_selfhost_sibling_alias(gen, inner_obj.name)):
         _hub_ref = _lmc_hub_module_ref(gen, inner_obj.name)
         _hub_attr = resolve_module_attr_ref(gen, _hub_ref, inner_member)
-        _rewritten = gimple_ctypes.CallExpr(
-            func=gimple_ctypes.MemberExpr(
-                obj=gimple_ctypes.IdentExpr(
-                    name=_hub_attr or inner_member,
-                    line=getattr(node, 'line', 0)),
-                member=outer_member),
-            args=list(node.args),
-            kwargs=list(getattr(node, 'kwargs', None) or []))
-        return gen._lower_method_call(_rewritten)
+        if _hub_attr or not _hub_member_is_global(gen, _hub_ref, inner_member):
+            _rewritten = gimple_ctypes.CallExpr(
+                func=gimple_ctypes.MemberExpr(
+                    obj=gimple_ctypes.IdentExpr(
+                        name=_hub_attr or inner_member,
+                        line=getattr(node, 'line', 0)),
+                    member=outer_member),
+                args=list(node.args),
+                kwargs=list(getattr(node, 'kwargs', None) or []))
+            return gen._lower_method_call(_rewritten)
 
     # Handle os.path.* calls. Keyed on the CANONICAL module behind the
     # spelling (`import os as _os`): the value read of `_os.path` already

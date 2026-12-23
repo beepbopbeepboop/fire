@@ -269,6 +269,21 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
     return _is_selfhost_module_name(module_name)
 
 
+def _hub_member_is_global(gen, hub_ref: str, member: str) -> bool:
+    """Whether `member` of module `hub_ref` is a plain global VARIABLE.
+
+    The sibling-alias rewrite drops the qualifier from `alias.member.f()`
+    because `member` is normally a re-exported module or class, whose bare
+    name resolves. A global (`_mlmod._module_loader`, `gimple_ctypes._BIN_OPS`)
+    has no bare name in the importing module, so dropping the qualifier read
+    it as a constant 0."""
+    if not hub_ref or member in gen.struct_field_types or _is_selfhost_module_name(member):
+        return False
+    if gen._module_global_field_type(hub_ref, member) is not None:
+        return True
+    return getattr(gen, '_global_to_module', {}).get(member) == hub_ref
+
+
 def _is_selfhost_module_name(name: str) -> bool:
     """Whether `name` names one of this compiler's own sibling modules.
 
