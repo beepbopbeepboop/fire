@@ -21298,7 +21298,7 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
         double da = mojo_box_double(a), db = mojo_box_double(b);
-        if (db == 0.0) mojo_raise_zero_division();
+        if (db == 0.0) return 0;
         return mojo_box_from_double(floor(da / db));
     }
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
@@ -21309,7 +21309,7 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
         if (bb->sign == 0) {
             if (!_bi_word_is_big(a)) _bi_free(ba);
             if (!_bi_word_is_big(b)) _bi_free(bb);
-            mojo_raise_zero_division();
+            return 0;
         }
         _bi_divmod(ba, bb, &q, &r);
         if (!_bi_word_is_big(a)) _bi_free(ba);
@@ -21320,7 +21320,7 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
     }
     {
         int64_t x = mojo_box_int(a), y = mojo_box_int(b);
-        if (y == 0) mojo_raise_zero_division();
+        if (y == 0) return 0;
         /* INT64_MIN // -1 is 2**63 in Python; C's INT64_MIN / -1 is UB
          * (x86 traps, arm64 answers INT64_MIN) — the compiled shift/div-mod overflow gap, fixed 2026-12-06.
          * Every other b == -1 is plain: x / -1 == -x is defined and the
@@ -21350,7 +21350,7 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
         double da = mojo_box_double(a), db = mojo_box_double(b);
         double r;
-        if (db == 0.0) mojo_raise_zero_division();
+        if (db == 0.0) return 0;
         r = fmod(da, db);
         if (r != 0.0 && ((r < 0) != (db < 0))) r += db;
         return mojo_box_from_double(r);
@@ -21363,7 +21363,7 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
         if (bb->sign == 0) {
             if (!_bi_word_is_big(a)) _bi_free(ba);
             if (!_bi_word_is_big(b)) _bi_free(bb);
-            mojo_raise_zero_division();
+            return 0;
         }
         _bi_divmod(ba, bb, &q, &r);
         if (!_bi_word_is_big(a)) _bi_free(ba);
@@ -21374,7 +21374,7 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
     }
     {
         int64_t x = mojo_box_int(a), y = mojo_box_int(b);
-        if (y == 0) mojo_raise_zero_division();
+        if (y == 0) return 0;
         /* x % -1 is 0 for EVERY x in Python — and C's INT64_MIN % -1 is
          * UB — so the -1 divisor short-circuits before the division
          * (the compiled shift/div-mod overflow gap, fixed 2026-12-06). */
@@ -29231,72 +29231,6 @@ int64_t mojo_ipow(int64_t base, int64_t exp) {
         int64_t w = _bi_result(r);
         return w;
     }
-}
-
-/* `**`, `round` and a format spec for a word that is an int or a float's box. */
-static int _word_is_double_box(int64_t w)
-{
-    return mojo_is_boxed(w) && ((MojoBox *)(intptr_t)w)->kind == 'd';
-}
-
-int64_t mojo_pow_word(int64_t a, int64_t b)
-{
-    if (mojo_word_is_text(a) || mojo_word_is_text(b))
-        mojo_raise_type_error(_mojo_arith_type_error_msg("** or pow()", a, b));
-    if (_word_is_double_box(a) || _word_is_double_box(b) || _bi_word_is_big(b))
-        return mojo_box_from_double(pow(mojo_box_double(a), mojo_box_double(b)));
-    int64_t e = mojo_box_int(b);
-    if (e < 0) return mojo_box_from_double(pow(mojo_box_double(a), (double)e));
-    if (!_bi_word_is_big(a)) return mojo_ipow(mojo_box_int(a), e);
-    int64_t r = 1, base = a;
-    for (; e; e >>= 1) {
-        if (e & 1) r = mojo_mul_word(r, base);
-        if (e > 1) base = mojo_mul_word(base, base);
-    }
-    return r;
-}
-
-/* `abs(x)` for a word that is an int or a float's box. */
-int64_t mojo_abs_word(int64_t v)
-{
-    if (_word_is_double_box(v)) return mojo_box_from_double(fabs(mojo_box_double(v)));
-    if (_bi_word_is_big(v)) return _bi_of_word(v)->sign < 0 ? mojo_neg_word(v) : v;
-    int64_t i = mojo_box_int(v);
-    return i < 0 ? mojo_neg_word(i) : i;
-}
-
-int64_t mojo_round_word(int64_t v)
-{
-    if (_word_is_double_box(v)) return (int64_t)rint(mojo_box_double(v));
-    return _bi_word_is_big(v) ? v : mojo_box_int(v);
-}
-
-int64_t mojo_round_ndigits_word(int64_t v, int64_t nd)
-{
-    if (_word_is_double_box(v)) return mojo_box_from_double(mojo_round_ndigits(mojo_box_double(v), nd));
-    if (nd >= 0 || _bi_word_is_big(v)) return v;
-    if (nd < -18) return 0;
-    int64_t p = mojo_ipow(10, -nd), x = mojo_box_int(v);
-    int64_t q = x / p, r = x % p;
-    if (r < 0) { r += p; q -= 1; }
-    if (r > p - r || (r == p - r && (q & 1))) q += 1;
-    return mojo_mul_word(q, p);
-}
-
-char *mojo_fmt_word(int64_t v, char *spec)
-{
-    if (_word_is_double_box(v)) return mojo_fmt_float(mojo_box_double(v), spec);
-    if (mojo_is_str_box(v)) return mojo_fmt_str((char *)(intptr_t)mojo_str_box_word(v), spec);
-    if (mojo_boxed_is_str(v)) return mojo_fmt_str((char *)(intptr_t)v, spec);
-    if (mojo_is_boxed(v)) {
-        char k = ((MojoBox *)(intptr_t)v)->kind;
-        if (k == 'v' || k == 'i' || k == 'b') return mojo_fmt_int(((MojoBox *)(intptr_t)v)->bits, spec);
-    } else if (!mojo_is_registered_list(v) && !mojo_is_registered_dict(v) && !mojo_is_registered_set(v))
-        return mojo_fmt_int(v, spec);
-    char *s = mojo_repr_boxed(v);
-    char *out = mojo_fmt_str(s, spec);
-    free(s);
-    return out;
 }
 
 int64_t mojo_pow_mod(int64_t base, int64_t exp, int64_t mod) {

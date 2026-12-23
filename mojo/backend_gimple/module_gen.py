@@ -12262,10 +12262,9 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                 # init (the allocator's init is gated on the field type and
                 # the global type agreeing) and read back 0. Resolving the
                 # type ONCE above, then upgrading from it, is what makes the
-                # two agree for every spelling. A field that is the tagged word by its
-                # annotation (`x: float | None = 2.5`) stays the word whatever its default is.
+                # two agree for every spelling.
                 cur = self.struct_field_types[s.name].get(aname)
-                if cur is not None and not gimple_ctypes.is_boxed_number_ann(getattr(field, 'type_ann', None)) and gimple_ctypes.TypeLattice.is_int_word(cur) and not gimple_ctypes.TypeLattice.is_word(ctype):
+                if cur is not None and gimple_ctypes.TypeLattice.is_int_word(cur) and not gimple_ctypes.TypeLattice.is_word(ctype):
                     self.struct_field_types[s.name][aname] = ctype
                 if gimple_ctypes.TypeLattice.is_list(ctype) and isinstance(v, (ListExpr, TupleExpr)):
                     self._field_elem_types.setdefault(s.name, {})[aname] = (
@@ -12497,8 +12496,6 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                                 self._array_field_sizes.setdefault(s.name, {})[f_name] = (_elem_ct, _n)
                         if f_name == 'value' and s.name == 'Generator':
                             ft = 'int'  # boxed object field
-                        if gimple_ctypes.is_boxed_number_ann(field.type_ann):
-                            ft = 'int64_t'      # `funcs_shared.number_field`: the tagged word
                         _ann_bare = _as_str(field.type_ann).strip() if field.type_ann else ''
                         if _ann_bare in ('object', 'Any') or (
                                 ' | ' in _ann_bare
@@ -15179,17 +15176,14 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self, _imp_fn, _as_str(_imp_name))
         except Exception:
             _imp_tested = set()
-        _imp_boxed: set = funcs_shared.number_params(_imp_fn)
-        for _it in _imp_tested:
-            _imp_boxed.add(_as_str(_it))
-        if not _imp_boxed:
+        if not _imp_tested:
             continue
         self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
-            _imp_boxed)
+            _imp_tested)
         self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
             _imp_tested)
         self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
-            ginf.param_tagged_defaults(_imp_fn, _imp_boxed))
+            ginf.param_tagged_defaults(_imp_fn, _imp_tested))
         # The slot alignment `_box_param_call_args` reads the parameter
         # NAME from: an imported bare name has no `_func_param_names` row
         # (the module-qualified symbol gets one in
@@ -18216,14 +18210,6 @@ def _phase17_apply_augmented_global_types(self, stmts: list) -> None:
         _gmh_phase17_set_gtype(self, _nm, _join, True)
         self._global_c_decl_types[_nm] = _join
         widened.add(_nm)
-    # A variable the closure's exact solve saw hold an int and a float is the tagged word
-    # (`_run_pipeline` put it in `_box_global_names`): neither kind's C type can hold it.
-    for _nm in sorted(self._number_globals):
-        if gimple_ctypes.TypeLattice.is_numeric(_as_str(self._global_var_types.get(_nm, ''))):
-            _gmh_phase17_set_gtype(self, _nm, 'int64_t', True)
-            self._global_c_decl_types[_nm] = 'int64_t'
-            self._box_global_names.add(_nm)
-            widened.add(_nm)
 
 
 # The binary ops whose two-plain-operand result is a plain int64 word: the
@@ -19952,6 +19938,16 @@ def _gmp_apply_xmod_param_hints(self, all_functions: list) -> None:
     """Apply the parameter types other modules observed for this modules generators.
 
     One pass of gen_module_impl, which calls this once."""
+    # A parameter the closure's exact solve proved to hold only floats, in every call of
+    # every module: `g(1.5, 2.5)` from another file printed `3`. One int caller and it is
+    # not in the table, and the slot stays the word that boxes a float.
+    if self.module_name and self._current_filename in self._xmod_float_params:
+        _xf_fns = self._xmod_float_params[self._current_filename]
+        for _xf_fn in _xf_fns:
+            _xf_tgt = self._inferred_param_types.setdefault(_xf_fn, {})
+            for _xf_pn in _xf_fns[_xf_fn]:
+                if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_tgt.get(_xf_pn)):
+                    _xf_tgt[_xf_pn] = 'double'
     if self._xmod_gen_param_hints and self.module_name:
         _xg_self_q = self.module_name.replace('.', '_').replace('-', '_')
         for _xg_key in self._xmod_gen_param_hints:
@@ -22520,10 +22516,6 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         _moids_e = funcs_shared._struct_method_overload_ids(_st)
         for _mi, _m in enumerate(_st.methods):
             _md: FunctionDef = _as_funcdef_node(_m)
-            if funcs_shared.returns_number(_md):
-                self._number_words = True
-                _mixed.add(gimple_exprtypes._nid(_md.body))
-                _names.add(_sname + '_' + _as_str(_md.name))
             if _ann_absent(_md.return_type):
                 _one(_md.body,
                      _sname + '_' + _as_str(_md.name), _sname, _va_names(_md),
@@ -22557,10 +22549,6 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             _hoids = funcs_shared._struct_method_overload_ids(_hs)
             _hq = self._struct_method_qualifier(_iname)
             for _mi, _m in enumerate(_hs.methods):
-                if funcs_shared.returns_number(_m):
-                    self._number_words = True
-                    _names.add(_ggf_dup._struct_method_csym_static(
-                        _hq, _iname, _as_str(_m.name), ''))
                 if (getattr(_m, 'return_type', None) is None and _mi < len(_hoids)
                         and _no_overload_id(_hoids[_mi])):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _iname, _m, path=_hpath)
@@ -28923,10 +28911,6 @@ def gen_module_impl(self, stmts: list):
         # real annotation (and the 3-arg `getattr` answered its None default
         # box on a miss), so every function was skipped here.
         if not _ann_absent(_rf_fn.return_type):
-            if funcs_shared.returns_number(_rf_fn):
-                self._number_words = True
-                self._mixed_return_bodies.add(gimple_exprtypes._nid(_rf_fn.body))
-                _ret_mixed.add(_rf_name)
             continue
         # An overload set keeps its measured answer (`emit_funcs._def_is_canonical`): only
         # a single definition's bare name is its own, so only it can be erased.

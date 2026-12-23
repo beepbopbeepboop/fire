@@ -38,7 +38,7 @@ from fire_compiler import (
     IdentExpr, BinaryOp, CallExpr, MemberExpr, SubscriptExpr, TernaryExpr,
     AssignStmt, ExprStmt, IntLiteral, FloatLiteral, StringLiteral, UnaryOp,
     StructDef, FunctionDef, ForStmt, Generator, Parser, py_tokenize,
-    BoolLiteral, VarDecl, ReturnStmt, RaiseStmt, LambdaExpr,
+    BoolLiteral, VarDecl, ReturnStmt, RaiseStmt,
     _as_str, _as_list, _as_dict,
 )
 
@@ -1054,8 +1054,8 @@ TRIE = build_trie(RULES)
 def _field_call_default(value):
     """What a dataclass `field(...)` default stands for, as `(kind, expr)`:
     ('value', V) for `field(default=V)`, ('list' | 'dict' | 'set', None) for the
-    matching `default_factory`, ('make', F) for any other factory `F`, or None when
-    `value` is not such a call."""
+    matching `default_factory`, or None when `value` is not such a call (or a
+    factory this does not model)."""
     if not isinstance(value, CallExpr):
         return None
     fn = value.func
@@ -1071,69 +1071,10 @@ def _field_call_default(value):
         kval = kw[1]
         if kname == 'default':
             return ('value', kval)
-        if kname == 'default_factory':
-            if isinstance(kval, IdentExpr):
-                if kval.name == 'list' or kval.name == 'dict' or kval.name == 'set':
-                    return (kval.name, None)
-            return ('make', kval)
+        if kname == 'default_factory' and isinstance(kval, IdentExpr):
+            if kval.name == 'list' or kval.name == 'dict' or kval.name == 'set':
+                return (kval.name, None)
     return None
-
-
-def factory_method_name(field: str) -> str:
-    """The method `add_factory_methods` writes for the dataclass field `field`."""
-    return '_dataclass_make_' + field
-
-
-def drop_factory_methods(stmts: list) -> None:
-    """Take the methods of `add_factory_methods` out again."""
-    from gimple_codegen import _walk_ast_invalidate
-    for st in stmts:
-        if isinstance(st, StructDef):
-            kept: list = []
-            for m in st.methods:
-                if not _as_str(m.name).startswith('_dataclass_make_'):
-                    kept.append(m)
-            if len(kept) != len(st.methods):
-                st.methods = kept
-                _walk_ast_invalidate(st)
-
-
-def add_factory_methods(stmts: list) -> None:
-    """Give each dataclass a method that stores what a field's `default_factory` returns:
-    `y: list = field(default_factory=mk)` becomes `def _dataclass_make_y(self): self.y = mk()`.
-
-    The constructor calls it when the field is not given. As a method, the factory's name is
-    looked up where the class is written, whichever file constructs the object. Asked twice,
-    it adds nothing the second time."""
-    from gimple_codegen import _walk_ast_invalidate
-    for st in stmts:
-        if isinstance(st, FunctionDef):
-            add_factory_methods(st.body)
-        if not isinstance(st, StructDef) or not _struct_is_dataclass(st):
-            continue
-        have: dict = {}
-        for m in st.methods:
-            have[_as_str(m.name)] = True
-        for fd in st.fields:
-            res = _field_call_default(fd.value)
-            fname = _field_decl_name(fd)
-            if res is None or res[0] != 'make' or not fname:
-                continue
-            mname = factory_method_name(fname)
-            if mname in have:
-                continue
-            made = res[1]
-            if isinstance(made, LambdaExpr) and len(made.params) == 0:
-                made = made.body
-            else:
-                made = CallExpr(func=made, args=[], kwargs=[], line=fd.line, col=fd.col)
-            target = MemberExpr(obj=IdentExpr(name='self', line=fd.line, col=fd.col),
-                                member=fname, line=fd.line, col=fd.col)
-            st.methods.append(FunctionDef(
-                name=mname, params=[('self', None)], return_type=None,
-                body=[AssignStmt(target=target, value=made, line=fd.line, col=fd.col)],
-                line=fd.line, col=fd.col))
-            _walk_ast_invalidate(st)
 
 
 _CONTAINER_ANN_PREFIXES = {'list': ('list', 'List'), 'dict': ('dict', 'Dict'), 'set': ('set', 'Set')}
@@ -1592,7 +1533,6 @@ def desugar_field_defaults(stmts: list) -> list:
     # (see _DATACLASS_NONINIT's docstring for why only this point in the
     # pipeline can see the `init=` flag).
     _record_dataclass_noninit(stmts)
-    add_factory_methods(stmts)
     for st in stmts:
         if isinstance(st, StructDef):
             for fd in st.fields:
@@ -1600,8 +1540,6 @@ def desugar_field_defaults(stmts: list) -> list:
                 if res is None:
                     continue
                 kind = res[0]
-                if kind == 'make':
-                    continue        # `add_factory_methods` modelled it
                 if kind == 'value':
                     fd.value = res[1]
                 else:

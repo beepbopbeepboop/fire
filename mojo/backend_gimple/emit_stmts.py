@@ -70,7 +70,6 @@ def _lower_stmt_arg(gen, a):
     t, v = gen.lower_expr(a)
     return ggc._box_escaping_dict_slot_read(gen, a, t, v)
 import mojo.middle.exprtypes as gimple_exprtypes
-import mojo.middle.funcs_shared as funcs_shared
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import gimple_codegen
@@ -2692,7 +2691,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # conclusion over the whole-program-shared dicts, which a
             # later-scanned same-bare-name global may have overwritten.
             gtype = gen._global_dst_ctype(tname)
-            vtype, v = ginf.number_global_store(gen, tname, gtype, vtype, v)
             gen._safe_coerce_emit(vtype, gtype, v, field_ref)
             # Propagate dict/list/set value-type tracking for global variables.
             # Without this, _dict_val_types[name] is never set for globals,
@@ -2744,7 +2742,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # See the _func_declared_globals branch above: coerce to the
             # struct field's real declared C type, not the semantic one.
             gtype = gen._global_dst_ctype(tname)
-            vtype, v = ginf.number_global_store(gen, tname, gtype, vtype, v)
             gen._safe_coerce_emit(vtype, gtype, v, field_ref)
             # Same tracking as the `_func_declared_globals` branch above —
             # one helper for both, because they are two arms of the same
@@ -3526,7 +3523,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # (`__init__` / `go` pattern), so the first `os.path.join`
                 # ran on the box's bytes.
                 v, vtype = '0', 'int64_t'
-            vtype, v = ginf.number_field_store(gen, struct_name, node.target.member, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
             # BUG CODEGEN_fw_provenance_struct_fields: the field-store hook —
@@ -4382,8 +4378,6 @@ def _gen_stmt_AugAssignStmt(gen, node):
             tname in gen._global_var_types
             and (getattr(gen, '_in_toplevel_gen', False)
                  or tname in getattr(gen, '_func_declared_globals', ())))
-        if _is_mod_global:
-            vtype, v = ginf.number_global_store(gen, tname, dst, vtype, v)
         if not _is_mod_global and ginf.mixed_box_name(gen, tname):
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
             _bv = gen._cname(tname)
@@ -4502,7 +4496,6 @@ def _gen_stmt_AugAssignStmt(gen, node):
             op = '->' if '*' in _as_str(ot) else '.'
             struct_name = gimple_exprtypes._struct_name_of(ot)
             field_type = gen.struct_field_types.get(struct_name, {}).get(node.target.member, vtype)
-            vtype, v = ginf.number_field_store(gen, struct_name, node.target.member, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
             # BUG CODEGEN_fw_provenance_struct_fields: the AugAssign field-
@@ -5129,17 +5122,6 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
     # Truthiness (an AST node defines no `__bool__`): `ReturnStmt.value` is an
     # `object` field whose bare-`return` None is the erased word 0 self-hosted,
     # where `is None` lied and a bare `return` lowered `None` as an expression.
-    if (isinstance(node.value, gimple_ctypes.TernaryExpr) and _is_mixed_return(gen)
-            and funcs_shared.returns_number(gen._current_func_node)):
-        # `return a / n if n else 0`: each arm is boxed by its own kind, as two returns are;
-        # the expression itself has one C type.
-        gen.gen_stmt(gimple_ctypes.IfStmt(
-            condition=node.value.condition,
-            then_body=[gimple_ctypes.ReturnStmt(value=node.value.then_val, line=node.line, col=node.col)],
-            elifs=[],
-            else_body=[gimple_ctypes.ReturnStmt(value=node.value.else_val, line=node.line, col=node.col)],
-            line=node.line, col=node.col))
-        return
     if not node.value:
         _note_repr_return(gen, False)
         ginf.emit_return_frees(gen)
@@ -7325,8 +7307,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 safe_module = gimple_ctypes._c_field_name(gen._current_module_ctx or "root")
                 field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(tname)}"
                 gtype = gen._global_dst_ctype(tname)
-                _gvt, _gv = ginf.number_global_store(gen, tname, gtype, vtype, v)
-                gen._safe_coerce_emit(_gvt, gtype, _gv, field_ref)
+                gen._safe_coerce_emit(vtype, gtype, v, field_ref)
                 if gimple_ctypes.TypeLattice.is_dict(vtype):
                     if v in gen._dict_val_types:
                         gen._dict_val_types[tname] = gen._dict_val_types[v]
@@ -7342,8 +7323,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 safe_module = gimple_ctypes._c_field_name(gen._current_module_ctx or "root")
                 field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(tname)}"
                 gtype = gen._global_dst_ctype(tname)
-                _gvt, _gv = ginf.number_global_store(gen, tname, gtype, vtype, v)
-                gen._safe_coerce_emit(_gvt, gtype, _gv, field_ref)
+                gen._safe_coerce_emit(vtype, gtype, v, field_ref)
                 if gimple_ctypes.TypeLattice.is_dict(vtype):
                     if v in gen._dict_val_types:
                         gen._dict_val_types[tname] = gen._dict_val_types[v]
@@ -7455,8 +7435,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 gen._emit_label(_bb_raise2)
                 gen._rt_void('mojo_raise_attribute_error', [gen._intern_string(_msg2)])
                 gen._emit_label(_bb_after2)
-            _nvt, _nv = ginf.number_field_store(gen, sn, target.member, vtype, v)
-            gen._safe_coerce_emit(_nvt, field_type, _nv, f"{ov}{op}{gimple_ctypes._safe_field(target.member)}")
+            gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(sn), target.member, ov, op)
         elif isinstance(target, gimple_ctypes.SubscriptExpr):
             ot, obj_v = gen.lower_expr(target.obj)
