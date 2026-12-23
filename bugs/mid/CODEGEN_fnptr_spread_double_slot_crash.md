@@ -164,3 +164,20 @@ can carry. Two readings, to choose between:
 `.<stem>.build` directory was gone after the build), so reading the lifted
 lambda's C needs another route (e.g. a `.ci` dump option, or printing
 `_lower_LambdaExpr`'s chosen param types under a debug env var).
+
+## Status (2026-12-22, round 2: pin landed, fix not landed)
+
+Landed `test_codegen_fnptr_spread_double.py`: the `## Done when` program,
+built through `test_link_mode._run_single_file_vs_cpython` and compared with
+CPython. It FAILS on this tree (run under `tools/memslot.py --gb 8`):
+`rc=1 stdout=''` against CPython `3.75\n3\n3.5\n4.75\n3.75\n`. The first
+statement already refuses (`f(*[1.5, 2.5])` through `mojo_dyn_call`), so the
+pin does not yet reach the int-word lambda body; once the refusal is lifted,
+the wrong-value symptoms above take over.
+
+Still open: the fix itself. Design (B) above (box doubles for an UNTYPED
+callee, per-callee marker stamped in `_lower_LambdaExpr`) is not implemented.
+Two parts of it were not measured this round: the return narrowing for
+`f(*[1.5, 2.5]) + 1.0`, and how the typed `_fnptr_family 'D'` call site
+(`f(1.5, 2.5)`) learns the callee is untyped when `f` is a variable, not a
+name. Those two must be settled before the box route is coded.
