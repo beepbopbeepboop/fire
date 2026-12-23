@@ -335,8 +335,11 @@ class TstringLiteral:
     """Template string literal (PEP 750 t-string).
     
     Stores the parsed template parts as a list of tuples:
-    - ('lit', literal_text, '', '') for literal string parts
-    - ('expr', expr_text, format_spec, conversion) for interpolation parts
+    - ('lit', literal_text, '', '') for literal string parts, with their
+      escapes as the source wrote them (`decode_c_escapes` reads them)
+    - ('expr', expr_text, format_spec, conversion) for interpolation parts;
+      the text keeps its spaces, as `Interpolation.expression` does, so a
+      reader that parses it strips it first
     """
     parts: list  # List of (kind, text, spec, conv) tuples
     line: int = 0
@@ -8424,6 +8427,7 @@ class Parser:
             return StringLiteral(_val, line=line, col=col, is_raw=_all_raw)
         _merged = ''
         _is_t = False
+        _tparts: list = []      # the parts, each literal read by its own prefix
         for _r in raws:
             if self._raw_string_is_tstring(_r):
                 _is_t = True
@@ -8432,11 +8436,12 @@ class Parser:
                 if self._raw_string_is_raw(_r):
                     _inner = _inner.replace('\\', '\\\\')
                 _inner = self._escape_literal_braces(_inner)
+            _tparts += self._parse_tstring_parts(
+                _inner, self._raw_string_is_ftstring(_r)
+                and self._raw_string_is_raw(_r))
             _merged += _inner
         if _is_t:
-            # Parse the merged t-string content into structured parts
-            parts = self._parse_tstring_parts(_merged)
-            return TstringLiteral(parts, line=line, col=col)
+            return TstringLiteral(_tparts, line=line, col=col)
         _dq3 = '"' * 3
         _sq3 = "'" * 3
         _prefix = 'f'
@@ -8449,11 +8454,13 @@ class Parser:
         return StringLiteral(_prefix + '"' + _merged.replace('"', '\\"') + '"',
                              line=line, col=col, is_interpolated=True, is_tstring=False)
 
-    def _parse_tstring_parts(self, inner: str) -> list:
+    def _parse_tstring_parts(self, inner: str, raw: bool) -> list:
         """Parse t-string body into list of (kind, text, spec, conv) tuples.
         
         Same parsing logic as _parse_fstring_parts in resolve_shared.py.
         kind is 'lit' for literal text, 'expr' for interpolation expressions.
+        A backslash in the text of a `raw` literal is doubled, so that one
+        decoding gives the text back.
         """
         parts: list = []
         i = 0
@@ -8531,13 +8538,15 @@ class Parser:
                     # and left every consumer to re-derive (and mis-derive)
                     # the expansion.
                     parts.append(('lit', expr_src, '', ''))
-                    expr_src = _selfdoc_check[:-1]  # Remove the '='
+                    expr_src = _selfdoc_check[:-1]  # Remove the '=', keep spaces
                     if _conv == '' and _spec == '':
                         _conv = 'r'
                 
-                parts.append(('expr', expr_src.strip(), _spec, _conv))
+                parts.append(('expr', expr_src, _spec, _conv))
             elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
                 buf.append('}'); i += 2
+            elif raw and c == '\\':
+                buf.append('\\\\'); i += 1
             else:
                 buf.append(c); i += 1
         if buf:
@@ -8613,7 +8622,8 @@ class Parser:
             if self._raw_string_is_tstring(_raw0):
                 # Single t-string: parse into TstringLiteral with structured parts
                 inner = self._string_literal_inner(_raw0)
-                parts = self._parse_tstring_parts(inner)
+                parts = self._parse_tstring_parts(
+                    inner, self._raw_string_is_raw(_raw0))
                 return TstringLiteral(parts, line=line, col=col)
             return StringLiteral(self._strip_string_prefix_and_quotes(_raw0),
                                  line=line, col=col,

@@ -20,6 +20,10 @@ f-string is, as `mojo/middle/comptime.py` treats it already.
   the module as source: `isinstance(t, Template)` is False, `Interpolation(1)`
   prints `1`, and `Interpolation.__match_args__` raises AttributeError. The
   names have to be the runtime's `MojoTStrTemplate` and `MojoTStrInterpolation`.
+* A function that binds a name to a t-string and later to a number crashes: the
+  name has the one C type `MojoTStrTemplate *`.
+* A Template as a key of a dict: `d[t]` raises KeyError. The key is filed by its
+  text, where CPython uses the object itself.
 * `t"..." if c else 1` types the whole as a Template and crashes on the 1.
 
 ## The formal backend

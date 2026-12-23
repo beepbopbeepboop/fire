@@ -6819,57 +6819,30 @@ _MOJO_STRING_ONLY_MEMBERS = (
 
 
 class MojoInterpolation:
-    """Represents a single interpolation in a template string (PEP 750).
-    
-    Matches the Python 3.16 string.templatelib.Interpolation interface:
-    - value: the evaluated expression value
-    - expression: the source text of the expression
-    - conversion: 'r', 's', 'a', or None
-    - format_spec: the format specifier string
-    - self_documenting: bool, whether this is a self-documenting interpolation ({x=})
-    """
-    __match_args__ = ('value', 'expression', 'conversion', 'format_spec', 'self_documenting')
-    
-    def __init__(self, value, expression, conversion, format_spec, self_documenting=False):
+    """One field of a template string (PEP 750), for a host older than 3.14:
+    `string.templatelib.Interpolation` with its four attributes. As there, two
+    of them are equal only when they are the same object."""
+    __match_args__ = ('value', 'expression', 'conversion', 'format_spec')
+
+    def __init__(self, value, expression='', conversion=None, format_spec=''):
         self.value = value
         self.expression = expression
         self.conversion = conversion
         self.format_spec = format_spec
-        self.self_documenting = self_documenting
-    
+
     def __repr__(self):
         return (f"Interpolation({self.value!r}, {self.expression!r}, "
-                f"{self.conversion!r}, {self.format_spec!r}, "
-                f"self_documenting={self.self_documenting!r})")
-    
-    def __eq__(self, other):
-        if not isinstance(other, MojoInterpolation):
-            return False
-        return (self.value == other.value and
-                self.expression == other.expression and
-                self.conversion == other.conversion and
-                self.format_spec == other.format_spec and
-                self.self_documenting == other.self_documenting)
+                f"{self.conversion!r}, {self.format_spec!r})")
 
 
 class MojoTemplate:
-    """Template string object (PEP 750).
-    
-    Matches the Python 3.16 string.templatelib.Template interface:
-    - strings: tuple of literal string parts
-    - interpolations: tuple of MojoInterpolation objects
-    - values: tuple of evaluated expression values
-    """
-    def __init__(self, *parts, interpreter=None):
-        # Parts are classified by TYPE, not by position: the old
-        # even/odd split misplaced every part of a template that starts
-        # or ends with an interpolation (`t"{x}tail"` parsed to
-        # [interp, 'tail'] and came out strings=(interp,),
-        # interpolations=('tail',)). A part is a string literal unless
-        # it is a MojoInterpolation; the sequence is then normalized to
-        # the PEP 750 invariant len(strings) == len(interpolations) + 1
-        # (empty strings at the ends and between adjacent
-        # interpolations).
+    """A template string (PEP 750), for a host older than 3.14:
+    `string.templatelib.Template` with `strings`, `interpolations` and
+    `values`. As there, two are equal only when they are the same object."""
+    def __init__(self, *parts):
+        # A part is literal text unless it is an interpolation, wherever it
+        # stands. There is always one string more than interpolations: ''
+        # where the source has no text.
         self.strings = ['']
         self.interpolations = []
         for part in parts:
@@ -6880,36 +6853,41 @@ class MojoTemplate:
                 self.strings[-1] += part
         self.strings = tuple(self.strings)
         self.interpolations = tuple(self.interpolations)
-        self._interpreter = None
-    
-    def set_interpreter(self, interpreter):
-        """Set the interpreter for evaluating nested templates."""
-        self._interpreter = interpreter
-    
+
     @property
     def values(self):
         return tuple(interp.value for interp in self.interpolations)
-    
+
     def __iter__(self):
-        # Iterate alternating strings and interpolations
+        # The empty strings are left out, as CPython leaves them out.
         for i in range(len(self.strings)):
-            yield self.strings[i]
+            if self.strings[i]:
+                yield self.strings[i]
             if i < len(self.interpolations):
                 yield self.interpolations[i]
-    
-    def __str__(self):
-        # For display purposes, show as Template(strings=..., interpolations=...)
+
+    def __add__(self, other):
+        if not isinstance(other, MojoTemplate):
+            return NotImplemented
+        return MojoTemplate(*self, *other)
+
+    def __repr__(self):
         return (f"Template(strings={self.strings}, "
                 f"interpolations={self.interpolations})")
 
-    def __repr__(self):
-        return str(self)
-    
-    def __eq__(self, other):
-        if not isinstance(other, MojoTemplate):
-            return False
-        return (self.strings == other.strings and
-                self.interpolations == other.interpolations)
+
+def _template_types():
+    """The classes of a template string and of its fields.
+
+    The host's `string.templatelib` when it has one (3.14+), so that a value
+    made by a literal and one the program makes from the imported names are of
+    the same type; otherwise the compatible classes above.
+    """
+    try:
+        lib = importlib.import_module('string.templatelib')
+    except ImportError:
+        return MojoTemplate, MojoInterpolation
+    return lib.Template, lib.Interpolation
 
 
 class _MojoBoolType:
@@ -11194,65 +11172,29 @@ class Interpreter:
         return MojoString(N.decoded_literal(expr))
 
     def eval_TstringLiteral(self, expr):
-        """Evaluate a template string literal (PEP 750 t-string).
-        
-        Returns a MojoTemplate object with strings and interpolations.
-        Each interpolation contains the evaluated value, expression text,
-        conversion, and format spec.
-        """
-        parts = expr.parts  # List of (kind, text, spec, conv) tuples
-        template_parts = []
-
-        for kind, text, spec, conv in parts:
+        """A template string literal (PEP 750) as a Template: its text, and
+        for each field the value, the source text, the conversion and the
+        format spec, whose own fields are filled in here."""
+        template_type, interpolation_type = _template_types()
+        python = bool(self.filename) and str(self.filename).endswith('.py')
+        parts = []
+        for kind, text, spec, conv in expr.parts:
             if kind == 'lit':
-                template_parts.append(text)
-            else:  # 'expr'
-                # Evaluate the expression text
-                try:
-                    value = self._eval_tstring_expr(text)
-                except Exception:
-                    # Graceful degradation - use the expression text as value
-                    value = text
-
-                # The parser expands a self-documenting `{x=}` myself:
-                # the `x=` text is already part of the preceding literal
-                # and the conversion already defaults to 'r' when no
-                # explicit conversion/spec was written. A legacy '='
-                # marker (no longer emitted) still means self-doc/`!r`.
-                is_selfdoc = (conv == '=')
-                if is_selfdoc:
-                    conv = 'r' if not spec else ''
-                
-                # A nested MojoTemplate value is formatted as an object (its
-                # repr via str()/repr() below), matching CPython's Template.
-
-                # Apply conversion if specified
-                if conv == 'r':
-                    display_value = repr(value)
-                elif conv == 'a':
-                    display_value = _ascii_repr(value)
-                else:
-                    display_value = str(value)
-                
-                # Apply format spec if specified
-                if spec:
-                    display_value = self._apply_fstring_format_spec(display_value, spec)
-                
-                interp = MojoInterpolation(
-                    value=value,
-                    expression=text,
-                    conversion=conv if conv else None,
-                    format_spec=spec if spec else '',
-                    self_documenting=is_selfdoc
-                )
-                
-                template_parts.append(interp)
-        
-        # Ensure template has trailing empty string (len(strings) == len(interpolations) + 1)
-        if template_parts and not isinstance(template_parts[-1], str):
-            template_parts.append('')
-        
-        return MojoTemplate(*template_parts, interpreter=self)
+                parts.append(N.decode_c_escapes(text))
+                continue
+            try:
+                value = self._eval_tstring_expr(text)
+            except Exception:
+                if python:
+                    raise
+                value = text     # a compile-time name of Mojo's: its text
+            if spec:
+                spec = N.decode_c_escapes(spec)
+                if '{' in spec:
+                    spec = self._format_fstring_body(spec)
+            parts.append(interpolation_type(value, text, conv or None,
+                                            str(spec or '')))
+        return template_type(*parts)
 
     def _eval_tstring_expr(self, expr_text: str):
         """Evaluate an expression from a t-string interpolation.
@@ -11260,7 +11202,7 @@ class Interpreter:
         Uses the interpreter's own tokenizer and parser to evaluate the expression.
         """
         from fire_compiler import py_tokenize, Parser
-        tokens = list(py_tokenize(expr_text))
+        tokens = list(py_tokenize(expr_text.strip()))
         parser = Parser(tokens)
         ast = parser._parse_expr(0)
         return self.eval_expr(ast)
@@ -12105,6 +12047,9 @@ class Interpreter:
             yield_fn = getattr(tls, 'yield_fn') if hasattr(tls, 'yield_fn') else None
             if yield_fn is not None:
                 return yield_fn(_RealThreadCall(func, _bargs, kwargs))
+        if not kwargs:
+            # `Template(...)` refuses even an empty table of keywords.
+            return func(*_bargs)
         return func(*_bargs, **kwargs)
 
     def eval_MemberExpr(self, expr):

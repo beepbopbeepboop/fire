@@ -4147,14 +4147,14 @@ def tstring_template_parts(node):
     pending = ""
     for kind, text, spec, conv in (getattr(node, "parts", None) or []):
         if kind == "lit":
-            pending += text
+            pending += F.decode_c_escapes(text)
             continue
         if conv == "=":
             pending += text + "="
             conv = "r"
         strings.append(pending)
         pending = ""
-        interpolations.append((text, spec, conv))
+        interpolations.append((text, F.decode_c_escapes(spec), conv))
     strings.append(pending)
     return strings, interpolations
 
@@ -4224,10 +4224,9 @@ TSTRING_CONVERSION_HELPER = "mojo_interpolation_conversion_str"
 # The runtime entry point a `print(<template>)` operand calls: the
 # helper walks the struct the constructors built and answers its
 # `Template(strings=(...), interpolations=(...))` spelling as a fresh
-# `char *` — the spelling the interpreter and the compiled path both
-# print byte-for-byte (`test_tstring_gimple.py`), trailing
-# `self_documenting=False` included. Named once here so the link-line
-# scan (`formal/build.py::_runtime_word_calls`) and both emitters'
+# `char *` — CPython's own spelling, which the interpreter and the
+# compiled path print too (`test_tstring_gimple.py`). Named once here so
+# the link-line scan (`formal/build.py::_runtime_word_calls`) and both emitters'
 # `TemplatePrintOperand` arms cannot disagree about the symbol.
 TSTRING_REPR_HELPER = "mojo_template_repr"
 
@@ -4265,7 +4264,7 @@ def tstring_expr_node(expr_text: str, node=None):
     """
     from fire_compiler import Parser, py_tokenize
     try:
-        return Parser(py_tokenize(expr_text))._parse_expr(0)
+        return Parser(py_tokenize(expr_text.strip()))._parse_expr(0)
     except Exception:
         where = (f" on line {node.line}" if node is not None
                  and getattr(node, "line", 0) else "")
@@ -4466,6 +4465,9 @@ def interpolated_literal_segments(spelled: str) -> list:
     `_strip_string_prefix_and_quotes`), so the fields are text inside a string
     rather than a parsed structure, and nothing else in the tree has read them.
 
+    `{n=}` is the text `n=` and the field `n` with the conversion `r`, which is
+    how CPython parses it.
+
     A `field` is `(expr, spec, conv)` rather than one string because those
     three are three different questions and this is the place that can tell them
     apart: `expr` is a value, `:spec` is a FORMAT (`>3`, `04d`) and `!conv` is a
@@ -4539,9 +4541,14 @@ def interpolated_literal_segments(spelled: str) -> list:
             if lit:
                 out.append(('lit', ''.join(lit)))
                 lit = []
-            j, depth = i + 1, 1
+            j, depth, quoted = i + 1, 1, ""
             while j < n and depth:
-                if body[j] == '{':
+                if quoted:
+                    if body[j] == quoted:
+                        quoted = ""
+                elif body[j] in "'\"":
+                    quoted = body[j]
+                elif body[j] == '{':
                     depth += 1
                 elif body[j] == '}':
                     depth -= 1
@@ -4556,13 +4563,20 @@ def interpolated_literal_segments(spelled: str) -> list:
             # `!` or `:` INSIDE a bracket (`d['a:b']`) must not be mistaken for
             # either — so the split is done at bracket depth zero.
             k, bdepth, spec_at, conv_at = 0, 0, None, None
-            while k < len(inner):
+            quoted = ""
+            while k < len(inner) and spec_at is None:
                 ch = inner[k]
-                if ch in '([{':
+                if quoted:
+                    if ch == quoted:
+                        quoted = ""
+                elif ch in "'\"":
+                    quoted = ch
+                elif ch in '([{':
                     bdepth += 1
                 elif ch in ')]}':
                     bdepth -= 1
-                elif bdepth == 0 and ch == '!' and conv_at is None:
+                elif bdepth == 0 and ch == '!' and conv_at is None \
+                        and inner[k + 1:k + 2] != "=":
                     conv_at = k
                 elif bdepth == 0 and ch == ':' and spec_at is None:
                     spec_at = k
@@ -4586,6 +4600,16 @@ def interpolated_literal_segments(spelled: str) -> list:
             # The spec is taken as written: a leading space is the sign
             # option (`{n: d}`) and can be a fill.
             spec = inner[spec_at + 1:] if spec_at is not None else ""
+            if expr.endswith("=") and expr[-2:] not in ("==", "!=", "<=", ">="):
+                # `{n = }` is its own text and then the value, in `repr` when
+                # nothing else says how.
+                if out and out[-1][0] == "lit":
+                    out[-1] = ("lit", out[-1][1] + inner[:first])
+                else:
+                    out.append(("lit", inner[:first]))
+                expr = expr[:-1].strip()
+                if conv_at is None and spec_at is None:
+                    conv = "r"
             out.append(('field', expr, spec, conv))
             i = j
             continue

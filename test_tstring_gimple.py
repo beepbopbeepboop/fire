@@ -15,10 +15,9 @@ and trailing interpolations, a plain no-interpolation template, and a value
 that only exists at runtime — and compares the compiled binary's stdout:
 
   * byte-for-byte with `fire.py run` on the SAME source (the interpreter is
-    this project's other engine, and `myinterpreter.MojoTemplate` is the
-    reference for PEP 750 semantics), and
-  * byte-for-byte with the hardcoded text below, so a bug the interpreter
-    shares cannot make both halves agree on the wrong answer.
+    this project's other engine), and
+  * byte-for-byte with the hardcoded text below, which is what CPython prints:
+    it is compared with the host's own answer when that has t-strings.
 
 Run under the memory slot like every other quick test:
 
@@ -73,37 +72,58 @@ def main():
     print(f"{t}")
     print(f"{t!r}")
     print(str(t))
+    # Two of them are equal only when they are one object, as in CPython.
+    same = t"hello {x} world"
+    print(t == t, t == same, t != same, i0 == i0, i0 == same.interpolations[0])
+    # The text of a field keeps its spaces, a spec's own fields are filled in,
+    # and escapes are read in the text but not in a raw literal's.
+    print(t"{ x }{x = }{x + 1!s}")
+    width = 5
+    print(t"{x:>{width}}")
+    print(t"a\\n{x}{{}}", rt"a\\n{x}")
+    print(t"a" + t"b{x}c" + t"d")
+    print(list(t))
+    for part in t"{x}, {s}.":
+        print(part)
 
 main()
 '''
 
-# The interpreter's `Template(...)` repr spelling — the same spelling
-# `myinterpreter.MojoTemplate.__str__` and the runtime's `mojo_template_repr`
-# both produce. The last two lines are the COMPILE-TIME-FOLD regression: `z`
+# CPython's `Template(...)`. The two lines of `runtime` are the COMPILE-TIME-FOLD regression: `z`
 # is 3 when the t-string executes, and a folded interpolation used to embed
 # its value at the point the compiler saw it (0, and with `!r`/`:>4` ignored).
 EXPECTED = "\n".join([
     "('hello ', ' world')",
     "(42,)",
-    "(Interpolation(42, 'x', None, '', self_documenting=False),)",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
+    "(Interpolation(42, 'x', None, ''),)",
+    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, ''),))",
     "42",
     "x",
     "None",
     "",
     "('', ' ', ' ', ' ', ' x=', '')",
     "(1.5, 'hi', 'hi', 42, 42)",
-    "Template(strings=('', ' ', ' ', ' ', ' x=', ''), interpolations=(Interpolation(1.5, 'y', 'r', '', self_documenting=False), Interpolation('hi', 's', None, '', self_documenting=False), Interpolation('hi', 's', 'r', '', self_documenting=False), Interpolation(42, 'x', None, '>5', self_documenting=False), Interpolation(42, 'x', 'r', '', self_documenting=False)))",
+    "Template(strings=('', ' ', ' ', ' ', ' x=', ''), interpolations=(Interpolation(1.5, 'y', 'r', ''), Interpolation('hi', 's', None, ''), Interpolation('hi', 's', 'r', ''), Interpolation(42, 'x', None, '>5'), Interpolation(42, 'x', 'r', '')))",
     "('plain',)",
     "()",
     "Template(strings=('plain',), interpolations=())",
     "('', '')",
-    "Template(strings=('', ''), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
+    "Template(strings=('', ''), interpolations=(Interpolation(42, 'x', None, ''),))",
     "(3, 3, 3)",
-    "Template(strings=('loop ', ' ', ' ', ''), interpolations=(Interpolation(3, 'z', None, '', self_documenting=False), Interpolation(3, 'z', 'r', '', self_documenting=False), Interpolation(3, 'z', None, '>4', self_documenting=False)))",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
+    "Template(strings=('loop ', ' ', ' ', ''), interpolations=(Interpolation(3, 'z', None, ''), Interpolation(3, 'z', 'r', ''), Interpolation(3, 'z', None, '>4')))",
+    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, ''),))",
+    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, ''),))",
+    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, ''),))",
+    "True False True True False",
+    "Template(strings=('', 'x = ', '', ''), interpolations=(Interpolation(42, ' x ', None, ''), Interpolation(42, 'x ', 'r', ''), Interpolation(43, 'x + 1', 's', '')))",
+    "Template(strings=('', ''), interpolations=(Interpolation(42, 'x', None, '>5'),))",
+    "Template(strings=('a\\n', '{}'), interpolations=(Interpolation(42, 'x', None, ''),)) Template(strings=('a\\\\n', ''), interpolations=(Interpolation(42, 'x', None, ''),))",
+    "Template(strings=('ab', 'cd'), interpolations=(Interpolation(42, 'x', None, ''),))",
+    "['hello ', Interpolation(42, 'x', None, ''), ' world']",
+    "Interpolation(42, 'x', None, '')",
+    ", ",
+    "Interpolation('hi', 's', None, '')",
+    ".",
 ]) + "\n"
 
 
@@ -125,6 +145,14 @@ def main() -> int:
             print(build.stdout[-3000:])
             print(build.stderr[-3000:])
             return 1
+
+        if sys.version_info >= (3, 14):
+            host = run_captured([sys.executable, src], text=True)
+            if host.stdout != EXPECTED:
+                print("FAIL: CPython prints something else than the expected "
+                      "text")
+                print(host.stdout, host.stderr[-3000:])
+                return 1
 
         run = run_captured([exe],  text=True)
         if run.returncode != 0:
