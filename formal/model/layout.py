@@ -1,4 +1,5 @@
 from . import *
+import contextlib
 import threading
 
 # ── Aggregate layout ──────────────────────────────────────────────────────
@@ -357,6 +358,262 @@ def container_dict_membership_admitted(vk, needle, haystack) -> bool:
     return (dict_scan_keys_are_containers(vk, haystack)
             and (container_key_is_admissible(needle)
                  or container_name_needle_is_blob(vk, needle)))
+
+
+# ── keys that are text ──────────────────────────────────────────────────────
+#
+# Two strings are one key when their text is equal, and a string here is the
+# address of its bytes. Every literal of an image with the same text is one
+# address, so a word comparison is right between those and wrong for a string
+# made at run time or by another library. `formal/key_text.py` knows what a
+# whole unit puts in each container, and says so on the nodes; what follows is
+# the one decision both backends make from it.
+
+#: Every key is a string literal of this image, every key is a string, or equal
+#: strings among the keys are already one word.
+KEYS_LITERAL, KEYS_TEXT, KEYS_WORDS = "literal", "text", "words"
+
+#: The function of the image that answers one word for equal strings.
+KEY_WORD = "_fire_key_word"
+
+#: The functions of the image that leave one pair for each key of a dict that
+#: was written with a key twice: the first place and the last value.
+PAIRS_ONCE_TEXT = "_fire_key_pairs_once"
+PAIRS_ONCE_WORD = "_fire_key_words_once"
+
+
+def note_text(node) -> None:
+    """`node` is a string wherever it is evaluated (or None, which is 0)."""
+    node._is_text = True
+
+
+def note_keys(node, what) -> None:
+    """What the keys (or elements) of the container `node` are."""
+    node._keys_are = what
+
+
+def note_dict(node) -> None:
+    """The container `node` is a dict, whatever this function's own source says
+    of it."""
+    node._is_pairs = True
+
+
+def note_set(node) -> None:
+    """The container `node` is a set, whatever this function's own source says
+    of it."""
+    node._is_set_value = True
+
+
+def note_made(node, kind) -> None:
+    """The operator `node` makes a container, of `kind`, of two."""
+    node._made_kind = kind
+    for one in (node, node.left, node.right):
+        note_container(one)
+
+
+def note_scalar(node) -> None:
+    """The operator `node` is between two words that are no containers."""
+    node._is_scalar = True
+
+
+def is_scalar(node) -> bool:
+    """Whether `node` is a number or a string by its own shape, or noted as
+    one. `for x in f(n + 1)` has it where a container is looked for."""
+    if isinstance(node, (F.IntLiteral, F.FloatLiteral, F.StringLiteral)) \
+            or getattr(node, "_is_scalar", False):
+        return True
+    if isinstance(node, F.BinaryOp):
+        return node.op in ("//", "%", "<<", ">>", "**") or node.op in (
+            "+", "-", "|", "&", "^", "/") and (
+                is_scalar(node.left) or is_scalar(node.right))
+    return isinstance(node, F.CallExpr) and getattr(
+        node.func, "name", None) in ("len", "ord", "int")
+
+
+def note_container(node) -> None:
+    """`node` is the block of a container for the operator it stands beside."""
+    node._is_container = True
+
+
+def is_noted_container(node) -> bool:
+    return getattr(node, "_is_container", False)
+
+
+def made_kind(node):
+    return getattr(node, "_made_kind", None)
+
+
+def note_length(node, kind) -> None:
+    """`len(node)` is of a string or, for a container's kind, of its block."""
+    node._length_of = kind
+
+
+def length_kind(node):
+    return getattr(node, "_length_of", None)
+
+
+def note_items(node, kind) -> None:
+    """A loop over `node` binds a value of this kind."""
+    node._item_kind = kind
+
+
+def item_kind(node):
+    return getattr(node, "_item_kind", None)
+
+
+def note_apart(node) -> None:
+    """No loop around the store (or `del`) `node` walks the dict it changes."""
+    node._is_apart = True
+
+
+def is_apart(node) -> bool:
+    return getattr(node, "_is_apart", False)
+
+
+def note_value(node, kind) -> None:
+    """The subscript `node` reads a value of this kind out of a dict."""
+    node._value_kind = kind
+
+
+#: What `print` writes for an operand: a bool's `True` or `False`, or text.
+SHOWN_BOOL, SHOWN_TEXT = "bool", "text"
+SHOWN_NUMBER, SHOWN_NONE = "number", "None"
+#: One character of a string, which is held as the byte it is.
+SHOWN_CHARACTER = "character"
+#: What `formal/text_items.py` can ask of that byte.
+CHARACTER_QUESTIONS = frozenset({"isdigit", "isalpha", "isalnum", "isupper",
+                                 "islower", "isspace"})
+SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
+
+
+def note_holds(stmt, kind) -> None:
+    """The variable this module-level statement binds holds this kind of value,
+    whoever writes it."""
+    stmt._holds = kind
+
+
+def note_shown(node, what) -> None:
+    """How `print` writes `node`, found by the whole unit's inference."""
+    node._shown_as = what
+
+
+def shown_as(node):
+    return getattr(node, "_shown_as", None)
+
+
+def carry_notes(old, new):
+    """`new`, which stands for the same value as `old`, with what is noted."""
+    for note in ("_is_text", "_keys_are", "_is_pairs", "_shown_as"):
+        if hasattr(old, note):
+            setattr(new, note, getattr(old, note))
+    return new
+
+
+def is_noted_dict(node) -> bool:
+    return getattr(node, "_is_pairs", False)
+
+
+def key_is_text(node) -> bool:
+    return getattr(node, "_is_text", False)
+
+
+def key_comparison(container, key, kind=None) -> bool:
+    """Whether `key` is compared with the keys of `container` by its text.
+
+    Only when each side is known to be a string: a number is no address. `kind`
+    is what the emitter knows of the key. And not between literals, whose words
+    answer it."""
+    keys = getattr(container, "_keys_are", None)
+    return key_element_is_text(kind, key) and (
+        keys == KEYS_TEXT
+        or keys == KEYS_LITERAL and not isinstance(key, F.StringLiteral))
+
+
+def element_comparison(left, right) -> bool:
+    """`key_comparison` between the elements of two containers."""
+    held = {getattr(c, "_keys_are", None) for c in (left, right)}
+    return held <= {KEYS_TEXT, KEYS_LITERAL} and KEYS_TEXT in held
+
+
+def element_word_is_settled(container, element, kind=None) -> bool:
+    """Whether the string `element` can be looked for in the set `container`:
+    by its text, or because equal strings in it are one word."""
+    return isinstance(element, F.StringLiteral) \
+        or key_comparison(container, element, kind) \
+        or isinstance(element, F.CallExpr) \
+        and getattr(element.func, "name", None) == KEY_WORD
+
+
+def key_element_is_text(kind, element) -> bool:
+    """Whether an element of a container key is a string, by its kind or by
+    what the unit puts there."""
+    return is_non_pointer_string(kind) or key_is_text(element)
+
+
+def pairs_once(node):
+    """The function a dict display has to be handed to, because two of its keys
+    may turn out equal, or None."""
+    keys = getattr(node, "_keys_are", None)
+    if isinstance(node, F.DictExpr):
+        texts = {F.decoded_literal(k) for k, _v in node.pairs
+                 if isinstance(k, F.StringLiteral)}
+        if len(node.pairs) < 2 or len(texts) == len(node.pairs):
+            return None
+    elif not (isinstance(node, F.Comprehension) and node.kind == "dict"):
+        return None
+    return {KEYS_TEXT: PAIRS_ONCE_TEXT, KEYS_LITERAL: PAIRS_ONCE_TEXT,
+            KEYS_WORDS: PAIRS_ONCE_WORD}.get(keys)
+
+
+#: The function of the image that copies a finished block to one that outlives
+#: the frame it was made in: `formal/kept_blocks.py`.
+KEEP_BLOCK = "_fire_keep_block"
+
+
+#: Whether another build of this program is there to be asked first, and whether
+#: this one gave way to it.
+_OTHER_BUILD = {"there": False, "asked": False}
+
+
+@contextlib.contextmanager
+def other_build():
+    """While this runs, `give_way` ends the build. Yields what says it did."""
+    held = dict(_OTHER_BUILD)
+    _OTHER_BUILD.update(there=True, asked=False)
+    try:
+        yield _OTHER_BUILD
+    finally:
+        _OTHER_BUILD["there"] = held["there"]
+
+
+def give_way() -> None:
+    """What was just lowered has bounds: a list that a loop fills has room for
+    256 elements. `formal/python_objects.py` has none, and compiles a program of
+    one file first where this says so."""
+    if _OTHER_BUILD["there"]:
+        _OTHER_BUILD["asked"] = True
+        raise CodegenError("this program is left to its build with object words")
+
+
+def note_answers_a_kept(call) -> None:
+    """The container that `call` answers is a block of its own, not one of the
+    callee's frame."""
+    call._answers_a_kept = True
+
+
+def answers_a_kept(call) -> bool:
+    return getattr(call, "_answers_a_kept", False)
+
+
+def note_kept(node, stride) -> None:
+    """The container `node` makes outlives the call that makes it. `stride` is
+    the bytes of one element, or of one pair."""
+    node._is_kept = stride // ELEM_STRIDE
+
+
+def kept_words(node):
+    """The words of one element of a container to keep, or None."""
+    return getattr(node, "_is_kept", None)
 
 
 def set_literal_word_key(e):
@@ -2558,6 +2815,8 @@ def refuse_module_level_mlir_templates(stmts) -> None:
         value = getattr(st, "value", None)
         if value is None or not isinstance(st, F.ComptimeVarStmt):
             continue
+        if is_left_out(st):
+            continue
         if getattr(st, "comptime_params", None):
             # A parametric binding (`AnyOrigin[*, mut: Bool]`, step-22 row 37):
             # a template, exempted for the reasons in the docstring above.
@@ -2577,13 +2836,17 @@ def refuse_module_level_mlir_templates(stmts) -> None:
                     # the declaration; its reads refuse below for want
                     # of a folded word, never a fabricated one.
                     continue
-                raise CodegenError(
+                refusal = CodegenError(
                     f"the module-level comptime binding "
                     f"{getattr(st, 'target', '?')!r} is initialized from an MLIR "
                     f"{kind} template: {why} Module-level `comptime` "
                     f"bindings are not part of the function-body expression "
                     f"walk on this path, so nothing used to refuse this and the "
                     f"binding read as an undefined name at every use site.")
+                # A library can do without the name (`formal/uncompiled.py`):
+                # each read or annotation of it is refused.
+                refusal.definition = getattr(st, "target", None)
+                raise refusal
     return None
 
 
@@ -3327,8 +3590,30 @@ EXTERNAL_CALL_NAMES = frozenset({"external_call"})
 #   ("int", (bits, signed)) — the low `bits` of the register are the answer
 #            and the backend sign/zero-extends to it.  `Int32` (env.mojo's
 #            `setenv`), `c_int` (its `unsetenv`), `UInt8` (a C `_Bool`).
+#   "double" — a floating-point register is the answer (D0, XMM0), and so are
+#            the arguments: `C_DOUBLE_FUNCTIONS`.
 EXTERN_RETURN_VOID = "void"
 EXTERN_RETURN_WORD = "word"
+EXTERN_RETURN_DOUBLE = "double"
+
+#: The C functions of doubles this path calls, with their number of parameters:
+#: `double pow(double, double)`. Every parameter and the result is a `double`,
+#: which both ABIs pass in the floating-point registers in order. They are in
+#: the C library on macOS and in a library of their own (`elf.LIBM`) on Linux.
+C_DOUBLE_FUNCTIONS = {"pow": 2}
+
+
+def double_call_refusal(symbol, kinds) -> str:
+    """Why a call of one of `C_DOUBLE_FUNCTIONS` cannot be made with arguments
+    of `kinds`, or "". An integer's word is not the double it stands for."""
+    wanted = C_DOUBLE_FUNCTIONS[symbol]
+    if len(kinds) != wanted:
+        return (f"{symbol}() takes {wanted} C doubles and this call passes "
+                f"{len(kinds)}")
+    if any(k != FLOAT_KIND for k in kinds):
+        return (f"{symbol}() takes C doubles, and an argument here is not "
+                f"known to be a Float64. Bind it to a name declared Float64")
+    return ""
 
 # `(bits, signed)` for the declared integer return types a C function has.
 #
@@ -3361,9 +3646,8 @@ EXTERN_RETURN_INTS = {
     # The widths are the ones `std/ffi` itself states — `comptime c_int =
     # Int32`, `c_ssize_t = Int`, `c_size_t = UInt`, `c_pid_t = Int` — so this
     # table and the source cannot drift into disagreeing about what a C `int`
-    # is. `c_float`/`c_double` are deliberately absent: this path has no float
-    # kind (`POINTEES_REFUSED` says why, for the same reason), and a `double`
-    # return read as a word would be a number nobody wrote.
+    # is. `c_float`/`c_double` are deliberately absent: a `double` comes back in
+    # another register, which is read only for `C_DOUBLE_FUNCTIONS`.
     "c_char": (8, True), "c_uchar": (8, False),
     "c_short": (16, True), "c_ushort": (16, False),
     "c_int": (32, True), "c_uint": (32, False),
@@ -3755,7 +4039,9 @@ def _is_libsystem(sym: str) -> bool:
     if hit is not None:
         return hit
     handle = _libsystem_handle()
-    if handle is False:
+    if bare in C_DOUBLE_FUNCTIONS:
+        answer = True                    # the image names the library it is in
+    elif handle is False:
         answer = bare in _LIBSYSTEM_LEGACY
     else:
         try:
@@ -4055,6 +4341,9 @@ def external_call_spec(e):
                 f"unestablished — and a call whose result is an unestablished "
                 f"number is a plausible wrong answer rather than a failure")
     kind = external_call_return_kind(text)
+    if symbol in C_DOUBLE_FUNCTIONS:
+        kind = EXTERN_RETURN_DOUBLE if annotation_base_name(text) in (
+            "Float64", "c_double") else None
     if kind is None:
         return (None, None,
                 f"declares its return type as {text}, and this path has no "
@@ -4115,6 +4404,8 @@ def external_call_result_value_kind(call):
     _symbol, return_kind, why = spec
     if why is not None or return_kind in (None, EXTERN_RETURN_VOID):
         return None
+    if return_kind == EXTERN_RETURN_DOUBLE:
+        return FLOAT_KIND
     items = (list(call.func.index.elements)
              if isinstance(call.func.index, F.TupleExpr) else [call.func.index])
     if len(items) < 2:

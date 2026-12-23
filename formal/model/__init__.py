@@ -34,7 +34,8 @@ from typing import NamedTuple
 import fire_compiler as F
 from formal.type_vocab import (BOOL_TYPE_NAMES, DTYPE_TYPE_NAMES,
                           FLOAT_TYPE_NAMES, STRING_TYPE_NAMES, TYPE_NAMES)
-from formal.diagnostics import (CodegenError, MATCH_REFUSED_KINDS, spelled,  # noqa: F401
+from formal.diagnostics import (CodegenError, MATCH_REFUSED_KINDS,  # noqa: F401
+                                    EmissionTried, at_no_function, each_function, is_left_out, leave_out, spelled,
                                     match_pattern_kind, match_pattern_refusal,
                                     _flat_callee)
 
@@ -76,6 +77,7 @@ from .init import *         # noqa: F401,F403
 from .frames import *       # noqa: F401,F403
 from .module import *       # noqa: F401,F403
 from .layout import *       # noqa: F401,F403
+from .operators import *    # noqa: F401,F403
 
 # **Finishing the shared namespace, private helpers included.**  `from . import *`
 # copies names at import time and SKIPS names that start with an underscore, but
@@ -95,7 +97,8 @@ from .layout import *       # noqa: F401,F403
 import sys as _sys
 
 _MODULES = ("cfg", "methods", "values", "strings", "structs", "builtins",
-            "calls", "types", "eh", "init", "frames", "module", "layout")
+            "calls", "types", "eh", "init", "frames", "module", "layout",
+            "operators")
 
 _this = _sys.modules[__name__]
 _names = {_k: _v for _k, _v in vars(_this).items() if not _k.startswith("__")}

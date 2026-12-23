@@ -22,8 +22,10 @@ fire AST via aliases (no AST-to-AST translation), one generator per
 architecture: formal.arm64_proof_gen and formal.x86_64_proof_gen.
 """
 
+import contextlib
 import copy
 import functools
+import gc
 import os
 import struct
 import re
@@ -45,7 +47,20 @@ from formal.macho_linker import (EXTERN_ENTRYOFF, EXTERN_GLOBALS_ENTRYOFF,
 from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
+from formal import operators as OPS
+from formal import paths as PATHS
 from formal import optional_cells as OC
+from formal import python_objects as PO
+from formal import uncompiled as UC
+from formal import kept_blocks as KB
+from formal import key_text as KT
+from formal import printed_kinds as PK
+from formal import dict_walks as DW
+from formal import list_methods as LM
+from formal import spelled_out as SO
+from formal import text_items as TI
+from formal import text_values as TV
+from formal import module_variables as MV
 from formal import true_division as TD
 from formal.named_results import lower_named_results
 
@@ -766,7 +781,7 @@ def _flatten_closures(functions, closures):
             # Rewrite calls in this lifted def
             _rewrite_closures_in_body(inner.body, child_keys, closures)
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         prepare(fn, [fn.name])
         _rewrite_closures_in_body(fn.body, [fn.name], closures)
 
@@ -1070,7 +1085,7 @@ def _lift_lambdas(functions) -> list:
             out.append(stmt)
         return out
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn.body = walk_body(fn.body, fn.name)
         # Default values / param-level lambdas (rare): leave as-is.
     return functions + lifted
@@ -1161,7 +1176,7 @@ def _name_lifted_lambda_values(functions) -> None:
                          for x in item)
         return swap(item) or item
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         swap(getattr(fn, "body", None))
 
 
@@ -1199,7 +1214,8 @@ def _extract_functions(stmts: list, synthetic: bool = True,
     A module with neither a FunctionDef nor a body statement still builds:
     `_synthetic_main` provides the entry the startup stub requires.
     """
-    functions = [s for s in stmts if isinstance(s, F.FunctionDef)]
+    functions = [s for s in stmts if isinstance(s, F.FunctionDef)
+                 and not M.is_left_out(s)]
     if body is None:
         body = M.module_body(stmts, symbols)
     entry = ([_module_body_function(body, functions)]
@@ -1549,7 +1565,7 @@ def _image_bare_callee_symbols(functions) -> set:
     named, which is where this started.
     """
     out = set()
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for name in (getattr(fn, "_bare_callee_names", None) or ()):
             out.add(name)
             sym = M.module_symbol(name)
@@ -1869,6 +1885,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         except CodegenError as e:
             raise FormalBuildError(str(e))
         external_syms = info.get("external_syms") or []
+        elf_deps = elf.with_c_libraries(elf_deps, external_syms)
         needed = elf.elf_needed(elf_deps, bool(external_syms))
         if external_syms:
             got = elf.compute_got_addrs(len(code), external_syms,
@@ -2188,6 +2205,19 @@ def _imported_structs(source_path: str, stmts: list, arch: str,
     return out
 
 
+def _unit_structs(stmts: list, extra_structs) -> list:
+    """The structs a unit's statements declare, then the ones it imports."""
+    return [*(s for s in stmts if isinstance(s, F.StructDef)),
+            *(extra_structs or ())]
+
+
+def _compared_by_field(stmts: list, extra_structs) -> set:
+    """The dataclasses and named tuples, whose comparisons are generated."""
+    structs = _unit_structs(stmts, extra_structs)
+    return {*DC.dataclass_classes(stmts, structs),
+            *DC.namedtuple_classes(structs)} if structs else set()
+
+
 def _import_aliases(stmts: list) -> dict:
     """`{local name: (module as spelled, defining name)}` for this file's imports.
 
@@ -2259,7 +2289,7 @@ def _has_try_with_arms(functions: list) -> bool:
     flag would be a second statement of the same fact and the two could disagree
     about a `try` a rewrite introduced.
     """
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if isinstance(node, F.TryStmt) and getattr(node, "handlers", None):
                 return True
@@ -2305,6 +2335,22 @@ def _external_declarations(linked: list) -> dict:
 
 
 def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
+    """`_build_imports`, with the imports below it resolved once each.
+
+    Few garbage collections meanwhile: the statements and answers a build keeps
+    are a million objects without a cycle among them, and each collection reads
+    them all again."""
+    from formal.imports import resolving_once     # lazy — cycle
+    threshold = gc.get_threshold()
+    gc.set_threshold(200_000, *threshold[1:])
+    try:
+        with resolving_once():
+            return _build_imports(source_path, stmts, arch)
+    finally:
+        gc.set_threshold(*threshold)
+
+
+def _build_imports(source_path: str, stmts: list, arch: str) -> list:
     """Compile every module this file imports, and return their dylibs.
 
     Returns [] when the file imports nothing. A file that imports something
@@ -2552,6 +2598,7 @@ def _with_compile_lock(fn):
 
 
 @_with_compile_lock
+@PO.retrying_with_objects
 @OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
                    test_input: int = 10, prove: bool = True,
@@ -2713,16 +2760,26 @@ def compile_formal(source_path: str, output: str = None,
     # which had only the same-image spelling until now. Gated on Mach-O for the
     # same reason `_imported_structs` is: a target with no module concept has
     # nothing to import and nothing to bind.
-    if fmt_wants_macho(arch):
+    def imported_definitions():
+        if not fmt_wants_macho(arch):
+            return {}, {}
         from formal.imports import (imported_function_defs,
                                     imported_module_function_defs)
-        imported_functions = imported_function_defs(source_path, stmts,
-                                                    project_root=source_path)
-        imported_module_functions = imported_module_function_defs(
-            source_path, stmts, project_root=source_path)
-    else:
-        imported_functions = {}
-        imported_module_functions = {}
+        return (imported_function_defs(source_path, stmts,
+                                       project_root=source_path),
+                imported_module_function_defs(source_path, stmts,
+                                              project_root=source_path))
+
+    # A copy of an imported function made for this file's structs is this
+    # file's own from here on, and can import more.
+    try:
+        PATHS.settle(stmts, _unit_structs(stmts, imported_structs),
+                     source_path, *imported_definitions(),
+                     _compared_by_field(stmts, imported_structs),
+                     reload=imported_definitions)
+    except CodegenError as e:
+        raise FormalBuildError(str(e)) from None
+    imported_functions, imported_module_functions = imported_definitions()
     # …and the source's own GENERIC TEMPLATE bodies leave the statement list
     # here, after `_imported_structs` has APPENDED the instantiated ones. The
     # order is the whole content: an instantiated body is a top-level statement
@@ -2746,6 +2803,10 @@ def compile_formal(source_path: str, output: str = None,
     stmts = _without_own_template_bodies(source_path, stmts,
                                          concrete_generics=True,
                                          drop_dead_fn_templates=True)
+    try:
+        _refuse_before_imports(stmts, source_path)
+    except CodegenError as e:
+        raise FormalBuildError(str(e)) from None
     # `import X` means X is a dependency. Each imported module is compiled in
     # FULL into a dylib that represents it (formal/imports.py) and goes on the
     # link line with everything it itself needs, dependencies first. Without
@@ -3572,7 +3633,8 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
                              arch: str = "arm64", fmt: str = None,
                              link_manifests: list = None,
                              stmts: list = None,
-                             extra_structs: list = None) -> tuple[str, list]:
+                             extra_structs: list = None,
+                             left_out: dict = None) -> tuple[str, list]:
     """The functions and structs of a MODULE, for the library build.
 
     `link_dylibs` is the program's dependency set: a module's own build has to
@@ -3609,11 +3671,10 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     returns, because the module qualifier it derives for a method's export is a
     property of the file that declared the struct — see its own note there.
     """
-    try:
-        with open(source_path) as f:
-            source = f.read()
-    except OSError as e:
-        raise FormalBuildError(f"cannot read {source_path}: {e}")
+    if not os.path.isfile(source_path):
+        raise FormalBuildError(f"cannot read {source_path}")
+    from formal.imports import module_source_text     # lazy — cycle
+    source = module_source_text(source_path)
     if stmts is None:
         try:
             stmts = parse_module(source, filename=source_path)
@@ -3660,11 +3721,15 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     # the body is lowered here like any other function and the library carries a
     # `__init_offsets` section (Mach-O) or `.init_array` (ELF) entry pointing at
     # it.
+    PATHS.settle(stmts, _unit_structs(stmts, extra_structs), source_path,
+                 skip_compare=_compared_by_field(stmts, extra_structs),
+                 library=True)
     functions, structs, symbols, slots = _prepare_functions(
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
         source_path=source_path,
         link=(link_manifests or [],
-              _linked_import_aliases(stmts, source_path, link_manifests)))
+              _linked_import_aliases(stmts, source_path, link_manifests)),
+        left_out=left_out)
     # The other of the two call sites of `check_frame_field_blob_premises`, and
     # for the same reason: this is the dylib path, it has no import resolution
     # of its own to be preempted by, and the check has to apply to a dylib
@@ -3692,12 +3757,18 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
         # A module dylib needs the link line for the same reason an executable
         # does — its own functions can hand a frame to a function in one of ITS
         # imports, and `check_imported_frame_handoffs` is what decides that.
-        _run_late_checks(stmts, functions, structs, symbols, slots,
-                         imported_modules(stmts) if link_dylibs else None,
-                         link_manifests or [],
-                         _own_template_structs(source_path),
-                         _import_module_bindings(stmts)
-                         if link_dylibs else None)
+        def late_checks(functions):
+            _run_late_checks(stmts, functions, structs, symbols, slots,
+                             imported_modules(stmts) if link_dylibs else None,
+                             link_manifests or [],
+                             _own_template_structs(source_path),
+                             _import_module_bindings(stmts)
+                             if link_dylibs else None)
+
+        if left_out is None:
+            late_checks(functions)
+        else:
+            UC.refusing_together(late_checks, functions)
     except CodegenError as e:
         raise FormalBuildError(str(e))
     module = re.sub(r"[^A-Za-z0-9_]", "_",
@@ -3940,7 +4011,9 @@ def _struct_methods(stmts: list) -> list:
                 # and never called costs nothing; the refusal belongs at the
                 # call site, which is where _rewrite_method_calls puts it.
                 continue
-            fn = copy.deepcopy(m)
+            if M.is_left_out(m):
+                continue
+            fn = M.copy_nodes(m)
             fn.name = M.method_function_name(st.name, m.name)
             out.append(fn)
     return out
@@ -4157,7 +4230,7 @@ def _check_holder_agreements(functions, holders, hstruct, params_of,
                 site_fn, structs_by_name or {}, returns_frame, functions)
         return got
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         by_name = hstruct.get(_fn_key(fn)) or {}
         for node in M.iter_nodes(fn.body):
@@ -4216,7 +4289,12 @@ def _argument_is_frame_address(arg, hs, frame_calls) -> bool:
     whose two `A___eq__` call sites hand argument 0 a holder and a
     frame-returning call, with the message asserting the call was "something
     that is not a frame address" — a sentence about a call that returns one.
+
+    A receiver whose struct `formal/operators.py` or `formal/paths.py` settled
+    says so itself: an element of a list is a frame no holder table lists.
     """
+    if hasattr(arg, "frame_of"):
+        return True
     if isinstance(arg, F.IdentExpr):
         return arg.name in hs
     return id(arg) in frame_calls
@@ -4398,6 +4476,9 @@ def _argument_frames(site_fn, arg, holders, hstruct, structs_by_name,
     8k` is one layout, and reading another struct's word through it is the wrong
     answer rather than a failure.
     """
+    settled = getattr(arg, "frame_of", None)
+    if settled is not None:              # `_argument_is_frame_address` says who
+        return ([settled], f"a {settled} frame")
     if isinstance(arg, F.IdentExpr):
         if arg.name not in (holders.get(_fn_key(site_fn)) or ()):
             return ([], _describe_value(arg))
@@ -4892,7 +4973,7 @@ def _imported_frame_returns(functions, link, structs_by_name: dict) -> tuple:
     tables = M.dylib_export_tables(dylib_export_lists(manifests))
     own = {fn.name for fn in functions}
     table, whys = {}, {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         bound = None
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.CallExpr):
@@ -5052,7 +5133,7 @@ def _widen_printf_integer_conversions(functions: list) -> int:
     its own right.
     """
     count = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
             lit = M.printf_call_format_literal(node)
             if lit is None:
@@ -5095,7 +5176,7 @@ def _one_word_return_structs(functions, structs_by_name, one_field=None) -> dict
     not declare takes the whole name out.
     """
     by_name = {}
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         name = getattr(fn, "name", None)
         if name:
             by_name.setdefault(name, []).append(fn)
@@ -5127,7 +5208,7 @@ def _check_one_word_formatting(functions: list, structs_by_name: dict) -> None:
     declaration, so it holds whether or not that method's body is in this
     image (a template body nothing demands is not, `monomorph.
     without_undemanded_originals`)."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         candidates = getattr(fn, "_one_word_candidates", None) or {}
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
             if not (isinstance(node, F.CallExpr)
@@ -5158,7 +5239,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                      enum_structs=None, one_field=None,
                      extra_functions: dict = None,
                      extra_module_functions: dict = None,
-                     link: tuple = None) -> None:
+                     link: tuple = None, left_out: dict = None,
+                     python: bool = False, library: bool = False) -> None:
     """Annotate every function with its frame-pointer receivers and field slots.
 
     Writes `fn._frame_holders` (the names holding a frame address) and
@@ -5242,7 +5324,17 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         functions_by_name.setdefault(_n, _f)
     imported_frames, imported_whys = _imported_frame_returns(
         functions, link, structs_by_name)
-    for fn in functions:
+
+    def operations(refuse=None):
+        """`formal/operators.py` over what the tables below say by now."""
+        return OPS.lower_held(
+            functions, structs_by_name, python,
+            lambda fn: hstruct.get(_fn_key(fn)) or {},
+            lambda fn: one_word.get(_fn_key(fn)) or {},
+            M.method_owner_names(structs), extra_functions,
+            extra_module_functions, dc_classes or (), refuse, library)
+
+    for fn in M.each_function(functions):
         fn._imported_frame_whys = imported_whys
     if not framed:
         # A module with no framed struct has no frame anywhere in it, which is a
@@ -5254,7 +5346,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # and publishing nothing there made the consumer report the second for
         # the first.  The holder tables stay empty, which is what the rest of
         # this function would have computed.
-        for fn in functions:
+        for fn in M.each_function(functions):
             fn._frame_param_contract = [None] * len(
                 M.function_param_shape(fn).names)
         # …and the ONE-WORD comparison path, which is the only thing left to do
@@ -5273,7 +5365,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         one_word = {_fn_key(fn): {} for fn in functions}
         _return_structs = _one_word_return_structs(functions, structs_by_name,
                                                    one_field)
-        for fn in functions:
+        for fn in M.each_function(functions):
             _seed_one_word_bindings(fn, structs_by_name, functions,
                                     holders, hstruct, one_word, one_field,
                                     functions_by_name=functions_by_name,
@@ -5294,19 +5386,21 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # the next pass reads; that is the main fixpoint's shape.
         params_of = {}
         name_defs = {}
-        for fn in functions:
+        for fn in M.each_function(functions):
             params_of[_fn_key(fn)] = list(
                 M.function_param_shape(fn).names)
             name_defs.setdefault(fn.name, []).append(fn)
         for _round in range(_HOLDER_FIXPOINT_ROUNDS):
             grew = False
-            for fn in functions:
+            for fn in M.each_function(functions):
                 if _seed_one_word_call_edges(fn, one_word, holders, params_of,
                                              name_defs):
                     grew = True
             moved = _rewrite_eq_on_frame_receivers(functions, holders, hstruct,
                                                     one_word, structs_by_name)
+            moved += operations()
             if not (grew or moved):
+                operations(UC.Together(left_out))
                 break
         else:
             raise CodegenError(
@@ -5315,7 +5409,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                 f"still introducing candidates at each one, which means the "
                 f"rewrite is not monotone. That is a compiler bug, not a "
                 f"program error")
-        for fn in functions:
+        for fn in M.each_function(functions):
             fn._frame_holders = set()
             fn._frame_candidates = {}
             fn._one_word_candidates = dict(one_word[_fn_key(fn)])
@@ -5356,7 +5450,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # wrongly and silently (`callee in definitions` is False for every string),
     # which is a dispatch-order question silently answered in one direction.
     fn_names = [f.name for f in functions]
-    for fn in functions:
+    for fn in M.each_function(functions):
         # `model.function_param_shape`, so the variadic table has ONE reader.
         # A `*rest` / `**kw` entry used to land in this list as a name spelled
         # with its star, which made `f(1, 2, r)` against `def f(x, *rest)`
@@ -5411,7 +5505,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # `struct_frame_slot_candidates` applies to a field's slot and for the same
     # reason: a name that means several bodies answers no single question.
     _name_defs = {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         _name_defs.setdefault(fn.name, []).append(fn)
     # The declared return annotations, read ONCE for the whole unit and handed
     # to the construction decision below.  They are the evidence that tells a
@@ -5463,7 +5557,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # reason.
     _return_structs = _one_word_return_structs(
         functions, structs_by_name, one_field)
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = method_owners.get(fn.name)
         # `and M.method_receiver_name(fn) is not None`, and the guard rather
         # than a change to `struct_receivers` because this asks about ONE
@@ -5624,7 +5718,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             # a second thing that can disagree.
             by_name_returns_frame, _conflicts = _returns_frame_by_name(
                 _name_defs, returns_frame, imported_frames)
-            for fn in functions:
+            for fn in M.each_function(functions):
                 hs = holders[_fn_key(fn)]
                 # `q = p.value()` where `p` is declared `Pointer[SomeStruct]` of
                 # this image.  The edge is HERE and not in the seeding above
@@ -5884,7 +5978,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
             # GROWS: a return value is a frame either because a name holds one (the
             # holder table, monotone) or because it is a call to a function already
             # known to return one (also monotone).
-            for fn in functions:
+            for fn in M.each_function(functions):
                 status, st, holder = _frame_return_status(
                     fn, holders[_fn_key(fn)], hstruct[_fn_key(fn)],
                     by_name_returns_frame, structs_by_name, fn_names)
@@ -5927,7 +6021,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
                  + _hoist_eq_chain_middle_calls(functions, structs_by_name)
                  + _rewrite_eq_on_frame_receivers(functions, holders,
                                                  hstruct, one_word,
-                                                 structs_by_name))
+                                                 structs_by_name)
+                 + operations())
         # A pass that hoisted a temporary has introduced a LOCAL into a body the
         # holder analysis has not read yet, so "no round moved anything" is not
         # the same condition as before the hoist existed and the loop has to run
@@ -5936,6 +6031,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
         # `_frame_receivers`: a pass that decides a dispatch must not introduce
         # a store, and this one introduces no dispatch.
         if not (grew or moved):
+            operations(UC.Together(left_out))
             break
     else:
         raise CodegenError(
@@ -5962,7 +6058,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # passed or it is not.
     by_name_returns_frame, conflicts = _returns_frame_by_name(
         _name_defs, returns_frame, imported_frames)
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._image_returns_frame = dict(by_name_returns_frame)
         fn._returns_frame_struct = returns_frame.get(_fn_key(fn))
         fn._image_structs = structs_by_name
@@ -6008,7 +6104,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
 
     refuse_none_comparisons(functions, structs_by_name, _holder_bases,
                             method_owners, enum_structs)
-    for fn in functions:
+    for fn in M.each_function(functions):
         if not hstruct.get(_fn_key(fn)):
             continue
         _rewrite_class_constants(fn, structs_by_name,
@@ -6037,7 +6133,7 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # `_check_holder_agreements` and `_collect_holder_rebinds` all read those
     # tables afterwards, and a holder they cannot see is a frame address handed
     # back out of the function without any of them having been asked.
-    for fn in functions:
+    for fn in M.each_function(functions):
         settled, reassigned = _nested_frame_bindings(
             fn, hstruct[_fn_key(fn)], structs_by_name,
             params_of.get(_fn_key(fn)) or ())
@@ -6158,569 +6254,571 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     # every cross-module frame hand-off was refused as `not-exported` — a
     # refusal naming a missing EXPORT about a function the manifest lists with an
     # arity.
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._frame_param_contract = _parameter_frame_contract(
             fn, params_of.get(_fn_key(fn)) or (),
             holders.get(_fn_key(fn)) or (),
             hstruct.get(_fn_key(fn)) or {},
             declared_holders.get(_fn_key(fn)) or {})
 
-    for fn in functions:
-        # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
-        # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
-        # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
-        # frame tables have nothing to say about the name at all.  That is why
-        # `a == b` on two such names stayed a compare of two FIELD VALUES while
-        # the class's own `__eq__` was reachable by name — measured, a one-field
-        # class whose `__eq__` returns True answering 0 where CPython says 1.
-        # (deleted doc; fixes recorded in tests) §1.
-        # Published before the skip below: a function that holds no frame at
-        # all is exactly the one whose only struct names are in this table.
-        fn._one_word_candidates = dict(
-            one_word.get(_fn_key(fn)) or {})
-        hs = holders[_fn_key(fn)]
-        if not hs and not _stores_a_frame_returning_call(fn,
-                                                        by_name_returns_frame):
-            # No frame is HELD here, so there is nothing for the escape check to
-            # say — except the one shape that holds nothing: `xs[1] = make(5)`
-            # puts the address of the block this function reserved into a list,
-            # and the list's element outlives the activation.  The emitter's
-            # subscript store does not lower a frame address, so the store is
-            # dropped and the program exits 0 where the source says 5.  That is
-            # why the skip is conditional on a second scan rather than deleted:
-            # running the check for every function would change the messages for
-            # the hundreds that legitimately hold nothing.
-            continue
-        by_name = hstruct[_fn_key(fn)]
-        # The `_REASSIGNED` half of the local-copy seeding, read here because
-        # this walk is where a read through such a name is recognised as one.
-        # `getattr` rather than an attribute access because `_frame_receivers`
-        # publishes it on every function of the image, while this loop's own
-        # `continue` above means not every function reaches the walk — and a
-        # reader that raised on a stale table would be answering about a
-        # seeding this function never had.
-        reassigned = getattr(fn, "_nested_frame_reassigned", None) or {}
-        call_recv = _call_receivers(fn)
-        # `{"h.a": struct}` — the fields of a HOLDER in this function whose
-        # agreed declared type is a framed struct of this module, so the slot
-        # holds a nested frame this compiler placed.  Distinct from
-        # `_frame_nested_slots`, which is the read side and a two-load access:
-        # this is the CALL side and a one-word receiver.
-        nested_fields = {}
-        # `_frame_slots` is `{"<holder>.<field>": slot}` — ONE load, which is
-        # what the codegen's `_load_var`/`_store_var` interception expects.
-        # `_frame_nested_slots` is `{"<holder>.<field>.<field>": slot}` — a
-        # load of a load, and it is a SEPARATE table rather than an entry with a
-        # null in it because a null is indistinguishable from "this field has
-        # no slot", which is the disagreement this whole pass exists to keep
-        # apart from "this field is nested".
-        slots, nested_slots = {}, {}
-        # `[(chain, "h.a")]` — every `<holder>.<field>.<sole>` this walk found to
-        # be a ONE-word struct's own field, which the rewrite below turns into
-        # the depth-1 `<holder>.<field>` it is. Collected during the walk rather
-        # than rewritten in it, because the walk is iterating the tree the
-        # rewrite mutates, which is the thing the comment on
-        # `_rewrite_nested_method_calls` below is about.
-        one_word_nested = []
-        # `@dataclass` makes `==` a FIELD compare, and this is the only place
-        # a name's struct is known (the fixpoint above settled the locals, the
-        # interprocedural edge settled the parameters), so the desugaring runs
-        # HERE and takes `by_name` as given. Measured: a bare struct's `==` is a
-        # compare of two words, and for a multi-field struct those words are
-        # frame ADDRESSES — `Two(1, 2) == Two(1, 2)` is False on this path
-        # where CPython's `@dataclass` says True. The rewrite is into a chain
-        # this path already lowers correctly (`a.x == b.x and a.y == b.y`
-        # through a function boundary, measured to build and print what CPython
-        # prints), so it is a desugaring and not a new lowering. See
-        # formal/dataclass_transform.py.
-        if dc_classes:
-            DC.rewrite_equality(fn, hs, by_name, dc_classes, structs_by_name)
-        for node in M.iter_nodes(fn.body):
-            if not isinstance(node, F.MemberExpr):
+    together = UC.Together(left_out)
+    for fn in together.each(functions):
+        with together:
+            # The ONE-WORD mirror of `_frame_candidates`, and the same enumeration
+            # one filter wider: a struct of ONE field has no frame, so `P(7)` binds
+            # a plain word that IS the field, `struct_is_framed` is False for `P`, and the
+            # frame tables have nothing to say about the name at all.  That is why
+            # `a == b` on two such names stayed a compare of two FIELD VALUES while
+            # the class's own `__eq__` was reachable by name — measured, a one-field
+            # class whose `__eq__` returns True answering 0 where CPython says 1.
+            # (deleted doc; fixes recorded in tests) §1.
+            # Published before the skip below: a function that holds no frame at
+            # all is exactly the one whose only struct names are in this table.
+            fn._one_word_candidates = dict(
+                one_word.get(_fn_key(fn)) or {})
+            hs = holders[_fn_key(fn)]
+            if not hs and not _stores_a_frame_returning_call(fn,
+                                                            by_name_returns_frame):
+                # No frame is HELD here, so there is nothing for the escape check to
+                # say — except the one shape that holds nothing: `xs[1] = make(5)`
+                # puts the address of the block this function reserved into a list,
+                # and the list's element outlives the activation.  The emitter's
+                # subscript store does not lower a frame address, so the store is
+                # dropped and the program exits 0 where the source says 5.  That is
+                # why the skip is conditional on a second scan rather than deleted:
+                # running the check for every function would change the messages for
+                # the hundreds that legitimately hold nothing.
                 continue
-            r = _root_ident(node)
-            if r is None:
-                continue
-            if r[0] not in hs:
-                # A local copied out of a slot this compiler placed, whose frame
-                # a method of the owning struct REASSIGNS: the word is an address
-                # and the frame behind it belongs to whichever function ran that
-                # assignment, so there is no frame to place here.  The name is
-                # deliberately not in the holder table (it is not one), so without
-                # this the read falls through to the emitter and the reader is
-                # told `t` is unclassifiable — true, and naming a type inference
-                # rather than the lifetime question, which is the defect
-                # `DELEGATING_FIELD_ADVICE`'s own comment records having been
-                # written for.  The same fact through the chain the source spells
-                # is the `_REASSIGNED` arm of the value-position walk below, and
-                # both raise `_nested_frame_reassigned_refusal` so the two
-                # spellings of one refusal have one text.
-                copied = reassigned.get(r[0])
-                if copied is not None:
-                    slot, field, cands = copied
-                    raise CodegenError(
-                        _nested_frame_reassigned_refusal(
-                            _member_chain(node), slot, field, cands,
-                            structs_by_name))
-                continue
-            base, depth = r
-            cands = by_name.get(base) or []
-            chain = _member_chain(node)
-            is_call_recv = id(node) in call_recv
-            if is_call_recv:
-                # A METHOD CALL whose receiver is (or starts at) a frame
-                # address. The callee is handed ONE WORD — a load from
-                # `[base, 8k]` for a depth-2 chain, the address itself for a
-                # depth-1 one — and what that word has to be is a question
-                # about the METHOD, not about the frame layout. So the two
-                # cases where the method's own declaration settles it are
-                # decided here, and everything else is handed on to
-                # `model.value_method_refusal`, which is the diagnostic that
-                # describes it. Deciding them here is what keeps a frame
-                # diagnostic from being printed for a call that never had a
-                # layout question.
-                # `method_owners` is keyed by the LIFTED name
-                # `<Struct>_<method>`, and this is the BARE name the source
-                # spells, so the lookup is `by_method`.  A name two structs declare is genuinely
-                # ambiguous on the SPELLING, and `_rewrite_method_calls`
-                # already refused to rewrite it — but the RECEIVER is not
-                # spelled, it is bound, and a binding that names one struct of
-                # the two settles it. `_owner_from_receiver_type` is that
-                # question; asking it before the `== 1` is what stops a
-                # depth-2 chain from needing the name to be unique when the
-                # field's declared type already says who the callee is.
-                declared = _owner_from_receiver_type(
-                    by_method.get(node.member) or (), base, chain, depth,
-                    cands, structs_by_name)
-                if len(declared) == 1:
-                    ost = declared[0]
-                    if depth > 1:
-                        # A field's DECLARED TYPE is the one thing on this path
-                        # that says what the word in the slot is, and it has
-                        # three answers, not two.  `model.frame_field_type_can
-                        # didates` is the agree-or-refuse check over them and
-                        # its own diagnostic is `model.field_type_disagree
-                        # ment`; what happens next is decided by which answer
-                        # came back, and the third one is the reason this
-                        # function grew rather than shrank.
-                        # `chain` is `self.inner.sum`, so the field whose slot
-                        # is being read is the one BEFORE the last, not the
-                        # method's own name.  Getting this wrong is not a
-                        # cosmetic problem: the refusal would then report the
-                        # declared type of a name the struct never declares,
-                        # which is the same "the tool looked at something else"
-                        # failure C5 fixed in the message text.
-                        outer = chain.split(".")[-2] if depth > 1 else None
-                        nested = _typed_nested_frame(
-                            base, outer, cands, structs_by_name, ost)
-                        if nested is _NOT_TYPED:
-                            # No single type, so the slot's contents are unknown
-                            # — which is what the old message said, and now it
-                            # also says WHICH candidate disagreed and where each
-                            # one got its answer from.
-                            raise CodegenError(
-                                f"{chain}() hands the word in the slot "
-                                f"{base}.{outer} to "
-                                f"{ost.name}.{node.member}(), whose receiver is "
-                                f"the ADDRESS of a frame of 8-byte slots — so "
-                                f"the slot would have to hold a frame address. "
-                                f"Only a type for {outer!r} could say so — a "
-                                f"declaration in the class body, or a "
-                                f"construction its __init__ assigns — and there "
-                                f"is no single one: {M.field_type_disagreement(cands, outer, _type_rows(cands, outer, structs_by_name))}"
-                                f". Until every binding of the name agrees on "
-                                f"one type there is no frame to place here"
-                            )
-                        if nested is _REASSIGNED:
-                            ann = _field_annotation(cands, outer,
-                                                    structs_by_name)
-                            raise CodegenError(
-                                f"{base}.{outer} is a "
-                                f"{M.annotation_base_name(_field_annotation(cands, outer, structs_by_name))}"
-                                f", a struct of this module whose receiver is a "
-                                f"frame of 8-byte slots, so the slot does hold a "
-                                f"frame address — but a method of "
-                                f"{', '.join(sorted({st.name for st in cands}))} "
-                                f"ASSIGNS that field, so what is in the slot is a "
-                                f"frame belonging to whichever function ran the "
-                                f"assignment rather than the frame this "
-                                f"constructor placed. Those two lifetimes are "
-                                f"independent, which is the whole reason the "
-                                f"placed frame is preferred, so it is not "
-                                f"available here. {DELEGATING_FIELD_ADVICE}"
-                            )
-                        if nested is None:
-                            # Agreed, and the agreed type is provably NOT a
-                            # frame of this unit.  The word in the slot is a
-                            # plain value, so the frame layout is not what is
-                            # in question and a frame diagnostic would be a
-                            # diagnostic about the wrong thing.  Fall through to
-                            # the value path, which either lowers the method or
-                            # refuses it with `model.value_method_refusal` —
-                            # UNLESS the agreed type is a ONE-FIELD struct of
-                            # this module, which is the case where the value in
-                            # the slot IS the receiver the callee expects.
-                            #
-                            # `self.in1.add(v)` with `Outer.in1: Inner` and
-                            # `Inner` one field: `Inner.add`'s `self` is that
-                            # field, the slot holds that field's value, and
-                            # `Inner_add(<load of the slot>, v)` is the call.
-                            # Before this the chain fell through to
-                            # `value_method_refusal`, which says the receiver
-                            # "is a frame slot on this path" — true, and the
-                            # reason it cannot say is that it does not know
-                            # WHICH struct, while the declared type settled
-                            # that two lines above and the refusal is raised
-                            # without being told.
-                            #
-                            # The SAME `nested_fields` entry, so
-                            # `_rewrite_nested_method_calls` does the work and
-                            # there is one rewrite for a depth-2 method
-                            # receiver rather than two. Its docstring scopes it
-                            # to a slot holding a nested FRAME; the two differ
-                            # in what the word is (an address, or a value) and
-                            # not in what the call is — the receiver is one
-                            # argument either way, and the receiver load is the
-                            # ordinary `_load_var` path in both.
-                            one = M.field_type_one_word_struct(cands, outer,
-                                                               structs_by_name)
-                            if one is None:
-                                continue
-                            sole = M.sole_field_answer(one, one_field)
-                            if sole is None:
-                                raise CodegenError(
-                                    M.one_word_nested_sole_field_refusal(
-                                        f"{base}.{outer}", one))
-                            nested_fields[f"{base}.{outer}"] = one
-                            continue
-                        # Agreed, and it names a framed struct: the slot holds a
-                        # NESTED FRAME, placed in the outer object's own block
-                        # so that its lifetime is the outer object's.  The
-                        # placement itself is `model.struct_nested_frame_fields`
-                        # via `struct_constructor_sites`; nothing more is needed
-                        # here.  The write half of the rule needs nothing
-                        # either: the placement list excludes every field an
-                        # executed method writes, so a placed nested frame is
-                        # write-once by construction and a field that IS
-                        # written got `_REASSIGNED` above instead.
-                        nested_fields[f"{base}.{outer}"] = nested
-                        continue
-                    if depth == 1 and ost.name not in {
-                            s.name for s in (by_name.get(base) or [])}:
-                        raise CodegenError(
-                            f"{chain}() is a call to {ost.name}.{node.member}"
-                            f"(), but the receiver is a "
-                            f"{', '.join(s.name for s in by_name.get(base) or [])}"
-                            f" frame: a method is rewritten to take its OWN "
-                            f"struct's frame, and passing a different struct's "
-                            f"address has the callee read one object's fields "
-                            f"out of another's storage. Dispatch here is by "
-                            f"method name alone — `recv.m(x)` carries no type — "
-                            f"so the two cannot be told apart except by "
-                            f"refusing")
-                continue
-            if depth > 1:
-                # A field of a field in a VALUE position.  Same answers as the
-                # call case above, and the one that matters is the nested frame:
-                # `self.a.b` where `a` is declared to be a framed struct of this
-                # module is a load from the slot followed by a load from the
-                # nested frame, and both addresses are placed.
-                #
-                # The chain is WALKED, level by level, rather than having its
-                # outer field spelled as `chain.split(".")[-2]`.  That spelling
-                # is right for a depth-2 chain and wrong for every deeper one —
-                # `self.a.b.c`'s outer field is `a`, not `b` — and being wrong
-                # here was a diagnostic about the wrong LEVEL: the refusal named
-                # the slot `o.inner2` for the source's `o.inner.inner2.x`, a
-                # spelling the program does not use and a slot whose layout was
-                # never consulted, so a depth-3 chain could not even be told
-                # what was wrong with it, let alone fixed.  A depth-3 chain is
-                # TWO layout questions ("does the slot `a` hold a frame, and then
-                # does the slot `b` of THAT frame hold one") and the only honest
-                # order to answer them in is the order they are asked in, which
-                # is what `_nested_frame_levels` does — one walk, shared with the
-                # method-receiver arm above, so the two cannot disagree about
-                # which level is the outer one.
-                parts = chain.split(".")
-                fields = parts[1:]
-                cands = by_name.get(base) or []
-                walked, level, stop, why = _nested_frame_levels(
-                    cands, fields[:-1], structs_by_name, None)
-                if stop is not None:
-                    outer_field = stop
-                    if why is _NOT_TYPED:
-                        vrows = _type_rows(level, outer_field, structs_by_name)
-                        raise CodegenError(
-                            f"{chain} reads a field of a field through the "
-                            f"receiver {base}: a frame slot holds one 64-bit "
-                            f"word, and the word in the slot "
-                            f"{base}.{outer_field} is a value, not a struct, so "
-                            f"there is no second layout to read through. "
-                            f"Two things would make it representable and "
-                            f"neither is a change to this function: a TYPE for "
-                            f"{outer_field!r} that EVERY binding of the name "
-                            f"agrees on and that names a struct declared here — "
-                            f"a declaration in the class body, or a construction "
-                            f"its __init__ assigns — which would then be a "
-                            f"nested frame, placed in the outer object's own "
-                            f"block, or a builtin method on the value, which is "
-                            f"{fields[-1]!r}() as a call, not a field read. "
-                            f"Nothing types {outer_field!r} here: "
-                            f"{M.field_type_disagreement(level, outer_field, vrows)}"
-                        )
-                    if why is _REASSIGNED:
+            by_name = hstruct[_fn_key(fn)]
+            # The `_REASSIGNED` half of the local-copy seeding, read here because
+            # this walk is where a read through such a name is recognised as one.
+            # `getattr` rather than an attribute access because `_frame_receivers`
+            # publishes it on every function of the image, while this loop's own
+            # `continue` above means not every function reaches the walk — and a
+            # reader that raised on a stale table would be answering about a
+            # seeding this function never had.
+            reassigned = getattr(fn, "_nested_frame_reassigned", None) or {}
+            call_recv = _call_receivers(fn)
+            # `{"h.a": struct}` — the fields of a HOLDER in this function whose
+            # agreed declared type is a framed struct of this module, so the slot
+            # holds a nested frame this compiler placed.  Distinct from
+            # `_frame_nested_slots`, which is the read side and a two-load access:
+            # this is the CALL side and a one-word receiver.
+            nested_fields = {}
+            # `_frame_slots` is `{"<holder>.<field>": slot}` — ONE load, which is
+            # what the codegen's `_load_var`/`_store_var` interception expects.
+            # `_frame_nested_slots` is `{"<holder>.<field>.<field>": slot}` — a
+            # load of a load, and it is a SEPARATE table rather than an entry with a
+            # null in it because a null is indistinguishable from "this field has
+            # no slot", which is the disagreement this whole pass exists to keep
+            # apart from "this field is nested".
+            slots, nested_slots = {}, {}
+            # `[(chain, "h.a")]` — every `<holder>.<field>.<sole>` this walk found to
+            # be a ONE-word struct's own field, which the rewrite below turns into
+            # the depth-1 `<holder>.<field>` it is. Collected during the walk rather
+            # than rewritten in it, because the walk is iterating the tree the
+            # rewrite mutates, which is the thing the comment on
+            # `_rewrite_nested_method_calls` below is about.
+            one_word_nested = []
+            # `@dataclass` makes `==` a FIELD compare, and this is the only place
+            # a name's struct is known (the fixpoint above settled the locals, the
+            # interprocedural edge settled the parameters), so the desugaring runs
+            # HERE and takes `by_name` as given. Measured: a bare struct's `==` is a
+            # compare of two words, and for a multi-field struct those words are
+            # frame ADDRESSES — `Two(1, 2) == Two(1, 2)` is False on this path
+            # where CPython's `@dataclass` says True. The rewrite is into a chain
+            # this path already lowers correctly (`a.x == b.x and a.y == b.y`
+            # through a function boundary, measured to build and print what CPython
+            # prints), so it is a desugaring and not a new lowering. See
+            # formal/dataclass_transform.py.
+            if dc_classes:
+                DC.rewrite_equality(fn, hs, by_name, dc_classes, structs_by_name)
+            for node in M.iter_nodes(fn.body):
+                if not isinstance(node, F.MemberExpr):
+                    continue
+                r = _root_ident(node)
+                if r is None:
+                    continue
+                if r[0] not in hs:
+                    # A local copied out of a slot this compiler placed, whose frame
+                    # a method of the owning struct REASSIGNS: the word is an address
+                    # and the frame behind it belongs to whichever function ran that
+                    # assignment, so there is no frame to place here.  The name is
+                    # deliberately not in the holder table (it is not one), so without
+                    # this the read falls through to the emitter and the reader is
+                    # told `t` is unclassifiable — true, and naming a type inference
+                    # rather than the lifetime question, which is the defect
+                    # `DELEGATING_FIELD_ADVICE`'s own comment records having been
+                    # written for.  The same fact through the chain the source spells
+                    # is the `_REASSIGNED` arm of the value-position walk below, and
+                    # both raise `_nested_frame_reassigned_refusal` so the two
+                    # spellings of one refusal have one text.
+                    copied = reassigned.get(r[0])
+                    if copied is not None:
+                        slot, field, cands = copied
                         raise CodegenError(
                             _nested_frame_reassigned_refusal(
-                                chain, f"{base}.{outer_field}", outer_field,
-                                level, structs_by_name))
-                    if why is _UNPLACED:
-                        # `model.nested_frame_hop_unplaced`, and not a second
-                        # sentence for the same fact: this arm and the
-                        # method-receiver arm both reach it through the same
-                        # `_nested_frame_levels` answer, so two messages here
-                        # would be two texts for one refusal and only one of
-                        # them would say the candidates — which is what tells a
-                        # reader that an ANNOTATION will not close it.
-                        raise CodegenError(M.nested_frame_hop_unplaced(
-                            chain, base, outer_field,
-                            _type_rows(level, outer_field, structs_by_name)))
-                    # Agreed, and not a frame of this unit — so this level is a
-                    # plain value and the rest of the chain names members of
-                    # whatever that value is.  Not this pass's business UNLESS
-                    # that value is a one-field struct of this module, which is
-                    # the one case where there IS a business: the word in the
-                    # slot is that struct's only field, so a chain ONE level
-                    # below it is a single load at that level's own slot.
-                    #
-                    # The rewrite is collected rather than placed: see
-                    # `_rewrite_one_word_nested_fields` below for why the answer
-                    # is a REWRITE rather than a `_frame_slots` entry keyed by
-                    # the chain.
-                    #
-                    # `model.field_type_one_word_struct` is the recogniser, and
-                    # it is asked from the SAME `level`/`structs_by_name` the
-                    # walk decided with rather than re-derived, so "agreed on a
-                    # type" is one answer with two readers rather than two
-                    # answers that agree by luck.
-                    one = M.field_type_one_word_struct(level, outer_field,
-                                                       structs_by_name)
-                    if one is None:
-                        # Not one word, or not a struct of this module, or the
-                        # candidates disagree: the rest of the chain names
-                        # members of whatever that value is, and the ordinary
-                        # value lowering owns it.
-                        continue
-                    sole = M.sole_field_answer(one, one_field)
-                    if sole is None or sole != fields[-1]:
-                        # A one-field struct whose one field binds no name has
-                        # no word to call, so there is nothing this chain could
-                        # be reading — the same refusal `_sole_field_name`
-                        # raises for a receiver, and for the same reason: a
-                        # wrong name here is a wrong answer, not a failure.
-                        raise CodegenError(
-                            M.one_word_nested_sole_field_refusal(
-                                f"{base}.{outer_field}", one))
-                    # The rewrite lands the chain on its own PREFIX, which is
-                    # this level's spelling — `o.inner.inner2` for
-                    # `o.inner.inner2.x`.  For the depth-2 shape that prefix is
-                    # the depth-1 key the source also spells, so the depth-1 arm
-                    # has already put it in `_frame_slots`; for a DEEPER chain
-                    # nothing else spells it, so every level it walks gets an
-                    # entry here or the rewritten chain has no address at all —
-                    # which is the build pass and the emitter disagreeing about
-                    # the function's receivers, refused as a compiler bug.
-                    prefix = _fill_chain_levels(
-                        base, walked, level, outer_field, slots, nested_slots)
-                    if prefix is None:
-                        raise CodegenError(
-                            f"{base}.{outer_field} cannot be placed, so the "
-                            f"chain {chain} has no load at that level: "
-                            f"the candidate layouts disagree, or no candidate "
-                            f"declares it as a field of a frame")
-                    one_word_nested.append((chain, prefix))
+                                _member_chain(node), slot, field, cands,
+                                structs_by_name))
                     continue
-                # A nested frame read in a value position: ONE LOAD PER LEVEL,
-                # and the FIRST one goes in `_frame_slots` because that table is
-                # what a one-load access is keyed by (the depth-1 MemberExpr of
-                # the same chain was visited on an earlier turn of this walk, and
-                # if it was not then the name is not a holder's field and there is
-                # nothing to place).  Every DEEPER level, and the last field
-                # itself, goes in `_frame_nested_slots`: a `_frame_slots` entry
-                # is one load and those are two or more, and a multi-load access
-                # with a one-load table entry is a wrong answer rather than a
-                # failure.
-                #
-                # The emitters need NO new arm for the deeper levels, and that is
-                # the shape of the answer rather than a coincidence: both
-                # `_load_var` and `_store_var` resolve a nested key by loading
-                # the chain with its LAST field removed and then indexing the
-                # frame that leaves, so a key whose own prefix is in the table is
-                # two levels of that recursion and nothing else.  Filling every
-                # prefix is therefore the whole of the depth-3 half — which is
-                # also why the prefix is written for every level here and not
-                # only for the innermost.
-                nested = walked[-1][2]
-                inner = M.struct_frame_slot(nested, fields[-1])
-                if inner is None:
-                    # The METHOD check `member_read_without_a_field` makes for a
-                    # depth-1 read, applied here too, and it is the same defect
-                    # this site had: `self.strong.fetch_add` is a read of a
-                    # member `Atomic` does not have as a FIELD — it is one of
-                    # its METHODS, and the sentence below said so in a way that
-                    # sent the reader to the layout ("and that struct's 3
-                    # field(s): T, scope, _value has no such field") when the
-                    # answer is that the name is not a field at all.
+                base, depth = r
+                cands = by_name.get(base) or []
+                chain = _member_chain(node)
+                is_call_recv = id(node) in call_recv
+                if is_call_recv:
+                    # A METHOD CALL whose receiver is (or starts at) a frame
+                    # address. The callee is handed ONE WORD — a load from
+                    # `[base, 8k]` for a depth-2 chain, the address itself for a
+                    # depth-1 one — and what that word has to be is a question
+                    # about the METHOD, not about the frame layout. So the two
+                    # cases where the method's own declaration settles it are
+                    # decided here, and everything else is handed on to
+                    # `model.value_method_refusal`, which is the diagnostic that
+                    # describes it. Deciding them here is what keeps a frame
+                    # diagnostic from being printed for a call that never had a
+                    # layout question.
+                    # `method_owners` is keyed by the LIFTED name
+                    # `<Struct>_<method>`, and this is the BARE name the source
+                    # spells, so the lookup is `by_method`.  A name two structs declare is genuinely
+                    # ambiguous on the SPELLING, and `_rewrite_method_calls`
+                    # already refused to rewrite it — but the RECEIVER is not
+                    # spelled, it is bound, and a binding that names one struct of
+                    # the two settles it. `_owner_from_receiver_type` is that
+                    # question; asking it before the `== 1` is what stops a
+                    # depth-2 chain from needing the name to be unique when the
+                    # field's declared type already says who the callee is.
+                    declared = _owner_from_receiver_type(
+                        by_method.get(node.member) or (), base, chain, depth,
+                        cands, structs_by_name)
+                    if len(declared) == 1:
+                        ost = declared[0]
+                        if depth > 1:
+                            # A field's DECLARED TYPE is the one thing on this path
+                            # that says what the word in the slot is, and it has
+                            # three answers, not two.  `model.frame_field_type_can
+                            # didates` is the agree-or-refuse check over them and
+                            # its own diagnostic is `model.field_type_disagree
+                            # ment`; what happens next is decided by which answer
+                            # came back, and the third one is the reason this
+                            # function grew rather than shrank.
+                            # `chain` is `self.inner.sum`, so the field whose slot
+                            # is being read is the one BEFORE the last, not the
+                            # method's own name.  Getting this wrong is not a
+                            # cosmetic problem: the refusal would then report the
+                            # declared type of a name the struct never declares,
+                            # which is the same "the tool looked at something else"
+                            # failure C5 fixed in the message text.
+                            outer = chain.split(".")[-2] if depth > 1 else None
+                            nested = _typed_nested_frame(
+                                base, outer, cands, structs_by_name, ost)
+                            if nested is _NOT_TYPED:
+                                # No single type, so the slot's contents are unknown
+                                # — which is what the old message said, and now it
+                                # also says WHICH candidate disagreed and where each
+                                # one got its answer from.
+                                raise CodegenError(
+                                    f"{chain}() hands the word in the slot "
+                                    f"{base}.{outer} to "
+                                    f"{ost.name}.{node.member}(), whose receiver is "
+                                    f"the ADDRESS of a frame of 8-byte slots — so "
+                                    f"the slot would have to hold a frame address. "
+                                    f"Only a type for {outer!r} could say so — a "
+                                    f"declaration in the class body, or a "
+                                    f"construction its __init__ assigns — and there "
+                                    f"is no single one: {M.field_type_disagreement(cands, outer, _type_rows(cands, outer, structs_by_name))}"
+                                    f". Until every binding of the name agrees on "
+                                    f"one type there is no frame to place here"
+                                )
+                            if nested is _REASSIGNED:
+                                ann = _field_annotation(cands, outer,
+                                                        structs_by_name)
+                                raise CodegenError(
+                                    f"{base}.{outer} is a "
+                                    f"{M.annotation_base_name(_field_annotation(cands, outer, structs_by_name))}"
+                                    f", a struct of this module whose receiver is a "
+                                    f"frame of 8-byte slots, so the slot does hold a "
+                                    f"frame address — but a method of "
+                                    f"{', '.join(sorted({st.name for st in cands}))} "
+                                    f"ASSIGNS that field, so what is in the slot is a "
+                                    f"frame belonging to whichever function ran the "
+                                    f"assignment rather than the frame this "
+                                    f"constructor placed. Those two lifetimes are "
+                                    f"independent, which is the whole reason the "
+                                    f"placed frame is preferred, so it is not "
+                                    f"available here. {DELEGATING_FIELD_ADVICE}"
+                                )
+                            if nested is None:
+                                # Agreed, and the agreed type is provably NOT a
+                                # frame of this unit.  The word in the slot is a
+                                # plain value, so the frame layout is not what is
+                                # in question and a frame diagnostic would be a
+                                # diagnostic about the wrong thing.  Fall through to
+                                # the value path, which either lowers the method or
+                                # refuses it with `model.value_method_refusal` —
+                                # UNLESS the agreed type is a ONE-FIELD struct of
+                                # this module, which is the case where the value in
+                                # the slot IS the receiver the callee expects.
+                                #
+                                # `self.in1.add(v)` with `Outer.in1: Inner` and
+                                # `Inner` one field: `Inner.add`'s `self` is that
+                                # field, the slot holds that field's value, and
+                                # `Inner_add(<load of the slot>, v)` is the call.
+                                # Before this the chain fell through to
+                                # `value_method_refusal`, which says the receiver
+                                # "is a frame slot on this path" — true, and the
+                                # reason it cannot say is that it does not know
+                                # WHICH struct, while the declared type settled
+                                # that two lines above and the refusal is raised
+                                # without being told.
+                                #
+                                # The SAME `nested_fields` entry, so
+                                # `_rewrite_nested_method_calls` does the work and
+                                # there is one rewrite for a depth-2 method
+                                # receiver rather than two. Its docstring scopes it
+                                # to a slot holding a nested FRAME; the two differ
+                                # in what the word is (an address, or a value) and
+                                # not in what the call is — the receiver is one
+                                # argument either way, and the receiver load is the
+                                # ordinary `_load_var` path in both.
+                                one = M.field_type_one_word_struct(cands, outer,
+                                                                   structs_by_name)
+                                if one is None:
+                                    continue
+                                sole = M.sole_field_answer(one, one_field)
+                                if sole is None:
+                                    raise CodegenError(
+                                        M.one_word_nested_sole_field_refusal(
+                                            f"{base}.{outer}", one))
+                                nested_fields[f"{base}.{outer}"] = one
+                                continue
+                            # Agreed, and it names a framed struct: the slot holds a
+                            # NESTED FRAME, placed in the outer object's own block
+                            # so that its lifetime is the outer object's.  The
+                            # placement itself is `model.struct_nested_frame_fields`
+                            # via `struct_constructor_sites`; nothing more is needed
+                            # here.  The write half of the rule needs nothing
+                            # either: the placement list excludes every field an
+                            # executed method writes, so a placed nested frame is
+                            # write-once by construction and a field that IS
+                            # written got `_REASSIGNED` above instead.
+                            nested_fields[f"{base}.{outer}"] = nested
+                            continue
+                        if depth == 1 and ost.name not in {
+                                s.name for s in (by_name.get(base) or [])}:
+                            raise CodegenError(
+                                f"{chain}() is a call to {ost.name}.{node.member}"
+                                f"(), but the receiver is a "
+                                f"{', '.join(s.name for s in by_name.get(base) or [])}"
+                                f" frame: a method is rewritten to take its OWN "
+                                f"struct's frame, and passing a different struct's "
+                                f"address has the callee read one object's fields "
+                                f"out of another's storage. Dispatch here is by "
+                                f"method name alone — `recv.m(x)` carries no type — "
+                                f"so the two cannot be told apart except by "
+                                f"refusing")
+                    continue
+                if depth > 1:
+                    # A field of a field in a VALUE position.  Same answers as the
+                    # call case above, and the one that matters is the nested frame:
+                    # `self.a.b` where `a` is declared to be a framed struct of this
+                    # module is a load from the slot followed by a load from the
+                    # nested frame, and both addresses are placed.
                     #
-                    # Measured on `std/memory/arc_pointer.mojo`, whose
-                    # `self.strong.fetch_add[ordering=…](1)` is that call.
-                    # One recogniser (`model.structs_declaring_method`) so the
-                    # two sites cannot drift, which is the property the depth-1
-                    # message was written to have.
-                    owners = M.structs_declaring_method([nested], fields[-1])
-                    if owners:
+                    # The chain is WALKED, level by level, rather than having its
+                    # outer field spelled as `chain.split(".")[-2]`.  That spelling
+                    # is right for a depth-2 chain and wrong for every deeper one —
+                    # `self.a.b.c`'s outer field is `a`, not `b` — and being wrong
+                    # here was a diagnostic about the wrong LEVEL: the refusal named
+                    # the slot `o.inner2` for the source's `o.inner.inner2.x`, a
+                    # spelling the program does not use and a slot whose layout was
+                    # never consulted, so a depth-3 chain could not even be told
+                    # what was wrong with it, let alone fixed.  A depth-3 chain is
+                    # TWO layout questions ("does the slot `a` hold a frame, and then
+                    # does the slot `b` of THAT frame hold one") and the only honest
+                    # order to answer them in is the order they are asked in, which
+                    # is what `_nested_frame_levels` does — one walk, shared with the
+                    # method-receiver arm above, so the two cannot disagree about
+                    # which level is the outer one.
+                    parts = chain.split(".")
+                    fields = parts[1:]
+                    cands = by_name.get(base) or []
+                    walked, level, stop, why = _nested_frame_levels(
+                        cands, fields[:-1], structs_by_name, None)
+                    if stop is not None:
+                        outer_field = stop
+                        if why is _NOT_TYPED:
+                            vrows = _type_rows(level, outer_field, structs_by_name)
+                            raise CodegenError(
+                                f"{chain} reads a field of a field through the "
+                                f"receiver {base}: a frame slot holds one 64-bit "
+                                f"word, and the word in the slot "
+                                f"{base}.{outer_field} is a value, not a struct, so "
+                                f"there is no second layout to read through. "
+                                f"Two things would make it representable and "
+                                f"neither is a change to this function: a TYPE for "
+                                f"{outer_field!r} that EVERY binding of the name "
+                                f"agrees on and that names a struct declared here — "
+                                f"a declaration in the class body, or a construction "
+                                f"its __init__ assigns — which would then be a "
+                                f"nested frame, placed in the outer object's own "
+                                f"block, or a builtin method on the value, which is "
+                                f"{fields[-1]!r}() as a call, not a field read. "
+                                f"Nothing types {outer_field!r} here: "
+                                f"{M.field_type_disagreement(level, outer_field, vrows)}"
+                            )
+                        if why is _REASSIGNED:
+                            raise CodegenError(
+                                _nested_frame_reassigned_refusal(
+                                    chain, f"{base}.{outer_field}", outer_field,
+                                    level, structs_by_name))
+                        if why is _UNPLACED:
+                            # `model.nested_frame_hop_unplaced`, and not a second
+                            # sentence for the same fact: this arm and the
+                            # method-receiver arm both reach it through the same
+                            # `_nested_frame_levels` answer, so two messages here
+                            # would be two texts for one refusal and only one of
+                            # them would say the candidates — which is what tells a
+                            # reader that an ANNOTATION will not close it.
+                            raise CodegenError(M.nested_frame_hop_unplaced(
+                                chain, base, outer_field,
+                                _type_rows(level, outer_field, structs_by_name)))
+                        # Agreed, and not a frame of this unit — so this level is a
+                        # plain value and the rest of the chain names members of
+                        # whatever that value is.  Not this pass's business UNLESS
+                        # that value is a one-field struct of this module, which is
+                        # the one case where there IS a business: the word in the
+                        # slot is that struct's only field, so a chain ONE level
+                        # below it is a single load at that level's own slot.
+                        #
+                        # The rewrite is collected rather than placed: see
+                        # `_rewrite_one_word_nested_fields` below for why the answer
+                        # is a REWRITE rather than a `_frame_slots` entry keyed by
+                        # the chain.
+                        #
+                        # `model.field_type_one_word_struct` is the recogniser, and
+                        # it is asked from the SAME `level`/`structs_by_name` the
+                        # walk decided with rather than re-derived, so "agreed on a
+                        # type" is one answer with two readers rather than two
+                        # answers that agree by luck.
+                        one = M.field_type_one_word_struct(level, outer_field,
+                                                           structs_by_name)
+                        if one is None:
+                            # Not one word, or not a struct of this module, or the
+                            # candidates disagree: the rest of the chain names
+                            # members of whatever that value is, and the ordinary
+                            # value lowering owns it.
+                            continue
+                        sole = M.sole_field_answer(one, one_field)
+                        if sole is None or sole != fields[-1]:
+                            # A one-field struct whose one field binds no name has
+                            # no word to call, so there is nothing this chain could
+                            # be reading — the same refusal `_sole_field_name`
+                            # raises for a receiver, and for the same reason: a
+                            # wrong name here is a wrong answer, not a failure.
+                            raise CodegenError(
+                                M.one_word_nested_sole_field_refusal(
+                                    f"{base}.{outer_field}", one))
+                        # The rewrite lands the chain on its own PREFIX, which is
+                        # this level's spelling — `o.inner.inner2` for
+                        # `o.inner.inner2.x`.  For the depth-2 shape that prefix is
+                        # the depth-1 key the source also spells, so the depth-1 arm
+                        # has already put it in `_frame_slots`; for a DEEPER chain
+                        # nothing else spells it, so every level it walks gets an
+                        # entry here or the rewritten chain has no address at all —
+                        # which is the build pass and the emitter disagreeing about
+                        # the function's receivers, refused as a compiler bug.
+                        prefix = _fill_chain_levels(
+                            base, walked, level, outer_field, slots, nested_slots)
+                        if prefix is None:
+                            raise CodegenError(
+                                f"{base}.{outer_field} cannot be placed, so the "
+                                f"chain {chain} has no load at that level: "
+                                f"the candidate layouts disagree, or no candidate "
+                                f"declares it as a field of a frame")
+                        one_word_nested.append((chain, prefix))
+                        continue
+                    # A nested frame read in a value position: ONE LOAD PER LEVEL,
+                    # and the FIRST one goes in `_frame_slots` because that table is
+                    # what a one-load access is keyed by (the depth-1 MemberExpr of
+                    # the same chain was visited on an earlier turn of this walk, and
+                    # if it was not then the name is not a holder's field and there is
+                    # nothing to place).  Every DEEPER level, and the last field
+                    # itself, goes in `_frame_nested_slots`: a `_frame_slots` entry
+                    # is one load and those are two or more, and a multi-load access
+                    # with a one-load table entry is a wrong answer rather than a
+                    # failure.
+                    #
+                    # The emitters need NO new arm for the deeper levels, and that is
+                    # the shape of the answer rather than a coincidence: both
+                    # `_load_var` and `_store_var` resolve a nested key by loading
+                    # the chain with its LAST field removed and then indexing the
+                    # frame that leaves, so a key whose own prefix is in the table is
+                    # two levels of that recursion and nothing else.  Filling every
+                    # prefix is therefore the whole of the depth-3 half — which is
+                    # also why the prefix is written for every level here and not
+                    # only for the innermost.
+                    nested = walked[-1][2]
+                    inner = M.struct_frame_slot(nested, fields[-1])
+                    if inner is None:
+                        # The METHOD check `member_read_without_a_field` makes for a
+                        # depth-1 read, applied here too, and it is the same defect
+                        # this site had: `self.strong.fetch_add` is a read of a
+                        # member `Atomic` does not have as a FIELD — it is one of
+                        # its METHODS, and the sentence below said so in a way that
+                        # sent the reader to the layout ("and that struct's 3
+                        # field(s): T, scope, _value has no such field") when the
+                        # answer is that the name is not a field at all.
+                        #
+                        # Measured on `std/memory/arc_pointer.mojo`, whose
+                        # `self.strong.fetch_add[ordering=…](1)` is that call.
+                        # One recogniser (`model.structs_declaring_method`) so the
+                        # two sites cannot drift, which is the property the depth-1
+                        # message was written to have.
+                        owners = M.structs_declaring_method([nested], fields[-1])
+                        if owners:
+                            raise CodegenError(
+                                f"{chain} names {fields[-1]!r}, which is a METHOD "
+                                f"of the nested {owners[0].name} frame rather than "
+                                f"one of its fields: a value-position method "
+                                f"reference is a bound method, and a method is not "
+                                f"a word — there is no slot to read it out of and "
+                                f"nothing to store it in, so this path has no "
+                                f"representation for it. Call it "
+                                f"(`{chain}(...)`), which is a receiver and a call "
+                                f"and lowers, or write the operation out where it "
+                                f"was used"
+                            )
                         raise CodegenError(
-                            f"{chain} names {fields[-1]!r}, which is a METHOD "
-                            f"of the nested {owners[0].name} frame rather than "
-                            f"one of its fields: a value-position method "
-                            f"reference is a bound method, and a method is not "
-                            f"a word — there is no slot to read it out of and "
-                            f"nothing to store it in, so this path has no "
-                            f"representation for it. Call it "
-                            f"(`{chain}(...)`), which is a receiver and a call "
-                            f"and lowers, or write the operation out where it "
-                            f"was used"
+                            f"{chain} reads {fields[-1]!r} out of a nested "
+                            f"{nested.name} frame, and that struct's "
+                            f"{M.struct_field_summary(nested)} has no such field"
                         )
+                    # Every prefix of the chain gets its own table entry, INCLUDING the last
+                    # field's own: `_fill_chain_levels` is that loop, and its
+                    # docstring is why the first level goes in `_frame_slots` and
+                    # the rest in `_frame_nested_slots`.
+                    prefix = _fill_chain_levels(base, walked, None, None, slots,
+                                                nested_slots)
+                    nested_slots[f"{prefix}.{fields[-1]}"] = inner
+                    continue
+                if not cands:
+                    # bound from a constructor that is not framed: a plain word.
+                    # Not a frame access, so not this pass's business.
+                    continue
+                slot, (disagree, _rows) = M.struct_frame_slot_candidates(
+                    cands, node.member)
+                if disagree:
+                    # The message is the model's because it has to pick between
+                    # three SHAPES — a method, a field the struct does not have, and
+                    # a genuine two-candidate disagreement — and only the model can
+                    # ask which, because only it has the struct tables. It used to
+                    # be spelled here, and it printed "more than one shape" for
+                    # every one of the three; see
+                    # `model.member_read_without_a_field`.
                     raise CodegenError(
-                        f"{chain} reads {fields[-1]!r} out of a nested "
-                        f"{nested.name} frame, and that struct's "
-                        f"{M.struct_field_summary(nested)} has no such field"
-                    )
-                # Every prefix of the chain gets its own table entry, INCLUDING the last
-                # field's own: `_fill_chain_levels` is that loop, and its
-                # docstring is why the first level goes in `_frame_slots` and
-                # the rest in `_frame_nested_slots`.
-                prefix = _fill_chain_levels(base, walked, None, None, slots,
-                                            nested_slots)
-                nested_slots[f"{prefix}.{fields[-1]}"] = inner
-                continue
-            if not cands:
-                # bound from a constructor that is not framed: a plain word.
-                # Not a frame access, so not this pass's business.
-                continue
-            slot, (disagree, _rows) = M.struct_frame_slot_candidates(
-                cands, node.member)
-            if disagree:
-                # The message is the model's because it has to pick between
-                # three SHAPES — a method, a field the struct does not have, and
-                # a genuine two-candidate disagreement — and only the model can
-                # ask which, because only it has the struct tables. It used to
-                # be spelled here, and it printed "more than one shape" for
-                # every one of the three; see
-                # `model.member_read_without_a_field`.
-                raise CodegenError(
-                    M.member_read_without_a_field(chain, base, node.member,
-                                                  cands))
-            if slot is None:
-                raise CodegenError(
-                    f"{base}.{node.member} is a member access on a "
-                    f"{cands[0].name} receiver, and {node.member!r} is not one "
-                    f"of its {M.struct_field_summary(cands[0])}: this path has "
-                    f"no way to know which word that is, and reading the wrong "
-                    f"one is a wrong answer rather than a failure")
-            slots[f"{base}.{node.member}"] = slot
-        # Which of this function's holders were built HERE, as opposed to
-        # arriving as a method receiver or as a callee's parameter.  It is the
-        # difference between "returned from the function that created it" and
-        # "returned from a function that received it", and the second is the
-        # larger half of the family: the holder fixpoint makes a callee's
-        # parameter a holder, so `def fwd(r): return r` in a program whose
-        # object `main` built was reported as a return from the creator.  A
-        # constructor binding is the one way a frame is created in this
-        # function, and it is the same enumeration the fixpoint started from,
-        # so the two cannot disagree about which names those are.
-        #
-        # `holders`/`hstruct`/`params_of` are the WHOLE IMAGE's tables, not
-        # this function's, and that is the point of passing them: whether an
-        # argument is refused depends on what the CALLEE was compiled to
-        # believe about the parameter it lands in, which is not a fact this
-        # function can see.  `params_of` is complete before the fixpoint runs,
-        # so it is complete here.
-        _check_frame_escapes(fn, hs, by_name, param0, method_owners,
-                             structs_by_name,
-                             set(_constructor_bindings(
-                                 fn, framed,
-                                 [f.name for f in functions])), rets,
-                             holders, hstruct, params_of,
-                             _callee_defs(functions), imported,
-                             star_imports, _name_defs,
-                             by_name_returns_frame)
-        _check_method_receiver_types(fn, hs, by_name, method_owners,
-                                     structs_by_name, one_field)
-        fn._frame_holders = hs
-        fn._frame_nested_slots = nested_slots
-        fn._frame_slots = slots
-        # `by_name` itself, published, and the reason is a CONSTRUCTION rather
-        # than a field read: a copy construction `S(x)` needs to know what `x`
-        # IS, and the holder analysis is the only thing in the compiler that
-        # can say a word is a frame address.  Without it the emitters would
-        # have to re-derive the recognition, and two recognitions of "is this
-        # name a frame" is exactly the kind of pair that agrees until the day
-        # it does not.  `model.struct_construction_plan` is the single decision
-        # and both backends call it with this table.
-        fn._frame_candidates = dict(by_name)
-        # A ONE-word struct held in a HOLDER'S FIELD, which is a depth-2 chain
-        # that is really a depth-1 one, and the rewrite is what says so.
-        #
-        # `o.in1.a` where `Outer.in1` is declared `Inner` and `Inner` has one
-        # field: the slot for `o.in1` HOLDS `Inner`'s value, and `Inner`'s
-        # value IS its one field, so the chain and `o.in1` are the same word.
-        # Rewriting it to the depth-1 spelling is what puts it in `_frame_slots`
-        # under a key the emitters can load: `_emit_frame_load` derives the
-        # holder as `name.rsplit(".", 1)[0]`, so a `_frame_slots` entry keyed by
-        # the CHAIN would ask it for a frame load from a name (`o.in1`) that has
-        # no home of its own — a table entry that satisfies the lookup and then
-        # faults, which is the one outcome this whole pass exists to prevent.
-        #
-        # The alternative was to place the chain in `_frame_slots` with the
-        # OUTER field's slot, which is the same one load with a key shape the
-        # emitters do not understand. Measured, and it is the crash this
-        # replaces: the program builds and dies with SIGSEGV, because the
-        # access is correct and the holder it is derived from is not.
-        #
-        # So it is a REWRITE, and it is the same rewrite `_one_word_field_map`
-        # makes for a receiver — `x.f` becomes `x` — with the frame slot in
-        # place of the receiver. One rule, two bases: `self` (a method of the
-        # struct), a local built from its constructor, a parameter declared as a
-        # one-field struct, and now a holder's field declared as one. All four
-        # rewrite the access rather than teaching the emitters a second shape,
-        # because a second shape is a second thing that can disagree about where
-        # a word lives.
-        if one_word_nested:
-            _rewrite_one_word_nested_fields(fn, one_word_nested)
-        # LAST for this function, and after the walk above rather than inside
-        # it: the rewrite MUTATES the tree the walk is iterating, and a walk
-        # that mutates what it is walking is how a pass ends up seeing a node
-        # twice or not at all.  `_rewrite_method_calls` cannot do this job
-        # because it runs before any of this — the holder set, the candidate
-        # list and the declared-type agreement are all settled here — and
-        # guessing a nested receiver there is exactly the name-dispatch bug
-        # `_check_method_receiver_types` exists for.
-        _rewrite_nested_method_calls(fn, nested_fields)
-        # …and the BARE-name half of the same dispatch: a local or parameter
-        # this fixpoint settled as a frame holder, whose method's name a second
-        # struct also declares, is answered from that binding here.  A `with`
-        # alias is the shape that needed it (`with Box() as b: b.use()`), because
-        # its binding is `Box___enter__(tmp)` rather than a construction and the
-        # construction-binding table the earlier pass reads therefore lacks it.
-        _rewrite_holder_method_calls(fn, by_name, structs_by_name)
-        # …and the `len` spelling of the same receiver, which is the second
-        # route to one `__len__` decision rather than a second decision about
-        # it.  It asks `_typed_nested_frame` rather than reading
-        # `nested_fields`, because that table is populated only for a
-        # depth-2 CALL receiver and `len(h.a)` is a depth-1 value read — the
-        # struct and the lifetime have to be settled again, by the same
-        # function, or the two spellings would be answering from two tables.
-        _rewrite_len_on_nested_frames(fn, by_name, structs_by_name)
+                        M.member_read_without_a_field(chain, base, node.member,
+                                                      cands))
+                if slot is None:
+                    raise CodegenError(
+                        f"{base}.{node.member} is a member access on a "
+                        f"{cands[0].name} receiver, and {node.member!r} is not one "
+                        f"of its {M.struct_field_summary(cands[0])}: this path has "
+                        f"no way to know which word that is, and reading the wrong "
+                        f"one is a wrong answer rather than a failure")
+                slots[f"{base}.{node.member}"] = slot
+            # Which of this function's holders were built HERE, as opposed to
+            # arriving as a method receiver or as a callee's parameter.  It is the
+            # difference between "returned from the function that created it" and
+            # "returned from a function that received it", and the second is the
+            # larger half of the family: the holder fixpoint makes a callee's
+            # parameter a holder, so `def fwd(r): return r` in a program whose
+            # object `main` built was reported as a return from the creator.  A
+            # constructor binding is the one way a frame is created in this
+            # function, and it is the same enumeration the fixpoint started from,
+            # so the two cannot disagree about which names those are.
+            #
+            # `holders`/`hstruct`/`params_of` are the WHOLE IMAGE's tables, not
+            # this function's, and that is the point of passing them: whether an
+            # argument is refused depends on what the CALLEE was compiled to
+            # believe about the parameter it lands in, which is not a fact this
+            # function can see.  `params_of` is complete before the fixpoint runs,
+            # so it is complete here.
+            _check_frame_escapes(fn, hs, by_name, param0, method_owners,
+                                 structs_by_name,
+                                 set(_constructor_bindings(
+                                     fn, framed,
+                                     [f.name for f in functions])), rets,
+                                 holders, hstruct, params_of,
+                                 _callee_defs(functions), imported,
+                                 star_imports, _name_defs,
+                                 by_name_returns_frame)
+            _check_method_receiver_types(fn, hs, by_name, method_owners,
+                                         structs_by_name, one_field)
+            fn._frame_holders = hs
+            fn._frame_nested_slots = nested_slots
+            fn._frame_slots = slots
+            # `by_name` itself, published, and the reason is a CONSTRUCTION rather
+            # than a field read: a copy construction `S(x)` needs to know what `x`
+            # IS, and the holder analysis is the only thing in the compiler that
+            # can say a word is a frame address.  Without it the emitters would
+            # have to re-derive the recognition, and two recognitions of "is this
+            # name a frame" is exactly the kind of pair that agrees until the day
+            # it does not.  `model.struct_construction_plan` is the single decision
+            # and both backends call it with this table.
+            fn._frame_candidates = dict(by_name)
+            # A ONE-word struct held in a HOLDER'S FIELD, which is a depth-2 chain
+            # that is really a depth-1 one, and the rewrite is what says so.
+            #
+            # `o.in1.a` where `Outer.in1` is declared `Inner` and `Inner` has one
+            # field: the slot for `o.in1` HOLDS `Inner`'s value, and `Inner`'s
+            # value IS its one field, so the chain and `o.in1` are the same word.
+            # Rewriting it to the depth-1 spelling is what puts it in `_frame_slots`
+            # under a key the emitters can load: `_emit_frame_load` derives the
+            # holder as `name.rsplit(".", 1)[0]`, so a `_frame_slots` entry keyed by
+            # the CHAIN would ask it for a frame load from a name (`o.in1`) that has
+            # no home of its own — a table entry that satisfies the lookup and then
+            # faults, which is the one outcome this whole pass exists to prevent.
+            #
+            # The alternative was to place the chain in `_frame_slots` with the
+            # OUTER field's slot, which is the same one load with a key shape the
+            # emitters do not understand. Measured, and it is the crash this
+            # replaces: the program builds and dies with SIGSEGV, because the
+            # access is correct and the holder it is derived from is not.
+            #
+            # So it is a REWRITE, and it is the same rewrite `_one_word_field_map`
+            # makes for a receiver — `x.f` becomes `x` — with the frame slot in
+            # place of the receiver. One rule, two bases: `self` (a method of the
+            # struct), a local built from its constructor, a parameter declared as a
+            # one-field struct, and now a holder's field declared as one. All four
+            # rewrite the access rather than teaching the emitters a second shape,
+            # because a second shape is a second thing that can disagree about where
+            # a word lives.
+            if one_word_nested:
+                _rewrite_one_word_nested_fields(fn, one_word_nested)
+            # LAST for this function, and after the walk above rather than inside
+            # it: the rewrite MUTATES the tree the walk is iterating, and a walk
+            # that mutates what it is walking is how a pass ends up seeing a node
+            # twice or not at all.  `_rewrite_method_calls` cannot do this job
+            # because it runs before any of this — the holder set, the candidate
+            # list and the declared-type agreement are all settled here — and
+            # guessing a nested receiver there is exactly the name-dispatch bug
+            # `_check_method_receiver_types` exists for.
+            _rewrite_nested_method_calls(fn, nested_fields)
+            # …and the BARE-name half of the same dispatch: a local or parameter
+            # this fixpoint settled as a frame holder, whose method's name a second
+            # struct also declares, is answered from that binding here.  A `with`
+            # alias is the shape that needed it (`with Box() as b: b.use()`), because
+            # its binding is `Box___enter__(tmp)` rather than a construction and the
+            # construction-binding table the earlier pass reads therefore lacks it.
+            _rewrite_holder_method_calls(fn, by_name, structs_by_name)
+            # …and the `len` spelling of the same receiver, which is the second
+            # route to one `__len__` decision rather than a second decision about
+            # it.  It asks `_typed_nested_frame` rather than reading
+            # `nested_fields`, because that table is populated only for a
+            # depth-2 CALL receiver and `len(h.a)` is a depth-1 value read — the
+            # struct and the lifetime have to be settled again, by the same
+            # function, or the two spellings would be answering from two tables.
+            _rewrite_len_on_nested_frames(fn, by_name, structs_by_name)
     # AFTER the loop, over every function including the ones that hold no frame.
     # A parameter's being a frame holder is a fact about the whole image, and
     # the call site that disagrees with it can be in a function the loop above
@@ -6878,7 +6976,7 @@ def _park_construction_mismatches(functions, framed) -> None:
     the analysis turned the field store into a store through it.
     """
     fns = [f.name for f in functions]
-    for fn in functions:
+    for fn in M.each_function(functions):
         used_as_receiver = set()
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.MemberExpr):
@@ -6918,7 +7016,7 @@ def check_construction_mismatches(functions) -> None:
     four are: `_prepare_functions` runs before `_resolve_imports`, so a refusal
     from inside it preempts the import diagnosis.  One finding is enough — a
     program with two is one defect with two lines."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         finding = getattr(fn, "_construction_mismatch", None)
         if finding is None:
             continue
@@ -6931,7 +7029,7 @@ def _mark_string_frame_readings(functions, framed):
     """Put `_string_frame_reading` on every call `string_frame_reading_calls`
     names, BEFORE any binding analysis runs (step 10)."""
     names = [fn.name for fn in functions]
-    for fn in functions:
+    for fn in M.each_function(functions):
         for call in M.string_frame_reading_calls(fn, framed, names):
             call._string_frame_reading = True
 
@@ -7301,7 +7399,7 @@ def _collect_receiver_rebinds(functions, structs_by_name: dict,
     other finding in this family, so the refusal does not preempt the import
     diagnosis (`_run_late_checks` is called after imports resolve)."""
     owners = M.method_owner_names(list((structs_by_name or {}).values()))
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = owners.get(fn.name)
         if owner is None:
             continue
@@ -7573,19 +7671,19 @@ def check_receiver_rebinds(functions) -> None:
     text. A method that has both would otherwise be reported as the multi-field
     defect it is not.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         dropped = getattr(fn, "_one_field_dropped_store", None)
         if dropped:
             field, convention, owner_name, member = dropped
             raise CodegenError(M.dropped_receiver_store_refusal(
                 owner_name or "this struct", member, field, convention))
-    for fn in functions:
+    for fn in M.each_function(functions):
         parked = getattr(fn, "_one_field_receiver_rebind", None)
         if parked:
             target, value, what, owner_name, member = parked
             raise CodegenError(M.one_field_receiver_rebind_refusal(
                 owner_name or "this struct", member, target, value, what))
-    for fn in functions:
+    for fn in M.each_function(functions):
         findings, owner = getattr(fn, "_receiver_rebinds", (None, None))
         if not findings:
             continue
@@ -7655,7 +7753,7 @@ def _collect_holder_rebinds(functions, holders, hstruct, structs_by_name,
     `inout self` are covered by the same rule rather than by a second one.
     """
     owners = M.method_owner_names(list((structs_by_name or {}).values()))
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         if not hs:
             continue
@@ -7713,7 +7811,7 @@ def check_frame_holder_rebinds(functions) -> None:
     which is the answer that says whether the file is reachable at all.  One
     finding is raised rather than all of them, because a program with three of
     them has one defect with three lines and the first is enough to act on."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         for name, value_spelling, frame_spelling, cands in (
                 getattr(fn, "_frame_holder_rebinds", ()) or ()):
             raise CodegenError(M.holder_rebound_from_a_word_refusal(
@@ -7785,7 +7883,7 @@ def check_value_position_method_reads(functions, structs) -> None:
     # loop below — which only reads — so there is nothing for a stale entry to
     # outlive.
     demoted_by_owner = {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = owners.get(fn.name)
         if owner is None:
             continue
@@ -8031,7 +8129,7 @@ def _rewrite_identity_intrinsic_calls(functions) -> None:
     defines, which the link check reported as an unbound symbol rather than as
     anything to do with the construct.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         _erase_identity_intrinsics(getattr(fn, "body", None))
 
 
@@ -8146,7 +8244,7 @@ def _rewrite_literal_attribute_reads(functions, stmts) -> None:
         return
     shadowed = _shadowing_attribute_read_names(stmts)
     if not shadowed:
-        for fn in functions:
+        for fn in M.each_function(functions):
             _erase_literal_attribute_reads(getattr(fn, "body", None))
 
 
@@ -8250,7 +8348,7 @@ def _rewrite_isinstance_literal_answers(functions, stmts) -> None:
     module_shadow |= set(imported_bound_names(stmts))
     if "isinstance" in module_shadow:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         _erase_isinstance_literal_answers(getattr(fn, "body", None),
                                           fn, module_shadow)
 
@@ -8338,7 +8436,7 @@ def _rewrite_gpu_introspection_answers(functions, stmts) -> None:
                      if isinstance(st, (F.FunctionDef, F.StructDef))}
     module_shadow.discard(None)
     module_shadow |= set(imported_bound_names(stmts))
-    for fn in functions:
+    for fn in M.each_function(functions):
         _erase_call_rewrites(getattr(fn, "body", None),
                              fn, module_shadow,
                              _gpu_introspection_replacement)
@@ -8392,7 +8490,7 @@ def _rewrite_len_on_frame_receivers(functions, holders, hstruct) -> int:
     struct's `__len__` on a word that is a value.
     """
     moved = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         by_name = hstruct.get(_fn_key(fn)) or {}
         if not hs:
@@ -8472,6 +8570,28 @@ def _replace_nodes(root, replacements: dict) -> None:
             _replace_nodes(child, replacements)
 
 
+def _one_word_candidates(expr, one_word) -> list:
+    """The one-field structs the name `expr` can hold a value of.
+
+    A name `_rewrite_self_fields` put for `x.f` is the FIELD: its struct is the
+    one `f` is declared to hold, and `x`'s own `__eq__` has no part in comparing
+    it. (`return self.v == other.v` in that `__eq__` called itself for ever.)"""
+    field = getattr(expr, "field_struct", _KEEP_WHOLE)
+    if field is not _KEEP_WHOLE:
+        return [] if field is None else [field]
+    return list((one_word or {}).get(expr.name) or ())
+
+
+def _held_candidates(expr, by_name, one_word) -> list:
+    """The structs the name `expr` can be, for a name that holds a frame.
+
+    A one-field struct whose field is a frame holds that frame: `expr` is the
+    outer struct unless it stands for the field."""
+    if hasattr(expr, "field_struct") or (one_word or {}).get(expr.name):
+        return _one_word_candidates(expr, one_word)
+    return list(by_name.get(expr.name) or ())
+
+
 def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
                       call_frame=None) -> object:
     """The call that answers `left op right`, or None to leave the operator be.
@@ -8514,8 +8634,8 @@ def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
         # in by the caller: the call operand path below derives its own from the
         # same two tables, and a caller-supplied pair is a third thing to keep in
         # step with them.
-        cands_l = by_name.get(left.name) or ()
-        cands_r = by_name.get(right.name) or ()
+        cands_l, cands_r = (_held_candidates(side, by_name, one_word)
+                            for side in (left, right))
     else:
         # At least one operand is not a frame HOLDER.  A struct of ONE field has
         # no frame at all — its construction binds a plain word that IS the
@@ -8535,8 +8655,10 @@ def _eq_dispatch_call(node, op: str, left, right, by_name, hs, one_word=None,
         if one_word is None or left.name in hs or right.name in hs \
                 or left.name not in one_word or right.name not in one_word:
             return None
-        cands_l = one_word.get(left.name) or ()
-        cands_r = one_word.get(right.name) or ()
+        cands_l = _one_word_candidates(left, one_word)
+        cands_r = _one_word_candidates(right, one_word)
+        if not cands_l or not cands_r:
+            return None
     return _eq_dispatch_decide(node, op, left, right, cands_l, cands_r)
 
 
@@ -8575,10 +8697,10 @@ def _eq_dispatch_on_call_operand(node, op: str, left, right, by_name, hs,
             st = call_frame.get(id(expr))
             sides.append([] if st is None else [st])
         elif isinstance(expr, F.IdentExpr) and expr.name in hs:
-            sides.append(list(by_name.get(expr.name) or ()))
+            sides.append(_held_candidates(expr, by_name, one_word))
         elif isinstance(expr, F.IdentExpr) and one_word is not None \
                 and expr.name in one_word and expr.name not in hs:
-            sides.append(list(one_word.get(expr.name) or ()))
+            sides.append(_one_word_candidates(expr, one_word))
         else:
             return None
     cands_l, cands_r = sides
@@ -8688,7 +8810,7 @@ def _rewrite_eq_on_frame_receivers(functions, holders, hstruct, one_word=None,
     moved = 0
     functions_by_name = {fn.name: fn for fn in functions
                          if getattr(fn, "name", None)}
-    for fn in functions:
+    for fn in M.each_function(functions):
         hs = holders.get(_fn_key(fn)) or ()
         by_name = hstruct.get(_fn_key(fn)) or {}
         # NOT `one_word = (one_word or {}).get(...)`: rebinding the parameter
@@ -8879,7 +9001,7 @@ def _hoist_eq_chain_middle_calls(functions, structs_by_name: dict) -> int:
     functions_by_name = {fn.name: fn for fn in functions
                          if getattr(fn, "name", None)}
     count = [0]
-    for fn in functions:
+    for fn in M.each_function(functions):
         used = _fn_spelled_names(fn)
         counter = [0]
 
@@ -8968,7 +9090,7 @@ def _hoist_value_type_construction_operands(functions, structs_by_name: dict,
     structs_by_name = structs_by_name or {}
     value_names = set(value_types)
     count = [0]
-    for fn in functions:
+    for fn in M.each_function(functions):
         used = _fn_spelled_names(fn)
         counter = [0]
 
@@ -9508,7 +9630,7 @@ def check_frame_subscript_escapes(functions) -> None:
     as the other two: a refusal raised before the imports resolve is reported
     in place of the import diagnosis, which is the more useful of the two
     answers and the one that says whether the file is reachable at all."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         for who, name, spelled, where in (
                 getattr(fn, "_frame_subscript_escapes", ()) or ()):
             raise CodegenError(
@@ -9545,7 +9667,7 @@ def check_returned_frame_blob_writes(functions) -> None:
     the same pair the emitters' copy is sized from, so the block this refuses is
     the block that would otherwise have been written into.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         plan = getattr(fn, "_returned_frame", None)
         if plan is None:
             continue
@@ -9553,6 +9675,13 @@ def check_returned_frame_blob_writes(functions) -> None:
         for field, why in M.returned_frame_container_writes(fn, holder):
             raise CodegenError(M.returned_frame_blob_refusal(
                 fn.name, holder, field, why))
+
+
+def _writes_a_container(st, method) -> bool:
+    """Whether `method` is one that breaks `st`'s frame-field premise."""
+    alone = copy.copy(st)
+    alone.methods = [method]
+    return bool(M.struct_field_container_writes(alone))
 
 
 def check_frame_field_blob_premises(structs) -> None:
@@ -9605,9 +9734,17 @@ def check_frame_field_blob_premises(structs) -> None:
     for st in structs:
         if not M.struct_is_framed(st):
             continue
-        writes = M.struct_field_container_writes(st)
-        if writes:
-            raise CodegenError(M.frame_field_premise_refusal(st))
+        # A method this library is built without does not run.
+        compiled = [m for m in M.struct_methods(st) if not M.is_left_out(m)]
+        if len(compiled) != len(M.struct_methods(st)):
+            st = copy.copy(st)
+            st.methods = compiled
+        if M.struct_field_container_writes(st):
+            refusal = CodegenError(M.frame_field_premise_refusal(st))
+            refusal.definition = M.method_function_name(
+                st.name, next(m.name for m in compiled
+                              if _writes_a_container(st, m)))
+            raise refusal
 
 
 def check_decorators_spell_a_member_of_an_imported_module(
@@ -9814,7 +9951,7 @@ def _check_own_eq_dispatch(classes: dict, functions: list,
     own_names = set(own.values())
     functions_by_name = {fn.name: fn for fn in (functions or ())
                          if getattr(fn, "name", None)}
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         cands = getattr(fn, "_frame_candidates", None) or {}
         one_word = getattr(fn, "_one_word_candidates", None) or {}
         # NOT `if not cands and not one_word: continue`. A function whose only
@@ -10030,7 +10167,7 @@ def check_construction_shapes(functions, structs_by_name,
                if lib.get("source")}
     rets = M.CalleeReturnTable(functions, int_names=FT.TYPE_NAMES,
                                string_names=FT.STRING_TYPE_NAMES)
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         cands = getattr(fn, "_frame_candidates", None) or {}
         # `{name: DictExpr}` for THIS function's single-literal locals, built
         # only when a `**` spread is actually present — a spread through such a
@@ -10432,7 +10569,7 @@ def check_frame_return_shapes(functions) -> None:
     import diagnosis.  A returned frame that is unsound on one path is a real
     finding and a late one — the import is the more fundamental fact, and this
     one only matters if the imports resolve."""
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for message in (getattr(fn, "_frame_return_problems", ()) or ()):
             raise CodegenError(message)
 
@@ -10525,7 +10662,7 @@ def check_imported_frame_handoffs(functions, link_line) -> None:
     """
     by_name, by_module, forwarded = M.dylib_export_tables(
         dylib_export_lists(link_line))
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         for callee, position, structs, spelling in (
                 getattr(fn, "_imported_frame_handoffs", ()) or ()):
             entry = M.dylib_export_lookup(by_name, by_module, callee,
@@ -10647,7 +10784,7 @@ def check_imported_blob_stores(functions, link_line) -> None:
     returns_blob = {}
     for _round in range(_BLOB_PROPAGATION_ROUNDS):
         grew = False
-        for fn in fns:
+        for fn in M.each_function(fns):
             me = getattr(fn, "name", None)
             for node in M.iter_nodes(getattr(fn, "body", None) or []):
                 if isinstance(node, F.VarDecl):
@@ -10722,7 +10859,7 @@ def check_imported_blob_stores(functions, link_line) -> None:
             break
 
     # ── the stores, one finding each function.
-    for fn in fns:
+    for fn in M.each_function(fns):
         mine = blobs.get(getattr(fn, "name", None)) or {}
         if not mine:
             continue
@@ -10799,7 +10936,7 @@ def check_subscript_through_an_unclassified_import(functions, link_line) -> None
     by_name, by_module, forwarded = M.dylib_export_tables(
         dylib_export_lists(link_line))
     declarations = _external_declarations(link_line)
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         # `{name: (callee, module, pointee)}` for the UNTYPED bindings only —
         # an annotated binding is the reader having said what the name holds, and
         # asking again would refuse the repair this message recommends.
@@ -10932,7 +11069,7 @@ def substitute_none_into_an_imported_optional(functions, link_line,
     if not params_of and not returns_of:
         return 0
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
             if not isinstance(node, F.CallExpr):
                 continue
@@ -10970,7 +11107,7 @@ def _check_returned_frame_budget(functions, returns_frame, params_of) -> None:
     answer, and `model.returned_frame_convention_refusal` is the message for
     it.  Counted from the DECLARED parameter list rather than from a call site,
     because the callee is compiled once and every call site has to agree."""
-    for fn in functions or ():
+    for fn in M.each_function(functions or ()):
         if returns_frame.get(_fn_key(fn)) is None:
             continue
         names = params_of.get(_fn_key(fn)) or []
@@ -11314,7 +11451,7 @@ def _unique_functions_by_name(functions) -> dict:
     the defect this shape exists to prevent.
     """
     by_name, overloaded = {}, set()
-    for f in functions or ():
+    for f in M.each_function(functions or ()):
         name = getattr(f, "name", None)
         if not name:
             continue
@@ -11732,7 +11869,7 @@ def check_one_word_frame_receivers(functions) -> None:
     shape; `bugs/FORMAL_a_method_of_a_one_field_holder_reads_a_nested_frame_
     nothing_built.md` recorded the crash and this is the half of it that is
     decidable here."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         parked = getattr(fn, "_one_word_frame_receiver", None)
         if not parked:
             continue
@@ -11768,7 +11905,7 @@ def _collect_one_word_frame_receivers(functions, structs_by_name,
     `check_holder_agreements` asks for containers and this pass cannot.
     """
     owners = M.method_owner_names(structs_by_name.values())
-    for fn in functions:
+    for fn in M.each_function(functions):
         _park_one_word_frame_receivers(fn, owners, structs_by_name,
                                        returns_frame, one_field)
 
@@ -12950,7 +13087,7 @@ def _refuse_two_hidden_word_conventions(functions, writebacks: dict) -> None:
     its name while its subject changed: it is still about "a one-field mutator
     that returns more than a word".
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         if fn.name not in writebacks:
             continue
         if getattr(fn, "_returns_frame_struct", None) is not None:
@@ -13152,7 +13289,8 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                             getattr(fn, "name", None)))
                     if id(n) in store_targets:
                         return n
-                    return call_base
+                    return M.carry_notes(n, _field_word(
+                        call_base, st, path, structs_by_name))
                 else:
                     return n
             else:
@@ -13163,9 +13301,21 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             raise CodegenError(M.sole_field_call_refusal(
                 _member_chain(n), one_word[root].name, ".".join(sole), root,
                 getattr(fn, "name", None)))
-        return F.IdentExpr(name=root)
+        return M.carry_notes(n, _field_word(
+            F.IdentExpr(name=root), one_word[root], path, structs_by_name))
 
     M.rewrite_tree(body, visit)
+
+
+def _field_word(word, st, path: str, structs_by_name: dict):
+    """`word`, which holds a value of `st`, marked as standing for its field at
+    `path`: it is the same word, and what an operator on it means is the
+    field's type to say."""
+    for field in path.split("."):
+        st = M.one_word_field_struct(st, field, structs_by_name)[0] \
+            if st is not None else None
+    word.field_struct = st
+    return word
 
 
 def _is_sole_field_prefix(path: str, sole: tuple) -> bool:
@@ -13303,7 +13453,8 @@ def _bound_receiver_structs(fn, framed, functions=(), owner=None,
     return out
 
 
-def _rewrite_list_element_sole_field(node, elems: dict, chains: dict):
+def _rewrite_list_element_sole_field(node, elems: dict, chains: dict,
+                                     structs_by_name=None):
     """`bs[0].f` → `bs[0]` when `f` is that element struct's ONLY field.
 
     The same identity `_rewrite_self_fields` applies to a local, for the one
@@ -13340,7 +13491,8 @@ def _rewrite_list_element_sole_field(node, elems: dict, chains: dict):
     """
     if isinstance(node, list):
         for i, x in enumerate(node):
-            node[i] = _rewrite_list_element_sole_field(x, elems, chains)
+            node[i] = _rewrite_list_element_sole_field(
+                x, elems, chains, structs_by_name)
         return node
     if isinstance(node, F.MemberExpr) and isinstance(node.obj, F.SubscriptExpr):
         recv = node.obj
@@ -13348,11 +13500,12 @@ def _rewrite_list_element_sole_field(node, elems: dict, chains: dict):
         if isinstance(base, F.IdentExpr) and base.name in (elems or {}):
             sole = (chains or {}).get(base.name)
             if sole and _is_sole_field_prefix(node.member, sole):
-                return recv
+                return _field_word(recv, elems[base.name], node.member,
+                                   structs_by_name)
     for name in getattr(node, "__dataclass_fields__", {}):
         setattr(node, name,
                 _rewrite_list_element_sole_field(getattr(node, name), elems,
-                                                  chains))
+                                                 chains, structs_by_name))
     return node
 
 
@@ -13687,12 +13840,14 @@ def _constant_read_sites(fn, structs_by_name: dict, owner=None,
     # Both filters are supersets of what the rewrite can match — `iter_nodes`
     # descends into every dataclass field, and a constant is by definition a
     # declared name — which is the direction that cannot lose a site.
-    spelled, members = set(), set()
+    spelled, members, through = set(), set(), {}
     for node in M.iter_nodes(getattr(fn, "body", None) or []):
         if isinstance(node, F.IdentExpr):
             spelled.add(node.name)
         elif isinstance(node, F.MemberExpr):
             members.add(node.member)
+            if isinstance(node.obj, F.IdentExpr):
+                through.setdefault(node.obj.name, set()).add(node.member)
     for st in structs_by_name.values():
         if st.name in bound or st.name not in spelled:
             continue
@@ -13727,7 +13882,12 @@ def _constant_read_sites(fn, structs_by_name: dict, owner=None,
         # once per receiver spelling of the function's OWN struct, for every
         # function in the module, which is 2,948 full walks of `ARM64Codegen` on
         # `formal/arm64_codegen.py`.
-        if not M.class_constant_candidates(st) & members:
+        # A site is looked up by the path that reads it, so a holder that is one
+        # name needs only the members this body reads through that name.
+        read = members if "." in holder else through.get(holder, ())
+        names = (M.struct_comptime_aliases(st) if comptime_only
+                 else M.class_constant_candidates(st))
+        if not any(name in names for name in read):
             return
         for name, _default in M.struct_class_constants(st):
             kind = _constant_kind(st, name)
@@ -14716,7 +14876,7 @@ def _substitute_module_constants(functions: list) -> int:
     if not sites:
         return 0
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         local = _function_locals(fn)
         mine = {n: lit for n, lit in sites.items() if n not in local}
         if not mine:
@@ -14775,7 +14935,7 @@ def _publish_imported_constants(functions: list, symbols: dict,
     if sites:
         M.publish_module_symbols(merged)
         _substitute_module_constants(functions)
-    for fn in functions:
+    for fn in M.each_function(functions):
         _apply_imported_constant_sites(fn.body, tables,
                                        _function_locals(fn))
     return merged
@@ -15260,7 +15420,7 @@ def _lower_dialect_select(functions: list) -> int:
     two messages for a program this build cannot answer.
     """
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15386,7 +15546,7 @@ def _lower_builtin_extremum(functions: list, module_names) -> int:
     at_module = set(module_names or ())
     compiled = {f.name for f in functions}
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15617,7 +15777,7 @@ def _lower_dialect_arith(functions: list, structs_by_name: dict = None) -> int:
     fields = _unit_field_annotations(structs_by_name)
     struct_names = set(structs_by_name or {})
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15906,7 +16066,7 @@ def _lower_dialect_casts(functions: list, structs_by_name: dict = None) -> int:
     fields = _unit_field_annotations(structs_by_name)
     struct_names = set(structs_by_name or {})
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15954,7 +16114,7 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
     own; neither is this conversion, and both keep the refusal."""
     fields = _unit_field_annotations(structs_by_name)
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -15964,6 +16124,66 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
             count)
         done += count[0]
     return done
+
+
+def _comptime_construction(structs_by_name: dict, name: str, member: str,
+                           seen=()):
+    """The construction `S(<literals>)` that `comptime member = …` of the struct
+    `name` binds, or None.
+
+    `comptime READ = PrefetchRW(0)` has no literal to put at a read of it, but
+    its arguments have no free names, so constructing it there gives the value
+    the binding has. `Self` is the struct it is written in, and a binding that
+    names another one of these is followed to it."""
+    st = structs_by_name.get(name)
+    value = M.struct_comptime_aliases(st).get(member) if st is not None else None
+    ref = M.class_constant_reference(value)
+    if ref is not None and (name, member) not in seen:
+        return _comptime_construction(
+            structs_by_name, name if ref[0] == "Self" else ref[0], ref[1],
+            (*seen, (name, member)))
+    if not isinstance(value, F.CallExpr) or not isinstance(value.func, F.IdentExpr):
+        return None
+    made = name if value.func.name == "Self" else value.func.name
+    args = [*(value.args or []), *(v for _k, v in value.kwargs or [])]
+    if made not in structs_by_name or any(
+            M.literal_default_word(a)[0] == M.DEFAULT_OPAQUE for a in args):
+        return None
+    out = copy.deepcopy(value)
+    out.func.name = made
+    return out
+
+
+def _construct_comptime_values(functions: list, stmts: list,
+                               structs_by_name: dict) -> None:
+    """`S.NAME` and `Self.NAME` -> the construction `comptime NAME` binds.
+
+    Before the constructions are lowered, so this one is lowered as any other.
+    A read this leaves alone is `_rewrite_class_constants`' to answer or
+    refuse."""
+    owned = [(m, st) for st in stmts if isinstance(st, F.StructDef)
+             for m in M.struct_methods(st)]
+    owners = {id(m): st for m, st in owned}
+    for fn in M.each_function([*functions, *(m for m, _st in owned)]):
+        owner = owners.get(id(fn))
+        reads = {n.obj.name for n in M.iter_nodes(getattr(fn, "body", None))
+                 if isinstance(n, F.MemberExpr) and isinstance(n.obj, F.IdentExpr)
+                 and (n.obj.name in structs_by_name or n.obj.name == "Self")}
+        reads -= _names_bound_in(fn) if reads else set()
+        if not reads:
+            continue
+
+        def construction(node):
+            if not isinstance(node, F.MemberExpr) \
+                    or not isinstance(node.obj, F.IdentExpr) \
+                    or node.obj.name not in reads:
+                return None
+            name = node.obj.name
+            if name == "Self" and owner is not None:
+                name = owner.name
+            return _comptime_construction(structs_by_name, name, node.member)
+
+        _rewrite_dialect_in(fn.body, construction, [0])
 
 
 def _cast_constructor(func) -> str | None:
@@ -16148,7 +16368,7 @@ def _lower_dialect_allocations(functions: list) -> int:
     names the alignment three times and the size once, so the alignment has to
     be an expression with no effect; anything else keeps the refusal."""
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         body = getattr(fn, "body", None)
         if not isinstance(body, list):
             continue
@@ -16162,30 +16382,46 @@ def _lower_dialect_allocations(functions: list) -> int:
 
 
 def _refuse_withheld_originals(functions: list, structs_by_name: dict,
-                               link: tuple) -> None:
-    """Refuse a call that binds a template a library was built without.
+                               link: tuple, left_out: dict = None) -> None:
+    """Refuse a use of something a library was built without: a template's
+    original, or a definition that does not compile (`formal/uncompiled.py`).
 
     Before the passes that read a callee's contract off the link line, each of
     which would name some other thing about a callee that is in no manifest. A
     method is spelled as lifted here (`Box_show`); a member of an imported
     module is `check_module_symbols`' to recognise."""
     manifests, aliases = link or ((), {})
-    if not any(lib.get("withheld") for lib in manifests):
+    if not any(lib.get("withheld") or lib.get("uncompiled")
+               for lib in manifests):
         return
     own = {fn.name for fn in functions}
-    for fn in functions:
-        for call in M.iter_nodes(fn.body):
-            if not (isinstance(call, F.CallExpr)
-                    and isinstance(call.func, F.IdentExpr)) \
-                    or call.func.name in own:
-                continue
-            name = call.func.name
-            module, defined = (aliases or {}).get(name, (None, name))
-            why = M.withheld_original_refusal(defined, fn.name, manifests,
-                                              module)
-            if why and (module or any(name.startswith(f"{st}_")
-                                      for st in structs_by_name)):
-                raise CodegenError(why)
+    # An instantiation is called by the name this image and the library both
+    # mangle, which no import binds.
+    instances = {name for lib in manifests
+                 for name in lib.get("uncompiled_instances") or ()}
+    layouts = {}
+    for st in structs_by_name.values():
+        methods = {M.method_function_name(st.name, m.name)
+                   for m in M.struct_methods(st)} & own
+        if methods:
+            layouts.update(dict.fromkeys(methods, UC.field_type_names(st)))
+    together = UC.Together(left_out)
+    for fn in together.each(functions):
+        with together:
+            for name in sorted((UC.names_used(fn)
+                                | layouts.get(fn.name, set())) - own):
+                if M.callee_is_a_bound_value(fn, name):
+                    continue
+                module, defined = (aliases or {}).get(name, (None, name))
+                if defined in M.EXTERNAL_CALL_NAMES and re.sub(
+                        r"\W", "_", module or "").startswith("std_ffi"):
+                    continue        # the emitters lower it themselves, body or not
+                why = M.withheld_original_refusal(defined, fn.name, manifests,
+                                                  module)
+                if why and (module or name in instances
+                            or any(name.startswith(f"{st}_")
+                                   for st in structs_by_name)):
+                    raise CodegenError(why)
 
 
 def _declare_pointer_locals(functions: list, link: tuple) -> None:
@@ -16198,7 +16434,7 @@ def _declare_pointer_locals(functions: list, link: tuple) -> None:
     `model.pointer_pointee`). An unannotated `var` has its initializer's, which
     is what the called function declares, in this unit or in a library."""
     returned: dict = {}
-    for fn in functions:
+    for fn in M.each_function(functions):
         returned.setdefault(fn.name, set()).add(fn.return_type)
     manifests, aliases = link or ((), {})
     tables = M.dylib_export_tables(dylib_export_lists(manifests))
@@ -16223,7 +16459,7 @@ def _declare_pointer_locals(functions: list, link: tuple) -> None:
         return getattr(declarations.get((entry or {}).get("symbol")),
                        "return_type", None)
 
-    for fn in functions:
+    for fn in M.each_function(functions):
         names: dict = {}
         for name, ann, *_ in fn.params or ():
             names.setdefault(name, set()).add(ann)
@@ -16414,7 +16650,7 @@ def _fold_target_queries(functions: list) -> int:
     missing plugin into one that names an argument. Refusing a whole template
     is the honest answer, so the walk leaves it whole."""
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         count = [0]
         body = getattr(fn, "body", None)
         if isinstance(body, list):
@@ -16618,7 +16854,7 @@ def _collect_shadowed_global_reads(functions) -> None:
     globals_ = set(M.module_symbols())
     if not globals_:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         stmts = list(getattr(fn, "body", None) or ())
         if not stmts:
             continue
@@ -16682,7 +16918,7 @@ def check_shadowed_global_reads(functions) -> None:
     """Raise the read-before-assign and mutated-global findings
     `_collect_shadowed_global_reads` parked.  The sixth late check, at the entry
     points, for the reason the other five are."""
-    for fn in functions:
+    for fn in M.each_function(functions):
         mutated = getattr(fn, "_mutated_module_global", None)
         if mutated is not None:
             raise CodegenError(M.mutated_module_global_refusal(
@@ -16724,7 +16960,7 @@ def _materialize_entry_dunder_name(functions: list) -> int:
     sites = {"__name__": F.StringLiteral(value="__main__", line=0, col=0,
                                          is_bytes=False)}
     done = 0
-    for fn in functions:
+    for fn in M.each_function(functions):
         if getattr(fn, "name", None) != M.MODULE_BODY_NAME:
             continue
         stores = _assigned_names(fn.body)
@@ -16807,7 +17043,7 @@ def _export_rule_for(module: str, name: str, link_line):
     # The two readers answer one question, so they take the same sixth
     # answer (`model/module.py::export_rule_for` is the live one).
     try:
-        _parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
+        _parsed = F.parsed_source(text)
     except Exception:
         _parsed = []
     for _s in _parsed:
@@ -17166,10 +17402,10 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
     returned_blob_bytes = M.returned_container_blob_bytes(
         functions, [fn for fn in functions
                     if getattr(fn, "name", None) in returns_container])
-    for fn in functions:
+    for fn in M.each_function(functions):
         fn._image_returns_container_bytes = dict(returned_blob_bytes)
     unstored: list = []
-    for fn in functions:
+    for fn in M.each_function(functions):
         shape = M.function_param_shape(fn)
         dialect_ctx = _dialect_operand_types(fn, unit_fields, struct_names)
         placed = {n for n, _t in shape.fixed}
@@ -18972,14 +19208,14 @@ def _refuse_try_handlers(functions, fn) -> None:
     `iter_nodes` rather than the statement spine, so a `try` nested in an `if`, a
     loop or a `with` is found — which is where a real one lives, since a `try`
     at the top of a body is not what anyone writes."""
+    tries = [node for node in M.iter_nodes(fn.body)
+             if isinstance(node, F.TryStmt) and node.handlers]
     raisers = set()
-    for f in functions or ():
+    for f in M.each_function(functions or ()) if tries else ():
         name = getattr(f, "name", None)
         if name and _raises_somewhere(getattr(f, "body", None), set()):
             raisers.add(name)
-    for node in M.iter_nodes(fn.body):
-        if not isinstance(node, F.TryStmt) or not node.handlers:
-            continue
+    for node in tries:
         guarded = list(node.body or []) + list(node.else_body or [])
         if any(_raises_somewhere(st, raisers, nested_ok=False) for st in guarded):
             raise CodegenError(M.try_handler_refusal(fn.name, node,
@@ -19651,7 +19887,7 @@ def refuse_optional_reg_annotations(functions: list,
                 raise CodegenError(M.optional_reg_refusal(
                     ann, f"as the declared type of field "
                          f"`{getattr(st, 'name', '?')}.{name}`"))
-    for fn in functions:
+    for fn in M.each_function(functions):
         fname = getattr(fn, "name", None) or "<module body>"
         for param in (list(getattr(fn, "params", None) or [])):
             if not (isinstance(param, (tuple, list)) and len(param) > 1):
@@ -19701,7 +19937,7 @@ def apply_optional_none_representation(functions: list,
                         for name, fn in callee_defs.items()
                         for ann in [getattr(fn, "return_type", None)]
                         if M.optional_payload_annotation(ann) is not None}
-    for fn in functions:
+    for fn in M.each_function(functions):
         owner = method_owners.get(getattr(fn, "name", None))
         # `parent` is None for a TOP-LEVEL statement, because `fn.body` is a
         # list and `iter_nodes_with_parent` treats a list as transparent. That is
@@ -19727,6 +19963,8 @@ def apply_optional_none_representation(functions: list,
                 if isinstance(node.target, F.IdentExpr):
                     _record_optional_binding(fn, node.target.name, node.value,
                                              optional_returns)
+                if not M.is_none_expr(node.value):
+                    continue             # only a `None` needs the annotation
                 ann = _optional_target_annotation(node.target, fn, owner,
                                                   structs_by_name,
                                                   candidates) \
@@ -19816,11 +20054,16 @@ def refuse_none_comparisons(functions: list, structs_by_name: dict,
                   if getattr(sym, "none_valued", False)}
     none_consts = {(st.name, cname)
                    for st in (structs_by_name or {}).values()
+                   # The census below walks every method of the struct.
+                   if any(M.is_none_expr(value) for value in (
+                       *(getattr(f, "value", None)
+                         for f in M.struct_fields(st)),
+                       *(st.comptime_aliases or {}).values()))
                    for cname, default in M.struct_class_constants(st)
                    if M.is_none_expr(default)}
     if not none_names and not none_consts:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         # The alias census is PER FUNCTION, because `p = Plain(1)` is a fact
         # about one body: `p.b` is a read of the class's own value in the
         # function that wrote that `p` and not in any other.
@@ -19899,7 +20142,7 @@ def refuse_enum_member_comparisons(functions: list,
     """
     if not structs_by_name:
         return
-    for fn in functions:
+    for fn in M.each_function(functions):
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.BinaryOp) or node.op not in (
                     "==", "!=", "is", "is not"):
@@ -19949,7 +20192,7 @@ def refuse_member_reads_through_a_literal_base(functions: list) -> None:
     most ordinary method call there is, so a walk that could not tell a callee
     from a value would refuse the standard library's own idiom.
     """
-    for fn in functions:
+    for fn in M.each_function(functions):
         call_recv = _call_receivers(fn)
         # The `(t"...").strings` / `.interpolations` nodes that are the OBJECT of
         # a subscript (`(t"...").strings[0]`): the array field of a Template
@@ -20056,13 +20299,133 @@ def _publish_imported_raisers(source_path, stmts) -> None:
             continue
 
 
+def _place_in_template(fn, stmt, source_path: str):
+    """`file: template: line N: ` for a statement of a function that this file's
+    own template was instantiated to, whose line number is no line of the file;
+    None for any other."""
+    from formal import monomorph as MM            # lazy — pulls the middle tier
+    from formal.imports import module_source_text  # lazy — cycle
+    if fn.name not in MM._INSTANTIATED_FROM or not source_path:
+        return None
+    at = MM.template_line(fn.name, getattr(stmt, "line", 0),
+                          module_source_text(source_path))
+    return at and f"{os.path.basename(source_path)}: {at[0]}: line {at[1]}: "
+
+
+def _refuse_own_bodies(functions, source_path, also=lambda fn: None) -> None:
+    """Refuse what the bodies of `functions` say by themselves: no import, and
+    nothing another function or a lowering answers, could lift one of these.
+
+    `_prepare_functions` asks it of every unit, with `also` for what it asks of
+    each function in between. `_refuse_before_imports` asks the same before the
+    libraries a file imports are built."""
+    for fn in M.each_function(functions):
+        found = M.unemitted_handler_arm(fn)
+        if found is not None:
+            raise CodegenError(M.refuse_dropped_handler_arm(
+                fn, found, _place_in_template(fn, found[1], source_path)))
+        also(fn)
+    # A GENERATOR FUNCTION, refused here for the same three reasons as the
+    # handler arm above, and it is the sharpest instance of them. Both emitters
+    # lowered a `yield` to its value evaluated in place and dropped it, so the
+    # body ran to completion at the CALL: `printf("%d", gen())` printed `5`
+    # where CPython cannot print a number at all, and `for v in gen():` read
+    # that word as a container header and died on SIGSEGV with empty stdout on
+    # BOTH backends. Nothing upstream of an emitter could have caught it: the
+    # `yield` reached the emitter as an ordinary expression statement, and each
+    # emitter had its own "Generator lowered as a plain function" comment
+    # agreeing with the other about a lowering neither could honour.
+    #
+    # HERE, in the one pipeline both front ends go through, so the executable
+    # and dylib paths cannot answer differently about one source file and the
+    # sentence comes from `formal/model.py` (`generator_function_refusal`)
+    # rather than being written twice. Before `_flatten_closures`, so the
+    # `yield`'s own function is named by the spelling the reader wrote.
+    why_generator = M.generator_function_refusal(functions)
+    if why_generator is not None:
+        raise CodegenError(why_generator)
+    # A `nonlocal` that WRITES a captured cell, refused here for the same
+    # reason and with the same two-part shape as the two above. Both emitters
+    # now treat a `nonlocal` declaration as a NO-OP (`GlobalStmt`'s arm), so the
+    # only thing that used to refuse it anywhere was their shared
+    # `unsupported statement NonlocalStmt` arm, which named the AST node and
+    # nothing else — and the two spellings were the only thing that differed, so
+    # a reader was told which machine refused without being told what was
+    # refused.
+    #
+    # The capture ABI has no cell for this to write to, and that is the whole
+    # of it: `_flatten_closures` captures by VALUE and prepends the captured
+    # names as leading PARAMETERS, so the lifted function's copy of the name is a
+    # copy — writing it would change only the copy and the enclosing frame would
+    # still read its own, which is precisely the wrong answer the refusal
+    # prevents. A `nonlocal` that only READS is not refused: the read resolves to
+    # the by-value parameter, which is what `nonlocal_no_write`-shaped programs
+    # rely on, and the rows that pin both halves are in
+    # `test_formal_closures.py`
+    # (`a_read_only_nonlocal_builds_when_the_enclosing_frame_writes_the_cell`
+    # and `nonlocal_writes_to_a_captured_cell`).
+    why_nonlocal = M.nonlocal_write_refusal(functions)
+    if why_nonlocal is not None:
+        raise CodegenError(why_nonlocal)
+    # A `@decorator` on a `def`, asked HERE and for the same reasons. Measured on
+    # this tree before this check: the decorator is not APPLIED at all — both
+    # emitters ignore `FunctionDef.decorators` — so
+    #
+    #     def deco(f):
+    #         print("deco ran")
+    #         return other
+    #     @deco
+    #     def g(x): return x * 2
+    #     print(g(3))
+    #
+    # printed 6 and never printed "deco ran", where CPython answers 103 and
+    # prints it. That is a dropped STATEMENT with an observable effect — the
+    # failure class `refuse_dropped_handler_arm` exists for, and the one CLAUDE.md
+    # calls the failure every other check is structurally blind to.
+    #
+    # NARROW on purpose, and the measurement is what makes it safe: a name in
+    # `model.COMPILE_TIME_DECORATOR_NAMES` (`@inline`, `@always_inline`,
+    # `@staticmethod`, `@comptime`, the trait names, …) is a lowering HINT or a
+    # calling-convention selector that the Mojo front end consumes and no
+    # user-level function is called, so dropping it is not a wrong answer. A
+    # decorator that is neither of those two things is a CALLABLE the reader
+    # expects to run, and 202 of the 610 stdlib modules carry a decorated def —
+    # so the check is asked only where the decorated name is DEFINED IN THIS
+    # UNIT as a `def`, which is the case that is provably wrong here (the body is
+    # in the image and nothing calls it), and even that is narrowed again by
+    # `model._decorator_is_identity`, because `return f` is provably not a wrong
+    # answer. Measured over those 610 modules the population is ZERO, so this
+    # check removes wrong builds rather than builds. A decorator imported from
+    # elsewhere is not this check's business: its body is not in this image, so
+    # nothing here can say whether dropping it loses an effect.
+    why_deco = M.unapplied_decorator_refusal(functions)
+    if why_deco is not None:
+        raise CodegenError(why_deco)
+
+
+def _refuse_before_imports(stmts, source_path, library=False) -> None:
+    """Refuse the file at `source_path` for its own text, before a library it
+    imports is built: building them takes minutes for a file of `std`, and
+    `_prepare_functions` says the same afterwards.
+
+    Of a `library` only the module body is asked, which has to be there. A
+    function of it that refuses is left out (`formal/uncompiled.py`)."""
+    body = M.module_body(stmts, M.collect_module_symbols(stmts, source_path))
+    _refuse_unlowerable_module_body(body)
+    functions = _extract_functions(stmts, synthetic=False, body=body)
+    if library:
+        functions = functions[:1] if body else []
+    _refuse_own_bodies(functions, source_path)
+    M.at_no_function()
+
+
 def _prepare_functions(stmts: list, synthetic: bool = True,
                        extra_structs: list = None,
                        as_dylib: bool = False,
                        source_path: str = None,
                        extra_functions: dict = None,
                        extra_module_functions: dict = None,
-                       link: tuple = None) -> tuple:
+                       link: tuple = None, left_out: dict = None) -> tuple:
     """Turn a parsed module into the function list the codegen compiles.
 
     ONE pipeline for both entry points, and it is one pipeline for the module
@@ -20092,7 +20455,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     file.
 
     `link` is `(manifests, aliases)`: the libraries this unit's calls bind, in
-    link order, and `_linked_import_aliases` over them.
+    link order, and `_linked_import_aliases` over them. `left_out` is
+    `{name: why}` for the definitions this library is built without
+    (`formal/uncompiled.py`), whose statements are marked.
 
     Returns (functions, structs, symbols, slots) — the structs are passed to
     the codegen so a `S(...)` constructor and a `self.<field>` access can be
@@ -20136,6 +20501,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
+    if str(source_path or "").endswith(".py"):
+        TV.compose(stmts)
+        TV.order_sets(stmts)
     M.refuse_interpolated_literals(stmts)
     # A default EXPRESSION lives in a FunctionDef's `param_defaults` DICT, and
     # `iter_nodes` does not descend a dict's values (it recurses through
@@ -20161,6 +20529,32 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # where the statements are still the source's own: a module-level value is
     # folded or given a slot next, and nested functions, classes and call sites
     # are all in place for the one inference the rewrite is made from.
+    # An operation on a struct is its method's, and has to be that call first: a
+    # `/` between two objects is no division of numbers.
+    OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
+              extra_functions, extra_module_functions,
+              _compared_by_field(stmts, extra_structs), as_dylib)
+    MV.note_room(stmts)
+    whole = TD.Whole(stmts, source_path, as_dylib, extra_functions,
+                     _import_module_bindings(stmts), extra_module_functions,
+                     extra_structs)
+    TD.spell_defaults(whole)
+    TD.bring_texts_in(whole)
+    for _ in range(8):               # each may give the other something to do
+        spelled = SO.write(stmts, whole)
+        if spelled:
+            whole.again()
+        if not TV.write(stmts, whole) and not spelled:
+            break
+        M.give_way()
+    KB.note(stmts, whole)
+    KT.note(stmts, whole)
+    PK.note(stmts, whole)
+    PK.note_variables(stmts, whole)
+    TI.note(stmts, whole)
+    DW.note(stmts, whole)
+    if LM.write(stmts, whole):
+        M.give_way()
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)
@@ -20302,12 +20696,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         _own = _own_module_identity(source_path)
         if _own:
             M.publish_module_raisers(_own, raise_graph.raising)
-    for fn in functions:
-
-        found = M.unemitted_handler_arm(fn)
-        if found is not None:
-            raise CodegenError(M.refuse_dropped_handler_arm(fn, found))
-        # And the OTHER half of the same missing edge, asked in the same loop
+    def refuse_uncatchable(fn):
+        # The OTHER half of the same missing edge, asked in the same loop
         # because it is the same fact seen from the raise site: an arm whose
         # body is `pass` loses nothing by being dropped, but a `raise` that was
         # supposed to REACH it ends the process instead, so every statement
@@ -20322,82 +20712,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         uncaught = M.uncatchable_raise(fn, raise_graph)
         if uncaught is not None:
             raise CodegenError(M.refuse_uncatchable_raise(uncaught))
-    # A GENERATOR FUNCTION, refused here for the same three reasons as the
-    # handler arm above, and it is the sharpest instance of them. Both emitters
-    # lowered a `yield` to its value evaluated in place and dropped it, so the
-    # body ran to completion at the CALL: `printf("%d", gen())` printed `5`
-    # where CPython cannot print a number at all, and `for v in gen():` read
-    # that word as a container header and died on SIGSEGV with empty stdout on
-    # BOTH backends. Nothing upstream of an emitter could have caught it: the
-    # `yield` reached the emitter as an ordinary expression statement, and each
-    # emitter had its own "Generator lowered as a plain function" comment
-    # agreeing with the other about a lowering neither could honour.
-    #
-    # HERE, in the one pipeline both front ends go through, so the executable
-    # and dylib paths cannot answer differently about one source file and the
-    # sentence comes from `formal/model.py` (`generator_function_refusal`)
-    # rather than being written twice. Before `_flatten_closures`, so the
-    # `yield`'s own function is named by the spelling the reader wrote.
-    why_generator = M.generator_function_refusal(functions)
-    if why_generator is not None:
-        raise CodegenError(why_generator)
-    # A `nonlocal` that WRITES a captured cell, refused here for the same
-    # reason and with the same two-part shape as the two above. Both emitters
-    # now treat a `nonlocal` declaration as a NO-OP (`GlobalStmt`'s arm), so the
-    # only thing that used to refuse it anywhere was their shared
-    # `unsupported statement NonlocalStmt` arm, which named the AST node and
-    # nothing else — and the two spellings were the only thing that differed, so
-    # a reader was told which machine refused without being told what was
-    # refused.
-    #
-    # The capture ABI has no cell for this to write to, and that is the whole
-    # of it: `_flatten_closures` captures by VALUE and prepends the captured
-    # names as leading PARAMETERS, so the lifted function's copy of the name is a
-    # copy — writing it would change only the copy and the enclosing frame would
-    # still read its own, which is precisely the wrong answer the refusal
-    # prevents. A `nonlocal` that only READS is not refused: the read resolves to
-    # the by-value parameter, which is what `nonlocal_no_write`-shaped programs
-    # rely on, and the rows that pin both halves are in
-    # `test_formal_closures.py`
-    # (`a_read_only_nonlocal_builds_when_the_enclosing_frame_writes_the_cell`
-    # and `nonlocal_writes_to_a_captured_cell`).
-    why_nonlocal = M.nonlocal_write_refusal(functions)
-    if why_nonlocal is not None:
-        raise CodegenError(why_nonlocal)
-    # A `@decorator` on a `def`, asked HERE and for the same reasons. Measured on
-    # this tree before this check: the decorator is not APPLIED at all — both
-    # emitters ignore `FunctionDef.decorators` — so
-    #
-    #     def deco(f):
-    #         print("deco ran")
-    #         return other
-    #     @deco
-    #     def g(x): return x * 2
-    #     print(g(3))
-    #
-    # printed 6 and never printed "deco ran", where CPython answers 103 and
-    # prints it. That is a dropped STATEMENT with an observable effect — the
-    # failure class `refuse_dropped_handler_arm` exists for, and the one CLAUDE.md
-    # calls the failure every other check is structurally blind to.
-    #
-    # NARROW on purpose, and the measurement is what makes it safe: a name in
-    # `model.COMPILE_TIME_DECORATOR_NAMES` (`@inline`, `@always_inline`,
-    # `@staticmethod`, `@comptime`, the trait names, …) is a lowering HINT or a
-    # calling-convention selector that the Mojo front end consumes and no
-    # user-level function is called, so dropping it is not a wrong answer. A
-    # decorator that is neither of those two things is a CALLABLE the reader
-    # expects to run, and 202 of the 610 stdlib modules carry a decorated def —
-    # so the check is asked only where the decorated name is DEFINED IN THIS
-    # UNIT as a `def`, which is the case that is provably wrong here (the body is
-    # in the image and nothing calls it), and even that is narrowed again by
-    # `model._decorator_is_identity`, because `return f` is provably not a wrong
-    # answer. Measured over those 610 modules the population is ZERO, so this
-    # check removes wrong builds rather than builds. A decorator imported from
-    # elsewhere is not this check's business: its body is not in this image, so
-    # nothing here can say whether dropping it loses an effect.
-    why_deco = M.unapplied_decorator_refusal(functions)
-    if why_deco is not None:
-        raise CodegenError(why_deco)
+
+    _refuse_own_bodies(functions, source_path, refuse_uncatchable)
     # A call to a CPython BUILTIN this path does not lower, asked HERE and for
     # the same reason as the three above: one pipeline both front ends go
     # through, so the executable and dylib paths cannot answer differently, and
@@ -20434,9 +20750,18 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # module-level `def max` is a function this unit compiles, and the rewrite
     # and the refusal have to agree about which programs spell their own `max`.
     _lower_builtin_extremum(functions, symbols)
-    why_builtin = M.not_lowered_builtin_refusal(functions, symbols)
-    if why_builtin is not None:
-        raise CodegenError(why_builtin)
+    defined = {*(symbols or ()), *(fn.name for fn in functions)}
+
+    def refuse_builtins(functions):
+        for fn in M.each_function(functions):
+            why = M.not_lowered_builtin_refusal([fn], defined)
+            if why is not None:
+                raise CodegenError(why)
+
+    if left_out is None:
+        refuse_builtins(functions)
+    else:
+        UC.refusing_together(refuse_builtins, functions)
     # NAMED for what it holds, because the two tables in this function have the
     # same SUBJECTS and incompatible SHAPES and were interchanged once already
     # (`FORMAL_frame_receivers_is_handed_the_method_name_table`):
@@ -20463,9 +20788,10 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # An imported declaration is one memoised parse shared by every
             # build in the process, and `OC.lower` rewrites constructors.
             if not any(st is s for s in stmts) and OC.struct_mentions_cell(st):
-                st = copy.deepcopy(st)
+                st = M.copy_nodes(st)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
+    _construct_comptime_values(functions, stmts, structs_by_name)
     # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
     # which both emitters have. Here, while a field read still names its field
     # (a one-field struct's is erased to the receiver below), and before the
@@ -20710,12 +21036,15 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # `attach_field_evidence` puts the evidence on the struct. The framed HALF
     # is `framed`'s key set read off the table above, which is what it was: a
     # third derivation of the same predicate over the same structs.
-    M.attach_placed_frame_callees(
-        [st for st in structs if id(st) in own],
-        set(framed)
-        | {child.name for st in structs_by_name.values()
-           for _f, _s, child in M.struct_nested_frame_fields(
-               st, structs_by_name)})
+    # A unit with no struct of its own (each instantiated function of a library)
+    # has nothing to attach it to.
+    if own:
+        M.attach_placed_frame_callees(
+            [st for st in structs if id(st) in own],
+            set(framed)
+            | {child.name for st in structs_by_name.values()
+               for _f, _s, child in M.struct_nested_frame_fields(
+                   st, structs_by_name)})
     # …and the same premise's other half: a call to a function of THIS module
     # whose declaration says it returns a plain word cannot hand back a blob,
     # so a method may store one in a frame field. Attached to this unit's own
@@ -20858,201 +21187,204 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # here.
     for _n, _f in (extra_functions or {}).items():
         _functions_by_name.setdefault(_n, _f)
-    for fn in functions:
-        # A `match` is lowered to compares and branches HERE, before anything
-        # else in this loop reads the body, and for the same reason the `with`
-        # below is: this pass REPLACES a statement with others, so everything
-        # after it would otherwise be reading the wrong tree. It is FIRST of the
-        # two because of what the checks after the loop do with an unlowered
-        # `MatchStmt` — `check_module_symbols` walks an arm's patterns as
-        # ordinary expression reads, which is how `case _:` reached the build as
-        # "'_' has no home" and `case other:` (a capture) reached it as the same
-        # sentence about a name the author never read. See
-        # `_rewrite_match_statements`.
-        _rewrite_match_statements(fn, symbols)
-        # A `with` is CPython's context-manager PROTOCOL, and this path used to
-        # lower its first line and drop the two calls that ARE it — the emitters
-        # said so in their own docstrings, which is how `with
-        # tempfile.TemporaryDirectory() as d:` built, ran, printed the right
-        # answers and left the directory on disk, and how `with closing(7) as
-        # v:` printed `v=7` where CPython raises AttributeError.  Both are a
-        # wrong-but-exit-0 artifact with nothing on the link line to catch it.
-        #
-        # FIRST in the loop, for two reasons that are about what the rewrite
-        # emits.  It REPLACES a statement with four, and everything below reads
-        # this body as the source's shape: `_collect_one_field_receiver_rebinds`
-        # would otherwise see the `with`'s own statements (fine) while
-        # `_rewrite_method_calls` would see the context construction and decide
-        # a holder from a statement the source did not write.  And the lowered
-        # form is a `try`/`finally`, which the handler-arm refusal above has
-        # already cleared for this module: a `with` that lowered to a `try` with
-        # a handler would be refused for the wrong reason.
-        #
-        # The thunk is `own_scope=True`'s table, asked only if this function has
-        # a `with` in it — which is what `mgr = Ctx()` then `with mgr as v:`
-        # needs to enter the RIGHT struct, and what a binding made inside a
-        # nested `def` must not be able to answer for.  `st` is read here
-        # rather than at its own line below because a method's receiver is the
-        # owner this table carries; it is a dict lookup, and hoisting it is
-        # cheaper than two of them.  `fn=fn, st=st` on the lambda because it is
-        # called inside this iteration and does not need the guard — but a
-        # closure over a loop variable that outlives the iteration is the kind
-        # of thing a reader has to go looking for, and binding it costs
-        # nothing.
-        st = method_owners.get(fn.name)
-        with_alias_structs = {}
-        _rewrite_with_statements(
-            fn, structs_by_name,
-            lambda fn=fn, st=st: _bound_receiver_structs(
-                fn, framed, _image_function_names, st, one_field,
-                own_scope=True),
-            functions=_functions_by_name, owner=st,
-            alias_structs=with_alias_structs)
-        # A one-field struct's mutator that rebinds its receiver to a name of its
-        # own type. Asked HERE, at the top of the loop, because
-        # `_rewrite_self_fields` below collapses `recv.<sole field>` onto `recv`
-        # and after that a field store and a rebinding are the same text — the
-        # shape is unanswerable anywhere later in the pipeline. `_image_function_
-        # names` is the construction-vs-function dispatch `_returned_frame_
-        # construction` asks about, and it is already computed above this loop.
-        if as_dylib and method_owners.get(fn.name) is not None:
-            _store_through_sole_frame_field(fn, method_owners[fn.name],
-                                            structs_by_name, one_field)
-        _collect_one_field_receiver_rebinds(fn, method_owners.get(fn.name),
-                                            structs_by_name, one_field,
-                                            _image_function_names)
-        # …and its sibling: a one-field method that stores its own field through
-        # a receiver no write-back will hand back, so the store is computed and
-        # dropped. Asked at the same point for the same reason — after
-        # `_rewrite_self_fields` the store and a rebinding are the same text.
-        _collect_one_field_dropped_stores(fn, method_owners.get(fn.name),
-                                          structs_by_name, one_field)
-        # …and the OWNING STRUCT, published on every method so
-        # `model.declared_receiver_writeback` can ask the one-field question of a
-        # declaration without a `method_owners` table in hand. That is what lets
-        # the emitters read a by-reference receiver off a callee they did not
-        # compile, from `formal/imports.py`'s `external_declarations`, with the
-        # same rule — one attribute, two readers, no second derivation.
-        if method_owners.get(fn.name) is not None:
-            fn._owner_struct = method_owners[fn.name]
-        if fn.name in writebacks:
-            _take_the_receiver_by_reference(fn, writebacks[fn.name])
-        # The two tables the receiver-position rewrites read, built HERE and
-        # before both of them rather than beside their old callers, because a
-        # rewrite whose evidence is computed after it has run is a rewrite that
-        # sees nothing. `one_word` is what `_rewrite_self_fields` and
-        # `_lift_one_word_field_method` have always read — and it is handed the
-        # table, not a chain derived from it, because the rewrite needs the
-        # struct too; `elems` is the same question about a LIST rather than a
-        # single word, and it is what makes a SUBSCRIPT receiver liftable
-        # (`model.list_element_structs`). One walk of the bindings each, neither
-        # recomputed by a consumer.
-        #
-        # `st` is the value the `with` rewrite above already read.  The second
-        # read is left in rather than tidied away so this comment stays attached
-        # to the derivation it explains; a dict lookup is not worth a reader
-        # having to wonder whether the two could differ.
-        st = method_owners.get(fn.name)
-        # A method's `self` IS the field; a local initialised from a one-word
-        # constructor holds that struct's sole field directly.  The table holds
-        # the STRUCT and the rewrite derives the chain from it, because the
-        # rewrite needs the struct too — to name it in the refusal a call
-        # through one of those fields gets — and the chain is one line away
-        # either way.  One recognition of "this name is a one-word word", read
-        # once.
-        one_word = _one_word_field_map(fn, structs_by_name, st, one_field,
-                                       _functions_by_name,
-                                       extra_module_functions)
-        if st is not None and M.one_field_answer(st, one_field):
-            one_word["self"] = st
-        elems = M.list_element_structs(fn, structs_by_name, structs_by_name,
-                                       st)
-        elem_chains = {name: _one_word_sole_field_chain(one, structs_by_name,
-                                                        one_field)
-                       for name, one in elems.items()}
-        _rewrite_method_calls(fn.body, dispatch_owners, wide, receiverless,
-                              fn.name,
-                              _this_unit_modules,
-                              structs_by_name,
-                              elems,
-                              fn, st, _functions_by_name, one_word,
-                              alias_structs=getattr(fn, "_with_alias_structs",
-                                                    None))
-        # A class-level CONSTANT read through a RECEIVER is the same read, and
-        # goes before `_rewrite_self_fields` for the reason the comment above
-        # gives. Everything else about it is `_rewrite_class_constants`.
-        _rewrite_class_constants(fn, structs_by_name,
-                                 method_owners.get(fn.name),
-                                 _method_receiver_bases(fn), enum_structs)
-        # A method call THROUGH a one-word field, lifted while the field's
-        # DECLARED type can still be read — the identity below is about the same
-        # storage but it keeps the method name and loses the struct, and a
-        # method name without its struct is a call to the wrong function
-        # (`_rewrite_one_word_field_method_calls` has the three refusals and the
-        # measurement; `std/builtin/builtin_slice.mojo`'s `StridedSlice` is the
-        # source of the shape).
-        #
-        # `bound` is the same lift asked of a BARE receiver whose binding names
-        # the owner, which is the one case `one_word` cannot answer because the
-        # struct is a frame rather than a one-word word. Dispatch here is by NAME
-        # and `_method_owners` pops every ambiguous name precisely so
-        # `_rewrite_method_calls` cannot pick one — but every lowering decision
-        # on this path is made from the BINDING of a base rather than from its
-        # type (`model`'s own rule for a field), and `var o = Outer2()` names
-        # the owner of `o.get()` as plainly as the source spells it.
-        #
-        # …and a `with` ALIAS is a binding of exactly that shape, with one
-        # difference the source's own `__enter__` annotation settles
-        # (`with_alias_structs`, filled by the rewrite above): `with M() as v:`
-        # binds `v` to `M.__enter__`'s result, and when that result's type is
-        # declared the alias's struct is known even though its VarDecl carries no
-        # annotation of its own. A name the source ALSO binds from a construction
-        # (or as a one-word value) keeps that binding: two layouts under one name
-        # is the ambiguity `_bound_receiver_structs` already drops rather than
-        # picks, and the alias is one more binding rather than a better one.
-        _bound = _bound_receiver_structs(fn, framed, _image_function_names, st,
-                                         one_field, unit_structs=unit_structs)
-        for _aname, _ast in with_alias_structs.items():
-            if _aname in _bound or _aname in one_word:
-                continue
-            _bound[_aname] = _ast
-        _rewrite_one_word_field_method_calls(
-            fn.body, one_word, structs_by_name, receiverless,
-            _bound,
-            one_field)
-        # `mapping` is derived inside `_rewrite_self_fields` now, because the
-        # rewrite is handed the table it derives the chain from — it needs the
-        # struct as well as the chain, for the refusal a call through one of
-        # those fields gets. So neither the chain nor the table is built twice.
-        _rewrite_self_fields(fn, one_word, structs_by_name, one_field,
-                             _functions_by_name, extra_module_functions)
-        # …and the same identity through a SUBSCRIPT receiver. After the lift
-        # above, so a method call has already become `Box_get(bs[0], …)` and only
-        # field reads and writes are left; after `_rewrite_self_fields`, so both
-        # rewrites have read the one table.
-        if elems:
-            _rewrite_list_element_sole_field(fn.body, elems, elem_chains)
-        # A class-level CONSTANT is not part of any value, so it is not
-        # lowered as a field: it is materialized where it is read. Without
-        # this a struct of nothing but constants — which the width rule now
-        # correctly calls one word, or zero — reads its own table as the zero
-        # an unwritten slot gives, and a program that builds and runs returns
-        # a number nobody wrote. The receiver spelling was already handled
-        # above, where the one-word mapping could not yet have eaten it; this
-        # pass sees what is left, which is the class name and a local built
-        # from a constructor.
-        _rewrite_class_constants(fn, structs_by_name,
-                                 method_owners.get(fn.name),
-                                 None, enum_structs)
-        # …and the CALLER half of the one-field mutator hand-off, after
-        # `_rewrite_self_fields` so the receiver is the same word the callee is
-        # handed (`c._value` is `c` by now, and it is `c` in the argument too).
-        # Before it would plan a site through a spelling the emitter has already
-        # rewritten, which is a call to a name nothing binds. Unlike the rewrite
-        # it replaces it is NOT a rewrite, so nothing is left behind for a later
-        # pass to find.
-        if writebacks:
-            _plan_receiver_call_sites(fn, writebacks)
+    together = UC.Together(left_out)
+    for fn in together.each(functions):
+        with together:
+            # A `match` is lowered to compares and branches HERE, before anything
+            # else in this loop reads the body, and for the same reason the `with`
+            # below is: this pass REPLACES a statement with others, so everything
+            # after it would otherwise be reading the wrong tree. It is FIRST of the
+            # two because of what the checks after the loop do with an unlowered
+            # `MatchStmt` — `check_module_symbols` walks an arm's patterns as
+            # ordinary expression reads, which is how `case _:` reached the build as
+            # "'_' has no home" and `case other:` (a capture) reached it as the same
+            # sentence about a name the author never read. See
+            # `_rewrite_match_statements`.
+            _rewrite_match_statements(fn, symbols)
+            # A `with` is CPython's context-manager PROTOCOL, and this path used to
+            # lower its first line and drop the two calls that ARE it — the emitters
+            # said so in their own docstrings, which is how `with
+            # tempfile.TemporaryDirectory() as d:` built, ran, printed the right
+            # answers and left the directory on disk, and how `with closing(7) as
+            # v:` printed `v=7` where CPython raises AttributeError.  Both are a
+            # wrong-but-exit-0 artifact with nothing on the link line to catch it.
+            #
+            # FIRST in the loop, for two reasons that are about what the rewrite
+            # emits.  It REPLACES a statement with four, and everything below reads
+            # this body as the source's shape: `_collect_one_field_receiver_rebinds`
+            # would otherwise see the `with`'s own statements (fine) while
+            # `_rewrite_method_calls` would see the context construction and decide
+            # a holder from a statement the source did not write.  And the lowered
+            # form is a `try`/`finally`, which the handler-arm refusal above has
+            # already cleared for this module: a `with` that lowered to a `try` with
+            # a handler would be refused for the wrong reason.
+            #
+            # The thunk is `own_scope=True`'s table, asked only if this function has
+            # a `with` in it — which is what `mgr = Ctx()` then `with mgr as v:`
+            # needs to enter the RIGHT struct, and what a binding made inside a
+            # nested `def` must not be able to answer for.  `st` is read here
+            # rather than at its own line below because a method's receiver is the
+            # owner this table carries; it is a dict lookup, and hoisting it is
+            # cheaper than two of them.  `fn=fn, st=st` on the lambda because it is
+            # called inside this iteration and does not need the guard — but a
+            # closure over a loop variable that outlives the iteration is the kind
+            # of thing a reader has to go looking for, and binding it costs
+            # nothing.
+            st = method_owners.get(fn.name)
+            with_alias_structs = {}
+            _rewrite_with_statements(
+                fn, structs_by_name,
+                lambda fn=fn, st=st: _bound_receiver_structs(
+                    fn, framed, _image_function_names, st, one_field,
+                    own_scope=True),
+                functions=_functions_by_name, owner=st,
+                alias_structs=with_alias_structs)
+            # A one-field struct's mutator that rebinds its receiver to a name of its
+            # own type. Asked HERE, at the top of the loop, because
+            # `_rewrite_self_fields` below collapses `recv.<sole field>` onto `recv`
+            # and after that a field store and a rebinding are the same text — the
+            # shape is unanswerable anywhere later in the pipeline. `_image_function_
+            # names` is the construction-vs-function dispatch `_returned_frame_
+            # construction` asks about, and it is already computed above this loop.
+            if as_dylib and method_owners.get(fn.name) is not None:
+                _store_through_sole_frame_field(fn, method_owners[fn.name],
+                                                structs_by_name, one_field)
+            _collect_one_field_receiver_rebinds(fn, method_owners.get(fn.name),
+                                                structs_by_name, one_field,
+                                                _image_function_names)
+            # …and its sibling: a one-field method that stores its own field through
+            # a receiver no write-back will hand back, so the store is computed and
+            # dropped. Asked at the same point for the same reason — after
+            # `_rewrite_self_fields` the store and a rebinding are the same text.
+            _collect_one_field_dropped_stores(fn, method_owners.get(fn.name),
+                                              structs_by_name, one_field)
+            # …and the OWNING STRUCT, published on every method so
+            # `model.declared_receiver_writeback` can ask the one-field question of a
+            # declaration without a `method_owners` table in hand. That is what lets
+            # the emitters read a by-reference receiver off a callee they did not
+            # compile, from `formal/imports.py`'s `external_declarations`, with the
+            # same rule — one attribute, two readers, no second derivation.
+            if method_owners.get(fn.name) is not None:
+                fn._owner_struct = method_owners[fn.name]
+            if fn.name in writebacks:
+                _take_the_receiver_by_reference(fn, writebacks[fn.name])
+            # The two tables the receiver-position rewrites read, built HERE and
+            # before both of them rather than beside their old callers, because a
+            # rewrite whose evidence is computed after it has run is a rewrite that
+            # sees nothing. `one_word` is what `_rewrite_self_fields` and
+            # `_lift_one_word_field_method` have always read — and it is handed the
+            # table, not a chain derived from it, because the rewrite needs the
+            # struct too; `elems` is the same question about a LIST rather than a
+            # single word, and it is what makes a SUBSCRIPT receiver liftable
+            # (`model.list_element_structs`). One walk of the bindings each, neither
+            # recomputed by a consumer.
+            #
+            # `st` is the value the `with` rewrite above already read.  The second
+            # read is left in rather than tidied away so this comment stays attached
+            # to the derivation it explains; a dict lookup is not worth a reader
+            # having to wonder whether the two could differ.
+            st = method_owners.get(fn.name)
+            # A method's `self` IS the field; a local initialised from a one-word
+            # constructor holds that struct's sole field directly.  The table holds
+            # the STRUCT and the rewrite derives the chain from it, because the
+            # rewrite needs the struct too — to name it in the refusal a call
+            # through one of those fields gets — and the chain is one line away
+            # either way.  One recognition of "this name is a one-word word", read
+            # once.
+            one_word = _one_word_field_map(fn, structs_by_name, st, one_field,
+                                           _functions_by_name,
+                                           extra_module_functions)
+            if st is not None and M.one_field_answer(st, one_field):
+                one_word["self"] = st
+            elems = M.list_element_structs(fn, structs_by_name, structs_by_name,
+                                           st)
+            elem_chains = {name: _one_word_sole_field_chain(one, structs_by_name,
+                                                            one_field)
+                           for name, one in elems.items()}
+            _rewrite_method_calls(fn.body, dispatch_owners, wide, receiverless,
+                                  fn.name,
+                                  _this_unit_modules,
+                                  structs_by_name,
+                                  elems,
+                                  fn, st, _functions_by_name, one_word,
+                                  alias_structs=getattr(fn, "_with_alias_structs",
+                                                        None))
+            # A class-level CONSTANT read through a RECEIVER is the same read, and
+            # goes before `_rewrite_self_fields` for the reason the comment above
+            # gives. Everything else about it is `_rewrite_class_constants`.
+            _rewrite_class_constants(fn, structs_by_name,
+                                     method_owners.get(fn.name),
+                                     _method_receiver_bases(fn), enum_structs)
+            # A method call THROUGH a one-word field, lifted while the field's
+            # DECLARED type can still be read — the identity below is about the same
+            # storage but it keeps the method name and loses the struct, and a
+            # method name without its struct is a call to the wrong function
+            # (`_rewrite_one_word_field_method_calls` has the three refusals and the
+            # measurement; `std/builtin/builtin_slice.mojo`'s `StridedSlice` is the
+            # source of the shape).
+            #
+            # `bound` is the same lift asked of a BARE receiver whose binding names
+            # the owner, which is the one case `one_word` cannot answer because the
+            # struct is a frame rather than a one-word word. Dispatch here is by NAME
+            # and `_method_owners` pops every ambiguous name precisely so
+            # `_rewrite_method_calls` cannot pick one — but every lowering decision
+            # on this path is made from the BINDING of a base rather than from its
+            # type (`model`'s own rule for a field), and `var o = Outer2()` names
+            # the owner of `o.get()` as plainly as the source spells it.
+            #
+            # …and a `with` ALIAS is a binding of exactly that shape, with one
+            # difference the source's own `__enter__` annotation settles
+            # (`with_alias_structs`, filled by the rewrite above): `with M() as v:`
+            # binds `v` to `M.__enter__`'s result, and when that result's type is
+            # declared the alias's struct is known even though its VarDecl carries no
+            # annotation of its own. A name the source ALSO binds from a construction
+            # (or as a one-word value) keeps that binding: two layouts under one name
+            # is the ambiguity `_bound_receiver_structs` already drops rather than
+            # picks, and the alias is one more binding rather than a better one.
+            _bound = _bound_receiver_structs(fn, framed, _image_function_names, st,
+                                             one_field, unit_structs=unit_structs)
+            for _aname, _ast in with_alias_structs.items():
+                if _aname in _bound or _aname in one_word:
+                    continue
+                _bound[_aname] = _ast
+            _rewrite_one_word_field_method_calls(
+                fn.body, one_word, structs_by_name, receiverless,
+                _bound,
+                one_field)
+            # `mapping` is derived inside `_rewrite_self_fields` now, because the
+            # rewrite is handed the table it derives the chain from — it needs the
+            # struct as well as the chain, for the refusal a call through one of
+            # those fields gets. So neither the chain nor the table is built twice.
+            _rewrite_self_fields(fn, one_word, structs_by_name, one_field,
+                                 _functions_by_name, extra_module_functions)
+            # …and the same identity through a SUBSCRIPT receiver. After the lift
+            # above, so a method call has already become `Box_get(bs[0], …)` and only
+            # field reads and writes are left; after `_rewrite_self_fields`, so both
+            # rewrites have read the one table.
+            if elems:
+                _rewrite_list_element_sole_field(
+                    fn.body, elems, elem_chains, structs_by_name)
+            # A class-level CONSTANT is not part of any value, so it is not
+            # lowered as a field: it is materialized where it is read. Without
+            # this a struct of nothing but constants — which the width rule now
+            # correctly calls one word, or zero — reads its own table as the zero
+            # an unwritten slot gives, and a program that builds and runs returns
+            # a number nobody wrote. The receiver spelling was already handled
+            # above, where the one-word mapping could not yet have eaten it; this
+            # pass sees what is left, which is the class name and a local built
+            # from a constructor.
+            _rewrite_class_constants(fn, structs_by_name,
+                                     method_owners.get(fn.name),
+                                     None, enum_structs)
+            # …and the CALLER half of the one-field mutator hand-off, after
+            # `_rewrite_self_fields` so the receiver is the same word the callee is
+            # handed (`c._value` is `c` by now, and it is `c` in the argument too).
+            # Before it would plan a site through a spelling the emitter has already
+            # rewritten, which is a call to a name nothing binds. Unlike the rewrite
+            # it replaces it is NOT a rewrite, so nothing is left behind for a later
+            # pass to find.
+            if writebacks:
+                _plan_receiver_call_sites(fn, writebacks)
     # A member read through a LITERAL, refused here for the same reason
     # `refuse_none_comparisons` is refused above — one of the two answers to the
     # same source was the word 0, and 0 is a plausible-looking number that is not
@@ -21237,7 +21569,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _lower_dialect_casts(functions, structs_by_name)
     _lower_dialect_allocations(functions)
     _declare_pointer_locals(functions, link)
-    _refuse_withheld_originals(functions, structs_by_name, link)
+    _refuse_withheld_originals(functions, structs_by_name, link, left_out)
+    UC.refuse_uses(functions, left_out, structs_by_name)
     # LAST, on the FINAL function list: which local names hold a frame
     # address is a property of the code that survives every rewrite above, and
     # a lifted lambda or a flattened closure is a function with its own locals
@@ -21309,7 +21642,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      star_imported_modules(stmts), enum_structs, one_field,
                      extra_functions=extra_functions,
                      extra_module_functions=extra_module_functions,
-                     link=link)
+                     link=link, left_out=left_out,
+                     python=str(source_path or "").endswith(".py"),
+                     library=as_dylib)
     _check_one_word_formatting(functions, structs_by_name)
     # …and the SECOND call of the `Optional` representation pass, for the one
     # shape the call above could not reach. `h.a` where `a` is a field of a
@@ -21332,6 +21667,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # other's register, so it is refused rather than ordered.
     if writebacks:
         _refuse_two_hidden_word_conventions(functions, writebacks)
+    # Again, for the calls an operator became (`b == c` -> `Box___eq__(b, c)`).
+    _refuse_withheld_originals(functions, structs_by_name, link, left_out)
+    UC.refuse_uses(functions, left_out, structs_by_name)
     # The slot table is RETURNED as well as published, for the reason
     # `symbols` is: building an import compiles the imported module through this
     # same function, and that nested call publishes ITS globals over ours, so
@@ -21447,6 +21785,9 @@ def _method_call_target(call, owners: dict):
     bindings.
     """
     func = M.method_callee_base(call)
+    owner = getattr(call, "operator_struct", None)
+    if owner is not None and isinstance(func, F.MemberExpr):
+        return owner.name, func.member, func.obj      # formal/operators.py
     if not (isinstance(func, F.MemberExpr) and isinstance(func.obj, F.IdentExpr)):
         return None
     owner = owners.get(func.member)
@@ -22929,6 +23270,32 @@ def _write_json_atomic(path: str, payload) -> None:
         raise
 
 
+#: `{manifest path: payload so far}` of the manifests being put together.
+_MANIFESTS_IN_PROGRESS: dict = {}
+
+
+@contextlib.contextmanager
+def manifest_in_one_write(manifest_path: str):
+    """The manifest written, updated and only then published.
+
+    What a library lacks, forwards and depends on is recorded after its exports,
+    and other processes read the file with no lock. A library that exports
+    nothing and does not say yet that it is a namespace was refused as one whose
+    build went wrong, in a build beside the one that was writing it."""
+    manifest_path = os.path.abspath(manifest_path)
+    if manifest_path in _MANIFESTS_IN_PROGRESS:
+        yield                           # the caller's caller publishes
+        return
+    _MANIFESTS_IN_PROGRESS[manifest_path] = None
+    try:
+        yield
+        payload = _MANIFESTS_IN_PROGRESS[manifest_path]
+        if payload is not None:
+            _write_json_atomic(manifest_path, payload)
+    finally:
+        del _MANIFESTS_IN_PROGRESS[manifest_path]
+
+
 def update_dylib_manifest(manifest_path: str, mutate) -> None:
     """Read `<dylib>.manifest.json`, apply `mutate(payload)`, write it back.
 
@@ -22951,6 +23318,11 @@ def update_dylib_manifest(manifest_path: str, mutate) -> None:
     leaves behind.
     """
     import json
+    in_progress = _MANIFESTS_IN_PROGRESS.get(
+        os.path.abspath(manifest_path))
+    if in_progress is not None:
+        mutate(in_progress)
+        return
     try:
         with open(manifest_path) as f:
             payload = json.load(f)
@@ -23093,7 +23465,10 @@ def write_dylib_manifest(dylib_path: str, install_name: str,
     # processes read while they link (see `_write_json_atomic`), and it is the
     # write that makes the file exist at all, so a reader in its window would
     # read an empty manifest rather than a stale one.
-    _write_json_atomic(path, payload)
+    if os.path.abspath(path) in _MANIFESTS_IN_PROGRESS:
+        _MANIFESTS_IN_PROGRESS[os.path.abspath(path)] = payload
+    else:
+        _write_json_atomic(path, payload)
     return path
 
 
@@ -23221,6 +23596,9 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             # `{function: why}`: the templates whose originals this library was
             # built without (`M.withheld_original_refusal`).
             "withheld": payload.get("withheld") or {},
+            # `{definition: why}`: what does not compile (`formal/uncompiled.py`).
+            "uncompiled": payload.get("uncompiled") or {},
+            "uncompiled_instances": payload.get("uncompiled_instances") or [],
         })
     return out
 
@@ -23827,7 +24205,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1254 entry points, 618 of them word-shaped,
+    §3.1 for the word-shaped surface (1264 entry points, 624 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -23960,15 +24338,22 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
     import reflect          # lazy — see _abi_symbol
     from formal import monomorph as MM            # lazy — cycle
     from formal import overloads
-    from formal.imports import module_statements
+    from formal import module_variables as MV
+    from formal.imports import module_source_text, module_statements
     exported: dict = {}
     for src_path in source_paths:
         prefix = (prefixes or {}).get(src_path) or _module_prefix(src_path)
-        with open(src_path) as f:
-            text = f.read()
-        for entry in reflect.collect_exports_src(
-                text, prefix,
-                requested=MM.is_published_instantiation(src_path)):
+        text = module_source_text(src_path)
+        requested = MM.is_published_instantiation(src_path)
+        entries = reflect.collect_exports_src(text, prefix,
+                                              requested=requested)
+        if not requested and any(name in text for name in (
+                M.MODULE_VARIABLE_GET, M.MODULE_VARIABLE_PUT, M.MODULE_TOLD,
+                M.MODULE_KEY)):
+            # Private by name, and there for an importer's copies to call.
+            entries += [e for e in reflect.collect_exports_src(
+                text, prefix, requested=True) if MV.is_added(e["name"])]
+        for entry in entries:
             symbol = _abi_symbol(entry)
             if symbol:
                 exported.setdefault(entry["name"], (prefix, entry, symbol))
@@ -24152,7 +24537,7 @@ def _declared_traits(source_paths: list) -> list:
     for path in source_paths:
         try:
             with open(path) as f:
-                stmts = F.Parser(F.py_tokenize(f.read())).parse_module()
+                stmts = F.parsed_source(f.read())
         except Exception:
             # An unparseable file has no shape to report. Returning nothing
             # leaves it on the refusal it was already getting, so this can
@@ -24216,7 +24601,7 @@ def _declared_api_shape(text: str) -> dict:
              "private_generic_funcs": [], "private_structs": [],
              "private_generic_structs": [], "traits": [], "private_traits": []}
     try:
-        stmts = F.Parser(F.py_tokenize(text)).parse_module()
+        stmts = F.parsed_source(text)
     except Exception:
         return shape
     for st in stmts:
@@ -24796,7 +25181,8 @@ def _namespace_library(output: str, install_name: str, arch: str,
                        source: str = None, fmt: str = "macho",
                        variables: list = None,
                        containers: list = None,
-                       manifests_by_module: dict | None = None) -> dict:
+                       manifests_by_module: dict | None = None,
+                       unbound: dict = None) -> dict:
     """A dylib for a module whose whole API is RE-EXPORTED — a package
     `__init__.mojo` — or whose whole API is TRAIT DECLARATIONS.
 
@@ -24915,11 +25301,15 @@ def _namespace_library(output: str, install_name: str, arch: str,
     # definition, so the question is asked of `defining_name` and the answer
     # reported under the name the caller actually writes.
     missing = sorted(n for n, v in functions.items()
-                     if v[2] not in provided)
+                     if v[2] not in provided
+                     # Forwarded with the reason nothing defines it, which is
+                     # what a use of it is refused with.
+                     and not any(n in (left, UC.source_name(left))
+                                 for left in unbound or ()))
     if missing:
         listed = ", ".join(missing[:8])
         mods = ", ".join(sorted({functions[n][0] for n in missing})[:4])
-        raise FormalBuildError(
+        error = FormalBuildError(
             f"{os.path.basename(install_name)} re-exports {listed} from {mods}, "
             f"but no module it imports exports "
             f"{'that name' if len(missing) == 1 else 'those names'}, so a "
@@ -24929,6 +25319,9 @@ def _namespace_library(output: str, install_name: str, arch: str,
             f"doc/ABI.md keeps out of the boundary — and not something this "
             f"backend can paper over: emitting a link line with no definition "
             f"behind it turns a build error into a wrong answer at run time.")
+        # `imports._compile_what_compiles` forwards them with this reason.
+        error.unprovided = {name: str(error) for name in missing}
+        raise error
     if fmt == "elf":
         # The EMPTY export table is the design here (see the docstring), so this
         # is the one caller that says so: `build_elf_dylib` refuses an empty
@@ -24953,14 +25346,15 @@ def _namespace_library(output: str, install_name: str, arch: str,
     # too, because an ELF image needs no signature and `_ad_hoc_sign` returns
     # immediately off Darwin.
     _publish_signed_image(output, binary)
-    manifest_path = write_dylib_manifest(output, install_name, [], source=source,
-                                         module=module, constants=constants,
-                                         variables=variables,
-                                         containers=containers)
-    _record_namespace(manifest_path, reexports, dylib_syms, traits=traits,
-                      manifests_by_module=manifests_by_module)
-    if linked:
-        _record_link_deps(manifest_path, linked)
+    with manifest_in_one_write(dylib_manifest_path(output)):
+        manifest_path = write_dylib_manifest(output, install_name, [], source=source,
+                                             module=module, constants=constants,
+                                             variables=variables,
+                                             containers=containers)
+        _record_namespace(manifest_path, reexports, dylib_syms, traits=traits,
+                          manifests_by_module=manifests_by_module)
+        if linked:
+            _record_link_deps(manifest_path, linked)
     return {
         "manifest_path": manifest_path,
         "path": output,
@@ -25182,6 +25576,63 @@ def _record_namespace(manifest_path: str, reexports: dict,
 
 
 @OC.retrying_with_cells
+def _emission_error(first, codegen_for, functions: list, structs: list,
+                    left_out):
+    """The build error for `first`, a refusal of the code generator, together
+    with those of the functions after the one it is about when the caller can
+    leave them out (`left_out` is not None).
+
+    Each goes on in a new code generator, since a function that refused half way
+    leaves its own in the middle of it."""
+    refused, names, at, error = {}, [fn.name for fn in functions], 0, first
+    while left_out is not None:
+        found = UC.refused_among(error, set(names[at:]).__contains__)
+        if not found:
+            break
+        refused.update(found)
+        at = names.index(next(iter(found))) + 1
+        codegen = codegen_for()
+        codegen.already_emitted = frozenset(names[:at])
+        try:
+            codegen.compile(functions, emit_startup=False, structs=structs)
+        except M.EmissionTried:
+            break
+        except CodegenError as e:
+            error = e
+    refused = _names_outside(functions, refused)
+    return (UC.Refusals(first, refused) if refused
+            else FormalBuildError(str(first)))
+
+
+def _names_outside(functions, refused: dict) -> dict:
+    """`refused` by the names the source has: bodies that share one were told
+    apart by `compile_formal_dylib`, and nothing outside it can."""
+    shared = {fn.name: fn.source_name for fn in functions
+              if getattr(fn, "source_name", None)}
+    return {shared.get(name, name): why for name, why in refused.items()}
+
+
+def _unaccounted_error(source_path: str, unaccounted: list, functions: list):
+    """The refusal of a library that calls what nothing provides, about the
+    functions that do (`formal/uncompiled.py`)."""
+    text = _unaccounted_report(source_path, unaccounted, "library",
+                               _image_bare_callee_symbols(functions))
+    missing = {n.lstrip("_") for n in unaccounted}
+
+    def calls(fn):
+        for name in _image_bare_callee_symbols([fn]):
+            yield name
+        for node in M.iter_nodes(fn.body):
+            if M.is_external_call_template(node):
+                yield M.external_call_spec(node)[0] or ""
+
+    refused = {fn.name: text for fn in functions
+               if any(name.lstrip("_") in missing for name in calls(fn))}
+    error = FormalBuildError(text)
+    return (UC.Refusals(error, _names_outside(functions, refused)) if refused
+            else error)
+
+
 def compile_formal_dylib(source_paths: list, output: str = None,
                          test_input: int = 10, prove: bool = True,
                          check: bool = True, module_prefixes: dict = None,
@@ -25190,7 +25641,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                          fmt: str = "macho", reexports: dict = None,
                          statements: dict = None,
                          borrowed_structs: list = None,
-                         loop_invariants: bool = False) -> dict:
+                         loop_invariants: bool = False,
+                         left_out: dict = None,
+                         unbound: dict = None) -> dict:
     """Compile `source_paths` into one dylib for `arch`.
 
     `arch`/`fmt` select the CODEGEN and the container, exactly as
@@ -25241,6 +25694,11 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     per-file attribution filter below drops any struct no source of this library
     declares, and a borrowed one is declared by none of them — and what this
     library emits is a call the dependency's own export table answers.
+
+    `left_out` is `{name: why}` for the definitions to build the library
+    without, because an earlier try could not compile them (None from a caller
+    that wants the whole library or the first refusal), and `unbound` the
+    same for the names it re-exports (`formal/uncompiled.py`).
     """
     if not source_paths:
         raise FormalBuildError("at least one source file is required")
@@ -25377,16 +25835,28 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # and not a fourth parse. `setdefault` because two files of one library
     # binding the same local name is the collision the module-global check above
     # refuses for constants, and the alias case is the same fact at the callee.
-    from formal.imports import module_statements as _module_statements
+    from formal.imports import (module_source_text,
+                                module_statements as _module_statements)
     from formal.overloads import canonicalize_library
     # Before the overloads are named apart: `is_amd_gpu` has two, and a renamed
     # call is no longer the predicate's name.
     statements = _with_gpu_target_branches_dropped(source_paths, statements)
     try:
         statements = canonicalize_library(source_paths, statements,
-                                          module_prefixes, parse_module)
+                                          module_prefixes, parse_module,
+                                          leave_out=left_out is not None)
     except CodegenError as e:
         raise FormalBuildError(str(e))
+    refused = {name: why for name, why in UC.marked(statements).items()
+               if name not in (left_out or ())}
+    if refused:
+        raise UC.Refusals(next(iter(refused.values())), refused)
+    if left_out:
+        for source_path in source_paths:
+            if statements.get(source_path) is None:
+                statements[source_path] = parse_module(
+                    module_source_text(source_path), filename=source_path)
+        UC.mark({p: statements[p] for p in source_paths}, left_out)
     library_aliases: dict = {}
     for source_path in source_paths:
         # The statements this library compiles when they were rewritten: a call
@@ -25489,13 +25959,36 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # attributing every function to one path would read file two against file
     # one's text.
     dylib_functions_by_source: dict = {}
-    for source_path in source_paths:
-        module, functions, module_source, file_structs, file_slots, \
-            file_constants = \
-            _formal_module_functions(source_path, link_dylibs, arch=arch,
-                                     fmt="macho", link_manifests=linked,
-                                     stmts=(statements or {}).get(source_path),
-                                     extra_structs=library_extra)
+    files_refused: list = []
+    suspects = getattr(left_out, "suspects", ())
+
+    def compiled(source_path):
+        return _formal_module_functions(
+            source_path, link_dylibs, arch=arch, fmt="macho",
+            link_manifests=linked, stmts=(statements or {}).get(source_path),
+            extra_structs=library_extra, left_out=left_out)
+
+    todo = list(suspects or source_paths)
+    asked = UC.refused_of_each(compiled, todo) if suspects else None
+    if asked is not None:
+        files_refused, todo = asked, []
+    while todo:
+        source_path = todo.pop(0)
+        try:
+            module, functions, module_source, file_structs, file_slots, \
+                file_constants = compiled(source_path)
+        except (FormalBuildError, CodegenError) as e:
+            # The other files of the library say what they refuse as well.
+            refused = UC.refusals_in(e) if left_out is not None else {}
+            if not refused:
+                raise
+            files_refused.append((source_path, str(e), refused))
+            # Nothing is built from the rest now, so they are only asked.
+            asked = UC.refused_of_each(compiled, todo)
+            if asked is not None:
+                files_refused += asked
+                todo = []
+            continue
         if library_declared:
             file_structs = [st for st in file_structs
                             if library_declared.get(st.name) == source_path]
@@ -25551,8 +26044,16 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             n = seen.get(fn.name, 0)
             seen[fn.name] = n + 1
             if n:
+                fn.source_name = fn.name
                 fn.name = f"{fn.name}__ov{n + 1}"
             ordered.append(fn)
+    if files_refused:
+        raise UC.Refusals(files_refused[0][1], {
+            name: why for _path, _e, refused in files_refused
+            for name, why in refused.items()},
+            [path for path, _e, _refused in files_refused])
+    if suspects:
+        raise UC.SuspectsPass
 
     # The ONE rule that splits a library's merged slot table three ways —
     # CONSTANT (folded, and so in the manifest's `constants`), VARIABLE (a
@@ -25698,8 +26199,33 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             containers=library_containers,
             traits=[],
             manifests_by_module=manifests_by_module)
+    def library_without_code():
+        """The library whose every export is a definition it is built without,
+        or lives as a clone in its consumers."""
+        return _namespace_library(
+            output, install_name, arch, {}, dylib_syms, dep_install,
+            linked, fmt=fmt,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            constants={n: constants[n]
+                       for n in _publishable_constant_names(constants)},
+            variables=library_variables,
+            containers=library_containers,
+            traits=traits)
+
     if not entries and not reexports and not traits:
-        raise FormalBuildError(no_public_api_reason(source_paths))
+        from formal.imports import module_statements as declared_in
+        if left_out is None or not any(
+                isinstance(s, (F.FunctionDef, F.StructDef))
+                for path in source_paths for s in declared_in(path)):
+            raise FormalBuildError(no_public_api_reason(source_paths))
+        # An import alone asks for nothing: a program that imports
+        # `std/builtin/rebind.mojo`, whose functions are all templates, is
+        # refused where it calls one with no instantiation to bind. A module
+        # that declares no definition at all stands for a host module's names
+        # (`imports.unresolvable_import_error`).
+        return library_without_code()
     # `entries`, not a second `_export_entries` call: the gate above and this
     # branch ask the same question, and two evaluations of it are two chances
     # for the export table to disagree with itself about what the module
@@ -25739,6 +26265,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             module=(module_prefixes or {}).get(source_paths[0])
             or _module_prefix(source_paths[0]),
             constants=_namespace_constants(reexports, constants, linked),
+            unbound=unbound,
             variables=_namespace_variables(reexports, linked),
             containers=_namespace_containers(reexports, linked),
             traits=traits,
@@ -25763,17 +26290,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                 f"was dropped under an instantiation demand and lives "
                 f"as a clone in its consumers -- so it compiles to a "
                 f"library with no code, and there is nothing to prove.")
-        return _namespace_library(
-            output, install_name, arch, {}, dylib_syms, dep_install,
-            linked, fmt=fmt,
-            source=source_paths[0],
-            module=(module_prefixes or {}).get(source_paths[0])
-            or _module_prefix(source_paths[0]),
-            constants={n: constants[n]
-                       for n in _publishable_constant_names(constants)},
-            variables=library_variables,
-            containers=library_containers,
-            traits=traits)
+        return library_without_code()
 
     # Transform cross-module variable accesses to accessors in library code too.
     try:
@@ -25909,6 +26426,13 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # the initializer). `_mod_init_addrs` checks the answer afterwards.
     has_mod_init = (bool(M.module_body_functions(ordered))
                     or M.library_floor_init_needed(ordered, library_structs))
+    def codegen_for():
+        return _make_codegen(arch, fmt, test_input, dylib_syms,
+                             dylib_exports=dylib_exports,
+                             import_aliases=library_aliases,
+                             extern_decls=library_extern_decls,
+                             source_path=source_path)
+
     if fmt == "elf":
         # ONE pass, not two, and the reason is the layout: a Mach-O dylib's
         # code starts after a load-command list whose SIZE depends on whether
@@ -25921,29 +26445,30 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         from formal import elf
         elf_soname = os.path.basename(output)
         elf_deps = [os.path.basename(name) for name in dep_install]
-        codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
-                                dylib_exports=dylib_exports,
-                                import_aliases=library_aliases,
-                                extern_decls=library_extern_decls,
-                                source_path=source_path)
+        codegen = codegen_for()
         try:
             code, info = codegen.compile(ordered, base_addr=elf.DYLIB_BASE,
                                          emit_startup=False,
                                          structs=library_structs)
         except CodegenError as e:
-            raise FormalBuildError(str(e))
+            raise _emission_error(e, codegen_for, ordered, library_structs,
+                                  left_out)
         external_syms = info.get("external_syms") or []
+        elf_deps = elf.with_c_libraries(elf_deps, external_syms)
+        UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
         unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
                                            "library", dylib_exports)
         if unaccounted:
-            raise FormalBuildError(
-                _unaccounted_report(source_paths[0], unaccounted, "library",
-                                    _image_bare_callee_symbols(ordered)))
+            raise _unaccounted_error(source_paths[0], unaccounted, ordered)
         exports = _formal_exports(source_paths, ordered, info, module_prefixes,
                                   _method_exports(source_paths, structs_by_file,
                                                   module_prefixes))
         if not exports:
+            # A stack-floor initializer serves the functions; a module body
+            # is a program of its own.
+            if left_out and not M.module_body_functions(ordered):
+                return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         # The same DT_RUNPATH threading as the executable branch, from the
         # same `linked` facts: a library's own dependencies are in the CAS /
@@ -25976,21 +26501,22 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         # No signature is added, and none is expected — `codesign` is a Mach-O
         # container's business, and its absence is what makes the file readable
         # by `ld` at all.
-        manifest_path = write_dylib_manifest(
-            output, install_name, exports, source=source_paths[0],
-            module=(module_prefixes or {}).get(source_paths[0])
-            or _module_prefix(source_paths[0]),
-            constants=constants,
-            instantiation_sources=_instantiation_sources(source_paths))
-        if linked:
-            _record_link_deps(manifest_path, linked)
-        # A library that ALSO forwards names has to say so in its manifest, on
-        # this container exactly as on Mach-O: `dylib_export_tables` builds one
-        # `forwarded` table from both, and a name the manifest omits is a name
-        # no consumer can bind. See `_record_reexports`.
-        if reexports:
-            _record_reexports(manifest_path, reexports, dylib_syms,
-                              manifests_by_module=manifests_by_module)
+        with manifest_in_one_write(dylib_manifest_path(output)):
+            manifest_path = write_dylib_manifest(
+                output, install_name, exports, source=source_paths[0],
+                module=(module_prefixes or {}).get(source_paths[0])
+                or _module_prefix(source_paths[0]),
+                constants=constants,
+                instantiation_sources=_instantiation_sources(source_paths))
+            if linked:
+                _record_link_deps(manifest_path, linked)
+            # A library that ALSO forwards names has to say so in its manifest, on
+            # this container exactly as on Mach-O: `dylib_export_tables` builds one
+            # `forwarded` table from both, and a name the manifest omits is a name
+            # no consumer can bind. See `_record_reexports`.
+            if reexports:
+                _record_reexports(manifest_path, reexports, dylib_syms,
+                                  manifests_by_module=manifests_by_module)
         result = {
             "manifest_path": manifest_path,
             "path": output,
@@ -26015,11 +26541,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                 check)
         return result
     # Emit object file first (handles relocations for system linker), then link
-    codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
-                            dylib_exports=dylib_exports,
-                            import_aliases=library_aliases,
-                            extern_decls=library_extern_decls,
-                                source_path=source_path)
+    codegen = codegen_for()
     _data = (linked_data_image("macho") if fmt == "macho" else b"")
     _seg_base = globals_base(fmt)
     _data_base = _seg_base
@@ -26036,14 +26558,20 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                   _method_exports(source_paths, structs_by_file,
                                                   module_prefixes))
         if not exports:
+            # A stack-floor initializer serves the functions; a module body
+            # is a program of its own.
+            if left_out and not M.module_body_functions(ordered):
+                return library_without_code()
             raise FormalBuildError("formal dylib has no public functions")
         external_syms = info.get("external_syms") or []
+        UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
         # Rebuild object file with export symbols added
         obj_bytes = codegen._build_object_file(code, info, TEXT_BASE + code_file,
                                                exports, _data)
     except CodegenError as e:
-        raise FormalBuildError(str(e))
+        raise _emission_error(e, codegen_for, ordered, library_structs,
+                              left_out)
 
     # A library may only bind symbols it can account for. Checked by the SAME
     # function the executable path now uses, and for the same reason: every name
@@ -26057,9 +26585,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                                         "library", dylib_exports,
                                         runtime_object=True)
     if unaccounted:
-        raise FormalBuildError(
-            _unaccounted_report(source_paths[0], unaccounted, "library",
-                                _image_bare_callee_symbols(ordered)))
+        raise _unaccounted_error(source_paths[0], unaccounted, ordered)
 
     all_external_syms = external_syms
 
@@ -26170,31 +26696,32 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     if absent:
         raise FormalBuildError(
             _advertised_absent_report(source_paths[0], absent))
-    manifest_path = write_dylib_manifest(
-        output, install_name, exports,
-        source=source_paths[0],
-        module=(module_prefixes or {}).get(source_paths[0])
-        or _module_prefix(source_paths[0]),
-        instantiation_sources=_instantiation_sources(source_paths),
-        constants=constants,
-        variables=library_variables,
-        containers=library_containers)
-    if linked:
-        _record_link_deps(manifest_path, linked)
-    # **The library has code AND forwards names, and both belong in its
-    # manifest.**  `reexports` used to be written only by `_record_namespace`,
-    # which is reachable only when the export table is EMPTY — so the ordinary
-    # module that re-exports one thing and defines another published nothing
-    # about it, every consumer read an empty `forwarded` table for it, and a
-    # call to the forwarded name was refused with `doc/ABI.md`'s export-rule
-    # paragraph (a leading `_`, a generic template, an overload, a C library
-    # name) — four exclusions, none of which applied. Measured, three flat
-    # modules: `leaf` defines `base`, `mid` does `from leaf import base as
-    # aliased` and defines `own`, `prog` does `from mid import aliased` and
-    # calls it. Correct Mojo, refused. Same tree with the alias removed builds.
-    if reexports:
-        _record_reexports(manifest_path, reexports, dylib_syms,
-                          manifests_by_module=manifests_by_module)
+    with manifest_in_one_write(dylib_manifest_path(output)):
+        manifest_path = write_dylib_manifest(
+            output, install_name, exports,
+            source=source_paths[0],
+            module=(module_prefixes or {}).get(source_paths[0])
+            or _module_prefix(source_paths[0]),
+            instantiation_sources=_instantiation_sources(source_paths),
+            constants=constants,
+            variables=library_variables,
+            containers=library_containers)
+        if linked:
+            _record_link_deps(manifest_path, linked)
+        # **The library has code AND forwards names, and both belong in its
+        # manifest.**  `reexports` used to be written only by `_record_namespace`,
+        # which is reachable only when the export table is EMPTY — so the ordinary
+        # module that re-exports one thing and defines another published nothing
+        # about it, every consumer read an empty `forwarded` table for it, and a
+        # call to the forwarded name was refused with `doc/ABI.md`'s export-rule
+        # paragraph (a leading `_`, a generic template, an overload, a C library
+        # name) — four exclusions, none of which applied. Measured, three flat
+        # modules: `leaf` defines `base`, `mid` does `from leaf import base as
+        # aliased` and defines `own`, `prog` does `from mid import aliased` and
+        # calls it. Correct Mojo, refused. Same tree with the alias removed builds.
+        if reexports:
+            _record_reexports(manifest_path, reexports, dylib_syms,
+                              manifests_by_module=manifests_by_module)
 
     result = {
         "manifest_path": manifest_path,

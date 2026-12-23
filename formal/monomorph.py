@@ -74,6 +74,7 @@ answer for a template this unit compiles.  `bugs/FORMAL_generic_monomorph_scope.
 records what that leaves.
 """
 
+import functools
 import hashlib
 import os
 import re
@@ -192,6 +193,13 @@ _DERIVED: dict = {}
 _DERIVED_CAP = 4096
 
 
+@functools.lru_cache(maxsize=_DERIVED_CAP)
+def _source_digest(src: str) -> bytes:
+    """A `std.math` build asks 1.7 million questions about 1,500 sources."""
+    return hashlib.blake2b(src.encode("utf-8", "surrogatepass"),
+                           digest_size=16).digest()
+
+
 def _derived_from_source(tag: str, src: str, compute, subkey=None):
     """`compute()` for `(tag, src, subkey)`, once per distinct triple.
 
@@ -205,9 +213,7 @@ def _derived_from_source(tag: str, src: str, compute, subkey=None):
     per-name question about a source (`template_kind` and `_template_source`,
     which `instantiate` asks in a row).
     """
-    key = (tag, subkey,
-           hashlib.blake2b(src.encode("utf-8", "surrogatepass"),
-                           digest_size=16).digest())
+    key = (tag, subkey, _source_digest(src))
     hit = _DERIVED.get(key)
     if hit is not None:
         return hit
@@ -2909,8 +2915,7 @@ def _call_has_unknown_keyword(call, tmpl, kind) -> bool:
     if kind != KIND_FN or not tmpl:
         return True
     try:
-        from fire_compiler import Parser, py_tokenize
-        fn = next((s for s in Parser(py_tokenize(tmpl)).parse_module()
+        fn = next((s for s in F.parsed_source(tmpl)
                    if isinstance(s, F.FunctionDef)), None)
         if fn is None:
             return True
@@ -3016,9 +3021,8 @@ def _bind_from_annotations(call, declared, tmpl, params,
     is not a concrete instantiation.
     """
     import elaborate
-    from fire_compiler import Parser, py_tokenize
     binding: dict = {}
-    fn = next((s for s in Parser(py_tokenize(tmpl)).parse_module()
+    fn = next((s for s in F.parsed_source(tmpl)
                if isinstance(s, F.FunctionDef)), None)
     if fn is not None:
         fparams = getattr(fn, "params", None) or []
@@ -3806,6 +3810,28 @@ def is_published_instantiation(path: str) -> bool:
 #: the names it chooses between.
 _INSTANTIATED_FROM: dict = {}
 
+#: `{mangled name: how many lines its text has}`, for `template_line`.
+_INSTANTIATED_LINES: dict = {}
+
+
+def template_line(name: str, line: int, module_src: str):
+    """`(template, line)`: where `module_src` writes `line` of the function
+    `name`, which was instantiated from it; None for any other function.
+
+    An instantiation is a text of its own, and its lines are no lines of a file
+    the reader has. The bracket goes from the header and the body stays, so the
+    two texts agree from the end."""
+    import elaborate                                # lazy — see module docstring
+    made_from, template = _INSTANTIATED_FROM.get(name) or (None, None)
+    if made_from != module_src or not line:
+        return None
+    headers = elaborate._fn_header_lines(module_src).get(template) or ()
+    if len(headers) != 1:
+        return None
+    text = elaborate.extract_fn_source(module_src, template)
+    dropped = len(text.splitlines()) - _INSTANTIATED_LINES[name]
+    return template, headers[0] + dropped + line
+
 
 def instantiate_all(module_src: str, wanted: dict,
                     record: bool = False, bare_inferred=()) -> tuple:
@@ -3860,6 +3886,7 @@ def instantiate_all(module_src: str, wanted: dict,
                 failed.append((name, tuple(args), str(e)))
                 continue
             _INSTANTIATED_FROM[mangled] = (module_src, name)
+            _INSTANTIATED_LINES[mangled] = len(concrete.splitlines())
             made.append((name, mangled, tuple(args),
                          publish_source(mangled, concrete)))
     if record:
@@ -5794,9 +5821,8 @@ def demanded_originals(wanted: dict) -> set:
 def _plain_symbol_templates_of(src: str) -> tuple:
     """`({function name}, {(struct, method)})` — `src`'s droppable templates
     that do have a plain boundary symbol an importer could bind."""
-    from formal.build import parse_module
     try:
-        stmts = parse_module(src)
+        stmts = _consumer_statements(src)
     except Exception:  # noqa: BLE001 — an unparsable source declares nothing
         return frozenset(), frozenset()
     fns, meths = set(), set()

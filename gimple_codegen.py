@@ -3456,6 +3456,16 @@ class GimpleGen:
         self._emitted_dispatch_typedefs: set[str] = set()  # Track typedef names already emitted
         self._emitted_dispatch_tables: set[str] = set()    # Track table names already emitted
         self._funcptr_builtins_needed: set[str] = set()    # builtin C names needing static void* vars
+        # The mangled symbols `_lower_bound_method_value` put in
+        # `_funcptr_builtins_needed` AS A BOUND METHOD's `fn`: their
+        # `_funcptr_<sym>` static feeds `mojo_bound_method_new`, whose dispatch
+        # calls `bm->fn(self, args...)` — the receiver is the dispatch's own
+        # first argument, so these symbols must NOT be redirected to a free
+        # function's word entry (which has no receiver slot and would treat
+        # the receiver as an ordinary parameter). The float-method value side
+        # is `_word_entry`'s receiver-form wrapper, recorded in
+        # `_float_method_sigs`; everything else keeps the raw symbol.
+        self._bound_method_fnptr_syms: set[str] = set()
         # Value name -> the source-level function name, for the values that
         # are FUNCTION OBJECTS rather than any other `void *`. A function
         # value has no `char *` spelling, so every consumer of one used to
@@ -4111,6 +4121,12 @@ class GimpleGen:
         # Argument values bound for a tagged-word parameter in the call being lowered
         # (`_box_param_call_args` fills it, `_emit_call` consumes it): they keep their box.
         self._tagged_call_arg_vals: set[str] = set()
+        # Temps `_box_float_call_args` boxed for the call pairing being lowered
+        # (`_box_param_call_args` consumes it at its head): the param boxer
+        # never re-boxes one of these — `mojo_box_int` of a float box answers
+        # the truncated integer. Per-pairing AND per-function (reset with
+        # `temp_counter` in `_reset_func`): temp names repeat across functions.
+        self._float_boxed_call_vals: set[str] = set()
         # `<Struct>\x1f<field>` of every field store emitted with no presence bit (see
         # `types.presence_set_emit`); `_mark_presence_field` will not mint those.
         self._stores_without_presence: set[str] = set()
@@ -6306,12 +6322,32 @@ class GimpleGen:
         with "invalid operand in unary operation", and the same cast as a
         gimple call argument is rejected as "invalid argument to gimple call".
         Returns the helper's name.
-        """
+
+        A function whose C signature keeps a `double` returns the WORD ENTRY
+        instead of the raw symbol, exactly as the `_funcptr_<sym>` static does
+        (`module_gen._float_value_word_entry`): this helper is the capturing
+        lambda's materialization path (`mojo_bound_method_new`'s `fn`), and a
+        value called through it must carry the uniform word ABI — the wrapper
+        boxes the `double` return so the `int64_t` call helpers read it
+        (`def outer(): s = 9.5; return (lambda: s)` then `outer()()` printed
+        the garbage register a `double`-in-xmm0 return left behind once the
+        `double`-return call twin was retired — the float-function-called-
+        through-a-value bug, fixed together with this redirect). The wrapper's
+        definition rides in the SAME registered source (the helper is emitted
+        inline at its single use point, and C needs the wrapper declared
+        before the accessor that returns its address); the `_word_entries`
+        dedup keeps the end-of-module `_funcptr_` redirect from emitting a
+        second copy."""
         hname = '_mojo_fnaddr_' + func_name
         if hname not in self._c_helpers_needed:
+            _wparts: list = []
+            _word = gmg._float_value_word_entry(self, func_name, func_name,
+                                                _wparts)
+            _target = _word if _word else func_name
             self._c_helpers_needed[hname] = (
+                ''.join(_wparts) +
                 f'static void * {hname} (void) '
-                f'{{ return (void *){func_name}; }}')
+                f'{{ return (void *){_target}; }}')
         return hname
     def _c_helper_def(self, hname: str) -> str:
         """The full C definition of a registered helper, or '' if this

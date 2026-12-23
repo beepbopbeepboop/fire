@@ -10,4 +10,4 @@ Reproduce on master (`python3 tools/suite.py runtimedylib`), then fix the cause.
 - **Last known working:** `e2d0904467` integrate fix-rescue-gate-check-silentnoop-lean-timeout-3
 - **First known not working:** `46f5d4e359` Fix generic instantiation in stdlib dylib build
 - **Seen red in the full gate at:** `288caa85c6` (log `/Users/mrs/net/chatgpt/claude/work-verify/verify-288caa85.log`)
-- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/mid/gate-runtimedylib.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
+- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/hard/gate-runtimedylib.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.

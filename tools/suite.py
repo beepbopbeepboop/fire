@@ -646,6 +646,7 @@ MEASURED_PEAK_GB = {
     'formal-external-call':   (0.08, 'measured'),   # 3 s, 29 cases
     'formal-receiver-position': (0.07, 'measured'),  # 16 s, 38 cases (was "2 s, 12 cases")
     'formal-value-model':     (0.07, 'measured'),   # 9 s, 19 cases
+    'formal-python-objects':  (0.6, 'measured'),    # 4 builds of 150 MB at a time (2026-12-22)
     'formal-pydiff-ratchet':  (0.9, 'measured'),    # 42 s, 8 builds at a time (memcap peak, 2026-12-21)
     'formal-x86-dylib':       (0.09, 'measured'),   # 2 s, 9 cases
     # The x86-64 PARITY differential, measured 2026-10-06 under
@@ -830,6 +831,7 @@ MEASURED_PEAK_GB = {
     # have been a permanent UNREGISTERED entry for a test that costs less than
     # `formal-core-hostmods`'s 25 s.
     'formal-monomorph':      (0.1,  'measured'),   # 9 s, 11 cases
+    'formal-operators':      (0.2,  'measured'),   # 42 s, 142 builds, 4 at once
     # …and `formal-optional`, which the branch that wrote the file declared
     # rather than registered (its own task forbade the registry) and this merge
     # registers.  Same measurement, same instrument: 11.4-13.0 s and 0.1 GB for
@@ -3472,7 +3474,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/mid/gate-runtimedylib.md')
+     disabled='bugs/hard/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -4221,7 +4223,11 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # modules a `fire.py build --formal` run really loads are
                        # fire_compiler, formal/*, module_loader, reflect and
                        # the whole gimple tier.
-                       + GIMPLE_SOURCES)
+                       + GIMPLE_SOURCES
+                       # What a `.py` program is compiled with when its kinds
+                       # cannot be read from the source.
+                       + ['formal/python_objects.py', 'formal/mixed_kinds.py',
+                          'formal/object_runtime.py', 'formal/first_build.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -4638,10 +4644,19 @@ test('formal-pydiff-ratchet', [PY, 'test_pydiff_ratchet.py', '--formal'],
      mem='tiny', deps=['preflight'],
      extra=['test_pydiff_ratchet.py', 'tools/pydiff.py',
             'tools/pydiff_formal_ok.txt', 'exec_budget.py', 'formal/build.py',
+            'formal/python_objects.py', 'formal/object_runtime.py',
             'formal/model'] + FORMAL_BUILD_INPUTS + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
      desc='the pydiff corpus on the formal backend: no new wrong answer')
+# What the ratchet above gets right through `formal/python_objects.py`, one
+# construct at a time, and what that lowering must not take.
+test('formal-python-objects', [PY, 'test_formal_python_objects.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_python_objects.py', 'exec_budget.py',
+            'formal/build.py', 'formal/python_objects.py',
+            'formal/object_runtime.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='refused Python programs built with values that say their kind')
 # `enum` and `contextlib`, the two host modules whose whole content is one or two
 # names whose answers are CPython's to give. Registered because
 # `test_suite.py`'s estate check said so on the merge that brought the file:
@@ -4997,6 +5012,65 @@ test('formal-monomorph', [PY, 'test_formal_monomorph.py'],
             'formal/imports.py', 'formal/build.py', 'formal/model',
             'monomorphize.py', 'elaborate.py', 'reflect.py'] + FORMAL_BUILD_INPUTS,
      desc="a generic's instantiations are its boundary symbols, differentially")
+
+# An operation on a struct is a call of its method: every operator and truth test,
+# local and imported, one field and several, on both backends against CPython.
+test('formal-operators', [PY, 'test_formal_operators.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_operators.py', 'formal/operators.py', 'formal/paths.py',
+            'formal/module_variables.py', 'formal/told_tests.py',
+            'formal/truth_only.py', 'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc="an operator on a struct calls the struct's method or is refused")
+
+# Equal strings are one dict key or set element wherever each was made, and a
+# number is never read as a string: against CPython, on both backends.
+test('formal-key-text', [PY, 'test_formal_key_text.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_key_text.py', 'test_formal_operators.py',
+            'formal/key_text.py', 'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='string keys and elements compare by text')
+
+# A container's block is in the frame of the call that makes it, and a module
+# variable or a library's caller holds it for longer.
+test('formal-reserved-register', [PY, 'test_formal_reserved_register.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_reserved_register.py', 'formal/arm64_codegen.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='no arm64 instruction names x18, which macOS clears')
+
+test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_kept_blocks.py', 'test_formal_operators.py',
+            'formal/kept_blocks.py', 'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='a container outlives the call that makes it where it is kept')
+
+test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_printed_kinds.py', 'test_formal_operators.py',
+            'formal/printed_kinds.py', 'formal/text_items.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='print writes a bool, a string and None as CPython does')
+
+test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_python_containers.py', 'test_formal_operators.py',
+            'formal/spelled_out.py', 'formal/shown_containers.py',
+            'formal/dict_walks.py', 'formal/list_methods.py', 'formal/module_variables.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
+
+test('formal-text-values', [PY, 'test_formal_text_values.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_text_values.py', 'test_formal_operators.py',
+            'formal/text_values.py', 'formal/text_items.py',
+            'formal/spelled_out.py', 'formal/dict_walks.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='strings Python programs compose: str(n), f-string values, characters')
 
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
@@ -5626,7 +5700,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/mid/gate-linked-list-reversed.md')
+     disabled='bugs/hard/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5644,8 +5718,7 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
-     disabled='bugs/mid/gate-linked-list-bracketed-iter.md')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
@@ -5942,8 +6015,7 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
      desc='yield from a captured nested generator inside a coroutine-path '
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
-          'not-registered-yet + no-capture refusal',
-     disabled='bugs/mid/gate-reg-nested-generator-yield-from-in-coroutine.md')
+          'not-registered-yet + no-capture refusal')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
@@ -6449,9 +6521,13 @@ BUCKETS = {
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
                 'formal-small-hosts', 'formal-specialization',
-                'formal-monomorph',
+                'formal-monomorph', 'formal-operators', 'formal-key-text',
+                'formal-kept-blocks',
+                'formal-printed-kinds',
+                'formal-python-containers', 'formal-text-values',
+                'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
-                 'formal-pydiff-ratchet',
+                 'formal-pydiff-ratchet', 'formal-python-objects',
                  'formal-x86-dylib',
                 # …and the one the estate check named on the merge of the
                 # formal5 batch: `test_formal_core_hostmods.py` came with

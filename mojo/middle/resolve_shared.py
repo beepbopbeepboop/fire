@@ -685,6 +685,9 @@ def _quick_type_raw(gen, node) -> str:
         if node.op in gimple_ctypes._CMP_OPS or node.op in ('in', 'not in'): return '_Bool'
         lt = gen._quick_type(node.left)
         rt = gen._quick_type(node.right)
+        if (node.op == '+' and gimple_ctypes.TypeLattice.is_tstr_template(lt)
+                and gimple_ctypes.TypeLattice.is_tstr_template(rt)):
+            return 'MojoTStrTemplate *'
         # The emitter's true-division rule, shared with `_aug_assign_value_
         # type` (`_true_div_cotype`): `/` between two signed integers
         # lowers to a DOUBLE division, so the estimate must say `double` —
@@ -1343,6 +1346,9 @@ def _quick_type_raw(gen, node) -> str:
             return _mat
         ot: str
         ot = gen._quick_type(node.obj)
+        if (gimple_ctypes.TypeLattice.is_tstr_template(ot)
+                and node.member in ('strings', 'interpolations', 'values', '<parts>')):
+            return 'MojoList *'
         sn: str
         sn = gimple_exprtypes._struct_name_of(ot)
         _fields = gen.struct_field_types.get(sn, {})

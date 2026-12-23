@@ -859,6 +859,18 @@ def _loop_else_rewrite_stmt(st, flag: str):
     return st
 
 
+#: The member of a Template that no source can name: what iterating it gives.
+_TEMPLATE_PARTS = '<parts>'
+
+
+def template_items(gen, node):
+    """`node`, the expression a loop goes over, or its parts as a list when it
+    is a Template (PEP 750): its nonempty texts and its interpolations."""
+    if gimple_ctypes.TypeLattice.is_tstr_template(_as_str(gen._quick_type(node))):
+        return gimple_ctypes.MemberExpr(node, _TEMPLATE_PARTS)
+    return node
+
+
 def desugar_loop_else(node) -> list:
     """The statements a `for`/`while` WITH an `else` clause stands for (see above); the loop
     inside has no `else` of its own."""

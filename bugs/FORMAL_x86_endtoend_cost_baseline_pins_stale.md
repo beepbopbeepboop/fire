@@ -5,7 +5,7 @@ Found while landing the DROP decision for rescue branch
 the wide_expr family's named tests on master; the LAND decision doc for that
 branch is deleted by the same commit). The cost-baseline job is a SEPARATE
 artifact from the peak records in
-`bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems.md`, but the two share
+`bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md`, but the two share
 one root cause: the emitter text moved after the pins/records were last set.
 
 ## Symptom
@@ -43,7 +43,7 @@ test_formal_x86_endtoend_hval_cost_baseline.py in the same commit").
 ## Root cause is shared, not new -- do NOT re-investigate it here
 
 Why the emitter text moved is already an open question in
-`bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems.md` ("Open
+`bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md` ("Open
 question"): the commits between the old pins/records and now include codegen
 changes (e.g. `81d48f874`, `501b48c30`, `e95a9397a`), and "if the move is a
 regression rather than an intended change, that needs its own look." The

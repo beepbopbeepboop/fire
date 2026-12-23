@@ -18,6 +18,7 @@ import math
 import fire_compiler as F
 
 from formal import model as M
+from formal import module_variables as MV
 from formal import number_words as NW
 from formal.true_division import (
     DOUBLE, FLOAT, NONE, RAW, STR, TAGGED, _ARITH, _BOX_TAKERS, _COMPARE,
@@ -1566,6 +1567,14 @@ class Rewrite:
         def one(arg, name):
             new, held = self.expr(arg, scope)
             inside = u.holds_floats(held)
+            if inside and MV.is_accessor(getattr(fn, "name", None)) \
+                    and self._same_words(held, abi.result(fn)[0]):
+                return new
+            if MV.is_accessor(getattr(fn, "name", None)) and not inside \
+                    and not (fn.name.startswith(MV.PUT) and name == "k"):
+                kept = rep(abi.result(fn)[0])      # the variable's own word
+                if kept != RAW:
+                    return self.to(new, held, kept)
             if rep(held) == RAW and not inside:
                 return new
             if stated.get(name) == "Float64":
@@ -1593,6 +1602,21 @@ class Rewrite:
             return self.num("of_float_or_none", node, self.num(
                 "word", node, node)), types
         return node, types
+
+    def _same_words(self, held, there) -> bool:
+        """Whether a container made here has the words another unit reads out
+        of its own: `there` is what `_Abi` describes."""
+        mine = self.unit._boxes_of(held)
+        boxes = [a for a in there if isinstance(a, tuple) and a[0] == "box"]
+        if len(mine) != len(held) or len(boxes) != len(there) or not boxes:
+            return False
+        return all(
+            rep(b.elem) == rep(elem) and rep(b.key) == rep(k) and all(
+                not self.unit.holds_floats(x) or self._same_words(
+                    frozenset(a for a in x if isinstance(a, tuple)),
+                    frozenset(a for a in y if isinstance(a, tuple)))
+                for x, y in ((b.elem, elem), (b.key, k)))
+            for b in mine for _box, _shape, elem, k, _items in boxes)
 
     @staticmethod
     def _unseen(node, fields, abi):

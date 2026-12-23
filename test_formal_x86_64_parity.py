@@ -77,6 +77,38 @@ BACKENDS = ("arm64", "x86_64")
 # 8-byte-granular arithmetic on a 4-byte element, and a lowering that forgets
 # the width writes three bytes of a neighbour.
 CASES = [
+    # `h.d[1]` where the field's struct declares `__getitem__`. The two backends
+    # once answered 0 and garbage from green builds, then refused it.
+    ("getitem_of_a_struct_in_a_field",
+     "struct Deep:\n"
+     "    var a: Int\n"
+     "    var b: Int\n"
+     "\n"
+     "    def __getitem__(self, k: Int) -> Int:\n"
+     "        return self.a + k\n"
+     "\n"
+     "struct Hold:\n"
+     "    var d: Deep\n"
+     "    var t: Int\n"
+     "\n"
+     "def main():\n"
+     "    var h = Hold()\n"
+     "    h.d.a = 3\n"
+     "    h.d.b = 4\n"
+     "    h.t = 9\n"
+     '    printf("%d %d %d", h.d[1], h.d[5], h.t)\n'
+     "    return 0\n",
+     "class Deep:\n"
+     "    def __getitem__(self, k):\n"
+     "        return self.a + k\n"
+     "class Hold:\n"
+     "    pass\n"
+     "def main():\n"
+     "    h = Hold()\n"
+     "    h.d = Deep()\n"
+     "    h.d.a = 3\n"
+     "    h.t = 9\n"
+     "    print('%d %d %d' % (h.d[1], h.d[5], h.t), end='')\n"),
     ("aug_through_int32_pointer",
      "def main():\n"
      "    var q: Pointer[Int32] = malloc(16)\n"
@@ -2632,42 +2664,8 @@ REFUSALS = [
      '    printf("%d", w.d[0])\n'
      "    return 0\n",
      "a subscript of `w.d` asks for a container element"),
-    # THE CONTROL, and it is the row that carries the decision: when the
-    # declared struct declares `__getitem__` the subscript is a METHOD CALL and
-    # not a slot load, so `w.d[i]` cannot be given the answer `w.d.x` already has
-    # without one spelling meaning two things.  This program is the corpus's own
-    # shape — `std/collections/dict.mojo`'s `StringDict.__getitem__` is
-    # `return self._dict[key]` — and it is the ONLY row in the corrected
-    # `scalar_container_base_evidence` census that reaches FRAME_KIND (2 of 537
-    # `X.<field>[i]` sites, both this one).  Measured before the refusal, from a
-    # GREEN build, exit 0 on both:
-    #
-    # | | arm64 | x86-64 |
-    # |---|---|---|
-    # | `h.d[1]` | 0 | **-1927469536** |
-    #
-    # Two architectures, two different wrong answers, neither of which is a slot
-    # load — so a refusal is strictly better than either lowering, and the
-    # alternative the doc weighed (`base + 8i`) is not one lowering but two.
-    ("subscript_of_a_frame_slot_with_getitem_refused_identically",
-     "struct Deep:\n"
-     "    var a: Int\n"
-     "    var b: Int\n"
-     "\n"
-     "    def __getitem__(self, k: Int) -> Int:\n"
-     "        return self.a + k\n"
-     "\n"
-     "struct Hold:\n"
-     "    var d: Deep\n"
-     "    var t: Int\n"
-     "\n"
-     "def main():\n"
-     "    var h = Hold()\n"
-     "    h.d.a = 3\n"
-     "    h.d.b = 4\n"
-     '    printf("%d", h.d[1])\n'
-     "    return 0\n",
-     "a subscript of `h.d` asks for a container element"),
+    # When the declared struct has a `__getitem__` the subscript is a METHOD CALL,
+    # not a slot load, and it is made: `getitem_of_a_struct_in_a_field` in CASES.
     # …and the one that CRASHED ON BOTH, which is its own row because it is the
     # only one of the three whose kind is not established by a DECLARATION: the
     # slot holds a tag because the CONSTRUCTOR put one there, so

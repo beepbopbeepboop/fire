@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 # -*- coding: utf-8 -*-
 from contextvars import ContextVar
+import contextlib
 import keyword
 from . import *
 try:
@@ -321,7 +322,7 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         name = _module_binding_name(stmt)
         if name is None:
             return False
-        return _is_static_container(getattr(stmt, "value", None))
+        return is_image_container(getattr(stmt, "value", None))
 
     def _is_real_store(stmt) -> bool:
         return not (_is_folded_constant(stmt) or _is_image_initialized(stmt))
@@ -338,6 +339,11 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         if kind in _MODULE_BODY_BINDINGS and not _is_real_store(stmt):
             continue
         out.append(stmt)
+    if all(_computes_an_element(getattr(s, "value", None)) for s in out) \
+            and any(getattr(s, "name", None) == "main" for s in stmts or []):
+        # `main` is the entry of a file with no statement but this, which a
+        # function that reads it is refused for.
+        return []
     # A store the image already holds that the body REBINDS is not redundant,
     # and exempting it is how a correct program gets a wrong answer.
     #
@@ -920,10 +926,11 @@ def exception_type_spelling(handler) -> str:
     return f"{head} as {alias}" if alias else head
 
 
-def refuse_dropped_handler_arm(fn, found) -> str:
+def refuse_dropped_handler_arm(fn, found, where: str = None) -> str:
     """Why this `try`'s handler arm is not in the image, in the reader's terms.
 
-    `found` is `unemitted_handler_arm`'s `(handler, statement, try_stmt)`.
+    `found` is `unemitted_handler_arm`'s `(handler, statement, try_stmt)`, and
+    `where` says where the statement is when its own line number does not.
 
     The refusal exists because the alternative was SILENCE, and this file has
     been shown what that costs: a handler body can store, call and print, and
@@ -953,7 +960,8 @@ def refuse_dropped_handler_arm(fn, found) -> str:
     """
     handler, stmt, _try = found
     line = getattr(stmt, "line", 0) or 0
-    where = f"line {line}: " if line else ""
+    if where is None:
+        where = f"line {line}: " if line else ""
     return (
         f"{where}{exception_type_spelling(handler)} is a handler arm with a body "
         f"this path cannot put in the image, so it is refused rather than "
@@ -1968,14 +1976,30 @@ def comptime_fold_refusal(name: str) -> str:
         f"`var` and read it at run time")
 
 
+def uncompiled_use_refusal(user, name: str, module, why: str) -> str:
+    """The refusal of a use of a definition its library was built without
+    (`formal/uncompiled.py`). `user` is the function that uses it, `module` the
+    library's, None for the library being built."""
+    return (f"{user}: " if user else "") + (
+        f"`{name}` is used here, and {f'`{module}`' if module else 'its module'}"
+        f" is compiled without it, because this path cannot compile it: {why}")
+
+
 def withheld_original_refusal(name: str, fn_name: str, link_line,
                               module: str = None):
-    """The refusal of a call to a template's original that its library was built
-    without (`formal/imports.py::build_module_dylib`), or None if no library of
-    `link_line` left out `name`. `module` limits the question to one library."""
+    """The refusal of a call to something its library was built without, or None
+    if no library of `link_line` left out `name`: a definition that does not
+    compile (`formal/uncompiled.py`), or a template's original
+    (`formal/imports.py::build_module_dylib`). `module` limits the question to
+    one library."""
     for lib in link_line or ():
+        if module and module != lib.get("module"):
+            continue
+        why = (lib.get("uncompiled") or {}).get(name)
+        if why is not None:
+            return uncompiled_use_refusal(fn_name, name, lib.get("module"), why)
         why = (lib.get("withheld") or {}).get(name)
-        if why is None or (module and module != lib.get("module")):
+        if why is None:
             continue
         who = f"{fn_name}: " if fn_name else ""
         return (f"{who}`{name}` is a template of `{lib.get('module')}`, and "
@@ -2041,7 +2065,7 @@ def export_rule_for(name: str, module: str, link_line=None,
         return None, None
     import reflect                                   # lazy -- pulls the backend
     try:
-        parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
+        parsed = F.parsed_source(text)
         excluded = reflect.export_exclusions(text, parsed)
     except Exception:                                # noqa: BLE001
         return None, None
@@ -2140,9 +2164,10 @@ def imported_callee_refusal(name: str, sym, fn_name: str,
                                     declared=declared)
     if alias_of and alias_of != name:
         mod = getattr(sym, "module", None) or "the module"
-        text = (f"`{name}` is this file's own alias for `{alias_of}` "
-                f"(`from {mod} import {alias_of} as {name}`); the call binds "
-                f"`{alias_of}`, so that is the name below. ") + text
+        # After the refusal, whose first word is the function it is about.
+        text += (f" (`{name}` is this file's own alias for `{alias_of}`, by "
+                 f"`from {mod} import {alias_of} as {name}`; the call binds "
+                 f"`{alias_of}`, so that is the name here.)")
     if overload_why:
         text += f" It does not: {overload_why}."
     if existential_args:
@@ -2156,6 +2181,38 @@ def imported_callee_refusal(name: str, sym, fn_name: str,
                  "an instantiation the callee never sees). Declare the "
                  "argument with a concrete type, or monomorphise the caller.")
     return text
+
+
+#: The imports of the library being compiled that are being built themselves.
+_UNBUILT_IMPORTS: frozenset = frozenset()
+
+
+@contextlib.contextmanager
+def unbuilt_imports(modules):
+    """While compiling a library whose imports `modules`, as it spells them, are
+    further up the build: an import cycle, so no library binds the edge."""
+    global _UNBUILT_IMPORTS
+    outer, _UNBUILT_IMPORTS = _UNBUILT_IMPORTS, frozenset(modules)
+    try:
+        yield
+    finally:
+        _UNBUILT_IMPORTS = outer
+
+
+def import_cycle_note(module: str) -> str:
+    return (f"`{module}` imports this module in its turn, and a library is "
+            f"linked to the ones built before it, so nothing it defines can be "
+            f"bound from here")
+
+
+def unbuilt_import_names() -> frozenset:
+    return _UNBUILT_IMPORTS
+
+
+def import_cycle_refusal(fn_name: str, name: str, module: str) -> str:
+    return ((f"{fn_name}: " if fn_name else "")
+            + f"`{name}` is called, and it is imported from `{module}`. "
+            + import_cycle_note(module))
 
 
 def _imported_callee_refusal(name: str, sym, fn_name: str,
@@ -2203,6 +2260,9 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     at all (`runtime/stdlib_wrapper.mojo`'s `from time import now`) gets
     `declared=False` and the sentence that says so.
 
+    A name the rule does export, of a module this one is in an import cycle
+    with, is refused for the cycle.
+
     **The generic clause is no longer a claim that this path cannot do the
     thing** -- it can, and it did so the moment it was asked, so saying so here
     would be false in the direction this document opens with.  What is left is
@@ -2241,6 +2301,8 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     """
     who = f"{fn_name}: " if fn_name else ""
     mod = getattr(sym, "module", None)
+    if rule is None and declared is not False and mod in _UNBUILT_IMPORTS:
+        return import_cycle_refusal(fn_name, name, mod)
     # The rule that ACTUALLY applied, when the defining module's source was read
     # (`export_rule_for`) -- one sentence instead of four candidates, so a reader
     # is not sent to look for an underscore, a bracket, a second definition and
@@ -4322,7 +4384,7 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
         value = getattr(stmt, "value", None)
         is_frame = name in frame_slots
         filled_by_body = (name in body_written and not is_frame
-                          and not _is_static_container(value))
+                          and not is_image_container(value))
         if name not in written and not filled_by_body \
                 and not is_frame and not _is_static_container(value):
             continue
@@ -4503,6 +4565,18 @@ def _is_static_container(value) -> bool:
     return _is_container_literal(value) or _repeated_container(value) is not None
 
 
+def _computes_an_element(value) -> bool:
+    """Whether a container has an element whose word only the running program
+    knows (`[f(1), n]`): its module's body makes it then, and stores it."""
+    return _is_static_container(value) \
+        and _static_container_words(value) is None
+
+
+def is_image_container(value) -> bool:
+    """Whether the linker can place this container: every element has a word."""
+    return _is_static_container(value) and not _computes_an_element(value)
+
+
 # The names a `None` VALUE is spelled with, read as a bare name because that is
 # how Python's parser leaves it: `None` in a container literal arrives as
 # `IdentExpr("None")`, not as `F.NoneLiteral`, and `_static_word` had no arm for
@@ -4527,17 +4601,21 @@ def _static_initializer(value):
     if blob is not None:
         return ("blob", _container_shape(value), blob)
     if isinstance(value, F.StringLiteral) and not getattr(value, "is_bytes", 0):
-        return ("str", value.value)
+        return ("str", F.decoded_literal(value))
     if isinstance(value, F.BoolLiteral):
         return ("int", 1 if value.value else 0)
     if isinstance(value, F.IntLiteral):
         n = _int_literal_value(value)
         if n is not None:
             return ("int", n)
-    if isinstance(value, F.UnaryOp) and value.op in ("-", "+"):
+    if isinstance(value, F.UnaryOp) and value.op in ("-", "+") \
+            and not isinstance(value.operand, F.FloatLiteral):
         n = _static_word(value.operand)
         if n is not None:
             return ("int", -n if value.op == "-" else n)
+    word = _static_word(value)      # a double's bits, `2 * 3`, None
+    if isinstance(word, int):
+        return ("int", word)
     return ("unknown", None)
 
 
@@ -4858,6 +4936,8 @@ def _static_container_words(value):
                         missing.append(cell)
                     return None
                 words.append(word)
+        # …and the room `d[k] = v` in a function has for new ones.
+        words += [0] * 2 * (dict_room(value) - len(pairs))
         return words
     if not isinstance(value, (F.ListExpr, F.TupleExpr, F.SetExpr)):
         return None
@@ -4870,6 +4950,7 @@ def _static_container_words(value):
                 missing.append(el)
             return None
         words.append(word)
+    words += [0] * (dict_room(value) - len(elements))    # for `append`
     return words
 
 
@@ -4987,7 +5068,7 @@ def _static_word(node):
         refusal: the fold is the build's, not a guess.
     """
     if isinstance(node, F.StringLiteral) and not getattr(node, "is_bytes", 0):
-        return node.value
+        return F.decoded_literal(node)
     if isinstance(node, F.BoolLiteral):
         return 1 if node.value else 0
     if isinstance(node, F.IntLiteral):
@@ -5000,6 +5081,8 @@ def _static_word(node):
         n = _static_word(node.operand)
         if isinstance(n, (str, StaticNestedBlob)):
             return None
+        if isinstance(node.operand, F.FloatLiteral) and node.op == "-":
+            return n ^ -(1 << 63)           # a double's sign is its top bit
         return None if n is None else (-n if node.op == "-" else n)
     if _is_static_container(node):
         words = _static_container_words(node)
@@ -5586,6 +5669,8 @@ def global_slot_kind(name: str):
     slot = module_slot(name)
     if slot is None:
         return None
+    if getattr(slot.site, "_holds", None) is not None:
+        return slot.site._holds
     if slot.init[0] == "str":
         return STR_KIND
     if slot.init[0] == "blob":

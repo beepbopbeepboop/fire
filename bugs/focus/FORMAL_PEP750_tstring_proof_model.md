@@ -648,9 +648,7 @@ the general `%d`-of-a-string hole is a separate cluster.
 
 Still open here, after parts 6/7 (code on master; their doc deletions
 ride the sibling branches): `print(t)` — `mojo_template_repr` already
-spells it and native/interpreter agree byte-for-byte including the
-runtime's trailing `self_documenting=False` (which CPython omits);
-the formal program is the `TEMPLATE_KIND` arm of `print_call_spelling`
+spells it as CPython does; the formal program is the `TEMPLATE_KIND` arm of `print_call_spelling`
 (`formal/model/builtins.py`) answering a wrapper operand both
 `_emit_expr` arms call the helper for (the `FloatPrintOperand`
 precedent), plus a `_runtime_word_calls` arm; the proof generator's
@@ -685,13 +683,8 @@ Landed, both architectures:
 - `_runtime_word_calls` gains the conjunction scan (`print` call
   somewhere AND a t-string literal somewhere → the helper on the
   link line), superset by the scan's stated design.
-- Spelling: this runtime's, deliberately — trailing
-  `self_documenting=False` included, byte-for-byte the interpreter's
-  and the compiled binary's (`test_tstring_gimple.py` pins that
-  agreement). CPython omits the trailing field (measured on this
-  host); the divergence is the runtime helper's documented one and
-  a formal image links that runtime, so its `print(t)` agrees with
-  the compiled program built from the same source.
+- Spelling: CPython's, from the runtime's one helper
+  (`test_tstring_gimple.py`).
 - Tests: five both-arch answered rows in `both_arch_names`
   (`tstring_print_template_builds_and_evaluates`,
   `_char_and_spec_…`, `_no_field_…`, `_on_literal_…`,

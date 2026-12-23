@@ -745,6 +745,9 @@ dylib_exports: list = None, globals_base: int = None,
         self._globals_base = globals_base
         self.asm = Assembler()
         self._functions = {}
+        # Functions a try at the ones after them leaves out
+        # (`build._emission_error`).
+        self.already_emitted: frozenset = frozenset()
         # Lazily filled by `_callee_returns_value` from `self._functions`: the
         # names whose calls produce no value, transitively over `return <call>`
         # chains (`model.returnless_function_names`). None means "not computed".
@@ -827,7 +830,7 @@ dylib_exports: list = None, globals_base: int = None,
         # path (`formal/build.py` is the only caller), so it always overwrites
         # this before a prologue is emitted.
         self._guarded_names: set = set()
-        self._blob_cap = _SCRATCH
+        self._blob_cap = self._scratch = _SCRATCH
         # ── A multi-field receiver, BY REFERENCE ──────────────────────────
         # `_frame_sites` is this function's `{id(call): (struct, offset)}` from
         # `model.struct_constructor_sites`: one reserved frame per constructor
@@ -1260,8 +1263,12 @@ dylib_exports: list = None, globals_base: int = None,
             self._internal_labels.add(M.LIBRARY_FLOOR_INIT_LABEL)
             self._emit_library_floor_init()
 
-        for f, label in zip(functions, self._def_labels):
+        for f, label in zip(M.each_function(functions), self._def_labels):
+            if f.name in self.already_emitted:
+                continue
             self._emit_function(f, label)
+        if self.already_emitted:
+            raise M.EmissionTried
 
         # The float-repr helper, once per image, after every body, and only
         # when a float is printed (`_float_repr_used`): a `print` of a float
@@ -1811,14 +1818,16 @@ dylib_exports: list = None, globals_base: int = None,
         self._var_spills = {name: i
                             for i, name in enumerate(var_names[n_reg:])}
         self._spill_bytes = 8 * len(self._var_spills)
-        if self._spill_bytes > _SCRATCH:
+        self._scratch = M.frame_scratch(f, _SCRATCH)
+        if self._spill_bytes > self._scratch:
             raise CodegenError(
                 f"{f.name}: too many variables "
-                f"({len(var_names)}; spill {self._spill_bytes} > {_SCRATCH})")
+                f"({len(var_names)}; spill {self._spill_bytes} > "
+                f"{self._scratch})")
         # Spill slots sit at the TOP of the scratch (just below the
         # saved-pair area); list/dict blobs grow from the bottom and
         # must stop before the first spill slot.
-        self._blob_cap = _SCRATCH - self._spill_bytes
+        self._blob_cap = self._scratch - self._spill_bytes
         self._npairs = max(1, (n_reg + 1) // 2)
         # Receiver frames for this function's multi-field structs. They live at
         # the BOTTOM of the same reserved scratch the list/dict blobs use, and
@@ -2242,7 +2251,7 @@ dylib_exports: list = None, globals_base: int = None,
         # the guard sees an SP this prologue has not yet written to.
         if self.func_name in self._guarded_names:
             self._emit_stack_floor_guard()
-        _emit_sub_imm(self.asm, 31, 31, _SCRATCH)
+        _emit_sub_imm(self.asm, 31, 31, self._scratch)
 
         # A loop-bound flag starts UNBOUND, the state the function entry has:
         # nothing has stored the name yet, so the read after an empty range
@@ -2264,8 +2273,14 @@ dylib_exports: list = None, globals_base: int = None,
         # fall-through epilogue so a body that falls off its end still reaches
         # its own return.
         if self._lb_flags:
+            falls = None if _always_returns(f.body) \
+                else self._lb_unbound_label + "_not"
+            if falls:
+                self._emit_b_to(falls)
             self.asm.label(self._lb_unbound_label)
             self._emit_exit(1)
+            if falls:
+                self.asm.label(falls)
 
         if not _always_returns(f.body):
             if self._recv_ref_receiver is not None:
@@ -2281,7 +2296,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._current_function = None
 
     def _emit_epilogue(self) -> None:
-        _emit_add_imm(self.asm, 31, 31, _SCRATCH)
+        _emit_add_imm(self.asm, 31, 31, self._scratch)
         for i in reversed(range(self._npairs)):
             self.asm.emit(encode_ldp_sp_post(19 + 2 * i, 20 + 2 * i))
         self.asm.emit(encode_ldp_sp_post(29, 30))
@@ -4770,7 +4785,28 @@ dylib_exports: list = None, globals_base: int = None,
 
     # ── Expressions (result in X0) ─────────────────────────────────
 
+    def _emit_kept(self, expr, stride: int) -> None:
+        """The container `expr` makes, copied out of this frame: X0.
+
+        Its reservation goes with it, for the appends and the stores that were
+        counted for it. What `_materialised` says of the block is of the one in
+        the frame, which nothing refers to any more."""
+        expr._is_kept = None
+        try:
+            self._emit_expr(expr)
+        finally:
+            expr._is_kept = stride
+        self._materialised.pop(id(expr), None)
+        self._emit_mov_imm("X1", stride)
+        self._emit_mov_imm("X2", max(self._list_caps.get(id(expr), 0),
+                                     self._dict_caps.get(id(expr), 0)))
+        self.asm.emit(encode_bl(0))
+        self.asm.emit_label_rel(M.KEEP_BLOCK, here_offset=-4)
+
     def _emit_expr(self, expr) -> None:
+        if M.kept_words(expr):
+            self._emit_kept(expr, M.kept_words(expr))
+            return
         # An MLIR attribute/type template is refused HERE, at the top of the
         # walk, rather than at the subscript address computation below. The
         # address path is only reached for a `SubscriptExpr`, and the construct
@@ -5815,7 +5851,14 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._returns_none is None:
             self._returns_none = M.function_returns_none_resolver(
                 self._functions)
-        return self._returns_none(name)
+        return self._returns_none(name) or self._imported_answers(name)[1]
+
+    def _imported_answers(self, name) -> tuple:
+        """`model.imported_callee_answers` of a function of another unit."""
+        if name in self._functions:
+            return False, False, False
+        return M.imported_callee_answers(self._callee_decl(name),
+                                         BOOL_TYPE_NAMES)
 
     def _callee_returned_parameter(self, name):
         """The positional index of a parameter `name` hands straight back.
@@ -5905,7 +5948,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         must be a word here too.
         """
         fn = self._functions.get(name)
-        if fn is None or name in stack or len(stack) >= 3:
+        if fn is None:
+            return M.imported_callee_is_dict(M.callee_declaration(
+                {}, self._dylib_by_name, self._dylib_by_module,
+                self._dylib_forwarded, self._import_aliases,
+                self._extern_decls, name), DICT_TYPE_NAMES)
+        if name in stack or len(stack) >= 3:
             return None
         if M.declared_type_is_dict(getattr(fn, "return_type", None),
                                    DICT_TYPE_NAMES):
@@ -5931,7 +5979,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         than recurse.
         """
         fn = self._functions.get(name)
-        if fn is None or name in stack or len(stack) >= 3:
+        if fn is None:
+            return self._imported_answers(name)[0] or None
+        if name in stack or len(stack) >= 3:
             return None
         ann = getattr(fn, "return_type", None)
         if ann:
@@ -6002,6 +6052,14 @@ ctor_field_value=self._ctor_field_value_for(name),
                 prev = by_node.get(id(literal))
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            room = M.dict_room(node)
+            if room and isinstance(node, F.ListExpr):
+                by_node[id(node)] = max(room, by_node.get(id(node), 0))
+            elif room and isinstance(node, F.IdentExpr) \
+                    and node.name in by_name:
+                base, count = by_name[node.name]
+                by_name[node.name] = base, max(count, room - base)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:
@@ -6277,7 +6335,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         -8070450326089498624, where 65 is the answer. See
         “`s[i]` on a `String`-annotated PARAMETER reads the blob's count field”.
         """
-        if isinstance(obj, F.StringLiteral):
+        if isinstance(obj, F.StringLiteral) or M.key_is_text(obj):
             return True
         return M.string_operand_is_string(self._expr_str_kind(obj))
 
@@ -6450,6 +6508,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             if n == 0:
                 self._emit_relocated_list_base(res_offset, array_off, size)
             self.asm.emit(encode_mov_zr_xn(0, 9))
+            self._emit_pairs_once(expr)
             return
         if self._list_cursor + size > self._blob_cap:
             raise CodegenError(M.frame_blob_refusal(
@@ -6478,6 +6537,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if n == 0:
             self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, 9))
+        self._emit_pairs_once(expr)
 
     def _static_key_needle(self, e):
         """Element expressions of a statically-known container key, or None.
@@ -6486,6 +6546,56 @@ ctor_field_value=self._ctor_field_value_for(name),
         tuple key) is formal/model.py's, shared with the x86-64 path so both
         architectures agree on what "equal key" means."""
         return M.static_key_elements(e)
+
+    def _emit_key_word_eq(self, cand: int, needle: int, ok: int,
+                          text: bool) -> None:
+        """X{ok} = 1 iff the words are one key: equal words, or with `text`
+        (`M.key_comparison`) two strings with the same bytes.
+
+        The walk is inline because a call would clobber what the scans keep in
+        X0-X9. It uses X11-X14."""
+        if not text:
+            self.asm.emit(encode_cmp_xn_xm(cand, needle))
+            self.asm.emit(encode_cset_xd_cond(ok, "eq"))
+            return
+        self._while_counter += 1
+        tag = f"{self.func_name}_kwt{self._while_counter}"
+        loop, miss, done = f"{tag}_loop", f"{tag}_miss", f"{tag}_done"
+        self.asm.emit(encode_mov_zr_xn(12, needle))
+        if cand != 11:
+            self.asm.emit(encode_mov_zr_xn(11, cand))
+        self.asm.emit(encode_movz_wd_imm(ok, 1))
+        self.asm.emit(encode_cmp_xn_xm(11, 12))
+        self._emit_b_cond_to("eq", done)
+        for reg in (11, 12):                            # None has no bytes
+            self.asm.emit(encode_cbz_xn(0, reg))
+            self.asm.emit_label_rel(miss, here_offset=-4)
+        self.asm.label(loop)
+        self.asm.emit(encode_ldrb_wd_wn(13, 11, 0))
+        self.asm.emit(encode_ldrb_wd_wn(14, 12, 0))
+        self.asm.emit(encode_cmp_xn_xm(13, 14))
+        self._emit_b_cond_to("ne", miss)
+        self.asm.emit(encode_cbz_xn(0, 13))
+        self.asm.emit_label_rel(done, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(11, 11, 1))
+        self.asm.emit(encode_add_xd_xn_imm(12, 12, 1))
+        self._emit_b_to(loop)
+        self.asm.label(miss)
+        self.asm.emit(encode_movz_wd_imm(ok, 0))
+        self.asm.label(done)
+
+    def _key_is_compared_by_text(self, container, key) -> bool:
+        return M.key_comparison(container, key, self._expr_str_kind(key))
+
+    def _emit_pairs_once(self, expr) -> None:
+        """Leave one pair for each key of the dict just built in X0."""
+        once = M.pairs_once(expr)
+        if once is None:
+            return
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        self.asm.emit(encode_bl(0))
+        self.asm.emit_label_rel(once, here_offset=-4)
+        self.asm.emit(encode_ldp_sp_post(0, 1))
 
     def _emit_key_const(self, e, reg: int) -> None:
         """X{reg} = the canonical 64-bit value of a literal key element."""
@@ -6764,7 +6874,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if key_elems is not None:
             str_positions = frozenset(
                 j for j, el in enumerate(key_elems)
-                if M.is_non_pointer_string(self._expr_str_kind(el))
+                if M.key_element_is_text(self._expr_str_kind(el), el)
                 and M.dict_key_element_string_compare_safe(
                     self._vkinds, e.obj, j))
         if store:
@@ -6807,8 +6917,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_key_blob_eq_dyn(6, 8)
         else:
             self.asm.emit(encode_ldr_xt_xn_imm(7, 31, 0))   # X7 = lookup key
-            self.asm.emit(encode_cmp_xn_xm(6, 7))
-            self.asm.emit(encode_cset_xd_cond(8, "eq"))
+            self._emit_key_word_eq(
+                6, 7, 8, self._key_is_compared_by_text(e.obj, e.index))
         self.asm.emit(encode_cbnz_xn(0, 8))
         self.asm.emit_label_rel(hit_label, here_offset=-4)
         self.asm.emit(encode_add_xd_xn_imm(3, 3, 1))
@@ -6863,7 +6973,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             # walk depth is read here while emitting.  Only reached when the
             # emitter is inside a `for … in <blob>` walk, so a program that
             # does not do this pays one branch on an arm it never takes.
-            if self._for_list_depth > 0:
+            if self._for_list_depth > 0 and not M.is_apart(e):
                 self._emit_stop_diagnostic(M.dict_walk_mutation_message(
                     "`d[k] = v`",
                     "INSERTS a pair that was not there"))
@@ -7765,6 +7875,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if M.key_is_text(expr):
+            return M.STR_KIND
         if isinstance(expr, F.CallExpr) \
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
@@ -7877,10 +7989,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             backend="arm64")
 
     def _print_operand_may_be_none(self, e) -> bool:
-        """Whether `e` calls a function of this module that may return None."""
-        fn = (self._functions.get(M._flat_callee(e) or "")
-              if isinstance(e, F.CallExpr) else None)
-        return fn is not None and M.function_may_return_none(fn)
+        """Whether `e` calls a function that may return None, where the print
+        can tell: another unit's only if it answers text otherwise."""
+        name = (M._flat_callee(e) or "") if isinstance(e, F.CallExpr) else ""
+        fn = self._functions.get(name)
+        if fn is None:
+            return bool(name) and self._imported_answers(name)[2]
+        return M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -8368,7 +8483,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_movz_xd_imm(4, 0))             # q, dot index (0: none)
         a.emit(encode_movz_xd_imm(5, 0))             # p, first sig index
         a.emit(encode_movz_xd_imm(6, 0))             # sign_e
-        a.emit(encode_movz_xd_imm(18, 0))            # n_dot_before
+        # x2, free once the `snprintf` calls are over, and never x18: macOS
+        # clears x18 when it switches threads, so a counter kept there made
+        # `1.0` print as `0.1` once in a while on a busy machine.
+        a.emit(encode_movz_xd_imm(2, 0))             # n_dot_before
         a.emit(encode_movz_xd_imm(7, 10))            # x7 = 10
         a.label("fr_parse")
         a.emit(encode_ldr_xt_xn_imm(8, 10, 0))   # c = *cursor
@@ -8396,7 +8514,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("fr_sig_test", -4)
         a.label("fr_inc_dot")
-        a.emit(encode_add_xd_xn_imm(18, 18, 1))
+        a.emit(encode_add_xd_xn_imm(2, 2, 1))
         a.label("fr_sig_test")
         a.emit(encode_cmp_xn_imm(8, 0x30))
         a.emit(encode_b_cond("ne", 0))
@@ -8479,7 +8597,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b_cond("hs", 0))
         a.emit_label_rel("L_fix_frac", -4)
         a.label("L_no_dot")
-        a.emit(encode_sub_xd_xn_imm(15, 18, 1))      # E = n_dot_before - 1
+        a.emit(encode_sub_xd_xn_imm(15, 2, 1))      # E = n_dot_before - 1
         a.emit(encode_b(0))
         a.emit_label_rel("L_sci_test", -4)
         a.label("L_fix_frac")
@@ -8551,16 +8669,16 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_cmp_xn_imm(15, 100))
         a.emit(encode_b_cond("lt", 0))
         a.emit_label_rel("L_exp2", -4)
-        a.emit(encode_movz_xd_imm(18, 100))
-        a.emit(encode_udiv_xd_xn_xm(10, 15, 18))     # q = ae/100
-        a.emit(encode_mul_xd_xn_xm(11, 10, 18))
+        a.emit(encode_movz_xd_imm(2, 100))
+        a.emit(encode_udiv_xd_xn_xm(10, 15, 2))     # q = ae/100
+        a.emit(encode_mul_xd_xn_xm(11, 10, 2))
         a.emit(encode_sub_xd_xn_xm(11, 15, 11))      # r = ae%100
         a.emit(encode_add_xd_xn_imm(10, 10, 0x30))
         a.emit(encode_strb_wd_wn(10, 16, 0))
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
-        a.emit(encode_movz_xd_imm(18, 10))
-        a.emit(encode_udiv_xd_xn_xm(10, 11, 18))     # q2 = r/10
-        a.emit(encode_mul_xd_xn_xm(9, 10, 18))
+        a.emit(encode_movz_xd_imm(2, 10))
+        a.emit(encode_udiv_xd_xn_xm(10, 11, 2))     # q2 = r/10
+        a.emit(encode_mul_xd_xn_xm(9, 10, 2))
         a.emit(encode_sub_xd_xn_xm(9, 11, 9))        # r2 = r%10
         a.emit(encode_add_xd_xn_imm(10, 10, 0x30))
         a.emit(encode_strb_wd_wn(10, 16, 0))
@@ -8571,9 +8689,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("L_tail", -4)
         a.label("L_exp2")
-        a.emit(encode_movz_xd_imm(18, 10))
-        a.emit(encode_udiv_xd_xn_xm(10, 15, 18))
-        a.emit(encode_mul_xd_xn_xm(9, 10, 18))
+        a.emit(encode_movz_xd_imm(2, 10))
+        a.emit(encode_udiv_xd_xn_xm(10, 15, 2))
+        a.emit(encode_mul_xd_xn_xm(9, 10, 2))
         a.emit(encode_sub_xd_xn_xm(9, 15, 9))
         a.emit(encode_add_xd_xn_imm(10, 10, 0x30))
         a.emit(encode_strb_wd_wn(10, 16, 0))
@@ -8626,13 +8744,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("L_fd1", -4)
         a.label("L_fix_pos")
-        a.emit(encode_add_xd_xn_imm(18, 15, 1))      # m = E+1
-        a.emit(encode_cmp_xn_xm(3, 18))              # n <= m?
+        a.emit(encode_add_xd_xn_imm(2, 15, 1))      # m = E+1
+        a.emit(encode_cmp_xn_xm(3, 2))              # n <= m?
         a.emit(encode_b_cond("le", 0))
         a.emit_label_rel("L_fix_zeros", -4)
         a.emit(encode_movz_xd_imm(10, 0))
         a.label("L_c1")
-        a.emit(encode_cmp_xn_xm(10, 18))
+        a.emit(encode_cmp_xn_xm(10, 2))
         a.emit(encode_b_cond("ge", 0))
         a.emit_label_rel("L_dot", -4)
         a.emit(encode_ldr_xt_xn_xm(11, 17, 10))
@@ -8646,7 +8764,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_movz_xd_imm(8, 0x2e))
         a.emit(encode_strb_wd_wn(8, 16, 0))
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
-        a.emit(encode_mov_zr_xn(10, 18))
+        a.emit(encode_mov_zr_xn(10, 2))
         a.label("L_c2")
         a.emit(encode_cmp_xn_xm(10, 3))
         a.emit(encode_b_cond("ge", 0))
@@ -8672,7 +8790,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("L_d", -4)
         a.label("L_z")
-        a.emit(encode_mov_zr_xn(11, 18))
+        a.emit(encode_mov_zr_xn(11, 2))
         a.emit(encode_sub_xd_xn_xm(11, 11, 3))       # zeros = m - n
         a.label("L_zz")
         a.emit(encode_cbz_xn(0, 11))
@@ -8733,6 +8851,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in X0, or a stop."""
         self._emit_expr(guarded.expr)
+        if guarded.always_none:
+            self._emit_expr(F.StringLiteral(M.NONE_TEXT))
+            return
         for word in ((0,) if guarded.none_text else guarded.stops):
             self._if_counter += 1
             fine = f"{self.func_name}_gp{self._if_counter}"
@@ -8895,6 +9016,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if M.key_is_text(obj):
+            return True
         if self._template_field_kind(obj) is not None:
             # A Template field read (`t.strings[0]`,
             # `t.interpolations[0].conversion`) is a `char *` VALUE the
@@ -9755,8 +9878,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         ok = f"{self.func_name}_appok{self._while_counter}"
         dup = f"{self.func_name}_appdup{self._while_counter}"
         if distinct:
-            self._require_set_word_element(args[0])
-            self._emit_set_contains(4, 1, 0, 3)             # X3 = already there
+            self._require_set_word_element(args[0], recv)
+            self._emit_set_contains(                        # X3 = already there
+                4, 1, 0, 3, self._key_is_compared_by_text(recv, args[0]))
             self.asm.emit(encode_cbnz_xn(0, 3))
             self.asm.emit_label_rel(dup, here_offset=-4)
         self._emit_mov_imm("X2", cap)
@@ -10377,7 +10501,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # separate steps also made the codegen fragile, since the saved-pair
         # and blob offsets are only meaningful relative to the scratch base
         # this line is computing.
-        total = _SCRATCH + 16 * self._npairs - offset
+        total = self._scratch + 16 * self._npairs - offset
         _emit_sub_imm(self.asm, 9, 29, total)
 
     def _emit_empty_blob(self, count: int = 0, stride: int = M.ELEM_STRIDE,
@@ -10467,7 +10591,7 @@ ctor_field_value=self._ctor_field_value_for(name),
     # three, and every list anyone writes is below it.
     #
     # X15 is the offset register: locals live in X19..X28 and the temps this
-    # emitter uses are X0..X14 and X16..X18, so X15 is dead here. It is written
+    # emitter uses are X0..X14, X16 and X17, so X15 is dead here. It is written
     # AFTER the value is in place and read by the very next instruction, so it
     # does not have to survive the element's own emission either.
     _BLOB_IMM_MAX = 0x1000 * 8 - 8      # last byte the scaled imm12 names
@@ -11220,7 +11344,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         # List/set concat under container context (for-iterable, membership
         # RHS) or when either side is a container literal / producer.
-        if op in ("+", "|") and (
+        if op in ("+", "|") and not M.is_scalar(e) and (
                 self._container_ctx > 0
                 or self._is_container_expr(e.left)
                 or self._is_container_expr(e.right)):
@@ -12779,8 +12903,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_key_blob_eq_dyn(5, 7)
         elif key_pushed:
             self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))  # needle from [SP]
-            self.asm.emit(encode_cmp_xn_xm(5, 6))
-            self.asm.emit(encode_cset_xd_cond(7, "eq"))
+            self._emit_key_word_eq(
+                5, 6, 7, self._key_is_compared_by_text(right, left))
         else:
             self._emit_key_eq(left, 5, 7)
         self.asm.emit(encode_cbnz_xn(0, 7))
@@ -14529,9 +14653,17 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self._emit_expr(_d.operand)
             else:
                 self._emit_expr(_d)
+        doubles = ext_return == M.EXTERN_RETURN_DOUBLE
+        if doubles:
+            refusal = M.double_call_refusal(
+                symbol, [self._expr_str_kind(a) for a in args])
+            if refusal:
+                raise CodegenError(refusal)
         for i in range(min(nargs, _ABI_ARG_REGS) - 1, -1, -1):
             self.asm.emit(encode_ldp_sp_post(0, 31))
-            if i != 0:
+            if doubles:
+                self.asm.emit(encode_fmov_gpr_to_v(i, 0))
+            elif i != 0:
                 self.asm.emit(encode_mov_zr_xn(i, 0))
         if through_value:
             # The callee's own slot, last off the stack and into X16 — one
@@ -14718,6 +14850,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         if kind is None or kind == M.EXTERN_RETURN_VOID \
                 or kind == M.EXTERN_RETURN_WORD:
             return
+        if kind == M.EXTERN_RETURN_DOUBLE:
+            self.asm.emit(encode_fmov_v_to_gpr(0, 0))
+            return
         width, signed = kind
         self._emit_extend(0, 0, IntType(width, signed))
 
@@ -14778,7 +14913,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 elif len(it.args) >= 2:
                     a0, a1 = _lit(it.args[0]), _lit(it.args[1])
                     if a0 is not None and a1 is not None:
-                        m = max(0, a1 - a0)
+                        m = abs(a1 - a0)          # a step may count down
                     else:
                         m = 64
                 else:
@@ -15123,6 +15258,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, 9))
+        self._emit_pairs_once(expr)
 
 
 
@@ -15195,7 +15331,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # backends relocate the same elements.
                 is_set = expr.kind == "set"
                 if is_set:
-                    self._require_set_comprehension_element(expr.element)
+                    self._require_set_comprehension_element(expr.element, expr)
                 reloc = (cap > 1 and not is_set
                          and M.comprehension_element_is_relocatable(
                              expr.element))
@@ -15208,7 +15344,9 @@ ctor_field_value=self._ctor_field_value_for(name),
                         self._compr_reloc.pop()
                 self._materialize_compr_element(
                     expr.element, res_offset, cap, _before)
-                self._compr_append_elem(res_offset, cap, distinct=is_set)
+                self._compr_append_elem(
+                    res_offset, cap, distinct=is_set,
+                    text=self._key_is_compared_by_text(expr, expr.element))
             return
 
         gen = gens[gi]
@@ -15334,7 +15472,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
 
 
-    def _require_set_comprehension_element(self, el) -> None:
+    def _require_set_comprehension_element(self, el, held) -> None:
         """A set comprehension's element must be a word whose `==` is a word
         compare. Containers are refused (unhashable); the rest is the literal
         rule, except that a COMPUTED integer expression (`x % 2`, which the
@@ -15344,11 +15482,14 @@ ctor_field_value=self._ctor_field_value_for(name),
             raise CodegenError(M.set_comprehension_element_refusal(M.spelled(el)))
         if isinstance(el, F.FloatLiteral):
             raise CodegenError(M.set_runtime_element_refusal(M.spelled(el), "float"))
-        if self._expr_str_kind(el) == "str" and not isinstance(el, F.StringLiteral):
+        if self._expr_str_kind(el) == "str" \
+                and not M.element_word_is_settled(
+                    held, el, self._expr_str_kind(el)):
             raise CodegenError(M.set_runtime_element_refusal(M.spelled(el), "str"))
 
     def _compr_append_elem(self, res_offset: int, cap: int, *,
-                           distinct: bool = False) -> None:
+                           distinct: bool = False,
+                           text: bool = False) -> None:
         """Append X0 to list result at res_offset; exit(1) past cap.
 
         `distinct=True` (a set comprehension) first scans the result so far
@@ -15362,7 +15503,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         ok = f"{self.func_name}_cgok{self._while_counter}"
         dup = f"{self.func_name}_cgdup{self._while_counter}"
         if distinct:
-            self._emit_set_contains(9, 1, 0, 3)
+            self._emit_set_contains(9, 1, 0, 3, text)
             self.asm.emit(encode_cbnz_xn(0, 3))
             self.asm.emit_label_rel(dup, here_offset=-4)
         self._emit_mov_imm("X2", cap)
@@ -16967,6 +17108,8 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _is_container_expr(self, e) -> bool:
         """True when `e` is known to lower to a list/set/tuple blob."""
+        if M.is_noted_container(e):
+            return True
         if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr,
                           F.Comprehension, F.SliceExpr)):
             return True
@@ -17283,7 +17426,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_mov_zr_xn(0, 9))
 
     def _emit_set_contains(self, base_reg: int, count_reg: int, elem_reg: int,
-                           out_reg: int) -> None:
+                           out_reg: int, text: bool = False) -> None:
         """`out_reg = 1` if `elem_reg` is one of the blob's elements, else 0.
 
         `base_reg` points at the blob's COUNT word, so the elements start at
@@ -17293,12 +17436,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         lifted out so `&`, `-`, `^` and `|` share one implementation rather
         than four copies of the same loop.
 
-        The comparison is element WORD to element WORD, which for a set of
-        strings is a comparison of `char *` ADDRESSES; that is the same limit
-        the union's dedup always had, and `bugs/FORMAL_set_value_model.md`
-        owns it.
+        The comparison is `_emit_key_word_eq`'s, by `text` where both sides are
+        known to be strings.
 
-        Clobbers X10/X11/X12 and `out_reg`; X0-X9 and the caller's registers
+        Clobbers X10-X14 and `out_reg`; X0-X9 and the caller's registers
         are untouched, so a caller can hold the two blob bases in X7/X8 and the
         loop indices in X2/X3/X5 across the call.
         """
@@ -17315,8 +17456,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_imm(11, base_reg, 8))
         self.asm.emit(encode_add_xd_xn_xm_lsl3(11, 11, 10))
         self.asm.emit(encode_ldr_xt_xn_imm(11, 11, 0))
-        self.asm.emit(encode_cmp_xn_xm(11, elem_reg))
-        self.asm.emit(encode_cset_xd_cond(out_reg, "eq"))
+        self._emit_key_word_eq(11, elem_reg, out_reg, text)
         self.asm.emit(encode_cbnz_xn(0, out_reg))
         self.asm.emit_label_rel(done, here_offset=-4)     # found -> done
         self.asm.emit(encode_add_xd_xn_imm(10, 10, 1))
@@ -17351,7 +17491,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_set_filter_pass(self, offset: int, src: int, src_n: int,
                               other: int, other_n: int,
-                              keep_present: bool) -> None:
+                              keep_present: bool, text: bool) -> None:
         """Append every `src[i]` whose membership in `other` matches the
         predicate to the result blob at `offset`, whose count is X4.
 
@@ -17402,8 +17542,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_imm(10, other, 8))
         self.asm.emit(encode_add_xd_xn_xm_lsl3(10, 10, 0))
         self.asm.emit(encode_ldr_xt_xn_imm(10, 10, 0))
-        self.asm.emit(encode_cmp_xn_xm(10, 6))
-        self.asm.emit(encode_cset_xd_cond(10, "eq"))
+        self._emit_key_word_eq(10, 6, 10, text)
         self.asm.emit(encode_cbnz_xn(0, 10))
         self.asm.emit_label_rel(lkf, here_offset=-4)     # equal → found
         self.asm.emit(encode_add_xd_xn_imm(0, 0, 1))
@@ -17451,6 +17590,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         `_emit_set_union`'s dedup gives: a set lowers as a list here, so an
         element is a word and `1 in {1, 2}` is a word compare."""
         symdiff = op == "^"
+        text = M.element_comparison(left, right)
         legacy = max(1, self._blob_est(left)
                      + (self._blob_est(right) if symdiff else 0))
         exact = max(1, self._blob_est(left, exact=True)
@@ -17502,10 +17642,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             # (a - b) then (b - a); the two are disjoint by construction, so
             # appending the second to the first is the whole of `^` and no
             # dedup pass is needed.
-            self._emit_set_filter_pass(offset, 7, 2, 8, 3, False)
-            self._emit_set_filter_pass(offset, 8, 3, 7, 2, False)
+            self._emit_set_filter_pass(offset, 7, 2, 8, 3, False, text)
+            self._emit_set_filter_pass(offset, 8, 3, 7, 2, False, text)
         else:
-            self._emit_set_filter_pass(offset, 7, 2, 8, 3, op == "&")
+            self._emit_set_filter_pass(offset, 7, 2, 8, 3, op == "&", text)
         self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, 9))
 
@@ -17630,8 +17770,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_imm(4, 9, 8))
         self.asm.emit(encode_add_xd_xn_xm_lsl3(4, 4, 0))
         self.asm.emit(encode_ldr_xt_xn_imm(4, 4, 0))
-        self.asm.emit(encode_cmp_xn_xm(4, 6))
-        self.asm.emit(encode_cset_xd_cond(4, "eq"))
+        self._emit_key_word_eq(4, 6, 4, M.element_comparison(left, right))
         self.asm.emit(encode_cbnz_xn(0, 4))
         self.asm.emit_label_rel(ur_next, here_offset=-4)  # found → next j
         self.asm.emit(encode_add_xd_xn_imm(0, 0, 1))
@@ -17831,6 +17970,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit_adrp_add(reg, label)
 
     def _emit_range_list(self, rargs: list) -> None:
+        """`_emit_range_blob` out of the container context: the `+` in
+        `[i for i in range(n + 1)]` adds two numbers."""
+        saved, self._container_ctx = self._container_ctx, 0
+        try:
+            self._emit_range_blob(rargs)
+        finally:
+            self._container_ctx = saved
+
+    def _emit_range_blob(self, rargs: list) -> None:
         """Materialize range(...) as a list blob [count][i0…] in X0.
 
         Static when start/stop/step are all int literals; otherwise a
@@ -18039,7 +18187,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 walk = M.del_during_walk_refusal(
                     M.spelled(target.obj),
                     self._is_dict_subscript(target.obj),
-                    self._for_list_depth)
+                    0 if M.is_apart(target) else self._for_list_depth)
                 if walk is not None:
                     raise CodegenError(walk)
             why = M.del_refusal(
@@ -18197,7 +18345,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             if _del_elems is not None:
                 _del_str = frozenset(
                     j for j, el in enumerate(_del_elems)
-                    if M.is_non_pointer_string(self._expr_str_kind(el))
+                    if M.key_element_is_text(self._expr_str_kind(el), el)
                     and M.dict_key_element_string_compare_safe(
                         self._vkinds, target.obj, j))
                 self._emit_key_blob_eq(len(_del_elems), 4, 5, _del_str)
@@ -18206,8 +18354,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_cbnz_xn(0, 5))
         else:
             self.asm.emit(encode_ldr_xt_xn_imm(5, 31, 0))  # want key
-            self.asm.emit(encode_cmp_xn_xm(4, 5))
-            self.asm.emit(encode_cset_xd_cond(4, "eq"))
+            self._emit_key_word_eq(4, 5, 4, self._key_is_compared_by_text(
+                target.obj, target.index))
             self.asm.emit(encode_cbnz_xn(0, 4))
         self.asm.emit_label_rel(found, here_offset=-4)
         self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
@@ -18424,16 +18572,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_movz_wd_imm(reg, 0))
         self.asm.label(clamped)
 
-    def _require_set_word_element(self, el) -> None:
+    def _require_set_word_element(self, el, held) -> None:
         """Refuse a set element whose equality is not a word comparison.
 
         Eligible: an integer/bool, a string LITERAL (interned by content), and
         an unclassified word that is a plain name (the corpus's unannotated
-        integer parameter). Refused: a float, a string that is not a literal
-        (possibly computed, hence not interned), anything else unclassified."""
+        integer parameter), and a string of a set `held` that is compared by
+        text. Refused: a float, any other string (possibly computed, hence not
+        interned), anything else unclassified."""
         if isinstance(el, F.FloatLiteral):
             raise CodegenError(M.set_runtime_element_refusal(M.spelled(el), "float"))
-        if isinstance(el, F.StringLiteral):
+        if M.element_word_is_settled(held, el, self._expr_str_kind(el)):
             return
         kind = self._expr_str_kind(el)
         if kind == "str" or (kind is None and not isinstance(
@@ -18483,14 +18632,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_mov_imm(f"X{count_reg}", 0)
         self.asm.emit(encode_str_xt_xn_imm(count_reg, base_reg, 0))
         for i, el in enumerate(expr.elements):
-            self._require_set_word_element(el)
+            self._require_set_word_element(el, expr)
             # Evaluate element
             self._emit_expr(el)  # result in elem_reg (X0)
             # Reload base and count
             self._emit_list_base(offset)
             self.asm.emit(encode_ldr_xt_xn_imm(count_reg, base_reg, 0))
             # Check if contains
-            self._emit_set_contains(base_reg, count_reg, elem_reg, found_reg)
+            self._emit_set_contains(base_reg, count_reg, elem_reg, found_reg,
+                                    self._key_is_compared_by_text(expr, el))
             self._while_counter += 1
             skip = f"{self.func_name}_sls{self._while_counter}_{i}"
             # if found, skip insertion
