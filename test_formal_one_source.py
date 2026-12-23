@@ -61,6 +61,331 @@ PROGRAMS = {
                 "def f(low):\n    return least([low, 4]) + len([low])\n\n\n"
                 "print(f(9), f(2), size(0), [low for low in range(3)],\n"
                 "      (lambda low: least([low, 1]))(5))\n"},
+    "modules_that_import_each_other": {
+        "lib.py": '''import two
+N = 1
+
+
+def f(k):
+    return two.g(k - 1) + N if k > 0 else 0
+''',
+        "two.py": '''import lib
+M = 2
+
+
+def g(k):
+    return lib.f(k - 1) + M if k > 0 else 100
+''',
+        "p.py": '''import lib
+
+print(lib.N, lib.two.M, lib.f(5), lib.f(4))
+''',
+    },
+    "a_name_taken_before_it_changes": {
+        "lib.py": '''print('lib starts')
+N = 1
+import two
+N = 5
+print('lib ends', N, two.g())
+''',
+        "two.py": '''print('two starts')
+from lib import N
+import lib
+print(lib.N)
+
+
+def g():
+    return N, lib.N
+
+
+print('two ends')
+''',
+        "p.py": '''import lib
+import two
+print(two.N, lib.N, two.g())
+''',
+    },
+    "a_module_in_a_package_in_a_package": {
+        "a/__init__.py": '''print('a')
+X = 1
+''',
+        "a/b/__init__.py": '''print('a.b')
+from .. import X
+from .c import deep
+''',
+        "a/b/c.py": '''print('a.b.c', __name__)
+from a import X as Y
+
+
+def deep():
+    return Y + 1
+''',
+        "p.py": '''import a.b as c
+import a.b.c as d
+import a.b.c
+print(c.deep(), d.deep(), a.b.c.Y, a.X, c.X)
+from a import b
+print(b.deep() + b.c.Y)
+''',
+    },
+    "two_stars_and_all": {
+        "lib.py": '''__all__ = ['f', '_h', 'V']
+V = 3
+W = 4
+
+
+def f():
+    return V
+
+
+def _h():
+    return W
+''',
+        "two.py": '''_p = 1
+q = 2
+from lib import *
+
+
+def V2():
+    return V * q + _p
+''',
+        "p.py": '''W = 'mine'
+from lib import *
+from two import *
+print(f(), _h(), V, W, q, V2())
+V = 9
+print(V, f())
+''',
+    },
+    "two_libraries_with_the_same_names": {
+        "lib.py": '''class K:
+    n = 1
+
+    def go(self):
+        return 'lib', self.n
+
+
+state = []
+
+
+def put(x):
+    state.append(x)
+    return len(state)
+''',
+        "two.py": '''class K:
+    n = 2
+
+    def go(self):
+        return 'two', self.n
+
+
+state = {}
+
+
+def put(x):
+    state[x] = 1
+    return len(state)
+''',
+        "p.py": '''import lib, two
+from lib import K, put
+from two import K as K2, put as put2
+
+
+class K3(K, ):
+    n = 7
+
+
+print(K().go(), K2().go(), K3().go(), put(1), put(1), put2(1), put2(1))
+print(lib.state, two.state, isinstance(K3(), lib.K), isinstance(K2(), K))
+''',
+    },
+    "a_library_that_binds_an_imported_name": {
+        "lib.py": '''from low import limit, get, set_to
+
+
+def both():
+    return limit, get()
+
+
+def own(n):
+    global limit
+    limit = n
+''',
+        "low.py": '''limit = 3
+
+
+def get():
+    return limit
+
+
+def set_to(n):
+    global limit
+    limit = n
+''',
+        "p.py": '''import lib
+import low
+from lib import limit
+print(lib.both(), limit)
+lib.own(10)
+print(lib.both(), limit, low.limit)
+low.set_to(20)
+print(lib.both(), limit, low.limit)
+low.limit += 5
+print(lib.both(), low.get())
+lib.get = lambda: 'other'
+print(lib.both(), low.get())
+''',
+    },
+    "a_module_runs_once": {
+        "one.py": '''print('one')
+import three
+''',
+        "three.py": '''print('three', __name__)
+COUNT = [0]
+COUNT[0] += 1
+''',
+        "two.py": '''print('two')
+import three
+import one
+''',
+        "p.py": '''print('p')
+import two
+print('mid')
+import one, three
+from three import COUNT
+print(three.COUNT, COUNT is one.three.COUNT)
+''',
+    },
+    "a_package_whose_parts_import_it": {
+        "pk/__init__.py": '''from . import shapes
+from .shapes import Sq
+from .util import area
+''',
+        "pk/shapes.py": '''from . import util
+
+
+class Sq:
+    def __init__(self, n):
+        self.n = n
+
+    def area(self):
+        return util.area(self)
+''',
+        "pk/util.py": '''import pk
+
+
+def area(s):
+    if isinstance(s, pk.Sq):
+        return s.n * s.n
+    return 0
+''',
+        "p.py": '''import pk
+print(pk.Sq(4).area(), pk.area(3), pk.shapes.Sq is pk.Sq, pk.util.pk.area(pk.Sq(2)))
+''',
+    },
+    "an_imported_name_bound_again": {
+        "lib.py": '''x = 1
+
+
+def f():
+    return x
+''',
+        "p.py": '''from lib import x, f
+x = x + 1
+print(x, f())
+
+
+def g(lib):
+    return lib + 1
+
+
+print(g(2))
+import lib
+lib.x = 40
+print(x, f(), lib.x)
+for x in range(3):
+    pass
+print(x, f())
+''',
+    },
+    "a_parameter_with_the_name_of_a_function": {
+        "lib.py": '''import two
+
+
+def helper():
+    return 'lib'
+
+
+def go():
+    return helper() + two.helper() + two.go(helper)
+''',
+        "two.py": '''def helper():
+    return 'two'
+
+
+def go(helper):
+    return helper()
+''',
+        "p.py": '''import lib
+
+
+def helper():
+    return 'p'
+
+
+print(lib.go())
+''',
+    },
+    "a_cycle_that_begins_in_the_middle": {
+        "lib.py": '''import two
+
+
+def f():
+    return two.K
+''',
+        "two.py": '''K = 3
+import lib
+
+
+def late():
+    return lib.f()
+''',
+        "p.py": '''import lib
+print(lib.f(), lib.two.late())
+''',
+    },
+    "one_name_from_two_modules": {
+        "one.py": '''def f():
+    return "a"
+''',
+        "two.py": '''def f():
+    return 2
+''',
+        "p.py": '''from one import f
+print(f())
+from two import f
+print(f())
+
+
+def g():
+    return f()
+
+
+from one import *
+print(g())
+''',
+    },
+    "the_program_imported_by_its_library": {
+        "lib.py": '''import p
+X = 1
+''',
+        "p.py": '''print("p", __name__)
+import lib
+Y = 2
+if __name__ == "__main__":
+    print(lib.X, lib.p.Y, Y)
+''',
+    },
     "a_package": {
         "pk/__init__.py": "from . import a\nfrom .a import f as g\n"
                           "import pk.b as bb\n\nV = a.N + bb.M\n",
@@ -179,9 +504,12 @@ DECLINED = {
     "an_import_in_a_function": {
         "lib.py": "print('late')\n",
         "p.py": "def f():\n    import lib\n\n\nprint('early')\nf()\n"},
-    "modules_that_import_each_other": {
-        "lib.py": "import two\nN = 1\n", "two.py": "import lib\nM = 2\n",
-        "p.py": "import lib\n\nprint(lib.N)\n"},
+    "a_name_that_is_not_there_yet": {
+        "lib.py": "import two\nN = 1\n",
+        "two.py": "import lib\nM = lib.N\n", "p.py": "import lib\n\nprint(1)\n"},
+    "an_import_that_is_not_there_yet": {
+        "lib.py": "import two\nN = 1\n",
+        "two.py": "from lib import N\n", "p.py": "import lib\n\nprint(1)\n"},
     "a_name_the_module_lacks": {
         "lib.py": "N = 1\n",
         "p.py": "import lib\n\ntry:\n    print(lib.M)\n"
@@ -190,6 +518,59 @@ DECLINED = {
 
 #: Programs whose operators ask a class.
 METHODS = {
+    "variables_named_as_functions": {"p.py": '''class K:
+    def __init__(self, n):
+        self.n = n
+
+
+class J:
+    def __init__(self, n):
+        self.n = n + 100
+
+
+def h(a):
+    return a + 1
+
+
+def h2(a):
+    return a * 10
+
+
+def make(K):
+    return K(1).n
+
+
+def loop():
+    t = 0
+    for h in (h2, h2):
+        t += h(3)
+    return t
+
+
+def rec(h, n):
+    if n == 0:
+        return h(1)
+    return rec(h, n - 1)
+
+
+class C:
+    def go(self, h):
+        return h(5)
+
+
+def re(h):
+    x = h(1)
+    h = h2
+    return x + h(1)
+
+
+def kw(a, h=h2):
+    return h(a)
+
+
+print(loop(), rec(h2, 2), C().go(h2), re(h), kw(2), kw(2, h=h), kw(2, h))
+print(make(J), make(K))
+'''},
     "operators_of_a_class": {"p.py": '''class V:
     def __init__(self, x, y):
         self.x = x

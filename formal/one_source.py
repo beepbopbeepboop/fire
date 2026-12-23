@@ -20,7 +20,7 @@ module uses it too.
 
 `_Declined` where one file would not be the same program: a module that is
 passed around or changed as an object, an import that is not at the top level,
-modules that import each other, `globals()`.
+an import of a name that a running module does not have yet, `globals()`.
 
 What a class or a function says of its module goes along in comments
 (`formal/object_modules.py`), which only the build in object words reads."""
@@ -70,6 +70,8 @@ class _Module:
         self.uses = set()
         self.asks_its_name = False
         self.state = "new"
+        self.has_bound = set()          # by the import that is running
+        self.set_while_running = set()  # and imported from it by then
 
 
 # --------------------------------------------------------------------- names
@@ -172,8 +174,9 @@ class _Program:
             for s in module.body for n in ast.walk(s))
         module.body = _with_its_name(module.body, module.name)
         self._check(module)
-        for s in module.body:
+        for i, s in enumerate(module.body):
             if isinstance(s, _IMPORTS):
+                module.has_bound = set(_bound_in(module.body[:i]))
                 self._note_import(module, s)
         names = _bound_in([s for s in module.body
                            if not isinstance(s, _IMPORTS)])
@@ -189,8 +192,20 @@ class _Program:
         if any(n.startswith("__") and not n.endswith("__")
                for n in module.table):
             raise _Declined             # a class body spells it otherwise
+        for s in module.body:
+            if not isinstance(s, _FUNCTIONS) and any(
+                    self._is_early(module, n) for n in ast.walk(s)):
+                raise _Declined         # an AttributeError when it runs
         module.state = "done"
         self.order.append(module)
+
+    def _is_early(self, module, node) -> bool:
+        """Whether `node` reads a variable of a running module before that has
+        it."""
+        of = _module_at(module, node.value, lambda _name: True) \
+            if isinstance(node, ast.Attribute) else None
+        return of is not None and of.state != "done" \
+            and node.attr not in of.has_bound and node.attr not in of.parts
 
     def _check(self, module):
         top = {id(s) for s in module.body}
@@ -223,8 +238,8 @@ class _Program:
         return own
 
     def _import(self, name):
-        """The module `name`, run by now, with the packages it is in. A package
-        may be running still: it is what imports its own modules."""
+        """The module `name` with the packages it is in, run by now or running
+        still: the module at hand is imported by what it imports."""
         for i in range(1, name.count(".") + 2):
             part = ".".join(name.split(".")[:i])
             module = self.modules.get(part)
@@ -235,8 +250,6 @@ class _Program:
                 module = self.modules[part] = _Module(part, path or None)
                 self.started.append(module)
                 self._load(module)
-            elif module.state != "done" and part == name:
-                raise _Declined         # they import each other
             if i > 1:
                 self.modules[part.rpartition(".")[0]].parts[
                     part.rpartition(".")[2]] = module
@@ -254,8 +267,11 @@ class _Program:
 
         def note(name, what):
             module.bound[name] = module.bound.get(name, 0) + 1
-            if module.table.get(name, what) != what:
-                raise _Declined
+            old = module.table.get(name, what)
+            if old != what:             # a variable that holds one, then another
+                if what[0] != "name" or old != "own" and old[0] != "name":
+                    raise _Declined
+                what = "own"
             module.table[name] = what
 
         if isinstance(s, ast.ImportFrom) and s.module == "__future__":
@@ -277,18 +293,19 @@ class _Program:
                                    else self.modules[a.name.split(".")[0]]))
         else:
             name, names = _modules_of(s, module)[0], s.names
-            running = self.modules.get(name)
-            if running is None or running.state == "done" \
-                    or not module.name.startswith(name) \
-                    or os.path.basename(running.path or "") != "__init__.py":
-                running, source = None, self._import(name)
+            source = self._import(name)
+            running = source.state != "done"
             if names[0].name == "*":
+                if running:
+                    raise _Declined
                 names = [ast.alias(n) for n in _public(source)]
             for a in names:
-                if running is not None:  # `from . import part`
-                    what = ("module", self._import(f"{name}.{a.name}"))
-                    if running.table.get(a.name, what) != what:
-                        raise _Declined
+                if source.table.get(a.name, "own")[0] == "module":
+                    what = source.table[a.name]
+                elif running and a.name in source.has_bound:
+                    # What it has now; `_settle_names` asks if that changes.
+                    source.set_while_running.add(a.name)
+                    what = ("name", source, a.name)
                 elif a.name in source.table:
                     what = ("name", source, a.name)
                 else:
@@ -334,16 +351,25 @@ class _Program:
     def _settle_names(self):
         """A name imported from a module is that module's variable, unless one
         of the two is bound again."""
-        for m in self.order:            # what a module imports is before it
-            for name, what in list(m.table.items()):
-                if what == "own" or what[0] != "name":
-                    continue
-                _kind, source, n = what
-                if n in source.set_elsewhere or name in m.set_elsewhere \
-                        or m.bound.get(name, 0) > 1:
-                    m.table[name] = "own"
-                elif source.table[n][0] == "module":
-                    m.table[name] = source.table[n]
+        for m in self.order:
+            m.set_elsewhere.update(n for n in m.set_while_running
+                                   if m.bound.get(n, 0) > 1)
+        settled = False
+        while not settled:              # a name of a name of a module
+            settled = True
+            for m in self.order:
+                for name, what in list(m.table.items()):
+                    if what == "own" or what[0] != "name":
+                        continue
+                    _kind, source, n = what
+                    if n in source.set_elsewhere or name in m.set_elsewhere \
+                            or m.bound.get(name, 0) > 1:
+                        m.table[name] = "own"
+                    elif source.table[n][0] == "module":
+                        m.table[name] = source.table[n]
+                    else:
+                        continue
+                    settled = False
 
     def _spell(self):
         for m in self.order:
@@ -757,7 +783,8 @@ def _goes_first(program) -> bool:
     """Whether the build of module by module answers wrongly in silence: a
     library compiled alone cannot know the class of an object that it keeps in
     a variable or hands to another library, `from m import *` brings no
-    declarations with it, and every `__name__` is `__main__`."""
+    declarations with it, every `__name__` is `__main__`, and what a function
+    given to a library answers is a number there."""
     asks = any(isinstance(s, ast.ClassDef) and any(
         isinstance(f, _FUNCTIONS) and f.name in _ASKED for f in s.body)
         for m in program.order for s in m.body)
@@ -775,6 +802,11 @@ def _goes_first(program) -> bool:
                   if isinstance(n, _FUNCTIONS)):
             shared = set(_globals_set(f.body))
             given = set(_parameters(f.args))
+            if not m.main and any(
+                    isinstance(c, ast.Call)
+                    and getattr(c.func, "id", None) in given
+                    for c in ast.walk(f)):
+                return True
             if asks and any(
                     isinstance(a, ast.Assign) and any(
                         isinstance(t, ast.Name) and t.id in shared
