@@ -5046,6 +5046,32 @@ test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='a container outlives the call that makes it where it is kept')
 
+test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_printed_kinds.py', 'test_formal_operators.py',
+            'formal/printed_kinds.py', 'formal/text_items.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='print writes a bool, a string and None as CPython does')
+
+test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_python_containers.py', 'test_formal_operators.py',
+            'formal/spelled_out.py', 'formal/shown_containers.py',
+            'formal/dict_walks.py', 'formal/list_methods.py', 'formal/module_variables.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
+
+test('formal-text-values', [PY, 'test_formal_text_values.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_text_values.py', 'test_formal_operators.py',
+            'formal/text_values.py', 'formal/text_items.py',
+            'formal/spelled_out.py', 'formal/dict_walks.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='strings Python programs compose: str(n), f-string values, characters')
+
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
 # and `formal/build.py`'s `apply_optional_none_representation`, which is where
@@ -6499,6 +6525,8 @@ BUCKETS = {
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
+                'formal-printed-kinds',
+                'formal-python-containers', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',

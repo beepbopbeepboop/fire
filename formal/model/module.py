@@ -322,7 +322,7 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         name = _module_binding_name(stmt)
         if name is None:
             return False
-        return _is_static_container(getattr(stmt, "value", None))
+        return is_image_container(getattr(stmt, "value", None))
 
     def _is_real_store(stmt) -> bool:
         return not (_is_folded_constant(stmt) or _is_image_initialized(stmt))
@@ -339,6 +339,11 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         if kind in _MODULE_BODY_BINDINGS and not _is_real_store(stmt):
             continue
         out.append(stmt)
+    if all(_computes_an_element(getattr(s, "value", None)) for s in out) \
+            and any(getattr(s, "name", None) == "main" for s in stmts or []):
+        # `main` is the entry of a file with no statement but this, which a
+        # function that reads it is refused for.
+        return []
     # A store the image already holds that the body REBINDS is not redundant,
     # and exempting it is how a correct program gets a wrong answer.
     #
@@ -4379,7 +4384,7 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
         value = getattr(stmt, "value", None)
         is_frame = name in frame_slots
         filled_by_body = (name in body_written and not is_frame
-                          and not _is_static_container(value))
+                          and not is_image_container(value))
         if name not in written and not filled_by_body \
                 and not is_frame and not _is_static_container(value):
             continue
@@ -4560,6 +4565,18 @@ def _is_static_container(value) -> bool:
     return _is_container_literal(value) or _repeated_container(value) is not None
 
 
+def _computes_an_element(value) -> bool:
+    """Whether a container has an element whose word only the running program
+    knows (`[f(1), n]`): its module's body makes it then, and stores it."""
+    return _is_static_container(value) \
+        and _static_container_words(value) is None
+
+
+def is_image_container(value) -> bool:
+    """Whether the linker can place this container: every element has a word."""
+    return _is_static_container(value) and not _computes_an_element(value)
+
+
 # The names a `None` VALUE is spelled with, read as a bare name because that is
 # how Python's parser leaves it: `None` in a container literal arrives as
 # `IdentExpr("None")`, not as `F.NoneLiteral`, and `_static_word` had no arm for
@@ -4591,10 +4608,14 @@ def _static_initializer(value):
         n = _int_literal_value(value)
         if n is not None:
             return ("int", n)
-    if isinstance(value, F.UnaryOp) and value.op in ("-", "+"):
+    if isinstance(value, F.UnaryOp) and value.op in ("-", "+") \
+            and not isinstance(value.operand, F.FloatLiteral):
         n = _static_word(value.operand)
         if n is not None:
             return ("int", -n if value.op == "-" else n)
+    word = _static_word(value)      # a double's bits, `2 * 3`, None
+    if isinstance(word, int):
+        return ("int", word)
     return ("unknown", None)
 
 
@@ -4929,6 +4950,7 @@ def _static_container_words(value):
                 missing.append(el)
             return None
         words.append(word)
+    words += [0] * (dict_room(value) - len(elements))    # for `append`
     return words
 
 
@@ -5059,6 +5081,8 @@ def _static_word(node):
         n = _static_word(node.operand)
         if isinstance(n, (str, StaticNestedBlob)):
             return None
+        if isinstance(node.operand, F.FloatLiteral) and node.op == "-":
+            return n ^ -(1 << 63)           # a double's sign is its top bit
         return None if n is None else (-n if node.op == "-" else n)
     if _is_static_container(node):
         words = _static_container_words(node)
@@ -5645,6 +5669,8 @@ def global_slot_kind(name: str):
     slot = module_slot(name)
     if slot is None:
         return None
+    if getattr(slot.site, "_holds", None) is not None:
+        return slot.site._holds
     if slot.init[0] == "str":
         return STR_KIND
     if slot.init[0] == "blob":

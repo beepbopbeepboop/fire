@@ -3101,7 +3101,30 @@ def _goes_first(source: str) -> bool:
                 or isinstance(n, F.CallExpr) \
                 and getattr(n.func, "name", None) == "chr":
             return False
-    return mixed_kinds.in_one_place(stmts)
+    return _outgrows_or_is_early(stmts) or mixed_kinds.in_one_place(stmts)
+
+
+def _outgrows_or_is_early(stmts) -> bool:
+    """Whether a function that makes containers calls itself: each frame of the
+    first build has the room for all of them, and sixty fill the stack. Or a
+    default names a function that is defined further down, a NameError the
+    first build does not see."""
+    early = {s.name: i for i, s in enumerate(stmts)
+             if isinstance(s, F.FunctionDef)}
+    for i, fn in enumerate(stmts):
+        if not isinstance(fn, F.FunctionDef):
+            continue
+        nodes = list(M.iter_nodes(fn.body))
+        if any(isinstance(n, F.CallExpr) and getattr(n.func, "name", None)
+               == fn.name for n in nodes) and any(isinstance(n, (
+                   F.ListExpr, F.DictExpr, F.SetExpr, F.Comprehension,
+                   F.SliceExpr))
+                   for n in nodes):
+            return True
+        if any(isinstance(n, F.IdentExpr) and early.get(n.name, -1) >= i
+               for n in M.iter_nodes(list((fn.param_defaults or {}).values()))):
+            return True
+    return False
 
 
 def retrying_with_objects(build):
@@ -3149,14 +3172,17 @@ def retrying_with_objects(build):
                 return with_objects()
             except refusals:
                 pass
-        try:
+        if tried:
             return build(source_path, output, **kwargs)
+        try:
+            with M.other_build() as other:
+                return build(source_path, output, **kwargs)
         except refusals:
-            if tried:
-                raise
             try:
                 return with_objects()
             except refusals:
                 pass
+            if other["asked"]:
+                return build(source_path, output, **kwargs)
             raise
     return run

@@ -2194,8 +2194,14 @@ class X86_64Codegen:
         # the fall-through epilogue so a body that falls off its end still
         # reaches its own return.
         if self._lb_flags:
+            falls = None if _always_returns(f.body) \
+                else self._lb_unbound_label + "_not"
+            if falls:
+                self._emit_jmp(falls)
             self.asm.label(self._lb_unbound_label)
             self._emit_call_exit(1)
+            if falls:
+                self.asm.label(falls)
 
         if not _always_returns(f.body):
             if self._recv_ref_receiver is not None:
@@ -5993,6 +5999,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if M.key_is_text(expr):
+            return M.STR_KIND
         if isinstance(expr, F.CallExpr) \
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
@@ -6171,10 +6179,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         return None
 
     def _print_operand_may_be_none(self, e) -> bool:
-        """Whether `e` calls a function of this module that may return None."""
-        fn = (self._functions.get(M._flat_callee(e) or "")
-              if isinstance(e, F.CallExpr) else None)
-        return fn is not None and M.function_may_return_none(fn)
+        """Whether `e` calls a function that may return None, where the print
+        can tell: another unit's only if it answers text otherwise."""
+        name = (M._flat_callee(e) or "") if isinstance(e, F.CallExpr) else ""
+        fn = self._functions.get(name)
+        if fn is None:
+            return bool(name) and self._imported_answers(name)[2]
+        return M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -6772,6 +6783,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in RAX, or a stop."""
         self._emit_expr(guarded.expr)
+        if guarded.always_none:
+            self._emit_expr(F.StringLiteral(M.NONE_TEXT))
+            return
         for word in ((0,) if guarded.none_text else guarded.stops):
             self._if_counter += 1
             fine = f"{self.func_name}_gp{self._if_counter}"
@@ -7194,6 +7208,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if M.key_is_text(obj):
+            return True
         if self._template_field_kind(obj) is not None:
             # arm64's twin arm: a Template field read is a `char *` value
             # the emitter loads, so a method on it is a value method as on
@@ -8673,6 +8689,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_extern_call("open")
 
     def _emit_range_list(self, rargs: list) -> None:
+        """`_emit_range_blob` out of the container context: the `+` in
+        `[i for i in range(n + 1)]` adds two numbers."""
+        saved, self._container_ctx = self._container_ctx, 0
+        try:
+            self._emit_range_blob(rargs)
+        finally:
+            self._container_ctx = saved
+
+    def _emit_range_blob(self, rargs: list) -> None:
         """`range(a[,b[,step]])` as a VALUE → a list blob in RAX.
 
         The element count is computed at run time (the bounds can be
@@ -8694,11 +8719,17 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         cap = exact if exact is not None else 64
         offset = self._reserve_blob(8 + 8 * cap, "a range() literal")
 
-        # R10 = start, R11 = step; count goes in R9.
+        # R10 = start, R11 = step, RAX = stop; count goes in R9. The first two
+        # wait on the stack: evaluating the next one can use any scratch
+        # register, as the comparison in `range(a if a < b else b)` does.
         self._emit_expr(start_e)
-        self.asm.emit(encode_mov_r64_r64(Reg.R10, Reg.RAX))
+        self._push_slot(Reg.RAX)
+        self._emit_expr(stop_e)
+        self._push_slot(Reg.RAX)
         self._emit_expr(step_e)
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
+        self._pop_slot(Reg.RAX)
+        self._pop_slot(Reg.R10)
         # Unique per emission: a second range() in the same function would
         # otherwise reuse these names, and the label table keeps only the LAST
         # definition — so the first fill loop's backward branch would resolve
@@ -8714,7 +8745,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         spanok_label = f"{self.func_name}_rspanok{rid}"
         self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
         self._emit_jcc_bool(Reg.R11, COND_E, zero_label)
-        self._emit_expr(stop_e)
         # Directional span: stop-start for a positive step, start-stop for a
         # negative one. It used to be negated only when the step was a literal
         # negative, so a descending range whose step came from a name computed
@@ -8809,7 +8839,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         CHARACTERS of the string. See
         “`s[i]` on a `String`-annotated PARAMETER reads the blob's count field”.
         """
-        if isinstance(obj, F.StringLiteral):
+        if isinstance(obj, F.StringLiteral) or M.key_is_text(obj):
             return True
         return M.string_operand_is_string(self._expr_str_kind(obj))
 
@@ -10746,7 +10776,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # BLOB-walk depth is read here while emitting.  Only reached when
             # the emitter is inside a `for … in <container>`, so a program that
             # does not do this pays one branch on an arm it never takes.
-            if self._for_blob_depth > 0:
+            if self._for_blob_depth > 0 and not M.is_apart(e):
                 self._emit_stop_diagnostic(M.dict_walk_mutation_message(
                     "`d[k] = v`",
                     "INSERTS a pair that was not there"))
@@ -11524,9 +11554,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # List/set concat, either because we are under a container context (a
         # for-iterable or a membership RHS) or because one side is visibly a
         # container literal / producer.
-        if op in ("+", "|") and (self._container_ctx > 0
-                                 or self._is_container_expr(e.left)
-                                 or self._is_container_expr(e.right)):
+        if op in ("+", "|") and not M.is_scalar(e) \
+                and (self._container_ctx > 0
+                     or self._is_container_expr(e.left)
+                     or self._is_container_expr(e.right)):
             if op == "|":
                 # `container_union_refusal` above has already refused every
                 # `|` shape except two SETS, so this IS a set union.  It used
@@ -13046,7 +13077,7 @@ preference.
                 walk = M.del_during_walk_refusal(
                     M.spelled(target.obj),
                     self._is_dict_subscript(target.obj),
-                    self._for_blob_depth)
+                    0 if M.is_apart(target) else self._for_blob_depth)
                 if walk is not None:
                     raise CodegenError(walk)
             why = M.del_refusal(
@@ -14665,7 +14696,14 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._returns_none is None:
             self._returns_none = M.function_returns_none_resolver(
                 self._functions)
-        return self._returns_none(name)
+        return self._returns_none(name) or self._imported_answers(name)[1]
+
+    def _imported_answers(self, name) -> tuple:
+        """`model.imported_callee_answers` of a function of another unit."""
+        if name in self._functions:
+            return False, False, False
+        return M.imported_callee_answers(self._callee_decl(name),
+                                         BOOL_TYPE_NAMES)
 
     def _callee_returned_parameter(self, name):
         """The positional index of a parameter `name` hands straight back.
@@ -14754,7 +14792,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         than recurse.
         """
         fn = self._functions.get(name)
-        if fn is None or name in stack or len(stack) >= 3:
+        if fn is None:
+            return self._imported_answers(name)[0] or None
+        if name in stack or len(stack) >= 3:
             return None
         ann = getattr(fn, "return_type", None)
         if ann:
@@ -14824,6 +14864,14 @@ ctor_field_value=self._ctor_field_value_for(name),
                 prev = by_node.get(id(literal))
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            room = M.dict_room(node)
+            if room and isinstance(node, F.ListExpr):
+                by_node[id(node)] = max(room, by_node.get(id(node), 0))
+            elif room and isinstance(node, F.IdentExpr) \
+                    and node.name in by_name:
+                base, count = by_name[node.name]
+                by_name[node.name] = base, max(count, room - base)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:
@@ -15036,6 +15084,8 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _is_container_expr(self, e) -> bool:
         """True when `e` is known to lower to a blob pointer rather than an
         integer — the test that decides whether `+` concatenates."""
+        if M.is_noted_container(e):
+            return True
         if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr, F.DictExpr,
                           F.Comprehension, F.SliceExpr)):
             return True

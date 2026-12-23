@@ -394,24 +394,23 @@ ROWS = [
     ("dict_name_render", in_main('m = {2: 7}', 'print(m)'), ("value",)),
     ("compr_name_render", in_main('ys = [1, 2, 3]', 'print([x for x in ys])'),
      ("value",)),
-    # And the shapes the loop REFUSES, one row each with its precise reason:
-    # an element's class (a string, a float), an element reached through a
-    # name, a dict comprehension's pairs, a shape the source does not name,
-    # and the bare `list` whose element kind nothing states.
-    ("str_elem_refused", prog("print(['a', 'b'])"),
-     ("refuse", "its elements hold(s) a string")),
+    # What the loop does not render is composed first
+    # (`formal/shown_containers.py`), and what neither does is refused with its
+    # precise reason, one row each.
+    ("str_elem", prog("print(['a', 'b'])"),
+     ("value",)),
     ("float_elem_refused", prog('print([1.5, 2.5])'),
      ("refuse", "its elements hold(s) a float")),
-    ("name_elem_refused", in_main('xs = [1, 2]', 'print([xs, 5])'),
-     ("refuse", "reached through a name")),
-    ("name_nested_refused", in_main('xs = [[1], [2]]', 'print(xs)'),
-     ("refuse", "reached through a name")),
-    ("dict_compr_refused", prog('print({i: i for i in [1, 2]})'),
-     ("refuse", "its pairs are built in a loop")),
+    ("name_elem", in_main('xs = [1, 2]', 'print([xs, 5])'),
+     ("value",)),
+    ("name_nested", in_main('xs = [[1], [2]]', 'print(xs)'),
+     ("value",)),
+    ("dict_compr", prog('print({i: i for i in [1, 2]})'),
+     ("value",)),
     ("call_result_refused", prog('print(set())'),
      ("refuse", "print() of a CallExpr is refused")),
-    ("bare_list_elem_refused", prog('print([x * 10 for x in [1, 2]])'),
-     ("refuse", "bare `list`")),
+    ("bare_list_elem", prog('print([x * 10 for x in [1, 2]])'),
+     ("value",)),
     ("bytearray_name_refused", in_main("b = bytearray(b'ab')", 'print(b)'),
      ("refuse", "bytearray")),
     # The formatting MINI-LANGUAGE: the format spec, `%`, `.format()`, the
@@ -454,14 +453,14 @@ ROWS = [
     ("fstring_repr_of_a_string_refused", in_main('s = "ab"', 'print(f"{s!r}")'),
      ("refuse", "the repr of a string is quoted")),
     # Not an argument of `print`: these printed the text and went on.
-    ("fstring_return_refused",
+    ("fstring_return",
      "def f(n):\n    return f\"n={n}\"\n\n\ndef main():\n    print(f(1))\n\n\n"
      "main()\n",
-     ("refuse", "an f-string literal on line 2 is refused")),
-    ("percent_refused", prog('print("%d" % 1)'),
-     ("refuse", "print() cannot tell whether BinaryOp")),
+     ("value",)),
+    ("percent", prog('print("%d" % 1)'),
+     ("value",)),
     ("dot_format_refused", prog('print("{}".format(1))'),
-     ("refuse", "print() cannot tell whether CallExpr")),
+     ("refuse", "format(...) is not lowered")),
     ("format_call_refused", prog('print(format(1, "d"))'),
      ("refuse", "format")),
     ("str_call_refused", prog('print(str(1))'),

@@ -1,0 +1,33 @@
+# Template strings: what still differs
+
+The interpreter uses the host's `string.templatelib` classes, or its own of the
+same behaviour on a host older than 3.14, and agrees with CPython 3.15 on the
+programs of `test_tstring_gimple.py`. Open:
+
+## Mojo source
+
+`print(t"v={x}!")` in a `.mojo` file prints `Template(strings=...)` on all three
+paths. The stdlib's `TString` (`std/format/tstring.mojo`) is `Writable`: it
+writes the text with the fields filled in, `v=3!`, and `String(t"...")` is that
+text. Every consumer of `TstringLiteral` has to ask the language of the source:
+`myinterpreter.eval_TstringLiteral`, `emit_exprs._lower_TstringLiteral`, and the
+`TEMPLATE_KIND` arms of `formal/`. In a Mojo file the literal can be what an
+f-string is, as `mojo/middle/comptime.py` treats it already.
+
+## The regular compiler
+
+* `from string.templatelib import Template, Interpolation, convert` compiles
+  the module as source: `isinstance(t, Template)` is False, `Interpolation(1)`
+  prints `1`, and `Interpolation.__match_args__` raises AttributeError. The
+  `type(t).__name__` is `int`. The
+  names have to be the runtime's `MojoTStrTemplate` and `MojoTStrInterpolation`.
+* A function that binds a name to a t-string and later to a number crashes: the
+  name has the one C type `MojoTStrTemplate *`.
+* A Template as a key of a dict: `d[t]` raises KeyError. The key is filed by its
+  text, where CPython uses the object itself.
+* `t"..." if c else 1` types the whole as a Template and crashes on the 1.
+
+## The formal backend
+
+Refused by name: iterating a Template, a bare `.strings`, `.interpolations` or
+`.values`, `+`, and a field inside a format spec.

@@ -63,7 +63,7 @@ import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.middle.infra_infer as ginf_mid
-from mojo.middle.loops_shared import enumerate_start_nodes
+from mojo.middle.loops_shared import enumerate_start_nodes, template_items, _TEMPLATE_PARTS
 from mojo.middle.module_shared import (
     builtin_module_constant, bare_global_read_plan, _gmi_host_const_literal)
 # `_BOXED_CONTAINER_CTYPES` now lives in `mojo.middle.types` next to
@@ -908,7 +908,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     for interp_idx, (expr_text, spec, conv) in enumerate(interp_exprs):
         # Parse the expression text
         from fire_compiler import Parser, py_tokenize
-        expr_node = Parser(py_tokenize(expr_text))._parse_expr(0)
+        expr_node = Parser(py_tokenize(expr_text.strip()))._parse_expr(0)
         expr_node = gimple_ctypes.ast_rewriter.rewrite_node(expr_node)
         
         # Try to evaluate at comptime first (same patterns as before)
@@ -1060,7 +1060,14 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         conv_val = gen._new_val('char', str(ord(conv_char)))
         
         # Format spec
-        spec_str = gen._intern_string(gimple_ctypes._c_escape(spec)) if spec else gen._intern_string('')
+        if '{' in spec:
+            # The fields of a spec are filled in before the Interpolation is
+            # made: the spec is an f-string of its own.
+            _dq3 = '"' * 3
+            _st, spec_str = gen.lower_expr(gimple_ctypes.StringLiteral(
+                'f' + _dq3 + spec + _dq3, is_interpolated=True))
+        else:
+            spec_str = gen._intern_string(gimple_ctypes._c_escape(spec))
         
         # Call mojo_interpolation_new. The value is a boxed int64_t word and
         # the runtime parameter is `void *`, so the cast is explicit: passing
@@ -4794,6 +4801,9 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                                      [('MojoTStrTemplate *', ov)])
                 _elem_put(gen, _rv, 'MojoTStrInterpolation *')
                 return 'MojoList *', _rv
+            if _tm == _TEMPLATE_PARTS:
+                return 'MojoList *', gen._call_expr('MojoList *', 'mojo_template_parts_list',
+                                                     [('MojoTStrTemplate *', ov)])
             if _tm == 'values':
                 return 'MojoList *', gen._call_expr('MojoList *', 'mojo_template_values_list',
                                                      [('MojoTStrTemplate *', ov)])
@@ -5745,6 +5755,15 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
             return vtype, vv
         # Skip emitting comment to avoid GIMPLE global-passing issues
         return vtype, vv
+
+    if (node.op == '+'
+            and gimple_ctypes.TypeLattice.is_tstr_template(_as_str(gen._quick_type(node.left)))
+            and gimple_ctypes.TypeLattice.is_tstr_template(_as_str(gen._quick_type(node.right)))):
+        _lt, _lv = gen.lower_expr(node.left)
+        _rt, _rv = gen.lower_expr(node.right)
+        return 'MojoTStrTemplate *', gen._call_expr(
+            'MojoTStrTemplate *', 'mojo_template_concat',
+            [('MojoTStrTemplate *', _lv), ('MojoTStrTemplate *', _rv)])
 
     # `x.__class__ is SomeClass` / `is not` (e.g. _markupbase.ParserBase's
     # `if self.__class__ is ParserBase: raise ...` abstract-base guard).
@@ -15183,6 +15202,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
     for _gen0 in node.generators:
         if isinstance(_gen0.target, str) and not for_target_is_tuple(_gen0.target):
             _gen0.target = for_target_single_name(_gen0.target)
+        _gen0.iterable = template_items(gen, _gen0.iterable)
 
     gen0 = node.generators[0]
 

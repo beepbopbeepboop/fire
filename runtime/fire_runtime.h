@@ -3973,6 +3973,12 @@ int64_t mojo_template_count(MojoTStrTemplate *t);
 MojoList *mojo_template_strings_list(MojoTStrTemplate *t);
 MojoList *mojo_template_interpolations_list(MojoTStrTemplate *t);
 MojoList *mojo_template_values_list(MojoTStrTemplate *t);
+/* What iterating `t` gives: its texts that are not empty and its
+ * interpolations, in source order. */
+MojoList *mojo_template_parts_list(MojoTStrTemplate *t);
+/* `a + b`: a new Template over the same Interpolation objects, as CPython's
+ * is, so those are shared and freeing both templates is wrong. */
+MojoTStrTemplate *mojo_template_concat(MojoTStrTemplate *a, MojoTStrTemplate *b);
 char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in);
 char *mojo_interpolation_repr(MojoTStrInterpolation *in);
 char *mojo_template_repr(MojoTStrTemplate *t);

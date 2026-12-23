@@ -2301,13 +2301,22 @@ m = Mapped()
 show(lambda: "s" % m); show(lambda: m % 1); show(lambda: 1 % m); show(lambda: 9 in m); show(lambda: list(m))
 '''
 
+# The first build lowers this one.
+OPERATOR_METHOD = '''\
+class A:
+    def __add__(self, o):
+        return 'sum'
+print(A() + A(), sorted([2, 1]))
+'''
+
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
             ("operator_answers", OPERATOR_ANSWERS), ("hashed", HASHED),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
-            ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
+            ("deep_recursion", DEEP), ("module_level", NO_PRINT),
+            ("operator_method", OPERATOR_METHOD)]
 
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.
