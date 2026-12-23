@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Pin for bugs/mid/CODEGEN_fnptr_spread_double_slot_crash.md.
+"""Pin: doubles through an untyped lambda VALUE.
 
-A double element in a `*` spread through a lambda VALUE (`f(*[1.5, 2.5])`)
+A double element in a `*` spread through a lambda value (`f(*[1.5, 2.5])`)
 was refused at run time, and an untyped lambda cannot read a double argument
 at all: its parameters are int64 words, so a double handed to it in an FP
 register reads as 0. The non-spread `f(1.5, 2.5)` printed 0 for the same
-reason. The pin compiles the program from the doc's `## Done when` section
-through the link-mode driver and requires stdout identical to CPython's.
+reason. The fix boxes such doubles for a lambda whose parameters are all
+untyped words (`_word_params`, `mojo_args_box_double_slots`). The pin compiles
+the program below through the link-mode driver and requires stdout identical
+to CPython's.
 """
 
 import sys
