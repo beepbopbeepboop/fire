@@ -10667,6 +10667,8 @@ class Parser:
                     break
                 self._pos = end + 1
                 self._parse_stmt_into(stmts)
+            # An `except`, `else` or `finally` of this statement comes next.
+            self._skip_newlines()
             return stmts
         self._expect("NEWLINE")
         self._skip_newlines()

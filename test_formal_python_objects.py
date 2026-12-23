@@ -2390,6 +2390,31 @@ print(b"abc".index(b"b"), b"\101\0\12a\x41\377", b"a\
 b", "xbx".rindex("x"))
 '''
 
+# A clause after a body on the line of its header.
+ONE_LINE = r'''
+class E(Exception): pass
+def f(n):
+    try: raise E
+    except E: print("e")
+    try: x = 1
+    except E: print("no")
+    else: print("else", x)
+    finally: print("fin")
+    try: n / 0
+    except ZeroDivisionError: pass
+    finally: print("f2"); print("f3")
+for i in [1]: pass
+else: print("for else")
+for i in [1]: break
+else: print("no")
+while False: pass
+else: print("while else")
+if f(1): pass
+elif 0: pass
+else: pass
+print("end")
+'''
+
 # The module `sys`, print to a file, `**` to a builtin, fields with parts.
 NAMED = r'''
 import sys
@@ -2429,7 +2454,7 @@ PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
             ("operator_answers", OPERATOR_ANSWERS), ("unicode", UNICODE),
-            ("bytes", BYTES), ("named", NAMED), ("hashed", HASHED),
+            ("bytes", BYTES), ("named", NAMED), ("one_line", ONE_LINE), ("hashed", HASHED),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
