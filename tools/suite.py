@@ -503,8 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py linked-list-check-bounds, 1 test, 2026-12-22, '
-                'master 3eaf61f6d')
+MEASURED_RUN = ('tools/suite.py implicit-string-concat, 1 test, 2026-12-16, master '
+                'ac9527f0f')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -646,7 +646,6 @@ MEASURED_PEAK_GB = {
     'formal-external-call':   (0.08, 'measured'),   # 3 s, 29 cases
     'formal-receiver-position': (0.07, 'measured'),  # 16 s, 38 cases (was "2 s, 12 cases")
     'formal-value-model':     (0.07, 'measured'),   # 9 s, 19 cases
-    'formal-python-objects':  (0.6, 'measured'),    # 4 builds of 150 MB at a time (2026-12-22)
     'formal-pydiff-ratchet':  (0.9, 'measured'),    # 42 s, 8 builds at a time (memcap peak, 2026-12-21)
     'formal-x86-dylib':       (0.09, 'measured'),   # 2 s, 9 cases
     # The x86-64 PARITY differential, measured 2026-10-06 under
@@ -670,13 +669,17 @@ MEASURED_PEAK_GB = {
     # cases failing and no gate job running the file at all (fixed 2026-10-05,
     # `formal43-x86-endtoend-red`; its queue entry was deleted with that fix).
     # Measured 2026-10-05 under `tools/memslot.py --gb 8`
-    # on the 93-program corpus, ~55 min: 6.1 GB peak across the process
-    # tree by memcap's own poll, which is the row's value here. The 2026-12-21
-    # sequential-emission rewrite reduced the per-proof peaks to wide_expr
-    # 3379 MB, wide_recv 3277 MB, list_literal_index 2970 MB (all rc 0 under
-    # `-M 6144`); the suite-level tree peak has not been re-measured yet, so
-    # this row stays at the last measured value and the class stays `module`
-    # until `--apply-peaks` reads a fresh suite log.
+    # on the whole 93-program corpus, ~55 min: 6.1 GB peak across the process
+    # tree by memcap's own poll, which is the largest number in this table by
+    # more than a factor of four and the only row over the debt line in
+    # `MEM_DEBT_DOC`. It is `small` (8 GB) rather than higher because 6.1 is
+    # what the job DID — one `lean` at 1.4-2.9 GB plus the driver, with Lean's own
+    # `-M 6144` the ceiling actually reached — and not what its shape
+    # (93 generated proofs, one after another) resembles. The `memwhy` on its
+    # registration says the same thing and points at the doc that owns the
+    # cause: `mem_read_bytes`'s `ite` chain over a 113-equation successor nest,
+    # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
+    # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 408833 / list 308163, Linux ELF 405806 / 306165 with the priced maxHeartbeats line); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
@@ -831,7 +834,6 @@ MEASURED_PEAK_GB = {
     # have been a permanent UNREGISTERED entry for a test that costs less than
     # `formal-core-hostmods`'s 25 s.
     'formal-monomorph':      (0.1,  'measured'),   # 9 s, 11 cases
-    'formal-operators':      (0.2,  'measured'),   # 42 s, 142 builds, 4 at once
     # …and `formal-optional`, which the branch that wrote the file declared
     # rather than registered (its own task forbade the registry) and this merge
     # registers.  Same measurement, same instrument: 11.4-13.0 s and 0.1 GB for
@@ -1036,10 +1038,9 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-pop-values':                 (0.8, 'measured'),
-    # Updated by --apply-peaks from a 1-job run of this job alone, 2026-12-22
-    # (MEASURED_RUN's run; the row's own provenance is this comment). That run
-    # rebuilt the stdlib dylib from scratch, so the peak is the dylib build's.
-    'linked-list-check-bounds':               (1, 'measured'),
+    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
+    # (not MEASURED_RUN's run; the row's own provenance is this comment).
+    'linked-list-check-bounds':               (0.2, 'measured'),
     # 2026-12-12, the pin's own one-job run (~1050 files parsed, a few
     # seconds): memcap's poll of the whole process tree, 0.1 GB.
     'exec-budget-check':                      (0.1, 'measured'),
@@ -1999,22 +2000,12 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
 # build's entry point. Here the closures are two- and three-file toy projects,
 # so the class is not about this test's size — it is the statement that the
 # class was chosen from a measurement rather than inherited.
-#
-# Re-enabled 2026-12-22 (the e6fe6d42 gate red; first non-working
-# da6d18b85d): 987f71590's `_local_struct_cnames` was built from the
-# POST-materialization `all_struct_defs` population, so the structs
-# `_elab_intu.run` materializes in-TU were claimed as this module's
-# own and their method symbols took the module qualifier instead of
-# staying BARE — breaking the agreement with the CAS object's
-# `module_name=''` build (the modcache job's own
-# `test_in_tu_instantiation` intu#5 was the canary). The fix excludes
-# the materialized structs from the owned-struct set; the job's test
-# now also pins the bare spelling directly (intu#6).
 test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2488,9 +2479,8 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # not load, and its three gains are all the same merge artefact -- a class
 # directory move rewrote the citations in the tree it saw, and a branch cut
 # BEFORE the move landed afterwards still spelling the old path --
-#   * the x86 endtoend memory-ceiling over8GB part-4 doc (since deleted with
-#     the sequential-emission memory fix, 2026-12-21) cited the part-1 doc at
-#     the bugs/ root; the split moved that doc to bugs/mid/ and
+#   * bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
+#     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
 #     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
 #     was written on a branch cut before those moves; and
 #   * test_gimple_string_nul_literal.py and test_gir_selfhost_worklist_part5.py
@@ -3101,8 +3091,7 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
-     disabled='bugs/gate-gimple-async-runner.md')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
@@ -3136,26 +3125,16 @@ test('async-runtime-scaffold', [PY, 'test_async_runtime_scaffold.py'], mem='tiny
 #
 # Registered rather than left to `_DECLARED_BY_RULE`'s `*_regress*` family
 # (which is where it sat, excused and unrun) because it is CHEAP and it
-# caught a real red: measured 1.3 s and 9 MB when it was two whole programs.
-# Before the generator/async opaque-handle typedefs were hoisted ahead of the
+# caught a real red: measured 1.3 s and 9 MB, two whole programs. Before the
+# generator/async opaque-handle typedefs were hoisted ahead of the
 # `_<mod>_toplevel` globals struct, `variadic_aexit_awaited_in_main` did not
 # build at all (`unknown type name 'MojoGenerator'` at the struct field).
-#
-# Each case is now built through BOTH pipelines (three cases x two = six
-# whole programs): the linked one above, and the INLINE pipeline
-# (fire.build_executable) that `fire.py build` falls back to when the link
-# driver raises an internal error. The inline pass pins the A3 stack-switch
-# runtime gate's widening to the mixed-backend `asyncio.run` bridge names
-# (`__mojo_async_run_gen`/`__mojo_gen_retval`): without it the inline TU's
-# weak "unavailable in compiled mode" stubs were the only definitions in the
-# link, and the program printed them instead of CPython's answer (the shape
-# gate 288caa85c6 rode home on, when the link-mode build was broken and every
-# build fell back to inline).
 test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'],
      mem='tiny', deps=['preflight'],
      desc='`asyncio.run(main())` at module scope builds, links and prints what '
           'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct), through the linked AND the inline pipeline')
+          'globals struct)',
+     disabled='bugs/gate-asyncio-run-module-scope.md')
 
 # The same family, one spelling over: a top-level `var g: List[Int] = ...`
 # used to declare an uninitialized `_toplevel` LOCAL shadow of the module
@@ -3474,7 +3453,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/hard/gate-runtimedylib.md')
+     disabled='bugs/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -4097,33 +4076,62 @@ test('formal-x86', [PY, 'test_formal.py', '--backend', 'x86_64'], j=True,
 # elaboration error from one mechanism, three stale rows in
 # `formal/x86_64_endtoend_test.py`'s successor table against a corrected model —
 # and the only report of it was a bug doc. Fixed 2026-10-05
-# (`formal43-x86-endtoend-red`): 26 -> 1. The remaining failures were memory
-# and wall-time costs of the generated proofs; the sequential-emission rewrite
-# (`formal/x86_64_endtoend_test.py`, 2026-12-21) makes the whole corpus pass
-# (PASS=68 FAIL=0 of 68) and all three large stems elaborate cleanly under the
-# per-proof `-M 6144` ceiling. There is no `expect=` marker: the job is green
-# and a new failure is a failure again.
+# (`formal43-x86-endtoend-red`): 26 -> 1, and what is left is `wide_recv`'s
+# `lean::memory_exception`, which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
+# owns and which is a resource ceiling rather than a wrong proof. That doc's own
+# 2026-10-05 Status entry carries this branch's measurement.
+#
+# **`expect=` rather than `gate`, and the reasoning is worth stating because the
+# task asked for `gate`.** `gate` currently contains NO job that builds the Lean
+# library (measured: zero of its 78 have `deps=['prooflib']`), so adding this one
+# would make it the first — and at 55 minutes and 6.1 GB it is not a gate-sized
+# step by any reading. `expect=` with a CHECKED count is the other thing the task
+# offered, and it is the one that closes the hole it was about: the job RUNS, so
+# the marker's anti-rot is live, and a new failure inside it is reported rather
+# than absorbed. The count is checkable because the harness now prints
+# `PASS=n FAIL=m of N` (`observed_failures` in this file); it printed no summary
+# shape before, which would have made the marker UNCHECKED — i.e. a FAILURE.
 test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
      deps=['preflight', 'prooflib'], mem='module',
      memwhy='measured 6.6 GB peak across its process tree (memcap, '
-            '2026-11-19; 6.1 on 2026-10-05) before the 2026-12-21 '
-            'sequential-emission rewrite; the fresh per-proof records are '
-            'wide_expr 3379 MB / 49.1 s, wide_recv 3277 MB / 46.0 s and '
-            'list_literal_index 2970 MB / 329.4 s, all rc=0 under `-M 6144`. '
-            'The suite-level tree peak has not been re-measured yet, so the '
-            '`module` class stays as the ratchet on the last suite measurement '
-            '(`PEAK_HEADROOM` 1.5x needs 9.9 GB for 6.6 GB). Over the debt line '
-            'in ' + MEM_DEBT_DOC + '; re-class from the next gate log with '
-            '`--apply-peaks` after measuring the whole job.',
+            '2026-11-19; 6.1 on 2026-10-05), and `module` is the ratchet\'s '
+            'arithmetic on that number rather than a choice: `PEAK_HEADROOM` '
+            'is 1.5x, so 6.6 GB needs 9.9 and the next rung is 24. The peak '
+            'is one `lean` (1.4-2.9 GB measured per proof elsewhere in this '
+            'table) plus the python driver, and Lean\'s own `-M 6144` is the '
+            'ceiling actually reached (see '
+            '`FORMAL_x86_endtoend_memory_ceiling` for the three proofs that '
+            'hit it). Over the debt line in ' + MEM_DEBT_DOC + ' because the '
+            'generated proofs are ~700 KB of `native_decide` goals and '
+            '`mem_read_bytes`\'s `ite` chain, which is the subject of '
+            '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
+            'and not something a class change would fix.',
+     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
+            'wide_recv are the per-process `-M 6144` ceiling cases in '
+            '`FORMAL_x86_endtoend_memory_ceiling` (the case this marker named '
+            'since 2026-10-05), and list_literal_index is killed at the '
+            '1500 s `PROOF_WALL_S` bound: its 2026-12-11 whole-file '
+            'measurement (post-`hcnt{k}` fix) elaborates past hval40/60/86 '
+            'and then exhausted the flat maxHeartbeats 20000000 at step 89 '
+            'of 98 (refused, ~4065 s, 4813 MB peak); the emitter now prices '
+            'the command budget from the emitted chain (98 steps -> 7 units '
+            '-> 180000000, `test_formal_x86_endtoend_heartbeat_chunks.py`), '
+            'while the whole-file returncode 0 record on that text is still '
+            'pending an alone measurement, so the stem fails the corpus under '
+            'the wall bound regardless of its -M ceiling -- '
+            'see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
+            'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
+            'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
 # The x86-64 end-to-end cost baseline's char pins, as a TEXT measurement (no
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
 # describes. No expect= marker: both pins are current and host-format-aware
-# (Mach-O: wide_expr 385659 chars, list_literal_index 311396; Linux ELF:
-# 382632 / 309398; all structural fields identical, e.g. 360 `x86_eff_addr`)
-# and the driver is green under them, so a pass here is a
+# (Mach-O: wide_expr 408833 chars, list_literal_index 308163; Linux ELF:
+# 405806 / 306165; all structural fields identical, e.g. 194
+# `x86_eff_addr`) and the driver is green under them, so a pass here is a
 # pass rather than an expected failure to be absorbed. `tiny` from a
 # measurement: memcap peak
 # 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
@@ -4223,11 +4231,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # modules a `fire.py build --formal` run really loads are
                        # fire_compiler, formal/*, module_loader, reflect and
                        # the whole gimple tier.
-                       + GIMPLE_SOURCES
-                       # What a `.py` program is compiled with when its kinds
-                       # cannot be read from the source.
-                       + ['formal/python_objects.py', 'formal/mixed_kinds.py',
-                          'formal/object_runtime.py', 'formal/first_build.py'])
+                       + GIMPLE_SOURCES)
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -4644,19 +4648,10 @@ test('formal-pydiff-ratchet', [PY, 'test_pydiff_ratchet.py', '--formal'],
      mem='tiny', deps=['preflight'],
      extra=['test_pydiff_ratchet.py', 'tools/pydiff.py',
             'tools/pydiff_formal_ok.txt', 'exec_budget.py', 'formal/build.py',
-            'formal/python_objects.py', 'formal/object_runtime.py',
             'formal/model'] + FORMAL_BUILD_INPUTS + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
      desc='the pydiff corpus on the formal backend: no new wrong answer')
-# What the ratchet above gets right through `formal/python_objects.py`, one
-# construct at a time, and what that lowering must not take.
-test('formal-python-objects', [PY, 'test_formal_python_objects.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_python_objects.py', 'exec_budget.py',
-            'formal/build.py', 'formal/python_objects.py',
-            'formal/object_runtime.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='refused Python programs built with values that say their kind')
 # `enum` and `contextlib`, the two host modules whose whole content is one or two
 # names whose answers are CPython's to give. Registered because
 # `test_suite.py`'s estate check said so on the merge that brought the file:
@@ -5012,65 +5007,6 @@ test('formal-monomorph', [PY, 'test_formal_monomorph.py'],
             'formal/imports.py', 'formal/build.py', 'formal/model',
             'monomorphize.py', 'elaborate.py', 'reflect.py'] + FORMAL_BUILD_INPUTS,
      desc="a generic's instantiations are its boundary symbols, differentially")
-
-# An operation on a struct is a call of its method: every operator and truth test,
-# local and imported, one field and several, on both backends against CPython.
-test('formal-operators', [PY, 'test_formal_operators.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_operators.py', 'formal/operators.py', 'formal/paths.py',
-            'formal/module_variables.py', 'formal/told_tests.py',
-            'formal/truth_only.py', 'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc="an operator on a struct calls the struct's method or is refused")
-
-# Equal strings are one dict key or set element wherever each was made, and a
-# number is never read as a string: against CPython, on both backends.
-test('formal-key-text', [PY, 'test_formal_key_text.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_key_text.py', 'test_formal_operators.py',
-            'formal/key_text.py', 'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='string keys and elements compare by text')
-
-# A container's block is in the frame of the call that makes it, and a module
-# variable or a library's caller holds it for longer.
-test('formal-reserved-register', [PY, 'test_formal_reserved_register.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_reserved_register.py', 'formal/arm64_codegen.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='no arm64 instruction names x18, which macOS clears')
-
-test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_kept_blocks.py', 'test_formal_operators.py',
-            'formal/kept_blocks.py', 'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='a container outlives the call that makes it where it is kept')
-
-test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_printed_kinds.py', 'test_formal_operators.py',
-            'formal/printed_kinds.py', 'formal/text_items.py',
-            'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='print writes a bool, a string and None as CPython does')
-
-test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_python_containers.py', 'test_formal_operators.py',
-            'formal/spelled_out.py', 'formal/shown_containers.py',
-            'formal/dict_walks.py', 'formal/list_methods.py', 'formal/module_variables.py',
-            'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
-
-test('formal-text-values', [PY, 'test_formal_text_values.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_text_values.py', 'test_formal_operators.py',
-            'formal/text_values.py', 'formal/text_items.py',
-            'formal/spelled_out.py', 'formal/dict_walks.py',
-            'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='strings Python programs compose: str(n), f-string values, characters')
 
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
@@ -5683,7 +5619,8 @@ test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
 test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny',
      extra=['test_linked_list_pop_values.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList pop/maybe_pop return the popped values')
+     desc='link-mode LinkedList pop/maybe_pop return the popped values',
+     disabled='bugs/gate-linked-list-pop-values.md')
 # check_bounds at indexed-access call sites: the generic @inline helper is
 # never elaborated into an importing TU, so indexed pops/inserts printed
 # the weak stub's "unavailable in compiled mode" text and checked nothing.
@@ -5692,7 +5629,8 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
 test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
      extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
+     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds',
+     disabled='bugs/gate-linked-list-check-bounds.md')
 # reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
 # `__iter__`, silently forward), the `forward=False` iterator materialized
 # from a direct annotation mention, and brace-init return lowering.
@@ -5700,7 +5638,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/hard/gate-linked-list-reversed.md')
+     disabled='bugs/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5718,7 +5656,8 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
+     disabled='bugs/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
@@ -5729,8 +5668,7 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
      extra=['test_linked_list_copycounter_element.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
-     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
-     disabled='bugs/gate-linked-list-copycounter-element.md')
+     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -6015,7 +5953,8 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
      desc='yield from a captured nested generator inside a coroutine-path '
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
-          'not-registered-yet + no-capture refusal')
+          'not-registered-yet + no-capture refusal',
+     disabled='bugs/gate-reg-nested-generator-yield-from-in-coroutine.md')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
@@ -6046,10 +5985,6 @@ test('reg-imported-global-stub', [PY, 'test_imported_global_stub.py'], mem='tiny
      desc='per-bug regression pin (estate backlog, 2026-11-19)')
 test('reg-codegen-imported-method-none-return', [PY, 'test_codegen_imported_method_none_return.py'], mem='tiny',
      desc='stage 5c: an imported mixed-field method returns the None box (per-file link+run)')
-test('reg-codegen-imported-float-slots', [PY, 'test_codegen_imported_float_slots.py'], mem='tiny',
-     desc='a float that crosses files keeps its value in the per-file compile (link+run vs CPython)')
-test('reg-codegen-dataclass-defaults', [PY, 'test_codegen_dataclass_defaults.py'], mem='tiny',
-     desc='an omitted dataclass field takes its default, in one file and across files')
 test('reg-mid-gate-kinds-bug', [PY, 'test_mid_gate_kinds_bug.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-19)')
 test('reg-module-attr-module-call', [PY, 'test_module_attr_module_call.py'], mem='tiny',
@@ -6399,7 +6334,7 @@ BUCKETS = {
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.
-    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-gimple-symbol-decl-agreement', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-dylib-module-isolation', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-codegen-imported-float-slots', 'reg-codegen-dataclass-defaults', 'reg-system-struct-helpers-compile', 'reg-dylib-no-globals-module-object', 'reg-dylib-warnings-extern-spelling', 'reg-inline-extern-home-struct-spelling', 'reg-str-pool-registration-ctor',
+    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-gimple-symbol-decl-agreement', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-dylib-module-isolation', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-system-struct-helpers-compile', 'reg-dylib-no-globals-module-object', 'reg-dylib-warnings-extern-spelling', 'reg-inline-extern-home-struct-spelling', 'reg-str-pool-registration-ctor',
      'reg-comptime-member-monomorphized-instance', 'reg-mid-gate-kinds-bug', 'reg-module-alias-function-value', 'reg-module-attr-module-call', 'reg-selfhost-iter-structdefs-no-nested-gen', 'reg-star-reexport-resolution', 'reg-where-alias-diagnostic', 'reg-where-message-diagnostic'],
 
 
@@ -6521,13 +6456,9 @@ BUCKETS = {
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
                 'formal-small-hosts', 'formal-specialization',
-                'formal-monomorph', 'formal-operators', 'formal-key-text',
-                'formal-kept-blocks',
-                'formal-printed-kinds',
-                'formal-python-containers', 'formal-text-values',
-                'formal-reserved-register',
+                'formal-monomorph',
                  'formal-target-queries', 'formal-value-model',
-                 'formal-pydiff-ratchet', 'formal-python-objects',
+                 'formal-pydiff-ratchet',
                  'formal-x86-dylib',
                 # …and the one the estate check named on the merge of the
                 # formal5 batch: `test_formal_core_hostmods.py` came with

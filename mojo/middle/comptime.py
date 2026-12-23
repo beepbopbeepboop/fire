@@ -1293,7 +1293,7 @@ def _eval_tstring_literal(node, bindings: dict, platform=None, conforms_to_pred=
                 if not expr_src.strip():
                     return None
                 try:
-                    expr_node = Parser(py_tokenize(expr_src.strip()))._parse_expr(0)
+                    expr_node = Parser(py_tokenize(expr_src))._parse_expr(0)
                 except Exception:
                     return None
                 v = eval_const(expr_node, bindings, platform, conforms_to_pred)

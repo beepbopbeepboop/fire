@@ -5662,29 +5662,6 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     gen.func_param_types[ci.lifted_name] = closure_param_ctypes
     params_str = ', '.join(param_strs) if param_strs else 'void'
 
-    # The float/word boundary mark, the lifted twin of `gen_func`'s: this
-    # closure's C return type is a raw `double` while its parameters are
-    # int64_t words, so a call through its VALUE (the word ABI —
-    # `mojo_fnptr_call_N` / the `_mojo_word_` entry, the float-function-
-    # called-through-a-value bug) hands each word a double
-    # BOX, and the body's float arithmetic must read it with
-    # `mojo_box_double` instead of casting the word (a bare `(double)` of
-    # the word reads the box's ADDRESS: `f = lambda x: x / 2; f(3.0)`
-    # printed 2175101184.0 for 1.5). A plain integer word still promotes
-    # (`mojo_box_double` answers a non-box as its own value).
-    if gimple_ctypes.TypeLattice.is_double(_as_str(ret_type)):
-        for pname, ptype in node.params:
-            if pname.startswith('*'):
-                continue
-            bare = gimple_ctypes._strip_mojo_param_modifiers(pname.lstrip('*'))
-            if not gimple_ctypes.TypeLattice.is_word(
-                    _as_str(ci.inferred_params.get(pname, ''))):
-                continue
-            gen._word_mark_boxed(bare)
-            _sb = gen._param_safe_name(bare)
-            if _sb != bare:
-                gen._word_mark_boxed(_sb)
-
     # A doubly-nested closure's by-reference captures live in ITS OWN parent —
     # this lifted function — so the boxing setup `gen_func` does for a
     # top-level function has to be done here too, keyed by `ci.lifted_name`

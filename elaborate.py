@@ -17,7 +17,7 @@ import re
 import subprocess
 
 import monomorphize as mm
-from fire_compiler import (py_tokenize, Parser, parsed_source, FunctionDef, StructDef,
+from fire_compiler import (py_tokenize, Parser, FunctionDef, StructDef,
                           TraitDef, split_top_level_commas, VarDecl,
                           AssignStmt, IdentExpr, TupleExpr, StringLiteral,
                           BoolLiteral, IntLiteral, FloatLiteral,
@@ -86,7 +86,7 @@ class WhereConformanceError(ConformanceError):
 #: `cas.py` is the shape that is proven to lower.
 _BRACKET_DEPTH_CACHE = {}
 _BRACKET_DEPTH_ORDER = []
-_BRACKET_DEPTH_CACHE_MAX = 128
+_BRACKET_DEPTH_CACHE_MAX = 8
 
 
 def _bracket_depth_by_line(module_src: str) -> tuple[int, ...]:
@@ -173,13 +173,31 @@ def _bracket_depth_by_line(module_src: str) -> tuple[int, ...]:
     return out
 
 
-#: The `def`/`fn` header lines of the modules a definition is extracted from: a
-#: function of the module text alone, keyed and bounded the way
-#: `_BRACKET_DEPTH_CACHE` above is and for the reasons given there. It is asked
-#: once per NAME about one unchanged module (a template per call site), and each
-#: ask was a regex scan of the whole module.
+#: The parsed statements of the modules the conformance check is asked about,
+#: and the `def`/`fn` header lines of the modules a definition is extracted
+#: from. Both are functions of the module text alone, keyed and bounded the way
+#: `_BRACKET_DEPTH_CACHE` above is and for the reasons given there; both are
+#: asked once per NAME about one unchanged module (a trait, a struct and the
+#: declared bases per conformance check; a template per call site), and each ask
+#: was a parse or a regex scan of the whole module.
+_PARSED_MODULE_CACHE = {}
+_PARSED_MODULE_ORDER = []
 _FN_HEADER_CACHE = {}
 _FN_HEADER_ORDER = []
+
+
+def _parsed_module(module_src: str) -> list:
+    """`module_src`'s top-level statements, READ-ONLY for every caller. A
+    source that does not parse raises, and is not stored."""
+    cached = _PARSED_MODULE_CACHE.get(module_src)
+    if cached is not None:
+        return cached
+    out = Parser(py_tokenize(module_src)).parse_module()
+    if len(_PARSED_MODULE_ORDER) >= _BRACKET_DEPTH_CACHE_MAX:
+        _PARSED_MODULE_CACHE.pop(_PARSED_MODULE_ORDER.pop(0))
+    _PARSED_MODULE_CACHE[module_src] = out
+    _PARSED_MODULE_ORDER.append(module_src)
+    return out
 
 
 def _fn_header_lines(module_src: str) -> dict[str, list[int]]:
@@ -228,7 +246,7 @@ def _binds_from_args(template_src: str, arg_ctypes) -> bool:
     if not params:
         return False
     fn = None
-    for s in parsed_source(template_src):
+    for s in Parser(py_tokenize(template_src)).parse_module():
         if isinstance(s, FunctionDef):
             fn = s
             break
@@ -1155,7 +1173,7 @@ def _method_implements(cand: FunctionDef, req: FunctionDef) -> bool:
 def extract_trait(module_src: str, trait_name: str):
     """The required method signatures of `trait trait_name`, as a list of
     (name, [param_types], ret_type). None if the trait is not defined here."""
-    for s in parsed_source(module_src):
+    for s in Parser(py_tokenize(module_src)).parse_module():
         if isinstance(s, TraitDef) and s.name == trait_name:
             return [_method_sig(m) for m in s.methods]
     return None
@@ -1164,7 +1182,7 @@ def extract_trait(module_src: str, trait_name: str):
 def _extract_trait_def(module_src: str, trait_name: str):
     base, _ = _split_base_type_args(trait_name)
     try:
-        for s in parsed_source(module_src):
+        for s in _parsed_module(module_src):
             if isinstance(s, TraitDef) and s.name == base:
                 return s
     except Exception:
@@ -1210,7 +1228,7 @@ def _struct_effective_methods(sd, struct_map, seen=None):
 def type_methods(module_src: str, type_name: str):
     """The method signatures a concrete `struct type_name` defines, as a list
     of (name, [param_types], ret_type). None if the type is not a struct here."""
-    for s in parsed_source(module_src):
+    for s in Parser(py_tokenize(module_src)).parse_module():
         if isinstance(s, StructDef) and s.name == type_name:
             return [_method_sig(m) for m in s.methods]
     return None
@@ -1245,7 +1263,7 @@ def _split_base_type_args(name: str):
 
 def _find_struct_def(module_src: str, type_name: str):
     try:
-        stmts = parsed_source(module_src)
+        stmts = _parsed_module(module_src)
     except Exception:
         return None, {}
     base, targs_list = _split_base_type_args(type_name)
@@ -1953,7 +1971,7 @@ def _template_where_clauses(template_src: str):
     or a struct), as a list in source order, or None when the template does not
     parse. `(cond, "message")` entries are TupleExpr, as the parser leaves them."""
     try:
-        stmts = parsed_source(textwrap.dedent(template_src))
+        stmts = Parser(py_tokenize(textwrap.dedent(template_src))).parse_module()
     except Exception:
         return None
     for s in stmts:
@@ -3288,7 +3306,7 @@ def _where_conformance_bases(module_src: str) -> dict:
     """Declared struct/trait bases from module_src for conforms_to folding."""
     bases = {}
     try:
-        stmts = parsed_source(textwrap.dedent(module_src or ''))
+        stmts = _parsed_module(textwrap.dedent(module_src or ''))
     except Exception:
         stmts = []
     for s in stmts:
@@ -4356,7 +4374,7 @@ def _infer_binding(template_src: str, arg_ctypes, arg_mojo_types=None) -> dict:
     template default fills. Parameters nothing binds are absent."""
     params = type_param_names(template_src)
     fn = None
-    for s in parsed_source(template_src):
+    for s in Parser(py_tokenize(template_src)).parse_module():
         if isinstance(s, FunctionDef):
             fn = s
             break
@@ -4459,7 +4477,7 @@ def _struct_ctor_anns(module_src: str, struct_name: str) -> list:
     if struct_name in _CTOR_ANN_CACHE:
         return _CTOR_ANN_CACHE[struct_name]
     _out = []
-    for s in parsed_source(module_src):
+    for s in Parser(py_tokenize(module_src)).parse_module():
         if not (isinstance(s, StructDef) and s.name == struct_name):
             continue
         for m in (getattr(s, 'methods', []) or []):

@@ -645,15 +645,6 @@ def _cpython_lib_roots() -> list:
     return roots
 
 
-def _is_library_member(path: str) -> bool:
-    """True when `path` ships in a library dylib as itself (a CPython `Lib` file, or the
-    tree's own replacement for one), so callers outside the build call it."""
-    if _is_cpython_lib_file(path):
-        return True
-    _members = os.path.realpath(os.path.join(HERE, 'runtime', 'dylib_members'))
-    return os.path.realpath(path).startswith(_members + os.sep)
-
-
 def _cpython_lib_module_path(name: str):
     """The host CPython library file providing bare module `name`
     (`<Lib>/argparse.py`), or None. See `_cpython_lib_roots` for the anchors."""
@@ -855,15 +846,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
             _stmts = Parser(py_tokenize(src)).parse_module()
-            # What the build's pre-pass proved of this file, as its importers read it too.
-            import mojo.middle.cross_module as _xm_types
-            _xm_types.type_module(_stmts, path)
-            gen._use_number_slots(_xm_types.NUMBER_SLOTS, _xm_types.slots_of(path), _stmts, path)
             if path.endswith('.py'):
-                import ast_rewriter as _ast_rewriter
-                _ast_rewriter._record_dataclass_noninit(_stmts)
-                if not _is_library_member(path):    # see `in_library_dylib`
-                    _ast_rewriter.add_factory_methods(_stmts)
                 # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
                 # stack-switch lowering turns each eligible generator into plain C in THIS
                 # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
@@ -873,7 +856,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                 _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
                 gen._closure_call_stmts = [_stmts]
                 _gc.gimple_gen_coro.register_abi_externs(gen)
-                _gc.gimple_gen_coro.register_async_shims(gen)
                 if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
                     _gc.gimple_gen_coro.register(gen, _coro_meta)
                     _gc.grsl.publish_a3_generators(gen, _coro_meta)
@@ -2282,14 +2264,14 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     _xsrc = open(_xpath).read()
                 except Exception:
                     continue
+                _xm_build.scan_module_calls(_xsrc, _module_name_for(_xpath))
                 _xsrcs.append((_xpath, _xsrc))
             # The importer half: a job never sees another module's compile,
             # so the parent publishes the one fact the text scan cannot
             # re-derive — a method whose return arm is a REFS-ONLY field
             # ('refs'), which is what makes the importer spell the bare 0 as
-            # None. Then the number slots: the C type of a float that more
-            # than one file touches (`cross_module.publish_number_slots`).
-            _xm_build.publish_sources(_xsrcs, _module_name_for, _is_library_member)
+            # None. The C ret/params stay the importer's own text scan.
+            _xm_build.publish_source_ret_classes(_xsrcs)
             cross_snapshot = _xm_build.snapshot()
         except Exception:
             cross_snapshot = None
@@ -3159,7 +3141,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1143
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1133
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

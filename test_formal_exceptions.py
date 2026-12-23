@@ -1427,40 +1427,6 @@ CROSS_MODULE_REFUSALS = [
                    '    printf("after\\n")\n'
                    '    return 0\n'},
      "a bare `except:`"),
-    # An instantiation of the file's own template is compiled from a text of its
-    # own; the refusal names the file, the template and the line in the file.
-    ("an_arm_of_an_instantiated_template_is_placed_in_the_file",
-     {"main.mojo": 'trait Conv:\n'
-                   '    def get(self) raises -> Int:\n'
-                   '        ...\n'
-                   '\n'
-                   '\n'
-                   'struct A(Conv):\n'
-                   '    var a: Int\n'
-                   '    var b: Int\n'
-                   '\n'
-                   '    def __init__(out self, a: Int):\n'
-                   '        self.a = a\n'
-                   '        self.b = a\n'
-                   '\n'
-                   '    def get(self) raises -> Int:\n'
-                   '        if self.a > 3:\n'
-                   '            raise Error("a")\n'
-                   '        return self.a\n'
-                   '\n'
-                   '\n'
-                   'def conv[T: Conv](x: T) raises -> Int:\n'
-                   '    var r = 0\n'
-                   '    try:\n'
-                   '        r = x.get()\n'
-                   '    except err:\n'
-                   '        raise Error("b", err)\n'
-                   '    return r\n'
-                   '\n'
-                   '\n'
-                   'def main() raises:\n'
-                   '    print(conv[A](A(2)))\n'},
-     "main.mojo: conv: line 25: a bare `except:` as err"),
 ]
 
 

@@ -335,11 +335,8 @@ class TstringLiteral:
     """Template string literal (PEP 750 t-string).
     
     Stores the parsed template parts as a list of tuples:
-    - ('lit', literal_text, '', '') for literal string parts, with their
-      escapes as the source wrote them (`decode_c_escapes` reads them)
-    - ('expr', expr_text, format_spec, conversion) for interpolation parts;
-      the text keeps its spaces, as `Interpolation.expression` does, so a
-      reader that parses it strips it first
+    - ('lit', literal_text, '', '') for literal string parts
+    - ('expr', expr_text, format_spec, conversion) for interpolation parts
     """
     parts: list  # List of (kind, text, spec, conv) tuples
     line: int = 0
@@ -449,12 +446,6 @@ class CallExpr:
     kwargs: list = field(default_factory=list)  # list of (str, Expr) tuples
     line: int = 0
     col: int = 0
-    # How many TRAILING entries of `args` were appended by the lowering, not
-    # written by the user: the comptime bracket arguments a method call
-    # threads through as runtime parameters (emit_calls' bracket threading).
-    # Zero for every node the parser builds. Arity judgements (CPython's
-    # "takes N positional arguments") must count only `args[:len - comptime_args]`.
-    comptime_args: int = 0
 
 @dataclass
 class DecoratorArgs:
@@ -5660,13 +5651,6 @@ class Parser:
         self._tok = tokens
         self._pos = 0
         self._filename = ""
-        # Whether a function here can be a generator: `yield` is a token of its
-        # own, or in the text of an f-string's.
-        self._yields = False
-        for _t in tokens:
-            if "yield" in _t.value:
-                self._yields = True
-                break
         self._pending_decs = []  # decorators awaiting next struct/trait
         # Enclosing scopes an explicit `lazy import` may not appear in, as
         # PEP 810 spells them: "function", "class", "try". Empty at module
@@ -6129,9 +6113,7 @@ class Parser:
             self._try_finally_stack = _saved_try_finally
             self._loop_depth = _saved_loop_depth
             self._lazy_import_blockers.pop()
-        is_generator, yield_bearing_node_ids = False, None
-        if self._yields:
-            is_generator, yield_bearing_node_ids = _detect_generator(body)
+        is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
                            body=body, decorators=decorators,
                            param_convs=param_convs,
@@ -8427,7 +8409,6 @@ class Parser:
             return StringLiteral(_val, line=line, col=col, is_raw=_all_raw)
         _merged = ''
         _is_t = False
-        _tparts: list = []      # the parts, each literal read by its own prefix
         for _r in raws:
             if self._raw_string_is_tstring(_r):
                 _is_t = True
@@ -8436,12 +8417,11 @@ class Parser:
                 if self._raw_string_is_raw(_r):
                     _inner = _inner.replace('\\', '\\\\')
                 _inner = self._escape_literal_braces(_inner)
-            _tparts += self._parse_tstring_parts(
-                _inner, self._raw_string_is_ftstring(_r)
-                and self._raw_string_is_raw(_r))
             _merged += _inner
         if _is_t:
-            return TstringLiteral(_tparts, line=line, col=col)
+            # Parse the merged t-string content into structured parts
+            parts = self._parse_tstring_parts(_merged)
+            return TstringLiteral(parts, line=line, col=col)
         _dq3 = '"' * 3
         _sq3 = "'" * 3
         _prefix = 'f'
@@ -8454,13 +8434,11 @@ class Parser:
         return StringLiteral(_prefix + '"' + _merged.replace('"', '\\"') + '"',
                              line=line, col=col, is_interpolated=True, is_tstring=False)
 
-    def _parse_tstring_parts(self, inner: str, raw: bool) -> list:
+    def _parse_tstring_parts(self, inner: str) -> list:
         """Parse t-string body into list of (kind, text, spec, conv) tuples.
         
         Same parsing logic as _parse_fstring_parts in resolve_shared.py.
         kind is 'lit' for literal text, 'expr' for interpolation expressions.
-        A backslash in the text of a `raw` literal is doubled, so that one
-        decoding gives the text back.
         """
         parts: list = []
         i = 0
@@ -8538,15 +8516,13 @@ class Parser:
                     # and left every consumer to re-derive (and mis-derive)
                     # the expansion.
                     parts.append(('lit', expr_src, '', ''))
-                    expr_src = _selfdoc_check[:-1]  # Remove the '=', keep spaces
+                    expr_src = _selfdoc_check[:-1]  # Remove the '='
                     if _conv == '' and _spec == '':
                         _conv = 'r'
                 
-                parts.append(('expr', expr_src, _spec, _conv))
+                parts.append(('expr', expr_src.strip(), _spec, _conv))
             elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
                 buf.append('}'); i += 2
-            elif raw and c == '\\':
-                buf.append('\\\\'); i += 1
             else:
                 buf.append(c); i += 1
         if buf:
@@ -8622,8 +8598,7 @@ class Parser:
             if self._raw_string_is_tstring(_raw0):
                 # Single t-string: parse into TstringLiteral with structured parts
                 inner = self._string_literal_inner(_raw0)
-                parts = self._parse_tstring_parts(
-                    inner, self._raw_string_is_raw(_raw0))
+                parts = self._parse_tstring_parts(inner)
                 return TstringLiteral(parts, line=line, col=col)
             return StringLiteral(self._strip_string_prefix_and_quotes(_raw0),
                                  line=line, col=col,
@@ -10631,6 +10606,7 @@ class Parser:
     def _parse_block(self) -> list:
         # Support inline single-statement body: "def foo(): return x" on one line
         if self._peek().kind != "NEWLINE":
+            start_line = self._peek().line
             # Collected through `_parse_stmt_into`, like the indented path
             # below: `[stmt]` over `_parse_stmt()`'s result gave the list the
             # static element type of ONE of that function's return shapes once
@@ -10650,26 +10626,15 @@ class Parser:
             # anything after the first ';' (here, "continue") silently became
             # a sibling statement instead — executing unconditionally on every
             # loop iteration regardless of `x`. Detected via physical line
-            # number: a NEWLINE has the line of the token before it, so one
-            # followed by a token still on that line means "more of this
-            # same-line body", not a new line. Some statements (an expression
-            # statement, `return`) take their NEWLINE with them, so the one
-            # that ends the piece may be the token just consumed.
-            while True:
-                end = self._pos
-                if self._tok[end].kind != "NEWLINE":
-                    end = end - 1
-                if self._tok[end].kind != "NEWLINE" or end + 1 >= len(self._tok):
-                    break
-                after = self._tok[end + 1]
-                if (after.line != self._tok[end].line
-                        or after.kind in ("NEWLINE", "DEDENT", "EOF")):
-                    break
-                self._pos = end + 1
+            # number: every ';'-split piece from the same source line shares
+            # the same `line`, so a NEWLINE followed by a token still on the
+            # same line means "more of this same-line body", not a new line.
+            while (self._peek().kind == "NEWLINE"
+                   and self._peek(1).line == start_line
+                   and self._peek(1).kind not in ("DEDENT", "EOF")):
+                self._advance()  # consume the semicolon-split NEWLINE
+                start_line = self._peek().line
                 self._parse_stmt_into(stmts)
-            # The line end belongs to the body, as DEDENT does below: left
-            # there after `try: raise E` it hid the `except` that follows.
-            self._skip_newlines()
             return stmts
         self._expect("NEWLINE")
         self._skip_newlines()
@@ -12057,27 +12022,6 @@ def emit(node, indent: int = 0) -> str:
         return "\n".join(out)
     # Transfer sigil ^ is stripped by the tokenizer (XFER ignored)
     raise TypeError(f"Cannot emit {type(node).__name__}")
-
-#: What `parsed_source` holds: the questions asked about a module's text
-#: (exports, templates, conformances) each used to parse the whole text again.
-_PARSED_SOURCES = {}
-_PARSED_SOURCES_ORDER = []
-_PARSED_SOURCES_MAX = 128
-
-
-def parsed_source(src: str) -> list:
-    """`src`'s top-level statements, READ-ONLY for every caller. A source that
-    does not parse raises, and is not stored."""
-    cached = _PARSED_SOURCES.get(src)
-    if cached is not None:
-        return cached
-    out = Parser(py_tokenize(src)).parse_module()
-    if len(_PARSED_SOURCES_ORDER) >= _PARSED_SOURCES_MAX:
-        _PARSED_SOURCES.pop(_PARSED_SOURCES_ORDER.pop(0))
-    _PARSED_SOURCES[src] = out
-    _PARSED_SOURCES_ORDER.append(src)
-    return out
-
 
 # ── Driver ──────────────────────────────────────────────────────────
 def compile(src: str, filename: str = "") -> str:

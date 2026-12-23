@@ -13,7 +13,7 @@ codegen uses, so the declared signature matches the emitted symbol exactly.
 import re
 
 import hashlib
-from fire_compiler import py_tokenize, Parser, parsed_source, FunctionDef, StructDef, VarDecl, IdentExpr, _ann_absent
+from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr, _ann_absent
 from gimple_codegen import _mojo_type, _safe_name, GimpleGen
 from mojo.backend_gimple.emit_funcs import dup_def_signature_key
 from mojo.middle.types import (_c_field_name, is_bare_string_param_annotation,
@@ -204,7 +204,7 @@ def collect_local_struct_names(stmts) -> set:
 def collect_local_struct_names_src(src: str) -> set:
     """Source-text convenience wrapper for `collect_local_struct_names` —
     see its docstring."""
-    return collect_local_struct_names(parsed_source(src))
+    return collect_local_struct_names(Parser(py_tokenize(src)).parse_module())
 
 
 def collect_exports(stmts, module_prefix: str = '', known_structs=None,
@@ -488,7 +488,7 @@ def declared_names(src: str, parsed=None) -> set:
     and the first is the safe direction to be wrong in.
     """
     if parsed is None:
-        parsed = parsed_source(src)
+        parsed = Parser(py_tokenize(src)).parse_module()
     names = {s.name for s in parsed if isinstance(s, (FunctionDef, StructDef))}
     for s in parsed:
         target = getattr(s, 'target', None)
@@ -531,7 +531,7 @@ def export_exclusions(src: str, parsed=None, requested=False) -> dict:
     importer demanded, so rule EXCL_PRIVATE does not apply: `_pick_1_T_3_Int`
     is in the library only because another module calls it."""
     if parsed is None:
-        parsed = parsed_source(src)
+        parsed = Parser(py_tokenize(src)).parse_module()
     generic, overloaded = _excluded_name_sets(src, parsed)
     out = {}
     for s in parsed:
@@ -558,7 +558,7 @@ def collect_exports_src(src: str, module_prefix: str = '', known_structs=None,
     from the source text.) `module_prefix` and `known_structs` are passed straight
     through to collect_exports — see its docstring; `requested` is
     `export_exclusions`' own."""
-    _parsed = parsed_source(src)
+    _parsed = Parser(py_tokenize(src)).parse_module()
     excluded = export_exclusions(src, _parsed, requested)
     # An export's base name is the symbol before any `.` (a method export is
     # `Struct.method`); a generic struct's TYPE entry *and* all its METHOD

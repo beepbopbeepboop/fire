@@ -804,9 +804,6 @@ class X86_64Codegen:
         self._globals_base = globals_base
         self.asm = Assembler()
         self._functions = {}
-        # Functions a try at the ones after them leaves out
-        # (`build._emission_error`).
-        self.already_emitted: frozenset = frozenset()
         # Lazily filled by `_callee_returns_value` from `self._functions`: the
         # names whose calls produce no value, transitively over `return <call>`
         # chains (`model.returnless_function_names`). None means "not computed".
@@ -1359,12 +1356,8 @@ class X86_64Codegen:
             self._internal_labels.add(M.LIBRARY_FLOOR_INIT_LABEL)
             self._emit_library_floor_init()
 
-        for f, label in zip(M.each_function(functions), self._def_labels):
-            if f.name in self.already_emitted:
-                continue
+        for f, label in zip(functions, self._def_labels):
             self._emit_function(f, label)
-        if self.already_emitted:
-            raise M.EmissionTried
 
         # Float-repr helper, once, after all function bodies, and only when a
         # float is printed (see `_float_repr_used`).
@@ -1892,8 +1885,7 @@ class X86_64Codegen:
         #                              moves below it, so it cannot reach a
         #                              blob or a spill slot)
         self._top_bytes = 8 * (len(self._var_regs) + len(self._var_spills))
-        self._blob_bytes = M.frame_scratch(f, _BLOB_BYTES)
-        self._blob_base = -(self._top_bytes + self._blob_bytes)
+        self._blob_base = -(self._top_bytes + _BLOB_BYTES)
         self._blob_cap = -self._top_bytes
         # Receiver frames occupy the BOTTOM of the blob region and the blob
         # cursor starts above them. arm64's `_emit_function` says why this is
@@ -2004,7 +1996,7 @@ class X86_64Codegen:
             raise CodegenError(M.frame_blob_refusal(
                 "a container handed back by a call",
                 self._blob_used(), self._blob_available()))
-        self._frame_bytes = _align16(self._top_bytes + self._blob_bytes
+        self._frame_bytes = _align16(self._top_bytes + _BLOB_BYTES
                                      + _TEMP_SLACK)
 
 
@@ -2194,14 +2186,8 @@ class X86_64Codegen:
         # the fall-through epilogue so a body that falls off its end still
         # reaches its own return.
         if self._lb_flags:
-            falls = None if _always_returns(f.body) \
-                else self._lb_unbound_label + "_not"
-            if falls:
-                self._emit_jmp(falls)
             self.asm.label(self._lb_unbound_label)
             self._emit_call_exit(1)
-            if falls:
-                self.asm.label(falls)
 
         if not _always_returns(f.body):
             if self._recv_ref_receiver is not None:
@@ -4812,7 +4798,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         a reader needs: `self._blob_cap` is the region's top as a negative
         frame OFFSET, and printing that next to a byte count is how the old
         message came to say "16368 > -16 bytes"."""
-        return self._blob_bytes - self._frame_recv_bytes
+        return _BLOB_BYTES - self._frame_recv_bytes
 
     def _blob_used(self) -> int:
         """Bytes of container area already reserved, as a SIZE.
@@ -5999,8 +5985,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
-        if M.key_is_text(expr):
-            return M.STR_KIND
         if isinstance(expr, F.CallExpr) \
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
@@ -6179,13 +6163,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         return None
 
     def _print_operand_may_be_none(self, e) -> bool:
-        """Whether `e` calls a function that may return None, where the print
-        can tell: another unit's only if it answers text otherwise."""
-        name = (M._flat_callee(e) or "") if isinstance(e, F.CallExpr) else ""
-        fn = self._functions.get(name)
-        if fn is None:
-            return bool(name) and self._imported_answers(name)[2]
-        return M.function_may_return_none(fn)
+        """Whether `e` calls a function of this module that may return None."""
+        fn = (self._functions.get(M._flat_callee(e) or "")
+              if isinstance(e, F.CallExpr) else None)
+        return fn is not None and M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -6783,9 +6764,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in RAX, or a stop."""
         self._emit_expr(guarded.expr)
-        if guarded.always_none:
-            self._emit_expr(F.StringLiteral(M.NONE_TEXT))
-            return
         for word in ((0,) if guarded.none_text else guarded.stops):
             self._if_counter += 1
             fine = f"{self.func_name}_gp{self._if_counter}"
@@ -7208,8 +7186,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
-        if M.key_is_text(obj):
-            return True
         if self._template_field_kind(obj) is not None:
             # arm64's twin arm: a Template field read is a `char *` value
             # the emitter loads, so a method on it is a value method as on
@@ -8192,14 +8168,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         fn = self.func_name
         dup = f"{fn}_appdup{wid}"
         if distinct:
-            self._require_set_word_element(args[0], recv)
+            self._require_set_word_element(args[0])
             # `_emit_set_contains` clobbers R10/R11, so the operands come
             # from the stack slots into registers it leaves alone.
             self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 0))   # value
             self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))  # base
             self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RDI, 0))    # count
-            self._emit_set_contains(Reg.RDI, Reg.R8, Reg.RAX, Reg.R9,
-                                    self._key_is_compared_by_text(recv, args[0]))
+            self._emit_set_contains(Reg.RDI, Reg.R8, Reg.RAX, Reg.R9)
             self.asm.emit(encode_test_r64_r64(Reg.R9, Reg.R9))
             self._emit_jcc(COND_NE, dup)
         self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))   # value
@@ -8689,15 +8664,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_extern_call("open")
 
     def _emit_range_list(self, rargs: list) -> None:
-        """`_emit_range_blob` out of the container context: the `+` in
-        `[i for i in range(n + 1)]` adds two numbers."""
-        saved, self._container_ctx = self._container_ctx, 0
-        try:
-            self._emit_range_blob(rargs)
-        finally:
-            self._container_ctx = saved
-
-    def _emit_range_blob(self, rargs: list) -> None:
         """`range(a[,b[,step]])` as a VALUE → a list blob in RAX.
 
         The element count is computed at run time (the bounds can be
@@ -8719,17 +8685,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         cap = exact if exact is not None else 64
         offset = self._reserve_blob(8 + 8 * cap, "a range() literal")
 
-        # R10 = start, R11 = step, RAX = stop; count goes in R9. The first two
-        # wait on the stack: evaluating the next one can use any scratch
-        # register, as the comparison in `range(a if a < b else b)` does.
+        # R10 = start, R11 = step; count goes in R9.
         self._emit_expr(start_e)
-        self._push_slot(Reg.RAX)
-        self._emit_expr(stop_e)
-        self._push_slot(Reg.RAX)
+        self.asm.emit(encode_mov_r64_r64(Reg.R10, Reg.RAX))
         self._emit_expr(step_e)
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
-        self._pop_slot(Reg.RAX)
-        self._pop_slot(Reg.R10)
         # Unique per emission: a second range() in the same function would
         # otherwise reuse these names, and the label table keeps only the LAST
         # definition — so the first fill loop's backward branch would resolve
@@ -8745,6 +8705,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         spanok_label = f"{self.func_name}_rspanok{rid}"
         self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
         self._emit_jcc_bool(Reg.R11, COND_E, zero_label)
+        self._emit_expr(stop_e)
         # Directional span: stop-start for a positive step, start-stop for a
         # negative one. It used to be negated only when the step was a literal
         # negative, so a descending range whose step came from a name computed
@@ -8839,7 +8800,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         CHARACTERS of the string. See
         “`s[i]` on a `String`-annotated PARAMETER reads the blob's count field”.
         """
-        if isinstance(obj, F.StringLiteral) or M.key_is_text(obj):
+        if isinstance(obj, F.StringLiteral):
             return True
         return M.string_operand_is_string(self._expr_str_kind(obj))
 
@@ -9720,57 +9681,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_rm64_r64(Reg.RDX, 0, Reg.RAX))
         self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.RDX))
 
-    def _emit_same_text(self, cand: Reg, needle: Reg, same: str) -> None:
-        """Go to `same` if the two strings are one key (`M.key_comparison`):
-        one address, or the same bytes. Every register is as it was."""
-        self._while_counter += 1
-        tag = f"{self.func_name}_kwt{self._while_counter}"
-        loop, miss, hit = f"{tag}_loop", f"{tag}_miss", f"{tag}_hit"
-        self.asm.emit(encode_cmp_r64_r64(cand, needle))
-        self._emit_jcc(COND_E, same)
-        used = (Reg.RAX, Reg.RCX, Reg.RDX, Reg.RSI)
-        for reg in (*used, cand, needle):
-            self.asm.emit(encode_push_r64(reg))
-        self.asm.emit(encode_pop_r64(Reg.RDX))
-        self.asm.emit(encode_pop_r64(Reg.RCX))
-        for reg in (Reg.RCX, Reg.RDX):                  # None has no bytes
-            self.asm.emit(encode_test_r64_r64(reg, reg))
-            self._emit_jcc(COND_E, miss)
-        self.asm.label(loop)
-        self.asm.emit(encode_movzx_r64_rm8(Reg.RAX, Reg.RCX, 0))
-        self.asm.emit(encode_movzx_r64_rm8(Reg.RSI, Reg.RDX, 0))
-        self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.RSI))
-        self._emit_jcc(COND_NE, miss)
-        self.asm.emit(encode_cmp_r64_imm8(Reg.RAX, 0))
-        self._emit_jcc(COND_E, hit)
-        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
-        self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
-        self._emit_jmp(loop)
-        self.asm.label(hit)
-        for reg in reversed(used):
-            self.asm.emit(encode_pop_r64(reg))
-        self._emit_jmp(same)
-        self.asm.label(miss)
-        for reg in reversed(used):
-            self.asm.emit(encode_pop_r64(reg))
-
-    def _key_is_compared_by_text(self, container, key) -> bool:
-        return M.key_comparison(container, key, self._expr_str_kind(key))
-
-    def _emit_pairs_once(self, expr) -> None:
-        """Leave one pair for each key of the dict just built in RAX."""
-        once = M.pairs_once(expr)
-        if once is None:
-            return
-        self._push_slot(Reg.RAX)
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self.asm.emit(encode_call_rel32(0))
-        self.asm.emit_label_rel32(once, here_offset=-4)
-        self._pop_slot(Reg.RAX)
-
     def _emit_set_filter_pass(self, offset: int, src: Reg, src_n: Reg,
                               other: Reg, other_n: Reg,
-                              keep_present: bool, text: bool) -> None:
+                              keep_present: bool) -> None:
         """Append every `src[i]` whose membership in `other` matches to the
         result blob at `offset`, whose count is in R10.
 
@@ -9815,11 +9728,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_jcc(COND_AE, lkn)                          # k >= n → miss
         self._emit_elem_addr(other, Reg.RCX, Reg.RDI, 8, 3)
         self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RDI, 0))
-        if text:
-            self._emit_same_text(Reg.RDI, Reg.RAX, lkf)
-        else:
-            self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RAX))
-            self._emit_jcc(COND_E, lkf)                       # equal → hit
+        self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_jcc(COND_E, lkf)                           # equal → hit
         self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
         self._emit_jmp(lk)
         self.asm.label(lkf)
@@ -9842,8 +9752,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_jmp(lp)
         self.asm.label(lpd)
 
-    def _emit_set_contains(self, base: Reg, count: Reg, elem: Reg, out: Reg,
-                           text: bool = False) -> None:
+    def _emit_set_contains(self, base: Reg, count: Reg, elem: Reg, out: Reg) -> None:
         """`out = 1` if `elem` is one of the blob's elements, else 0.
 
         `base` points at the blob's COUNT word, elements start at `base+8`,
@@ -9854,7 +9763,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._while_counter += 1
         top = f"{self.func_name}_scn{self._while_counter}"
         done = f"{self.func_name}_scd{self._while_counter}"
-        nxt, hit = f"{top}_c", f"{top}_h"
         self._emit_mov_imm(out, 0)                            # found = 0
         self._emit_mov_imm(Reg.R11, 0)                        # k = 0
         self.asm.label(top)
@@ -9862,27 +9770,22 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_jcc(COND_AE, done)                         # k >= count -> not found
         self._emit_elem_addr(base, Reg.R11, Reg.R10, 8, 3)    # &base[8 + 8*k]
         self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R10, 0))
-        if text:
-            self._emit_same_text(Reg.R10, elem, hit)
-            self._emit_jmp(nxt)
-            self.asm.label(hit)
-        else:
-            self.asm.emit(encode_cmp_r64_r64(Reg.R10, elem))
-            self._emit_jcc(COND_NE, nxt)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R10, elem))
+        self._emit_jcc(COND_NE, f"{self.func_name}_scn{self._while_counter}_c")
         self._emit_mov_imm(out, 1)
         self._emit_jmp(done)
-        self.asm.label(nxt)
+        self.asm.label(f"{self.func_name}_scn{self._while_counter}_c")
         self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
         self._emit_jmp(top)
         self.asm.label(done)
 
-    def _require_set_word_element(self, el, held) -> None:
+    def _require_set_word_element(self, el) -> None:
         """Refuse a set element whose equality is not a word comparison (the
         twin of the arm64 method of the same name; the rule is the model's
         `set_runtime_element_refusal`)."""
         if isinstance(el, F.FloatLiteral):
             raise CodegenError(M.set_runtime_element_refusal(M.spelled(el), "float"))
-        if M.element_word_is_settled(held, el, self._expr_str_kind(el)):
+        if isinstance(el, F.StringLiteral):
             return
         kind = self._expr_str_kind(el)
         if kind == "str" or (kind is None and not isinstance(
@@ -9922,7 +9825,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_mov_imm(Reg.R10, 0)
         self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.R10))
         for i, el in enumerate(elements):
-            self._require_set_word_element(el, expr)
+            self._require_set_word_element(el)
             # Evaluate element -> RAX
             self._emit_expr(el)
             elem_reg = Reg.RAX
@@ -9931,8 +9834,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # Load count
             self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RDI, 0))  # count in R8
             # Check contains: base in RDI, count in R8, elem in RAX, out in R9
-            self._emit_set_contains(Reg.RDI, Reg.R8, elem_reg, Reg.R9,
-                                    self._key_is_compared_by_text(expr, el))
+            self._emit_set_contains(Reg.RDI, Reg.R8, elem_reg, Reg.R9)
             self._while_counter += 1
             skip = f"{self.func_name}_sls{self._while_counter}_{i}"
             self.asm.emit(encode_test_r64_r64(Reg.R9, Reg.R9))
@@ -10040,11 +9942,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_jcc(COND_AE, usn)                          # k >= count → append
         self._emit_elem_addr(Reg.RDI, Reg.RCX, Reg.R10, 8, 3)
         self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R10, 0))
-        if M.element_comparison(left, right):
-            self._emit_same_text(Reg.R10, Reg.RAX, usf)
-        else:
-            self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.RAX))
-            self._emit_jcc(COND_E, usf)                           # present → next j
+        self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.RAX))
+        self._emit_jcc(COND_E, usf)                           # present → next j
         self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
         self._emit_jmp(uss)
         self.asm.label(usn)
@@ -10077,7 +9976,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         a word.
         """
         symdiff = op == "^"
-        text = M.element_comparison(left, right)
         legacy = max(1, self._blob_est(left)
                      + (self._blob_est(right) if symdiff else 0))
         exact = max(1, self._blob_est(left, exact=True)
@@ -10118,12 +10016,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # (a - b) then (b - a); the two are disjoint by construction, so
             # appending the second to the first is the whole of `^`.
             self._emit_set_filter_pass(offset, Reg.RSI, Reg.R8, Reg.RDX, Reg.R9,
-                                       False, text)
+                                       False)
             self._emit_set_filter_pass(offset, Reg.RDX, Reg.R9, Reg.RSI, Reg.R8,
-                                       False, text)
+                                       False)
         else:
             self._emit_set_filter_pass(offset, Reg.RSI, Reg.R8, Reg.RDX, Reg.R9,
-                                       op == "&", text)
+                                       op == "&")
         self._emit_blob_base(offset, Reg.RAX)
 
     def _emit_membership(self, left, right, invert: bool) -> None:
@@ -10266,14 +10164,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self.asm.label(next_label)
         else:
             self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))   # needle
-            if self._key_is_compared_by_text(right, left):
-                self._emit_same_text(Reg.RDI, Reg.RSI, found_label)
-            else:
-                self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
-                self._emit_setcc_bool(Reg.R11, "sete")
-                # Equal -> found. (Jumping to `found` on NOT-equal is the same
-                # inverted-polarity trap as the loop exit above.)
-                self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
+            self.asm.emit(encode_cmp_r64_r64(Reg.RDI, Reg.RSI))
+            self._emit_setcc_bool(Reg.R11, "sete")
+            # Equal -> found. (Jumping to `found` on NOT-equal is the same
+            # inverted-polarity trap as the loop exit above.)
+            self._emit_jcc_bool(Reg.R11, COND_NE, found_label)
         self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
         self._emit_jmp(loop_label)
         self.asm.label(found_label)
@@ -10514,7 +10409,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                                   Reg.RAX))
             self._emit_relocated_blob_base(res_offset, array_off, size)
             self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R11))
-            self._emit_pairs_once(expr)
             return
         offset = self._reserve_blob(8 + 16 * reserved, "a dict literal")
         self._materialised[id(expr)] = (offset, 8 + 16 * reserved)
@@ -10532,7 +10426,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_blob_base(offset, Reg.R11)
             self.asm.emit(encode_mov_rm64_r64(Reg.R11, 16 + 16 * i, Reg.RAX))
         self._emit_blob_base(offset, Reg.RAX)
-        self._emit_pairs_once(expr)
 
     def _is_dict_subscript(self, obj) -> bool:
         """True when `obj` is known to hold a dict pair-blob pointer, so a
@@ -10656,9 +10549,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # key at dict + 8 + 16*i
         self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
-        if self._key_is_compared_by_text(e.obj, e.index):
-            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
-        elif key_elems is None and not dyn_needle:
+        if key_elems is None and not dyn_needle:
             self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
             self._emit_setcc_bool(Reg.R8, "sete")
             self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
@@ -10709,8 +10600,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.RAX, Reg.R9, M.element_offset(j)))
                 self.asm.emit(encode_mov_r64_rm64(
                     Reg.R8, Reg.RDI, M.element_offset(j)))
-                if M.key_element_is_text(
-                        self._expr_str_kind(key_elems[j]), key_elems[j]) \
+                if M.is_non_pointer_string(
+                        self._expr_str_kind(key_elems[j])) \
                         and M.dict_key_element_string_compare_safe(
                             self._vkinds, e.obj, j):
                     # CONTENT compare at this position (arm64
@@ -10776,7 +10667,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # BLOB-walk depth is read here while emitting.  Only reached when
             # the emitter is inside a `for … in <container>`, so a program that
             # does not do this pays one branch on an arm it never takes.
-            if self._for_blob_depth > 0 and not M.is_apart(e):
+            if self._for_blob_depth > 0:
                 self._emit_stop_diagnostic(M.dict_walk_mutation_message(
                     "`d[k] = v`",
                     "INSERTS a pair that was not there"))
@@ -10961,26 +10852,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
     # ── expressions (result in RAX) ──────────────────────────────────
 
-    def _emit_kept(self, expr, stride: int) -> None:
-        """The container `expr` makes, copied out of this frame: RAX. arm64's
-        twin says what goes with it."""
-        expr._is_kept = None
-        try:
-            self._emit_expr(expr)
-        finally:
-            expr._is_kept = stride
-        self._materialised.pop(id(expr), None)
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-        self._emit_mov_imm(Reg.RSI, stride)
-        self._emit_mov_imm(Reg.RDX, max(self._list_caps.get(id(expr), 0),
-                                        self._dict_caps.get(id(expr), 0)))
-        self.asm.emit(encode_call_rel32(0))
-        self.asm.emit_label_rel32(M.KEEP_BLOCK, here_offset=-4)
-
     def _emit_expr(self, expr) -> None:
-        if M.kept_words(expr):
-            self._emit_kept(expr, M.kept_words(expr))
-            return
         # An MLIR attribute/type template is refused HERE, at the top of the
         # walk, and for the same reason arm64's twin is: the construct's dotted
         # spelling is a plain member read, so it reaches no subscript and no
@@ -11554,10 +11426,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # List/set concat, either because we are under a container context (a
         # for-iterable or a membership RHS) or because one side is visibly a
         # container literal / producer.
-        if op in ("+", "|") and not M.is_scalar(e) \
-                and (self._container_ctx > 0
-                     or self._is_container_expr(e.left)
-                     or self._is_container_expr(e.right)):
+        if op in ("+", "|") and (self._container_ctx > 0
+                                 or self._is_container_expr(e.left)
+                                 or self._is_container_expr(e.right)):
             if op == "|":
                 # `container_union_refusal` above has already refused every
                 # `|` shape except two SETS, so this IS a set union.  It used
@@ -13077,7 +12948,7 @@ preference.
                 walk = M.del_during_walk_refusal(
                     M.spelled(target.obj),
                     self._is_dict_subscript(target.obj),
-                    0 if M.is_apart(target) else self._for_blob_depth)
+                    self._for_blob_depth)
                 if walk is not None:
                     raise CodegenError(walk)
             why = M.del_refusal(
@@ -13216,9 +13087,7 @@ preference.
         self._emit_elem_addr(Reg.R11, Reg.RDX, Reg.R9, header=8, scale=4)
         self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))       # key_i
         _del_elems = M.container_key_elements(target.index)
-        if self._key_is_compared_by_text(target.obj, target.index):
-            self._emit_same_text(Reg.R9, Reg.R10, found_label)
-        elif _del_elems is not None:
+        if _del_elems is not None:
             # Container key: element-wise at run time against the
             # materialised needle in R10, the dict scan's own compare. R9
             # keeps the candidate pointer; RAX/RSI are scratch (RSI is this
@@ -13232,8 +13101,8 @@ preference.
                     Reg.RAX, Reg.R9, M.element_offset(j)))
                 self.asm.emit(encode_mov_r64_rm64(
                     Reg.RSI, Reg.R10, M.element_offset(j)))
-                if M.key_element_is_text(
-                        self._expr_str_kind(_del_elems[j]), _del_elems[j]) \
+                if M.is_non_pointer_string(
+                        self._expr_str_kind(_del_elems[j])) \
                         and M.dict_key_element_string_compare_safe(
                             self._vkinds, target.obj, j):
                     # CONTENT compare at this position (see the lookup
@@ -13780,7 +13649,6 @@ preference.
             self._container_ctx = saved_ctx
             self._compr_depth = d0
         self._emit_blob_base(offset, Reg.RAX)
-        self._emit_pairs_once(expr)
 
 
 
@@ -13841,7 +13709,7 @@ preference.
                 # backends relocate the same elements.
                 is_set = expr.kind == "set"
                 if is_set:
-                    self._require_set_comprehension_element(expr.element, expr)
+                    self._require_set_comprehension_element(expr.element)
                 reloc = (cap > 1 and not is_set
                          and M.comprehension_element_is_relocatable(
                              expr.element))
@@ -13854,9 +13722,7 @@ preference.
                         self._compr_reloc.pop()
                 self._materialize_compr_element(
                     expr.element, res_offset, cap, _before)
-                self._compr_append_elem(
-                    res_offset, cap, distinct=is_set,
-                    text=self._key_is_compared_by_text(expr, expr.element))
+                self._compr_append_elem(res_offset, cap, distinct=is_set)
             return
 
         gen = gens[gi]
@@ -14041,7 +13907,7 @@ preference.
         self._emit_jcc(COND_B, loop)
         self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R11))   # RAX = the copy
 
-    def _require_set_comprehension_element(self, el, held) -> None:
+    def _require_set_comprehension_element(self, el) -> None:
         """Twin of the arm64 method: containers refused (unhashable / not a
         word compare), floats and non-literal strings refused, computed
         integer expressions accepted."""
@@ -14049,14 +13915,11 @@ preference.
             raise CodegenError(M.set_comprehension_element_refusal(M.spelled(el)))
         if isinstance(el, F.FloatLiteral):
             raise CodegenError(M.set_runtime_element_refusal(M.spelled(el), "float"))
-        if self._expr_str_kind(el) == "str" \
-                and not M.element_word_is_settled(
-                    held, el, self._expr_str_kind(el)):
+        if self._expr_str_kind(el) == "str" and not isinstance(el, F.StringLiteral):
             raise CodegenError(M.set_runtime_element_refusal(M.spelled(el), "str"))
 
     def _compr_append_elem(self, res_offset: int, cap: int,
-                           copies=None, *, distinct: bool = False,
-                           text: bool = False) -> None:
+                           copies=None, *, distinct: bool = False) -> None:
         """Append RAX to the list result; exit(1) past the reserved capacity.
 
         `distinct=True` (a set comprehension) scans the result so far first
@@ -14085,7 +13948,7 @@ preference.
         if distinct:
             self._emit_blob_base(res_offset, Reg.RDI)
             self.asm.emit(encode_mov_r64_rm64(Reg.R8, Reg.RDI, 0))    # count
-            self._emit_set_contains(Reg.RDI, Reg.R8, Reg.RAX, Reg.R9, text)
+            self._emit_set_contains(Reg.RDI, Reg.R8, Reg.RAX, Reg.R9)
             self.asm.emit(encode_test_r64_r64(Reg.R9, Reg.R9))
             self._emit_jcc(COND_NE, f"{fn}_cgskip{wid}")
         self._push_slot(Reg.RAX)                     # the element
@@ -14661,12 +14524,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         return statements (`def mk(): … return d`).
         """
         fn = self._functions.get(name)
-        if fn is None:
-            return M.imported_callee_is_dict(M.callee_declaration(
-                {}, self._dylib_by_name, self._dylib_by_module,
-                self._dylib_forwarded, self._import_aliases,
-                self._extern_decls, name), DICT_TYPE_NAMES)
-        if name in stack or len(stack) >= 3:
+        if fn is None or name in stack or len(stack) >= 3:
             return None
         if M.declared_type_is_dict(getattr(fn, "return_type", None),
                                    DICT_TYPE_NAMES):
@@ -14696,14 +14554,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._returns_none is None:
             self._returns_none = M.function_returns_none_resolver(
                 self._functions)
-        return self._returns_none(name) or self._imported_answers(name)[1]
-
-    def _imported_answers(self, name) -> tuple:
-        """`model.imported_callee_answers` of a function of another unit."""
-        if name in self._functions:
-            return False, False, False
-        return M.imported_callee_answers(self._callee_decl(name),
-                                         BOOL_TYPE_NAMES)
+        return self._returns_none(name)
 
     def _callee_returned_parameter(self, name):
         """The positional index of a parameter `name` hands straight back.
@@ -14792,9 +14643,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         than recurse.
         """
         fn = self._functions.get(name)
-        if fn is None:
-            return self._imported_answers(name)[0] or None
-        if name in stack or len(stack) >= 3:
+        if fn is None or name in stack or len(stack) >= 3:
             return None
         ann = getattr(fn, "return_type", None)
         if ann:
@@ -14864,14 +14713,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                 prev = by_node.get(id(literal))
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
-        for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            room = M.dict_room(node)
-            if room and isinstance(node, F.ListExpr):
-                by_node[id(node)] = max(room, by_node.get(id(node), 0))
-            elif room and isinstance(node, F.IdentExpr) \
-                    and node.name in by_name:
-                base, count = by_name[node.name]
-                by_name[node.name] = base, max(count, room - base)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:
@@ -15084,8 +14925,6 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _is_container_expr(self, e) -> bool:
         """True when `e` is known to lower to a blob pointer rather than an
         integer — the test that decides whether `+` concatenates."""
-        if M.is_noted_container(e):
-            return True
         if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr, F.DictExpr,
                           F.Comprehension, F.SliceExpr)):
             return True
@@ -15783,12 +15622,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # spelled like one. The empty name is what says "no callee name", and
         # that table keys on names only, so it answers the identity placement.
         placement = self._vararg_placement("" if through_value else name, args)
-        if ext_return == M.EXTERN_RETURN_DOUBLE:
-            refusal = M.double_call_refusal(
-                symbol, [self._expr_str_kind(a) for a in args])
-            if refusal:
-                raise CodegenError(refusal)
-            placement = [("xmm", j) for j in range(len(args))]
         n_stack = sum(1 for _c, _slot in placement if _c == "stack")
         if len(args) > _MAX_INCOMING_ARGS:
             raise CodegenError(
@@ -16087,8 +15920,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         `model.printf_argument_classes`, which reads the SAME parse as
         `printf_text_conversion_refusal` (the `%s` check) does, so the two
         cannot enumerate a format's conversions differently; the caller is
-        any with a format argument (`model.printf_format_arg_index`): `snprintf`
-        takes a double in XMM0 as `printf` does.
+        `model.PRINTF_TEXT_CONVERSIONS_CALLEES`, the same set that one consults.
 
         Four reasons the identity is the answer for everything else, rather than
         a classification applied everywhere:
@@ -16099,8 +15931,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         * an extern call whose format cannot be parsed (`printf_conversion_
           specifiers` returns None) keeps the previous behaviour, which is the
           permissive direction `printf_text_conversion_refusal` also takes;
-        * the format string and everything before it are pointers and integers, so
-          they take the first GPRs whatever the conversions say;
+        * the format string is argument 0 and is a POINTER, so it is INTEGER and
+          takes RDI whatever the conversions say;
         * `*width` is an `int` argument, so `printf("%*f", w, d)` puts `w` in
           RDI and `d` in XMM0 — which the classification already says, and is
           the row that would fail if a `*` were counted as a conversion.
@@ -16120,10 +15952,9 @@ ctor_field_value=self._ctor_field_value_for(name),
             else:
                 out.append(("stack", nstack))
                 nstack += 1
-        at = M.printf_format_arg_index(name)
-        if at is None or len(args) <= at:
+        if name not in M.PRINTF_TEXT_CONVERSIONS_CALLEES or not args:
             return out
-        fmt = args[at]
+        fmt = args[0]
         if not isinstance(fmt, F.StringLiteral):
             return out
         classes = M.printf_argument_classes(fmt.value)
@@ -16133,18 +15964,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         # for keeps the identity: that is the caller's own bug, the extra
         # conversion reads a register nobody wrote on both backends, and the
         # alternative would be a refusal on a shape C allows a program to write
-        # deliberately (`printf("%s")`). `classes[:len(args) - at - 1]` is the
+        # deliberately (`printf("%s")`). `classes[:len(args) - 1]` is the
         # matching slice below and the reason the two agree about which operand
         # is which.
         n_float = sum(1 for c in classes if c == M.SSE_CLASS)
         if n_float > M.PRINTF_SSE_REGISTERS:
             raise CodegenError(M.printf_float_conversion_refusal(name, n_float))
-        # The format, and what is named before it: a buffer, a size, a stream.
-        out = [("gpr", j) for j in range(at + 1)]
-        ngpr = at + 1
+        out = [("gpr", 0)]              # the format string, a pointer
+        ngpr = 1
         nxmm = 0
         nstack = 0
-        for c in classes[:len(args) - at - 1]:
+        for c in classes[:len(args) - 1]:
             if c == M.SSE_CLASS and nxmm < M.PRINTF_SSE_REGISTERS:
                 out.append(("xmm", nxmm))
                 nxmm += 1
@@ -16176,9 +16006,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than answering `None`."""
         if kind is None or kind == M.EXTERN_RETURN_VOID \
                 or kind == M.EXTERN_RETURN_WORD:
-            return
-        if kind == M.EXTERN_RETURN_DOUBLE:
-            self.asm.emit(encode_movq_r64_xmm(Reg.RAX, 0))
             return
         width, signed = kind
         self._emit_extend(Reg.RAX, IntType(width, signed))

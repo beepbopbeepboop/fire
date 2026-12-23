@@ -168,14 +168,6 @@ _WANTED = re.compile(r"is an `Optional\[(\w+)\]`, and this target has no word")
 _BUILDING = [0]
 
 
-def asks_for_cells(exc) -> bool:
-    """Whether `exc` is the refusal that makes the build start again with cells,
-    which no library on the way may answer for itself."""
-    wanted = _WANTED.search(str(exc))
-    return bool(wanted) and not M.optional_cells_published() \
-        and M.full_word_payload(wanted.group(1)) is not None
-
-
 def retrying_with_cells(build):
     """`build`, repeated with cells if the plain word was refused for a `None`.
 
@@ -189,7 +181,10 @@ def retrying_with_cells(build):
             try:
                 return build(*args, **kwargs)
             except Exception as e:
-                if _BUILDING[0] > 1 or not asks_for_cells(e):
+                wanted = _WANTED.search(str(e))
+                if _BUILDING[0] > 1 or M.optional_cells_published() \
+                        or not wanted \
+                        or M.full_word_payload(wanted.group(1)) is None:
                     raise
             from formal import comptime_runner, imports, monomorph
             tables = (imports._BUILT, imports._REFUSED,
