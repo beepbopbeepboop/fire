@@ -38,10 +38,11 @@ So a BARE `M.Kind` as a value resolves (assignment RHS, call argument);
 case is the trigger: a lowercase alias takes the working path.
 
 Expected (CPython): the uppercase-alias shapes print what CPython prints
-(`type` for the row above, once the classattr-seed bug — filed separately as
-`bugs/mid/CODEGEN_classattr_seed_clobbers_imported_posthoc_attr.md` — is out of
-the way; with a plain class and no post-hoc attribute the printed value is
-unambiguous).
+(`type` for the row above, once the classattr-seed clobber — an importer's
+`_mojo_classattr_init` re-zeroing a computed post-hoc class attribute after the
+imported toplevel stored it, fixed by running the seed before any sub-module
+toplevel — is out of the way; with a plain class and no post-hoc attribute the
+printed value is unambiguous).
 
 ## Mechanism pointer
 
