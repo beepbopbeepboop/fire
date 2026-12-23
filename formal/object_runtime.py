@@ -23,6 +23,16 @@ An object is a block of 64-bit words whose first word is its kind:
     14 iterator          which, and up to four words of state
     15 property, 16 staticmethod, 17 classmethod     the function
     18 super             class, receiver
+    30 dict              entries in use, entries made, their capacity, address
+                         of the entries (hash, key, value), address of the
+                         places by hash, places used
+    31 set, 34 frozenset elements, mask, address of the table (hash, element),
+                         places used, where `pop` goes on
+    36-38 dict_keys, dict_values, dict_items     the dict
+
+A set is the table CPython keeps, with its hashes, because the order it is read
+in is what the table gives. A string has another hash in every run there, and
+so no order to keep.
 
 A string is a NUL-terminated address, as everywhere on this path. Nothing is
 freed, like every other block this path allocates.
@@ -52,6 +62,7 @@ _OBJECT_END = -1548112371908608
 
 LIST, TUPLE, INSTANCE, CLASS, FUNCTION, METHOD, BUILTIN, TYPE, RANGE, ITER, \
     PROPERTY, STATIC, CLASSMETHOD, SUPER = range(5, 19)
+DICT, SET, FROZENSET, KEYS, VALUES, ITEMS = 30, 31, 34, 36, 37, 38
 _WORDS = {
     "NONE": NONE, "FALSE": FALSE, "TRUE": TRUE, "UNBOUND": UNBOUND,
     "STOP": STOP, "SKIP": SKIP, "TEXT": TEXT, "OBJECT": OBJECT,
@@ -62,8 +73,9 @@ TYPE_NAMES = {0: "NoneType", 1: "bool", 2: "int", 3: "float", 4: "str",
               LIST: "list", TUPLE: "tuple", CLASS: "type",
               FUNCTION: "function", METHOD: "method",
               BUILTIN: "builtin_function_or_method", TYPE: "type",
-              RANGE: "range", 30: "dict", 31: "set", 32: "bytes",
-              33: "object", 34: "frozenset", 35: "complex"}
+              RANGE: "range", DICT: "dict", SET: "set", 32: "bytes",
+              33: "object", FROZENSET: "frozenset", 35: "complex",
+              KEYS: "dict_keys", VALUES: "dict_values", ITEMS: "dict_items"}
 
 _SOURCE = r'''
 def P_load(p: UnsafePointer[Int64], i: Int) -> Int:
@@ -354,6 +366,8 @@ def P_iter(v: Int) -> Int:
         return P_iterator(1, P_text(v), 0, 0, 0)
     if k == 13:
         return P_iterator(2, P_get(v, 1), P_range_len(v), P_get(v, 3), 0)
+    if k >= 30:
+        return P_hashed_iter(v)
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not iterable"), UNBOUND, _fire_num_word(""))
 
 def P_next(it: Int) -> Int:
@@ -391,6 +405,8 @@ def P_reversed(v: Int) -> Int:
         if n == 0:
             return P_iterator(2, 0, 0, 1, 0)
         return P_iterator(2, P_get(v, 1) + (n - 1) * step, n, 0 - step, 0)
+    if k >= 30:
+        return P_hashed_reversed(v)
     if k == 4:
         v = P_seq_of(5, v)
         k = 5
@@ -437,6 +453,8 @@ def P_call_one(f: Int, a: Int) -> Int:
     return P_call(f, 1, P_store(P_block(1), 0, a), 0)
 
 def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
+    if which >= 10:
+        return P_hashed_next(it, which, a, b)
     f: Int = P_get(it, 4)
     e: Int = 0
     if which == 3:
@@ -533,6 +551,8 @@ def P_len(v: Int) -> Int:
         return P_int(P_get(v, 1))
     if k == 13:
         return P_int(P_range_len(v))
+    if k >= 30:
+        return P_int(P_hashed_len(v))
     return P_wrong(_fire_num_word("object of type '"), v, _fire_num_word("' has no len()"), UNBOUND, _fire_num_word(""))
 
 def P_truth(v: Int) -> Bool:
@@ -547,6 +567,8 @@ def P_truth(v: Int) -> Bool:
         return P_get(v, 1) != 0
     if k == 13:
         return P_range_len(v) != 0
+    if k >= 30:
+        return P_hashed_len(v) != 0
     return True
 
 def P_not(v: Int) -> Int:
@@ -608,6 +630,8 @@ def P_sub(a: Int, b: Int) -> Int:
         return P_int(P_num(a) - P_num(b))
     if P_is_number(j) and P_is_number(k):
         return P_float(P_double(a) - P_double(b))
+    if j >= 30 or k >= 30:
+        return P_set_operator(3, a, b, False)
     return P_no_operator(_fire_num_word("-"), a, b)
 
 def P_mul(a: Int, b: Int) -> Int:
@@ -724,11 +748,7 @@ def P_bits(op: Int, a: Int, b: Int) -> Int:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if not P_is_whole(j) or not P_is_whole(k):
-        if op == 0:
-            return P_no_operator(_fire_num_word("&"), a, b)
-        if op == 1:
-            return P_no_operator(_fire_num_word("|"), a, b)
-        return P_no_operator(_fire_num_word("^"), a, b)
+        return P_set_operator(op, a, b, False)
     m: Int = P_num(a)
     n: Int = P_num(b)
     r: Int = 0
@@ -741,6 +761,29 @@ def P_bits(op: Int, a: Int, b: Int) -> Int:
     if j == 1 and k == 1:
         return P_bool(r != 0)
     return P_int(r)
+
+def P_set_operator(op: Int, a: Int, b: Int, onto: Bool) -> Int:
+    if P_kind(a) >= 30 or P_kind(b) >= 30:
+        r: Int = P_hashed_operate(op, a, b, onto)
+        if r != UNBOUND:
+            return r
+    if op == 0:
+        return P_no_operator(_fire_num_word("&"), a, b)
+    if op == 1:
+        return P_no_operator(_fire_num_word("|"), a, b)
+    if op == 2:
+        return P_no_operator(_fire_num_word("^"), a, b)
+    return P_no_operator(_fire_num_word("-"), a, b)
+
+def P_bits_to(op: Int, a: Int, b: Int) -> Int:
+    if P_kind(a) >= 30:
+        return P_set_operator(op, a, b, True)
+    return P_bits(op, a, b)
+
+def P_sub_to(a: Int, b: Int) -> Int:
+    if P_kind(a) >= 30:
+        return P_set_operator(3, a, b, True)
+    return P_sub(a, b)
 
 def P_lshift(a: Int, b: Int) -> Int:
     if not P_is_whole(P_kind(a)) or not P_is_whole(P_kind(b)):
@@ -805,6 +848,8 @@ def P_equal(a: Int, b: Int) -> Bool:
     k: Int = P_kind(b)
     if P_is_number(j) and P_is_number(k):
         return _fire_num_cmp(a, b) == 0.0
+    if j >= 30 and k >= 30:
+        return P_hashed_equal(a, b)
     if j != k:
         return False
     if j == 4:
@@ -888,6 +933,10 @@ def P_less(a: Int, b: Int, op: Int) -> Int:
             return P_less(P_item(a, i), P_item(b, i), op)
         c = n - m
     else:
+        if j >= 30 and k >= 30:
+            c = P_hashed_less(a, b, op)
+            if c != UNBOUND:
+                return c
         sign: Int = _fire_num_word("<")
         if op == 1:
             sign = _fire_num_word("<=")
@@ -914,6 +963,8 @@ def P_in(e: Int, v: Int) -> Bool:
         n: Int = P_num(e) - P_get(v, 1)
         step: Int = P_get(v, 3)
         return n % step == 0 and n // step >= 0 and n // step < P_range_len(v)
+    if k >= 30:
+        return P_hashed_in(e, v)
     if k != 5 and k != 6 and k != 13 and k != 14:
         P_wrong(_fire_num_word("argument of type '"), v, _fire_num_word("' is not iterable"), UNBOUND, _fire_num_word(""))
     it: Int = P_iter(v)
@@ -945,15 +996,21 @@ def P_at(v: Int, at: Int) -> Int:
     if k == 13:
         i = P_place(v, at, P_range_len(v), _fire_num_word(" object index out of range"))
         return P_int(P_get(v, 1) + i * P_get(v, 3))
+    if k >= 30:
+        return P_hashed_at(v, at)
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
 
 def P_set_at(v: Int, at: Int, e: Int) -> Int:
+    if P_kind(v) >= 30:
+        return P_hashed_set_at(v, at, e)
     if P_kind(v) != 5:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
     P_store(P_get(v, 3), P_place(v, at, P_get(v, 1), _fire_num_word(" assignment index out of range")), e)
     return NONE
 
 def P_delete_at(v: Int, at: Int) -> Int:
+    if P_kind(v) >= 30:
+        return P_hashed_delete_at(v, at)
     if P_kind(v) != 5:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object doesn't support item deletion"), UNBOUND, _fire_num_word(""))
     P_take(v, P_place(v, at, P_get(v, 1), _fire_num_word(" assignment index out of range")))
@@ -1215,6 +1272,8 @@ def P_show(v: Int, depth: Int) -> Int:
         return P_show_items(v, depth)
     if k == 7:
         return P_show_instance(v, 0)
+    if k >= 30:
+        return P_hashed_show(v, depth)
     b: Int = P_builder()
     if k == 8 or k == 12:
         P_puts(b, _fire_num_word("<class '"))
@@ -1408,8 +1467,10 @@ def P_bind(v: Int, me: Int, c: Int) -> Int:
         return P_method(P_get(v, 1), c)
     return v
 
-def P_own_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
+def P_own_attribute(o: Int, slot: Int, name: String, missing: Int, id: Int, having: Int) -> Int:
     k: Int = P_kind(o)
+    if (having >> k) & 1 == 1:
+        return P_method(P_builtin(id, name), o)
     if k != 7 and k != 8 and k != 18:
         P_die("an attribute of a builtin type is not lowered on this path")
     return P_attribute(o, slot, name, missing)
@@ -1626,6 +1687,12 @@ def P_no_method(o: Int, name: String) -> Int:
 
 def P_call_with(f: Int, args: Int) -> Int:
     return P_call(f, P_get(args, 1), P_get(args, 3), 0)
+
+def P_shifted(args: Int) -> Int:
+    n: Int = P_get(args, 1)
+    p: Int = P_block(n + 1)
+    external_call["memcpy", Int](p + 8, P_get(args, 3), n * 8)
+    return p
 
 def P_sum(v: Int, start: Int) -> Int:
     if P_kind(start) == 4:
@@ -2344,8 +2411,17 @@ def P_percent(f: Int, given: Int) -> Int:
             P_put(b, 37)
             i = i + 1
             continue
+        w: Int = UNBOUND
         if P_byte(s, i) == 40:
-            P_die("a named conversion in a % format is not lowered on this path")
+            if P_kind(given) < 30:
+                P_error("TypeError", "format requires a mapping")
+            start: Int = i + 1
+            while P_byte(s, i) != 41:
+                if P_byte(s, i) == 0:
+                    P_error("ValueError", "incomplete format key")
+                i = i + 1
+            w = P_hashed_at(given, P_lit(P_part(s, start, i)))
+            i = i + 1
         align: Int = 62
         fill: Int = 32
         sign: Int = 45
@@ -2393,10 +2469,12 @@ def P_percent(f: Int, given: Int) -> Int:
                 i = P_spec_end(s, i)
         c = P_byte(s, i)
         i = i + 1
-        P_puts(b, P_converted(P_percent_argument(args, used), c, align, fill, width, places, sign, marked))
+        if w == UNBOUND:
+            w = P_percent_argument(args, used)
+        P_puts(b, P_converted(w, c, align, fill, width, places, sign, marked))
         used = used + 1
     if used < P_get(args, 1):
-        if used > 0 or P_kind(given) != 5 and P_kind(given) != 13:
+        if used > 0 or P_kind(given) != 5 and P_kind(given) != 13 and P_kind(given) != 30:
             P_error("TypeError", "not all arguments converted during string formatting")
     return P_lit(P_built(b))
 
@@ -2956,6 +3034,989 @@ def P_list_clear(v: Int) -> Int:
 '''
 
 
+_HASHED = r'''
+def P_hash(w: Int) -> Int:
+    k: Int = P_kind(w)
+    if k == 0:
+        return 4238894112
+    if k <= 2:
+        return P_hash_int(P_num(w))
+    if k == 3:
+        return P_hash_float(_fire_float_word(w))
+    if k == 4:
+        return P_hash_text(P_text(w))
+    if k == 6:
+        return P_hash_tuple(w)
+    if k == 34:
+        return P_hash_frozen(w)
+    if k == 13:
+        n: Int = P_range_len(w)
+        if n == 0:
+            return 0
+        if n == 1:
+            return P_hash_int(P_get(w, 1))
+        return P_hash_int((P_get(w, 1) ^ P_get(w, 3)) + (n & 1048575))
+    if k == 11 or k == 12:
+        return k * 100 + P_get(w, 1)
+    if k == 10:
+        return P_get(w, 2) & 1152921504606846975
+    if k == 5 or k == 30 or k == 31 or k == 36 or k == 38:
+        return P_wrong(_fire_num_word("unhashable type: '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
+    return w - OBJECT
+
+def P_hash_int(n: Int) -> Int:
+    if n >= 0:
+        return n % 2305843009213693951
+    if n == -9223372036854775807 - 1:
+        return -4
+    n = 0 - ((0 - n) % 2305843009213693951)
+    if n == -1:
+        return -2
+    return n
+
+def P_hash_float(x: Float64) -> Int:
+    if x != x:
+        return 0
+    if x - x != 0.0:
+        if x > 0.0:
+            return 314159
+        return -314159
+    bits: Int = P_float(x)
+    e: Int = (bits >> 52) & 2047
+    m: Int = bits & 4503599627370495
+    if e == 0:
+        e = 1
+    else:
+        m = m | 4503599627370496
+    e = (e - 1075) % 61
+    m = (P_wrap_shift(m, e) & 2305843009213693951) | (m >> (61 - e))
+    if x < 0.0:
+        m = 0 - m
+        if m == -1:
+            return -2
+    return m
+
+def P_hash_text(s: Int) -> Int:
+    h: Int = 0
+    c: Int = P_byte(s, 0)
+    while c != 0:
+        h = (h * 31 + c) & 281474976710655
+        s = s + 1
+        c = P_byte(s, 0)
+    return h
+
+def P_wrap_shift(a: Int, n: Int) -> Int:
+    if n == 0:
+        return a
+    r: Int = (a & ((1 << (63 - n)) - 1)) << n
+    if (a >> (63 - n)) & 1 == 1:
+        return r | (-9223372036854775807 - 1)
+    return r
+
+def P_wrap_add(a: Int, b: Int) -> Int:
+    low: Int = (a & 4294967295) + (b & 4294967295)
+    return P_wrap_shift((a >> 32) + (b >> 32) + (low >> 32), 32) | (low & 4294967295)
+
+def P_wrap_mul(a: Int, b: Int) -> Int:
+    r: Int = 0
+    i: Int = 0
+    while i < 4:
+        digit: Int = (b >> (16 * i)) & 65535
+        r = P_wrap_add(r, P_wrap_shift((a & 4294967295) * digit, 16 * i))
+        if i < 2:
+            r = P_wrap_add(r, P_wrap_shift(((a >> 32) & 4294967295) * digit, 16 * i + 32))
+        i = i + 1
+    return r
+
+def P_hash_tuple(w: Int) -> Int:
+    acc: Int = 2870177450012600261
+    n: Int = P_get(w, 1)
+    i: Int = 0
+    while i < n:
+        acc = P_wrap_add(acc, P_wrap_mul(P_hash(P_item(w, i)), -4417276706812531889))
+        acc = P_wrap_shift(acc, 31) | ((acc >> 33) & 2147483647)
+        acc = P_wrap_mul(acc, -7046029288634856825)
+        i = i + 1
+    acc = P_wrap_add(acc, n ^ 2870177450013471926)
+    if acc == -1:
+        return 1546275796
+    return acc
+
+def P_shuffled(h: Int) -> Int:
+    return P_wrap_mul((h ^ 89869747) ^ P_wrap_shift(h, 16), 3644798167)
+
+def P_hash_frozen(s: Int) -> Int:
+    h: Int = 0
+    i: Int = 0
+    t: Int = P_get(s, 3)
+    while i <= P_get(s, 2):
+        if P_is_key(P_load(t, 2 * i + 1)):
+            h = h ^ P_shuffled(P_load(t, 2 * i))
+        i = i + 1
+    h = h ^ P_wrap_mul(P_get(s, 1) + 1, 1927868237)
+    h = h ^ (((h >> 11) & 9007199254740991) ^ ((h >> 25) & 549755813887))
+    h = P_wrap_add(P_wrap_mul(h, 69069), 907133923)
+    if h == -1:
+        return 590923713
+    return h
+
+def P_is_key(e: Int) -> Bool:
+    return e != UNBOUND and e != SKIP
+
+def P_set_table(n: Int) -> Int:
+    t: Int = P_block(2 * n)
+    i: Int = 0
+    while i < n:
+        P_store(t, 2 * i, 0)
+        P_store(t, 2 * i + 1, UNBOUND)
+        i = i + 1
+    return t
+
+def P_set_empty(s: Int) -> Int:
+    P_set(s, 1, 0)
+    P_set(s, 2, 7)
+    P_set(s, 3, P_set_table(8))
+    P_set(s, 4, 0)
+    P_set(s, 5, 0)
+    return s
+
+def P_set_new(kind: Int) -> Int:
+    return P_set_empty(P_new(kind, 5))
+
+def P_set_next_probe(i: Int, perturb: Int, mask: Int) -> Int:
+    return (i * 5 + 1 + perturb) & mask
+
+def P_set_slot(s: Int, key: Int, h: Int) -> Int:
+    mask: Int = P_get(s, 2)
+    t: Int = P_get(s, 3)
+    perturb: Int = h
+    i: Int = h & mask
+    left: Int = -1
+    while True:
+        j: Int = i
+        last: Int = i
+        if i + 9 <= mask:
+            last = i + 9
+        while j <= last:
+            e: Int = P_load(t, 2 * j + 1)
+            if e == UNBOUND:
+                if left >= 0:
+                    return -1 - left
+                return -1 - j
+            if e == SKIP:
+                left = j
+            elif P_load(t, 2 * j) == h and P_holds(e, key):
+                return j
+            j = j + 1
+        perturb = (perturb >> 5) & 576460752303423487
+        i = P_set_next_probe(i, perturb, mask)
+    return 0
+
+def P_set_clean(t: Int, mask: Int, key: Int, h: Int) -> Int:
+    perturb: Int = h
+    i: Int = h & mask
+    while True:
+        j: Int = i
+        last: Int = i
+        if i + 9 <= mask:
+            last = i + 9
+        while j <= last:
+            if P_load(t, 2 * j + 1) == UNBOUND:
+                P_store(t, 2 * j, h)
+                P_store(t, 2 * j + 1, key)
+                return NONE
+            j = j + 1
+        perturb = (perturb >> 5) & 576460752303423487
+        i = P_set_next_probe(i, perturb, mask)
+    return NONE
+
+def P_set_refill(to: Int, mask: Int, t: Int, size: Int) -> Int:
+    i: Int = 0
+    while i < size:
+        e: Int = P_load(t, 2 * i + 1)
+        if P_is_key(e):
+            P_set_clean(to, mask, e, P_load(t, 2 * i))
+        i = i + 1
+    return NONE
+
+def P_set_resize(s: Int, least: Int) -> Int:
+    size: Int = 8
+    while size <= least:
+        size = size * 2
+    if size == 8 and P_get(s, 2) == 7 and P_get(s, 4) == P_get(s, 1):
+        return NONE
+    t: Int = P_set_table(size)
+    P_set_refill(t, size - 1, P_get(s, 3), P_get(s, 2) + 1)
+    P_set(s, 2, size - 1)
+    P_set(s, 3, t)
+    P_set(s, 4, P_get(s, 1))
+    return NONE
+
+def P_set_roomier(s: Int) -> Int:
+    used: Int = P_get(s, 1)
+    if used > 50000:
+        return P_set_resize(s, used * 2)
+    return P_set_resize(s, used * 4)
+
+def P_set_put(s: Int, key: Int, h: Int) -> Int:
+    j: Int = P_set_slot(s, key, h)
+    if j >= 0:
+        return NONE
+    j = -1 - j
+    t: Int = P_get(s, 3)
+    left: Bool = P_load(t, 2 * j + 1) == SKIP
+    P_store(t, 2 * j, h)
+    P_store(t, 2 * j + 1, key)
+    P_set(s, 1, P_get(s, 1) + 1)
+    if left:
+        return NONE
+    P_set(s, 4, P_get(s, 4) + 1)
+    if P_get(s, 4) * 5 >= P_get(s, 2) * 3:
+        P_set_roomier(s)
+    return NONE
+
+def P_set_with(s: Int, key: Int) -> Int:
+    P_set_put(s, key, P_hash(key))
+    return s
+
+def P_set_drop(s: Int, key: Int, h: Int) -> Bool:
+    j: Int = P_set_slot(s, key, h)
+    if j < 0:
+        return False
+    P_store(P_get(s, 3), 2 * j, -1)
+    P_store(P_get(s, 3), 2 * j + 1, SKIP)
+    P_set(s, 1, P_get(s, 1) - 1)
+    return True
+
+def P_set_merge(s: Int, o: Int) -> Int:
+    more: Int = P_get(o, 1)
+    if s == o or more == 0:
+        return NONE
+    if (P_get(s, 4) + more) * 5 >= P_get(s, 2) * 3:
+        P_set_resize(s, (P_get(s, 1) + more) * 2)
+    size: Int = P_get(o, 2) + 1
+    t: Int = P_get(o, 3)
+    if P_get(s, 4) == 0:
+        if P_get(s, 2) == P_get(o, 2) and P_get(o, 4) == more:
+            external_call["memcpy", Int](P_get(s, 3), t, size * 16)
+        else:
+            P_set_refill(P_get(s, 3), P_get(s, 2), t, size)
+        P_set(s, 1, more)
+        P_set(s, 4, more)
+        return NONE
+    i: Int = 0
+    while i < size:
+        e: Int = P_load(t, 2 * i + 1)
+        if P_is_key(e):
+            P_set_put(s, e, P_load(t, 2 * i))
+        i = i + 1
+    return NONE
+
+def P_is_set(v: Int) -> Bool:
+    k: Int = P_kind(v)
+    return k == 31 or k == 34
+
+def P_set_take_in(s: Int, v: Int) -> Int:
+    if P_is_set(v):
+        return P_set_merge(s, v)
+    if P_kind(v) == 30:
+        n: Int = P_get(v, 1)
+        if (P_get(s, 4) + n) * 5 >= P_get(s, 2) * 3:
+            P_set_resize(s, (P_get(s, 1) + n) * 2)
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        P_set_with(s, e)
+        e = P_next(it)
+    return NONE
+
+def P_set_from(kind: Int, v: Int) -> Int:
+    if kind == 34 and P_kind(v) == 34:
+        return v
+    s: Int = P_set_new(kind)
+    P_set_take_in(s, v)
+    return s
+
+def P_set_become(s: Int, o: Int) -> Int:
+    i: Int = 1
+    while i < 6:
+        P_set(s, i, P_get(o, i))
+        i = i + 1
+    return NONE
+
+def P_set_and(kind: Int, s: Int, v: Int) -> Int:
+    if s == v:
+        return P_set_from_copy(kind, s)
+    out: Int = P_set_new(kind)
+    if P_is_set(v) and P_get(v, 1) > P_get(s, 1):
+        held: Int = s
+        s = v
+        v = held
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        h: Int = P_hash(e)
+        if P_set_slot(s, e, h) >= 0:
+            P_set_put(out, e, h)
+        e = P_next(it)
+    return out
+
+def P_set_from_copy(kind: Int, s: Int) -> Int:
+    out: Int = P_set_new(kind)
+    P_set_merge(out, s)
+    return out
+
+def P_set_remove_all(s: Int, v: Int) -> Int:
+    if s == v:
+        P_set_empty(s)
+        return NONE
+    if P_is_set(v) and P_get(v, 1) >> 3 > P_get(s, 1):
+        v = P_set_and(31, s, v)
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        P_set_drop(s, e, P_hash(e))
+        e = P_next(it)
+    if P_get(s, 4) - P_get(s, 1) > P_get(s, 2) // 4:
+        P_set_roomier(s)
+    return NONE
+
+def P_set_minus(kind: Int, s: Int, v: Int) -> Int:
+    k: Int = P_kind(v)
+    out: Int = 0
+    if k != 30 and not P_is_set(v) or (P_get(s, 1) >> 2) > P_get(v, 1):
+        out = P_set_from_copy(kind, s)
+        P_set_remove_all(out, v)
+        return out
+    out = P_set_new(kind)
+    it: Int = P_iter(s)
+    e: Int = P_next(it)
+    while e != STOP:
+        if not P_hashed_in(e, v):
+            P_set_with(out, e)
+        e = P_next(it)
+    return out
+
+def P_set_toggle(s: Int, v: Int) -> Int:
+    if s == v:
+        P_set_empty(s)
+        return NONE
+    if not P_is_set(v) and P_kind(v) != 30:
+        v = P_set_from(31, v)
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        h: Int = P_hash(e)
+        if not P_set_drop(s, e, h):
+            P_set_put(s, e, h)
+        e = P_next(it)
+    return NONE
+
+def P_set_xor(kind: Int, s: Int, v: Int) -> Int:
+    out: Int = P_set_new(kind)
+    P_set_take_in(out, v)
+    P_set_toggle(out, s)
+    return out
+
+def P_set_within(s: Int, v: Int) -> Bool:
+    if P_hashed_len(s) > P_hashed_len(v):
+        return False
+    it: Int = P_iter(s)
+    e: Int = P_next(it)
+    while e != STOP:
+        if not P_hashed_in(e, v):
+            return False
+        e = P_next(it)
+    return True
+
+def P_set_add(s: Int, e: Int) -> Int:
+    P_set_with(s, e)
+    return NONE
+
+def P_set_discard(s: Int, e: Int) -> Int:
+    P_set_drop(s, e, P_hash_sought(e))
+    return NONE
+
+def P_hash_sought(e: Int) -> Int:
+    if P_kind(e) == 31:
+        return P_hash_frozen(e)
+    return P_hash(e)
+
+def P_set_remove(s: Int, e: Int) -> Int:
+    if not P_set_drop(s, e, P_hash_sought(e)):
+        P_raise(_fire_num_word("KeyError"), P_show(e, 0))
+    return NONE
+
+def P_set_pop(s: Int) -> Int:
+    if P_get(s, 1) == 0:
+        P_error("KeyError", "'pop from an empty set'")
+    t: Int = P_get(s, 3)
+    mask: Int = P_get(s, 2)
+    i: Int = P_get(s, 5) & mask
+    while not P_is_key(P_load(t, 2 * i + 1)):
+        i = i + 1
+        if i > mask:
+            i = 0
+    e: Int = P_load(t, 2 * i + 1)
+    P_store(t, 2 * i, -1)
+    P_store(t, 2 * i + 1, SKIP)
+    P_set(s, 1, P_get(s, 1) - 1)
+    P_set(s, 5, i + 1)
+    return e
+
+def P_set_clear(s: Int) -> Int:
+    P_set_empty(s)
+    return NONE
+
+def P_set_copy(s: Int) -> Int:
+    if P_kind(s) == 34:
+        return s
+    return P_set_from_copy(31, s)
+
+def P_no_keywords(name: String, names: Int) -> Int:
+    if names != 0 and P_load(names, 0) != 0:
+        P_call_error(_fire_num_word(name), "() takes no keyword arguments", _fire_num_word(""))
+    return NONE
+
+def P_set_update(s: Int, n: Int, args: Int, names: Int) -> Int:
+    P_no_keywords("update", names)
+    i: Int = 0
+    while i < n:
+        P_set_take_in(s, P_load(args, i))
+        i = i + 1
+    return NONE
+
+def P_set_union(s: Int, n: Int, args: Int, names: Int) -> Int:
+    out: Int = P_set_from_copy(P_kind(s), s)
+    i: Int = 0
+    while i < n:
+        if P_load(args, i) != s:
+            P_set_take_in(out, P_load(args, i))
+        i = i + 1
+    P_no_keywords("union", names)
+    return out
+
+def P_set_intersection(s: Int, n: Int, args: Int, names: Int) -> Int:
+    P_no_keywords("intersection", names)
+    if n == 0:
+        return P_set_copy(s)
+    out: Int = s
+    i: Int = 0
+    while i < n:
+        out = P_set_and(P_kind(s), out, P_load(args, i))
+        i = i + 1
+    return out
+
+def P_set_intersection_update(s: Int, n: Int, args: Int, names: Int) -> Int:
+    return P_set_become(s, P_set_from_copy_if(s, P_set_intersection(s, n, args, names)))
+
+def P_set_from_copy_if(s: Int, o: Int) -> Int:
+    if s == o:
+        return P_set_from_copy(31, s)
+    return o
+
+def P_set_difference(s: Int, n: Int, args: Int, names: Int) -> Int:
+    P_no_keywords("difference", names)
+    if n == 0:
+        return P_set_copy(s)
+    out: Int = P_set_minus(P_kind(s), s, P_load(args, 0))
+    i: Int = 1
+    while i < n:
+        P_set_remove_all(out, P_load(args, i))
+        i = i + 1
+    return out
+
+def P_set_difference_update(s: Int, n: Int, args: Int, names: Int) -> Int:
+    P_no_keywords("difference_update", names)
+    i: Int = 0
+    while i < n:
+        P_set_remove_all(s, P_load(args, i))
+        i = i + 1
+    return NONE
+
+def P_set_symmetric_difference(s: Int, v: Int) -> Int:
+    return P_set_xor(P_kind(s), s, v)
+
+def P_set_symmetric_difference_update(s: Int, v: Int) -> Int:
+    return P_set_toggle(s, v)
+
+def P_as_set(v: Int) -> Int:
+    if P_is_set(v):
+        return v
+    return P_set_from(31, v)
+
+def P_set_issubset(s: Int, v: Int) -> Int:
+    return P_bool(P_set_within(s, P_as_set(v)))
+
+def P_set_issuperset(s: Int, v: Int) -> Int:
+    return P_bool(P_set_within(P_as_set(v), s))
+
+def P_set_isdisjoint(s: Int, v: Int) -> Int:
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        if P_hashed_in(e, s):
+            return FALSE
+        e = P_next(it)
+    return TRUE
+
+def P_dict() -> Int:
+    return P_dict_sized(P_new(30, 6), 8)
+
+def P_dict_sized(d: Int, cap: Int) -> Int:
+    t: Int = P_block(2 * cap)
+    i: Int = 0
+    while i < 2 * cap:
+        P_store(t, i, 0)
+        i = i + 1
+    P_set(d, 1, 0)
+    P_set(d, 2, 0)
+    P_set(d, 3, cap)
+    P_set(d, 4, P_block(3 * cap))
+    P_set(d, 5, t)
+    P_set(d, 6, 0)
+    return d
+
+def P_dict_find(d: Int, key: Int, h: Int) -> Int:
+    mask: Int = 2 * P_get(d, 3) - 1
+    t: Int = P_get(d, 5)
+    held: Int = P_get(d, 4)
+    i: Int = h & mask
+    e: Int = P_load(t, i)
+    while e != 0:
+        if e > 0 and P_load(held, 3 * e - 3) == h and P_holds(P_load(held, 3 * e - 2), key):
+            return e - 1
+        i = (i + 1) & mask
+        e = P_load(t, i)
+    return -1
+
+def P_dict_insert(d: Int, key: Int, h: Int, v: Int) -> Int:
+    mask: Int = 2 * P_get(d, 3) - 1
+    t: Int = P_get(d, 5)
+    i: Int = h & mask
+    while P_load(t, i) != 0:
+        i = (i + 1) & mask
+    n: Int = P_get(d, 2)
+    P_store(t, i, n + 1)
+    p: Int = P_get(d, 4) + 24 * n
+    P_store(p, 0, h)
+    P_store(p, 1, key)
+    P_store(p, 2, v)
+    P_set(d, 2, n + 1)
+    P_set(d, 1, P_get(d, 1) + 1)
+    P_set(d, 6, P_get(d, 6) + 1)
+    return d
+
+def P_dict_make_room(d: Int) -> Int:
+    n: Int = P_get(d, 2)
+    old: Int = P_get(d, 4)
+    cap: Int = 8
+    while cap < P_get(d, 1) * 2:
+        cap = cap * 2
+    P_dict_sized(d, cap)
+    i: Int = 0
+    while i < n:
+        if P_load(old, 3 * i + 1) != UNBOUND:
+            P_dict_insert(d, P_load(old, 3 * i + 1), P_load(old, 3 * i), P_load(old, 3 * i + 2))
+        i = i + 1
+    return d
+
+def P_dict_put(d: Int, key: Int, v: Int) -> Int:
+    h: Int = P_hash(key)
+    i: Int = P_dict_find(d, key, h)
+    if i >= 0:
+        P_store(P_get(d, 4), 3 * i + 2, v)
+        return d
+    if P_get(d, 6) >= P_get(d, 3):
+        P_dict_make_room(d)
+    return P_dict_insert(d, key, h, v)
+
+def P_dict_seek(d: Int, key: Int, missing: Int) -> Int:
+    i: Int = P_dict_find(d, key, P_hash(key))
+    if i < 0:
+        return missing
+    return P_load(P_get(d, 4), 3 * i + 2)
+
+def P_dict_drop(d: Int, i: Int) -> Int:
+    p: Int = P_get(d, 4) + 24 * i
+    v: Int = P_load(p, 2)
+    mask: Int = 2 * P_get(d, 3) - 1
+    j: Int = P_load(p, 0) & mask
+    while P_load(P_get(d, 5), j) != i + 1:
+        j = (j + 1) & mask
+    P_store(P_get(d, 5), j, -1)
+    P_store(p, 1, UNBOUND)
+    P_set(d, 1, P_get(d, 1) - 1)
+    n: Int = P_get(d, 2)
+    while n > 0 and P_load(P_get(d, 4), 3 * n - 2) == UNBOUND:
+        n = n - 1
+    P_set(d, 2, n)
+    return v
+
+def P_no_key(key: Int) -> Int:
+    return P_raise(_fire_num_word("KeyError"), P_show(key, 0))
+
+def P_dict_get(d: Int, key: Int, missing: Int) -> Int:
+    return P_dict_seek(d, key, missing)
+
+def P_dict_pop(d: Int, key: Int, missing: Int) -> Int:
+    i: Int = P_dict_find(d, key, P_hash(key))
+    if i >= 0:
+        return P_dict_drop(d, i)
+    if missing == UNBOUND:
+        P_no_key(key)
+    return missing
+
+def P_dict_popitem(d: Int) -> Int:
+    n: Int = P_get(d, 2) - 1
+    if n < 0:
+        P_error("KeyError", "'popitem(): dictionary is empty'")
+    pair: Int = P_dict_entry(d, n, 38)
+    P_dict_drop(d, n)
+    return pair
+
+def P_dict_setdefault(d: Int, key: Int, v: Int) -> Int:
+    held: Int = P_dict_seek(d, key, UNBOUND)
+    if held != UNBOUND:
+        return held
+    P_dict_put(d, key, v)
+    return v
+
+def P_dict_clear(d: Int) -> Int:
+    P_dict_sized(d, 8)
+    return NONE
+
+def P_dict_copy(d: Int) -> Int:
+    return P_dict_take_in(P_dict(), d)
+
+def P_dict_take_in(d: Int, v: Int) -> Int:
+    i: Int = 0
+    if P_kind(v) == 30:
+        while i < P_get(v, 2):
+            if P_load(P_get(v, 4), 3 * i + 1) != UNBOUND:
+                P_dict_put(d, P_load(P_get(v, 4), 3 * i + 1), P_load(P_get(v, 4), 3 * i + 2))
+            i = i + 1
+        return d
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        pair: Int = P_unpack(e, 2)
+        P_dict_put(d, P_load(pair, 0), P_load(pair, 1))
+        e = P_next(it)
+    return d
+
+def P_dict_splat(d: Int, v: Int) -> Int:
+    if P_kind(v) != 30:
+        P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not a mapping"), UNBOUND, _fire_num_word(""))
+    return P_dict_take_in(d, v)
+
+def P_dict_update(d: Int, n: Int, args: Int, names: Int) -> Int:
+    if n > 1:
+        P_count_wrong("update")
+    if n == 1:
+        P_dict_take_in(d, P_load(args, 0))
+    P_dict_take_in(d, P_rest_keywords(n, args, names, ","))
+    return NONE
+
+def P_dict_keys(d: Int) -> Int:
+    return P_set(P_new(36, 1), 1, d)
+
+def P_dict_values(d: Int) -> Int:
+    return P_set(P_new(37, 1), 1, d)
+
+def P_dict_items(d: Int) -> Int:
+    return P_set(P_new(38, 1), 1, d)
+
+def P_dict_fromkeys(o: Int, keys: Int, v: Int) -> Int:
+    if P_kind(o) == 12 and P_get(o, 1) != 30:
+        P_no_method(o, "fromkeys")
+    d: Int = P_dict()
+    it: Int = P_iter(keys)
+    e: Int = P_next(it)
+    while e != STOP:
+        P_dict_put(d, e, v)
+        e = P_next(it)
+    return d
+
+def P_dict_entry(d: Int, i: Int, kind: Int) -> Int:
+    p: Int = P_get(d, 4) + 24 * i
+    if kind == 37:
+        return P_load(p, 2)
+    if kind == 38:
+        return P_push(P_push(P_seq(6, 2), P_load(p, 1)), P_load(p, 2))
+    return P_load(p, 1)
+
+def P_rest_keywords(n: Int, args: Int, names: Int, known: String) -> Int:
+    d: Int = P_dict()
+    i: Int = 0
+    if names != 0:
+        while i < P_load(names, 0):
+            key: Int = P_load(names, i + 1)
+            if external_call["strstr", Int](known, P_cat(P_cat(_fire_num_word(","), key), _fire_num_word(","))) == 0:
+                P_dict_put(d, P_lit(key), P_load(args, n + i))
+            i = i + 1
+    return d
+
+def P_keyword(d: Int, key: Int, v: Int) -> Int:
+    if P_kind(key) != 4:
+        P_error("TypeError", "keywords must be strings")
+    if P_dict_seek(d, key, UNBOUND) != UNBOUND:
+        P_error("TypeError", "a keyword argument was given twice")
+    return P_dict_put(d, key, v)
+
+def P_keywords_of(d: Int, v: Int) -> Int:
+    if P_kind(v) != 30:
+        P_error("TypeError", "the argument after ** must be a mapping")
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    while e != STOP:
+        P_keyword(d, e, P_dict_seek(v, e, NONE))
+        e = P_next(it)
+    return d
+
+def P_spread(args: Int, d: Int, hole: Int) -> Int:
+    n: Int = P_get(args, 1)
+    p: Int = P_block(hole + n + P_get(d, 1))
+    external_call["memcpy", Int](p + 8 * hole, P_get(args, 3), n * 8)
+    i: Int = hole + n
+    it: Int = P_iter(P_dict_values(d))
+    e: Int = P_next(it)
+    while e != STOP:
+        P_store(p, i, e)
+        i = i + 1
+        e = P_next(it)
+    return p
+
+def P_spread_names(d: Int) -> Int:
+    n: Int = P_get(d, 1)
+    if n == 0:
+        return 0
+    p: Int = P_block(n + 1)
+    P_store(p, 0, n)
+    i: Int = 1
+    it: Int = P_iter(d)
+    e: Int = P_next(it)
+    while e != STOP:
+        P_store(p, i, P_text(e))
+        i = i + 1
+        e = P_next(it)
+    return p
+
+def P_hashed_iter(v: Int) -> Int:
+    k: Int = P_kind(v)
+    d: Int = v
+    if k == 31 or k == 34:
+        return P_iterator(11, v, 0, 0, P_get(v, 1))
+    if k != 30:
+        d = P_get(v, 1)
+    return P_iterator(10, d, 0, k, P_get(d, 1))
+
+def P_hashed_reversed(v: Int) -> Int:
+    k: Int = P_kind(v)
+    d: Int = v
+    if k == 31 or k == 34:
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not reversible"), UNBOUND, _fire_num_word(""))
+    if k != 30:
+        d = P_get(v, 1)
+    return P_iterator(12, d, P_get(d, 2) - 1, k, P_get(d, 1))
+
+def P_hashed_next(it: Int, which: Int, a: Int, b: Int) -> Int:
+    if b == -1:
+        return STOP
+    if P_get(it, 5) != P_get(a, 1):
+        if which == 11:
+            P_error("RuntimeError", "Set changed size during iteration")
+        P_error("RuntimeError", "dictionary changed size during iteration")
+    if which == 11:
+        t: Int = P_get(a, 3)
+        while b <= P_get(a, 2):
+            if P_is_key(P_load(t, 2 * b + 1)):
+                P_set(it, 3, b + 1)
+                return P_load(t, 2 * b + 1)
+            b = b + 1
+        P_set(it, 3, -1)
+        return STOP
+    by: Int = 1
+    if which == 12:
+        by = -1
+    while b >= 0 and b < P_get(a, 2):
+        if P_load(P_get(a, 4), 3 * b + 1) != UNBOUND:
+            P_set(it, 3, b + by)
+            return P_dict_entry(a, b, P_get(it, 4))
+        b = b + by
+    P_set(it, 3, -1)
+    return STOP
+
+def P_hashed_len(v: Int) -> Int:
+    k: Int = P_kind(v)
+    if k >= 36:
+        return P_get(P_get(v, 1), 1)
+    return P_get(v, 1)
+
+def P_hashed_in(e: Int, v: Int) -> Bool:
+    k: Int = P_kind(v)
+    if k == 30:
+        return P_dict_find(v, e, P_hash(e)) >= 0
+    if k == 31 or k == 34:
+        return P_set_slot(v, e, P_hash_sought(e)) >= 0
+    if k == 36:
+        return P_dict_find(P_get(v, 1), e, P_hash(e)) >= 0
+    x: Int = 0
+    if k == 38:
+        if P_kind(e) != 6 or P_get(e, 1) != 2:
+            return False
+        x = P_dict_seek(P_get(v, 1), P_item(e, 0), UNBOUND)
+        return x != UNBOUND and P_holds(x, P_item(e, 1))
+    it: Int = P_iter(v)
+    x = P_next(it)
+    while x != STOP:
+        if P_holds(x, e):
+            return True
+        x = P_next(it)
+    return False
+
+def P_is_set_like(k: Int) -> Bool:
+    return k == 31 or k == 34 or k == 36 or k == 38
+
+def P_hashed_equal(a: Int, b: Int) -> Bool:
+    j: Int = P_kind(a)
+    k: Int = P_kind(b)
+    if P_is_set_like(j) and P_is_set_like(k):
+        return P_hashed_len(a) == P_hashed_len(b) and P_set_within(a, b)
+    if j != 30 or k != 30 or P_get(a, 1) != P_get(b, 1):
+        return a == b
+    it: Int = P_iter(a)
+    e: Int = P_next(it)
+    while e != STOP:
+        x: Int = P_dict_seek(b, e, UNBOUND)
+        if x == UNBOUND or not P_holds(P_dict_seek(a, e, UNBOUND), x):
+            return False
+        e = P_next(it)
+    return True
+
+def P_hashed_less(a: Int, b: Int, op: Int) -> Int:
+    if not P_is_set_like(P_kind(a)) or not P_is_set_like(P_kind(b)):
+        return UNBOUND
+    if op >= 2:
+        held: Int = a
+        a = b
+        b = held
+        op = op - 2
+    if op == 0 and P_hashed_len(a) == P_hashed_len(b):
+        return FALSE
+    return P_bool(P_set_within(a, b))
+
+def P_hashed_operate(op: Int, a: Int, b: Int, onto: Bool) -> Int:
+    j: Int = P_kind(a)
+    k: Int = P_kind(b)
+    if j == 30 and op == 1 and (k == 30 or onto):
+        if not onto:
+            a = P_dict_copy(a)
+        return P_dict_take_in(a, b)
+    if j == 31 and onto and P_is_set(b):
+        if op == 0:
+            P_set_become(a, P_set_and(31, a, b))
+        elif op == 1:
+            P_set_merge(a, b)
+        elif op == 2:
+            P_set_toggle(a, b)
+        else:
+            P_set_remove_all(a, b)
+        return a
+    s: Int = a
+    if P_is_set(a) and P_is_set(b):
+        if op == 0:
+            return P_set_and(j, a, b)
+        if op == 1:
+            s = P_set_from_copy(j, a)
+            P_set_merge(s, b)
+            return s
+        if op == 2:
+            return P_set_xor(j, a, b)
+        return P_set_minus(j, a, b)
+    if j != 36 and j != 38 and k != 36 and k != 38 or j < 30 and j != 5 and j != 6 or k < 30 and k != 5 and k != 6:
+        return UNBOUND
+    if op == 0:
+        if j != 36 and j != 38 or P_is_set_like(k) and P_hashed_len(b) > P_hashed_len(a):
+            s = b
+            b = a
+            a = s
+        s = P_set_new(31)
+        it: Int = P_iter(b)
+        e: Int = P_next(it)
+        while e != STOP:
+            if P_hashed_in(e, a):
+                P_set_with(s, e)
+            e = P_next(it)
+        return s
+    s = P_set_from(31, a)
+    if op == 1:
+        P_set_take_in(s, b)
+    elif op == 2:
+        P_set_toggle(s, b)
+    else:
+        P_set_remove_all(s, b)
+    return s
+
+def P_hashed_at(v: Int, at: Int) -> Int:
+    if P_kind(v) != 30:
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
+    held: Int = P_dict_seek(v, at, UNBOUND)
+    if held == UNBOUND:
+        return P_no_key(at)
+    return held
+
+def P_hashed_set_at(v: Int, at: Int, e: Int) -> Int:
+    if P_kind(v) != 30:
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
+    P_dict_put(v, at, e)
+    return NONE
+
+def P_hashed_delete_at(v: Int, at: Int) -> Int:
+    if P_kind(v) != 30:
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object doesn't support item deletion"), UNBOUND, _fire_num_word(""))
+    P_dict_pop(v, at, UNBOUND)
+    return NONE
+
+def P_hashed_show(v: Int, depth: Int) -> Int:
+    if depth > 200:
+        P_die("a container this deep, or one that holds itself, is not printed on this path")
+    k: Int = P_kind(v)
+    n: Int = P_hashed_len(v)
+    b: Int = P_builder()
+    if n == 0 and (k == 31 or k == 34):
+        P_puts(b, P_kind_name(k))
+        P_puts(b, _fire_num_word("()"))
+        return P_built(b)
+    if k == 34 or k >= 36:
+        P_puts(b, P_kind_name(k))
+        P_put(b, 40)
+    if k >= 36:
+        P_put(b, 91)
+    else:
+        P_put(b, 123)
+    it: Int = P_iter(v)
+    e: Int = P_next(it)
+    n = 0
+    while e != STOP:
+        if n > 0:
+            P_puts(b, _fire_num_word(", "))
+        n = 1
+        P_puts(b, P_show(e, depth + 1))
+        if k == 30:
+            P_puts(b, _fire_num_word(": "))
+            P_puts(b, P_show(P_dict_seek(v, e, NONE), depth + 1))
+        e = P_next(it)
+    if k >= 36:
+        P_put(b, 93)
+    else:
+        P_put(b, 125)
+    if k == 34 or k >= 36:
+        P_put(b, 41)
+    return P_built(b)
+'''
+
+
 def _spelled(text: str) -> str:
     text = re.sub(r"\bP_", PREFIX, text)
     return re.sub(r"\b(%s)\b" % "|".join(_WORDS),
@@ -2966,21 +4027,42 @@ _KIND_NAMES = "def P_kind_name(k: Int) -> Int:\n" + "".join(
     f"    if k == {k}:\n        return _fire_num_word(\"{name}\")\n"
     for k, name in TYPE_NAMES.items()) \
     + "    return _fire_num_word(\"iterator\")\n"
-SOURCE = _spelled(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS + _FORMAT + _TEXT + _LIST)
-_TEXTS = {re.match(r"def (\w+)", part).group(1): "def " + part[4:]
-          for part in re.split(r"\n(?=def )", SOURCE) if part.startswith("def ")}
+
+
+def _functions(source: str) -> dict:
+    """`{name: text}` of the functions in `source`."""
+    return {re.match(r"def (\w+)", part).group(1): "def " + part[4:]
+            for part in re.split(r"\n(?=def )", _spelled(source))
+            if part.startswith("def ")}
+
+
+_HASHED_TEXTS = _functions(_HASHED)
+_TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
+                       + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS}
 NAMES = frozenset(_TEXTS)
+#: What the functions of the other sections call for a dict or a set. A program
+#: that makes neither has these instead, and none of the rest.
+_NOT_HASHED = {
+    name: re.sub(r":\n.*", ":\n    " + PREFIX
+                 + 'die("a dict or set in a program that makes none")\n'
+                 "    return %s\n" % ("False" if "-> Bool:" in text else "0"),
+                 text, count=1, flags=re.S)
+    for name, text in _HASHED_TEXTS.items()
+    if name.startswith(PREFIX + "hashed_")}
 
 
 def source_of(text: str) -> tuple:
     """`(the text of every function here that the program `text` reaches, the
     `formal/number_words.py` ones both reach)`."""
     held, numbers, todo = {}, set(), [text]
+    texts = _TEXTS
+    if not _HASHED_TEXTS.keys() & set(re.findall(r"\b_fire_\w+", text)):
+        texts = {**_TEXTS, **_NOT_HASHED}
     while todo:
         for name in re.findall(r"\b_fire_\w+", todo.pop()):
-            if name in _TEXTS and name not in held:
-                held[name] = _TEXTS[name]
-                todo.append(_TEXTS[name])
+            if name in texts and name not in held:
+                held[name] = texts[name]
+                todo.append(texts[name])
             elif name in NW.NAMES:
                 numbers.add(name)
     return "\n".join(held[n] for n in _TEXTS if n in held), numbers

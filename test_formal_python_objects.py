@@ -632,6 +632,107 @@ def area(r):
 print(area(2.0))
 '''
 
+# Dicts, sets in the order CPython's table gives, and `**`.
+HASHED = r'''def main():
+    d = {"a": 1, "b": [1, 2], 3: None}
+    print(d, len(d), d["a"], d.get("z"), d.get("z", 5), "a" in d, 4 in d)
+    d["c"] = 2.5
+    d["a"] += 10
+    del d[3]
+    for k in d:
+        print(k, d[k])
+    for k, v in d.items():
+        print(k, v)
+    print(list(d), sorted(d), list(d.values()), d.keys(), d.items())
+    print(d.pop("b"), d.pop("zz", "none"), d)
+    print({k: v * 2 for k, v in d.items()}, {i % 3 for i in range(10)})
+    s = {5, 1, 9, 33, 17}
+    print(s, 5 in s, len(s))
+    s.add(100); s.discard(5)
+    print(sorted(s), s)
+    print({1, 2} | {3}, {1, 2} & {2, 3}, {1, 2, 3} - {2}, {1, 2} ^ {2, 5}, frozenset([3, 1]))
+    print(set(), dict(), {}, dict(a=1, b=2), dict([(1, 2), (3, 4)]))
+    e = {**d, "x": 1}
+    print(e, e == d, d == dict(d), {1: 2} != {1: 3})
+    m = {}
+    for w in "a b a c b a".split():
+        m[w] = m.get(w, 0) + 1
+    print(m, max(m, key=m.get), sorted(m.items(), key=lambda kv: (-kv[1], kv[0])))
+main()
+def f(*a, **k):
+    print(a, k)
+    return len(a) + len(k)
+f(1, x=2, y="s")
+f(*[1, 2], **{"q": 1}, z=3)
+def g(a, b=2, *, c=3, **o):
+    print(a, b, c, o)
+g(1, c=5, d=6)
+g(**{"a": 1, "e": 2})
+print("%(a)s-%(b)03d" % {"a": 1, "b": 7})
+
+class Bag:
+    def __init__(self, *items, **named):
+        self.items = {"kept": list(items)}
+        self.items.update(named)
+        self.count = len(self.items)
+    def get(self, key, default="nothing"):
+        return self.items.get(key, default)
+class Sub(Bag):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.values = tuple(sorted(self.items))
+b = Sub(1, 2, colour="red", size=3)
+print(b.get("colour"), b.get("shape"), b.count, b.values, b.items)
+
+def memo(n, seen={}):
+    if n in seen:
+        return seen[n]
+    seen[n] = n if n < 2 else memo(n - 1) + memo(n - 2)
+    return seen[n]
+print(memo(60))
+
+def tables():
+    big = {}
+    for i in range(3000):
+        big[i * 7919 % 10007] = i
+    for i in range(0, 10007, 2):
+        big.pop(i, None)
+    print(len(big), sum(big), sum(big.values()), list(big)[:5], big.popitem())
+    grid = {(x, y): x * y for x in range(3) for y in range(3) if x != y}
+    print(grid, grid[2, 1], (0, 0) in grid)
+    nested = {"a": {"b": [1, {"c": {2}}]}}
+    nested["a"]["b"][1]["c"].add(3)
+    print(nested)
+    same = {1: "int", 1.0: "float", True: "bool", 0: "zero", -0.0: "minus"}
+    print(same, same[1], {1, 1.0, True})
+    groups = {}
+    for w in ["ab", "b", "cd", "e", "fgh"]:
+        groups.setdefault(len(w), []).append(w)
+    print(groups, dict(sorted(groups.items(), reverse=True)))
+    first, *rest = {"x": 1, "y": 2, "z": 3}
+    print(first, rest, *{"p": 1}, sep="-")
+    a = {1, 2}
+    alias = a
+    a |= {3}
+    a -= {1}
+    a ^= {9, 2}
+    a &= {3, 9, 4}
+    print(alias, a is alias, a == {9, 3}, a <= {3, 9, 5}, a > {3}, a.isdisjoint([1]))
+    one = {"k": 1}
+    two = one
+    one |= [("m", 2)]
+    print(two, one | {"k": 5}, list(reversed(one)), one.keys() & {"k"}, one.items() >= {("k", 1)})
+    left = set(range(20))
+    for i in range(0, 20, 3):
+        left.discard(i)
+    print(left, left.pop(), left, left ^ set(range(15, 25)), frozenset(left) - {1, 2})
+    print(set("hello") == {"h", "e", "l", "o"}, sorted({"b", "a"}), {frozenset([1]), frozenset([1])})
+    get = one.get
+    print(get("k"), get("none", 0), list(map(one.get, ["m", "q"])), type(one), type({1}).__name__)
+    print(isinstance(one, dict), isinstance({1}, (list, set)), bool({}), bool({0}), not set())
+tables()
+'''
+
 # One place, values of several kinds: the first build has one word for them,
 # and took `"a" + "b"` for a sum of numbers.
 MIXED = [
@@ -763,7 +864,7 @@ names = "a b".split()
 print(names, fact(5))
 """
 
-PROGRAMS = [("powers", POWERS), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
+PROGRAMS = [("powers", POWERS), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
 
@@ -775,6 +876,11 @@ STOPS = [
     "[].pop()", "'a' < 1", "[1] < ['a']", "sum(['a'])", "f(1)", "f(1, 2, 3)",
     "f(1, c=2)", "f(1, a=2)", "max([])", "'abc'.index('z')",
     "'%d' % 'a'", "'%d %d' % 1", "'a' * 'b'", "t[0]()", "ord('ab')",
+    "{}['a']", "{[1]: 2}", "{1, []}", "set([[1]])", "{}.popitem()",
+    "set().pop()", "{1}.remove(2)", "f(1, **{'a': 2})", "f(**{'a': 1})",
+    "f(1, **{'zz': 2})", "dict([1])", "{1: 2} < {3: 4}", "{1}[0]",
+    "'%(a)s' % 5", "{1} | [2]", "[1].items()", "{1: 2}.add(3)",
+    "{1: 2}.pop(3)", "dict(1)", "reversed({1})", "f(1, **[2])",
     "2.0 ** 5000", "0.0 ** -1", "0 ** -2",
     "next(iter([]))", "chr(-1)", "'-'.join([1])", "f'{\'a\':d}'",
 ]
@@ -790,6 +896,8 @@ def g():
 g()
 """
 STATEMENTS = [
+    "d = {1: 2}\nfor k in d: d[k + 1] = 3",
+    "s = {1, 2}\nfor k in s: s.add(k + 7)", "del {}[1]", "{1}[0] = 2",
     "a, b = [1, 2, 3]", "a, b, c = [1, 2]", "a, b = 5", "(1, 2)[0] = 3",
     "raise ValueError('why ' + str(3))", "raise KeyError", "assert 1 == 2",
     "assert [], 'text'", "del [1][4]", "for i in 5: pass",
@@ -808,7 +916,7 @@ print(sorted([first()]))
 # Built by neither, and the reason given is the typed path's own.
 BUILT_WITHOUT = {"try", "big_literal"}      # by the typed path, on x86_64
 REFUSED = [
-    ("dict", "d = {'a': [1]}\nprint(d, sorted([2, 1]))\n"),
+    ("hash", "print(hash(1), sorted([2, 1]))\n"),
     ("operator_method", "class A:\n    def __add__(self, o):\n"
      "        return 'sum'\nprint(A() + A(), sorted([2, 1]))\n"),
     ("generator", "def g():\n    yield 1\nprint(list(g()), [2, 1])\n"),

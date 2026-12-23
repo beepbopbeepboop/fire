@@ -46,6 +46,8 @@ class _Kinds(TD._Unit):
         self.grown: set = set()
         #: What the fields of the f-strings are.
         self.written: list = []
+        #: The variables of a function that an inner one reads.
+        self.captured: set = set()
         super().__init__(stmts, False, None, (), None)
 
     def _declare(self, body, scope, owner):
@@ -63,6 +65,10 @@ class _Kinds(TD._Unit):
 
     def _eval(self, node, scope):
         out = super()._eval(node, scope)
+        if isinstance(node, F.IdentExpr):
+            home = self._home(node.name, scope)
+            if home not in (None, self.module, scope):
+                self.captured.add(self._key(node.name, scope))
         if isinstance(node, F.StringLiteral) \
                 and M.is_interpolated_literal(node):
             for field in _fields(node):
@@ -121,9 +127,19 @@ class _Reasons:
         self.stmts, self.unit = stmts, _Kinds(stmts)
         self.boxes = {k: b.elem | b.key for k, b in dict.items(
             self.unit.boxes)}
+        #: The module variables that a function binds.
+        self.rebound = {name for n in M.iter_nodes(stmts)
+                        if isinstance(n, F.GlobalStmt) for name in n.names}
         #: The containers that are elements of another.
         self.inner = {a[1] for held in self.boxes.values() for a in held
                       if isinstance(a, tuple) and a[0] == "box"}
+
+    def loses_kind(self, key) -> bool:
+        """Whether the first build does not know what `key` holds: a variable
+        an inner function reads, or what a lambda answers. An integer is what
+        it takes such a word for."""
+        return key in self.unit.captured or key[1] == "return" \
+            and isinstance(self.unit.defs.get(key[0]), F.LambdaExpr)
 
     def kinds(self, node) -> set:
         return _kinds(self.unit, self.unit.of(node))
@@ -135,6 +151,9 @@ class _Reasons:
             or any(_kinds(self.unit, types) >= _NUMBERS
                    for key, types in dict.items(self.unit.vars)
                    if key[0] == "attr") \
+            or any(self.loses_kind(key)
+                   and _kinds(self.unit, types) - {TD.INT, "fn"}
+                   for key, types in dict.items(self.unit.vars)) \
             or any(not _kinds(self.unit, self.boxes[k]) <= {TD.INT}
                    for k in self.unit.grown) \
             or any(self.is_written(e) for e in self.unit.written) \
@@ -144,7 +163,8 @@ class _Reasons:
         """An integer or a float, whose text differs, and a truth value or a
         container, whose text is not its word's."""
         return self.kinds(node) >= _NUMBERS or BOOL in self.kinds(node) \
-            or self.holds_several(node)
+            or self.holds_several(node) or isinstance(node, F.IdentExpr) \
+            and node.name in self.rebound
 
     def holds_several(self, node) -> bool:
         """Whether the elements of the container `node` have to be looked at to
@@ -153,10 +173,17 @@ class _Reasons:
         for a in self.unit.of(node):
             if isinstance(a, tuple) and a[0] == "box":
                 held = _kinds(self.unit, self.boxes[a[1]])
-                if a[1] in self.inner or _several(held) \
+                if a[1] in self.inner or len(held) > 1 \
                         or held - _NUMBERS - {TD.STR}:
                     return True
         return False
+
+    def is_tested(self, node) -> bool:
+        """A truth test asks a container for its length, by its kind; where one
+        of several containers may be there, the first build does not know it."""
+        return self.holds_several(node) or sum(
+            isinstance(a, tuple) and a[0] == "box"
+            for a in self.unit.of(node)) > 1
 
     def reads_wrong(self, n) -> bool:
         if isinstance(n, F.BinaryOp) and n.op in ("is", "is not"):
@@ -164,12 +191,15 @@ class _Reasons:
             for a, b in ((n.left, n.right), (n.right, n.left)):
                 if M.is_none_expr(a) and self.kinds(b) & {*_NUMBERS, BOOL}:
                     return True
-        if isinstance(n, F.BinaryOp) and n.op in (*TD._COMPARE, "and", "or"):
+        if isinstance(n, F.BinaryOp) and n.op in ("and", "or"):
+            return self.is_tested(n.left) or self.is_tested(n.right)
+        if isinstance(n, F.BinaryOp) and n.op in TD._COMPARE:
             return self.holds_several(n.left) or self.holds_several(n.right)
-        if isinstance(n, F.UnaryOp) and n.op == "not":
-            return self.holds_several(n.operand)
+        if isinstance(n, F.UnaryOp):
+            return self.is_tested(n.operand) if n.op == "not" \
+                else self.kinds(n.operand) >= _NUMBERS
         if isinstance(n, (F.IfStmt, F.WhileStmt, F.TernaryExpr)):
-            return self.holds_several(n.condition)
+            return self.is_tested(n.condition)
         if isinstance(n, F.CallExpr) and isinstance(n.func, F.IdentExpr):
             if n.func.name in _WRITES and any(map(self.is_written, n.args)):
                 return True

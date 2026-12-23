@@ -8,7 +8,6 @@ running program by name. Largest first, with the programs of
 
 | missing | programs |
 |---|---|
-| dicts, sets and their comprehensions, `**` parameters | about 50 |
 | integers past 64 bits (stop when they are made) | 9 |
 | `try`, `raise` of a class of the program, `with` | 11 |
 | methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
@@ -17,10 +16,6 @@ running program by name. Largest first, with the programs of
 
 ## Where each would go
 
-- **Dicts.** One more kind beside `list`: insertion-ordered keys and values and
-  a hash of the word, with `P_equal` for the comparison. The displays are in
-  `_Program._display`, the methods in `_METHODS`, printing in `P_show`. A `**`
-  parameter and argument are then a dict (`P_check_call`, `P_argument`).
 - **Large integers.** A kind for a sign and a block of digits. Every arithmetic
   function of the runtime already asks for the kinds of its operands, and the
   typed `+ - *` it uses for two small ones stop on overflow; they have to ask
