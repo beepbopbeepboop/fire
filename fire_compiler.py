@@ -8292,7 +8292,7 @@ class Parser:
         """Strip a `b'...'` token's prefix+quotes and decode its escape
         sequences to a latin-1 string carrying one character per output
         byte (codepoints 0-255). `\\xNN`, `\\n`, `\\t`, `\\r`, `\\a`,
-        `\\b`, `\\f`, `\\v`, `\\0`, `\\\\`, `\\'`, `\\"` are recognised; a
+        `\\b`, `\\f`, `\\v`, octal digits, a line end, `\\\\`, `\\'`, `\\"` are recognised; a
         raw `r` prefix disables all escape processing. Unknown `\\c`
         sequences are kept verbatim (backslash + char), matching CPython's
         bytes-literal leniency — but a KNOWN one is not unknown, and
@@ -8346,8 +8346,18 @@ class Parser:
                 out.append("'"); i += 2; continue
             if nxt == '"':
                 out.append('"'); i += 2; continue
-            if nxt == '0':
-                out.append('\x00'); i += 2; continue
+            if nxt == '\n':
+                i += 2; continue
+            if nxt in '01234567':
+                # One to three octal digits, of which a byte keeps eight bits.
+                code = 0
+                i += 1
+                end = i + 3
+                while i < n and i < end and inner[i] in '01234567':
+                    code = code * 8 + int(inner[i])
+                    i += 1
+                out.append(chr(code & 255))
+                continue
             if nxt == 'x' and i + 3 < n and inner[i + 2] in _hex and inner[i + 3] in _hex:
                 out.append(chr(int(inner[i + 2:i + 4], 16)))
                 i += 4

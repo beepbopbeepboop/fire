@@ -29,6 +29,7 @@ The output is source text in the dialect both backends compile. A Python
 function becomes a function of words; a variable an inner function also uses
 lives in a cell that both hold; a module variable is a word in one block."""
 
+import _string
 import ast
 import builtins
 import functools
@@ -36,6 +37,7 @@ import os
 import re
 import shutil
 import string
+import sys
 import tempfile
 
 import fire_compiler as F
@@ -141,6 +143,18 @@ _METHODS = {
     **{n: [(_SET, "set_" + n, _ANY)]
        for n in ("intersection_update", "difference_update")},
 }
+#: The methods of a string that bytes have too, with the same parameters.
+_OF_BYTES = frozenset(
+    n for n, held in _METHODS.items() if held[0][0] == _STR
+    and hasattr(bytes, n)) - {"isascii", "splitlines"}
+_METHODS |= {
+    "encode": [(_STR, "str_encode", [("encoding", f'{P}say("utf-8")'),
+                                     ("errors", f'{P}say("strict")')])],
+    "decode": [((R.BYTES,), "bytes_decode", [
+        ("encoding", f'{P}say("utf-8")'), ("errors", f'{P}say("strict")')])],
+    "hex": [((R.BYTES,), "bytes_hex", [])],
+    "write": [((R.STREAM,), "stream_write", [("", None)])],
+    "flush": [((R.STREAM,), "stream_flush", [])]}
 #: The calls in the text of a program that has a dict or a set anywhere.
 _MAKES_HASHED = re.compile(
     rf"{P}(?:(?:dict|set_new|set_from|rest_keywords)\(|type_of_kind\("
@@ -294,8 +308,10 @@ class _Function:
 
 
 class _Program:
-    def __init__(self, stmts):
+    def __init__(self, stmts, source=""):
         self.stmts = stmts = _Lift(stmts).stmts
+        self.source = source
+        self.sys: set = set()               # the names of the module `sys`
         self.functions: list = []
         self.scopes: dict = {}
         self.ids: dict = {}
@@ -306,6 +322,7 @@ class _Program:
         self.types: set = set()             # types used as values
         self.enter: list = []
         self.blocks: list = []              # what enters each guarded block
+        self.in_fields: set = set()         # the calls inside f-strings
         #: Whether the program needs exceptions as objects.
         self.raises = False
         #: The variable that holds what a handler caught, `{id: name}` of the
@@ -350,6 +367,13 @@ class _Program:
             for m in node.methods:
                 self._declare(list(m.param_defaults.values()), scope)
                 self._inner(m, scope).owner = node
+            return
+        if isinstance(node, F.ImportStmt):
+            made = [(node.module, node.alias), *(node.extra or [])]
+            if scope is not self.module or node.lazy or node.decorators \
+                    or any(module != "sys" for module, _alias in made):
+                raise _Declined("an import")
+            self.sys.update(alias or module for module, alias in made)
             return
         if isinstance(node, F.FunctionDef):
             scope.bind(node.name)
@@ -418,7 +442,10 @@ class _Program:
                 self._bind_target(t, scope)
         elif isinstance(node, F.StringLiteral) \
                 and M.is_interpolated_literal(node):
-            self._declare(self._field_nodes(self._pieces(node)), scope)
+            held = self._field_nodes(self._pieces(node))
+            self.in_fields.update(id(n) for n in M.iter_nodes(held)
+                                  if isinstance(n, F.CallExpr))
+            self._declare(held, scope)
         elif type(node) not in _KNOWN:
             raise _Declined(type(node).__name__)
         for held in _fields(node):
@@ -761,8 +788,11 @@ class _Program:
         return _const(struct.unpack("<q", struct.pack("<d", node.value))[0])
 
     def _StringLiteral(self, node, scope):
-        if node.is_bytes or getattr(node, "is_tstring", False):
-            raise _Declined("bytes")
+        if getattr(node, "is_tstring", False):
+            raise _Declined("a t-string")
+        if node.is_bytes:
+            return _call("blob", f'{NW.PREFIX}word("'
+                         + node.value.encode("latin-1").hex() + '")')
         if not M.is_interpolated_literal(node):
             return self._literal(_decoded(node))
         return self._composed(self._pieces(node), scope)
@@ -1151,7 +1181,20 @@ class _Program:
             raise _Declined(f"the attribute {name}")
         return self.slots.setdefault(name, _FIRST_SLOT + len(self.slots))
 
+    def _is_sys(self, node, scope) -> bool:
+        return isinstance(node, F.IdentExpr) and node.name in self.sys \
+            and scope.home(node.name) is None
+
+    def _of_sys(self, name) -> str:
+        if name in ("stdout", "stderr"):
+            return _call("stream", 1 if name == "stdout" else 2)
+        if name == "maxsize":
+            return _call("int", sys.maxsize)
+        raise _Declined(f"sys.{name}")
+
     def _MemberExpr(self, node, scope):
+        if self._is_sys(node.obj, scope):
+            return self._of_sys(node.member)
         if node.member == "__name__":
             return _call("lit", _call("name_of", self.expr(node.obj, scope)))
         if node.member == "__class__":
@@ -1311,6 +1354,9 @@ class _Program:
         spread = any(_starred(a) or _splat(a) for a in node.args)
         if any(k is None or str(k).startswith("*") for k, _v in node.kwargs):
             raise _Declined("a keyword of this shape")
+        if isinstance(f, F.MemberExpr) and f.member == "exit" \
+                and self._is_sys(f.obj, scope):
+            return self._exit(node, scope)
         name = f.name if isinstance(f, F.IdentExpr) else None
         builtin = name is not None and scope.home(name) is None
         if builtin and name == "super":
@@ -1336,20 +1382,44 @@ class _Program:
             return self._method_call(node, f, scope)
         return self._indirect_call(node, scope)
 
+    def _exit(self, node, scope):
+        if node.kwargs or len(node.args) > 1 or any(map(_starred, node.args)):
+            raise _Declined("this call of sys.exit")
+        self.raises = True
+        words = self.operands(node.args, scope)
+        return _call("raise_value", _call(
+            "call", self._builtin_value("SystemExit"), len(words),
+            self._block_of(words), 0))
+
+    def _in_order(self, node, named) -> list:
+        """The keywords of a call as they are written: the parser keeps those
+        with a `**` apart from the others."""
+        at = [_place(v) for _k, v in named]
+        if None not in at:
+            return [n for _at, n in sorted(zip(at, named),
+                                           key=lambda pair: pair[0])]
+        keys = None if id(node) in self.in_fields else _keywords_at(
+            self.source).get((node.line, node.col))
+        splats = [n for n in named if n[0] is None]
+        given = {k: (k, v) for k, v in named if k is not None}
+        if keys is None or keys.count(None) != len(splats) \
+                or {k for k in keys if k} != set(given):
+            raise _Declined("keywords whose order is not known")
+        return [given[k] if k else splats.pop(0) for k in keys]
+
     def _spread_call(self, node, f, builtin, scope):
         """A call with `*` or `**` arguments: a list and a dict of them."""
         listed = [a for a in node.args if not _splat(a)]
         named = [(None, a.operand) for a in node.args if _splat(a)] \
             + list(node.kwargs)
         if len(named) > len(node.kwargs) > 0:
-            # The parser keeps the two apart, and their order is seen.
-            at = [_place(v) for _k, v in named]
-            if None in at:
-                raise _Declined("keywords whose order is not known")
-            named = [n for _at, n in sorted(zip(at, named),
-                                            key=lambda pair: pair[0])]
+            named = self._in_order(node, named)
         method = isinstance(f, F.MemberExpr)
-        if builtin and named or method and f.member == "format":
+        if method and f.member == "format" and isinstance(
+                f.obj, F.StringLiteral) and not any(map(_starred, node.args)):
+            return self._str_format(node, f, scope, named)
+        whole = builtin and named and _TAKES_NAMED.get(f.name)
+        if builtin and named and not whole or method and f.member == "format":
             raise _Declined("a ** argument of a builtin")
 
         def make(x, s):
@@ -1358,8 +1428,10 @@ class _Program:
             return self._display(R.LIST, x, s) if isinstance(x, list) \
                 else self.expr(x, s)
         words = self._kept(self.operands(
-            [f.obj if method else f, listed]
+            ([] if whole else [f.obj if method else f]) + [listed]
             + ([tuple(named)] if named else []), scope, make))
+        if whole:
+            return _call(whole, *words)
         if not named and not method:
             return _call("call_with", *words)
         fn_word, args = words[:2]
@@ -1426,10 +1498,29 @@ class _Program:
         self.methods[code] = (name, slot)
         return code
 
+    def _method_texts(self, hashed) -> list:
+        """The functions that call a method, and those they ask for."""
+        held = {}
+        while len(held) < len(self.methods):
+            for code, (name, slot) in list(self.methods.items()):
+                if code not in held:
+                    held[code] = self._method_text(code, name, slot, hashed)
+        return list(held.values())
+
     def _method_text(self, code, name, slot, hashed) -> str:
         out = [f"def {code}(o: Int, n: Int, args: Int, names: Int) -> Int:"]
         if name in _METHODS:
             out.append(f"    k: Int = {_call('kind', 'o')}")
+        if name in ("index", "rindex"):
+            # Its message is another one.
+            out += [f"    if k == {R.BYTES}:", "        return " + _call(
+                "bytes_index", "o", self._method(
+                    name.replace("index", "find")) + "(o, n, args, names)")]
+        elif name in _OF_BYTES:
+            out += [f"    if k == {R.BYTES}:", "        return " + _call(
+                "bytes_result", f"{code}({_call('bytes_latin', 'o')}, n, "
+                + _call("bytes_arguments", "args", "n", "names",
+                        name == "join") + ", names)")]
         for kinds, callee, params in _METHODS.get(name, ()):
             if callee.startswith(("dict_", "set_")) and not hashed:
                 continue
@@ -1457,6 +1548,10 @@ class _Program:
                                                    _quoted(name))]
             out.append("        return " + _call(
                 callee, "o", *(f"a{i}" for i in range(len(params)))))
+        if name in _METHODS or name in _UNSUPPORTED_METHODS:
+            out += [f"    if {_call('kind', 'o')} == {R.BYTES}:",
+                    "        " + _call("die", _quoted(
+                        f"{name} of bytes is not lowered on this path"))]
         if name in R.SPECIAL:
             out += [f"    if not {_call('has_method', 'o', slot)}:",
                     "        " + _call("die", _quoted(
@@ -1529,8 +1624,10 @@ class _Program:
 
     def _print(self, node, scope):
         kwargs = dict(node.kwargs)
-        if set(kwargs) - {"sep", "end", "flush"}:
-            raise _Declined("print to a file")
+        if any(map(_splat, node.args)):
+            return self._spread_call(node, node.func, True, scope)
+        if set(kwargs) - {"sep", "end", "flush", "file"}:
+            raise _Declined("this call of print")
         if not kwargs and len(node.args) == 1 and not _starred(node.args[0]):
             return _call("print_one", self.expr(node.args[0], scope))
         values = self.operands([node.args, *kwargs.values()], scope,
@@ -1539,8 +1636,9 @@ class _Program:
         if len(kwargs) > 1:
             values = self._kept(values)
         given = dict(zip(kwargs, values[1:]))
-        return _call("print", values[0], given.get("sep", _const(R.NONE)),
-                     given.get("end", _const(R.NONE)))
+        of = [given.get(k, _const(R.NONE)) for k in ("sep", "end", "file")]
+        return _call("print_file", values[0], *of) if "file" in given \
+            else _call("print", values[0], *of[:2])
 
     def _builtin_call(self, name, args, kwargs) -> str:
         code = _BUILTINS[name](args, dict(kwargs)) if name in _BUILTINS \
@@ -1549,20 +1647,43 @@ class _Program:
             raise _Declined(f"this call of {name}")
         return code
 
-    def _str_format(self, node, f, scope):
-        """`"…{}…".format(…)`: the fields are known when it is compiled."""
-        text = F.decoded_literal(f.obj)
+    def _str_format(self, node, f, scope, spread=()):
+        """`"…{}…".format(…)`: the fields are known when it is compiled. The
+        keywords are in `spread` where a `**` is among them."""
+        text = _decoded(f.obj)
         if M.is_interpolated_literal(f.obj) or f.obj.is_bytes:
             raise _Declined("format of an f-string")
-        nodes = [*node.args, *(v for _k, v in node.kwargs)]
-        words = self._kept(self.operands(nodes, scope))
+        listed = [a for a in node.args if not _splat(a)]
+        nodes = [*listed, *([tuple(spread)] if spread else
+                            (v for _k, v in node.kwargs))]
+        words = self._kept(self.operands(
+            nodes, scope, lambda x, s: self._keyword_dict(x, s)
+            if isinstance(x, tuple) else self.expr(x, s)))
         named = dict(zip([k for k, _v in node.kwargs],
-                         words[len(node.args):]))
-        words, used = words[:len(node.args)], [0, None]
+                         words[len(listed):])) if not spread else {}
+        mapping = words[-1] if spread else None
+        words, used = words[:len(listed)], [0, None]
 
         def word(field):
+            try:
+                first, parts = _string.formatter_field_name_split(field)
+                parts = list(parts)
+            except ValueError as e:
+                raise _Declined(str(e)) from None
+            out = given(first)
+            for is_attribute, key in parts:
+                if is_attribute and (not key.isidentifier()
+                                     or key.startswith("__")):
+                    raise _Declined(f"the format field {field}")
+                out = self._attribute(out, key, scope, _const(R.UNBOUND)) \
+                    if is_attribute else _call("at", out, _call("int", key)
+                                               if isinstance(key, int)
+                                               else self._literal(key))
+            return out
+
+        def given(field):
             auto = field == ""
-            if auto or field.isdigit():
+            if auto or isinstance(field, int):
                 if used[1] not in (None, auto):
                     raise _Declined("numbered and unnumbered fields")
                 used[1] = auto
@@ -1572,6 +1693,8 @@ class _Program:
                     return words[at]
             elif field in named:
                 return named[field]
+            elif mapping is not None:
+                return _call("format_key", mapping, self._literal(field))
             raise _Declined(f"the format field {field}")
 
         def compose(text, depth):
@@ -1739,6 +1862,9 @@ class _Program:
         pass
 
     def _GlobalStmt(self, s, scope):
+        pass
+
+    def _ImportStmt(self, s, scope):
         pass
 
     _NonlocalStmt = _GlobalStmt
@@ -2490,8 +2616,7 @@ class _Program:
                f"def {P}keep_globals(p: Int) -> Int:\n    global {P}held\n"
                f"    {P}held = p\n    return p\n",
                *self.functions,
-               *(self._method_text(code, *held, hashed)
-                 for code, held in self.methods.items()),
+               *self._method_texts(hashed),
                f"def {P}slots() -> Int:\n    return {len(self.slots)}\n",
                *self._special_slots(),
                self._enter("enter", "f: Int, ", self.enter),
@@ -2877,6 +3002,23 @@ def _constant(node) -> bool:
         and not M.is_interpolated_literal(node)
 
 
+@functools.lru_cache(maxsize=4)
+def _keywords_at(source) -> dict:
+    """`{(line, column) of the "(" of a call: its keywords as they are
+    written, None for a ``**``}`, for the calls that have one."""
+    lines, out = source.splitlines(keepends=True), {}
+    for n in ast.walk(ast.parse(source)):
+        if not isinstance(n, ast.Call) or all(k.arg for k in n.keywords):
+            continue
+        row = n.func.end_lineno - 1
+        at = len(lines[row].encode()[:n.func.end_col_offset].decode())
+        while lines[row][at] in " \t)":
+            at += 1
+        if lines[row][at] == "(":
+            out[row + 1, at + 1] = [k.arg for k in n.keywords]
+    return out
+
+
 def _place(node):
     """Where `node` starts in the source, or None."""
     return min(((n.line, n.col) for n in M.iter_nodes([node])
@@ -2972,6 +3114,14 @@ def _dict(args, kwargs):
     return code
 
 
+def _encoded(args, kwargs):
+    """`bytes(text, encoding)`."""
+    words = [*args, *(v for k, v in kwargs.items() if k == "encoding")]
+    if len(words) != 2 or len(words) != len(args) + len(kwargs):
+        return None
+    return _call("str_encode", *words, f'{P}say("strict")')
+
+
 def _range(args, kwargs):
     zero, one = _const(NW.small_word(0)), _const(NW.small_word(1))
     if kwargs or not 1 <= len(args) <= 3:
@@ -3053,6 +3203,9 @@ _BUILTINS = {
     "frozenset": _either(_nothing(_call("set_new", R.FROZENSET)),
                          _with_first("set_from", R.FROZENSET)),
     "dict": _dict,
+    "bytes": _either(_nothing(_call("blob", f'{NW.PREFIX}word("")')),
+                     _fixed("to_bytes", 1),
+                     _encoded),
     "pow": _either(_fixed("pow", 2), _fixed("pow_mod", 3)),
     "round": _either(_with("round", 1), _fixed("round_to", 2, ndigits=1)),
     "sum": _either(_with("sum", 1, _ZERO), _fixed("sum", 2, start=1)),
@@ -3068,6 +3221,9 @@ _BUILTINS = {
     "map": _over("map"), "range": _range, "sorted": _sorted,
     "print": None, "super": None,
 }
+#: The builtins that take a `**` argument, by the function for a list of the
+#: others and a dict of the keywords.
+_TAKES_NAMED = {"dict": "dict_of", "print": "print_named"}
 _UNSUPPORTED_METHODS = frozenset(
     n for t in (str, int, float, list, tuple, dict, set, bytes)
     for n in dir(t) if not n.startswith("__")) - set(_METHODS) | {
@@ -3130,7 +3286,7 @@ def lowered(source: str):
     if not _reads_as_python(source):
         return None
     try:
-        text = _Program(_parsed(source)).text()
+        text = _Program(_parsed(source), source).text()
     except (_Declined, SyntaxError):
         return None
     runtime, numbers = R.source_of(text)

@@ -2365,10 +2365,71 @@ for s in ("  a b  ", "a  b c ", "", "  ", "abc", " x"):
     for n in (-1, 0, 1, 2, 5): print(s.split(None, n), s.rsplit(None, n), s.split(maxsplit=n))
 '''
 
+BYTES = r'''
+b = b"xy\x00\xff'\n"
+print(b, len(b), b[0], b[-3], b[1:4], b[::-1], list(b), [b], repr(b), str(b), f"{b} {b!r}", "%s" % b)
+print(b"a" + b"b", b"ab" * 3, 2 * b"z", b"a" == b"a", b"a" == "a", b"a" < b"b", b"" or "empty", bool(b""), 120 in b, b"y\x00" in b, 5 in b)
+print({b"k": 1}[b"k"], b"k" in {b"k"}, hash(b"a") == hash(b"a"), type(b), isinstance(b, bytes), sorted([b"b", b"a\xff", b"a"]), max(b), sum(b"ab"))
+print(b"a,b,,c".split(b","), b" a  b ".split(), b"a\x1cb \x85c".split(), b",".join([b"a", b"b"]), b"abcabc".find(b"c"), b"abc".index(b"b"), b"aXbX".replace(b"X", b"--"), b"\xe9a".upper(), b"  x ".strip(), b"xax".strip(b"x"), b"ab".startswith(b"a"), b"ab".endswith((b"z", b"b")), b"a-b-c".partition(b"-"), b"a".center(5, b"*"), b"7".zfill(3), b"a\0b\0".split(b"\0"), b"aab".count(b"a"), b"ab".removeprefix(b"a"), b"Ab c".title(), b"12".isdigit(), b"\xe9".isalpha())
+print("é日😀".encode(), "abc".encode("ascii"), "é".encode("latin-1"), "é".encode(encoding="UTF_8"), b"\xc3\xa9".decode(), b"\xe9".decode("latin1"), b"a\0b".decode() == "a\0b", bytes(3), bytes([1, 2, 255]), bytes("é", "utf-8"), bytes(), bytes(b"q"), b"\x01\xab".hex(), r"\n".encode(), rb"\n", b'"', b'\'"')
+print(int(b"12"), float(b" 1.5 "), ord(b"a"), b"%d".isalpha(), tuple(b"ab"), dict(zip(b"ab", "cd")), *b"hi", set(b"aa"), list(reversed(b"ab")), list(enumerate(b"a")))
+x, y = b"pq"
+b2 = b"1"
+b2 += b"2"
+b2 *= 2
+print(x, y, b2, bytes(range(5)), b"a" is not None, any(b"\0"), [c + 1 for c in b"ab"])
+def show(f):
+    try: print(f())
+    except Exception as e: print(type(e).__name__, e)
+for f in (lambda: b"a" + "b", lambda: "a" + b"b", lambda: b"a" * b"b", lambda: b"a"[5], lambda: b"a"["x"], lambda: "a" in b"a", lambda: 300 in b"a", lambda: b"a" < "a", lambda: bytes("a"), lambda: bytes(-1), lambda: bytes([256]), lambda: bytes(1.5), lambda: int(b"zz"), lambda: ord(b"ab"), lambda: b",".join(["a"]), lambda: b",".join([b"a", 1]), lambda: b"a" + 1, lambda: format(b"a", ">3"), lambda: b"abc".index(b"z"), lambda: b"a".split(b""), lambda: b"a" - 1, lambda: "b" + 1): show(f)
+try: b"\xff".decode()
+except UnicodeDecodeError: print("bad")
+try: "é".encode("ascii")
+except ValueError: print("bad too")
+print(b"abc".index(b"b"), b"\101\0\12a\x41\377", b"a\
+b", "xbx".rindex("x"))
+'''
+
+# The module `sys`, print to a file, `**` to a builtin, fields with parts.
+NAMED = r'''
+import sys
+import sys as system
+class P:
+    def __init__(self): self.x = 1.5
+def f(**k): return list(k.items())
+def g(*a, **k): return a, k
+d = {"m": 5, "n": None}
+print(f(**d, o=[]), f(o=[], **d), f(z=(1), **{"a": 1}, y={}, **{}), g(1, *[2], q=[], **d, r=""), f(
+    b=[],
+    **d, a={"k": 1}))
+print("{first} {last!r:>5} {0} {m}".format(7, **{"first": "Jo", "last": "Li"}, m=3), "{0[0]} {0[1]} {1[k]} {2.x} {3.real} {3.imag} {4.real}".format(["zero", "one"], {"k": 2}, P(), 5, True))
+print(dict(d, z=1), dict(**d), dict([("a", 1)], **d, b=[]), dict(a=1, **d))
+opts = {"sep": "-", "end": "!\n"}
+print(1, 2, **opts)
+print(*[1, 2], **opts, flush=True)
+print("x", file=sys.stderr)
+print("é", 1, sep="|", file=system.stdout)
+print("n", file=None)
+print(sys.stdout.write("wrote\n"), sys.maxsize, (5).real, (2.5).imag, (True).numerator, (7).denominator, sys.stdout is sys.stdout)
+sys.stdout.flush()
+print("a", **{"file": sys.stderr})
+try: print("{a} {b}".format(**{"a": 1}))
+except KeyError as e: print("KeyError", e)
+try: dict(1, **d)
+except TypeError as e: print(e)
+def main(n):
+    if n: sys.exit(n)
+    sys.exit()
+try: main(3)
+except SystemExit as e: print("exit", e.code)
+main("bye é")
+'''
+
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
-            ("operator_answers", OPERATOR_ANSWERS), ("unicode", UNICODE), ("hashed", HASHED),
+            ("operator_answers", OPERATOR_ANSWERS), ("unicode", UNICODE),
+            ("bytes", BYTES), ("named", NAMED), ("hashed", HASHED),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]

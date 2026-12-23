@@ -29,6 +29,8 @@ An object is a block of 64-bit words whose first word is its kind:
     18 super             class, receiver
     20 slice             start, stop, step
     21 traceback         nothing: only that there is one
+    22 text stream       the number of the file
+    23 bytes             count, address of them
     30 dict              entries in use, entries made, their capacity, address
                          of the entries (hash, key, value), address of the
                          places by hash, places used
@@ -77,7 +79,7 @@ ZERO, SMALLEST, LARGEST = (NW.small_word(0) + n for n in (
 
 LIST, TUPLE, INSTANCE, CLASS, FUNCTION, METHOD, BUILTIN, TYPE, RANGE, ITER, \
     PROPERTY, STATIC, CLASSMETHOD, SUPER = range(5, 19)
-SLICE, TRACEBACK = 20, 21
+SLICE, TRACEBACK, STREAM, BYTES = 20, 21, 22, 23
 DICT, SET, FROZENSET, KEYS, VALUES, ITEMS = 30, 31, 34, 36, 37, 38
 _WORDS = {
     "NONE": NONE, "FALSE": FALSE, "TRUE": TRUE, "UNBOUND": UNBOUND,
@@ -95,7 +97,8 @@ TYPE_NAMES = {0: "NoneType", 1: "bool", 2: "int", 3: "float", 4: "str",
               FUNCTION: "function", METHOD: "method",
               BUILTIN: "builtin_function_or_method", TYPE: "type",
               RANGE: "range", 19: "NotImplementedType", SLICE: "slice",
-              TRACEBACK: "traceback", DICT: "dict", SET: "set", 32: "bytes",
+              TRACEBACK: "traceback", STREAM: "_io.TextIOWrapper",
+              BYTES: "bytes", DICT: "dict", SET: "set",
               33: "object", FROZENSET: "frozenset", 35: "complex",
               KEYS: "dict_keys", VALUES: "dict_values", ITEMS: "dict_items"}
 
@@ -134,10 +137,13 @@ def P_say(s: String) -> Int:
     return TEXT + _fire_num_word(s)
 
 def P_die(why: String) -> Int:
-    external_call["write", Int](2, why, P_length(_fire_num_word(why)))
+    P_write_error(_fire_num_word(why))
     external_call["write", Int](2, "\n", 1)
     exit(1)
     return 0
+
+def P_write_error(s: Int) -> Int:
+    return external_call["write", Int](2, s, P_length(s))
 
 def P_raise(name: Int, why: Int) -> Int:
     if P_byte(why, 0) == 0:
@@ -485,6 +491,8 @@ def P_iter(v: Int) -> Int:
         return P_iterator(1, P_text(v), 0, 0, 0)
     if k == 13:
         return P_iterator(2, P_get(v, 1), P_range_len(v), P_get(v, 3), 0)
+    if k == 23:
+        return P_iterator(0, P_bytes_list(v), 0, 0, 0)
     if k >= 30:
         return P_hashed_iter(v)
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not iterable"), UNBOUND, _fire_num_word(""))
@@ -530,7 +538,7 @@ def P_reversed(v: Int) -> Int:
         return P_iterator(2, P_get(v, 1) + (n - 1) * step, n, 0 - step, 0)
     if k >= 30:
         return P_hashed_reversed(v)
-    if k == 4:
+    if k == 4 or k == 23:
         v = P_seq_of(5, v)
         k = 5
     if P_find_special(v, 71) != UNBOUND:
@@ -692,6 +700,8 @@ def P_len(v: Int) -> Int:
         return P_int(P_get(v, 1))
     if k == 13:
         return P_int(P_range_len(v))
+    if k == 23:
+        return P_int(P_get(v, 1))
     if k >= 30:
         return P_int(P_hashed_len(v))
     n: Int = P_special_len(v)
@@ -707,7 +717,7 @@ def P_truth(v: Int) -> Bool:
         return _fire_float_word(v) != 0.0
     if k == 4:
         return P_byte(P_text(v), 0) != 0
-    if k == 5 or k == 6:
+    if k == 5 or k == 6 or k == 23:
         return P_get(v, 1) != 0
     if k == 13:
         return P_range_len(v) != 0
@@ -725,6 +735,8 @@ def P_not(v: Int) -> Int:
 def P_repeat(v: Int, times: Int) -> Int:
     n: Int = P_num(times)
     k: Int = P_kind(v)
+    if k == 23:
+        return P_bytes_repeat(v, n)
     i: Int = 0
     if k == 4:
         m: Int = P_length(P_text(v))
@@ -763,6 +775,8 @@ def P_add(a: Int, b: Int) -> Int:
         out: Int = P_seq(j, P_get(a, 1) + P_get(b, 1))
         P_extend_by(out, a, P_get(a, 1))
         return P_extend_by(out, b, P_get(b, 1))
+    if j == k and j == 23:
+        return P_bytes_cat(a, b)
     return P_add_other(a, b, _fire_num_word("+"))
 
 def P_add_other(a: Int, b: Int, sign: Int) -> Int:
@@ -772,6 +786,8 @@ def P_add_other(a: Int, b: Int, sign: Int) -> Int:
     j: Int = P_kind(a)
     if j == 5 or j == 6:
         return P_wrong(P_cat(P_cat(_fire_num_word("can only concatenate "), P_type_name(a)), _fire_num_word(" (not \"")), b, P_cat(_fire_num_word("\") to "), P_type_name(a)), UNBOUND, _fire_num_word(""))
+    if j == 23:
+        return P_wrong(_fire_num_word("can't concat "), b, _fire_num_word(" to bytes"), UNBOUND, _fire_num_word(""))
     if j == 4:
         return P_wrong(_fire_num_word("can only concatenate str (not \""), b, _fire_num_word("\") to str"), UNBOUND, _fire_num_word(""))
     return P_no_operator(sign, a, b)
@@ -784,6 +800,8 @@ def P_onto(op: Int, a: Int, b: Int) -> Int:
         s = P_text(P_str_strip(P_lit(P_part(P_text(s), 4 * op, 4 * op + 4)), NONE))
         if op == 0 and j != 5:
             return P_add_other(a, b, s)
+        if j == 23 and op == 5:
+            P_die("% with bytes is not lowered on this path")
         if op == 2 and j != 7:
             return P_mul_other(a, b, s)
         if op != 0:
@@ -813,6 +831,8 @@ def P_onto(op: Int, a: Int, b: Int) -> Int:
 def P_refuses(op: Int, j: Int, k: Int) -> Bool:
     if P_is_number(j) and P_is_number(k):
         return op == 12 or op >= 7 and (j == 3 or k == 3)
+    if (op == 0 or op == 2) and (j == 23 or op == 2 and k == 23):
+        return False
     if op == 0 or op == 2:
         return (j < 4 or j > 6) and (op == 0 or k < 4 or k > 6)
     if op == 5:
@@ -852,9 +872,9 @@ def P_mul(a: Int, b: Int) -> Int:
         return P_int(P_num(a) * P_num(b))
     if P_is_number(j) and P_is_number(k):
         return P_float(P_double(a) * P_double(b))
-    if j >= 4 and j <= 6 and P_is_whole(k):
+    if (j >= 4 and j <= 6 or j == 23) and P_is_whole(k):
         return P_repeat(a, b)
-    if k >= 4 and k <= 6 and P_is_whole(j):
+    if (k >= 4 and k <= 6 or k == 23) and P_is_whole(j):
         return P_repeat(b, a)
     return P_mul_other(a, b, _fire_num_word("*"))
 
@@ -862,9 +882,9 @@ def P_mul_other(a: Int, b: Int, sign: Int) -> Int:
     r: Int = P_special_operator(2, a, b)
     if r != UNBOUND:
         return r
-    if P_kind(a) >= 4 and P_kind(a) <= 6:
+    if P_kind(a) >= 4 and P_kind(a) <= 6 or P_kind(a) == 23:
         return P_wrong(_fire_num_word("can't multiply sequence by non-int of type '"), b, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
-    if P_kind(b) >= 4 and P_kind(b) <= 6:
+    if P_kind(b) >= 4 and P_kind(b) <= 6 or P_kind(b) == 23:
         return P_wrong(_fire_num_word("can't multiply sequence by non-int of type '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     return P_no_operator(sign, a, b)
 
@@ -912,6 +932,8 @@ def P_mod(a: Int, b: Int) -> Int:
     k: Int = P_kind(b)
     if j == 4:
         return P_percent(a, b)
+    if j == 23:
+        P_die("% with bytes is not lowered on this path")
     if not P_is_number(j) or not P_is_number(k):
         return P_operate_by(5, _fire_num_word("%"), a, b)
     P_divides(b)
@@ -1090,6 +1112,10 @@ def P_equal(a: Int, b: Int) -> Bool:
         return False
     if j == 4:
         return P_same_text(P_text(a), P_text(b))
+    if j == 23:
+        return P_bytes_order(a, b) == 0
+    if j == 22:
+        return P_get(a, 1) == P_get(b, 1)
     if a == b:
         return True
     if j == 5 or j == 6:
@@ -1147,11 +1173,11 @@ def P_same(a: Int, b: Int) -> Bool:
         return False
     if j == 12:
         return P_get(a, 1) == P_get(b, 1)
-    if j == 11:
+    if j == 11 or j == 22:
         return P_get(a, 1) == P_get(b, 1)
-    if j <= 1 or j == 5 or j >= 7 and j != 10 and j != 13:
+    if j <= 1 or j == 5 or j >= 7 and j != 10 and j != 13 and j != 23:
         return a == b
-    if a == b and (j == 4 or j == 6):
+    if a == b and (j == 4 or j == 6 or j == 23):
         return True
     if a == b and j == 2 and P_num(a) >= -5 and P_num(a) <= 256:
         return True
@@ -1175,6 +1201,8 @@ def P_less(a: Int, b: Int, op: Int) -> Int:
     c: Int = 0
     if j == 4 and k == 4:
         c = P_text_order(P_text(a), P_text(b))
+    elif j == 23 and k == 23:
+        c = P_bytes_order(a, b)
     elif j == k and (j == 5 or j == 6):
         n: Int = P_get(a, 1)
         m: Int = P_get(b, 1)
@@ -1228,6 +1256,8 @@ def P_in(e: Int, v: Int) -> Bool:
         if P_kind(e) != 4:
             P_wrong(_fire_num_word("'in <string>' requires string as left operand, not "), e, _fire_num_word(""), UNBOUND, _fire_num_word(""))
         return external_call["strstr", Int](P_text(v), P_text(e)) != 0
+    if k == 23:
+        return P_bytes_in(e, v)
     if k == 13 and P_is_whole(P_kind(e)):
         n: Int = P_num(e) - P_get(v, 1)
         step: Int = P_get(v, 3)
@@ -1248,6 +1278,8 @@ def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
     if not P_is_whole(P_kind(at)):
         if P_kind(v) == 4:
             return P_wrong(_fire_num_word("string indices must be integers, not '"), at, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
+        if P_kind(v) == 23:
+            return P_wrong(_fire_num_word("byte indices must be integers or slices, not "), at, _fire_num_word(""), UNBOUND, _fire_num_word(""))
         return P_wrong(P_cat(P_type_name(v), _fire_num_word(" indices must be integers or slices, not ")), at, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     i: Int = P_num(at)
     if i < 0:
@@ -1255,6 +1287,8 @@ def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
     if i < 0 or i >= n:
         if P_kind(v) == 4:
             P_error("IndexError", "string index out of range")
+        if P_kind(v) == 23:
+            P_error("IndexError", "index out of range")
         P_raise(_fire_num_word("IndexError"), P_cat(P_type_name(v), why))
     return i
 
@@ -1274,6 +1308,8 @@ def P_at(v: Int, at: Int) -> Int:
     if k == 13:
         i = P_place(v, at, P_range_len(v), _fire_num_word(" object index out of range"))
         return P_int(P_get(v, 1) + i * P_get(v, 3))
+    if k == 23:
+        return P_int(P_byte(P_get(v, 2), P_place(v, at, P_get(v, 1), _fire_num_word(""))))
     if k >= 30:
         return P_hashed_at(v, at)
     if P_find_special(v, 60) != UNBOUND:
@@ -1340,7 +1376,7 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
     n: Int = 0
     if k == 4:
         n = P_chars(P_text(v))
-    elif k == 5 or k == 6:
+    elif k == 5 or k == 6 or k == 23:
         n = P_get(v, 1)
     elif k == 13:
         n = P_range_len(v)
@@ -1375,6 +1411,8 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
             P_put_code(t, P_code(s, P_offset(s, i + m * step)))
             m = m + 1
         return P_lit(P_built(t))
+    if k == 23:
+        return P_bytes_slice(v, i, count, step)
     out: Int = P_seq(k, count)
     while m < count:
         P_push(out, P_item(v, i + m * step))
@@ -1574,6 +1612,8 @@ def P_show(v: Int, depth: Int) -> Int:
         return P_show_items(v, depth)
     if k == 7:
         return P_show_instance(v, 0)
+    if k == 23:
+        return P_bytes_show(v)
     if k >= 30:
         return P_hashed_show(v, depth)
     b: Int = P_builder()
@@ -1797,9 +1837,25 @@ def P_own_attribute(o: Int, slot: Int, name: String, missing: Int, id: Int, havi
     k: Int = P_kind(o)
     if (having >> k) & 1 == 1:
         return P_method(P_builtin(id, name), o)
+    if P_is_number(k):
+        v: Int = P_number_part(o, k, name)
+        if v != UNBOUND:
+            return v
     if k != 7 and k != 8 and k != 18:
         P_die("an attribute of a builtin type is not lowered on this path")
     return P_attribute(o, slot, name, missing)
+
+def P_number_part(o: Int, k: Int, name: String) -> Int:
+    n: Int = _fire_num_word(name)
+    if P_same_text(n, _fire_num_word("real")) or k < 3 and P_same_text(n, _fire_num_word("numerator")):
+        return P_pos(o)
+    if P_same_text(n, _fire_num_word("imag")):
+        if k == 3:
+            return P_float(0.0)
+        return ZERO
+    if k < 3 and P_same_text(n, _fire_num_word("denominator")):
+        return ZERO + 1
+    return UNBOUND
 
 def P_part_attribute(o: Int, slot: Int, name: String, missing: Int, i: Int) -> Int:
     k: Int = P_kind(o)
@@ -2180,6 +2236,39 @@ def P_print(vs: Int, sep: Int, end: Int) -> Int:
         i = i + 1
     return P_write(after)
 
+def P_print_file(vs: Int, sep: Int, end: Int, file: Int) -> Int:
+    if file != NONE and P_kind(file) != 22:
+        P_die("print to this object is not lowered on this path")
+    if file == NONE or P_get(file, 1) == 1:
+        return P_print(vs, sep, end)
+    b: Int = P_builder()
+    between: Int = P_print_text(sep, _fire_num_word(" "), _fire_num_word("sep"))
+    after: Int = P_print_text(end, _fire_num_word("\n"), _fire_num_word("end"))
+    i: Int = 0
+    while i < P_get(vs, 1):
+        if i > 0:
+            P_puts(b, between)
+        P_puts(b, P_plain(P_item(vs, i)))
+        i = i + 1
+    P_puts(b, after)
+    P_write_error(P_built(b))
+    return NONE
+
+def P_stream(fd: Int) -> Int:
+    return P_set(P_new(22, 1), 1, fd)
+
+def P_stream_write(o: Int, w: Int) -> Int:
+    if P_kind(w) != 4:
+        P_wrong(_fire_num_word("write() argument must be str, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+    if P_get(o, 1) == 1:
+        P_write(P_text(w))
+    else:
+        P_write_error(P_text(w))
+    return P_int(P_chars(P_text(w)))
+
+def P_stream_flush(o: Int) -> Int:
+    return NONE
+
 def P_print_one(v: Int) -> Int:
     P_write(P_plain(v))
     return P_write("\n")
@@ -2373,6 +2462,11 @@ def P_digit_value(c: Int) -> Int:
 def P_plain_digits(s: Int) -> Int:
     return s
 
+def P_digits_of(w: Int) -> Int:
+    if P_kind(w) == 23:
+        return P_text(P_bytes_latin(w))
+    return P_plain_digits(P_text(w))
+
 def P_no_int(w: Int, base: Int) -> Int:
     t: Int = P_builder()
     P_puts(t, _fire_num_word("invalid literal for int() with base "))
@@ -2382,7 +2476,7 @@ def P_no_int(w: Int, base: Int) -> Int:
     return P_raise(_fire_num_word("ValueError"), P_built(t))
 
 def P_parse_int(w: Int, base: Int) -> Int:
-    s: Int = P_trimmed(P_plain_digits(P_text(w)))
+    s: Int = P_trimmed(P_digits_of(w))
     i: Int = 0
     negative: Bool = P_byte(s, 0) == 45
     if negative or P_byte(s, 0) == 43:
@@ -2430,7 +2524,7 @@ def P_to_int(w: Int) -> Int:
     k: Int = P_kind(w)
     if P_is_whole(k):
         return P_int(P_num(w))
-    if k == 4:
+    if k == 4 or k == 23:
         return P_parse_int(w, 10)
     if P_find_special(w, 68) != UNBOUND:
         r: Int = P_by(w, 68, 0, 0, 0)
@@ -2453,7 +2547,7 @@ def P_whole(x: Float64) -> Int:
 
 def P_to_int_base(w: Int, base: Int) -> Int:
     n: Int = P_index_of(base)
-    if P_kind(w) != 4:
+    if P_kind(w) != 4 and P_kind(w) != 23:
         P_error("TypeError", "int() can't convert non-string with explicit base")
     if n != 0 and (n < 2 or n > 36):
         P_error("ValueError", "int() base must be >= 2 and <= 36, or 0")
@@ -2474,9 +2568,9 @@ def P_to_float(w: Int) -> Int:
         if P_kind(r) != 3:
             P_wrong_result(w, _fire_num_word("__float__"), "a float", r)
         return r
-    if k != 4:
+    if k != 4 and k != 23:
         return P_wrong(_fire_num_word("float() argument must be a string or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
-    s: Int = P_trimmed(P_plain_digits(P_text(w)))
+    s: Int = P_trimmed(P_digits_of(w))
     i: Int = 0
     if P_byte(s, 0) == 45 or P_byte(s, 0) == 43:
         i = 1
@@ -2652,6 +2746,10 @@ def P_chr(w: Int) -> Int:
     return P_lit(P_set_byte(P_set_byte(P_bytes(1), 0, n), 1, 0))
 
 def P_ord(w: Int) -> Int:
+    if P_kind(w) == 23:
+        if P_get(w, 1) != 1:
+            P_wrong_place("TypeError", "ord() expected a character, but string of length ", P_get(w, 1), " found", -1, "")
+        return P_at(w, ZERO)
     if P_kind(w) != 4:
         P_wrong(_fire_num_word("ord() expected string of length 1, but "), w, _fire_num_word(" found"), UNBOUND, _fire_num_word(""))
     n: Int = P_chars(P_text(w))
@@ -3682,6 +3780,8 @@ def P_hash(w: Int) -> Int:
         return P_hash_float(_fire_float_word(w))
     if k == 4:
         return P_hash_text(P_text(w))
+    if k == 23:
+        return P_hash_text(P_text(P_bytes_latin(w)))
     if k == 6:
         return P_hash_tuple(w)
     if k == 34:
@@ -4371,6 +4471,40 @@ def P_dict_update(d: Int, n: Int, args: Int, names: Int) -> Int:
         P_dict_take_in(d, P_load(args, 0))
     P_dict_take_in(d, P_rest_keywords(n, args, names, ","))
     return NONE
+
+def P_dict_of(args: Int, more: Int) -> Int:
+    d: Int = P_dict()
+    P_dict_update(d, P_get(args, 1), P_get(args, 3), 0)
+    return P_dict_take_in(d, more)
+
+def P_format_key(d: Int, key: Int) -> Int:
+    v: Int = P_dict_seek(d, key, UNBOUND)
+    if v == UNBOUND:
+        return P_no_key(key)
+    return v
+
+def P_print_named(vs: Int, d: Int) -> Int:
+    sep: Int = P_dict_seek(d, P_say("sep"), UNBOUND)
+    end: Int = P_dict_seek(d, P_say("end"), UNBOUND)
+    file: Int = P_dict_seek(d, P_say("file"), UNBOUND)
+    known: Int = 0
+    if sep != UNBOUND:
+        known = known + 1
+    else:
+        sep = NONE
+    if end != UNBOUND:
+        known = known + 1
+    else:
+        end = NONE
+    if file != UNBOUND:
+        known = known + 1
+    else:
+        file = NONE
+    if P_dict_seek(d, P_say("flush"), UNBOUND) != UNBOUND:
+        known = known + 1
+    if known != P_get(d, 1):
+        P_inexact("TypeError", _fire_num_word("print() got an unexpected keyword argument"))
+    return P_print_file(vs, sep, end, file)
 
 def P_dict_keys(d: Int) -> Int:
     return P_set(P_new(36, 1), 1, d)
@@ -5508,6 +5642,20 @@ def P_recased(w: Int, how: Int) -> Int:
         at = P_after(s, at)
     return P_lit(P_built(b))
 
+def P_write_error(s: Int) -> Int:
+    b: Int = P_builder()
+    at: Int = 0
+    while P_byte(s, at) != 0:
+        c: Int = P_code(s, at)
+        if c >= 55296 and c < 57344:
+            P_put_escape(b, c)
+        elif c == 0:
+            P_put(b, 0)
+        else:
+            P_put_code(b, c)
+        at = P_after(s, at)
+    return external_call["write", Int](2, P_load(b, 0), P_load(b, 1))
+
 def P_literals(s: Int, n: Int) -> Int:
     out: Int = P_block(n)
     i: Int = 0
@@ -5518,6 +5666,285 @@ def P_literals(s: Int, n: Int) -> Int:
             s = s + 2
         s = s + 1
         P_store(out, i, P_built(b))
+        i = i + 1
+    return out
+'''
+
+
+# Bytes. Their methods are those of the text `P_bytes_latin` makes: a character
+# for each byte, with a private one for a byte that is no ASCII character or
+# is a space only as a character, so that nothing takes it for a letter or one.
+_BYTES = r'''
+def P_bytes_new(n: Int) -> Int:
+    v: Int = P_new(23, 2)
+    P_set(v, 1, n)
+    return P_set(v, 2, P_set_byte(P_bytes(n), n, 0))
+
+def P_blob(s: Int) -> Int:
+    n: Int = P_length(s) // 2
+    v: Int = P_bytes_new(n)
+    i: Int = 0
+    while i < n:
+        P_set_byte(P_get(v, 2), i, P_hex(s, 2 * i, 2))
+        i = i + 1
+    return v
+
+def P_bytes_list(v: Int) -> Int:
+    n: Int = P_get(v, 1)
+    out: Int = P_seq(5, n)
+    i: Int = 0
+    while i < n:
+        P_push(out, P_int(P_byte(P_get(v, 2), i)))
+        i = i + 1
+    return out
+
+def P_bytes_cat(a: Int, b: Int) -> Int:
+    v: Int = P_bytes_new(P_get(a, 1) + P_get(b, 1))
+    P_copy_bytes(P_get(v, 2), 0, P_get(a, 2), 0, P_get(a, 1))
+    P_copy_bytes(P_get(v, 2), P_get(a, 1), P_get(b, 2), 0, P_get(b, 1))
+    return v
+
+def P_bytes_repeat(v: Int, n: Int) -> Int:
+    m: Int = P_get(v, 1)
+    if n < 0:
+        n = 0
+    out: Int = P_bytes_new(n * m)
+    i: Int = 0
+    while i < n:
+        P_copy_bytes(P_get(out, 2), i * m, P_get(v, 2), 0, m)
+        i = i + 1
+    return out
+
+def P_bytes_slice(v: Int, i: Int, count: Int, step: Int) -> Int:
+    out: Int = P_bytes_new(count)
+    m: Int = 0
+    while m < count:
+        P_set_byte(P_get(out, 2), m, P_byte(P_get(v, 2), i + m * step))
+        m = m + 1
+    return out
+
+def P_bytes_order(a: Int, b: Int) -> Int:
+    n: Int = P_get(a, 1)
+    m: Int = P_get(b, 1)
+    i: Int = 0
+    while i < n and i < m:
+        c: Int = P_byte(P_get(a, 2), i) - P_byte(P_get(b, 2), i)
+        if c != 0:
+            return c
+        i = i + 1
+    return n - m
+
+def P_bytes_in(e: Int, v: Int) -> Bool:
+    k: Int = P_kind(e)
+    if P_is_whole(k):
+        if P_num(e) < 0 or P_num(e) > 255:
+            P_error("ValueError", "byte must be in range(0, 256)")
+        return P_in(e, P_bytes_list(v))
+    if k != 23:
+        P_wrong(_fire_num_word("a bytes-like object is required, not '"), e, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
+    return P_in(P_bytes_latin(e), P_bytes_latin(v))
+
+def P_bytes_show(v: Int) -> Int:
+    b: Int = P_builder()
+    n: Int = P_get(v, 1)
+    q: Int = 39
+    i: Int = 0
+    while i < n:
+        c: Int = P_byte(P_get(v, 2), i)
+        if c == 39 and q == 39:
+            q = 34
+        if c == 34:
+            q = 0
+        i = i + 1
+    if q == 0:
+        q = 39
+    P_put(b, 98)
+    P_put(b, q)
+    i = 0
+    while i < n:
+        c: Int = P_byte(P_get(v, 2), i)
+        if c == q or c == 92:
+            P_put(b, 92)
+            P_put(b, c)
+        elif c == 10:
+            P_puts(b, _fire_num_word("\\n"))
+        elif c == 13:
+            P_puts(b, _fire_num_word("\\r"))
+        elif c == 9:
+            P_puts(b, _fire_num_word("\\t"))
+        elif c < 32 or c > 126:
+            P_put_escape(b, c)
+        else:
+            P_put(b, c)
+        i = i + 1
+    P_put(b, q)
+    return P_built(b)
+
+def P_bytes_latin(v: Int) -> Int:
+    b: Int = P_builder()
+    i: Int = 0
+    while i < P_get(v, 1):
+        c: Int = P_byte(P_get(v, 2), i)
+        if c > 127 or c >= 28 and c < 32:
+            c = c + 57344
+        P_put_code(b, c)
+        i = i + 1
+    return P_lit(P_built(b))
+
+def P_bytes_from(s: Int) -> Int:
+    n: Int = P_chars(s)
+    v: Int = P_bytes_new(n)
+    i: Int = 0
+    at: Int = 0
+    while i < n:
+        P_set_byte(P_get(v, 2), i, P_code(s, at) & 255)
+        at = P_after(s, at)
+        i = i + 1
+    return v
+
+def P_bytes_result(w: Int) -> Int:
+    k: Int = P_kind(w)
+    if k == 4:
+        return P_bytes_from(P_text(w))
+    if k != 5 and k != 6:
+        return w
+    out: Int = P_seq(k, P_get(w, 1))
+    i: Int = 0
+    while i < P_get(w, 1):
+        P_push(out, P_bytes_result(P_item(w, i)))
+        i = i + 1
+    return out
+
+def P_bytes_argument(w: Int, joined: Bool) -> Int:
+    k: Int = P_kind(w)
+    if k == 23 and not joined:
+        return P_bytes_latin(w)
+    if k == 4:
+        P_wrongly(_fire_num_word("a bytes-like object is required, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
+    if k < 4 or k > 6 and not joined:
+        return w
+    w = P_as_seq(w)
+    out: Int = P_seq(6, P_get(w, 1))
+    i: Int = 0
+    while i < P_get(w, 1):
+        if joined and P_kind(P_item(w, i)) != 23:
+            P_wrong(P_cat(P_cat(_fire_num_word("sequence item "), P_int_text(i)), _fire_num_word(": expected a bytes-like object, ")), P_item(w, i), _fire_num_word(" found"), UNBOUND, _fire_num_word(""))
+        P_push(out, P_bytes_argument(P_item(w, i), False))
+        i = i + 1
+    return out
+
+def P_bytes_arguments(args: Int, n: Int, names: Int, joined: Bool) -> Int:
+    if names != 0:
+        n = n + P_load(names, 0)
+    out: Int = P_block(n + 1)
+    i: Int = 1
+    while i <= n:
+        P_store(out, i, P_bytes_argument(P_load(args, i), joined))
+        i = i + 1
+    return out
+
+def P_bytes_index(v: Int, i: Int) -> Int:
+    if P_num(i) < 0:
+        P_error("ValueError", "subsection not found")
+    return i
+
+def P_codec(w: Int) -> Int:
+    s: Int = P_text(P_str_lower(P_lit(P_need_text(w))))
+    s = P_text(P_str_replace(P_lit(s), P_say("_"), P_say("-"), P_int(-1)))
+    if P_same_text(s, _fire_num_word("utf-8")) or P_same_text(s, _fire_num_word("utf8")):
+        return 1114111
+    if P_same_text(s, _fire_num_word("ascii")):
+        return 127
+    if P_same_text(s, _fire_num_word("latin-1")) or P_same_text(s, _fire_num_word("latin1")) or P_same_text(s, _fire_num_word("iso-8859-1")):
+        return 255
+    P_die("this encoding is not lowered on this path")
+    return 0
+
+def P_strictly(errors: Int, name: String, why: String) -> Int:
+    if not P_same_text(P_need_text(errors), _fire_num_word("strict")):
+        P_die("text that has to be encoded or decoded with this `errors` is not lowered on this path")
+    return P_inexact(name, _fire_num_word(why))
+
+def P_str_encode(w: Int, codec: Int, errors: Int) -> Int:
+    s: Int = P_need_text(w)
+    last: Int = P_codec(codec)
+    b: Int = P_builder()
+    at: Int = 0
+    while P_byte(s, at) != 0:
+        c: Int = P_code(s, at)
+        if c > last or last > 255 and c >= 55296 and c < 57344:
+            P_strictly(errors, "UnicodeEncodeError", "the codec can't encode a character")
+        if last > 255 and c != 0:
+            P_put_code(b, c)
+        else:
+            P_put(b, c)
+        at = P_after(s, at)
+    v: Int = P_bytes_new(P_load(b, 1))
+    P_copy_bytes(P_get(v, 2), 0, P_load(b, 0), 0, P_load(b, 1))
+    return v
+
+def P_bytes_decode(v: Int, codec: Int, errors: Int) -> Int:
+    last: Int = P_codec(codec)
+    n: Int = P_get(v, 1)
+    b: Int = P_builder()
+    i: Int = 0
+    while i < n:
+        c: Int = P_byte(P_get(v, 2), i)
+        more: Int = 0
+        least: Int = 0
+        i = i + 1
+        if last > 255 and c > 127:
+            more = -1
+            if c >= 194 and c < 224:
+                more = 1
+                least = 128
+                c = c & 31
+            elif c >= 224 and c < 240:
+                more = 2
+                least = 2048
+                c = c & 15
+            elif c >= 240 and c < 245:
+                more = 3
+                least = 65536
+                c = c & 7
+        while more > 0 and i < n and P_byte(P_get(v, 2), i) & 192 == 128:
+            c = c << 6 | P_byte(P_get(v, 2), i) & 63
+            more = more - 1
+            i = i + 1
+        if more != 0 or c < least or c > last or c >= 55296 and c < 57344:
+            P_strictly(errors, "UnicodeDecodeError", "the codec can't decode a byte")
+        P_put_code(b, c)
+    return P_lit(P_built(b))
+
+def P_bytes_hex(v: Int) -> Int:
+    b: Int = P_builder()
+    i: Int = 0
+    while i < P_get(v, 1):
+        P_put(b, P_digit(P_byte(P_get(v, 2), i) >> 4))
+        P_put(b, P_digit(P_byte(P_get(v, 2), i) & 15))
+        i = i + 1
+    return P_lit(P_built(b))
+
+def P_to_bytes(v: Int) -> Int:
+    k: Int = P_kind(v)
+    if k == 23:
+        return v
+    if k == 4:
+        P_error("TypeError", "string argument without an encoding")
+    if P_is_whole(k):
+        if P_num(v) < 0:
+            P_error("ValueError", "negative count")
+        return P_bytes_repeat(P_blob(_fire_num_word("00")), P_num(v))
+    if k < 4 or k > 6 and k < 13:
+        P_wrong(_fire_num_word("cannot convert '"), v, _fire_num_word("' object to bytes"), UNBOUND, _fire_num_word(""))
+    vs: Int = P_as_seq(v)
+    out: Int = P_bytes_new(P_get(vs, 1))
+    i: Int = 0
+    while i < P_get(vs, 1):
+        c: Int = P_index_of(P_item(vs, i))
+        if c < 0 or c > 255:
+            P_error("ValueError", "bytes must be in range(0, 256)")
+        P_set_byte(P_get(out, 2), i, c)
         i = i + 1
     return out
 '''
@@ -5589,12 +6016,18 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
                        + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}
-_WIDE_TEXTS = _functions(_WIDE)
+_WIDE_TEXTS, _BYTES_TEXTS = _functions(_WIDE), _functions(_BYTES)
 #: What in the text of a program can give it a character outside ASCII: a
 #: literal of it, `chr`, and a number that is formatted as one.
 _MAKES_WIDE = re.compile(
-    PREFIX + r"""(?:chr|literals)\(|%[^a-zA-Z"]*c|["{:][^a-zA-Z"{}]*c["}]""")
-_ORDER_OF_TEXTS = dict.fromkeys([*_TEXTS, *_WIDE_TEXTS])
+    PREFIX + r"""(?:chr|literals|blob|to_bytes|str_encode)\(|%[^a-zA-Z"]*c|["{:][^a-zA-Z"{}]*c["}]""")
+#: The calls that make bytes, and what the others are where there is none.
+_MAKES_BYTES = re.compile(PREFIX + r"(?:blob|to_bytes|str_encode)\(")
+_NOT_BYTES = {
+    name: re.sub(r":\n.*", ":\n    return %s\n" % (
+        "False" if "-> Bool:" in text else "0"), text, count=1, flags=re.S)
+    for name, text in _BYTES_TEXTS.items()}
+_ORDER_OF_TEXTS = dict.fromkeys([*_TEXTS, *_WIDE_TEXTS, *_BYTES_TEXTS])
 NAMES = frozenset(_ORDER_OF_TEXTS)
 #: What the functions of the other sections call for a dict or a set. A program
 #: that makes neither has these instead, and none of the rest.
@@ -5637,6 +6070,8 @@ def source_of(text: str) -> tuple:
         texts = {**texts, **_NOT_THROWN}
     if _MAKES_WIDE.search(text):
         texts = {**texts, **_WIDE_TEXTS}
+    texts = {**texts, **(_BYTES_TEXTS if _MAKES_BYTES.search(text)
+                         else _NOT_BYTES)}
     while todo:
         for name in re.findall(r"\b_fire_\w+", todo.pop()):
             if name in texts and name not in held:
