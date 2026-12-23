@@ -873,6 +873,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                 _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
                 gen._closure_call_stmts = [_stmts]
                 _gc.gimple_gen_coro.register_abi_externs(gen)
+                _gc.gimple_gen_coro.register_async_shims(gen)
                 if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
                     _gc.gimple_gen_coro.register(gen, _coro_meta)
                     _gc.grsl.publish_a3_generators(gen, _coro_meta)

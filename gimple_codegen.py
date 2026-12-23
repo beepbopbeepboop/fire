@@ -8131,6 +8131,7 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gen._closure_call_stmts = [stmts]
     gen._namedtuple_class_names = _namedtuple_names
     gimple_gen_coro.register_abi_externs(gen)
+    gimple_gen_coro.register_async_shims(gen)
     if _coro_meta or gimple_gen_coro._NATIVE_FUTURE_CLASSES:
         gimple_gen_coro.register(gen, _coro_meta)
         grsl.publish_a3_generators(gen, _coro_meta)
