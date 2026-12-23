@@ -28188,9 +28188,22 @@ void *mojo_zip(void *a, void *b) {
  * attribute_on_generic_object.md, Steps 1/3). Previously a silent no-op —
  * `cls.__slot_names__ = []`-shaped code compiled but the assignment never
  * actually stuck anywhere, so a later read saw nothing. */
+static int _setattr_dispatch_lookup(void *obj, char *attr, int64_t val);
 void mojo_setattr(void *obj, char *attr, int64_t val) {
     if (_mojo_moduleobj_setattr(obj, attr, val)) return;
     if (mojo_is_classobj((int64_t)(intptr_t)obj)) { mojo_classobj_setattr((int64_t)(intptr_t)obj, attr, val); return; }
+    /* The write twin of `mojo_obj_getattr`'s dispatcher lookup: an instance of
+     * a class another unit defines keeps its fields in that unit's struct. A
+     * side-table entry here shadowed the field for this unit's reads while the
+     * class's own methods went on reading the old value. The guard keeps the
+     * home setter's own fallthrough (a name that is no field) from recursing. */
+    static int _dispatch_active = 0;
+    if (!_dispatch_active) {
+        _dispatch_active = 1;
+        int _done = _setattr_dispatch_lookup(obj, attr, val);
+        _dispatch_active = 0;
+        if (_done) return;
+    }
     if (!_mojo_dynattr_objects) _mojo_dynattr_objects = mojo_dict_new();
     char key[32];
     _mojo_dynattr_key(obj, key, sizeof key);
@@ -31585,10 +31598,15 @@ void mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t))
     }
     _setattr_dispatchers[_n_setattr_dispatchers++] = fn;
 }
-void mojo_setattr_any(void *obj, char *attr, int64_t val)
+static int _setattr_dispatch_lookup(void *obj, char *attr, int64_t val)
 {
     for (int i = 0; i < _n_setattr_dispatchers; i++)
-        if (_setattr_dispatchers[i](obj, attr, val)) return;
+        if (_setattr_dispatchers[i](obj, attr, val)) return 1;
+    return 0;
+}
+void mojo_setattr_any(void *obj, char *attr, int64_t val)
+{
+    if (_setattr_dispatch_lookup(obj, attr, val)) return;
     mojo_setattr(obj, attr, val);
 }
 

@@ -85,16 +85,6 @@ from mojo.middle.loops_shared import loop_elem_needs_kinded_read, _tuple_unpack_
 # self-hosted whole-program redefinition collision.
 
 
-
-
-
-# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
-def _t3w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _t3f = _tf
-        _t3f.write(msg + '\n')
-
-
 def _locally_bound_names(gen, body: list, params: list = None) -> set:
     """Names bound as a LOCAL variable anywhere in this statement list,
     PLUS every parameter name — mirrors real Python's own scoping rule
@@ -1566,6 +1556,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # caller's real char */double instead of int64_t defaults.
                 if getattr(gen, '_xmod_gen_param_hints', None):
                     temp_gen._xmod_gen_param_hints = gen._xmod_gen_param_hints
+                temp_gen._xmod_float_params = gen._xmod_float_params
                 # Companion list-ELEMENT hints (see _xmod_gen_elem_hints's
                 # docstring) — shared identically; the temp_gen merges the
                 # entries matching its own module_name into
@@ -7182,9 +7173,6 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
     # own per-generator conditions, so `[x for x in a if p for y in b if q]`
     # filters at the right depth.
     _inner = getattr(gen, '_compr_pending_inner', None)
-    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-        _t3w('T3 compr_append kind=' + str(node.kind) + ' has_attr=' + str(hasattr(gen, '_compr_pending_inner'))
-             + ' inner_not_none=' + str(_inner is not None) + ' inner_is_comp=' + str(isinstance(_inner, gimple_ctypes.Comprehension)))
     if _inner is not None and node.kind in ('list', 'generator'):
         # Clear BEFORE lowering, so the recursive `_lower_comprehension` call
         # for the remainder installs its own pending inner instead of finding

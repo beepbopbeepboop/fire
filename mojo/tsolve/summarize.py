@@ -1,4 +1,4 @@
-"""The AST to `Program` pass of the whole-closure type solver (bugs/focus/GIR_type_solver.md, 2.3).
+"""The AST to `Program` pass of the whole-closure type solver (doc/TYPE_SOLVER.md, 2.3).
 
 `summarize_closure(root_path, root_stmts, load)` walks the import closure of the
 root breadth-first, declares every module-level name, and then summarizes every
@@ -513,11 +513,13 @@ class _CallArgs:
         self.nodes: list = nodes
         self.names: list = names
         self.kwvals: list = kwvals
+        self.star = False              # the call spreads `*args` / `**kw`: some argument is unseen
 
 
 class _Summarizer:
-    def __init__(self, root_path: str, root_stmts: list, loader):
+    def __init__(self, root_path: str, root_stmts: list, loader, exact: bool = False):
         self.prog: Program = Program()
+        self.prog.exact = exact
         # The loader is an OBJECT with a `resolve(ref, importer)` method, never a stored
         # callable (the self-hostable-code rule; the GIR type solver precision fix, 4.6).
         self.loader: object = loader
@@ -1004,6 +1006,8 @@ class _Summarizer:
         # own line and this one restores ours when they are done.
         prev = self.cur_origin
         self.cur_origin = scope.mod.path + ':' + str(st.line)
+        if self.prog.exact:
+            self.prog.walked[id(st)] = st
         self._stmt_body(scope, st)
         self.cur_origin = prev
 
@@ -1028,7 +1032,7 @@ class _Summarizer:
             elif op == '*':
                 new = op_term('mul', '', [cur, val])
             elif op in _ARITH_OPS:
-                new = op_term('join', '', [cur, val])
+                new = op_term('join', 'arith', [cur, val])
             else:
                 new = const_term(sty.DYN)
             self._assign(scope, st.target, new)
@@ -1431,11 +1435,13 @@ class _Summarizer:
         body = _fstring_body(value)
         fields = _fstring_exprs(body)
         if fields is None:
+            self.prog.unread_text = True
             self._undecidable(scope)
             return
         for text in fields:
             node = _parse_expression(text)
             if node is None:
+                self.prog.unread_text = True
                 self._undecidable(scope)
             else:
                 self._term(scope, node)
@@ -1469,7 +1475,10 @@ class _Summarizer:
         if b.kind == 'var':
             return var_term(b.var)
         if b.kind == 'func':
+            self.prog.value_fns[b.key] = True
             return const_term(sty.FUNC)
+        if b.kind == 'class':
+            self.prog.value_classes[b.key] = True
         return const_term(sty.DYN)
 
     def _dotted(self, scope: _Scope, node) -> str:
@@ -1509,9 +1518,13 @@ class _Summarizer:
                 if mb.kind == 'var':
                     return var_term(mb.var)
                 if mb.kind == 'func':
+                    self.prog.value_fns[mb.key] = True
                     return const_term(sty.FUNC)
+                if mb.kind == 'class':
+                    self.prog.value_classes[mb.key] = True
                 return const_term(sty.DYN)
         recv = self._term(scope, e.obj)
+        self.prog.value_members[e.member] = True
         return op_term('field', e.member, [recv])
 
     def _binop(self, scope: _Scope, e) -> Term:
@@ -1536,10 +1549,15 @@ class _Summarizer:
             # a str/list/tuple (solve.mul_of) -- the non-literal form of the rule above.
             # Joining made `text * times` a `dyn` for a str variable (params/04, params/20).
             return op_term('mul', '', [left, right])
-        if op in _ARITH_OPS:
+        if op == 'and' or op == 'or':
             return op_term('join', '', [left, right])
+        if op in _ARITH_OPS:
+            return op_term('join', 'arith', [left, right])
         if op == '/':
             return const_term(sty.FLOAT)
+        if op == '**' and self.prog.exact:
+            # A float base or exponent gives a float; two ints give either (`2 ** -1`).
+            return op_term('pow', '', [left, right])
         if op in _COMPARE_OPS:
             return const_term(sty.BOOL)
         return const_term(sty.DYN)
@@ -1613,7 +1631,17 @@ class _Summarizer:
         args = []
         arg_nodes = []
         star = False
-        for a in e.args:
+        type_test = (self.prog.exact and isinstance(e.func, N.IdentExpr)
+                     and e.func.name in ('isinstance', 'issubclass'))
+        call_args = e.args
+        if self.prog.exact:
+            # `f(*[1.5, 2.5])` is `f(1.5, 2.5)`, as every evidence collector of the backend
+            # reads it. Imported here: calls_shared reaches this package on its own import.
+            from mojo.middle.calls_shared import expand_static_star_call_args
+            call_args = expand_static_star_call_args(e.args)
+        for a in call_args:
+            if type_test and len(args) == 1:
+                continue        # the class of a type test is compared, never called
             t = self._term(scope, a)
             if isinstance(a, N.UnaryOp) and (a.op == '*' or a.op == '**'):
                 star = True
@@ -1627,11 +1655,62 @@ class _Summarizer:
         for pair in e.kwargs:
             names.append(pair[0])
             kwvals.append(self._term(scope, pair[1]))
-        return _CallArgs(args, arg_nodes, names, kwvals)
+        out = _CallArgs(args, arg_nodes, names, kwvals)
+        out.star = star
+        return out
+
+    def _exact_call(self, scope: _Scope, e, ca: _CallArgs):
+        """The calls only an EXACT solve models: `super().m(...)` and `Base.m(self, ...)`.
+
+        Answers the call's term, or None when `e` is neither. It also marks a call that
+        constructs a class nothing here can name (`cls(...)`, `type(self)(...)`)."""
+        func = e.func
+        if isinstance(func, N.IdentExpr):
+            # Any other variable can only hold a class some expression read as a value.
+            if scope.fn is not None and scope.fn.deco == 'classmethod' and func.name == scope.fn.param_names[0]:
+                self.prog.any_class_called = True
+            return None
+        if isinstance(func, N.CallExpr) and isinstance(func.func, N.IdentExpr) and func.func.name == 'type':
+            self.prog.any_class_called = True
+        if not isinstance(func, N.MemberExpr):
+            return None
+        if func.member == '__class__':
+            self.prog.any_class_called = True
+        names = [''] * len(ca.args) + ca.names
+        terms = ca.args + ca.kwvals
+        if isinstance(func.obj, N.CallExpr) and isinstance(func.obj.func, N.IdentExpr) \
+                and func.obj.func.name == 'super' and scope.cls != '':
+            own: ClassSummary = scope.cs
+            for b0 in own.bases:
+                if b0 not in self.prog.classes:
+                    continue
+                bc: ClassSummary = self.prog.classes[b0]
+                if self.prog.has_method_in(bc, func.member):
+                    fs: FnSummary = self.prog.find_method_in(bc, func.member)
+                    self._feed(fs, self.prog.receiver_offset(fs), terms, names)
+                    return Term('call', None, fs.ret, fs.key, [], [])
+            return const_term(sty.DYN)
+        cname = self._class_name(scope, func.obj)
+        if cname != '' and self.prog.class_is_unique(cname):
+            cc: ClassSummary = self.prog.classes[cname]
+            if self.prog.has_method_in(cc, func.member):
+                ufs: FnSummary = self.prog.find_method_in(cc, func.member)
+                if ufs.deco == '':
+                    self._feed(ufs, 0, terms, names)
+                    return Term('call', None, ufs.ret, ufs.key, [], [])
+        return None
 
     def _call(self, scope: _Scope, e) -> Term:
         dotted = self._dotted(scope, e.func)
         ca = self._call_arguments(scope, e)
+        if self.prog.exact:
+            if not ca.star:
+                self.prog.walked[id(e)] = e
+            xt = self._exact_call(scope, e, ca)
+            if xt is not None:
+                return xt
+            if dotted in externs.FLOAT_FUNCS:
+                return const_term(sty.FLOAT)
         args = ca.args
         names = ca.names
         kwvals = ca.kwvals
@@ -1702,6 +1781,9 @@ class _Summarizer:
         cs: ClassSummary = self.prog.classes[cname]
         if not cs.unique:
             return const_term(sty.DYN)
+        if self.prog.exact and '__init__' not in cs.method_fns and self.prog.has_method_in(cs, '__init__'):
+            inherited: FnSummary = self.prog.find_method_in(cs, '__init__')
+            self._feed(inherited, 1, args + kwvals, [''] * len(args) + names)
         if '__init__' in cs.method_fns:
             init: FnSummary = cs.method_fns['__init__']
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
@@ -1778,12 +1860,12 @@ def _param_slot(fs: FnSummary, name: str) -> int:
     return -1
 
 
-def summarize_closure(root_path: str, root_stmts: list, loader) -> Program:
-    """The summary of the import closure of `root_stmts` (bugs/focus/GIR_type_solver.md, 2.3).
+def summarize_closure(root_path: str, root_stmts: list, loader, exact: bool = False) -> Program:
+    """The summary of the import closure of `root_stmts` (doc/TYPE_SOLVER.md, 2.3).
 
     `loader.resolve(ref, importer_path)` returns a ModuleFile, or None for a module that is
     not in the closure (an external one)."""
-    s = _Summarizer(root_path, root_stmts, loader)
+    s = _Summarizer(root_path, root_stmts, loader, exact)
     s.collect()
     s.declare()
     s.summarize()

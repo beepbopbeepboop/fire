@@ -30,6 +30,7 @@ from fire_compiler import (
     YieldExpr, YieldFromExpr, AwaitExpr,
     _as_str, _sms_key, _as_ident_node,
 )
+import ast_rewriter
 import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
@@ -75,11 +76,6 @@ from mojo.middle.methods_shared import _is_selfhost_source_file
 
 # `isinstance(x, bool)`'s SOURCE spelling: a Python type name, not a C type.
 _PY_BOOL_TYPE_NAME = 'bool'
-
-# TEMP-TRACE T3: one-line writer for the env-gated GIR_TRACE_T3 lines (the gate stays at each call site).
-def _t3w(msg: str):
-    with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-        _tf.write(msg + '\n')
 
 
 def _module_generic_function_names(gen) -> set:
@@ -1232,6 +1228,18 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         # `_emit_call`'s to build (see `_sentinel_tail`).
         return bound[:_var_slot] + _raw_surplus
     return bound
+
+
+def _has_splat_arg(args) -> bool:
+    """True when ANY positional argument is a `*`/`**` splat (one or several).
+
+    Unlike `_call_splat_parts`, which answers only for exactly one splat, this
+    is the question a binder asks before judging an ordinary call's arity: a
+    call that spreads anything has a count the compile cannot see."""
+    for _a in (args or []):
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            return True
+    return False
 
 
 def _call_splat_parts(args):
@@ -4569,11 +4577,7 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # result type" / "expected ';' before '?'").
                 cond = gen._cmp(_missed, '!=', '0')
                 raw = gen._new_val('int64_t', f'{cond} ? {dv} : {raw}')
-            if gimple_ctypes.TypeLattice.ends_in_star(_boxed_ft):
-                t = gen._cast(_boxed_ft, raw)
-            else:
-                t = gen._new_temp(_boxed_ft)
-                gen._cast_into(t, _boxed_ft, raw)
+            t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:
@@ -7351,6 +7355,11 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # precise bound.
     if ginf.is_typing_cast_call(gen, node):
         return ginf.lower_typing_cast_call(gen, node)
+    # `print(...)` whose value is consumed (`r = print(1, 2, 3)`): the statement
+    # fast path owns the print itself, so this is the value-position twin of it.
+    # See `emit_infra.is_print_value_call`.
+    if ginf.is_print_value_call(gen, node):
+        return ginf.lower_print_value_call(gen, node)
     # `from gettext import gettext as _` (the Lib idiom): identity with no
     # catalog loaded -- see `_lower_gettext_call`. Before the generic
     # dispatch below, which stubbed it to int64_t 0 and made every
@@ -9084,6 +9093,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return _lc_type_arm(gen, node)
     if fname_raw == 'setattr' and len(node.args) >= 3:
         pairs = [gen.lower_expr(a) for a in node.args[:3]]
+        if gimple_ctypes.TypeLattice.is_double(pairs[2][0]) and isinstance(node.args[1], gimple_ctypes.StringLiteral):
+            pairs[2] = ('int64_t', ginf.dispatch_store_word(
+                gen, _as_str(node.args[1].value), _as_str(pairs[2][0]), _as_str(pairs[2][1])))
         return gen._void_call('_mojo_dispatch_setattr', pairs)
     if fname_raw == 'delattr' and len(node.args) >= 2:
         # `del obj.attr` (myinterpreter.py's execute_DelStmt) — the compiled
@@ -13017,6 +13029,9 @@ def _tagged_alloc_or_stub(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
     # (arg0) exactly as before this allocation path existed.
     gen._cond_goto(_has_init, _bb_call, _bb_stub)
     gen._emit_label(_bb_call)
+    if gmp.is_float_call(gen, node):
+        arg_pairs = [('int64_t', gmp.word_argument(gen, _as_str(_ap[0]), _as_str(_ap[1]), True))
+                     for _ap in arg_pairs]
     gen._call_expr('int64_t', f'mojo_maybe_bound_call_{len(arg_pairs)}',
                    [('void *', gen._cast('void *', f"{_bound}"))] + list(arg_pairs))
     gen._emit_label(_bb_skip)
@@ -13470,10 +13485,29 @@ def _try_lower_closure_spread(gen, ci, fname_raw: str, node: gimple_ctypes.CallE
     _kwslot: int = _layout[2]
     _kwonly = _layout[4]
     _star: int = _layout[3]
-    return _try_lower_call_with_dict_spreads(
+    _bound = _try_lower_call_with_dict_spreads(
         gen, node, lifted, fname_raw, _user_slots,
         _pdefs_for(gen, lifted, fname_raw), _names,
         kwslot=_kwslot, kwonly=_kwonly, star_slot=_star)
+    if _bound is not None:
+        return _bound
+    # The binder declines a `*spread` of run-time arity. For a fixed-arity closure the
+    # free-function expander owns that shape (`inner(*args, **d)`); without it the `**`
+    # dict was lowered as one more positional argument. Every condition under which the
+    # expander would hand its input back is tested BEFORE anything is lowered, so a
+    # decline still evaluates each argument once. The lifted name is passed as both
+    # names: the source name may also be an unrelated module-level function's.
+    if _kwslot >= 0 or _star >= 0 or getattr(node, 'kwargs', None) or not _user_slots:
+        return None
+    if not _has_spread_of(node, '*'):
+        return None
+    for _us in _user_slots:
+        if '...' in _as_str(_us):
+            return None
+    _pk = lower_call_arg_pairs(gen, node.args)
+    return _expand_sole_spread_into_fixed_slots(
+        gen, node, lifted, lifted, _as_list(_pk[0]), _user_slots, _as_list(_pk[1]),
+        hint_names=_names, hint_star=-1)
 
 
 def _closure_call_layout(gen, ci):
@@ -13715,6 +13749,10 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
         # this line stood alone.
         arg_pairs = _bind_closure_kwargs(gen, ci, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, ci, node, arg_pairs)
+        # The same tagged-word boxing the direct path does (see
+        # `_box_lifted_closure_call_args`): a sibling call binds the same
+        # slots of the same callee, so it must hand the same tagged words.
+        arg_pairs = _box_lifted_closure_call_args(gen, ci, node, arg_pairs)
     fname_c   = gimple_ctypes._safe_name(lifted)
     if ci.env_struct:
         full_arg_pairs = [(f'{ci.env_struct} *', _build_outer_closure_env(gen, ci))] + arg_pairs
@@ -13918,6 +13956,62 @@ def _pack_closure_star_slots(gen, ci, node: gimple_ctypes.CallExpr, arg_pairs: l
     return _tail
 
 
+def _box_lifted_closure_call_args(gen, ci, node: gimple_ctypes.CallExpr,
+                                  arg_pairs: list) -> list:
+    """Box a lifted-closure call's arguments for its tagged-word parameters.
+
+    The closure counterpart of `_box_generator_start_args`'s explicit
+    `boxed_names`/`boxed_defaults` pass: the boxed set is computed from the
+    ORIGINAL nested `FunctionDef` (`ci.inner_def`) under the LIFTED name --
+    the same key the callee's body was reset with
+    (`emit_loops._gen_lifted_closure_body`'s `param_default_none_names`) and
+    the key the call-site evidence is recorded under
+    (`module_gen._gmi_closure_callsite_tagged_params`) -- so the call boxes
+    exactly what the body reads by kind. Without it a nested
+    `def g(a, b): print(a, b)` called `g(True, None)` passed the raw words
+    and printed `1 0` where CPython prints `True None`
+    (`CODEGEN_closure_float_param_evidence`'s tagged half).
+
+    Deliberately does NOT consult or register a `_param_box_names` row:
+    `_try_expand_closure_star_args` DECLINES a static spread whose callee
+    has a boxed parameter in that table (the element reads it does not
+    model), and a decline hands the call's raw spread container to param 0
+    -- worse than the expansion's element reads. The boxed set is therefore
+    computed here, per call, from the source node.
+
+    `slot_ctypes` is the callee's DECLARED parameter types with the env slot
+    stripped: a box only fits a slot declared the plain word
+    (`_box_param_call_args`'s own gate), so a usage-inferred `char *` or a
+    call-site-grounded `double` slot keeps its type instead of receiving a
+    box's pointer bits.
+
+    Both closure-call paths use it (`_lower_closure_call`, the direct call,
+    and `_lower_outer_closure_call`, the sibling call) -- the same pairing
+    `_bind_closure_kwargs` documents, so the two cannot drift."""
+    lifted = _as_str(ci.lifted_name)
+    try:
+        _bnames = ginf.param_boxed_names(gen, ci.inner_def, lifted)
+    except Exception:
+        _bnames = set()
+    try:
+        _bdefs = ginf.param_tagged_defaults(
+            ci.inner_def, ginf.param_default_none_names(
+                gen, ci.inner_def, lifted))
+    except Exception:
+        _bdefs = {}
+    _slot_types: list = list(
+        (getattr(gen, 'func_param_types', None) or {}).get(lifted) or [])
+    if ci.env_struct and _slot_types:
+        _slot_types = _slot_types[1:]
+    return ginf._box_param_call_args(gen, lifted, arg_pairs,
+                                     getattr(node, 'args', None),
+                                     getattr(node, 'kwargs', None),
+                                     pnames=_closure_param_names(ci),
+                                     boxed_names=_bnames,
+                                     boxed_defaults=_bdefs,
+                                     slot_ctypes=_slot_types)
+
+
 def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # The REGISTERED closure's lifted name, not a fresh composition: the name
     # now carries its DEFINING module's tag (`closures.closure_lift_tag`), so
@@ -13966,6 +14060,10 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     if _ci_here is not None and _spread_pairs is None:
         arg_pairs = _bind_closure_kwargs(gen, _ci_here, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, _ci_here, node, arg_pairs)
+        # The tagged-word half of the closure call: box each argument the
+        # callee's body reads by kind (see the helper's docstring).
+        arg_pairs = _box_lifted_closure_call_args(gen, _ci_here, node,
+                                                   arg_pairs)
     fname_c  = gimple_ctypes._safe_name(lifted)
     if _has_env:
         # No slice inside the f-string: the self-hosted f-string parser
@@ -16538,6 +16636,20 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         gen._emit_label(_bb_many_done)
     _dflts = _pdefs_for(gen, fname, fname_raw)
     _first_dflt = len(expected_params) - len(_dflts)
+    # The recorded (name, default) pairs indexed BY NAME: the positional
+    # `_first_dflt` run below assumes the defaults are the LAST
+    # `len(_dflts)` slots, which a `**kwargs` slot after a keyword-only
+    # parameter breaks (`def g2(a, *, b=1, **kw)`: the run counted the dict
+    # slot, so `b`'s default aligned with the DICT slot, `b` read as
+    # REQUIRED, and `g2(*args, **{"z": 1})` raised "missing 1 required
+    # positional argument: 'b'" where CPython prints `1|1|1`). A name
+    # lookup finds the default wherever its slot sits; the positional run
+    # stays as the fallback for a callee whose slot names this compile
+    # cannot resolve (`_pn_slot` empty).
+    _dflt_by_name: dict = {}
+    for _dp3 in _dflts:
+        if isinstance(_dp3, tuple) and len(_dp3) == 2:
+            _dflt_by_name[_as_str(_dp3[0])] = _dp3[1]
     _expanded: list = []
     for _pos in range(len(expected_params)):
         _ptype = _as_str(expected_params[_pos])
@@ -16554,7 +16666,10 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             _pn_slot = _as_str(_slot_names[_pos])
         _dv = None
         _has_dflt: int = 0
-        if _dflts and 0 <= _pos - _first_dflt < len(_dflts):
+        if _dflts and _pn_slot and _pn_slot in _dflt_by_name:
+            _dv = _dflt_by_name[_pn_slot]
+            _has_dflt = 1
+        elif _dflts and 0 <= _pos - _first_dflt < len(_dflts):
             _dv = _dflts[_pos - _first_dflt][1]
             _has_dflt = 1
         # A boxed (tagged-word) parameter reads its element tagged and its
@@ -16576,19 +16691,59 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         # are exactly `_pos .. _first_dflt - 1`.
         _miss_msg = ''
         if _has_dflt == 0:
-            _n_miss = _first_dflt - _pos
-            if _n_miss < 1:
-                _n_miss = 1
-            _miss_msg = (f"{_as_str(fname_raw)}() missing {_n_miss} required positional "
-                         f"argument{'' if _n_miss == 1 else 's'}")
-            _miss_list: list = []
-            for _mi in range(_pos, _first_dflt):
-                if _mi < len(_slot_names):
-                    _mn_m = _as_str(_slot_names[_mi])
-                    if not _mn_m.startswith('**'):
-                        _miss_list.append(_mn_m)
-            if _miss_list:
-                _miss_msg = _spread_missing_message(fname_raw, _miss_list)
+            # A KEYWORD-ONLY slot raises CPython's KEYWORD-ONLY wording:
+            # the static keyword-only check stands down for a `**` spread
+            # (the mapping can supply the name at run time), so these
+            # run-time raises are the ones that report a genuinely absent
+            # keyword-only argument -- `g(*args, **{})` against
+            # `def g(a, *, b)` printed "missing 1 required positional
+            # argument: 'b'" here where CPython says "missing 1 required
+            # keyword-only argument: 'b'" (and the pure-`*` twin raises the
+            # same). The names are the REQUIRED keyword-only ones from this
+            # slot to the end of the layout -- a defaulted kwonly name does
+            # not stop the run (`def g(a, *, b, c=1)` still reports every
+            # required kwonly name it is missing). Residual: a kwonly name
+            # LATER in the layout that the `**` mapping actually supplies
+            # is still listed here (the raise site knows only this slot's
+            # own absence); the binder's run-time group check
+            # (`_emit_spread_missing_group_check`) filters that case for
+            # the shapes the binder owns.
+            _kwo_map4 = getattr(gen, '_func_kwonly', None)
+            _is_kwo_slot = 0
+            if _kwo_map4 is not None and _pn_slot \
+                    and _as_str(fname_raw) in _kwo_map4:
+                for _kn4 in _as_list(_kwo_map4[_as_str(fname_raw)]):
+                    if _as_str(_kn4) == _pn_slot:
+                        _is_kwo_slot = 1
+            if _is_kwo_slot:
+                _kwo_names4: list = []
+                for _mi4 in range(_pos, len(_slot_names)):
+                    _mn4 = _as_str(_slot_names[_mi4])
+                    if not _mn4 or _mn4 == '...' or _mn4.startswith('*'):
+                        continue
+                    _in_kwo4 = 0
+                    for _kn5 in _as_list(_kwo_map4[_as_str(fname_raw)]):
+                        if _as_str(_kn5) == _mn4:
+                            _in_kwo4 = 1
+                    if _in_kwo4 and _mn4 not in _dflt_by_name:
+                        _kwo_names4.append("'%s'" % _mn4)
+                if _kwo_names4:
+                    _miss_msg = _missing_required_message(
+                        _as_str(fname_raw), 'keyword-only', _kwo_names4)
+            if not _miss_msg:
+                _n_miss = _first_dflt - _pos
+                if _n_miss < 1:
+                    _n_miss = 1
+                _miss_msg = (f"{_as_str(fname_raw)}() missing {_n_miss} required positional "
+                             f"argument{'' if _n_miss == 1 else 's'}")
+                _miss_list: list = []
+                for _mi in range(_pos, _first_dflt):
+                    if _mi < len(_slot_names):
+                        _mn_m = _as_str(_slot_names[_mi])
+                        if not _mn_m.startswith('**'):
+                            _miss_list.append(_mn_m)
+                if _miss_list:
+                    _miss_msg = _spread_missing_message(fname_raw, _miss_list)
         gen._cond_goto(_inrange, f"{_bb_in}", f"{_bb_out}")
         gen._emit_label(_bb_in)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
@@ -16667,8 +16822,36 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             # The `**kwargs` slot IS the forwarded dict (copied, as the
             # expression path's `_pack_kwargs_dict` copy does): a copy, so a
             # callee mutating its kwargs cannot mutate the caller's dict.
+            # MINUS the keys the fixed parameters consumed: CPython's `kw`
+            # holds the LEFTOVER (`def g2(a, *, b=1, **kw)` called with
+            # `g2(*args, **{"b": 7, "z": 1})` binds `b` from the mapping and
+            # `kw` is `{"z": 1}`, where the whole-dict copy printed
+            # len(kw)==2). The fixed slots above read their values by name
+            # without removing them, so each fixed parameter name the
+            # mapping actually carries is deleted from the copy here. The
+            # `contains` guard comes first because `mojo_dict_del_item`
+            # raises CPython's KeyError for an ABSENT key (it is the `del
+            # d[k]` lowering, not the defaulted pop), and most fixed names
+            # are absent from a `**` mapping. `del_item` carries neither
+            # the `mojo_dict_get_` nor the `mojo_dict_pop_` marker, so the
+            # shape still classifies DECLINE under part1's discriminator.
             _dval = gen._rt_call('MojoDict *', 'mojo_dict_copy',
                                  [_kwv])
+            if _kwnames:
+                for _ni6 in range(len(_kwnames)):
+                    if _ni6 == _kw_slot_pos:
+                        continue
+                    _nm6 = _as_str(_kwnames[_ni6])
+                    if not _nm6 or _nm6 == '...' or _nm6.startswith('*'):
+                        continue
+                    _has6 = gen._rt_call('int', 'mojo_dict_contains',
+                                         [_dval, gen._intern_string(_nm6)])
+                    _bb_has6, _bb_no6 = gen._new_bb(), gen._new_bb()
+                    gen._cond_goto(f"{_has6} != 0", _bb_has6, _bb_no6)
+                    gen._emit_label(_bb_has6)
+                    gen._rt_void('mojo_dict_del_item',
+                                 [_dval, gen._intern_string(_nm6)])
+                    gen._emit_label(_bb_no6)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             if not gimple_ctypes.TypeLattice.is_cstr(_dt):
                 # No string default: NULL (real Python would have raised
@@ -18634,6 +18817,13 @@ def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None
     missing one arrived as 0, so `area(3, 4)` and `area(height=2)` against
     `def area(*, width, height=1)` both printed a number (params/08).
 
+    Two shapes are deliberately NOT judged here, because the fact is the
+    call's, not the callee's: a NON-literal `*` spread makes the positional
+    count a run-time value (the surplus judgment stands down), and a `**`
+    spread can supply a required keyword-only name at run time (the missing
+    judgment stands down; the spread binders raise for a name genuinely
+    absent, with this same wording).
+
     Returns a `(ctype, value)` pair when it raised — the caller returns it
     instead of emitting the call. Only a plain, uniquely named, undecorated
     callee of THIS module is asked (`_analysis_funcs`); anything else keeps the
@@ -18663,24 +18853,75 @@ def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None
                 _has_star_args = True
             break
         _n_pos += 1
+    # The parser records a keyword-only parameter in `params` too (the bare
+    # `*` separator is not an entry), so the positional count excludes them:
+    # `def g(a, *, b)` has one positional parameter, not two. Counting `b`
+    # made `g(*args, **{"b": 5})` pass the surplus judgment and then fail
+    # the keyword-only one below -- a static TypeError for a call the `**`
+    # mapping supplies completely. A `*args` parameter BREAKS the loop
+    # above, so every keyword-only name after it was never counted and must
+    # not be subtracted (`def f(a, *xs, b=1)` has one positional parameter,
+    # not zero).
+    if not _has_star_args:
+        _n_pos -= len(_kwonly)
+    if _n_pos < 0:
+        _n_pos = 0
+    # The POSITIONAL count of the CALL, under the same rules the sibling
+    # `_direct_call_binding_message` uses: plain arguments plus the elements
+    # of LITERAL `*` spreads. A non-literal `*` spread's arity is a run-time
+    # value, so the surplus judgment stands down (`len(node.args)` counted
+    # the spread NODES and rejected `area(3, 4, *xs)` for two static
+    # arguments).
+    _n_static_pos = 0
+    _static_pos = True
+    _has_dstar = False
+    _cargs: list = node.args
+    for _a in _cargs:
+        if isinstance(_a, gimple_ctypes.UnaryOp):
+            _aop = _ggc_as_str(_a.op)
+            if _aop == '**':
+                _has_dstar = True
+                continue
+            if _aop == '*':
+                _aopnd = _a.operand
+                if isinstance(_aopnd, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                    for _ael in list(_aopnd.elements):
+                        if (isinstance(_ael, gimple_ctypes.UnaryOp)
+                                and _ggc_as_str(_ael.op) in ('*', '**')):
+                            _static_pos = False
+                            break
+                        _n_static_pos += 1
+                else:
+                    _static_pos = False
+                continue
+        _n_static_pos += 1
     _kwargs = {_ggc_as_str(_kn) for _kn, _ke in (getattr(node, 'kwargs', None) or [])}
-    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-        _t3w('T3 kwonly_check fn=' + _ggc_as_str(fname_raw) + ' n_kwonly=' + str(len(_kwonly))
-             + ' n_pos=' + str(_n_pos) + ' has_star_args=' + str(_has_star_args)
-             + ' n_params=' + str(len(_params)) + ' nargs=' + str(len(getattr(node, 'args', None) or [])))
     _msg = None
     # A `*args` pack absorbs every surplus positional, so only the bare-`*`
     # spelling can reject one.
-    if not _has_star_args and len(getattr(node, 'args', None) or []) > _n_pos:
-        _msg = (f"{_ggc_as_str(fname_raw)}() takes {_n_pos} positional argument"
-                f"{'' if _n_pos == 1 else 's'} but {len(node.args)} were given")
-    if _msg is None:
+    if _static_pos and not _has_star_args and _n_static_pos > _n_pos:
+        _msg = '%s() takes %d positional argument%s but %d %s given' % (
+            _ggc_as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
+            _n_static_pos, 'was' if _n_static_pos == 1 else 'were')
+    if _msg is None and not _has_dstar:
+        # A `**` spread ANSWERS this question at run time -- the mapping may
+        # carry the keyword-only name -- so the static check stands down and
+        # the spread binders raise for a name genuinely absent. Without this
+        # `g(*args, **{"b": 5})` against `def g(a, *, b)` raised here and
+        # the dict never got to bind its own key.
         _dflts = getattr(_fn, 'param_defaults', None) or {}
         _missing = [k for k in _kwonly
                     if k not in _kwargs and _dflts.get(k) is None]
         if _missing:
-            _msg = (f"{_ggc_as_str(fname_raw)}() missing required keyword-only "
-                    f"argument: '{_missing[0]}'")
+            # CPython's wording, naming EVERY missing keyword-only
+            # argument -- the same helper the sibling refusal uses, so the
+            # two checkers cannot drift apart ("missing 1 required
+            # keyword-only argument: 'b'").
+            _quoted: list = []
+            for _mk in _missing:
+                _quoted.append("'%s'" % _mk)
+            _msg = _missing_required_message(_ggc_as_str(fname_raw),
+                                             'keyword-only', _quoted)
     if _msg is None:
         return None
     gen._emit_call('void', '', 'mojo_raise_type_error',
@@ -19330,7 +19571,11 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
 
     Split from `_direct_call_binding_error` because a bare statement call
     (`_gen_stmt_ExprStmt`) never reaches `_lower_named_call` and has to ask
-    the same question before it lowers the arguments itself."""
+    the same question before it lowers the arguments itself.
+
+    This gathers a FREE FUNCTION's binding facts and hands them to
+    `_cpython_call_binding_message`, the one judgement every direct-call
+    binder shares (a constructor's `__init__` is the other caller)."""
     # Presence test + indexed read, never `.get(k)`: on the self-hosted path a
     # miss of an untyped `.get` is the shared None BOX (non-null, truthy), so
     # `not _names` was false for every callee this module does not define and
@@ -19339,30 +19584,106 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     if fname_raw not in gen._func_param_names:
         return ''
     _names: list = gen._func_param_names[fname_raw]
-    # View the callee's declared names through this file's same-module `str`
-    # view: the call site's keyword names reach `_given` through the same
-    # view, and these are different runtime strings (a raw/erased-word list
-    # compared against a viewed name matches pointers, not text, in the
-    # self-hosted binary).
-    _names_v: list = [_ggc_as_str(_n) for _n in _names]
-    # An EMPTY entry is a known callee with no ordinary named parameters
-    # (a zero-parameter def, a `*args`-only def, a `**kwargs`-only def --
-    # the registration loop strips the star spellings), not an unknown one:
-    # the presence test above already separated those. Judging it is what
-    # the arms below are built for (`_has_star` accepts any surplus for a
-    # pack, `_has_kwargs` any keyword for a dict slot), and bailing here
-    # left `f(1, **{})` on `def f()` to the positional path, which emitted
-    # two arguments to a zero-parameter function and failed the build
-    # instead of raising CPython's surplus TypeError.
     # `_func_param_names` is built from THIS module's `all_functions`, so a
     # hit already means "a definition of this translation unit"; its key is
     # the SOURCE name while `func_return_types` is keyed by the mangled
     # symbol, so that table cannot answer this question.
+    _kwonly_list: list = []
+    if fname_raw in gen._func_kwonly:
+        _kwonly_list = list(gen._func_kwonly[fname_raw])
+    _has_star = False
+    if fname_raw in gen.func_param_types:
+        # Element-wise through the `str` view, not `'...' in <list of runtime strings>`: an
+        # untyped `in` over runtime strings compares addresses compiled, so the sentinel was never
+        # found and every `*args` callee fell to the declaration walk below (params_20/params_30).
+        _fpt_row: list = _as_list(gen.func_param_types[fname_raw])
+        for _fpt_i in range(len(_fpt_row)):
+            if _ggc_as_str(_fpt_row[_fpt_i]) == '...':
+                _has_star = True
+                break
+    # The definition itself, read for what the `'...'` sentinel does not carry.
+    # A callee with `*args` accepts any positional surplus, and its concrete C
+    # signature no longer carries the `'...'` sentinel once the forward
+    # declaration is finalized (see `_pack_vararg_trailing_params`). A plain
+    # `def` is judged for its parameters through `_fd` alone.
+    _fd = _root_function_def(gen, fname_raw)
+    if not _has_star:
+        # `FunctionDef.params` is a list of (name, annotation) TUPLES: unpack them as
+        # `module_gen` does (`for _an_pn, _an_pt in fn.params`). The two-step `list` view read the
+        # name as an empty string compiled (T3 `surplus_pos params=[,,]`), so `*args` was never
+        # found and `wrap("y", "-", 2)` raised a static "takes 1 positional argument" (params_20).
+        _fdv_params: list = _as_list(getattr(_fd, 'params', None) or [])
+        for _pvn, _pvt in _fdv_params:
+            _pvs = _ggc_as_str(_pvn)
+            if _pvs.startswith('*') and not _pvs.startswith('**'):
+                _has_star = True
+                break
+    _has_kwargs = fname_raw in gen._func_kwargs_slot
+    _has_dflt = _binding_defaults(gen, fname_raw, _fd)
+    return _cpython_call_binding_message(
+        gen, _ggc_as_str(fname_raw), _names, _kwonly_list, _has_star, _has_kwargs,
+        _has_dflt, _fd is not None, node.args, node.kwargs, 0)
+
+
+def _cpython_call_binding_message(gen, disp: str, names: list, kwonly_names: list,
+                                  has_star: bool, has_kwargs: bool, has_dflt: dict,
+                                  judge_required: bool, cargs: list, ckwargs: list,
+                                  self_slots: int) -> str:
+    """CPython's TypeError text for a direct call's argument BINDING, or ''.
+
+    The one judgement shared by every direct-call binder: a free function
+    (`_direct_call_binding_message`) and a constructor's `__init__`
+    (`_ctor_binding_message`). The callee is described by its facts, not by
+    a table key, so a method or constructor needs no row of its own in
+    `_func_param_names`:
+
+      * `disp` is the callee's name as CPython prints it (`f`, `C.__init__`);
+      * `names` are the ORDINARY parameters (no `*`/`**` spellings, `self`
+        excluded), `kwonly_names` the keyword-only subset of them;
+      * `has_star` / `has_kwargs` say whether a `*args` pack / `**kwargs`
+        dict absorbs a surplus positional / any keyword;
+      * `has_dflt` maps a parameter name to its declared default (presence);
+      * `judge_required` is True when the callee's definition resolves
+        uniquely, so a missing required parameter is a fact this can judge;
+      * `self_slots` is 1 for an `__init__`, whose CPython counts include
+        `self` in "takes N positional arguments" (`C.__init__() takes 3`).
+
+    Only the shapes whose arity is a COMPILE-TIME fact are judged:
+
+      * a NON-literal `*` spread makes the positional count a runtime value,
+        so such a call is left alone (the spread binders own it). A `**`
+        spread contributes no positional and a LITERAL `*` spread's arity is
+        a compile-time fact, so those keep the count static and the surplus
+        judgment applies; the missing-required judgments (positional and
+        keyword-only) stand down for a `**` spread, because the dict can
+        supply those names at run time and the binder's fill loop raises
+        what is genuinely absent;
+      * a callee declaring `*args` accepts any positional surplus and is
+        judged only for keywords;
+      * a callee with a `**kwargs` slot accepts any keyword.
+
+    The caller raises the result with `_emit_binding_type_error`, after the
+    arguments are lowered, because Python evaluates them before binding.
+    """
+    # The callee's names viewed through this file's same-module `str` view:
+    # the call site's keyword names reach `_given` through the same view, and
+    # these are different runtime strings (a raw/erased-word list compared
+    # against a viewed name matches pointers, not text, in the self-hosted
+    # binary).
+    _names_v: list = [_ggc_as_str(_n) for _n in names]
+    _kwonly: set = set()
+    for _kwo in kwonly_names:
+        _kwonly.add(_ggc_as_str(_kwo))
+    # An EMPTY `names` is a known callee with no ordinary named parameters (a
+    # zero-parameter def, a `*args`-only def, a `**kwargs`-only def), not an
+    # unknown one: the arms below are built for it (`has_star` accepts any
+    # surplus for a pack, `has_kwargs` any keyword for a dict slot).
+    #
     # A typed receiver and a typed local, not `node.args or []` over an
     # untyped `node`: that ternary erases to a word the compiled loop then
     # walked as a list (nondeterministic SIGSEGV, 'iiii...' as the list).
-    _cargs: list = node.args
-    _ckwargs: list = node.kwargs
+    _cargs: list = cargs
+    _ckwargs: list = ckwargs
     # A `**` spread never contributes a POSITIONAL argument, and a LITERAL
     # `*` spread's arity is a compile-time fact, so the positional count is
     # static for those shapes and the surplus judgment below applies:
@@ -19395,65 +19716,20 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
         _n_static_pos += 1
     if not _static:
         return ''
-    _kwonly: set = set()
-    if fname_raw in gen._func_kwonly:
-        for _kwo in gen._func_kwonly[fname_raw]:
-            _kwonly.add(_ggc_as_str(_kwo))
-    _has_star = False
-    if fname_raw in gen.func_param_types:
-        # Element-wise through the `str` view, not `'...' in <list of runtime strings>`: an
-        # untyped `in` over runtime strings compares addresses compiled, so the sentinel was never
-        # found and every `*args` callee fell to the declaration walk below (params_20/params_30).
-        _fpt_row: list = _as_list(gen.func_param_types[fname_raw])
-        for _fpt_i in range(len(_fpt_row)):
-            if _ggc_as_str(_fpt_row[_fpt_i]) == '...':
-                _has_star = True
-                break
-    if not _has_star:
-        # A callee with `*args` accepts any positional surplus, and its
-        # concrete C signature no longer carries the `'...'` sentinel once the
-        # forward declaration is finalized (see `_pack_vararg_trailing_
-        # params`). Ask the definition itself, or `configure("c", 1, 2, 3,
-        # mode="fast")` raised a spurious "takes 2 positional arguments but 4
-        # were given" (params/30) before the callee could pack its varargs.
-        _fdv = _root_function_def(gen, fname_raw)
-        _fdv_params: list = _as_list(getattr(_fdv, 'params', None) or [])
-        # `FunctionDef.params` is a list of (name, annotation) TUPLES: unpack them as
-        # `module_gen` does (`for _an_pn, _an_pt in fn.params`). The two-step `list` view read the
-        # name as an empty string compiled (T3 `surplus_pos params=[,,]`), so `*args` was never
-        # found and `wrap("y", "-", 2)` raised a static "takes 1 positional argument" (params_20).
-        for _pvn, _pvt in _fdv_params:
-            _pvs = _ggc_as_str(_pvn)
-            if _pvs.startswith('*') and not _pvs.startswith('**'):
-                _has_star = True
-                break
-    _has_kwargs = fname_raw in gen._func_kwargs_slot
+    # The POSITIONAL count CPython prints: `self` (when there is one) counts,
+    # the arguments the call supplies count, and the ordinary names exclude
+    # the keyword-only ones.
     _n_pos = len(_names_v) - len(_kwonly)
-    if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-        _t3pl = []
-        for _t3pv in (getattr(_root_function_def(gen, fname_raw), 'params', None) or []):
-            _t3pl.append(_ggc_as_str(_t3pv[0] if isinstance(_t3pv, (tuple, list)) else _t3pv))
-        _t3w('T3 surplus_pos fn=' + _ggc_as_str(fname_raw) + ' has_star=' + str(_has_star)
-             + ' in_param_types=' + str(fname_raw in gen.func_param_types)
-             + ' n_names_v=' + str(len(_names_v)) + ' n_kwonly=' + str(len(_kwonly))
-             + ' n_pos=' + str(_n_pos) + ' nargs=' + str(_n_static_pos) + ' has_kwargs=' + str(_has_kwargs)
-             + ' params=[' + ','.join(_t3pl) + '] names_v=[' + ','.join([_ggc_as_str(_t3x) for _t3x in _names_v]) + ']')
-    # The POSITIONAL count: plain arguments plus the elements of LITERAL `*`
-    # spreads (a `**` spread contributes none -- see the static-count loop
-    # above). `len(_cargs)` counted the spread ARGUMENTS themselves, which
-    # is neither CPython's positional count nor a runtime value the surplus
-    # judgment could use.
     _nargs = _n_static_pos
-    if not _has_star and _nargs > _n_pos:
+    if not has_star and _nargs > _n_pos:
         return '%s() takes %d positional argument%s but %d %s given' % (
-            _ggc_as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
-            _nargs, 'was' if _nargs == 1 else 'were')
-    if not _has_kwargs:
+            disp, _n_pos + self_slots, '' if _n_pos + self_slots == 1 else 's',
+            _nargs + self_slots, 'was' if _nargs + self_slots == 1 else 'were')
+    if not has_kwargs:
         for _kn, _kv in _ckwargs:
             _kns_u = _ggc_as_str(_kn)
             if _kns_u not in _names_v:
-                return "%s() got an unexpected keyword argument '%s'" % (
-                    _ggc_as_str(fname_raw), _kns_u)
+                return "%s() got an unexpected keyword argument '%s'" % (disp, _kns_u)
     # A REQUIRED keyword-only parameter the call names nowhere: CPython raises
     # TypeError, and the padding loop used to supply 0 instead (its positional
     # `_first_dflt` arithmetic cannot see that `*, width, height=1` has a
@@ -19461,58 +19737,84 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # `0 * 2` and the program just ended where CPython prints the caught
     # handler's line (params/08, `width missing`).
     #
-    # The signature is read from the callee's own FunctionDef — `kwonly` and
-    # `param_has_default` are the parser's declarations, so this cannot drift
-    # from what the binder does. A `**kwargs` callee accepts anything by name,
-    # so the keyword-only check is skipped there. A REQUIRED positional parameter the call supplies neither positionally
+    # A REQUIRED positional parameter the call supplies neither positionally
     # nor by keyword. This is the plain-call twin of the spread refusal in
     # test_dict_spread_missing_required.py: `f()` against `def f(a)` used to
     # bind the typed zero (`_lnc_pad_args`) and print `0`, exit 0, where CPython
-    # raises. Judged only for a callee whose definition this module resolves
-    # uniquely (`_fd`): an overload set or a generic is not the arity recorded
-    # in `_func_param_names`, so it keeps the pad. A `*args` callee is judged
-    # too, because the parameters BEFORE its pack are required regardless.
+    # raises. Judged only when `judge_required`: an overload set or a generic is
+    # not the arity recorded in `names`, so it keeps the pad. A `*args` callee
+    # is judged too, because the parameters BEFORE its pack are required
+    # regardless.
     #
-    # A `**` spread on the call also answers this question at run time -- the
-    # dict may supply any of these names by parameter name -- so the positional
-    # check stands down whenever a spread is present, exactly as the
-    # keyword-only check below does: the binder's fill loop raises the
-    # missing-required TypeError per absent name (a runtime raise the program
-    # can catch), and a name the dict carries is not missing at all.
+    # A `**` spread on the call answers this question at run time -- the dict
+    # may supply any of these names by parameter name -- so the required
+    # checks stand down whenever a spread is present: the binder's fill loop
+    # raises the missing-required TypeError per absent name, and a name the
+    # dict carries is not missing at all.
     _given = set()
     for _kn, _kv in _ckwargs:
         _given.add(_ggc_as_str(_kn))
-    _fd = _root_function_def(gen, fname_raw)
-    _has_dflt = _binding_defaults(gen, fname_raw, _fd)
-    if _fd is not None and not _has_dstar:
+    if judge_required and not _has_dstar:
         _pmissing = []
         _i = _nargs
         while _i < _n_pos:
             _pn = _names_v[_i]
-            if _pn not in _given and _pn not in _has_dflt:
+            if _pn not in _given and _pn not in has_dflt:
                 _pmissing.append("'%s'" % _pn)
             _i += 1
         if _pmissing:
-            return _missing_required_message(_ggc_as_str(fname_raw), 'positional', _pmissing)
+            return _missing_required_message(disp, 'positional', _pmissing)
     # Only a *required* keyword-only name can be "missing" here: a positional
     # one is covered by the pad-with-0 convention (a call the compile cannot
     # see the argument for), which is deliberately left alone, and a `**kwargs`
-    # callee accepts anything by name.
-    #
-    # A `**` spread on the call also answers this question at run time --
-    # `f(1, **{"b": 9})` supplies the required kwonly `b` from the dict --
-    # so the check stands down whenever a spread is present: the binder
-    # pops the name from the dict, and a name the dict lacks is the binder's
-    # missing-required raise, not a compile-time fact this function can see.
-    if _kwonly and not _has_kwargs and not _has_dstar:
+    # callee accepts anything by name. A `**` spread stands this down too: it
+    # may supply the required keyword-only name from the dict.
+    if _kwonly and not has_kwargs and not _has_dstar:
         _kmissing = []
         for _kn in _kwonly:
             _kn_v = _ggc_as_str(_kn)
-            if _kn_v not in _given and _kn_v not in _has_dflt:
+            if _kn_v not in _given and _kn_v not in has_dflt:
                 _kmissing.append("'%s'" % _kn_v)
         if _kmissing:
-            return _missing_required_message(_ggc_as_str(fname_raw), 'keyword-only', _kmissing)
+            return _missing_required_message(disp, 'keyword-only', _kmissing)
     return ''
+
+
+def _ctor_binding_message(gen, struct_name, args: list, kwargs: list) -> str:
+    """The TypeError text CPython would raise for an ORDINARY constructor call
+    `C(...)` (no splat) against this struct's `__init__`, or ''.
+
+    The splat spellings are owned by `_bind_call_with_star_splat`, which the
+    caller runs first; this is never asked about a call that carries one. The
+    `__init__` facts come from the same tables the constructor's own
+    `__init__` call reads (`_struct_init_params` with its `*`/`**` spellings,
+    `_struct_init_defaults`, the method row's keyword-only set), so the judgement
+    cannot drift from the binding the emitted call performs.
+    """
+    _sn = _as_str(struct_name)
+    if _sn not in gen._struct_init_params:
+        return ''
+    _names: list = []
+    _has_star = False
+    _has_kwargs = False
+    for _pn in _as_list(gen._struct_init_params[_sn]):
+        _ps = _ggc_as_str(_pn)
+        if _ps.startswith('**'):
+            _has_kwargs = True
+        elif _ps.startswith('*'):
+            _has_star = True
+        else:
+            _names.append(_ps)
+    _ikey = _sn + '___init__'
+    _kwonly_list: list = []
+    if _ikey in gen._func_kwonly:
+        _kwonly_list = list(gen._func_kwonly[_ikey])
+    _dflt: dict = {}
+    if _sn in gen._struct_init_defaults:
+        _dflt = gen._struct_init_defaults[_sn]
+    return _cpython_call_binding_message(
+        gen, _sn + '.__init__', _names, _kwonly_list, _has_star, _has_kwargs,
+        _dflt, True, args, kwargs, 1)
 
 
 def _binding_defaults(gen, fname_raw: str, fd) -> dict:
@@ -19749,6 +20051,35 @@ def _lnc_bool_call(gen, node: gimple_ctypes.CallExpr, arg_pairs: list) -> tuple[
             gen, node.args[0] if node.args else None, _bt0, _bv0)
         return _arm_r
     return None
+
+
+def _lnc_min_max_cstr_arm(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str]:
+    """min/max over two or more string-ish args (char* and/or single-char): a lexicographic fold via mojo_cstr_cmp.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    def _as_cstr(t, v):
+        _v = _as_str(v)  # slot re-boxed by tuple read; re-tag (see numeric fold above)
+        if gimple_ctypes.TypeLattice.is_cstr(t):
+            return _v
+        return gen._call_expr('char *', 'mojo_char_to_str', [('char', _v)])
+    _mm_ap0: list = arg_pairs[0]  # two-step index: `arg_pairs[0][1]` reads the pair as a boxed value compiled (flow_24: `mojo_char_to_str (<garbage>)`)
+    acc = _as_cstr(_as_str(_mm_ap0[0]), _mm_ap0[1])
+    for _ap_i in range(1, len(arg_pairs)):
+        _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
+        cv = _as_cstr(_as_str(_ap[0]), _ap[1])
+        cmp_i = gen._call_expr('int', 'mojo_cstr_cmp', [('char *', _as_str(acc)), ('char *', cv)])
+        cmp64 = gen._cast('int64_t', cmp_i)
+        zero = gen._new_val('int64_t', '(int64_t)0')
+        # cmp64 < 0 means acc sorts strictly before cv (acc is the
+        # lexicographically smaller string); max wants the larger of
+        # the two, so max replaces acc with cv exactly when
+        # cmp64 < 0, min replaces when cmp64 > 0 — equal strings
+        # keep acc either way, matching the numeric fold's identical
+        # "keep acc on tie" behavior above.
+        replace_op = '<' if fname_raw == 'max' else '>'
+        cond = gen._binop('_Bool', f"{cmp64}", f"{replace_op}", zero)
+        acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
+    return 'char *', acc
 
 
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -20447,39 +20778,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # "too many arguments to function 'mojo_max'" -fgimple compile
     # error, not a subtler runtime bug.
     _STRINGY = ('char *', 'char')
-    if os.environ.get('GIR_TRACE_T3') and fname_raw in ('min', 'max'):  # TEMP-TRACE
-        for _t3i in range(len(arg_pairs)):
-            _t3p: list = arg_pairs[_t3i]
-            _t3w('T3 minmax.args ' + fname_raw + ' i=' + str(_t3i) + ' t=' + _as_str(_t3p[0]) + ' v=' + _as_str(_t3p[1])
-                 + ' direct_t=' + _as_str(arg_pairs[_t3i][0]) + ' direct_v=' + _as_str(arg_pairs[_t3i][1]))
     if (fname_raw in ('min', 'max') and len(arg_pairs) >= 2
             and all(t in _STRINGY for t, _ in arg_pairs)
             and any(gimple_ctypes.TypeLattice.is_cstr(t) for t, _ in arg_pairs)):
-        def _as_cstr(t, v):
-            _v = _as_str(v)  # slot re-boxed by tuple read; re-tag (see numeric fold above)
-            if gimple_ctypes.TypeLattice.is_cstr(t):
-                return _v
-            return gen._call_expr('char *', 'mojo_char_to_str', [('char', _v)])
-        _mm_ap0: list = arg_pairs[0]  # two-step index: `arg_pairs[0][1]` reads the pair as a boxed value compiled (flow_24: `mojo_char_to_str (<garbage>)`)
-        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-            _t3w('T3 minmax.str t=' + _as_str(_mm_ap0[0]) + ' v=' + _as_str(_mm_ap0[1]) + ' is_cstr=' + str(gimple_ctypes.TypeLattice.is_cstr(_as_str(_mm_ap0[0]))) + ' n=' + str(len(arg_pairs)))
-        acc = _as_cstr(_as_str(_mm_ap0[0]), _mm_ap0[1])
-        for _ap_i in range(1, len(arg_pairs)):
-            _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
-            cv = _as_cstr(_as_str(_ap[0]), _ap[1])
-            cmp_i = gen._call_expr('int', 'mojo_cstr_cmp', [('char *', _as_str(acc)), ('char *', cv)])
-            cmp64 = gen._cast('int64_t', cmp_i)
-            zero = gen._new_val('int64_t', '(int64_t)0')
-            # cmp64 < 0 means acc sorts strictly before cv (acc is the
-            # lexicographically smaller string); max wants the larger of
-            # the two, so max replaces acc with cv exactly when
-            # cmp64 < 0, min replaces when cmp64 > 0 — equal strings
-            # keep acc either way, matching the numeric fold's identical
-            # "keep acc on tie" behavior above.
-            replace_op = '<' if fname_raw == 'max' else '>'
-            cond = gen._binop('_Bool', f"{cmp64}", f"{replace_op}", zero)
-            acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
-        return 'char *', acc
+        return _lnc_min_max_cstr_arm(gen, fname_raw, arg_pairs)
 
     # min/max over TWO OR MORE LISTS (`min([3, 1], [2, 9])`): Python compares
     # them LEXICOGRAPHICALLY, element by element, and answers the winning
@@ -20497,8 +20799,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             and all(gimple_ctypes.TypeLattice.is_list(t) for t, _ in arg_pairs)):
         _mm_ap0: list = arg_pairs[0]  # two-step index (flow_24: `mojo_list_cmp (, ...)`)
         acc = _as_str(_mm_ap0[1])
-        if os.environ.get('GIR_TRACE_T3'):  # TEMP-TRACE
-            _t3w('T3 minmax.list acc=' + acc + ' n=' + str(len(arg_pairs)))
         for _ap_i in range(1, len(arg_pairs)):
             _ap: list = arg_pairs[_ap_i]  # typed pair: `_ap[1]` on the untyped loop element reads a boxed slot (empty operand, flow_24 `max("abc", "abd")`)
             cv = _as_str(_ap[1])
@@ -20860,6 +21160,71 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
 
 
 
+def _class_attr_rebound(gen, struct_name: str, attr: str) -> bool:
+    """Does this unit assign `<struct_name>.<attr>` after the class statement?"""
+    if gen._class_attr_rebinds is None:
+        found: dict = {}
+        for _n in gimple_exprtypes._walk_ast(gen._stmts or []):
+            if isinstance(_n, (gimple_ctypes.AssignStmt, gimple_ctypes.AugAssignStmt)):
+                _tg = _n.target
+                if (isinstance(_tg, gimple_ctypes.MemberExpr)
+                        and isinstance(_tg.obj, gimple_ctypes.IdentExpr)):
+                    found[_as_str(_tg.obj.name) + '\x1f' + _as_str(_tg.member)] = True
+        gen._class_attr_rebinds = found
+    return struct_name + '\x1f' + attr in gen._class_attr_rebinds
+
+
+def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> None:
+    """Store the declared default of every field of the dataclass `struct_name` that the
+    constructor call did not state (`given`), as the generated `__init__` does.
+
+    `_init_<S>` has stored the numbers, bools and None (`module_gen._dataclass_default_seeds`),
+    and in the defining unit the strings and containers it copies from the class attribute. What
+    is left needs an expression: any other constant, a new container, a string of an imported
+    class."""
+    imported = struct_name in gen._imported_dataclass_defs
+    sdef = _gfs.dataclass_def(gen, struct_name)
+    if sdef is None:
+        return
+    fields = gen.struct_field_types.get(struct_name, {})
+    for row in _gfs.dataclass_defaults(sdef):
+        name = _as_str(row[0])
+        kind = _as_str(row[1])
+        value = row[2]
+        if name in given or name not in fields or kind == 'class':
+            continue
+        ftype = _as_str(fields[name])
+        if not imported and row[3] and class_attr_seeds_default(gen, struct_name, name, kind, value, ftype):
+            continue
+        if kind == 'list':
+            value = gimple_ctypes.ListExpr(elements=[])
+        elif kind == 'dict':
+            value = gimple_ctypes.DictExpr(pairs=[])
+        elif kind == 'set':
+            value = gimple_ctypes.CallExpr(func=gimple_ctypes.IdentExpr(name='set'), args=[], kwargs=[])
+        elif (gex._is_none_literal(value)
+                or _gfs.dataclass_default_text(gen, struct_name, name, value) != ''):
+            continue        # `_init_<S>` stores it (`module_gen._dataclass_default_seeds`)
+        at, av = gen.lower_expr(value)
+        gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
+
+
+def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
+    """Does `_init_<S>` of this unit copy the field's default from its class attribute?"""
+    attrs = gen._class_attrs.get(struct_name) or {}
+    if name not in attrs or _class_attr_rebound(gen, struct_name, name):
+        return False
+    glob = _as_str(attrs[name])
+    if _as_str(gen._global_var_types.get(glob) or '') != ftype:
+        return False
+    if kind != 'value':
+        return glob in (getattr(gen, '_fresh_field_cattrs', None) or {})
+    if isinstance(value, gimple_ctypes.UnaryOp):
+        return _as_str(value.op) == '-' and isinstance(value.operand, gimple_ctypes.IntLiteral)
+    return isinstance(value, (gimple_ctypes.IntLiteral, gimple_ctypes.StringLiteral,
+                              gimple_ctypes.TupleExpr))
+
+
 def _lower_struct_constructor(gen, struct_name: str,
                               args: list, kwargs: list = None) -> tuple[str, str]:
     """
@@ -20961,6 +21326,23 @@ def _lower_struct_constructor(gen, struct_name: str,
                     (getattr(gen, '_method_param_names', None) or {}).get(_iinit))
             gen._emit_call('void', '', init_fname,
                            [(f"{struct_name} *", t)] + _splat_pairs, _arg_nodes)
+            return ctype, t
+    # CPython's binding TypeErrors for an ORDINARY constructor call (no splat:
+    # a splat was judged by the binder above, or is a shape it declines), so
+    # `C(1, 2, 3)` against `__init__(self, a, b)` and `C(1)` against the same
+    # signature raise instead of reaching gcc's arity error or the silent
+    # zero-pad. Judged for a single, unique `__init__` only: an overload set is
+    # resolved by `_resolve_overload` below. The arguments are lowered first,
+    # because Python evaluates them before it binds; the raise longjmps into the
+    # enclosing try frame, and the zero struct returned beside it is never read.
+    if _init_candidates and len(_init_candidates) == 1 and not _has_splat_arg(args):
+        _cmsg = _ctor_binding_message(gen, struct_name, list(args or []), list(kwargs or []))
+        if _cmsg:
+            for _ca in (args or []):
+                gen.lower_expr(_ca)
+            for _ck, _cv in (kwargs or []):
+                gen.lower_expr(_cv)
+            _emit_binding_type_error(gen, _cmsg)
             return ctype, t
     if _init_candidates:
         _chosen = gen._resolve_overload(_init_candidates, args, kwargs)
@@ -21130,6 +21512,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         _sat, _sav = gen.lower_expr((kwargs or [('', '')])[0][1])
         if gimple_ctypes.TypeLattice.is_list(gen._get_actual_type(_sat, _sav)):
             _span_list = _sav
+    _given: list = []       # the fields this call states
     if (not _did_init_call) and (_span_list is None) and (_n_kw > 0 or _n_args > 0):
         # Positional args + keyword args — assign fields by position then by
         # name. Iterate `gen.struct_field_types[struct_name]` (a real dict)
@@ -21160,8 +21543,12 @@ def _lower_struct_constructor(gen, struct_name: str,
         # cross-module collision the capture could not see) keeps the
         # legacy full-layout mapping.
         _nif = getattr(gen, '_struct_noninit_fields', None)
+        _excl = None
         if _nif is not None and struct_name in _nif:
             _excl = _nif[struct_name]
+        elif struct_name in gen._imported_dataclass_defs:
+            _excl = ast_rewriter.dataclass_noninit_names(gen._imported_dataclass_defs[struct_name])
+        if _excl is not None:
             if _excl:
                 _excl_set = set()
                 for _en in _excl:
@@ -21175,6 +21562,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         for i, arg in enumerate(args):
             if i < len(_fnames):
                 _fnm = _fnames[i]
+                _given.append(_fnm)
                 _ft = _sft[_fnm]
                 at, av = gen.lower_expr(arg)
                 gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
@@ -21187,10 +21575,13 @@ def _lower_struct_constructor(gen, struct_name: str,
         for kname, kexpr in (kwargs or []):
             _kn = _as_str(kname)
             if _kn in _sft:
+                _given.append(_kn)
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
+    if not _did_init_call:
+        _store_dataclass_defaults(gen, struct_name, t, _given)
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types

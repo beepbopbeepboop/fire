@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole-closure type solver (mojo/tsolve, bugs/focus/GIR_type_solver.md, section 4).
+"""The whole-closure type solver (mojo/tsolve, doc/TYPE_SOLVER.md, section 4).
 
 Pure unit tests: no backend, no compile. Each `join` row, each `from_annotation`
 row, each `ret_ctype` row is checked; then small programs are summarized and
@@ -49,7 +49,7 @@ def _ret(files, name, mod='main', root='main'):
 
 
 class JoinTable(unittest.TestCase):
-    """bugs/focus/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
+    """doc/TYPE_SOLVER.md 2.1, rules 1-4 of `join`, row by row."""
 
     def test_bot_is_the_identity(self):
         self.assertIs(join(BOT, INT), INT)
@@ -82,7 +82,7 @@ class JoinTable(unittest.TestCase):
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
 
     def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/focus/GIR_type_solver.md 2.1 rule 4, as amended by the
+        # Numeric promotion (doc/TYPE_SOLVER.md 2.1 rule 4, as amended by the
         # S2 shadow measurement): Python promotes int op float to float, and the
         # backend emits `double` for both corpus rows that reach this join
         # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
@@ -128,7 +128,7 @@ class JoinTable(unittest.TestCase):
 
 
 class FromAnnotation(unittest.TestCase):
-    """bugs/focus/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
+    """doc/TYPE_SOLVER.md 2.1, `from_annotation`, row by row."""
 
     CLASSES = {'Tok': 'Tok'}
 
@@ -176,7 +176,7 @@ class FromAnnotation(unittest.TestCase):
 
 
 class LowerRows(unittest.TestCase):
-    """bugs/focus/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
+    """doc/TYPE_SOLVER.md 2.4: `ret_ctype`, row by row."""
 
     class _Gen:
         def _resolve_type(self, name):
@@ -784,7 +784,7 @@ class Repetition(unittest.TestCase):
 
     The summarizer joined the operands of every `*`, so `text * times` with `text` a str from
     the call sites answered `dyn` (`join(str, int)`): the ERASED rows `params/04:repeat_text`
-    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/focus/GIR_type_solver.md)."""
+    and `params/20:describe`/`wrap` in the S2 corpus report (doc/TYPE_SOLVER.md)."""
 
     def test_a_str_variable_times_an_int_is_a_str(self):
         # params/04_default_bool_flags.py `repeat_text`: the str arrives by call site,
@@ -841,7 +841,7 @@ class Repetition(unittest.TestCase):
 
 class IntFloatPromotion(unittest.TestCase):
     """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/focus/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
+    (doc/TYPE_SOLVER.md Status 2026-12-08): the backend emits `double`
     where `join(int, float) = dyn` answered the boxed word (ERASED). Both
     corpus shapes, plus the ternary and annotation-union forms of the same join."""
 
@@ -878,7 +878,7 @@ class DiscardedCalls(unittest.TestCase):
     like `print`) is never evaluated, so the callee's params stayed `bot` and every type derived
     from them collapsed: `print(c.open(42))` left `open`'s param unknown and a field written from
     it stayed `none` where the honest answer is the join with the argument's type (the S2 corpus
-    run, bugs/focus/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
+    run, doc/TYPE_SOLVER.md). Every method term is now the src of a flow, so it is always
     evaluated; the sink variable it joins into is read by nothing."""
 
     _BOX = ('class Box:\n'
@@ -927,7 +927,7 @@ class DiscardedCalls(unittest.TestCase):
 
 
 class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/focus/GIR_type_solver.md 2.3).
+    """A `*`/`**` spread in a call is not an argument of its own (doc/TYPE_SOLVER.md 2.3).
 
     The parser puts a spread in the same `e.args` list as the positional expressions, and the
     summarizer flowed every entry as one argument: the spread got a positional parameter of its
@@ -1385,7 +1385,7 @@ class MethodErasable(unittest.TestCase):
 
 
 class ErasedMethodAdoption(unittest.TestCase):
-    """S3 `erased` for METHODS, across a module boundary (bugs/focus/GIR_type_solver.md).
+    """S3 `erased` for METHODS, across a module boundary (doc/TYPE_SOLVER.md).
 
     `Queue.dequeue` returns a str on one arm and a value from a list the solver cannot
     type on the other: the solver answers `dyn`, the backend measured `char *`. The
@@ -1441,7 +1441,7 @@ class ErasedMethodAdoption(unittest.TestCase):
 
 
 class ErasedGetitemAdoption(unittest.TestCase):
-    """S3 `erased` for `__getitem__` (bugs/focus/GIR_type_solver.md, corpus `classes/25_getitem_method`).
+    """S3 `erased` for `__getitem__` (doc/TYPE_SOLVER.md, corpus `classes/25_getitem_method`).
 
     `Pair.__getitem__` returns a str on one arm and an int on the other: the solver answers
     `dyn`, the backend measured `char *`. The definer returns the tagged word, and the
@@ -1768,7 +1768,7 @@ class ParameterAndLayoutReports(unittest.TestCase):
 
 
 class AdoptParameters(unittest.TestCase):
-    """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
+    """S4: behind FIRE_TSOLVE_PARAMS (default ON since 2026-12-21; `=0` is off) an unannotated parameter the backend boxed to
     the word takes the solver's pointer (`funcs_shared._solver_param_adoption`)."""
 
     class _Sol:
@@ -1792,6 +1792,7 @@ class AdoptParameters(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._local_struct_names = {'Node'}
             self._param_box_names = {}
 
     class _Fn:
@@ -1840,7 +1841,8 @@ class AdoptParameters(unittest.TestCase):
 
     def test_flag_off_is_the_measured_type(self):
         self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
-        self.assertEqual(self._adopt('char *', flag='')[0], 'int64_t')
+        # only an explicit `0` turns it off: an empty value is the default, which is ON
+        self.assertEqual(self._adopt('char *', flag='')[0], 'char *')
 
     def test_only_a_boxed_word_is_refined(self):
         self.assertEqual(self._adopt('char *', measured='MojoList *')[0], 'MojoList *')
@@ -1865,10 +1867,7 @@ class AdoptParameters(unittest.TestCase):
         import gimple_codegen
         import tempfile
         old = os.environ.get('FIRE_TSOLVE_PARAMS')
-        if flag:
-            os.environ['FIRE_TSOLVE_PARAMS'] = '1'
-        else:
-            os.environ.pop('FIRE_TSOLVE_PARAMS', None)
+        os.environ['FIRE_TSOLVE_PARAMS'] = '1' if flag else '0'  # default ON: off is explicit
         try:
             with tempfile.TemporaryDirectory() as d:
                 src = os.path.join(d, 'main.py')
@@ -1941,6 +1940,9 @@ def _with_flag(name, value, fn):
     old = os.environ.get(name)
     if value:
         os.environ[name] = value
+    elif name.startswith('FIRE_TSOLVE_') and name in ('FIRE_TSOLVE_PARAMS', 'FIRE_TSOLVE_FIELDS', 'FIRE_TSOLVE_LOCALS'):
+        # The S4-S6 switches default ON (2026-12-21): "off" is an explicit `0`, not an absent variable.
+        os.environ[name] = '0'
     else:
         os.environ.pop(name, None)
     try:
@@ -1953,7 +1955,7 @@ def _with_flag(name, value, fn):
 
 
 class AdoptFieldsAndLocals(unittest.TestCase):
-    """S5/S6: behind FIRE_TSOLVE_FIELDS=1 / FIRE_TSOLVE_LOCALS=1 (default off) a field or a local
+    """S5/S6: behind FIRE_TSOLVE_FIELDS / FIRE_TSOLVE_LOCALS (default ON since 2026-12-21; `=0` is off) a field or a local
     the backend boxed to the word takes the solver's pointer type
     (`funcs_shared._solver_field_adoption`, `_solver_local_adoption`)."""
 
@@ -1970,6 +1972,17 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             return ['a', 'x', 'y']
         def local_ctype(self, gen, path, name, local):
             return {'x': self.answer, 'y': 'double', 'a': 'MojoList *'}[local]
+        tuple_locals = ()
+        def local_kind(self, path, name, local):
+            return self.kinds.get(local, 'tuple' if local in self.tuple_locals else '')
+        kinds = {}
+
+        class _Cls:
+            def __init__(self, path):
+                self.path = path
+
+        class prog:
+            classes = {}
 
     class _Gen:
         def __init__(self, sol):
@@ -1978,6 +1991,7 @@ class AdoptFieldsAndLocals(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._local_struct_names = {'Node'}
 
     class _Fn:
         name = 'f'
@@ -1998,9 +2012,19 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         return got, gen._tsolve_ledger
 
     def test_field_refined_to_a_pointer_and_logged_once(self):
+        self._Sol.prog.classes = {'Node': self._Sol._Cls('/a.py')}
         got, ledger = self._field('Node *')
         self.assertEqual(got, 'Node *')
         self.assertEqual(ledger, ['adopted-field Node.next solver=Node * measured=int64_t'])
+
+    def test_field_of_a_class_from_another_file_keeps_the_word(self):
+        # `GimpleGen._tsolve: Solution`: another module's class has no qualifier in this unit.
+        Sol = self._Sol
+        Sol.prog.classes = {'Node': Sol._Cls('/a.py'), 'Other': Sol._Cls('/b.py')}
+        self.assertEqual(self._field('Other *')[0], 'int64_t')
+        self.assertEqual(self._field('Node *')[0], 'Node *')
+        self.assertEqual(self._field('MojoList *')[0], 'MojoList *')
+        self.assertEqual(self._field('char *')[0], 'char *')
 
     def test_field_flag_off_or_not_boxed_or_not_a_pointer_keeps_measured(self):
         self.assertEqual(self._field('Node *', flag='0')[0], 'int64_t')
@@ -2015,6 +2039,68 @@ class AdoptFieldsAndLocals(unittest.TestCase):
         # `a` is a parameter (never a local), `y`'s answer is a double (not adopted), `z` is unknown to the solver.
         self.assertEqual(got, {'a': 'int64_t', 'x': 'Node *', 'y': 'int64_t', 'z': 'int64_t'})
         self.assertEqual(ledger, ['adopted-local f:x solver=Node * measured=int64_t'])
+
+    def test_local_bound_to_none_keeps_the_word(self):
+        # `parts, buf, in_str, depth = [], [], None, 0` then `in_str = c` (fire_compiler's
+        # `_split_on_separators`): declared `char *` the None store casts the tagged box word to a
+        # non-null pointer, `if in_str:` is true from the first character and the compiled parser
+        # never split `a; b` again. Neither the tuple form nor the plain `x = None` form is adopted.
+        from mojo.middle import funcs_shared
+        from mojo.middle.module_parse import parse_module_source
+        fn = parse_module_source(
+            'def f(s):\n    parts, in_str, depth = [], None, 0\n    y = None\n    z = 1\n', 'x.py')[0]
+
+        class _S(self._Sol):
+            def local_names(self, path, name):
+                return ['in_str', 'y', 'z']
+            def local_ctype(self, gen, path, name, local):
+                return 'char *'
+            def param_names(self, path, name):
+                return ['s']
+
+        gen = self._Gen(_S('char *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(
+                             gen, fn, {'in_str': 'int64_t', 'y': 'int64_t', 'z': 'int64_t'}))
+        self.assertEqual(got, {'in_str': 'int64_t', 'y': 'int64_t', 'z': 'char *'})
+
+    def test_foreign_class_pointer_local_keeps_the_word(self):
+        # `sol = gen._tsolve` adopted `Solution *` in a unit that does not own `Solution`: every method
+        # call was lowered to the bare `Solution_knows` (a stub). Only a class defined in this unit is adopted.
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol('Foreign *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got['x'], 'int64_t')
+        gen = self._Gen(self._Sol('MojoList *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got['x'], 'MojoList *')
+
+    def test_container_kind_local_keeps_the_word(self):
+        from mojo.middle import funcs_shared
+        for kind in ('list', 'dict', 'set', 'tuple'):
+            gen = self._Gen(self._Sol('Node *'))
+            gen._tsolve.kinds = {'x': kind}
+            got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                             lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+            self.assertEqual(got['x'], 'int64_t', kind)
+        gen = self._Gen(self._Sol('Node *'))
+        gen._tsolve.kinds = {'x': 'struct'}
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got['x'], 'Node *')
+
+    def test_tuple_kind_local_keeps_the_word(self):
+        # A runtime tuple lowers to `MojoList *`, but declaring the local that pointer changes its
+        # subscript readers (`_lambda_param_names:_lp`, a `(pname, default)` pair): not adopted.
+        gen = self._Gen(self._Sol('Node *'))
+        gen._tsolve.tuple_locals = ('x',)
+        from mojo.middle import funcs_shared
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, {'a': 'int64_t', 'x': 'int64_t'}))
+        self.assertEqual(got, {'a': 'int64_t', 'x': 'int64_t'})
+        self.assertEqual(gen._tsolve_ledger, [])
 
     def test_local_keeps_a_concrete_backend_type_and_flag_off(self):
         got, _ = self._locals({'x': 'char *'})
@@ -2106,7 +2192,7 @@ class AdoptFieldsAndLocals(unittest.TestCase):
 
 
 class AdoptCrossModule(unittest.TestCase):
-    """S4/S5/S6 across a module boundary (bugs/focus/GIR_type_solver.md, Status
+    """S4/S5/S6 across a module boundary (doc/TYPE_SOLVER.md, Status
     2026-12-12 items (2)/(3): the importer side of another module's METHOD was
     not wired, and S5's fields were read by every importer's layout with only a
     single-file corpus to see them).
@@ -2311,7 +2397,7 @@ class AdoptCrossModule(unittest.TestCase):
 
 
 class AdoptLoopLocals(unittest.TestCase):
-    """S6 loop targets (bugs/focus/GIR_type_solver.md, Status 2026-12-14): a `for`
+    """S6 loop targets (doc/TYPE_SOLVER.md, Status 2026-12-14): a `for`
     target is not in the inferred-locals dict `_solver_local_adoption`
     post-processes, so its declaration came from the loop emitter's element
     type — `int64_t` whenever nothing recorded the iterable's element type
@@ -2334,6 +2420,12 @@ class AdoptLoopLocals(unittest.TestCase):
         def local_ctype(self, gen, path, name, local):
             return 'char *' if local == 'k' else ''
 
+        tuple_locals = ()
+
+        def local_kind(self, path, name, local):
+            return self.kinds.get(local, 'tuple' if local in self.tuple_locals else '')
+        kinds = {}
+
         def path_of(self, name):
             return ''
 
@@ -2344,6 +2436,7 @@ class AdoptLoopLocals(unittest.TestCase):
             self._current_struct_name = ''
             self._tsolve_logged = {}
             self._tsolve_ledger = []
+            self._local_struct_names = {'Node'}
 
     class _Fn:
         name = 'show'
@@ -2363,6 +2456,16 @@ class AdoptLoopLocals(unittest.TestCase):
         self.assertEqual(ledger, ['adopted-loop show:k solver=char * measured=int64_t'])
         got, ledger = self._loop()
         self.assertEqual(got, 'char *')
+
+    def test_tuple_kind_loop_target_keeps_the_word(self):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(['table']))
+        gen._tsolve.tuple_locals = ('k',)
+        gen._current_func_node = self._Fn
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_loop_target_ctype(gen, 'k'))
+        self.assertEqual(got, '')
+        self.assertEqual(gen._tsolve_ledger, [])
 
     def test_flag_off_a_parameter_and_other_parameters_keep_the_word(self):
         self.assertEqual(self._loop(flag='')[0], '')
@@ -2439,6 +2542,37 @@ class AdoptLoopLocals(unittest.TestCase):
             got = subprocess.run([exe], capture_output=True, text=True)
         self.assertEqual(got.returncode, 0)
         self.assertEqual(got.stdout, expected.stdout)
+
+
+def _exact(files, root='main'):
+    from mojo.tsolve.exact import solve_exact
+    return solve_exact('/t/' + root + '.py', _parse(files[root]), _Files(files))
+
+
+class ExactNumbers(unittest.TestCase):
+    """`mojo/tsolve/exact.py`: a slot is `float` only when every value it can hold is one."""
+
+    BOX = ('class Box:\n    def __init__(self, w):\n        self.w = w\n'
+           '    def get(self):\n        return self.w\n')
+
+    def _fields(self, main):
+        solved = _exact({'main': 'from box import Box\n' + main, 'box': self.BOX})
+        return solved.field_kinds([c for c in solved.class_list if c.name == 'Box'][0])
+
+    def test_a_float_from_another_file(self):
+        self.assertEqual(self._fields('Box(1.5).get()\n'), {'w': 'float'})
+
+    def test_an_int_beside_it_is_not_a_float(self):
+        self.assertEqual(self._fields('Box(1.5)\nBox(3)\n'), {'w': 'num'})
+
+    def test_a_store_through_an_unknown_receiver_counts(self):
+        self.assertNotEqual(
+            self._fields('def f(b):\n    b.w = "s"\nBox(1.5)\n').get('w'), 'float')
+
+    def test_a_class_that_escapes_is_open(self):
+        self.assertNotEqual(
+            self._fields('def f(k, v):\n    return k(v)\nBox(1.5)\nf(Box, "s")\n').get('w'),
+            'float')
 
 
 if __name__ == '__main__':

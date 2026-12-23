@@ -1,4 +1,4 @@
-"""The constraint IR of the whole-closure type solver (bugs/focus/GIR_type_solver.md, 2.2).
+"""The constraint IR of the whole-closure type solver (doc/TYPE_SOLVER.md, 2.2).
 
 A function body is summarized as FLOWS, `term -> var`: the value of the term may
 reach the variable. Flows are flow-insensitive; statement order is ignored. The
@@ -155,6 +155,17 @@ class Program:
         self.loose: dict[str, int] = {}          # field name -> TVar, for a field no class declares (4.2f)
         self.kind_pinned: dict = {}    # TVar -> container kind of a bare annotation (4.2g)
         self.discarded: int = -1       # TVar every method term's result joins into (-1 until first use)
+        # An EXACT solve (`solve_closure(exact=True)`) also records what it did NOT see
+        # flow, so its reader can tell "every value of this slot is a float" from "every
+        # value the summary models is" (`exact.py` closes those holes).
+        self.exact: bool = False
+        self.walked: dict = {}         # id(node) -> node: each statement and call summarized
+                                       # (the node is kept so that no later one reuses its id)
+        self.unread_text = False       # an f-string field did not parse: a call may hide in it
+        self.value_fns: dict = {}      # FuncKey -> True: a function read as a VALUE
+        self.value_classes: dict = {}  # class name -> True: a class read as a VALUE
+        self.value_members: dict = {}  # name -> True: `x.name` read, not called
+        self.any_class_called = False  # `cls(...)`, `type(x)(...)`: an unnamed class is constructed
 
     def new_var(self, name: str) -> int:
         self.vars.append(sty.BOT)

@@ -2807,7 +2807,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/focus/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (doc/TYPE_SOLVER.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
@@ -2843,7 +2843,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/focus/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (doc/TYPE_SOLVER.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
@@ -2853,7 +2853,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
 
 
 def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
-    """S3 `erased` (bugs/focus/GIR_type_solver.md): the solver's answer for this unannotated
+    """S3 `erased` (doc/TYPE_SOLVER.md): the solver's answer for this unannotated
     free function in the module being compiled is `dyn` (the honest join of unlike
     kinds, which lowers to the boxed word), and the backend measured a pointer or a
     `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
@@ -2941,7 +2941,7 @@ _ERASABLE_DUNDERS = frozenset({'__getitem__'})
 
 
 def method_erasable(name) -> bool:
-    """Can a method of this name return the erased tagged word (S3, bugs/focus/GIR_type_solver.md)?
+    """Can a method of this name return the erased tagged word (S3, doc/TYPE_SOLVER.md)?
 
     A named method is erasable: `_lower_method_call` tags its result at the call site. A
     protocol dunder is erasable only when its operator lowering tags the result as well
@@ -2973,19 +2973,10 @@ def method_definer_ret(gen, struct_name: str, node, path=None) -> tuple[str | No
     _mdr_fd: FunctionDef = _as_funcdef_node(node)
     _mdr_name: str = _as_str(_mdr_fd.name)
     key = f"{_as_str(struct_name)}.{_mdr_name}"
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 definer_ret.entry ' + 'key=' + key + ' sol_on=' + str(sol_on) + ' where_len=' + str(len(_as_str(where))) + ' name_len=' + str(len(_mdr_name)) + '\n')  # TEMP-TRACE
     if not sol_on or not where or not sol.knows(os.path.abspath(where), key):
-        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                _tf.write('T2 definer_ret.out ' + 'key=' + key + ' knows=0 (sol_on=' + str(sol_on) + ')' + '\n')  # TEMP-TRACE
         return None, None
     body = _mdr_fd.body if method_erasable(_mdr_name) else None
     _mdr_res = _solver_adoption(gen, key, method_measured_ret(gen, _mdr_fd), body=body, path=path)
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 definer_ret.res ' + 'key=' + key + ' ctype=' + str(_mdr_res[0]) + ' why=' + str(_mdr_res[1]) + ' body_given=' + str(body is not None) + '\n')  # TEMP-TRACE
     return _mdr_res
 
 
@@ -3044,9 +3035,6 @@ def _solver_adoption(gen, solver_name: str, measured: str, body=None,
     if not sol_on or not where:
         return measured, None
     apath = os.path.abspath(where)
-    if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-        with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-            _tf.write('T2 adopt ' + 'name=' + solver_name + ' measured=' + measured + ' knows=' + str(sol.knows(apath, solver_name)) + ' annotated=' + str(sol.is_annotated(apath, solver_name)) + ' body_given=' + str(body is not None) + ' boxable=' + str(_is_boxable_ctype(measured)) + ' erased_word=' + str(_solver_erased_word(gen, solver_name, measured, path=path)) + ' ret_kind=' + str(sol._ret_kind_or_empty(apath, solver_name)) + ' solver_ctype=' + str(sol.ret_ctype(gen, apath, solver_name)) + ' why_none=' + str(sol.why_none(apath, solver_name)) + '\n')  # TEMP-TRACE
     if not sol.knows(apath, solver_name) or sol.is_annotated(apath, solver_name):
         return measured, None
     if body is not None and _solver_erased_word(gen, solver_name, measured, path=path):
@@ -6127,6 +6115,13 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     _imp_path0, _imp_src0, _imp_mod0 = gen._parsed_import(module)
     if _imp_src0 and gimple_ctypes.source_declares(_imp_src0, ['struct'], nm, '['):
         return False
+    _py_home = (_imp_path0 or '').endswith('.py')
+    if _py_home and getattr(sdef, 'bases', None):
+        # A subclass of a class of the same file: its definer copies the base's methods into
+        # it (`helper_Sub_get`, `helper_Sub___init__`) and calls those. Without the same merge
+        # here `Sub(1.5)` ran no `__init__` at all.
+        gimple_codegen._merge_struct_inheritance(
+            [_hs for _hs in (_imp_mod0 or []) if isinstance(_hs, gimple_ctypes.StructDef)])
     # Fixed-size-array fields (`var x: [ElemType; N]`, BUG-2026-008's own
     # shape) need the SAME "ElemCtype[N]" marker string the own-module
     # struct-field-registration path produces (see gen_module's
@@ -6168,6 +6163,23 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # is stated that way the layout is complete here; otherwise it stays as it was, no
         # fields, and the class's layout is the definer's alone (see `py_class_init_fields`).
         _decl_fields = py_class_init_fields(sdef) or []
+    if _py_home and ast_rewriter._struct_is_dataclass(sdef):
+        gen._imported_dataclass_defs[local] = sdef
+        for _dd in dataclass_defaults(sdef):
+            if _dd[1] == 'class':
+                # Its definer's allocator copies the value from the class attribute.
+                gen._opaque_imported_classes.add(local)
+        # `y: float = 2.5` in the class body is a field of the definer's struct as well.
+        _decl_fields = []
+        for _f0 in sdef.fields:
+            if isinstance(_f0, gimple_ctypes.VarDecl):
+                _decl_fields.append(_f0)
+            elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann
+                    and isinstance(_f0.target, gimple_ctypes.IdentExpr)):
+                _decl_fields.append(VarDecl(name=_as_str(_f0.target.name), type_ann=_f0.type_ann,
+                                            value=_f0.value))
+    if _py_home and not py_layout_is_stated(sdef, [_as_str(_df.name) for _df in _decl_fields]):
+        gen._opaque_imported_classes.add(local)
     for f in _decl_fields:
         # NOT `isinstance(f.type_ann, str)`: VarDecl.type_ann is hardcoded
         # ambiguous `int64_t` in struct_field_types (struct_boxed_fields
@@ -6550,6 +6562,10 @@ def _register_imported_structs(gen, stmts: list) -> None:
         return None
 
     _locally_constructed: dict = {}
+    # The classes of a Python module this file constructs or derives from. Their layout and
+    # methods are needed whatever is done with them: `Box(1.5)` with only `b.w` read after it
+    # lowered to its bare argument, and a subclass's `__init__` is the imported one.
+    _py_classes: set = set()
     for _node in gimple_exprtypes._walk_ast(stmts):
         _ctor_name = None
         _target_name = None
@@ -6561,6 +6577,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
                 and _as_str(_node.func.name)[:1].isupper()
                 and (gen._parsed_import(_imported_name_to_module[_as_str(_node.func.name)])[0] or '').endswith('.py')):
             _locally_constructed.setdefault(_as_str(_node.func.name), set())
+            _py_classes.add(_as_str(_node.func.name))
         if isinstance(_node, gimple_ctypes.AssignStmt) and isinstance(_node.target, gimple_ctypes.IdentExpr):
             _target_name = _node.target.name
             _val = _node.value
@@ -6598,6 +6615,14 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _used_as_element = False
             if local in src and 'LinkedList' in src and re.search(r'\b' + re.escape(local) + r'\b', src):
                 _used_as_element = True
+            if local in _py_classes and not gen.link_imports:
+                # (A link-mode unit already holds every class of the closure, under the name the
+                # collision pass gave it: a second, bare `K` would replace another module's.)
+                try:
+                    gen._materialize_imported_struct(st.module, nm, local)
+                except Exception:
+                    pass
+                continue
             if local not in param_type_names and nm not in _locally_constructed and not _used_as_element:
                 continue
             sdef = gen._find_imported_struct(st.module, nm)
@@ -7239,11 +7264,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
-            # Special case for _ParamFlow.use_ok: the second parameter (fd) has
-            # annotation N.FunctionDef which should resolve to FunctionDef *,
-            # but the type resolution in temp_gen context may fail. Override here.
-            if node.name == 'use_ok':
-                ctype = 'FunctionDef *'
             _var_put(gen, bare, ctype)
             if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype
@@ -7345,13 +7365,10 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
         ret_type = method_measured_ret(gen, node)
-        # S3 (bugs/focus/GIR_type_solver.md): the same adoption a free function gets,
+        # S3 (doc/TYPE_SOLVER.md): the same adoption a free function gets,
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).
-        if os.environ.get('GIR_TRACE_T2'):  # TEMP-TRACE
-            with open(os.environ.get('GIR_TRACE_OUT', '/dev/stderr'), 'a') as _tf:  # TEMP-TRACE
-                _tf.write('T2 gsm.gate ' + 'struct=' + _as_str(struct_name) + ' name=' + _as_str(node.name) + ' oid_len=' + str(len(_as_str(overload_id))) + ' measured=' + str(ret_type) + '\n')  # TEMP-TRACE
         if len(_as_str(overload_id)) == 0:
             _mkey_s = f"{_as_str(struct_name)}.{_as_str(node.name)}"
             ret_type = _adopt_solver_refinement(
