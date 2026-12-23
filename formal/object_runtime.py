@@ -9,6 +9,8 @@ block on the heap:
                      …587   the end of an iterator
                      …586   an element a generator expression leaves out
                      …585   NotImplemented
+                     …584   a guarded block ended with `break`
+                     …583   and one with `continue`
         -1688849860263936+p the object at p
 
 An object is a block of 64-bit words whose first word is its kind:
@@ -25,6 +27,7 @@ An object is a block of 64-bit words whose first word is its kind:
     15 property, 16 staticmethod, 17 classmethod     the function
     18 super             class, receiver
     20 slice             start, stop, step
+    21 traceback         nothing: only that there is one
     30 dict              entries in use, entries made, their capacity, address
                          of the entries (hash, key, value), address of the
                          places by hash, places used
@@ -47,6 +50,7 @@ The text is source in the dialect both backends compile, so it exists once and
 neither backend knows about it. `P_` stands for `PREFIX`, and the words in
 capitals for the numbers in `_WORDS`."""
 
+import builtins
 import re
 
 import fire_compiler as F
@@ -57,7 +61,8 @@ from formal import number_words as NW
 PREFIX = M.OBJECT_PREFIX
 
 NONE, FALSE, TRUE = (NW.small_word(v) for v in (None, False, True))
-UNBOUND, STOP, SKIP, NOT_IMPLEMENTED = (NONE + n for n in (4, 5, 6, 7))
+UNBOUND, STOP, SKIP, NOT_IMPLEMENTED, BREAK, CONTINUE = (
+    NONE + n for n in range(4, 10))
 TEXT = -1829587348619264
 OBJECT = -1688849860263936
 _OBJECT_END = -1548112371908608
@@ -67,11 +72,12 @@ ZERO, SMALLEST, LARGEST = (NW.small_word(0) + n for n in (
 
 LIST, TUPLE, INSTANCE, CLASS, FUNCTION, METHOD, BUILTIN, TYPE, RANGE, ITER, \
     PROPERTY, STATIC, CLASSMETHOD, SUPER = range(5, 19)
-SLICE = 20
+SLICE, TRACEBACK = 20, 21
 DICT, SET, FROZENSET, KEYS, VALUES, ITEMS = 30, 31, 34, 36, 37, 38
 _WORDS = {
     "NONE": NONE, "FALSE": FALSE, "TRUE": TRUE, "UNBOUND": UNBOUND,
-    "STOP": STOP, "SKIP": SKIP, "NOT_IMPLEMENTED": NOT_IMPLEMENTED, "TEXT": TEXT, "OBJECT": OBJECT,
+    "STOP": STOP, "SKIP": SKIP, "BREAK": BREAK, "CONTINUE": CONTINUE,
+    "NOT_IMPLEMENTED": NOT_IMPLEMENTED, "TEXT": TEXT, "OBJECT": OBJECT,
     "OBJECT_END": _OBJECT_END, "ZERO": ZERO, "SMALLEST": SMALLEST,
     "LARGEST": LARGEST,
     # In 64-bit words, for `P_get`: the object at p is `OBJECT` + p.
@@ -82,7 +88,8 @@ TYPE_NAMES = {0: "NoneType", 1: "bool", 2: "int", 3: "float", 4: "str",
               LIST: "list", TUPLE: "tuple", CLASS: "type",
               FUNCTION: "function", METHOD: "method",
               BUILTIN: "builtin_function_or_method", TYPE: "type",
-              RANGE: "range", 19: "NotImplementedType", SLICE: "slice", DICT: "dict", SET: "set", 32: "bytes",
+              RANGE: "range", 19: "NotImplementedType", SLICE: "slice",
+              TRACEBACK: "traceback", DICT: "dict", SET: "set", 32: "bytes",
               33: "object", FROZENSET: "frozenset", 35: "complex",
               KEYS: "dict_keys", VALUES: "dict_values", ITEMS: "dict_items"}
 
@@ -128,9 +135,17 @@ def P_die(why: String) -> Int:
 
 def P_raise(name: Int, why: Int) -> Int:
     if P_byte(why, 0) == 0:
+        return P_throw_with(name, UNBOUND, why)
+    return P_throw_with(name, P_lit(why), why)
+
+def P_die_of(name: Int, why: Int) -> Int:
+    if P_byte(why, 0) == 0:
         P_die(name)
     P_die(P_cat(P_cat(name, _fire_num_word(": ")), why))
     return NONE
+
+def P_inexact(name: String, why: Int) -> Int:
+    return P_throw_with(_fire_num_word(name), SKIP, why)
 
 def P_length(s: Int) -> Int:
     return external_call["strlen", Int](s)
@@ -448,6 +463,8 @@ def P_reversed(v: Int) -> Int:
         k = 5
     if P_find_special(v, 71) != UNBOUND:
         return P_by(v, 71, 0, 0, 0)
+    if P_find_special(v, 60) != UNBOUND and P_find_special(v, 58) != UNBOUND:
+        P_die("reversed() of an object by its __getitem__ is not lowered on this path")
     if k != 5 and k != 6:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not reversible"), UNBOUND, _fire_num_word(""))
     return P_iterator(4, v, P_get(v, 1) - 1, 0, 0)
@@ -491,6 +508,8 @@ def P_call_one(f: Int, a: Int) -> Int:
     return P_call(f, 1, P_store(P_block(1), 0, a), 0)
 
 def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
+    if which < 0 or which >= 20:
+        return P_next_by(it, which, a, b)
     if which >= 10:
         return P_hashed_next(it, which, a, b)
     f: Int = P_get(it, 4)
@@ -541,7 +560,9 @@ def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
     return STOP
 
 def P_next_value(it: Int, fallback: Int) -> Int:
-    if P_kind(it) != 14:
+    if P_kind(it) == 7 and fallback == UNBOUND and P_find_special(it, 65) != UNBOUND:
+        return P_by(it, 65, 0, 0, 0)
+    if P_kind(it) != 14 and P_find_special(it, 65) == UNBOUND:
         return P_wrong(_fire_num_word("'"), it, _fire_num_word("' object is not an iterator"), UNBOUND, _fire_num_word(""))
     e: Int = P_next(it)
     if e != STOP:
@@ -1389,7 +1410,7 @@ def P_show(v: Int, depth: Int) -> Int:
     b: Int = P_builder()
     if k == 8 or k == 12:
         P_puts(b, _fire_num_word("<class '"))
-        if k == 8:
+        if k == 8 and not P_is_builtin_class(v):
             P_puts(b, _fire_num_word("__main__."))
         P_puts(b, P_name_of(v))
         P_puts(b, _fire_num_word("'>"))
@@ -1522,9 +1543,12 @@ def P_callable(v: Int) -> Bool:
     return k >= 8 and k <= 12
 
 def P_class(name: String, base: Int) -> Int:
+    return P_class_named(_fire_num_word(name), base)
+
+def P_class_named(name: Int, base: Int) -> Int:
     slots: Int = P_slots()
     c: Int = P_new(8, slots + 2)
-    P_set(c, 1, _fire_num_word(name))
+    P_set(c, 1, name)
     P_set(c, 2, base)
     i: Int = 0
     while i < slots:
@@ -1631,6 +1655,12 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
             if P_kind(P_get(o, 2)) == 8:
                 return P_bind(v, 0, P_get(o, 2))
             return P_bind(v, P_get(o, 2), P_get(P_get(o, 2), 1))
+    if k == 7:
+        v = P_error_attribute(o, name)
+        if v != UNBOUND:
+            return v
+    if slot < 6:
+        P_die("a method every object has is not lowered on this path as a value")
     if missing != UNBOUND:
         return missing
     t: Int = P_builder()
@@ -1674,6 +1704,11 @@ def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
 def P_given(v: Int, name: String) -> Int:
     if v == UNBOUND:
         P_raise(_fire_num_word("NameError"), P_cat(P_cat(_fire_num_word("name '"), _fire_num_word(name)), _fire_num_word("' is not defined")))
+    return v
+
+def P_given_free(v: Int, name: String) -> Int:
+    if v == UNBOUND:
+        P_raise(_fire_num_word("NameError"), P_cat(P_cat(_fire_num_word("cannot access free variable '"), _fire_num_word(name)), _fire_num_word("' where it is not associated with a value in enclosing scope")))
     return v
 
 def P_given_local(v: Int, name: String) -> Int:
@@ -1767,10 +1802,12 @@ def P_call(f: Int, n: Int, args: Int, names: Int) -> Int:
     o: Int = P_instance(f)
     P_store(more, 0, o)
     init: Int = P_find_in_class(f, 5)
+    made: Bool = P_begin_error(o, n, more + 8, names, init)
     if init != UNBOUND:
-        if P_call(init, n + 1, more, names) != NONE:
-            P_error("TypeError", "__init__() should return None")
-    elif m > 0:
+        r: Int = P_call(init, n + 1, more, names)
+        if r != NONE:
+            P_wrong(_fire_num_word("__init__() should return None, not '"), r, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
+    elif not made and m > 0:
         P_call_error(P_get(f, 1), "() takes no arguments", _fire_num_word(""))
     return o
 
@@ -1782,6 +1819,10 @@ def P_call_attribute(o: Int, slot: Int, name: String, n: Int, args: Int, names: 
         if f != UNBOUND and P_kind(f) == 9:
             P_store(args, 0, o)
             return P_enter(P_get(f, 1), f, n + 1, args, names)
+    if slot < 6:
+        f = P_error_method(o, slot, n, args, names)
+        if f != UNBOUND:
+            return f
     if slot == 5 and k == 18 and n == 0 and names == 0 and P_find_in_class(P_get(P_get(o, 1), 2), 5) == UNBOUND:
         return NONE
     return P_call(P_attribute(o, slot, name, UNBOUND), n, args + 8, names)
@@ -1792,8 +1833,12 @@ def P_show_instance(o: Int, plain: Int) -> Int:
         f = P_find_in_class(P_get(o, 1), 4)
         if f != UNBOUND:
             return P_text_result(P_call_one(f, o), _fire_num_word("__str__"))
+        if P_is_exception(o):
+            return P_error_text(o)
     f = P_find_in_class(P_get(o, 1), 3)
     if f == UNBOUND:
+        if P_is_exception(o):
+            return P_error_repr(o)
         t: Int = P_bytes(P_length(P_type_name(o)) + 64)
         external_call["sprintf", Int32](t, "<__main__.%s object at 0x%llx>", P_type_name(o), o - OBJECT)
         return t
@@ -3613,12 +3658,12 @@ def P_hash_sought(e: Int) -> Int:
 
 def P_set_remove(s: Int, e: Int) -> Int:
     if not P_set_drop(s, e, P_hash_sought(e)):
-        P_raise(_fire_num_word("KeyError"), P_show(e, 0))
+        P_no_key(e)
     return NONE
 
 def P_set_pop(s: Int) -> Int:
     if P_get(s, 1) == 0:
-        P_error("KeyError", "'pop from an empty set'")
+        P_no_key(P_say("pop from an empty set"))
     t: Int = P_get(s, 3)
     mask: Int = P_get(s, 2)
     i: Int = P_get(s, 5) & mask
@@ -3823,7 +3868,7 @@ def P_dict_drop(d: Int, i: Int) -> Int:
     return v
 
 def P_no_key(key: Int) -> Int:
-    return P_raise(_fire_num_word("KeyError"), P_show(key, 0))
+    return P_throw_with(_fire_num_word("KeyError"), key, P_show(key, 0))
 
 def P_dict_get(d: Int, key: Int, missing: Int) -> Int:
     return P_dict_seek(d, key, missing)
@@ -3839,7 +3884,7 @@ def P_dict_pop(d: Int, key: Int, missing: Int) -> Int:
 def P_dict_popitem(d: Int) -> Int:
     n: Int = P_get(d, 2) - 1
     if n < 0:
-        P_error("KeyError", "'popitem(): dictionary is empty'")
+        P_no_key(P_say("popitem(): dictionary is empty"))
     pair: Int = P_dict_entry(d, n, 38)
     P_dict_drop(d, n)
     return pair
@@ -4198,7 +4243,7 @@ SPECIAL = {
         "lt", "le", "gt", "ge", "eq", "ne", "neg", "pos", "invert", "abs",
         "len", "bool", "getitem", "setitem", "delitem", "contains", "iter",
         "next", "call", "hash", "int", "float", "round", "reversed",
-        "format"))}}
+        "format", "enter", "exit"))}}
 
 # What an operation does with an instance of a class that has methods for it.
 # `P_special_slot`, where a class keeps method number k, is the program's.
@@ -4321,13 +4366,295 @@ def P_special_iter(v: Int) -> Int:
     it: Int = P_by(v, 64, 0, 0, 0)
     if it == UNBOUND:
         if P_find_special(v, 60) != UNBOUND:
-            P_die("a loop over an object by its __getitem__ is not lowered on this path")
+            return P_iterator(20, v, 0, 0, 0)
         return it
-    if P_kind(it) != 14:
-        if P_find_special(it, 65) != UNBOUND:
-            P_die("an iterator with a __next__ of its own is not lowered on this path")
+    if P_kind(it) != 14 and P_find_special(it, 65) == UNBOUND:
         P_wrong(_fire_num_word("iter() returned non-iterator of type '"), it, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     return it
+'''
+
+
+# The classes of exceptions the program does not make itself: `\\nclass base`.
+_EXCEPTION_BASES = {
+    c.__name__: c.__base__.__name__ for c in vars(builtins).values()
+    if isinstance(c, type) and issubclass(c, BaseException)
+    and not issubclass(c, BaseExceptionGroup)}
+EXCEPTIONS = frozenset(_EXCEPTION_BASES)
+
+# Exceptions as objects, for a program that raises, handles or names one.
+#
+# `P_state()` is the program's: a block of the handler an exception goes to,
+# the last exception thrown, the classes made so far, the root of them, and
+# the first handler ever made. A handler is the one around it, the one made
+# inside it before, and where to go on (`_setjmp`). A guarded block is a
+# function of the program, so that nothing the machine keeps in registers for
+# the function around it is lost on the way: `P_guarded` answers what the block
+# did, `UNBOUND` for an exception.
+_THROWN = r'''
+def P_guarded(id: Int, cells: Int) -> Int:
+    h: Int = P_new_handler(P_load(P_state(), 0))
+    if external_call["_setjmp", Int32](h + 16) != 0:
+        return UNBOUND
+    r: Int = P_run_block(id, cells)
+    P_store(P_state(), 0, P_load(P_load(P_state(), 0), 0))
+    return r
+
+def P_new_state() -> Int:
+    s: Int = P_block(5)
+    i: Int = 0
+    while i < 5:
+        P_store(s, i, 0)
+        i = i + 1
+    return s
+
+def P_new_handler(top: Int) -> Int:
+    held: Int = P_state()
+    at: Int = 4
+    if top != 0:
+        held = top
+        at = 1
+    h: Int = P_load(held, at)
+    if h == 0:
+        h = P_block(64)
+        P_store(h, 1, 0)
+        P_store(held, at, h)
+    P_store(h, 0, top)
+    P_store(P_state(), 0, h)
+    return h
+
+def P_run_block(id: Int, cells: Int) -> Int:
+    if id == -1:
+        return P_by(cells, 65, 0, 0, 0)
+    if id == -2:
+        return P_by(P_get(cells, 2), 60, 1, P_int(P_get(cells, 3)), 0)
+    return P_enter_block(id, cells)
+
+def P_next_by(it: Int, which: Int, a: Int, b: Int) -> Int:
+    if which == 20 and b < 0:
+        return STOP
+    if which == 20:
+        which = -2
+    else:
+        which = -1
+    r: Int = P_guarded(which, it)
+    if r != UNBOUND:
+        if which == -2:
+            P_set(it, 3, b + 1)
+        return r
+    e: Int = P_thrown()
+    if P_is_a(e, "StopIteration") or which == -2 and P_is_a(e, "IndexError"):
+        if which == -2:
+            P_set(it, 3, -1)
+        return STOP
+    return P_throw(e)
+
+def P_thrown() -> Int:
+    return P_load(P_state(), 1)
+
+def P_throw(e: Int) -> Int:
+    s: Int = P_state()
+    h: Int = P_load(s, 0)
+    if h == 0:
+        return P_uncaught(e)
+    P_store(s, 1, e)
+    P_store(s, 0, P_load(h, 0))
+    external_call["_longjmp", Int](h + 16, 1)
+    return NONE
+
+def P_throw_with(name: Int, word: Int, shown: Int) -> Int:
+    o: Int = P_instance(P_exception_class(name))
+    if word == UNBOUND:
+        P_set(o, 6, P_seq(6, 1))
+    elif word == SKIP:
+        P_set(o, 2, shown)
+        P_set(o, 6, P_seq(6, 1))
+    else:
+        P_set(o, 6, P_push(P_seq(6, 1), word))
+    return P_throw(o)
+
+def P_raise_value(w: Int) -> Int:
+    if P_kind(w) == 8 and P_is_exception_class(w):
+        w = P_call(w, 0, P_block(1), 0)
+    if not P_is_exception(w):
+        P_error("TypeError", "exceptions must derive from BaseException")
+    return P_throw(w)
+
+def P_exception_class(name: Int) -> Int:
+    s: Int = P_state()
+    at: Int = P_load(s, 2)
+    while at != 0:
+        if P_same_text(P_get(P_load(at, 0), 1), name):
+            return P_load(at, 0)
+        at = P_load(at, 1)
+    row: Int = external_call["strstr", Int]({BASES}, P_cat(P_cat(_fire_num_word("\n"), name), _fire_num_word(" ")))
+    base: Int = 0
+    if row == 0:
+        P_die("an exception class that is not known on this path")
+    row = row + P_length(name) + 2
+    n: Int = external_call["strcspn", Int](row, "\n")
+    if n > 0:
+        base = P_exception_class(P_part(row, 0, n))
+    c: Int = P_class_named(name, base)
+    if base == 0:
+        P_store(s, 3, c)
+    at = P_store(P_block(2), 0, c)
+    P_store(at, 1, P_load(s, 2))
+    P_store(s, 2, at)
+    return c
+
+def P_is_builtin_class(c: Int) -> Bool:
+    at: Int = P_load(P_state(), 2)
+    while at != 0:
+        if P_load(at, 0) == c:
+            return True
+        at = P_load(at, 1)
+    return False
+
+def P_is_exception_class(c: Int) -> Bool:
+    while P_get(c, 2) != 0:
+        c = P_get(c, 2)
+    return c == P_load(P_state(), 3)
+
+def P_is_exception(o: Int) -> Bool:
+    return P_kind(o) == 7 and P_is_exception_class(P_get(o, 1))
+
+def P_is_a(e: Int, name: String) -> Bool:
+    return P_issubclass(P_get(e, 1), P_exception_class(_fire_num_word(name)))
+
+def P_matches(e: Int, t: Int) -> Bool:
+    i: Int = 0
+    found: Bool = False
+    if P_kind(t) == 6:
+        while i < P_get(t, 1):
+            if P_kind(P_item(t, i)) == 6:
+                P_matches(e, 0)
+            if P_matches(e, P_item(t, i)):
+                found = True
+            i = i + 1
+        return found
+    if P_kind(t) != 8 or not P_is_exception_class(t):
+        P_error("TypeError", "catching classes that do not inherit from BaseException is not allowed")
+    return P_issubclass(P_get(e, 1), t)
+
+def P_begin_error(o: Int, n: Int, args: Int, names: Int, init: Int) -> Bool:
+    if not P_is_exception(o):
+        return False
+    P_set(o, 6, P_rest(n, args, 0))
+    if names != 0 and init == UNBOUND:
+        P_die("a keyword argument of an exception is not lowered on this path")
+    if n > 1 and (P_is_a(o, "OSError") or P_is_a(o, "SyntaxError")) or P_is_a(o, "UnicodeEncodeError") or P_is_a(o, "UnicodeDecodeError") or P_is_a(o, "UnicodeTranslateError"):
+        P_die("the arguments of this exception are not lowered on this path")
+    return True
+
+def P_error_args(o: Int) -> Int:
+    if P_get(o, 2) != 0:
+        P_die(P_cat(_fire_num_word("the text of this exception is not CPython's on this path: "), P_get(o, 2)))
+    if P_kind(P_get(o, 6)) != 6:
+        P_die("`args` of an exception that are no tuple are not lowered on this path")
+    return P_get(o, 6)
+
+def P_error_text(o: Int) -> Int:
+    a: Int = P_error_args(o)
+    n: Int = P_get(a, 1)
+    if n == 0:
+        return _fire_num_word("")
+    if n == 1 and P_is_a(o, "KeyError"):
+        return P_show(P_item(a, 0), 0)
+    if n == 1:
+        return P_plain(P_item(a, 0))
+    return P_show(a, 0)
+
+def P_error_repr(o: Int) -> Int:
+    a: Int = P_error_args(o)
+    if P_get(a, 1) != 1:
+        return P_cat(P_type_name(o), P_show(a, 0))
+    return P_cat(P_cat(P_cat(P_type_name(o), _fire_num_word("(")), P_show(P_item(a, 0), 0)), _fire_num_word(")"))
+
+def P_among(name: String, names: String) -> Bool:
+    return external_call["strstr", Int](names, P_cat(P_cat(_fire_num_word(" "), _fire_num_word(name)), _fire_num_word(" "))) != 0
+
+def P_error_attribute(o: Int, name: String) -> Int:
+    if not P_is_exception(o):
+        return UNBOUND
+    if P_among(name, " args "):
+        return P_error_args(o)
+    a: Int = P_get(o, 6)
+    if P_among(name, " value ") and P_is_a(o, "StopIteration") or P_among(name, " code ") and P_is_a(o, "SystemExit"):
+        a = P_error_args(o)
+        if P_get(a, 1) == 0:
+            return NONE
+        if P_get(a, 1) == 1 or P_among(name, " value "):
+            return P_item(a, 0)
+        return a
+    if P_among(name, " with_traceback add_note ") or P_among(name, " name obj msg path name_from ") and (P_is_a(o, "NameError") or P_is_a(o, "AttributeError") or P_is_a(o, "ImportError")) or P_among(name, " errno strerror filename filename2 characters_written ") and P_is_a(o, "OSError") or P_among(name, " msg filename lineno offset text end_lineno end_offset print_file_and_line ") and P_is_a(o, "SyntaxError"):
+        P_die("this attribute of an exception is not lowered on this path")
+    return UNBOUND
+
+def P_error_method(o: Int, slot: Int, n: Int, args: Int, names: Int) -> Int:
+    k: Int = P_kind(o)
+    me: Int = o
+    c: Int = 0
+    args = args + 8
+    if k == 7:
+        c = P_get(o, 1)
+    elif k == 18:
+        me = P_get(o, 2)
+        c = P_get(P_get(o, 1), 2)
+    elif k == 8 and n > 0:
+        me = P_load(args, 0)
+        c = o
+        n = n - 1
+        args = args + 8
+    if c == 0 or not P_is_exception(me) or P_find_in_class(c, slot) != UNBOUND:
+        return UNBOUND
+    if names != 0:
+        P_die("a keyword argument of an exception is not lowered on this path")
+    if slot == 5:
+        P_set(me, 2, 0)
+        P_set(me, 6, P_rest(n, args, 0))
+        return NONE
+    if slot == 4:
+        return P_lit(P_error_text(me))
+    return P_lit(P_error_repr(me))
+
+def P_uncaught(e: Int) -> Int:
+    a: Int = 0
+    if P_is_a(e, "SystemExit"):
+        a = P_error_attribute(e, "code")
+        if a == NONE:
+            exit(0)
+        if P_is_whole(P_kind(a)):
+            exit(P_num(a) & 255)
+        P_die(P_plain(a))
+    name: Int = P_type_name(e)
+    if P_get(e, 2) != 0:
+        return P_die_of(name, P_get(e, 2))
+    a = P_plain(e)
+    if P_is_a(e, "KeyboardInterrupt"):
+        external_call["fflush", Int32](0)
+        external_call["raise", Int32](2)
+    return P_die_of(name, a)
+
+def P_enter_context(m: Int) -> Int:
+    if P_find_special(m, 74) == UNBOUND:
+        return P_wrong(_fire_num_word("'"), m, _fire_num_word("' object does not support the context manager protocol (missed __exit__ method)"), UNBOUND, _fire_num_word(""))
+    if P_find_special(m, 73) == UNBOUND:
+        return P_wrong(_fire_num_word("'"), m, _fire_num_word("' object does not support the context manager protocol (missed __enter__ method)"), UNBOUND, _fire_num_word(""))
+    return P_by(m, 73, 0, 0, 0)
+
+def P_leave_context(m: Int, e: Int) -> Int:
+    args: Int = P_block(4)
+    P_store(args, 0, m)
+    P_store(args, 1, e)
+    P_store(args, 2, e)
+    P_store(args, 3, e)
+    if e != NONE:
+        P_store(args, 1, P_get(e, 1))
+        P_store(args, 3, P_new(21, 1))
+    f: Int = P_find_special(m, 74)
+    if P_kind(f) == 9:
+        return P_enter(P_get(f, 1), f, 4, args, 0)
+    return P_call(P_bind(f, m, P_get(m, 1)), 3, args + 8, 0)
 '''
 
 
@@ -4350,10 +4677,13 @@ def _functions(source: str) -> dict:
             if part.startswith("def ")}
 
 
-_HASHED_TEXTS, _SPECIAL_TEXTS = map(_functions, (_HASHED, _SPECIAL))
+_HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
+    _HASHED, _SPECIAL, _THROWN.replace("{BASES}", '"%s\\n"' % "".join(
+        f"\\n{name} {base if base != 'object' else ''}"
+        for name, base in _EXCEPTION_BASES.items()))))
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
                        + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS,
-          **_SPECIAL_TEXTS}
+          **_SPECIAL_TEXTS, **_THROWN_TEXTS}
 NAMES = frozenset(_TEXTS)
 #: What the functions of the other sections call for a dict or a set. A program
 #: that makes neither has these instead, and none of the rest.
@@ -4374,6 +4704,15 @@ _NOT_SPECIAL = {
     for name, text in _SPECIAL_TEXTS.items()}
 
 
+#: And what they call for exceptions, in a program that has none of its own.
+_NOT_THROWN = {
+    name: re.sub(r":\n.*", ":\n    return %s\n" % (
+        PREFIX + "die_of(name, shown)" if name.endswith("throw_with")
+        else "False" if "-> Bool:" in text else str(UNBOUND)), text, count=1,
+        flags=re.S)
+    for name, text in _THROWN_TEXTS.items()}
+
+
 def source_of(text: str) -> tuple:
     """`(the text of every function here that the program `text` reaches, the
     `formal/number_words.py` ones both reach)`."""
@@ -4383,6 +4722,8 @@ def source_of(text: str) -> tuple:
         texts = {**texts, **_NOT_HASHED}
     if PREFIX + "special_slot(" not in text:
         texts = {**texts, **_NOT_SPECIAL}
+    if PREFIX + "state() ->" not in text:
+        texts = {**texts, **_NOT_THROWN}
     while todo:
         for name in re.findall(r"\b_fire_\w+", todo.pop()):
             if name in texts and name not in held:
