@@ -301,35 +301,18 @@ def _fire_num_mod(a: Int, b: Int) -> Float64:
         return _fire_num_result(_fire_num_int(a) % _fire_num_int(b), a, b)
     return _fire_num_float_mod(_fire_num_to_float(a), _fire_num_to_float(b))
 
-def _fire_num_rounded(a: Float64, b: Float64) -> Bool:
-    p: Float64 = a * b
-    if p == 0.0:
-        return a != 0.0 and b != 0.0
-    if p - p != 0.0 or (p < 1e-250 and p > -1e-250):
-        return True
-    if a > 1e150 or a < -1e150 or b > 1e150 or b < -1e150:
-        return True
-    c: Float64 = a * 134217729.0
-    ah: Float64 = c - (c - a)
-    al: Float64 = a - ah
-    c = b * 134217729.0
-    bh: Float64 = c - (c - b)
-    bl: Float64 = b - bh
-    e: Float64 = ((ah * bh - p) + ah * bl + al * bh) + al * bl
-    return e != 0.0
-
 def _fire_num_float_pow(x: Float64, y: Float64) -> Float64:
     if y == 0.0 or x == 1.0:
         return 1.0
-    if y < 0.0 or y > 4096.0 or y != Float64(Int(y)):
-        _fire_num_stop("this power of a float needs the C library's pow, which this path does not call\\n")
-    r: Float64 = x
-    n: Int = Int(y) - 1
-    while n > 0:
-        if _fire_num_rounded(r, x):
-            _fire_num_stop("this power of a float is not exact, and this path does not round it as CPython's pow does\\n")
-        r = r * x
-        n = n - 1
+    if x == 0.0 and y < 0.0:
+        _fire_num_stop("ZeroDivisionError: zero to a negative power\\n")
+    finite: Bool = x - x == 0.0 and y - y == 0.0
+    if finite and x < 0.0 and y < 9007199254740992.0 and y > -9007199254740992.0:
+        if y != Float64(Int(y)):
+            _fire_num_stop("a complex number is not lowered on this path\\n")
+    r: Float64 = external_call["pow", Float64](x, y)
+    if finite and r - r != 0.0:
+        _fire_num_stop("OverflowError: this power is too large for a float\\n")
     return r
 
 def _fire_num_int_pow(a: Int, n: Int) -> Int:

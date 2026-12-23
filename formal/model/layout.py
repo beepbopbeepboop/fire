@@ -3456,8 +3456,30 @@ EXTERNAL_CALL_NAMES = frozenset({"external_call"})
 #   ("int", (bits, signed)) — the low `bits` of the register are the answer
 #            and the backend sign/zero-extends to it.  `Int32` (env.mojo's
 #            `setenv`), `c_int` (its `unsetenv`), `UInt8` (a C `_Bool`).
+#   "double" — a floating-point register is the answer (D0, XMM0), and so are
+#            the arguments: `C_DOUBLE_FUNCTIONS`.
 EXTERN_RETURN_VOID = "void"
 EXTERN_RETURN_WORD = "word"
+EXTERN_RETURN_DOUBLE = "double"
+
+#: The C functions of doubles this path calls, with their number of parameters:
+#: `double pow(double, double)`. Every parameter and the result is a `double`,
+#: which both ABIs pass in the floating-point registers in order. They are in
+#: the C library on macOS and in a library of their own (`elf.LIBM`) on Linux.
+C_DOUBLE_FUNCTIONS = {"pow": 2}
+
+
+def double_call_refusal(symbol, kinds) -> str:
+    """Why a call of one of `C_DOUBLE_FUNCTIONS` cannot be made with arguments
+    of `kinds`, or "". An integer's word is not the double it stands for."""
+    wanted = C_DOUBLE_FUNCTIONS[symbol]
+    if len(kinds) != wanted:
+        return (f"{symbol}() takes {wanted} C doubles and this call passes "
+                f"{len(kinds)}")
+    if any(k != FLOAT_KIND for k in kinds):
+        return (f"{symbol}() takes C doubles, and an argument here is not "
+                f"known to be a Float64. Bind it to a name declared Float64")
+    return ""
 
 # `(bits, signed)` for the declared integer return types a C function has.
 #
@@ -3490,9 +3512,8 @@ EXTERN_RETURN_INTS = {
     # The widths are the ones `std/ffi` itself states — `comptime c_int =
     # Int32`, `c_ssize_t = Int`, `c_size_t = UInt`, `c_pid_t = Int` — so this
     # table and the source cannot drift into disagreeing about what a C `int`
-    # is. `c_float`/`c_double` are deliberately absent: this path has no float
-    # kind (`POINTEES_REFUSED` says why, for the same reason), and a `double`
-    # return read as a word would be a number nobody wrote.
+    # is. `c_float`/`c_double` are deliberately absent: a `double` comes back in
+    # another register, which is read only for `C_DOUBLE_FUNCTIONS`.
     "c_char": (8, True), "c_uchar": (8, False),
     "c_short": (16, True), "c_ushort": (16, False),
     "c_int": (32, True), "c_uint": (32, False),
@@ -3884,7 +3905,9 @@ def _is_libsystem(sym: str) -> bool:
     if hit is not None:
         return hit
     handle = _libsystem_handle()
-    if handle is False:
+    if bare in C_DOUBLE_FUNCTIONS:
+        answer = True                    # the image names the library it is in
+    elif handle is False:
         answer = bare in _LIBSYSTEM_LEGACY
     else:
         try:
@@ -4184,6 +4207,9 @@ def external_call_spec(e):
                 f"unestablished — and a call whose result is an unestablished "
                 f"number is a plausible wrong answer rather than a failure")
     kind = external_call_return_kind(text)
+    if symbol in C_DOUBLE_FUNCTIONS:
+        kind = EXTERN_RETURN_DOUBLE if annotation_base_name(text) in (
+            "Float64", "c_double") else None
     if kind is None:
         return (None, None,
                 f"declares its return type as {text}, and this path has no "
@@ -4244,6 +4270,8 @@ def external_call_result_value_kind(call):
     _symbol, return_kind, why = spec
     if why is not None or return_kind in (None, EXTERN_RETURN_VOID):
         return None
+    if return_kind == EXTERN_RETURN_DOUBLE:
+        return FLOAT_KIND
     items = (list(call.func.index.elements)
              if isinstance(call.func.index, F.TupleExpr) else [call.func.index])
     if len(items) < 2:

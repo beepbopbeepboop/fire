@@ -15733,6 +15733,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         # spelled like one. The empty name is what says "no callee name", and
         # that table keys on names only, so it answers the identity placement.
         placement = self._vararg_placement("" if through_value else name, args)
+        if ext_return == M.EXTERN_RETURN_DOUBLE:
+            refusal = M.double_call_refusal(
+                symbol, [self._expr_str_kind(a) for a in args])
+            if refusal:
+                raise CodegenError(refusal)
+            placement = [("xmm", j) for j in range(len(args))]
         n_stack = sum(1 for _c, _slot in placement if _c == "stack")
         if len(args) > _MAX_INCOMING_ARGS:
             raise CodegenError(
@@ -16120,6 +16126,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than answering `None`."""
         if kind is None or kind == M.EXTERN_RETURN_VOID \
                 or kind == M.EXTERN_RETURN_WORD:
+            return
+        if kind == M.EXTERN_RETURN_DOUBLE:
+            self.asm.emit(encode_movq_r64_xmm(Reg.RAX, 0))
             return
         width, signed = kind
         self._emit_extend(Reg.RAX, IntType(width, signed))

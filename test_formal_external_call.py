@@ -482,13 +482,28 @@ REFUSALS = [
 
     # The same for a float, which is a real and very common declared return
     # (`c_double` is `Float64`). Named separately because the repair differs
-    # from the generic case's: there is no float kind to declare, ever, on this
-    # path, so the sentence a reader needs is the one that says so.
+    # from the generic case's: a `double` comes back in another register, which
+    # is read only for the functions of `model.C_DOUBLE_FUNCTIONS`.
     ("refuse_float_return_type",
      "def main(n: Int) -> Int:\n"
      "    var s = external_call[\"strtod\", c_double](\"1.5\")\n"
      "    return 0\n",
      "declares its return type as c_double"),
+    ("refuse_pow_as_an_integer",
+     "def main(n: Int) -> Int:\n"
+     "    var s = external_call[\"pow\", Int](2.0, 3.0)\n"
+     "    return 0\n",
+     "declares its return type as Int"),
+    ("refuse_pow_of_an_integer",
+     "def main(n: Int) -> Int:\n"
+     "    var s = external_call[\"pow\", Float64](2.0, n)\n"
+     "    return 0\n",
+     "not known to be a Float64"),
+    ("refuse_pow_of_one",
+     "def main(n: Int) -> Int:\n"
+     "    var s = external_call[\"pow\", Float64](2.0)\n"
+     "    return 0\n",
+     "takes 2 C doubles and this call passes 1"),
 
     # A multi-element subscript on a VALUE is still refused, and by the SAME
     # shared text as before this construct existed. The control matters: the

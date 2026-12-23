@@ -14617,9 +14617,17 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self._emit_expr(_d.operand)
             else:
                 self._emit_expr(_d)
+        doubles = ext_return == M.EXTERN_RETURN_DOUBLE
+        if doubles:
+            refusal = M.double_call_refusal(
+                symbol, [self._expr_str_kind(a) for a in args])
+            if refusal:
+                raise CodegenError(refusal)
         for i in range(min(nargs, _ABI_ARG_REGS) - 1, -1, -1):
             self.asm.emit(encode_ldp_sp_post(0, 31))
-            if i != 0:
+            if doubles:
+                self.asm.emit(encode_fmov_gpr_to_v(i, 0))
+            elif i != 0:
                 self.asm.emit(encode_mov_zr_xn(i, 0))
         if through_value:
             # The callee's own slot, last off the stack and into X16 — one
@@ -14805,6 +14813,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         through), so only the BARE-C-call path reaches this line with one."""
         if kind is None or kind == M.EXTERN_RETURN_VOID \
                 or kind == M.EXTERN_RETURN_WORD:
+            return
+        if kind == M.EXTERN_RETURN_DOUBLE:
+            self.asm.emit(encode_fmov_v_to_gpr(0, 0))
             return
         width, signed = kind
         self._emit_extend(0, 0, IntType(width, signed))

@@ -14,7 +14,6 @@ running program by name. Largest first, with the programs of
 | methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
 | generators (`yield`) | 6 |
 | text outside ASCII | 5 |
-| a power of a float that is not exact (stops) | 2 |
 
 ## Where each would go
 
@@ -39,9 +38,6 @@ running program by name. Largest first, with the programs of
   would call it. The same block holds the state of a `try`.
 - **Text outside ASCII.** A string is a C string of bytes. `len`, an index, a
   slice, `ord`, padding and `upper` have to count characters.
-- **Float powers.** The C library's `pow` answers in a vector register, and
-  `external_call` has no such return (`external_call_return_kind`). An ELF
-  image needs `libm.so.6` as well.
 
 Each goes with a case in `test_formal_python_objects.py`, both architectures,
 and the programs it unlocks in `tools/pydiff_formal_ok.txt`.

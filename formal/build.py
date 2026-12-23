@@ -1878,6 +1878,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         except CodegenError as e:
             raise FormalBuildError(str(e))
         external_syms = info.get("external_syms") or []
+        elf_deps = elf.with_c_libraries(elf_deps, external_syms)
         needed = elf.elf_needed(elf_deps, bool(external_syms))
         if external_syms:
             got = elf.compute_got_addrs(len(code), external_syms,
@@ -26392,6 +26393,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             raise _emission_error(e, codegen_for, ordered, library_structs,
                                   left_out)
         external_syms = info.get("external_syms") or []
+        elf_deps = elf.with_c_libraries(elf_deps, external_syms)
         UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
         unaccounted = _audit_bound_symbols(external_syms, dylib_syms,

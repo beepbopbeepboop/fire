@@ -688,7 +688,7 @@ def P_pow(a: Int, b: Int) -> Int:
         return P_int(P_int_pow(P_num(a), P_num(b)))
     if not P_truth(a) and P_double(b) < 0.0:
         P_error("ZeroDivisionError", "zero to a negative power")
-    return P_float(P_power(P_double(a), P_double(b)))
+    return P_float(_fire_num_float_pow(P_double(a), P_double(b)))
 
 def P_int_pow(a: Int, n: Int) -> Int:
     if a == 0 or a == 1:
@@ -1933,45 +1933,6 @@ def P_round(w: Int) -> Int:
         else:
             n = n + 1
     return P_int(n)
-
-def P_power(x: Float64, y: Float64) -> Float64:
-    if y == 0.0 or x == 1.0:
-        return 1.0
-    if x != x:
-        return x
-    if y != y:
-        return y
-    big: Float64 = P_size(x)
-    if y - y != 0.0:
-        if big == 1.0:
-            return 1.0
-        if (y > 0.0) == (big > 1.0):
-            return P_size(y)
-        return 0.0
-    whole: Bool = P_truth(P_is_integer(P_float(y)))
-    odd: Bool = False
-    if whole and P_size(y) < 9007199254740992.0:
-        odd = Int(y) & 1 == 1
-    if x == 0.0 or big == 1.0 or x - x != 0.0:
-        if big == 1.0 and not whole:
-            P_die("a complex number is not lowered on this path")
-        if x == 0.0 or y < 0.0 and big != 1.0:
-            big = 0.0
-        if odd and P_float_sign(x):
-            return -big
-        return big
-    if y < 0.0 and y >= -1074.0:
-        r: Float64 = _fire_num_float_pow(x, -y)
-        if r - r != 0.0:
-            return _fire_num_float_pow(x, y)
-        n: Float64 = P_size(r)
-        while n >= 2.0:
-            n = n * 0.5
-        while n < 1.0:
-            n = n + n
-        if n == 1.0:
-            return 1.0 / r
-    return _fire_num_float_pow(x, y)
 
 def P_round_to(w: Int, places: Int) -> Int:
     if places == NONE:

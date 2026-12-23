@@ -45,7 +45,6 @@ FORMAL_ARCHES = ('arm64', 'x86_64')
 # here that stops being wrong fails the run until its line is removed.
 _NO_UNWINDER = 'a runtime error exits 1: this path has no except edge'
 _PAST_64_BITS = 'stops by name: an integer here is one 64-bit word'
-_NO_POW = 'stops by name: a power of a float that needs the C library\'s pow'
 FORMAL_KNOWN = {
     'min/try_except.py': _NO_UNWINDER,
     'flow/13_try_except_builtin.py': _NO_UNWINDER,
@@ -61,8 +60,6 @@ FORMAL_KNOWN = {
     'min/big_int_sorts.py': _PAST_64_BITS,
     'strings/15_str_repr_ints.py': _PAST_64_BITS,
     'strings/33_int_from_str.py': _PAST_64_BITS,
-    'flow/23_mixed_int_float.py': _NO_POW,
-    'flow/24_builtin_numeric.py': _NO_POW,
 }
 
 # Programs still under active repair that must at least STOP CRASHING. They

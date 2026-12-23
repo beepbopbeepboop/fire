@@ -613,6 +613,25 @@ main()
 '''
 
 # Too deep for frames of the size the typed path reserves.
+# The C library's `pow`, over CPython's special cases.
+POWERS = r'''xs = [10.0, 0.5, 3.0, 1.1, 0.0, -2.0, 1e300, 1e-300, -0.0, 7.25]
+ys = [-2, 0.5, 3, -1.5, 100, 2.5, 0, -3, 1]
+print(10 ** -2, 2 ** 0.5, 2.0 ** -1074, 9 ** 0.5, (-8) ** 3.0, (-2.0) ** -3)
+for x in xs:
+    for y in ys:
+        if x == 0 and y < 0 or x < 0 and y != int(y) or x > 1e200 and y > 1 or x < 1e-200 and x > 0 and y < -1:
+            continue
+        print(x, y, x ** y, pow(x, y))
+inf = float("inf")
+print(inf ** 2, inf ** -1, (-inf) ** 3, (-inf) ** 0.5, 0.5 ** inf, (-1.0) ** inf, 1.0 ** float("nan"))
+z = 1.5
+z **= 7
+print(z, round(1.05 ** 10 * 1000, 2))
+def area(r):
+    return 3.14159 * r ** 2.5
+print(area(2.0))
+'''
+
 # One place, values of several kinds: the first build has one word for them,
 # and took `"a" + "b"` for a sum of numbers.
 MIXED = [
@@ -744,7 +763,7 @@ names = "a b".split()
 print(names, fact(5))
 """
 
-PROGRAMS = [("language", LANGUAGE), ("values", VALUES), ("more", MORE),
+PROGRAMS = [("powers", POWERS), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
 
@@ -756,6 +775,7 @@ STOPS = [
     "[].pop()", "'a' < 1", "[1] < ['a']", "sum(['a'])", "f(1)", "f(1, 2, 3)",
     "f(1, c=2)", "f(1, a=2)", "max([])", "'abc'.index('z')",
     "'%d' % 'a'", "'%d %d' % 1", "'a' * 'b'", "t[0]()", "ord('ab')",
+    "2.0 ** 5000", "0.0 ** -1", "0 ** -2",
     "next(iter([]))", "chr(-1)", "'-'.join([1])", "f'{\'a\':d}'",
 ]
 STOP = """\
@@ -867,6 +887,25 @@ def proofs_are_not_claimed(d):
     return ""
 
 
+def an_elf_image_names_libm(d):
+    """`pow` is in a library of its own on Linux, which an image that calls it
+    has to name, and one that does not call it does not."""
+    from formal import build as B
+    from formal import elf
+    for name, source, wanted in (("pw", POWERS, True),
+                                 ("plain", "print(1.5 + 2)\n", False)):
+        src = os.path.join(d, f"elf_{name}.py")
+        with open(src, "w") as f:
+            f.write(source)
+        B.compile_formal(src, output=src + ".elf", prove=False, check=False,
+                         arch="x86_64", fmt="elf")
+        with open(src + ".elf", "rb") as f:
+            needed = elf.dt_needed_names(f.read())
+        if (elf.LIBM in needed) != wanted or elf.DEFAULT_LIBC not in needed:
+            return f"{name}: {needed}"
+    return ""
+
+
 def mixed_kinds_go_first(_d):
     """The programs of `MIXED` are not tried in the words that got them wrong,
     unless there are proofs or nothing else compiles them."""
@@ -940,6 +979,7 @@ def main():
     cases += [("refused_" + n, lambda d, n=n, s=s: refused(n, s, d))
               for n, s in REFUSED]
     cases += [(f.__name__, f) for f in (proofs_are_not_claimed,
+                                        an_elf_image_names_libm,
                                         mixed_kinds_go_first,
                                         only_a_second_try)]
     if args.cases:
