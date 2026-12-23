@@ -5043,11 +5043,11 @@ test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
 test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_python_containers.py', 'test_formal_operators.py',
-            'formal/spelled_out.py', 'formal/dict_walks.py',
-            'formal/list_methods.py', 'formal/module_variables.py',
+            'formal/spelled_out.py', 'formal/shown_containers.py',
+            'formal/dict_walks.py', 'formal/list_methods.py', 'formal/module_variables.py',
             'formal/true_division.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='lists and dicts of Python programs: enumerate, items, get, append')
+     desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],

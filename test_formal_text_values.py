@@ -158,6 +158,41 @@ print(c)
     return s[1]
 print(f("abc"), f("abc") + "x")
 ''',
+    "slices_of_a_string": '''s = "hello"
+print(s[1:3], s[:2], s[::-1], s[-3:], s[1:-1])
+print(s[9:], s[-9:2], s[::2], s[4:1:-2], s[3:1])
+def f(t, k):
+    return t[:k] + "|" + t[k:]
+print(f(s, 2), f(s, -1), f("", 3))
+if s[:2] == "he":
+    print("y")
+print(len(s[1:]), s[1:].upper())
+''',
+    "split": '''s = "a,b,c"
+ps = s.split(",")
+print(ps, len(ps))
+for p in ps:
+    print(p.upper())
+print("x" in s, s.replace("a", "z"), s.startswith("a"), s.find("b"), s.count(","))
+def f(line):
+    out = {}
+    for w in line.split():
+        out[w] = out.get(w, 0) + 1
+    print(out)
+    a, b = "k=v".split("=")
+    print(a, b, line.split(), "--".join(line.split()))
+f(" the cat  the dog ")
+print("a||b||".split("||"), "".split(","), "".split(), "abc".split("x")[0])
+''',
+    "split_edges": '''print("a||b||".split("||"), "".split(","), "".split(), "abc".split("x")[0])
+''',
+    "palindromes": '''def rev(s):
+    return s[::-1]
+def is_pal(s):
+    t = "".join(c.lower() for c in s if c.isalpha())
+    return t == t[::-1]
+print(rev("abc"), is_pal("A man, a plan"), is_pal("Never odd or even"))
+''',
 }
 
 LIBRARY = {

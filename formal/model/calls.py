@@ -1544,6 +1544,8 @@ class ValueKinds:
             elem = self._iterable_dict_key_kind(value)
             if elem is None and is_list_kind(kind or ""):
                 elem = list_elem_kind(kind)
+        if elem is None and is_list_kind(kind or ""):
+            return None, None           # an element of no known kind
         if elem is None or elem == kind:
             return kind, own
         return elem, elem
@@ -2335,6 +2337,8 @@ class ValueKinds:
         """
         if key_is_text(e):
             return STR_KIND
+        if made_kind(e) is not None:
+            return made_kind(e)
         if scopes and isinstance(e, F.IdentExpr):
             found, scoped = scope_lookup(scopes, e.name)
             if found:
@@ -4288,7 +4292,11 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
         held = found[2]
         return list_kind(
             STR_KIND if held == TD._S else FLOAT_KIND if held == TD._FL
-            else INT_KIND if held and held <= TD._I | TD._B else None)
+            # A word of no known type is a number, as an undeclared result is.
+            # One from its own place in a tuple the inference knows by itself
+            # (`formal/printed_kinds.py`).
+            else INT_KIND if held and all(isinstance(a, str) for a in held)
+            and (TD.STR not in held or found[3]) else None)
     return dylib_export_return_kind(entry)
 
 

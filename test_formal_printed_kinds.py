@@ -307,10 +307,13 @@ def cases():
     for i in (3, -4):
         yield (f"past_the_end_{'after' if i > 0 else 'before'}",
                {"p.py": PAST.format(i)}, "p.py", stops, None)
-    yield ("refused_a_container_with_no_known_brackets", {
-        "lib_kinds.py": LIB,
-        "p.py": "from lib_kinds import names\nprint(names())\n"},
-        "p.py", O.refused, "print() of a CallExpr is refused")
+    whole = {"lib_kinds.py": LIB,
+             "p.py": "from lib_kinds import names\nprint(names())\n"}
+    yield "a_library_s_container", whole, "p.py", O.runs, O.by_cpython(
+        whole, "p.py")
+    unordered = {"p.py": "print({3, 1})\n"}
+    yield ("refused_a_set", unordered, "p.py", O.refused,
+           "print() of a SetExpr is refused")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ import re
 import fire_compiler as F
 
 from formal import model as M
+from formal import shown_containers as SC
 
 _COUNT, _KEY, _GET = "_fire_count_", "_fire_key_of_", "_fire_found_"
 _TEXT, _PLACE = "_fire_text_walked_", "_fire_place_"
@@ -86,7 +87,102 @@ _SAME = {
             return False
     return True
 """}
-_NAMES = frozenset({"enumerate", "zip", "reversed", *_FOLDS})
+_COPIES = frozenset({"list", "set", "dict", "sorted"})
+#: A list of its own, put in order where it is.
+_IN_ORDER = """(xs):
+    i = 1
+    while i < len(xs):
+        x = xs[i]
+        j = i
+        while j > 0 and x < xs[j - 1]:
+            xs[j] = xs[j - 1]
+            j = j - 1
+        xs[j] = x
+        i = i + 1
+    return xs
+"""
+_FORWARDS = """(s, i, j):
+    n = len(s)
+    if i < 0:
+        i = i + n
+    if i < 0:
+        i = 0
+    if j < 0:
+        j = j + n
+    if j > n:
+        j = n
+    text = ""
+    while i < j:
+        text = text + s[i]
+        i = i + BY
+    return text
+"""
+_BACKWARDS = """(s, i, j):
+    n = len(s)
+    if i < 0:
+        i = i + n
+    if i >= n:
+        i = n - 1
+    if j < 0:
+        j = j + n
+    if j < -1:
+        j = -1
+    text = ""
+    while i > j:
+        text = text + s[i]
+        i = i + BY
+    return text
+"""
+_PIECE = """(s, sep, k):
+    n = len(s)
+    m = len(sep)
+    text = ""
+    i = 0
+    while i < n:
+        j = 0
+        while j < m and i + j < n and s[i + j] == sep[j]:
+            j = j + 1
+        if j == m:
+            if k == 0:
+                return text
+            k = k - 1
+            i = i + m
+        else:
+            if k == 0:
+                text = text + s[i]
+            i = i + 1
+    return text
+"""
+_WORD = """(s, k):
+    text = ""
+    inside = 0
+    for c in s:
+        if c.isspace():
+            if inside:
+                if k == 0:
+                    return text
+                k = k - 1
+            inside = 0
+        else:
+            inside = 1
+            if k == 0:
+                text = text + c
+    return text
+"""
+_WORDS = """(s):
+    n = 0
+    inside = 0
+    for c in s:
+        if c.isspace():
+            inside = 0
+        elif not inside:
+            inside = 1
+            n = n + 1
+    return n
+"""
+_SET_METHODS = {"union": "|", "intersection": "&", "difference": "-",
+                "symmetric_difference": "^"}
+_NAMES = frozenset({*_COPIES, "print", "str", "repr", "enumerate", "zip", "reversed", *_FOLDS})
 
 
 def _parsed(source) -> list:
@@ -128,6 +224,7 @@ class _Writer:
         from formal import true_division as TD                 # lazy — cycle
         from formal.dict_walks import _Walks
         self.whole, self.TD, self.nodes = whole, TD, nodes
+        self.stmts = stmts
         self._walks_class, self._known = _Walks, None
         self.changed, self.added = False, []
         # What an earlier round has made keeps its names.
@@ -280,11 +377,7 @@ class _Writer:
         return before
 
     def _has_places(self, node) -> bool:
-        held = self.walks.of(node)
-        return bool(held) and all(
-            isinstance(a, tuple) and a[0] == "box" and a[1][1] == ""
-            and self.walks.unit.shapes.get(a[1]) in ("list", "tuple")
-            for a in held)
+        return self.walks.shape(self.walks.of(node)) in ("list", "tuple")
 
     # ── comprehensions ──
 
@@ -433,6 +526,128 @@ class _Writer:
             f"    if {x} {sign} x0:\n        x0 = {x}\n"
             for x in names[1:]) + "    return x0\n", *n.args)
 
+    def copies(self) -> None:
+        """`list(xs)`, `set(xs)` and `dict(d)` as comprehensions, `sorted(xs)`
+        as a copy put in order, and the set methods that are operators."""
+        TD, unit = self.TD, self.walks.unit
+        for n in self.nodes:
+            if not isinstance(n, F.CallExpr) or n.kwargs or len(n.args) != 1:
+                continue
+            name, xs = getattr(n.func, "name", None), n.args[0]
+            if isinstance(n.func, F.MemberExpr):
+                op = _SET_METHODS.get(n.func.member)
+                if op and all(self._is_set(x) for x in (n.func.obj, xs)):
+                    self.changed = True
+                    new = F.BinaryOp(op, n.func.obj, xs, line=n.line,
+                                     col=n.col)
+                    n.__class__, n.__dict__ = new.__class__, new.__dict__
+                continue
+            if name not in _COPIES or name in self.own:
+                continue
+            ranged = isinstance(xs, F.CallExpr) \
+                and getattr(xs.func, "name", None) == "range"
+            view = isinstance(xs, F.CallExpr) and isinstance(
+                xs.func, F.MemberExpr) and not xs.args \
+                and xs.func.member in ("keys", "values", "items") \
+                and isinstance(xs.func.obj, F.IdentExpr) \
+                and self.walks.is_dict(xs.func.obj)
+            text = self.walks.of(xs) == TD._S and isinstance(xs, F.IdentExpr) \
+                and unit.character == TD._C and not self.wide
+            each = unit._elements(self.walks.of(xs))
+            if name == "dict":
+                if not isinstance(xs, F.IdentExpr) \
+                        or not self.walks.is_dict(xs):
+                    continue
+            elif view and xs.func.member == "items":
+                if name != "list":
+                    continue
+            elif not (ranged or text) and not (
+                    (view or not isinstance(xs, F.Comprehension)
+                     and self._is_walked(xs, name))
+                    and each and (each <= TD._S or each <= TD._I | TD._B)):
+                continue
+            x = self.name(_KEY)
+            made = f"{{{x} for {x} in y}}" if name == "set" \
+                else f"[{x} for {x} in y]"
+            if name == "dict":
+                made = f"{{{x}: {xs.name}[{x}] for {x} in y}}"
+            elif view and xs.func.member == "items":
+                xs = xs.func.obj
+                made = f"[({x}, {xs.name}[{x}]) for {x} in y]"
+            new = self._at(n, made)[0].value
+            new.generators[0].iterable = xs
+            if name == "sorted":
+                self._asked(n, _GET, _IN_ORDER, new)
+            else:
+                n.__class__, n.__dict__ = new.__class__, new.__dict__
+
+    def slices(self) -> None:
+        """`s[i:j]` and `s[::-1]` of a string."""
+        TD = self.TD
+        if self.wide or self.walks.unit.character != TD._C:
+            return
+        for n in self.nodes:
+            if not isinstance(n, F.SliceExpr) or self.walks.of(n.obj) != TD._S:
+                continue
+            step = n.step.operand if isinstance(n.step, F.UnaryOp) \
+                and n.step.op == "-" else n.step
+            if step is not None and (not isinstance(step, F.IntLiteral)
+                                     or not step.value) or not all(
+                    x is None or self.walks.of(x) == TD._I
+                    for x in (n.start, n.stop)):
+                continue
+            by = 1 if step is None else int(step.value)
+            by, down = (-by, True) if step is not n.step else (by, False)
+            far = F.IntLiteral((1 << 62) - 1, line=n.line, col=n.col)
+            none = F.UnaryOp("-", F.IntLiteral((1 << 62) - 1), line=n.line,
+                             col=n.col)
+            first, last = (far, none) if down else (
+                F.IntLiteral(0, line=n.line, col=n.col), far)
+            call = F.CallExpr(None, [], [], line=n.line, col=n.col)
+            self._asked(call, _GET, (_BACKWARDS if down else _FORWARDS)
+                        .replace("BY", str(by)), n.obj,
+                        first if n.start is None else n.start,
+                        last if n.stop is None else n.stop)
+            n.__class__, n.__dict__ = call.__class__, dict(call.__dict__)
+
+    def splits(self) -> None:
+        """`s.split(",")` and `s.split()` as a list of the pieces, each found
+        by its number."""
+        from formal.text_items import _again                   # lazy — cycle
+        TD = self.TD
+        if self.wide or self.walks.unit.character != TD._C:
+            return
+        for n in self.nodes:
+            if not isinstance(n, F.CallExpr) or n.kwargs or len(n.args) > 1 \
+                    or getattr(n.func, "member", None) != "split" \
+                    or not _again(n.func.obj) \
+                    or self.walks.of(n.func.obj) != TD._S or n.args and not (
+                        isinstance(n.args[0], F.StringLiteral)
+                        and not M.is_interpolated_literal(n.args[0])
+                        and F.decoded_literal(n.args[0])):
+                continue
+            one, at = self.name(_GET), self.name(_PLACE)
+            sources = [f"def {one}" + (_PIECE if n.args else _WORD)]
+            many = "s.count(sep) + 1"
+            if not n.args:
+                count = self.name(_GET)
+                sources.append(f"def {count}" + _WORDS)
+                many = f"{count}(s)"
+            for source in sources:
+                self.added += self._at(n, source)
+            new = self._at(n, f"[{one}(s, {'sep, ' if n.args else ''}{at}) "
+                              f"for {at} in range({many})]")[0].value
+            for x in list(M.iter_nodes([new])):
+                part = {"s": n.func.obj, "sep": (n.args or [None])[0]}.get(
+                    getattr(x, "name", None))
+                if part is not None:
+                    x.__class__, x.__dict__ = part.__class__, dict(
+                        part.__dict__)
+            n.__class__, n.__dict__ = new.__class__, new.__dict__
+
+    def _is_set(self, node) -> bool:
+        return self.walks.shape(self.walks.of(node)) == "set"
+
     def equals(self) -> None:
         """`a == b` and `a != b` of two lists, tuples or dicts."""
         TD, unit = self.TD, self.walks.unit
@@ -440,8 +655,8 @@ class _Writer:
             if not isinstance(n, F.BinaryOp) or n.op not in ("==", "!="):
                 continue
             sides = [self.walks.of(x) for x in (n.left, n.right)]
-            shape = [self._shape(held) for held in sides]
-            if shape[0] is None or shape[0] != shape[1]:
+            shape = [self.walks.shape(held) for held in sides]
+            if shape[0] in (None, "set") or shape[0] != shape[1]:
                 continue
             each = [unit._elements(held) for held in sides]
             words = [each] if shape[0] != "dict" else [each, [
@@ -456,16 +671,6 @@ class _Writer:
             other = call if n.op == "==" else F.UnaryOp(
                 "not", call, line=n.line, col=n.col)
             n.__class__, n.__dict__ = other.__class__, dict(other.__dict__)
-
-    def _shape(self, held):
-        """"list", "tuple" or "dict", where `held` is only those."""
-        unit = self.walks.unit
-        shapes = {None if not isinstance(a, tuple) or a[0] != "box"
-                  else "dict" if a[1][1] == "dict"
-                  else unit.shapes.get(a[1]) if a[1][1] == "" else None
-                  for a in held}
-        shape = shapes.pop() if len(shapes) == 1 else None
-        return shape if shape in ("list", "tuple", "dict") else None
 
     def _viewed(self, xs):
         """`d.values()` as a list of them, and `d.keys()` as `d`."""
@@ -492,10 +697,7 @@ class _Writer:
                     or isinstance(c, F.BinaryOp) and c.op in ("/", "//", "%")
                     for c in M.iter_nodes([xs.element, *[
                         c for g in xs.generators for c in g.conditions]])))
-        held = self.walks.of(xs)
-        return bool(held) and all(
-            isinstance(a, tuple) and a[0] == "box" and a[1][1] in ("", "dict")
-            and a[1][0] not in self.walks.lazy for a in held)
+        return self.walks.shape(self.walks.of(xs)) is not None
 
     def gets(self) -> None:
         for n in self.nodes:
@@ -530,8 +732,9 @@ def write(stmts, whole) -> bool:
     if not any(isinstance(n, F.CallExpr) and (
             getattr(n.func, "name", None) in _NAMES
             or getattr(n.func, "member", None) in (
-                "get", "keys", "values", "items", "join"))
+                "get", "keys", "values", "items", "join", "split", *_SET_METHODS))
             or isinstance(n, F.BinaryOp) and n.op in ("==", "!=")
+            or isinstance(n, F.SliceExpr)
             or isinstance(n, (F.ForStmt, F.Generator))
             and _may_be_text(n.iterable)
             for n in nodes):
@@ -539,7 +742,11 @@ def write(stmts, whole) -> bool:
     writer = _Writer(whole, nodes, stmts)
     writer.gets()
     writer.folds()
+    writer.copies()
+    writer.slices()
+    writer.splits()
     writer.equals()
+    SC.write(writer)
     writer.comprehensions()
     writer.loops(stmts)
     stmts += writer.added

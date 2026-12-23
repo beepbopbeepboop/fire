@@ -11336,7 +11336,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         # List/set concat under container context (for-iterable, membership
         # RHS) or when either side is a container literal / producer.
-        if op in ("+", "|") and (
+        if op in ("+", "|") and not M.is_scalar(e) and (
                 self._container_ctx > 0
                 or self._is_container_expr(e.left)
                 or self._is_container_expr(e.right)):
@@ -17089,6 +17089,8 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _is_container_expr(self, e) -> bool:
         """True when `e` is known to lower to a list/set/tuple blob."""
+        if M.is_noted_container(e):
+            return True
         if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr,
                           F.Comprehension, F.SliceExpr)):
             return True
@@ -17949,6 +17951,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit_adrp_add(reg, label)
 
     def _emit_range_list(self, rargs: list) -> None:
+        """`_emit_range_blob` out of the container context: the `+` in
+        `[i for i in range(n + 1)]` adds two numbers."""
+        saved, self._container_ctx = self._container_ctx, 0
+        try:
+            self._emit_range_blob(rargs)
+        finally:
+            self._container_ctx = saved
+
+    def _emit_range_blob(self, rargs: list) -> None:
         """Materialize range(...) as a list blob [count][i0…] in X0.
 
         Static when start/stop/step are all int literals; otherwise a

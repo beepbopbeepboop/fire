@@ -292,6 +292,284 @@ def s(x):
     return x
 print(max(xs[0], 2), min(s(4), s(2), s(3)), max(xs[1], 2) + 1, max("ab", "b" + "c"))
 ''',
+    "sorted_and_list": '''xs = [3, 1, 2]
+ys = list(xs)
+ys[0] = 9
+print(xs[0], ys[0], len(ys))
+for x in sorted(xs):
+    print(x)
+zs = sorted(xs)
+print(zs[0], zs[2], xs[0])
+''',
+    "sets_made_and_combined": '''s = set([1, 2, 2, 3])
+print(len(s), 2 in s)
+t = {2, 3, 4}
+print(len(s.union(t)), len(s.intersection(t)), len(s.difference(t)))
+''',
+    "dict_copies": '''d = {"b": 1, "a": 2}
+e = dict(d)
+e["b"] = 5
+print(d["b"], e["b"])
+for k in sorted(d):
+    print(k, d[k])
+for k in sorted(d.keys()):
+    print(k)
+print(",".join(sorted(d)), list(range(4))[2], len(list(d.values())))
+w = "hello"
+print("".join(sorted(w)), len(set(w)), list(w)[1])
+''',
+    "sorted_in_a_function": '''def f(xs):
+    ys = sorted(xs)
+    return ys[0]
+print(f([5, 4, 6]), f([2, 1]))
+s = [2, 1]
+s = sorted(s)
+print(s[0])
+print(sorted([2, 1]))
+print(list(range(3)))
+''',
+    "sets_of_a_module": '''s = {1, 2}
+t = {2, 3, 4}
+print(len(s | t), len(s & t), len(s - t), len(s ^ t))
+def f(a, b):
+    c = a | b
+    return len(c), 3 in c
+x, y = f(s, t)
+print(x, y)
+''',
+    "sets_of_strings": '''def mk(a, b):
+    return a + b
+s = {"ab", "cd"}
+t = {mk("a", "b"), "ef"}
+print(len(s | t), len(s.intersection(t)), "ef" in (s | t))
+def f():
+    s = {"ab", "cd"}
+    t = {mk("a", "b"), "ef"}
+    u = s | t
+    print(len(u), len(s & t))
+    for x in s - t:
+        print(x)
+f()
+k = 6
+print(k | 1, k & 3, k - 1)
+''',
+    "shown_in_a_function": '''def f(xs):
+    print(xs)
+    print(len(xs), xs)
+f([1, 2])
+f([])
+''',
+    "shown_strings": '''xs = []
+for i in range(3):
+    xs.append(i)
+print(xs)
+def g():
+    ys = []
+    for i in range(3):
+        ys.append("a" + str(i))
+    print(ys, len(ys))
+g()
+''',
+    "shown_by_str": '''a, b = [1, 2], (3, 4)
+print(a, b)
+print(f"{a} {b}", str(a))
+m = f"{a}"
+print(m)
+''',
+    "shown_displays": r'''xs = ["a", "it's", 'q"\'', "\n\t\\", "\x01"]
+print(xs, xs[0])
+d = {"k": [1, 2], "j": []}
+print(d)
+print({"a": 1, "b": 2}, {1: "x"}, (1,), (1, "a", True, None), [True, False], [], ())
+print([[1, 2], [3]], [("a", 1)])
+t = (1, 2)
+print(t, (5,), str(t) + "!")
+b = [x > 1 for x in [1, 2]]
+print(b)
+''',
+    "shown_results": '''def f():
+    return [1, 2]
+r = f()
+print(r)
+print(r)
+print(sorted([3, 2]))
+s = "hey"
+print(list(s), sorted(s))
+print([c for c in s], [s[0]], (s[1],))
+print(repr([1]), f"{[1, 2]} x")
+''',
+    "shown_nested": '''m = [[0, 0, 0] for _ in range(2)]
+m[1][2] = 5
+print(m)
+t = [(i, i * i) for i in range(3)]
+for a, b in t:
+    print(a, b)
+print(t)
+print(sum(x for r in m for x in r))
+''',
+    "shown_dicts": '''d = {"b": 1, "a": 2}
+print(d, sorted(d), max(d.values()))
+for k, v in d.items():
+    print(k, v)
+print(sorted(d.values()), list(d))
+''',
+    "lists_added": '''a = [1, 2]
+b = [3]
+c = a + b
+print(c, len(a + b))
+def f(x, y):
+    z = x + y
+    return z[2]
+print(f(a, b))
+d = a * 2
+print(d)
+''',
+    "slices": '''xs = [1, 2, 3, 4]
+print(xs[1:3], xs[:2], xs[-2:], xs[::-1])
+def f(q):
+    return sum(q[1:])
+print(f(xs))
+s = "hello"
+print(s[1:3], s[:2], s[::-1])
+''',
+    "a_list_a_function_makes": '''def fib(n):
+    a, b = 0, 1
+    out = []
+    while a < n:
+        out.append(a)
+        a, b = b, a + b
+    return out
+print(fib(50))
+print(sum(fib(50)))
+''',
+    "a_sum_where_a_container_is_walked": '''def f(n):
+    return [n, 2]
+k = 3
+for x in f(k + 1):
+    print(x)
+print(4 in f(k + 1), [y for y in f(k + 1)])
+''',
+    "an_index_where_a_container_is_walked": '''def main():
+    m = [[1, 2], [3, 4]]
+    i = 0
+    for y in m[i + 1]:
+        print(y)
+    print(4 in m[i + 1], [y for y in m[i + 1]][0])
+main()
+''',
+    "a_slice_where_a_container_is_walked": '''def main():
+    m = [1, 2, 3, 4]
+    i = 0
+    for y in m[i + 1:i + 3]:
+        print(y)
+main()
+''',
+    "choices_walked": '''def main():
+    m = [1, 2, 3, 4]
+    i = 0
+    for y in [i + 1, i + 5]:
+        print(y)
+    for y in (m if i + 1 else [1]):
+        print(y)
+    print(2 in [i + 2])
+main()
+''',
+    "a_range_to_a_sum": '''m = 2
+print(len([i for i in range(m + 1)]))
+for i in [j * 2 for j in range(1, m + 3)]:
+    print(i)
+''',
+    "rows_a_loop_makes": '''def f(n):
+    out = []
+    for i in range(n):
+        row = []
+        for j in range(2):
+            row.append(i * 10 + j)
+        out.append(row)
+    for r in out:
+        print(r[0], r[1])
+f(3)
+''',
+    "displays_a_loop_puts_away": '''def f(n):
+    out = []
+    for i in range(n):
+        out.append([i, i + 1])
+    for r in out:
+        print(r[0], r[1])
+f(3)
+''',
+    "rows_in_a_dict": '''def f():
+    out = {}
+    for i in range(3):
+        row = [i, 7]
+        out[i] = row
+    return out
+x = f()
+print(x[0][0], x[2][0])
+''',
+    "rows_of_the_module": '''out = []
+for i in range(3):
+    row = [i, 7]
+    out.append(row)
+print(out[0][0], out[2][0])
+''',
+    "rows_a_function_makes": '''def mk(i):
+    return [i]
+out = []
+for i in range(3):
+    out.append(mk(i))
+print(out)
+''',
+    "results_read_after_calls": '''def mk(i):
+    return [i, i + 1]
+def litter(n):
+    a = [n, n, n, n]
+    return a[0]
+def main():
+    p = mk(3)
+    q = mk(5)
+    k = litter(7)
+    print(p, q, k, p[0] + q[1])
+    r = [mk(9), mk(8)]
+    litter(1)
+    print(r)
+main()
+''',
+    "primes": '''def is_prime(n):
+    if n < 2:
+        return False
+    i = 2
+    while i * i <= n:
+        if n % i == 0:
+            return False
+        i += 1
+    return True
+primes = [n for n in range(30) if is_prime(n)]
+print(primes)
+print(f"{len(primes)} primes, last {primes[-1]}")
+''',
+    "products": '''def matmul(a, b):
+    out = []
+    for i in range(len(a)):
+        row = []
+        for j in range(len(b[0])):
+            t = 0
+            for k in range(len(b)):
+                t += a[i][k] * b[k][j]
+            row.append(t)
+        out.append(row)
+    return out
+print(matmul([[1, 2], [3, 4]], [[5, 6], [7, 8]]))
+''',
+    "averages": '''data = {"x": [1, 2, 3], "y": [4, 5]}
+for name, vals in data.items():
+    avg = sum(vals) / len(vals)
+    print(name, avg, max(vals))
+total = 0
+for v in data.values():
+    total += sum(v)
+print("total", total)
+''',
 }
 
 LIBRARY = {

@@ -397,6 +397,51 @@ def note_dict(node) -> None:
     node._is_pairs = True
 
 
+def note_set(node) -> None:
+    """The container `node` is a set, whatever this function's own source says
+    of it."""
+    node._is_set_value = True
+
+
+def note_made(node, kind) -> None:
+    """The operator `node` makes a container, of `kind`, of two."""
+    node._made_kind = kind
+    for one in (node, node.left, node.right):
+        note_container(one)
+
+
+def note_scalar(node) -> None:
+    """The operator `node` is between two words that are no containers."""
+    node._is_scalar = True
+
+
+def is_scalar(node) -> bool:
+    """Whether `node` is a number or a string by its own shape, or noted as
+    one. `for x in f(n + 1)` has it where a container is looked for."""
+    if isinstance(node, (F.IntLiteral, F.FloatLiteral, F.StringLiteral)) \
+            or getattr(node, "_is_scalar", False):
+        return True
+    if isinstance(node, F.BinaryOp):
+        return node.op in ("//", "%", "<<", ">>", "**") or node.op in (
+            "+", "-", "|", "&", "^", "/") and (
+                is_scalar(node.left) or is_scalar(node.right))
+    return isinstance(node, F.CallExpr) and getattr(
+        node.func, "name", None) in ("len", "ord", "int")
+
+
+def note_container(node) -> None:
+    """`node` is the block of a container for the operator it stands beside."""
+    node._is_container = True
+
+
+def is_noted_container(node) -> bool:
+    return getattr(node, "_is_container", False)
+
+
+def made_kind(node):
+    return getattr(node, "_made_kind", None)
+
+
 def note_length(node, kind) -> None:
     """`len(node)` is of a string or, for a container's kind, of its block."""
     node._length_of = kind
@@ -522,6 +567,16 @@ def pairs_once(node):
 #: The function of the image that copies a finished block to one that outlives
 #: the frame it was made in: `formal/kept_blocks.py`.
 KEEP_BLOCK = "_fire_keep_block"
+
+
+def note_answers_a_kept(call) -> None:
+    """The container that `call` answers is a block of its own, not one of the
+    callee's frame."""
+    call._answers_a_kept = True
+
+
+def answers_a_kept(call) -> bool:
+    return getattr(call, "_answers_a_kept", False)
 
 
 def note_kept(node, stride) -> None:

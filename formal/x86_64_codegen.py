@@ -8682,6 +8682,15 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_extern_call("open")
 
     def _emit_range_list(self, rargs: list) -> None:
+        """`_emit_range_blob` out of the container context: the `+` in
+        `[i for i in range(n + 1)]` adds two numbers."""
+        saved, self._container_ctx = self._container_ctx, 0
+        try:
+            self._emit_range_blob(rargs)
+        finally:
+            self._container_ctx = saved
+
+    def _emit_range_blob(self, rargs: list) -> None:
         """`range(a[,b[,step]])` as a VALUE → a list blob in RAX.
 
         The element count is computed at run time (the bounds can be
@@ -11538,9 +11547,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # List/set concat, either because we are under a container context (a
         # for-iterable or a membership RHS) or because one side is visibly a
         # container literal / producer.
-        if op in ("+", "|") and (self._container_ctx > 0
-                                 or self._is_container_expr(e.left)
-                                 or self._is_container_expr(e.right)):
+        if op in ("+", "|") and not M.is_scalar(e) \
+                and (self._container_ctx > 0
+                     or self._is_container_expr(e.left)
+                     or self._is_container_expr(e.right)):
             if op == "|":
                 # `container_union_refusal` above has already refused every
                 # `|` shape except two SETS, so this IS a set union.  It used
@@ -15067,6 +15077,8 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _is_container_expr(self, e) -> bool:
         """True when `e` is known to lower to a blob pointer rather than an
         integer — the test that decides whether `+` concatenates."""
+        if M.is_noted_container(e):
+            return True
         if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr, F.DictExpr,
                           F.Comprehension, F.SliceExpr)):
             return True

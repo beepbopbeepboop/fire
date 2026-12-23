@@ -2448,7 +2448,7 @@ def answer(fn):
     """What a call of another Python unit's `fn` answers, where every call
     answers one kind of value and `fn` declares none: `STR` (or None, which is
     the word 0), `BOOL`, `NONE`, or `("box", whether it is a dict, what a loop
-    over it binds)`."""
+    over it binds, whether each place is known by itself)`."""
     if fn is None or getattr(fn, "return_type", None) \
             or not getattr(fn, "_home_name", None) \
             or getattr(fn, "is_generator", False) \
@@ -2462,7 +2462,8 @@ def answer(fn):
             and len({b[1] == "dict" for b in boxes}) == 1:
         pairs = boxes[0][1] == "dict"
         return ("box", pairs, frozenset().union(
-            *[b[3 if pairs else 2] for b in boxes]))
+            *[b[3 if pairs else 2] for b in boxes]),
+            all(b[4] is not None for b in boxes))
     return next((a for a in (BOOL, NONE) if held == {a}), None)
 
 

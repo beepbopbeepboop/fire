@@ -1389,7 +1389,7 @@ def is_set_expr(e) -> bool:
     split `is_dict_expr`'s docstring describes, for the same reason.
     """
     import fire_compiler as F
-    if isinstance(e, F.SetExpr):
+    if isinstance(e, F.SetExpr) or getattr(e, "_is_set_value", False):
         return True
     return (isinstance(e, F.Comprehension)
             and getattr(e, "kind", "list") == "set")
@@ -1601,6 +1601,7 @@ def container_escape_sites(fn, returns_container=None, copied=None) -> list:
                 and isinstance(getattr(stmt, "value", None), F.CallExpr):
             callee = call_callee_name(stmt.value.func)
             if callee and returns_container.get(callee) \
+                    and not answers_a_kept(stmt.value) \
                     and id(stmt.value) not in copied:
                 # A `VarDecl` records no line of its own, so the CALL's is what
                 # the message quotes: same statement, and the one a reader can
@@ -2104,7 +2105,7 @@ def container_returned_blob_sites(fn, sizes) -> dict:
         # `struct_returned_frame_sites` gives: a comptime specialization
         # `lit[T]()` names the same function and emits the same call.
         callee = call_callee_name(node.func)
-        if callee is None:
+        if callee is None or answers_a_kept(node):
             continue
         nbytes = sizes.get(callee)
         if not nbytes:

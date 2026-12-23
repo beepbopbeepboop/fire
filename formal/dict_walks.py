@@ -48,6 +48,18 @@ class _Walks:
             or self.unit.shapes.get(key) == "dict" \
             or key[0] == "annotation" and key[1].lower().startswith("dict")
 
+    def shape(self, held):
+        """"list", "tuple", "set" or "dict", where the types `held` are only
+        containers of that one kind; else None."""
+        shapes = set()
+        for a in held:
+            key = a[1] if isinstance(a, tuple) and a[0] == "box" else (0, "pair")
+            shapes.add(None if key[0] in self.lazy or key[1] in (
+                *_VIEWS, "pair") else self.unit.shapes.get(
+                    key, "dict" if key[1] == "dict" else None))
+        shape = shapes.pop() if len(shapes) == 1 else None
+        return shape if shape in ("list", "tuple", "set", "dict") else None
+
     def is_dict(self, node) -> bool:
         """Whether `node` is one in every run, and no declaration says it."""
         held = self.of(node) - self.TD._N
@@ -127,7 +139,13 @@ def _note_kinds(nodes, whole, TD) -> None:
     and methods are a string's."""
     reads = (F.IdentExpr, F.MemberExpr, F.SubscriptExpr, F.CallExpr)
     words = any(isinstance(n, F.StringLiteral) for n in nodes)
+    blobs = any(isinstance(n, (F.ListExpr, F.TupleExpr, F.SetExpr,
+                               F.Comprehension)) for n in nodes)
+    walks = _Walks(whole.unit(), nodes) if blobs else None
     for n in nodes:
+        if blobs and isinstance(n, F.BinaryOp) \
+                and n.op in ("|", "&", "-", "^", "+", "*"):
+            _note_made(n, walks, TD)
         if isinstance(n, F.CallExpr) and len(n.args) == 1 and not n.kwargs \
                 and getattr(n.func, "name", None) == "len" \
                 and isinstance(n.args[0], reads):
@@ -145,13 +163,38 @@ def _note_kinds(nodes, whole, TD) -> None:
         elif words and isinstance(n, F.BinaryOp) and n.op in (
                 "+", "==", "!="):
             for side in (n.left, n.right, *([n] if n.op == "+" else ())):
-                if isinstance(side, (*reads, F.BinaryOp)) and whole.unit().of(side) == TD._S:
+                if isinstance(side, (*reads, F.BinaryOp)) \
+                        and whole.unit().of(side) == TD._S:
                     M.note_text(side)
         elif words and isinstance(n, (F.ForStmt, F.Generator)) \
                 and isinstance(n.iterable, reads):
             held = whole.unit().of(n.iterable)
             if _all_boxes(held) and whole.unit()._elements(held) == TD._S:
                 M.note_items(n.iterable, M.STR_KIND)
+
+
+def _note_made(n, walks, TD) -> None:
+    """`n` adds two lists or two tuples, repeats one, or combines two sets."""
+    sides = [walks.of(x) for x in (n.left, n.right)]
+    if n.op == "*":
+        many = [x for x, held in zip((n.left, n.right), sides)
+                if walks.shape(held) in ("list", "tuple")]
+        if len(many) == 1:
+            M.note_container(many[0])
+        return
+    if all(held and held <= TD._I | TD._B | TD._FL | TD._S for held in sides):
+        M.note_scalar(n)
+    shape = walks.shape(sides[0])
+    if shape != walks.shape(sides[1]) or shape not in (
+            ("list", "tuple") if n.op == "+" else ("set",)):
+        return
+    if shape == "set":
+        M.note_set(n.left)
+        M.note_set(n.right)
+    each = walks.unit._elements(sides[0] | sides[1])
+    M.note_made(n, M.list_kind(
+        M.STR_KIND if each == TD._S else M.INT_KIND
+        if each <= TD._I | TD._B else None))
 
 
 def _all_boxes(held) -> bool:
