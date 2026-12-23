@@ -4230,6 +4230,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                           'formal/object_runtime.py', 'formal/first_build.py',
                           'formal/one_source.py', 'formal/outgrows.py',
                           'formal/object_modules.py', 'formal/shadowed_functions.py',
+                          'formal/python_collections.py',
                           'formal/unasked.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a

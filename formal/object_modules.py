@@ -10,11 +10,16 @@ for each variable of a library. A name without one is `__main__`'s own.
 
 `RUNTIME` is what `formal/object_runtime.py` asks for the module of a class. The
 class keeps it where it keeps its other variables, under `__module__`; the
-program says where that is (`module_slot`), 0 if all are `__main__`'s."""
+program says where that is (`module_slot`), 0 if all are `__main__`'s.
+
+An instance of a class that holds a dict or a tuple in place of being one
+(`formal/python_collections.py`) is turned into that by `held`, and
+`builtin_base` is the kind of it, -1 for any other class."""
 
 import re
 
 from formal import model as M
+from formal.python_collections import BASE, HELD
 
 _LINE = re.compile(r"^#: (\w+) is (\w+) of ([\w.]+)$", re.M)
 
@@ -52,6 +57,27 @@ def P_module_of(v: Int) -> Int:
     P_wrong(_fire_num_word("'"), v, _fire_num_word("' object has no attribute '__module__'"), UNBOUND, _fire_num_word(""))
     return 0
 
+def P_held(v: Int) -> Int:
+    if P_held_slot() == 0 or P_kind(v) != 7:
+        return v
+    if P_builtin_base(P_get(v, 1)) == -1:
+        return v
+    return P_get(v, P_held_slot())
+
+def P_builtin_base(c: Int) -> Int:
+    if P_base_slot() == 0:
+        return -1
+    b: Int = P_find_in_class(c, P_base_slot())
+    if b == UNBOUND:
+        return -1
+    return P_get(b, 1)
+
+def P_copy_held(o: Int) -> Int:
+    if P_held_slot() != 0:
+        if P_get(o, P_held_slot()) != UNBOUND:
+            P_set(o, P_held_slot(), P_copied(P_get(o, P_held_slot())))
+    return o
+
 def P_qualname_of(v: Int) -> Int:
     k: Int = P_kind(v)
     if k == 10:
@@ -73,14 +99,16 @@ def P_shown_name(o: Int) -> Int:
 '''
 
 
-def tables(functions, slot) -> list:
-    """What the program says: where a class keeps its module, and of each
-    function `{id: (module or None, qualified name)}`."""
+def tables(functions, slots) -> list:
+    """What the program says: where a class keeps its module and the rest, by
+    the `slots` of its names, and of each function `{id: (module or None, qualified name)}`."""
     def text(name, answers):
         return f"def {M.OBJECT_PREFIX}{name}(id: Int) -> Int:\n" + "".join(
             f"    if id == {i}:\n        return _fire_num_word(\"{a}\")\n"
             for i, a in answers if a is not None) + "    return 0\n"
-    return [f"def {M.OBJECT_PREFIX}module_slot() -> Int:\n    return {slot}\n",
+    return [*(f"def {M.OBJECT_PREFIX}{name}_slot() -> Int:\n"
+              f"    return {slots.get(key, 0)}\n" for name, key in (
+                  ("module", "__module__"), ("base", BASE), ("held", HELD))),
             text("function_module", [(i, m) for i, (m, _q) in
                                      functions.items()]),
             text("function_qualname", [(i, q) for i, (_m, q) in
