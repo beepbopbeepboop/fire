@@ -253,10 +253,9 @@ targets hold ELEMENTS — the one family that found a backend defect rather than
 confirming one), `bignum` (word-boundary literals under `& | ^ >> <<`, every
 result masked back into 16 bits so the word-size MODEL is not what is being
 measured), `chains` (`a < b < c` as a condition and as a value), `strfmt` (the
-five lowered string methods as a formatting surface) and `fstrings` (an
-interpolated literal alone in its mix, because it is a documented REFUSAL and a
-mix that expected answers could only report refusals — see
-`test_formal_fuzz.py`'s `MIXES_NOT_LOWERED`).
+five lowered string methods as a formatting surface) and `fstrings` (f-string
+and t-string literals with conversions, format specs, spaces and `=`, alone in
+their mix).
 
 Every one of the last five was added because a DIFFERENTIAL SWEEP found
 something in it, and the ledger is `bugs/FORMAL_fuzz_ledger.md`: `containers`
@@ -1477,14 +1476,11 @@ MIXES = {
     #   strfmt    string formatting that this path LOWERS: the five methods
     #             (`count`, `find`, `startswith`, `endswith`, `lstrip`) plus
     #             `len`, which is the whole of what a string can do here.
-    #   fstrings  an f-string / t-string literal, ALONE in its mix and for the
-    #             reason `MIXES_NOT_LOWERED` names: it is a REFUSAL now
-    #             (`model.interpolated_literal_refusal`) because composition has
-    #             no buffer here, so a mix that also expected answers could only
-    #             report refusals for the family it exists to measure. It was a
-    #             silent wrong answer before that refusal — the literal's own
-    #             source spelling, printed, exit 0, on both architectures — and
-    #             the fuzz-3 sweep found it by generating it.
+    #   fstrings  an f-string / t-string literal over an integer, alone in its
+    #             mix so that most of a program is what it measures. It once
+    #             printed its own source spelling, exit 0, on both
+    #             architectures, and the fuzz-3 sweep found that by generating
+    #             it.
     "loopelse": (("loop_else", 6), ("loop_nested", 3), ("assign", 3),
                  ("if", 3), ("print", 2), ("augassign", 2), ("chain_cmp", 2)),
     "closures": (("closure_def", 5), ("closure_call", 6), ("assign", 2),
@@ -3995,27 +3991,24 @@ class Gen:
 
     # ── an f-string / t-string literal ──
     #
-    # Generated ON PURPOSE, for the reason `--mix signed` is: it used to be a
-    # SILENT wrong answer on both architectures — the literal's own source
-    # spelling, printed, exit 0 — and it is a refusal now
-    # (`model.interpolated_literal_refusal`). A corpus that dropped it with the
-    # fix could not notice the day interpolation is implemented, which is the
-    # only moment the row is for; and a corpus that never had it would have
-    # called the fix unnecessary.
-    #
-    # The field is an INTEGER EXPRESSION, never a string, because this path has
-    # no `%` conversion for a string operand and an f-string of a string would
-    # be refused for a second reason (the oracle's own `TypeError`).
+    # It was once a silent wrong answer on both architectures: the literal's own
+    # source spelling, printed, exit 0. The fields are integer expressions.
     def str_interp_stmt(self, indent):
         if not (self.words or self.smalls):
             self.new_small(indent)
             return
         pool = self.words + self.smalls
-        literal = self.rng.choice(pool)
         prefix = self.rng.choice(["f", "F", "t", "T"])
         quote = self.rng.choice(['"', "'"])
-        self.emit(indent, f'print({prefix}{quote}v={{{literal}}} '
-                          f'{quote})')
+        fields = []
+        for _ in range(self.rng.choice([1, 1, 2])):
+            name = self.rng.choice(pool)
+            text = self.rng.choice([name, name, f"{name} + 1", f" {name} "])
+            how = self.rng.choice(["", "", "!r", "!s", ":6d", ":<6", ":06d",
+                                   ":>9", "="])
+            fields.append(f"{{{text}{how}}}")
+        self.emit(indent, f"print({prefix}{quote}v={' {{'.join(fields)} "
+                          f"{quote})")
 
     # ── the comprehension walks, and a `*` splice ──
     #
