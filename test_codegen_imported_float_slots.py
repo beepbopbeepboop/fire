@@ -28,6 +28,7 @@ from build_stdlib_dylib import compile_module_to_c  # noqa: E402
 import mojo.middle.cross_module as cross_module  # noqa: E402
 from test_codegen_imported_method_none_return import (  # noqa: E402
     RUNTIME_C, RUNTIME_DIR, run_per_file)
+from test_gir_spread_static_literal_args import compile_two_files  # noqa: E402
 
 BOX = '''\
 class Box:
@@ -179,6 +180,103 @@ print(d, d["a"])
 }
 
 
+SHAPE = '''\
+class Shape:
+    def __init__(self, w, h=1.0):
+        self.w = w
+        self.h = h
+
+    def area(self):
+        return self.w * self.h
+
+    def scale(self, k):
+        self.w = self.w * k
+        return self
+
+
+class Sq(Shape):
+    def __init__(self, w):
+        super().__init__(w, w)
+'''
+
+# Slots that hold an int at one time and a float at another: name -> (definitions, main).
+# Built from one file and from two; the answer is CPython's.
+NUMBER_ROWS = {
+    'super_passes_a_float': ('''\
+class B:
+    def __init__(self, w):
+        self.w = w
+    def get(self):
+        return self.w
+class S(B):
+    def __init__(self, w):
+        super().__init__(w)
+''', 'print(S(1.5).get(), S(2).get(), B(2.5).get())\n'),
+    'int_and_float_constructed': (SHAPE, '''\
+print(Shape(2.5).area(), Sq(1.5).area(), Shape(3, 4).area())
+print(Sq(2.0).scale(1.5).area())
+d = {"a": Shape(1.5), "b": Shape(2.5, 2.0)}
+for k in d:
+    print(k, d[k].area())
+'''),
+    'reads_of_a_field': (SHAPE, '''\
+for s in [Shape(2.5), Shape(3), Shape(2, 4)]:
+    print(s.w, s.w + 1, -s.w, s.w * 2, s.w / 2, s.w > 2, [s.w, 1], (s.w, 0.5))
+    print(f"{s.w} {s.w:.2f}", str(s.w), "%s" % s.w, int(s.w), float(s.w), round(s.w), abs(s.w))
+'''),
+    'stores_of_a_field': ('''\
+class Acc:
+    def __init__(self):
+        self.t = 0
+    def add(self, v):
+        self.t += v
+        return self.t
+''', '''\
+a = Acc()
+print(a.t, a.add(2), a.add(0.5), a.t)
+a.t = 7
+print(a.t)
+a.t = 1.25
+print(a.t, a.add(1))
+'''),
+    'params_and_returns': ('''\
+def twice(x):
+    return x * 2
+def half(a, n):
+    return a / n if n else 0
+def other(x):
+    y = x
+    if x > 2:
+        y = 0.5
+    return y
+''', 'print(twice(1.5), twice(3), half(3, 2), half(3, 0), other(1), other(3))\n'),
+}
+
+
+def two_files_of(defs: str, main: str) -> dict:
+    names = ', '.join(ln.split()[1].split('(')[0].rstrip(':') for ln in defs.splitlines()
+                      if ln.startswith(('class ', 'def ')))
+    return {'helper': defs, 'main': f'from helper import {names}\n{main}'}
+
+
+def test_number_slots_whole_program(td: str) -> int:
+    failed = 0
+    for name, (defs, main) in NUMBER_ROWS.items():
+        path = os.path.join(td, 'want.py')
+        with open(path, 'w') as f:
+            f.write(defs + main)
+        want = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                              check=True).stdout
+        two = two_files_of(defs, main)
+        for how, got in (('one file', compile_two_files('', defs + main)),
+                         ('two files', compile_two_files(defs, two['main'].replace('from helper', 'from xdefn')))):
+            failed += got != want
+            print(('PASS ' if got == want else 'FAIL ') + f'{name}: whole program, {how}')
+            if got != want:
+                print(f'  want {want!r}\n  got  {got!r}')
+    return failed
+
+
 def _runtime_object(td: str) -> str:
     obj = os.path.join(td, 'fire_runtime.o')
     subprocess.run([find_gcc(), f'-I{RUNTIME_DIR}', '-c', RUNTIME_C, '-o', obj], check=True)
@@ -243,6 +341,7 @@ def main() -> int:
         failed = test_programs_match_cpython(td)
         failed += test_evidence_and_c_do_not_depend_on_order(td)
         failed += test_importer_evidence_is_in_the_definers_key(td)
+        failed += test_number_slots_whole_program(td)
     print(f'{failed} failed')
     return 1 if failed else 0
 

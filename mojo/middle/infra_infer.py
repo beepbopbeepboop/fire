@@ -2606,15 +2606,18 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     # the comprehension, the `.get(_key) or ()` and `_pn in _calls` on the boxed
     # None were `mojo_list_contains_str` on a non-list in the compiled compiler.
     _ann_has: dict = {}      # parameter name -> True when it carries an annotation
+    _coro_fn = bool(getattr(func, 'is_generator', False)
+                    or getattr(func, 'is_async', False))
     _plist: list = _as_list(getattr(func, 'params', None) or [])
     for _pi in range(len(_plist)):
         _p: list = _as_list(_plist[_pi])
+        if len(_p) > 1 and not _coro_fn and gimple_ctypes.is_number_union(_p[1]):
+            out.add(_as_str(_p[0]))     # int at one call, float at another: the float is a box
+            gen._number_words = True
         # `object` is no representation decision: "any value", so it carries the
         # tagged word exactly as an unannotated parameter does (decision rule 2).
         _ann_has[_as_str(_p[0])] = (len(_p) > 1 and not _ann_absent(_p[1])
                                     and _as_str(_p[1]).strip() != 'object')
-    _coro_fn = bool(getattr(func, 'is_generator', False)
-                    or getattr(func, 'is_async', False))
     _cst: dict = _as_dict(getattr(gen, '_callsite_tagged_params', None) or {})
     _calls: set = set()
     if _key in _cst:

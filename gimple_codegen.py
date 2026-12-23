@@ -1281,9 +1281,19 @@ class GimpleGen:
         # is exactly the tuple-key-plus-iteration shape that breaks self-
         # hosted compilation.
         self._xmod_gen_param_hints: dict[str, dict[str, str]] = {}
-        # abspath of an imported Python file -> {'f' | 'Cls_m' -> [parameters that only ever
-        # hold floats]} (`cross_module.closure_float_params`).
-        self._xmod_float_params: dict = {}
+        # abspath of a Python file of this compile -> its number slots
+        # (`cross_module.closure_number_slots`).
+        self._closure_number_slots: dict = {}
+        # Has this file a parameter, field, return or variable that holds ints and floats? Only
+        # then can a word of unknown kind be the result of arithmetic on a float's box, and
+        # only then does the code ask the runtime for its kind.
+        self._number_words: bool = False
+        # The root file's variables that hold ints and floats.
+        self._number_globals: list = []
+        # '<abspath>:<line>' of a function -> its locals that hold ints and floats.
+        self._number_locals: dict = {}
+        # `funcs_shared.number_field`'s answers: a class name, or class SEP field -> 1.
+        self._number_field_cache: dict = {}
         # Companion to _xmod_gen_param_hints for LIST-ELEMENT types:
         # "<home-qualifier>::<fn>" -> {param name -> unanimous element ctype}.
         # Collected from THIS module's own call sites whose argument is a
@@ -4837,7 +4847,6 @@ class GimpleGen:
         'mojo_cstr_or_int_release': ('void',   ['int64_t', 'char *']),
         'mojo_str_word_fresh':   ('char *',    ['int64_t']),
         'mojo_word_str_or_none': ('char *',    ['int64_t']),
-        'mojo_str_spread_list':  ('char *',    ['MojoList *', 'const char *']),
         'mojo_dict_new':         ('MojoDict *', []),
         'mojo_dict_set_str': ('void',      ['MojoDict *', 'char *', 'char *']),
         'mojo_dict_set_int': ('void',      ['MojoDict *', 'char *', 'int64_t']),
@@ -6351,6 +6360,15 @@ class GimpleGen:
         return gfn._resolved_export_entry(self, module, name, info)
     def _resolve_test_relative_module(self, module: str) -> str | None:
         return gfn._resolve_test_relative_module(self, module)
+    def _type_closure_module(self, stmts, path) -> None:
+        """Write the closure's number slots of the file at `path` into its statements."""
+        key = os.path.abspath(_as_str(path)) if path else ''
+        if key in self._closure_number_slots:
+            from mojo.middle.cross_module import number_locals_of, type_stmts
+            row = self._closure_number_slots[key]
+            type_stmts(stmts, row)
+            for pair in number_locals_of(stmts, row):
+                self._number_locals[key + ':' + str(pair[0].line)] = pair[1]
     def _parsed_import(self, module: str):
         return gfn._parsed_import(self, module)
     def _module_attr_module(self, module: str, attr: str):
@@ -7939,12 +7957,12 @@ def _solve_import_closure(gen, filename: str, stmts: list):
     return solve_closure(root, stmts, ClosureLoader(gen))
 
 
-def _closure_float_params(gen, filename: str, stmts: list) -> dict:
-    """The float parameters of the imported Python files of this compile."""
-    from mojo.middle.cross_module import closure_float_params
+def _closure_number_slots(gen, filename: str, stmts: list) -> dict:
+    """The number slots of the Python files of this compile (`cross_module`)."""
+    from mojo.middle.cross_module import closure_number_slots
     from mojo.middle.funcs_shared import ClosureLoader
     root = os.path.abspath(filename) if filename else ''
-    return closure_float_params(root, stmts, ClosureLoader(gen))
+    return closure_number_slots(root, stmts, ClosureLoader(gen))
 
 
 def _write_tsolve_ledger(gen) -> None:
@@ -8206,7 +8224,14 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
         gen._tsolve_on = True
-        gen._xmod_float_params = _closure_float_params(gen, filename, stmts)
+        gen._closure_number_slots = _closure_number_slots(gen, filename, stmts)
+        from mojo.middle.cross_module import slots_have_numbers
+        gen._number_words = slots_have_numbers(gen._closure_number_slots)
+        gen._type_closure_module(stmts, filename)
+        _root_key = os.path.abspath(filename) if filename else ''
+        if _root_key in gen._closure_number_slots:
+            for _ng in gen._closure_number_slots[_root_key]['globals']:
+                gen._number_globals.append(_as_str(_ng))
         _selfhost_adopt_seeded_gimplegen_fields(gen)
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)

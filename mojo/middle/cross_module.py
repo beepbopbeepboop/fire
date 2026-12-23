@@ -629,24 +629,63 @@ def publish_number_slots(sources, name_of, library=None) -> None:
             NUMBER_SLOTS[real] = row
 
 
-def closure_float_params(root: str, stmts: list, loader) -> dict:
-    """{file: {'f' | 'Cls_m': [parameters]}} for a compile that has the whole import closure
-    of `root` in hand: the parameters of its imported Python files that only ever hold
-    floats. The per-file build publishes the same solve's answer (`publish_number_slots`);
-    here the importer reads the rest off the definer it has just compiled."""
+def closure_number_slots(root: str, stmts: list, loader) -> dict:
+    """{file: row}, as in `NUMBER_SLOTS`, for a compile that has the whole import closure of
+    `root` in hand: the parameters, fields and returns of its Python files, `root` included,
+    that hold only floats ('float') or ints and floats ('num'). It belongs to that compile,
+    which passes it to `type_stmts`; nothing is published."""
     from mojo.tsolve.exact import solve_exact
     out: dict = {}
     solved = solve_exact(root, stmts, loader)
+    for path in solved.mods:
+        if path.endswith('.py'):
+            row = _closure_row(solved, path)
+            if row['fns'] or row['fields'] or row['globals']:
+                out[path] = row
+    return out
+
+
+def slots_have_numbers(slots: dict) -> bool:
+    """Does any slot of `slots` hold ints and floats?"""
+    for path in slots:
+        row = slots[path]
+        if row['globals']:
+            return True
+        for c in row['fields']:
+            for f in row['fields'][c]:
+                if row['fields'][c][f] == 'num':
+                    return True
+        for n in row['fns']:
+            fn = row['fns'][n]
+            if fn['ret'] == 'num' or fn['locals']:
+                return True
+            for p in fn['params']:
+                if fn['params'][p] == 'num':
+                    return True
+    return False
+
+
+def _closure_row(solved, path: str) -> dict:
+    fns: dict = {}
+    fields: dict = {}
     for key in solved.prog.fns:
         fs = solved.prog.fns[key]
-        if fs.path == root or not fs.path.endswith('.py'):
+        if fs.path != path or key == '':
             continue
-        params = sorted(_floats(solved.param_kinds(fs)))
-        if params:
-            if fs.path not in out:
-                out[fs.path] = {}
-            out[fs.path][(fs.cls + '_' if fs.cls else '') + fs.name] = params
-    return out
+        params = solved.param_kinds(fs)
+        ret = solved.ret_kind(fs)
+        if ret != 'float' and ret != 'num':
+            ret = ''            # the compile infers a container return itself
+        locs = solved.number_locals(fs)
+        if params or ret or locs:
+            fns[(fs.cls + '.' if fs.cls else '') + fs.name] = {'params': params, 'ret': ret,
+                                                               'locals': locs}
+    for cs in solved.class_list:
+        if cs.path == path:
+            kinds = solved.field_kinds(cs)
+            if kinds:
+                fields[cs.name] = kinds
+    return {'name': '', 'fns': fns, 'fields': fields, 'globals': solved.number_globals(path)}
 
 
 def _number_row(solved, real: str) -> dict:
@@ -698,6 +737,39 @@ def float_field(cls, field) -> bool:
     return False
 
 
+def field_slot_kind(slots: dict, bases: dict, cls, field) -> str:
+    """The kind of `cls.field` in `slots` (`NUMBER_SLOTS`, or one compile's
+    `closure_number_slots`), or ''. A class that never stores the field itself (`bases`:
+    {class: [base names]}) has its base's slot."""
+    f = _name(field)
+    todo: list = [_name(cls)]
+    seen: dict = {}
+    while todo:
+        c = _name(todo.pop())
+        if c in seen:
+            continue
+        seen[c] = True
+        for path in slots:
+            fields = slots[path]['fields']
+            if c in fields and f in fields[c]:
+                return _name(fields[c][f])
+        if c in bases:
+            for b in bases[c]:
+                todo.append(_name(b))
+    return ''
+
+
+def number_member(slots: dict, field) -> bool:
+    """Does `field` of some class in `slots` hold ints and floats?"""
+    f = _name(field)
+    for path in slots:
+        fields = slots[path]['fields']
+        for c in fields:
+            if f in fields[c] and fields[c][f] == 'num':
+                return True
+    return False
+
+
 def float_member(field) -> bool:
     """Is `field` a proven float slot of some class of the build?"""
     f = _name(field)
@@ -727,8 +799,12 @@ def type_module(stmts, path) -> None:
     """Write the number slots of the file at `path` into its parsed statements, as the
     annotations they amount to. Called on every parse of the file that a compile reads."""
     row = slots_of(path)
-    if not row:
-        return
+    if row:
+        type_stmts(stmts, row)
+
+
+def type_stmts(stmts, row) -> None:
+    """Write the number slots `row` of one file into its parsed statements."""
     import mojo.middle.types as N
     for s in stmts or []:
         if isinstance(s, N.FunctionDef):
@@ -742,24 +818,86 @@ def type_module(stmts, path) -> None:
                     _type_stores(m.body, fields)
 
 
+def number_locals_of(stmts, row) -> list:
+    """`[(function, [names])]` of the locals in the file of `row` that hold ints and floats."""
+    import mojo.middle.types as N
+    out: list = []
+    for s in stmts or []:
+        if isinstance(s, N.FunctionDef):
+            _add_number_locals(out, s, row['fns'].get(_name(s.name)))
+        elif isinstance(s, N.StructDef):
+            for m in (s.methods or []):
+                if isinstance(m, N.FunctionDef):
+                    _add_number_locals(out, m, row['fns'].get(_name(s.name) + '.' + _name(m.name)))
+    return out
+
+
+def _add_number_locals(out: list, fn, row) -> None:
+    if row and row['locals']:
+        out.append((fn, row['locals']))
+
+
+def _annotation(kind: str) -> str:
+    """The annotation that says what a slot of `kind` holds."""
+    import mojo.middle.types as N
+    return N.NUMBER_UNION_ANN if kind == 'num' else kind
+
+
 def _type_function(fn, row) -> None:
-    if not row:
+    if not row or fn.is_generator or fn.is_async:
         return
     import mojo.middle.exprtypes as _ex
-    params = []
+    params: list = []
     for p in fn.params:
         if p[0] in row['params'] and not p[1]:
-            params.append((p[0], row['params'][p[0]]))
+            params.append((p[0], _annotation(row['params'][p[0]])))
         else:
             params.append(p)
     fn.params = params
     if row['ret'] and not fn.return_type:
-        fn.return_type = row['ret']
+        kind = row['ret']
+        if kind == 'num' and _returns_quotients(fn):
+            kind = 'float'
+        fn.return_type = _annotation(kind)
     _ex._walk_ast_invalidate(fn)
 
 
+def _returns_quotients(fn) -> bool:
+    """Is every `return` of `fn` a float by itself (`return a / b`), or the name that the
+    statement before it made one (`x /= 2` then `return x`)? The solve keeps one kind for the
+    whole life of a name, so an `x = 9` above makes it answer 'num'."""
+    import mojo.middle.exprtypes as _ex
+    import mojo.middle.types as N
+    total = 0
+    for n in _ex._walk_ast(fn.body or []):
+        if isinstance(n, N.ReturnStmt):
+            total += 1
+    found = 0
+    prev = None
+    for s in fn.body or []:
+        if isinstance(s, N.ReturnStmt):
+            if _is_quotient(s.value):
+                found += 1
+            elif isinstance(s.value, N.IdentExpr) and prev is not None:
+                if (isinstance(prev, N.AugAssignStmt) and prev.op == '/='
+                        and isinstance(prev.target, N.IdentExpr)
+                        and _name(prev.target.name) == _name(s.value.name)):
+                    found += 1
+                elif (isinstance(prev, N.AssignStmt) and _is_quotient(prev.value)
+                        and isinstance(prev.target, N.IdentExpr)
+                        and _name(prev.target.name) == _name(s.value.name)):
+                    found += 1
+        prev = s
+    return total > 0 and found == total
+
+
+def _is_quotient(e) -> bool:
+    import mojo.middle.types as N
+    return isinstance(e, N.FloatLiteral) or (isinstance(e, N.BinaryOp) and e.op == '/')
+
+
 def _type_stores(body, fields: dict) -> None:
-    """Annotate each `self.<field> = ...` of the float fields `fields`."""
+    """Annotate each `self.<field> = ...` of the number fields `fields`."""
     if not fields:
         return
     import mojo.middle.exprtypes as _ex
@@ -768,7 +906,7 @@ def _type_stores(body, fields: dict) -> None:
         if (isinstance(n, N.AssignStmt) and isinstance(n.target, N.MemberExpr)
                 and isinstance(n.target.obj, N.IdentExpr) and _name(n.target.obj.name) == 'self'
                 and _name(n.target.member) in fields and not n.type_ann):
-            n.type_ann = fields[_name(n.target.member)]
+            n.type_ann = _annotation(fields[_name(n.target.member)])
             _ex._walk_ast_invalidate(n)
 
 

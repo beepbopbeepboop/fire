@@ -6609,6 +6609,20 @@ def mixed_scalar_locals(gen) -> set:
     for _n, _ks in kinds.items():
         if len(_ks) > 1 and _n not in annotated:
             mixed.add(_n)
+    _nb_key = ''
+    if gen._number_locals and gen._current_func_node is not None and gen._current_filename:
+        _nb_key = os.path.abspath(_as_str(gen._current_filename)) + ':' + str(gen._current_func_node.line)
+    if _nb_key in gen._number_locals:
+        # The closure's exact solve saw both kinds (`y = x` for an int parameter `x`, then
+        # `y = 0.5`). A name that is only ever added to keeps its C double: a box for each
+        # step of `t += x` would be a new allocation each time.
+        _stepped: dict = {}
+        for _bn in gimple_exprtypes._walk_ast(body):
+            if isinstance(_bn, gimple_ctypes.AugAssignStmt) and isinstance(_bn.target, gimple_ctypes.IdentExpr):
+                _stepped[_as_str(_bn.target.name)] = 1
+        for _nl in gen._number_locals[_nb_key]:
+            if _as_str(_nl) not in _stepped and _as_str(_nl) not in annotated:
+                mixed.add(_as_str(_nl))
     # A MODULE-LEVEL name is a struct FIELD, not a local: it has its own
     # declared C type and its own reader, neither of which knows the box. The
     # mixed-local rule is the local twin of the parameter rule and stops at
@@ -8264,6 +8278,29 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
                                                   defs, pnames)
 
 
+def number_global_store(gen, name, gtype: str, vtype: str, v: str) -> tuple:
+    """`(ctype, value)` to store into the module variable `name`: a float's box when the
+    variable is box-holding (`_box_global_names`)."""
+    if (gimple_ctypes.TypeLattice.is_double(vtype) and gimple_ctypes.TypeLattice.is_word(gtype)
+            and _as_str(name) in gen._box_global_names):
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
+                                         [('double', gen._ensure_local('double', v))])
+    return vtype, v
+
+
+def number_field_store(gen, struct_name, member, vtype: str, v: str, node=None) -> tuple:
+    """`(ctype, value)` to store into `<struct_name>.<member>`: the box of a float or of None
+    when the field holds an int at one time and a float at another, else the value as it is."""
+    if node is not None and is_none_literal_node(node) \
+            and mixed_field_read(gen, struct_name, member):
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_none', [])
+    if (gimple_ctypes.TypeLattice.is_float(vtype) or gimple_ctypes.TypeLattice.is_double(vtype)) \
+            and _gfs.number_field(gen, _as_str(struct_name), _as_str(member)):
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
+                                         [('double', gen._ensure_local('double', v))])
+    return vtype, v
+
+
 def mixed_field_read(gen, struct_name, member) -> bool:
     """True iff `<struct_name>.<member>` is a MIXED field of a struct defined
     in THIS module (`mixed_field_names`): its slot holds a scalar beside
@@ -8278,6 +8315,8 @@ def mixed_field_read(gen, struct_name, member) -> bool:
     # A dataclass field whose default is None: decided by the class source, so an importer
     # reads it as its definer does.
     if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(member)) == 'box':
+        return True
+    if _gfs.number_field(gen, _as_str(struct_name), _as_str(member)):
         return True
     own: set = _as_set(getattr(gen, '_pv_own_structs', None) or set())
     if len(own) == 0 or _as_str(struct_name) not in own:
@@ -14930,7 +14969,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
             kw_name = ggc._ggc_as_str(kw_name)
             if kw_name == 'file' and gen._is_sys_stderr(kw_val):
                 print_fn = 'mojo_print_stderr'
-            elif kw_name == 'end' and not gen._is_none_literal(kw_val):
+            elif kw_name == 'end' and not isinstance(kw_val, gimple_ctypes.NoneLiteral):
                 # print(..., end=X): the string printed AFTER the arguments
                 # instead of the newline. It was never read, so
                 # `print("x", end="")` always ended the line. `end=None` means
@@ -14982,31 +15021,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # print() calls reach _emit_end, which already prints '\n'.
             _emit_literal_print('\\n', print_fn)
         return
-    # The `sep=` keyword's string: (None, False) when no sep was given, else
-    # (the text value, whether it is a FRESH copy this print owns and must
-    # free). Shared by the sole-spread branch below and the static argument
-    # loop. `sep=None` is CPython's default ' ' (builtin print tests
-    # `sep == Py_None` and falls back to the default), so it resolves like an
-    # absent sep. It was lowered as the word 0 and printed as "0" between the
-    # arguments (`print(4, 5, sep=None)` gave `405`).
-    def _resolve_sep_var():
-        if sep_node is None or gen._is_none_literal(sep_node):
-            return None, False
-        _st, _sv = gen.lower_expr(sep_node)
-        if gimple_ctypes.TypeLattice.is_cstr(_st):
-            return _sv, False
-        # A word (an int, a None, a bool): str() through the runtime's word
-        # spelling — the same call the f-string parts use. The result is a
-        # FRESH copy the caller owns (`mojo_str_word_fresh`); release it after
-        # the trailing newline print, because every inter-argument print reads
-        # it in between.
-        _sv = gen._call_expr('char *', 'mojo_str_word_fresh',
-                             [('int64_t', gen._to_int64(_st, _sv))])
-        gen._note_fresh_result(_sv)
-        return _sv, True
-
-    # A run-time-sized `*` spread (`print(*xs)`, `print(a, *xs, b)`) is
-    # printed element by element in the argument loop below (`_rt_spread_idx`).
     # Through the module object `ggc` (imported at the top of this file), not a
     # function-local `from ... import`: the self-hosted C compiler saw the local
     # alias as an undeclared function (implicit declaration, then a conflicting
@@ -15015,8 +15029,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # a literal/tuple-slot spread is already one pair per element there
     # (`print(*[1, 2])` printed the LIST `[1, 2]` when each source arg was
     # lowered on its own), while an unknown-arity container stays one
-    # 'star' pair; its elements are printed at run time by
-    # `_emit_runtime_spread` (see `_rt_spread_idx`), not by the arms below.
+    # 'star' pair (printed as the list — the runtime-loop shape is a
+    # separate emission this static parts list cannot express).
     # `part_nodes` stays index-aligned with `parts` for the static-type
     # and node-shape checks below: the element node for a literal
     # element, the spread node itself for a tuple-slot element.
@@ -15091,13 +15105,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # a restored docstring value printed its address, and any Token built
     # from it carried that same wrong value into `.value`.
     resolved_parts = []
-    # A `*` spread that survived static splicing has a run-time length: its
-    # elements are printed by `_emit_runtime_spread` in the argument loop, not
-    # by the per-argument arms. Index-aligned with `parts` (one entry per
-    # part node), so the same index names the spread in both loops.
-    _rt_spread_idx = [
-        _i for _i, _n in enumerate(part_nodes)
-        if isinstance(_n, gimple_ctypes.UnaryOp) and _as_str(_n.op) == '*']
     # `(word, boxed text)` pairs whose release is owed once the WHOLE print
     # has been emitted, because the argument loop below no longer prints the
     # discriminator's answer as it goes (see the `_is_may_hold_str_param`
@@ -15121,9 +15128,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # returns a fresh buffer. Release only when the word is not a boxed str.
     _owned_boxed_reprs: list = []
     for _pi, (atype, aval) in enumerate(parts):
-        if _pi in _rt_spread_idx:
-            resolved_parts.append((atype, aval))
-            continue
         # A PEP 750 Template / Interpolation value: `print(t)` is its
         # `Template(strings=..., interpolations=...)` repr and
         # `print(i)` an `Interpolation(...)` one. Neither type is a word
@@ -15456,66 +15460,28 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # The `sep=` keyword's string, resolved ONCE before the argument loop
     # (the loop prints it between every pair of arguments). The default
     # (no sep given) keeps printing the ' ' literal it always did.
-    sep_var, _sep_owned = _resolve_sep_var()
-    # Run-time spreads (see `_rt_spread_idx`). `_rt_printed` is a run-time int:
-    # nonzero once any element or argument has been printed. A separator goes
-    # before an item only when something was printed before it, so an empty
-    # spread leaves no separator behind, and `print(*xs, a)` with an empty `xs`
-    # prints just `a`.
-    _rt_printed = None
-    if _rt_spread_idx:
-        _rt_printed = gen._new_temp('int64_t')
-        gen._copy(_rt_printed, '0')
-
-    def _print_sep():
-        if sep_var is not None:
-            gen._rt_void(print_fn, [sep_var])
+    sep_var = None
+    _sep_owned = False
+    if sep_node is not None:
+        if isinstance(sep_node, gimple_ctypes.NoneLiteral):
+            _sep_lit = gen._intern_string('None')
+            sep_var = gen._new_val('char *', _sep_lit)
         else:
-            _emit_literal_print(' ', print_fn)
-
-    def _sep_if_printed():
-        _sc = gen._new_temp('_Bool')
-        gen._binop_into(_sc, _rt_printed, '!=', '0')
-        _sc_y = gen._new_bb()
-        _sc_n = gen._new_bb()
-        gen._cond_goto(_sc, _sc_y, _sc_n)
-        gen._emit_label(_sc_y)
-        _print_sep()
-        gen._emit_label(_sc_n)
-
-    def _emit_runtime_spread(i: int, atype: str, aval: str):
-        # `print(*xs)`: the list's length is only known now. Nothing is printed
-        # for an empty list; otherwise the separator owed before this item, the
-        # elements (spelled one by one by `mojo_str_spread_list`, joined by the
-        # sep), and the flag set for whatever follows.
-        _sp_lst = gen._materialize_as_list(atype, aval)
-        _sp_n = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _sp_lst)])
-        _sp_nz = gen._new_temp('_Bool')
-        gen._binop_into(_sp_nz, _sp_n, '>', '0')
-        _sp_go = gen._new_bb()
-        _sp_skip = gen._new_bb()
-        gen._cond_goto(_sp_nz, _sp_go, _sp_skip)
-        gen._emit_label(_sp_go)
-        if i > 0:
-            _sep_if_printed()
-        _sp_sep = sep_var
-        if _sp_sep is None:
-            _sp_sep = gen._new_val('char *', gen._intern_string(' '))
-        _sp_txt = gen._call_expr('char *', 'mojo_str_spread_list',
-                                 [('MojoList *', _sp_lst), ('const char *', _sp_sep)])
-        gen._rt_void(print_fn, [f"{_sp_txt}"])
-        gen._rt_void('free', [f"{_sp_txt}"])
-        gen._copy(_rt_printed, '1')
-        gen._emit_label(_sp_skip)
-
+            _st, _sv = gen.lower_expr(sep_node)
+            if gimple_ctypes.TypeLattice.is_cstr(_st):
+                sep_var = _sv
+            else:
+                # A word (an int, a None, a bool): str() through the
+                # runtime's word spelling — the same call the f-string
+                # parts use. The result is a FRESH copy the caller owns
+                # (`mojo_str_word_fresh`); release it after the trailing
+                # newline print, because every inter-argument print reads
+                # it in between.
+                sep_var = gen._call_expr('char *', 'mojo_str_word_fresh',
+                                          [('int64_t', gen._to_int64(_st, _sv))])
+                gen._note_fresh_result(sep_var)
+                _sep_owned = True
     for i, (atype, aval) in enumerate(parts):
-        if i in _rt_spread_idx:
-            _emit_runtime_spread(i, atype, aval)
-            continue
-        if _rt_spread_idx:
-            if i > 0:
-                _sep_if_printed()
-            gen._copy(_rt_printed, '1')
         _stat = arg_static[i] if i < len(arg_static) else ''
         # A name recorded as holding a bool (`b = True`): its own static type
         # is the `int` that BoolLiteral lowers to, so the check above cannot
@@ -15701,8 +15667,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 gen._rt_void('sprintf', [t, fmt_t, f"{aval}"])
                 gen._rt_void(print_fn, [t])
                 gen._rt_void('free', [t])
-        if not _rt_spread_idx and i < len(parts) - 1:
-            _print_sep()
+        if i < len(parts) - 1:
+            if sep_var is not None:
+                gen._rt_void(print_fn, [sep_var])
+            else:
+                _emit_literal_print(' ', print_fn)
     # `_repr_boxed_container` borrows a boxed str but allocates every other
     # repr; free only the allocated arms (the runtime discriminator is the
     # same one the helper used).

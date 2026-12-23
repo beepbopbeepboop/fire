@@ -5813,15 +5813,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         lines.append(f"#if USE_PYTHON")
         lines.append(f"  Py_Initialize ();")
         lines.append(f"#endif")
-        # Seed the class-attribute defaults BEFORE any sub-module toplevel runs.
-        # A sub-module's toplevel can store a computed class attribute
-        # (`Kind.TYPES = frozenset([Kind.TYPE])`); the seed for that global is
-        # a zero container, and running it after the store clobbers the stored
-        # value (CODEGEN_classattr_seed_clobbers_imported_posthoc_attr). The
-        # root's `_toplevel` also calls it, but `_mojo_classattr_init` is
-        # one-shot, so that later call is a no-op here.
-        if gen.emit_struct_defs:
-            lines.append(f"  _mojo_classattr_init ();")
         # Call sub-module toplevels first, then root's own _toplevel (if present)
         for sub_fn in gen._sub_toplevels:
             lines.append(f"  {sub_fn} ();")
@@ -6624,9 +6615,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _used_as_element = False
             if local in src and 'LinkedList' in src and re.search(r'\b' + re.escape(local) + r'\b', src):
                 _used_as_element = True
-            if local in _py_classes and not gen.link_imports:
-                # (A link-mode unit already holds every class of the closure, under the name the
-                # collision pass gave it: a second, bare `K` would replace another module's.)
+            if local in _py_classes:
                 try:
                     gen._materialize_imported_struct(st.module, nm, local)
                 except Exception:

@@ -1478,6 +1478,15 @@ def _gmi_container_ctype(v):
     return None
 
 
+def _float_slot(gen, cls, field) -> bool:
+    """Did the exact solve, of the build or of this compile, prove `cls.field` a float slot?"""
+    if _cross_module.float_field(cls, field):
+        return True
+    if not gen._closure_number_slots:
+        return False
+    return _cross_module.field_slot_kind(gen._closure_number_slots, gen._struct_bases, cls, field) == 'float'
+
+
 def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                               found: dict) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_
@@ -1556,7 +1565,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                 # build proved a float is one whichever store reaches it.
                 for _tel in node.target.elements:
                     _tfn = _gmi_self_member(_tel)
-                    if _tfn is not None and _cross_module.float_field(_sname, _tfn):
+                    if _tfn is not None and _float_slot(self, _sname, _tfn):
                         _updates.append((_as_str(_tfn), 'double'))
                         found[_as_str(_tfn)] = 'double'
             # `if not fn: continue` BEFORE `found.get(fn)`: a non-`self`
@@ -1736,13 +1745,15 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                     # in the importer's gen while the defining gen kept the
                     # `int64_t` parameter: gcc "non-trivial conversion".
                     _ann_hits.append((fn, _ann_sf))
+                    if gimple_ctypes.is_number_union(_ann_sf):
+                        ft = 'int64_t'      # the tagged word, whatever this store holds
                 if (_ann_sf is not None and gimple_ctypes.TypeLattice.is_int_word(ft)
                         and isinstance(_ann_sf, str)):
                     _aft = self._resolve_type(_ann_sf)
                     if (isinstance(_aft, str) and gimple_ctypes.TypeLattice.ends_in_star(_aft)
                             and gimple_ctypes._base_ctype(_aft) in self.struct_field_types):
                         ft = _aft
-                    elif _cross_module.float_field(_sname, fn):
+                    elif _float_slot(self, _sname, fn):
                         # `self.w = w * 2.0`: the store does not say it, the build's
                         # pre-pass proved it, and the importers lay the field out so.
                         ft = 'double'
@@ -1784,14 +1795,14 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                     continue
                 fn = _as_str(_sm_t)
                 if fn not in found:
-                    found[fn] = 'double' if _cross_module.float_field(_sname, fn) else _UNKNOWN_FIELD_CTYPE
+                    found[fn] = 'double' if _float_slot(self, _sname, fn) else _UNKNOWN_FIELD_CTYPE
         elif isinstance(node, AugAssignStmt):
             _sm_a = _gmi_self_member(node.target)
             if _sm_a is None:
                 continue
             fn = _as_str(_sm_a)
             if fn not in found:
-                found[fn] = 'double' if _cross_module.float_field(_sname, fn) else 'int64_t'
+                found[fn] = 'double' if _float_slot(self, _sname, fn) else 'int64_t'
     # Nested classes/functions: the shared `_walk_ast` above does not
     # reliably RECURSE self-hosted (a nested `StructDef`/`FunctionDef` node
     # is misclassified as a scalar leaf — see `_walk_ast`'s own documented

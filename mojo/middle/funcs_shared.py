@@ -2056,6 +2056,88 @@ def dataclass_defaults(sdef) -> list:
     return [_r for _r in rows if _r[1] != '']
 
 
+def returns_number(fn) -> bool:
+    """Is `fn` declared to return an int at one time and a float at another? A generator's
+    result is its handle, whatever the annotation says."""
+    f: FunctionDef = _as_funcdef_node(fn)
+    return (gimple_ctypes.is_number_union(f.return_type) and not f.is_generator
+            and not f.is_async)
+
+
+def number_field(gen, struct_name: str, field: str) -> bool:
+    """Does `struct_name.field` hold an int, or None, at one time and a float at another?
+
+    Decided by the class source (`self.<field>: int | float = ...`, written there by
+    `cross_module.type_module` or by the programmer) and, for a field no method of the class
+    stores, by the number slots themselves; so the definer, an importer and a subclass
+    answer the same. A field declared in the class body (a dataclass's) is one by its
+    declaration (`x: float | None`)."""
+    if gen._closure_number_slots and _cross_module.field_slot_kind(
+            gen._closure_number_slots, gen._struct_bases, struct_name, field) == 'num':
+        return True
+    seen: list = []
+    todo: list = [struct_name]
+    while todo:
+        name: str = _as_str(todo.pop())
+        if name in seen:
+            continue
+        seen.append(name)
+        if (name + '\x1f' + field) in _number_fields_of(gen, name):
+            gen._number_words = True
+            return True
+        if name in gen._struct_bases:
+            for b in gen._struct_bases[name]:
+                todo.append(_as_str(b))
+    return False
+
+
+def number_member_everywhere(gen, member: str) -> bool:
+    """Is `member` a field that holds ints and floats in every class that has one of that
+    name? Then a read of it from a value of unknown class is a tagged word."""
+    found = False
+    for sn in gen.struct_field_types:
+        if member in gen.struct_field_types[sn]:
+            if not number_field(gen, _as_str(sn), member):
+                return False
+            found = True
+    return found
+
+
+def _class_field_name(d) -> str:
+    """The name a class-body declaration (`x: T` or `x: T = v`) declares, or ''."""
+    if isinstance(d, VarDecl):
+        return _as_str(d.name)
+    if isinstance(d, AssignStmt) and isinstance(d.target, IdentExpr):
+        return _as_str(d.target.name)
+    return ''
+
+
+def _number_fields_of(gen, name: str) -> dict:
+    """{class SEP field: 1} of the number fields the body of class `name` declares, for every
+    class asked about so far."""
+    cache: dict = gen._number_field_cache
+    if name in cache:
+        return cache
+    if name in gen._imported_dataclass_defs:
+        sdef = gen._imported_dataclass_defs[name]
+    else:
+        sdef = (gen._struct_name_owner or {}).get(name)
+    if sdef is None:
+        return cache            # not registered yet: ask again
+    cache[name] = 1
+    for d in sdef.fields:
+        if isinstance(d, (VarDecl, AssignStmt)) and gimple_ctypes.is_boxed_number_ann(d.type_ann):
+            cache[name + '\x1f' + _class_field_name(d)] = 1
+    for m in sdef.methods:
+        fn: FunctionDef = _as_funcdef_node(m)
+        for n in gimple_exprtypes._walk_ast(fn.body):
+            if (isinstance(n, AssignStmt) and isinstance(n.target, MemberExpr)
+                    and isinstance(n.target.obj, IdentExpr) and _as_str(n.target.obj.name) == 'self'
+                    and gimple_ctypes.is_number_union(n.type_ann)):
+                cache[name + '\x1f' + _as_str(n.target.member)] = 1
+    return cache
+
+
 def dataclass_def(gen, struct_name: str):
     """The StructDef of the `@dataclass` this unit knows as `struct_name`, or None."""
     if struct_name in gen._imported_dataclass_defs:
@@ -2121,6 +2203,8 @@ def dataclass_default_text(gen, struct_name: str, field: str, value) -> str:
         _txt = str(value.value) + 'LL'
     elif isinstance(value, FloatLiteral) and gimple_ctypes.TypeLattice.is_double(_ct):
         _txt = _float_c_literal(value.value)
+    elif isinstance(value, FloatLiteral) and number_field(gen, struct_name, field):
+        return 'mojo_box_from_double (' + ('-' if _neg else '') + _float_c_literal(value.value) + ')'
     else:
         return ''
     return '(' + _ct + ')' + ('-' if _neg else '') + _txt
@@ -3873,6 +3957,7 @@ def _parsed_import(gen, module: str):
                 from mojo.middle.out_result import lower_pointer_out_results
                 lower_pointer_out_results(_pst)
                 _cross_module.type_module(_pst, path)
+                gen._type_closure_module(_pst, path)
             cache[module] = (path, src, _pst)
         except Exception:
             gimple_ctypes._debug_note('cannot resolve/parse module', module)

@@ -2123,35 +2123,14 @@ def _names_identifier(text: str, name: str) -> bool:
     return False
 
 
-def _weak_unavailable_stub_name(part: str):
-    """The name a weak 'unavailable in compiled mode' definition answers to, or None.
-
-    `_gmh_guarded_stub` (the utility table) and the unknown-name path both
-    emit `__attribute__((weak)) <ret> NAME (...) { mojo_print ((char *)"NAME:
-    unavailable in compiled mode"); ... }`. The message and the defined
-    function must name the same symbol; a part where they differ (an imported
-    stub spelled through a mangled `safe` name) is not claimed, so it is kept.
-    """
-    if 'unavailable in compiled mode' not in part or '__attribute__((weak))' not in part:
-        return None
-    _msg = re.search(r'\(char \*\)"([A-Za-z_]\w*): unavailable in compiled mode', part)
-    _def = re.search(r'__attribute__\(\(weak\)\)[^(]*?\b([A-Za-z_]\w*) ?\(', part)
-    if _msg is None or _def is None or _msg.group(1) != _def.group(1):
-        return None
-    return _msg.group(1)
-
-
 def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
-    """`parts` without the stub DEFINITIONS nothing in the module names.
+    """`parts` without the `static` unimplemented-helper stubs (`id`,
+    `_Bool_items`, `_ReflectTable_in_dll`) that nothing in the module names.
 
-    Two classes, one rule. The `static` unimplemented-helper stubs (`id`,
-    `_Bool_items`, `_ReflectTable_in_dll`) and the weak 'unavailable in
-    compiled mode' definitions the utility table emits (`iter`, `next`,
-    `Pointer`, ...) are both emitted for every module so that a call to one
-    resolves, but a function nothing calls is dead weight in every object.
-    The weak ones were ~23 KB of a one-struct client (the module-cache gate's
-    size line) -- a body per table row in every translation unit.
-    The decision is a whole-text search for the name as an
+    They are emitted for every module so that a call to one resolves, but a
+    `static` function nothing calls is dead weight in every object -- about
+    two hundred bytes of the reflection client the module-cache gate holds
+    to a size line. The decision is a whole-text search for the name as an
     identifier: a stub kept by mistake costs bytes, a stub dropped by mistake
     is an undeclared call, so the test errs toward keeping.
     """
@@ -2182,14 +2161,6 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                 if _rk not in ref_seen:
                     ref_seen[_rk] = True
                     ref_count[name] = ref_count[name] + 1
-    # Weak stubs: each stub is claimed by the NON-stub parts only, joined once,
-    # so a stub's own message (`"NAME: unavailable ..."`) and a sibling stub's
-    # text never keep it. One identifier search per stub over that text.
-    _ref_parts: list[str] = []
-    for part in parts:
-        if _weak_unavailable_stub_name(part) is None:
-            _ref_parts.append(part)
-    _ref_text: str = '\n'.join(_ref_parts)
     keep: list[str] = []
     for part in parts:
         text: str = part
@@ -2202,9 +2173,6 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                         _others = _others - 1
                     if _others <= 0:
                         dropped = True
-        _weak_name = _weak_unavailable_stub_name(text)
-        if _weak_name is not None and not _names_identifier(_ref_text, _weak_name):
-            dropped = True
         if not dropped:
             keep.append(part)
     return keep
@@ -12411,6 +12379,8 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                                 self._array_field_sizes.setdefault(s.name, {})[f_name] = (_elem_ct, _n)
                         if f_name == 'value' and s.name == 'Generator':
                             ft = 'int'  # boxed object field
+                        if gimple_ctypes.is_boxed_number_ann(field.type_ann):
+                            ft = 'int64_t'      # `funcs_shared.number_field`: the tagged word
                         _ann_bare = _as_str(field.type_ann).strip() if field.type_ann else ''
                         if _ann_bare in ('object', 'Any') or (
                                 ' | ' in _ann_bare
@@ -18124,6 +18094,14 @@ def _phase17_apply_augmented_global_types(self, stmts: list) -> None:
         _gmh_phase17_set_gtype(self, _nm, _join, True)
         self._global_c_decl_types[_nm] = _join
         widened.add(_nm)
+    # A variable the closure's exact solve saw hold an int and a float is the tagged word
+    # (`_run_pipeline` put it in `_box_global_names`): neither kind's C type can hold it.
+    for _nm in sorted(self._number_globals):
+        if gimple_ctypes.TypeLattice.is_numeric(_as_str(self._global_var_types.get(_nm, ''))):
+            _gmh_phase17_set_gtype(self, _nm, 'int64_t', True)
+            self._global_c_decl_types[_nm] = 'int64_t'
+            self._box_global_names.add(_nm)
+            widened.add(_nm)
 
 
 # The binary ops whose two-plain-operand result is a plain int64 word: the
@@ -19852,16 +19830,6 @@ def _gmp_apply_xmod_param_hints(self, all_functions: list) -> None:
     """Apply the parameter types other modules observed for this modules generators.
 
     One pass of gen_module_impl, which calls this once."""
-    # A parameter the closure's exact solve proved to hold only floats, in every call of
-    # every module: `g(1.5, 2.5)` from another file printed `3`. One int caller and it is
-    # not in the table, and the slot stays the word that boxes a float.
-    if self.module_name and self._current_filename in self._xmod_float_params:
-        _xf_fns = self._xmod_float_params[self._current_filename]
-        for _xf_fn in _xf_fns:
-            _xf_tgt = self._inferred_param_types.setdefault(_xf_fn, {})
-            for _xf_pn in _xf_fns[_xf_fn]:
-                if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_tgt.get(_xf_pn)):
-                    _xf_tgt[_xf_pn] = 'double'
     if self._xmod_gen_param_hints and self.module_name:
         _xg_self_q = self.module_name.replace('.', '_').replace('-', '_')
         for _xg_key in self._xmod_gen_param_hints:
@@ -21282,10 +21250,6 @@ def _gmp_emit_entry_point(self, stmts: list, func_parts: list[str], has_toplevel
             func_parts.append("#if USE_PYTHON")
             func_parts.append("  Py_Initialize ();")
             func_parts.append("#endif")
-            # Seed class-attribute defaults before any sub-module toplevel stores
-            # one (see the matching call in emit_funcs' user-`main` wrapper).
-            if self.emit_struct_defs:
-                func_parts.append("  _mojo_classattr_init ();")
             for sub_fn in self._sub_toplevels:
                 func_parts.append(f"  {sub_fn} ();")
             if has_toplevel_code:
@@ -22430,6 +22394,10 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         _moids_e = funcs_shared._struct_method_overload_ids(_st)
         for _mi, _m in enumerate(_st.methods):
             _md: FunctionDef = _as_funcdef_node(_m)
+            if funcs_shared.returns_number(_md):
+                self._number_words = True
+                _mixed.add(gimple_exprtypes._nid(_md.body))
+                _names.add(_sname + '_' + _as_str(_md.name))
             if _ann_absent(_md.return_type):
                 _one(_md.body,
                      _sname + '_' + _as_str(_md.name), _sname, _va_names(_md),
@@ -22463,6 +22431,10 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             _hoids = funcs_shared._struct_method_overload_ids(_hs)
             _hq = self._struct_method_qualifier(_iname)
             for _mi, _m in enumerate(_hs.methods):
+                if funcs_shared.returns_number(_m):
+                    self._number_words = True
+                    _names.add(_ggf_dup._struct_method_csym_static(
+                        _hq, _iname, _as_str(_m.name), ''))
                 if (getattr(_m, 'return_type', None) is None and _mi < len(_hoids)
                         and _no_overload_id(_hoids[_mi])):
                     _dr_ctype, _dr_why = _ggf_dup.method_definer_ret(self, _iname, _m, path=_hpath)
@@ -26621,17 +26593,18 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
-                # A statically sized `*` spread is positional: its ELEMENTS
-                # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
-                # A runtime-arity spread ends the walk — no later position
-                # is known past it, the same rule the cross-module recorder
-                # uses (see `_xg_record_scalar_args` and
+                # A STATIC `*` spread contributes its ELEMENTS — the same
+                # one-call expansion every other evidence collector applies
+                # (see `_xg_record_scalar_args` and
                 # test_gir_spread_static_literal_args's docstring). Without
-                # the expansion `o.m(*[1.5, 2.5])` classified the spread
-                # NODE, which has no scalar answer, and an unannotated
-                # parameter kept the int64_t default where the ordinary
-                # spelling refines double (`3` where CPython prints `4.0`).
-                for i, a in enumerate(expand_static_star_call_args(call.args)):
+                # it `o.m(*[1.5, 2.5])` classified the spread NODE, which has
+                # no scalar answer, and an unannotated parameter kept the
+                # int64_t default where the ordinary spelling refines double
+                # (`3` where CPython prints `4.0`). A runtime-arity spread
+                # ends the walk — no later position is known past it, the
+                # same rule the cross-module recorder uses.
+                _mobs_args = expand_static_star_call_args(call.args)
+                for i, a in enumerate(_mobs_args):
                     if i >= len(pnames):
                         break
                     if isinstance(a, UnaryOp) and _as_str(a.op) == '*':
@@ -28776,6 +28749,10 @@ def gen_module_impl(self, stmts: list):
         # real annotation (and the 3-arg `getattr` answered its None default
         # box on a miss), so every function was skipped here.
         if not _ann_absent(_rf_fn.return_type):
+            if funcs_shared.returns_number(_rf_fn):
+                self._number_words = True
+                self._mixed_return_bodies.add(gimple_exprtypes._nid(_rf_fn.body))
+                _ret_mixed.add(_rf_name)
             continue
         # An overload set keeps its measured answer (`emit_funcs._def_is_canonical`): only
         # a single definition's bare name is its own, so only it can be erased.
@@ -33198,14 +33175,8 @@ def gen_module_impl(self, stmts: list):
     # emit_registration_functions=False, so we need a separate condition here.
     if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
-        # One-shot: it is reached from `main()` (before any imported toplevel)
-        # and again from the root `_toplevel` / a library `<mod>_init`. A second
-        # run would re-zero globals a toplevel has already stored.
         parts.append("static void _mojo_classattr_init (void)")
         parts.append("{")
-        parts.append("  static int _seeded = 0;")
-        parts.append("  if (_seeded) return;")
-        parts.append("  _seeded = 1;")
         if class_attr_inits:
             parts.extend(class_attr_inits)
         parts.append("}")
