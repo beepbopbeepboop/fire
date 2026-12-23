@@ -3319,6 +3319,34 @@ def _repr_shim_tail(call: str, owned: bool) -> str:
             f"  return _c;\n")
 
 
+def _word_arg_conv(ct: str, arg: str) -> str:
+    """One word-ABI argument (`int64_t`, a float riding as its box) spelled
+    as the call to the real function wants: a `double` parameter is read
+    from the word with `mojo_box_double` (a box's double, or a plain integer
+    promoted), a pointer parameter is unboxed through `mojo_unbox_ptr`, any
+    other ctype takes the word cast. The ONE spelling of this conversion —
+    `_word_entry` (bound methods) and `_free_word_entry` (free functions)
+    both emit through it, so a value's parameter side cannot disagree with
+    itself between the two."""
+    if gimple_ctypes.TypeLattice.is_double(ct):
+        return 'mojo_box_double (' + arg + ')'
+    if gimple_ctypes.TypeLattice.ends_in_star(ct):
+        return '(' + ct + ')(intptr_t)mojo_unbox_ptr (' + arg + ')'
+    return '(' + ct + ')' + arg
+
+
+def _word_ret_tail(ret: str, call: str) -> str:
+    """The C body tail that turns the call `call` into the word-ABI return:
+    a `double` result is boxed (`mojo_box_from_double` — the word ABI carries
+    a float as its box), `void` returns the shared zero word, anything else
+    is the plain int64_t cast. The ONE spelling — see `_word_arg_conv`."""
+    if gimple_ctypes.TypeLattice.is_double(ret):
+        return '  return mojo_box_from_double (' + call + ');\n'
+    if gimple_ctypes.TypeLattice.is_void(ret):
+        return '  ' + call + ';\n  return 0;\n'
+    return '  return (int64_t)' + call + ';\n'
+
+
 def _word_entry(self, csym: str, parts: list) -> str:
     """The function a bound-method VALUE of `csym` calls: `csym` itself, or, when its C
     signature has a `double`, a static function that takes and returns int64_t words.
@@ -3341,22 +3369,113 @@ def _word_entry(self, csym: str, parts: list) -> str:
         ct = _as_str(sig[i])
         arg = 'a' + str(i - 1)
         decls += ', int64_t ' + arg
-        if gimple_ctypes.TypeLattice.is_double(ct):
-            call += ', mojo_box_double (' + arg + ')'
-        elif gimple_ctypes.TypeLattice.ends_in_star(ct):
-            call += ', (' + ct + ')(intptr_t)mojo_unbox_ptr (' + arg + ')'
-        else:
-            call += ', (' + ct + ')' + arg
+        call += ', ' + _word_arg_conv(ct, arg)
     call += ')'
-    ret = _as_str(sig[0])
-    if gimple_ctypes.TypeLattice.is_double(ret):
-        body = '  return mojo_box_from_double (' + call + ');\n'
-    elif gimple_ctypes.TypeLattice.is_void(ret):
-        body = '  ' + call + ';\n  return 0;\n'
-    else:
-        body = '  return (int64_t)' + call + ';\n'
+    body = _word_ret_tail(_as_str(sig[0]), call)
     parts.append(f"static int64_t {name} ({decls}) {{\n{body}}}\n")
     return name
+
+
+def _free_word_entry(self, csym: str, sig: list, parts: list) -> str:
+    """The function a free-function VALUE of `csym` calls — the free-function
+    twin of `_word_entry`: a static wrapper that takes and returns int64_t
+    words (no receiver slot), converting through the SAME two arms
+    (`_word_arg_conv` / `_word_ret_tail`).
+
+    `sig` is `[ret] + param_ctypes` as the emitted C signature. A call
+    through a value (`mojo_fnptr_call_N` / `mojo_maybe_bound_call_N`, and
+    the `_funcptr_<sym>` static every function-value site reads) passes and
+    reads integer registers, so a function whose C signature keeps a raw
+    `double` — `/` makes the RETURN a `double` whatever the evidence says,
+    while an unannotated parameter that escapes as a value stays an int64_t
+    word (`exact.open_params` for `value_fns`) — was called from the wrong
+    registers on both sides (the float-function-called-through-a-value bug:
+    `apply(half, 3.0)` printed the garbage rax a `double`-in-xmm0 return
+    left behind). The wrapper restores the uniform word ABI the rest of the
+    value machinery assumes: a float travels as its box in both directions."""
+    name = '_mojo_word_' + csym
+    if csym in self._word_entries:
+        return name
+    self._word_entries[csym] = name
+    decl_parts: list = []
+    args: list = []
+    for i in range(1, len(sig)):
+        ct = _as_str(sig[i])
+        arg = 'a' + str(i - 1)
+        decl_parts.append('int64_t ' + arg)
+        args.append(_word_arg_conv(ct, arg))
+    decls = ', '.join(decl_parts) if decl_parts else 'void'
+    call = _as_str(csym) + ' (' + ', '.join(args) + ')'
+    body = _word_ret_tail(_as_str(sig[0]), call)
+    parts.append(f"static int64_t {name} ({decls}) {{\n{body}}}\n")
+    return name
+
+
+def _value_func_sig(self, csym: str):
+    """`[ret] + param_ctypes` for the free function `csym` as THIS translation
+    unit declares it, or None when no signature is recorded.
+
+    Two sources, in the order the declarations themselves prefer: the
+    definition/inference tables (`func_return_types` + `func_param_types`,
+    keyed by the mangled symbol — filled for this compile's own defs AND for
+    every imported symbol the evidence registry carries, so the definer's TU
+    and the importer's TU answer the same), then the static libc/extern
+    prototype tables (`_LIBC_SIGS` / `_external_protos`, the `(ret, params)`
+    pair the C client declarations are built from). A name in neither has no
+    signature this compile can vouch for, and a value of it keeps the raw
+    symbol exactly as before."""
+    ret = self.func_return_types.get(csym)
+    if ret:
+        params = self.func_param_types.get(csym) or []
+        return [_as_str(ret)] + [_as_str(p) for p in params]
+    for _tbl_name in ('_LIBC_SIGS', '_external_protos'):
+        _tbl = getattr(self, _tbl_name, None) or {}
+        _rec = _tbl.get(csym)
+        if _rec:
+            return [_as_str(_rec[0])] + [_as_str(p) for p in (_rec[1] or [])]
+    return None
+
+
+def _float_value_word_entry(self, csym: str, target: str, parts: list) -> str:
+    """The word-ABI entry a free-function VALUE of `csym` calls, or '' when
+    the raw symbol already IS the word ABI.
+
+    The redirect fires only for a signature that carries a `double` (the
+    return or a parameter): without one the function's C signature is
+    already words-in/words-out and `_funcptr_<sym>` points at it directly,
+    as it always has. A signature with a NARROW float (`float`/`__fp16`/
+    `__bf16` — a Mojo `Float32` monomorph, the prelude-sort comparator's
+    shape) is NOT redirected: those values are called through the typed
+    `mojo_fnptr_call_fN` twins with FP-register arguments (the sort float32
+    pin), which the raw signature matches and a word wrapper would not.
+    A generator's / compiled async function's `<base>_start` redirect
+    (`target != csym`) is a coroutine constructor with its own ABI — never
+    wrapped. A symbol `_lower_bound_method_value` registered as a BOUND
+    METHOD's `fn` (`_bound_method_fnptr_syms`) is never wrapped either: the
+    dispatch supplies the receiver as its own first argument, and this
+    wrapper has no receiver slot — the float-method value side is
+    `_word_entry`'s receiver-form wrapper instead."""
+    if target != csym:
+        return ''
+    if _as_str(csym) in (getattr(self, '_bound_method_fnptr_syms', None) or ()):
+        return ''
+    sig = _value_func_sig(self, csym)
+    if sig is None:
+        return ''
+    ret = _as_str(sig[0])
+    params = [_as_str(p) for p in sig[1:]]
+    has_double = (gimple_ctypes.TypeLattice.is_double(ret)
+                  or any(gimple_ctypes.TypeLattice.is_double(p) for p in params))
+    if not has_double:
+        return ''
+    narrow = (gimple_ctypes.TypeLattice.is_c_float(ret)
+              or gimple_ctypes.TypeLattice.is_narrow_float(ret)
+              or any(gimple_ctypes.TypeLattice.is_c_float(p)
+                     or gimple_ctypes.TypeLattice.is_narrow_float(p)
+                     for p in params))
+    if narrow:
+        return ''
+    return _free_word_entry(self, csym, sig, parts)
 
 
 def _emit_reflection_dispatch(self, parts):
@@ -9119,7 +9238,20 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                 # doesn't survive `- ` / `sorted`), so `c_name[0]` would
                 # index a pointer and the funcptr global was never emitted.
                 if c_name and c_name[0] in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_':
-                    parts.append(f"static void * _funcptr_{c_name} = (void *){_funcptr_target(c_name)};")
+                    _fp_target = _funcptr_target(c_name)
+                    # A free function whose C signature keeps a raw `double`
+                    # is called through this static from the wrong registers
+                    # on both sides (the word-ABI call helpers pass and read
+                    # integer registers); point the static at its word entry
+                    # instead — the wrapper `_word_entry` already builds for
+                    # bound methods, minus the receiver (the float-function-
+                    # called-through-a-value bug). '' = the raw symbol already
+                    # IS the word ABI.
+                    _fp_word = _float_value_word_entry(
+                        self, c_name, _fp_target, parts)
+                    if _fp_word:
+                        _fp_target = _fp_word
+                    parts.append(f"static void * _funcptr_{c_name} = (void *){_fp_target};")
                 self._emitted_funcptr_builtins.add(c_name)
             parts.append('')
             # Which of these callables return a Python BOOL: a fnptr call's
