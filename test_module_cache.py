@@ -2532,6 +2532,24 @@ def test_in_tu_instantiation(wd):
         check(f"intu#5: `{rel}` lowered `next(...)` to the instantiation's own "
               f"`__next__`, not the variadic `next`",
               f'= {m}___next__ (' in code and ' _next (' not in code)
+        # CAS-object agreement, pinned separately from intu#5: the same
+        # instantiation reached through the `.o` route is compiled with
+        # module_name='' and emits the BARE method spelling, so a
+        # module-qualified one in THIS TU (`<mod>__<m>___next__`) would be
+        # consistent within the TU yet disagree with that object. This is
+        # the invariant module_gen's materialization-position comment
+        # ("AFTER `_local_struct_names` ... so a materialized struct is NOT
+        # claimed as this modules own") pins, and the one 987f71590's
+        # `_local_struct_cnames` broke by building the owned set from the
+        # POST-materialization population. A qualified spelling always
+        # carries a word-character qualifier run immediately before it; the
+        # bare spelling never does (it starts a line or follows `=`, `(`,
+        # `)`, `*`, a space).
+        check(f"intu#6: `{rel}` emits NO module-qualified spelling of the "
+              f"instantiation's `__next__` (CAS-object agreement — the `.o` "
+              f"route's build emits the BARE name)",
+              not re.search(r'[A-Za-z0-9_]+_' + re.escape(m) + r'___next__',
+                            code))
 
 
 def test_ambiguous_overload_is_refused_not_first_picked(wd):

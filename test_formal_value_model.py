@@ -1277,6 +1277,55 @@ TUPLE_STORE_CASES = [
 # oracle case so the difference is visible in the file rather than hidden in a
 # flag.
 FIXED_CASES = [
+    # A dict literal that spells one key twice keeps the LAST pair, so `d["a"]`
+    # is the list.  Both of these were refused until string keys were compared
+    # by text.
+    ("a_dict_whose_one_key_holds_two_kinds_keeps_the_last",
+     "def main(n):\n"
+     "    var d = {\"a\": 1, \"a\": [2, 3]}\n"
+     "    printf(\"%d %d\", len(d[\"a\"]), len(d))\n"
+     "    return 0\n",
+     "2 1"),
+    # A string index says its base is a dict, whatever the parameter declares.
+    ("a_string_index_against_an_undeclared_parameter",
+     "def show(d):\n"
+     "    printf(\"%d|\", d[\"a\"])\n"
+     "    return 0\n"
+     "\n"
+     "def main(n):\n"
+     "    show({\"b\": 5, \"a\": 1})\n"
+     "    show({\"a\": 7})\n"
+     "    return 0\n",
+     "1|7|"),
+    # `a == b` where only the RIGHT operand's struct declares `__eq__`: CPython
+    # asks the reflected method, `B.__eq__(b, a)`.
+    ("two_structs_only_the_right_one_with_an_eq",
+     "class A:\n"
+     "    x: int\n"
+     "    y: int\n"
+     "    def __init__(self, p, q):\n"
+     "        self.x = p\n"
+     "        self.y = q\n"
+     "\n"
+     "class B:\n"
+     "    x: int\n"
+     "    y: int\n"
+     "    z: int\n"
+     "    def __init__(self, p, q, r):\n"
+     "        self.x = p\n"
+     "        self.y = q\n"
+     "        self.z = r\n"
+     "    def __eq__(self, other):\n"
+     "        return self.z == 3\n"
+     "\n"
+     "def main(n):\n"
+     "    var a = A(1, 2)\n"
+     "    var b = B(1, 2, 3)\n"
+     "    var c = B(1, 2, 4)\n"
+     "    printf(\"%d%d%d%d\", 1 if a == b else 0, 1 if a == c else 0,\n"
+     "           1 if a != b else 0, 1 if a != c else 0)\n"
+     "    return 0\n",
+     "1001"),
     ("a_conversion_is_fine_until_something_writes_a_field_through_it",
      "def main(n):\n"
      "    var a = String()\n"
@@ -1934,14 +1983,9 @@ MODULE_GLOBAL_CASES = [
 #     path that binds it and only ONE candidate declares a dunder, so which call
 #     the comparison lowers to depends on the path and this analysis has no path
 #     sensitivity. The needle is that clause.
-#   * `two_structs_only_one_with_a_dunder`: each name is bound ONCE and to a
-#     single struct, so there is no path to be insensitive to and that clause
-#     was FALSE about this program. The real reason is CPython's REFLECTED
-#     dispatch — it asks the RIGHT operand's `__eq__` when the left one's returns
-#     `NotImplemented`, and this path has no representation for `NotImplemented`
-#     to be returned as — so the needle is that. The message also says the old
-#     advice could not have worked ("giving both structs a `__eq__` will not
-#     either: two owners is the case that refuses").
+#   * Its old partner, `a == b` where only the RIGHT operand's struct declares
+#     `__eq__`, was refused here until the reflected method was called for it
+#     (`formal/operators.py`); it is a row of FIXED_CASES now.
 #
 # **The pre-change tree answered `cross_struct` with a flag-setting compare of
 # two addresses and NO DIAGNOSTIC**, and that was a wrong answer rather than an
@@ -2041,26 +2085,6 @@ REFUSALS = [
      "    s.size()\n"
      "    return 0\n",
      "is not a string and not a container, so there is no length of it"),
-    # THE GATE that `a_dict_subscript_is_the_kind_of_the_pair_under_that_key`
-    # earns by being answered: unanimity is over the pairs under ONE KEY, so a
-    # literal that spells the same key twice with values of two kinds has no
-    # answer. CPython keeps the LAST pair (`{"a": 1, "a": [2]}` makes `d["a"]` a
-    # list); this path cannot claim a kind for a word whose two writers
-    # disagree, which is the same refusal `own_shape_kind` makes for a local.
-    #
-    # The needle is the INTEGER row rather than the unclassified one, and that
-    # is worth saying because it is the fallback showing through: with no
-    # per-key answer the subscript falls back to the whole dict's element kind,
-    # which the pre-existing `_kind_of_elements` computes over every value and
-    # which does NOT see the nested list — so it reads "int" and the integer row
-    # is what refuses. A different sentence, the same refusal, and the shape
-    # that reaches it is one whose answer no reader could have had anyway.
-    ("a_dict_whose_one_key_holds_two_kinds_is_refused",
-     "def main(n):\n"
-     "    var d = {\"a\": 1, \"a\": [2, 3]}\n"
-     "    print(\"n:\", len(d[\"a\"]))\n"
-     "    return 0\n",
-     "an integer has no length"),
     # …and the two shapes the gate exists for. A dict subscript whose element
     # word no store wrote is a count read from address 0, so a key the literal
     # does not contain, and a key this path cannot COMPARE with the literal's,
@@ -2159,37 +2183,6 @@ REFUSALS = [
      # shared opening one because the two rows here share that opening and the
      # SPLIT is what this pair exists to pin.
      "no path sensitivity to say which one is live at"),
-    ("two_structs_only_one_with_a_dunder_is_refused",
-     "class A:\n"
-     "    x: int\n"
-     "    y: int\n"
-     "    def __init__(self, p, q):\n"
-     "        self.x = p\n"
-     "        self.y = q\n"
-     "\n"
-     "class B:\n"
-     "    x: int\n"
-     "    y: int\n"
-     "    z: int\n"
-     "    def __init__(self, p, q, r):\n"
-     "        self.x = p\n"
-     "        self.y = q\n"
-     "        self.z = r\n"
-     "    def __eq__(self, other):\n"
-     "        return True\n"
-     "\n"
-     "def main(n):\n"
-     "    var a = A(1, 2)\n"
-     "    var b = B(1, 2, 3)\n"
-     "    printf(\"r=%d\", 1 if a == b else 0)\n"
-     "    return 0\n",
-     # The REFLECTED DISPATCH, which is the real reason and which the message
-     # did not say until 2026-10-05. `NotImplemented` is the load-bearing word
-     # behind it: it is the third answer a dunder needs, it has no
-     # representation on this path, and a message naming anything else would be
-     # telling the reader to change the bindings of a program whose bindings are
-     # already right.
-     "CPython's REFLECTED dispatch"),
     # A NAME THAT STOPS BEING A FRAME.  The holder set is additive — nothing
     # ever removes a name from it — so `r = 5` after `r = R()` leaves every
     # `r.<field>` lowered as a load at `[5 + 8·slot]`.  Measured on both
@@ -2451,25 +2444,6 @@ REFUSALS = [
      "    print(\"s:\", p.s)\n"
      "    return 0\n",
      "cannot tell whether MemberExpr"),
-    # A STRING INDEX AGAINST A BASE NOTHING DESCRIBES — the residue after the
-    # three value cases above, and the last spelling of one expression that
-    # used to be four faults.  It is here rather than left to exit 1 because
-    # what it did was WORSE than an exit: the emitter fell back to "a blob",
-    # the blob walk took the key's interned address as an ELEMENT offset, and
-    # the program printed whatever followed in __TEXT.  A refusal is the honest
-    # answer when the two readings are a scan over pair slots and `base + i`.
-    #
-    # The needle is the INDEX sentence rather than the message's opening, so a
-    # reworded preamble does not fail this and a reworded REASON does.
-    ("a_string_index_against_an_unstated_base_is_refused",
-     "def show(d):\n"
-     "    printf(\"%d|\", d[\"a\"])\n"
-     "    return 0\n"
-     "\n"
-     "def main(n):\n"
-     "    show({\"a\": 1})\n"
-     "    return 0\n",
-     "the INDEX is a string and nothing in the source says what `d` holds"),
     # The CONSERVATIVE DIRECTION of the tuple-unpack fix, and the half that
     # would be a wrong answer rather than a refusal if it were left open.  A
     # tuple whose elements DISAGREE has no element kind, so `_kind_of_elements`

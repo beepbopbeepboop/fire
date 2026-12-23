@@ -23,6 +23,18 @@ the module's text as every reader in `formal/imports.py` gets it (`extended`),
 and they follow from the file alone: which program builds the library first
 changes nothing in it.
 
+A key is another matter. `def look(k): return D[k]` does not say that `k` is a
+string, so the library compares words, and a string its caller made is at an
+address of its own. A module with such a function also has
+
+    def _fire_here_key(s: str) -> str:
+        if s == "a":
+            return "a"
+        return s
+
+over the strings its displays hold, and a caller that knows it hands over a
+string passes it through there first (`formal/key_text.py`).
+
 A getter is made for each variable that a function which could be copied names,
 and a setter for each one such a function sets. Neither adds a fact to the
 library's own analysis: only a name that is set already gets a setter, and what
@@ -61,7 +73,7 @@ def is_accessor(name) -> bool:
 def is_added(name) -> bool:
     """Whether `extended` wrote the function called `name`."""
     return is_accessor(name) or isinstance(name, str) \
-        and name.startswith(M.MODULE_TOLD)
+        and (name.startswith(M.MODULE_TOLD) or name == M.MODULE_KEY)
 
 
 def extended(path, raw: bytes) -> bytes:
@@ -97,6 +109,8 @@ def _accessors(stmts, text) -> str:
     for name in read:
         try:
             note = _annotation(stmts, name)
+            if note == "dict" and name in written:
+                raise CannotReach     # its strings would be the caller's own
         except CannotReach:
             continue
         out.append(f"\n\ndef {GET}{name}()"
@@ -106,7 +120,79 @@ def _accessors(stmts, text) -> str:
             out.append(f"\n\ndef {SET}{name}(v{given}){back}:\n"
                        f"    global {name}\n    {name} = v\n    return v\n")
     out.append(told_tests.written(text, users))
+    out.append(_own_keys(stmts))
     return "\n" + "".join(out) if any(out) else ""
+
+
+#: More strings than this are not worth a comparison with each.
+_MOST_KEYS = 512
+
+
+def _own_keys(stmts) -> str:
+    """`M.MODULE_KEY` for this module, if something in it looks up a key whose
+    kind it does not state."""
+    if not _has_own_keys(stmts):
+        return ""
+    return f"\n\ndef {M.MODULE_KEY}(s: str) -> str:\n" + "".join(
+        f"    if s == {text!r}:\n        return {text!r}\n"
+        for text in _held_texts(stmts)) + "    return s\n"
+
+
+def _has_own_keys(stmts) -> bool:
+    texts = _held_texts(stmts)
+    return 0 < len(texts) <= _MOST_KEYS and any(
+        unstated_keys(stmts, fn) for fn in M.iter_nodes(stmts)
+        if isinstance(fn, F.FunctionDef)) or 0 < len(texts) <= _MOST_KEYS \
+        and any(isinstance(n, F.DictExpr) and _kinds_differ(n)
+                for n in M.iter_nodes(stmts))
+
+
+def _kinds_differ(display) -> bool:
+    return len({type(k) for k, _v in display.pairs}) > 1
+
+
+def _held_texts(stmts) -> list:
+    """The strings the displays of a module hold as keys or elements."""
+    out = {}
+    for n in M.iter_nodes(stmts):
+        held = [k for k, _v in n.pairs] if isinstance(n, F.DictExpr) \
+            else n.elements if isinstance(
+                n, (F.SetExpr, F.ListExpr, F.TupleExpr)) else ()
+        for e in held:
+            if isinstance(e, F.StringLiteral) and not e.is_bytes:
+                out[F.decoded_literal(e)] = None
+    return list(out)
+
+
+def unstated_keys(stmts, fn, seen=()) -> list:
+    """The parameters of `fn`, a function of `stmts`, that it does not declare
+    and looks up in what the module itself made. A container it was handed may
+    hold strings of its caller's."""
+    undeclared = {p[0] for p in fn.params if len(p) < 2 or p[1] is None}
+    handed = {p[0] for p in fn.params}
+    functions = {f.name: f for f in stmts if isinstance(f, F.FunctionDef)}
+    found = {}
+
+    def look(key, held):
+        while isinstance(held, (F.MemberExpr, F.SubscriptExpr)):
+            held = held.obj
+        if isinstance(held, F.IdentExpr) and held.name not in handed:
+            found[getattr(key, "name", None)] = None
+
+    for n in M.iter_nodes(fn.body):
+        if isinstance(n, F.SubscriptExpr):
+            look(n.index, n.obj)
+        elif isinstance(n, F.BinaryOp) and n.op in ("in", "not in"):
+            look(n.left, n.right)
+        elif isinstance(n, F.CallExpr) and isinstance(n.func, F.IdentExpr) \
+                and n.func.name in functions and n.func.name not in seen:
+            to = functions[n.func.name]
+            asked = unstated_keys(stmts, to, (*seen, fn.name))
+            for name, value in [*zip([p[0] for p in to.params], n.args),
+                                *n.kwargs]:
+                if name in asked:
+                    found[getattr(value, "name", None)] = None
+    return [n for n in found if n in undeclared]
 
 
 def _may_be_given_a_struct(fn) -> bool:
@@ -125,8 +211,8 @@ def _annotation(stmts, name):
     """What the module's own binding of `name` says it holds, for a kind a word
     does not show. A number needs none.
 
-    Raises `CannotReach` for a dict with other keys than integers: a string key
-    is found by its address, and each image has strings of its own."""
+    Raises `CannotReach` for a dict with keys that are neither integers nor
+    strings, or whose strings `M.MODULE_KEY` does not know."""
     from formal import paths as P                    # lazy — cycle
     value = None
     for s in stmts:
@@ -137,12 +223,38 @@ def _annotation(stmts, name):
     kinds = {_kind(node.value, name) for node in M.iter_nodes(stmts)
              if isinstance(node, (F.AssignStmt, F.WalrusExpr))
              and name in _bound_by(node)} - {"itself"}
-    if any(k and k.startswith("dict") and not k.startswith("dict[int")
-           for k in kinds):
-        raise CannotReach
+    if any(k and k.startswith("dict") for k in kinds):
+        return _dict(stmts, name)
     if len(kinds) > 1 and all(k and k.startswith("list") for k in kinds):
         return "list"
     return kinds.pop() if len(kinds) == 1 else None
+
+
+def _dict(stmts, name):
+    """The annotation for the dict `name`: what the displays bound to it hold,
+    and what the module's own statements add. A function adds nothing to a dict
+    it did not make (`M.dict_store_capacity`)."""
+    keys, held = [], []
+    for node in M.iter_nodes(stmts):
+        if isinstance(node, (F.AssignStmt, F.WalrusExpr)) \
+                and name in _bound_by(node) \
+                and isinstance(node.value, F.DictExpr):
+            keys += [k for k, _v in node.value.pairs]
+            held += [v for _k, v in node.value.pairs]
+    for node in M.iter_nodes([s for s in stmts if not isinstance(
+            s, (F.FunctionDef, F.StructDef))]):
+        if isinstance(node, F.AssignStmt) \
+                and isinstance(node.target, F.SubscriptExpr) \
+                and getattr(node.target.obj, "name", None) == name:
+            keys.append(node.target.index)
+            held.append(node.value)
+    each = _each(keys) if keys else "int"
+    if each is None:
+        if not _has_own_keys(stmts) or not all(isinstance(k, (
+                F.IntLiteral, F.StringLiteral)) for k in keys):
+            raise CannotReach
+        return "dict"
+    return f"dict[{each}, {_each(held) or 'object'}]"
 
 
 def _kind(value, name):
@@ -163,9 +275,15 @@ def _kind(value, name):
 
 
 def _each(nodes):
-    """"int" or "str" when every one of `nodes` is such a literal."""
+    """"int" or "str" when every one of `nodes` is such a literal, or literals
+    added."""
+    def holds(e, literal):
+        return isinstance(e, literal) or isinstance(e, F.BinaryOp) \
+            and e.op == "+" and holds(e.left, literal) \
+            and holds(e.right, literal)
+
     for literal, kind in ((F.StringLiteral, "str"), (F.IntLiteral, "int")):
-        if nodes and all(isinstance(e, literal) for e in nodes):
+        if nodes and all(holds(e, literal) for e in nodes):
             return kind
     if nodes and any(isinstance(e, F.FloatLiteral) for e in nodes):
         return "float"

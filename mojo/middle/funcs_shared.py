@@ -4210,6 +4210,28 @@ def _struct_method_overload_ids(stmt: StructDef) -> list:
         ids.append(oid)
     return ids
 
+def _struct_is_local(gen, struct_name: str) -> bool:
+    """Whether `struct_name` identifies a struct THIS gen owns.
+
+    Once module_gen's collision pass has run it leaves `_local_struct_cnames`
+    (the cnames — C identities — of this module's SOURCE-DECLARED StructDefs),
+    and the test must key on that identity: a local class whose bare name
+    lost a cross-module collision was renamed (`_local_cname_map`), so its
+    bare source name now names the imported winner, not this module's struct.
+    The cname set deliberately does NOT include the generic instantiations
+    `elab_intu` materialized in this TU: those are not this module's classes,
+    and their method symbols stay BARE on purpose — that is the spelling the
+    CAS object's own `module_name=''` elaboration build emits for the same
+    instantiation, and qualifying them here would break that agreement (see
+    the position comment above `_elab_intu.run` in module_gen). Before the
+    collision pass, or on a gen that never runs it (synthetic gens in the
+    self-host method-symbol tests), fall back to the source-name set."""
+    _local_cnames = getattr(gen, '_local_struct_cnames', None)
+    if _local_cnames is None:
+        return struct_name in getattr(gen, '_local_struct_names', ())
+    return struct_name in _local_cnames
+
+
 def _struct_method_qualifier(gen, struct_name: str) -> str:
     """Home-module prefix for struct_name's method C symbols, or '' when
     no real module identity should apply.
@@ -4398,7 +4420,9 @@ def _struct_method_qualifier(gen, struct_name: str) -> str:
     # value `_local_struct_names`-based qualification would produce
     # anyway (see `_compile_imported_module`'s Phase 0 registration),
     # so the two branches agree whenever there's no real collision.
-    if struct_name in getattr(gen, '_local_struct_names', ()):
+    # The local test keys on the struct's C identity (cname) once the
+    # collision pass has assigned one (see `_struct_is_local`).
+    if _struct_is_local(gen, struct_name):
         return _sanitize_qualifier(gen.module_name) or ''
     # Only apply an IMPORTED module's qualifier to a struct genuinely
     # reached via `from X import Struct` and registered into

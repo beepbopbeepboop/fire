@@ -53,6 +53,7 @@ def settle(stmts, structs, source_path, foreign=None, modules=None,
     if not str(source_path or "").endswith(".py"):
         return
     carried = Carried(stmts, source_path)
+    carried.bring_own_keys()
     counter = [0]
     known: dict = {}
     for _round in range(_ROUNDS):
@@ -1195,6 +1196,23 @@ class Carried:
             found.append(test)
         tests = found
         return _alias(module, told), module, path, stmts, params, tests
+
+    def bring_own_keys(self):
+        """Import `M.MODULE_KEY` of each module this file imports that has one."""
+        wanted = {}
+        for s in self.stmts:
+            for module in [s.module, *(m for m, _alias in getattr(
+                    s, "extra", None) or ())] if isinstance(
+                        s, (F.ImportStmt, F.FromImportStmt)) else ():
+                # Only a Python module has one: do not read the others for it.
+                if not str(module and self.path(module)).endswith(".py"):
+                    continue
+                found = self.home(module, M.MODULE_KEY)
+                if found and any(isinstance(d, F.FunctionDef)
+                                 and d.name == M.MODULE_KEY for d in found[2]):
+                    wanted[module] = _from_import(
+                        module, M.MODULE_KEY, _alias(module, M.MODULE_KEY))
+        self.place(list(wanted.values()))
 
     def bring_told(self, found):
         alias, module, *_rest = found

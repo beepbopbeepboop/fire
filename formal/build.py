@@ -52,6 +52,8 @@ from formal import paths as PATHS
 from formal import optional_cells as OC
 from formal import python_objects as PO
 from formal import uncompiled as UC
+from formal import kept_blocks as KB
+from formal import key_text as KT
 from formal import true_division as TD
 from formal.named_results import lower_named_results
 
@@ -13275,7 +13277,8 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                             getattr(fn, "name", None)))
                     if id(n) in store_targets:
                         return n
-                    return _field_word(call_base, st, path, structs_by_name)
+                    return M.carry_notes(n, _field_word(
+                        call_base, st, path, structs_by_name))
                 else:
                     return n
             else:
@@ -13286,8 +13289,8 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             raise CodegenError(M.sole_field_call_refusal(
                 _member_chain(n), one_word[root].name, ".".join(sole), root,
                 getattr(fn, "name", None)))
-        return _field_word(F.IdentExpr(name=root), one_word[root], path,
-                           structs_by_name)
+        return M.carry_notes(n, _field_word(
+            F.IdentExpr(name=root), one_word[root], path, structs_by_name))
 
     M.rewrite_tree(body, visit)
 
@@ -20407,6 +20410,11 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
               extra_functions, extra_module_functions,
               _compared_by_field(stmts, extra_structs), as_dylib)
+    whole = TD.Whole(stmts, source_path, as_dylib, extra_functions,
+                     _import_module_bindings(stmts), extra_module_functions,
+                     extra_structs)
+    KB.note(stmts, whole)
+    KT.note(stmts, whole)
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)
@@ -24136,7 +24144,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1254 entry points, 618 of them word-shaped,
+    §3.1 for the word-shaped surface (1260 entry points, 623 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -24278,8 +24286,8 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
         requested = MM.is_published_instantiation(src_path)
         entries = reflect.collect_exports_src(text, prefix,
                                               requested=requested)
-        if not requested and (M.MODULE_VARIABLE_GET in text
-                              or M.MODULE_TOLD in text):
+        if not requested and any(name in text for name in (
+                M.MODULE_VARIABLE_GET, M.MODULE_TOLD, M.MODULE_KEY)):
             # Private by name, and there for an importer's copies to call.
             entries += [e for e in reflect.collect_exports_src(
                 text, prefix, requested=True) if MV.is_added(e["name"])]

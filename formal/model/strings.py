@@ -3097,12 +3097,15 @@ FLOAT_WORD_CALL = "_fire_float_word"
 #: variable an importer's copy of a function reads and sets.
 MODULE_VARIABLE_GET, MODULE_VARIABLE_SET = "_fire_get_", "_fire_set_"
 MODULE_TOLD = "_fire_told_"
+#: The function a Python module gets that answers its own literal of a text.
+MODULE_KEY = "_fire_here_key"
 
 
 def takes_a_word(callee: str) -> bool:
     """Whether `callee` is a helper that reads its argument's word, whatever its
     kind: `formal/number_words.py`."""
-    return callee == FLOAT_WORD_CALL or str(callee).startswith("_fire_num_")
+    return callee == FLOAT_WORD_CALL or str(callee).startswith(
+        ("_fire_num_", "_fire_key_"))
 
 
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
