@@ -145,7 +145,21 @@ ROUND_2026_12_22 = [
     ('_gmp_seed_constant_bindings_from_stmts', 'self, stmts: list, _seed_bad: set, _seeded_here: dict'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22]
+# 2026-12-23: `_flatten_resolved_conditionals` was lifted out of
+# `gen_module_impl` to module level (it closed over nothing but `self`), which
+# unblocked the main per-statement loop, the largest movable statement left
+# (318 lines), moved whole with `--phase`. Its annotations are the parent's
+# own declarations (`_device_explicit`/`_emitted_closures`/`_emitted_env_allocs`
+# as sets, `_device_kinds` as a dict, the rest as lists); the C types were
+# checked against `fire.py --dump` (MojoSet*/MojoDict*/MojoList*).
+ROUND_2026_12_23 = [
+    ('_gmp_emit_main_statement_loop',
+     'self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, '
+     '_device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], '
+     '_emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured
@@ -161,7 +175,7 @@ ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_1
 # its `_gmh_record_param_box_names(..., stmts)` call over two lines in each of
 # this function's two call sites (+2), and the rest is call-site growth from
 # `4e2efdfee` and stage 5c (`ef2df0065`, `84dc1ba8e`, merged in `8f244354d`).
-PARENT_LINES = 8421
+PARENT_LINES = 8421  # (see ROUND_2026_12_23 for the 2026-12-23 move)
 
 
 def main() -> int:
@@ -194,18 +208,20 @@ def main() -> int:
             failures.append(f'{name}: called {calls[name]} times from '
                             f'gen_module_impl; a pass is called once')
 
-    # `_flatten_resolved_conditionals` is one nested def, and it reads the
-    # condition as the int tri-state. A second def under the same name rebinds
-    # it, so every later call site gets whichever copy is written last; that
-    # is how two evaluators (`bool | None` and the int state) ended up live
-    # at once (GIR: "two variants" of _flatten_resolved_conditionals).
-    flatten_defs = [n for n in ast.walk(parent)
+    # `_flatten_resolved_conditionals` is ONE module-level function, not a
+    # nested def. A second def under the same name rebinds it, so every later
+    # call site gets whichever copy is written last; that is how two
+    # evaluators (`bool | None` and the int state) ended up live at once (GIR:
+    # "two variants" of _flatten_resolved_conditionals). It is module-level,
+    # not a `_gmp_*` pass, because it is called from many sites, not once.
+    flatten_defs = [n for n in ast.walk(tree)
                     if isinstance(n, ast.FunctionDef)
                     and n.name == '_flatten_resolved_conditionals']
-    if len(flatten_defs) != 1:
+    if len(flatten_defs) != 1 or flatten_defs[0] not in tree.body:
         failures.append(f'_flatten_resolved_conditionals is defined '
-                        f'{len(flatten_defs)} times in gen_module_impl; '
-                        f'it must be defined once')
+                        f'{len(flatten_defs)} times (module-level: '
+                        f'{sum(1 for n in flatten_defs if n in tree.body)}); '
+                        f'it must be defined once, at module level')
     for fd in flatten_defs:
         for n in ast.walk(fd):
             if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -215,6 +231,11 @@ def main() -> int:
                                 f'use _eval_const_bool_state (the bool|None '
                                 f'spelling collapses UNKNOWN into False '
                                 f'once compiled)')
+    for n in ast.walk(parent):
+        if (isinstance(n, ast.FunctionDef)
+                and n.name == '_flatten_resolved_conditionals'):
+            failures.append(f'_flatten_resolved_conditionals is nested in '
+                            f'gen_module_impl (line {n.lineno}); lift it')
 
     pinned = [row for rows in ROUNDS for row in rows]
     for name, sig in pinned:

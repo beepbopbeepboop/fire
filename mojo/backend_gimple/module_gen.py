@@ -23723,6 +23723,377 @@ def _gmp_seed_constant_bindings_from_stmts(self, stmts: list, _seed_bad: set, _s
                     _tstack.extend(getattr(_tg, 'elements', None) or [])
 
 
+# The condition is read as the int tri-state (`_eval_const_bool_state`:
+# CONST_TRUE / CONST_FALSE / CONST_UNKNOWN), never a `bool | None`
+# spelling: compiled, that spelling collapses an UNKNOWN condition
+# into False and takes the else arm of a condition nobody could decide
+# (see comptime.CONST_UNKNOWN). This is the ONLY flatten: a second,
+# `bool | None` copy used to be defined nested in gen_module_impl and
+# rebound the name, so the two evaluators were live at once.
+def _flatten_resolved_conditionals(self, _root_list: list) -> list:
+    _out = []
+    _stack = [(_root_list, 0)]
+    while _stack:
+        _frame_body, _frame_idx = _stack[-1]
+        if _frame_idx >= len(_frame_body):
+            _stack.pop()
+            continue
+        _frame_stmt = _frame_body[_frame_idx]
+        _stack[-1] = (_frame_body, _frame_idx + 1)
+        if isinstance(_frame_stmt, IfStmt):
+            _resolved = False
+            _resolved_body = []
+            _cond_val = self._eval_const_bool_state(_frame_stmt.condition)
+            if _cond_val == 1:
+                _resolved = True
+                _resolved_body = _frame_stmt.then_body or []
+            elif _cond_val == 0:
+                _resolved = True
+                for _cond2, _elif_body2 in (getattr(_frame_stmt, 'elifs', None) or []):
+                    _elif_val = self._eval_const_bool_state(_cond2)
+                    if _elif_val == 1:
+                        _resolved_body = _elif_body2 or []
+                        break
+                    if _elif_val < 0:
+                        _resolved = False
+                        break
+                else:
+                    _resolved_body = _frame_stmt.else_body or []
+            if _resolved:
+                _stack.append((_resolved_body, 0))
+            else:
+                _out.append(_frame_stmt)
+        else:
+            _out.append(_frame_stmt)
+    return _out
+
+
+def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, _device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], _emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list) -> None:
+    """The main per-statement emission loop of `gen_module_impl`.
+
+    One pass of `gen_module_impl`, which calls this once. It binds nothing the
+    parent reads afterwards; its device, closure and toplevel inputs are
+    passed in with the annotations the parent declares them with."""
+    for stmt in _flatten_resolved_conditionals(self, stmts):
+        try:
+            if isinstance(stmt, StructDef):
+                # A METHOD's container defaults get their shared cells here
+                # too, initialised at the class statement's own position
+                # (def-time evaluation, as for a top-level def): without
+                # this an omitted method argument padded with the typed
+                # zero and the callee received None for
+                # `def get(self, prefs=['a', 'ax'])` (measured 2026-12-13).
+                # The cell tag carries the struct name so two classes'
+                # same-named methods cannot collide on one cell.
+                for _m in (stmt.methods or []):
+                    if isinstance(_m, FunctionDef):
+                        _gmi_register_mutable_default_cells(
+                            self, _m, toplevel_stmts,
+                            _as_str(stmt.name) + '_' + _as_str(_m.name))
+            if isinstance(stmt, FunctionDef):
+                # A top-level `def`'s mutable default literals get their one
+                # shared cell here, initialised in the module body at this
+                # statement (Python's def-time evaluation; params/06).
+                _gmi_register_mutable_default_cells(self, stmt, toplevel_stmts)
+                if (stmt.name in self._supported_generators or stmt.name in self._supported_async
+                        or stmt.name in self._supported_async_gen):
+                    continue
+                if stmt.name in self._unsupported_generator_names:
+                    continue
+            # A DEVICE function becomes device text for the selected target --
+            # MSL for `metal`, PTX for `nvidia` -- accumulated into
+            # `_device_parts` and embedded as a C string at the end of the
+            # module -- the same trick `test_llm/kernels.metal.inc` uses, and
+            # the reason this needs no offline metallib step at all. It is
+            # NOT emitted as C, because a C definition of a kernel would be
+            # dead code that still has to typecheck. The target picks the
+            # emitter here, not later: the sidecar wraps whatever this loop
+            # produced, so an NVIDIA build must not hand it MSL.
+                if _device_kinds.get(_as_str(stmt.name)) == _gmi_device_select.DEVICE:
+                    _device_text = None
+                    _device_emit = _gmi_emit_metal
+                    _device_lang = 'MSL'
+                    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
+                        _device_emit = _gmi_emit_nvidia
+                        _device_lang = 'PTX'
+                    try:
+                        _device_text = _device_emit.emit_kernel(stmt, kernel=True)
+                    except (_gmi_emit_metal.MetalUnsupported,
+                            _gmi_emit_nvidia.NvidiaUnsupported) as _me:
+                        if _as_str(stmt.name) in _device_explicit:
+            # EXPLICIT `@gpu` that will not lower is a build
+            # error, not a silently-stubbed C function: the user
+            # asked for the GPU, the whole point of the path is
+            # that the GPU runs the code they wrote, and quietly
+            # running it on the CPU is a lie with exit 0.
+                            raise RuntimeError(
+                                f'GPU kernel {_as_str(stmt.name)!r} did not lower '
+                                f'to {_device_lang}: {_me}') from _me
+            # INFERRED (a stdlib kernel reached through
+            # `compile_function[...]`) that will not lower is
+            # different in kind: nobody asked for the device path for
+            # this function, and erroring here made the module
+            # uncompilable. Measured: 10 stdlib/test files died on it
+            # -- std/gpu's `abort_kernel`/`_read_back_kernel`, the
+            # test/asyncrt and test/algorithm/gpu device-pointer
+            # kernels -- so `stdlib-syntax` was 91 unexpected and the
+            # whole stdlib could not be built. Falling back to the
+            # host costs nothing that was asked for: the function
+            # compiles and runs as ordinary C, and the GPU path simply
+            # does not engage for it until the emitter covers it
+            # (`doc/GPU_OFFLOAD_PLAN.md` increment 2).
+                        _device_fallbacks.append(
+                            f'{_as_str(stmt.name)}: {_me}')
+                        _device_kinds[_as_str(stmt.name)] = _gmi_device_select.HOST
+                    if _device_text is not None:
+                        _device_parts.append(_device_text)
+                        continue
+                _nested_pushed = []
+                _prefix = f"{stmt.name}::"
+                for _qn, _info in self._nested_async_api.items():
+                    if _qn.startswith(_prefix):
+                        _nm = _info['nested_name']
+                        self._async_api[_nm] = _info
+                        _nested_pushed.append(_nm)
+                for _cvs in stmt.body:
+                    if isinstance(_cvs, ComptimeVarStmt):
+                        _cv = self._eval_const(_cvs.value)
+                        if _cv is not None:
+                            if isinstance(_cv, str):
+                                self._comptime_str_names.add(
+                                    _as_str(_cvs.target))
+                            self._comptime_vals.setdefault(_cvs.target, _cv)
+                _func_outer_scope = self._push_import_scope()
+                self._collect_body_import_bindings(stmt.body, _func_outer_scope)
+                try:
+                    for ci in _gmi_closures_callee_first(self._all_closures.get(stmt.name, {})):
+                        _gmi_emit_closure_recursive(self, func_parts, _emitted_closures, _emitted_env_allocs, ci, stmt.name)
+                    self._lambda_parts = []
+                    func_parts.append(self.gen_func(stmt))
+                finally:
+                    self._pop_import_scope()
+                    for _nm in _nested_pushed:
+                        self._async_api.pop(_nm, None)
+                if self._lambda_parts:
+                    func_parts.extend(self._lambda_parts)
+                    self._lambda_parts = []
+                func_parts.append('')
+            elif isinstance(stmt, StructDef):
+                _moids = self._struct_method_overload_ids(stmt)
+            # Index loop, NOT `zip(stmt.methods, _moids)`: the self-hosted
+            # backend has no `zip()` lowering (`mojo_unsupported_iter`, body
+            # runs zero times), so this method-BODY emission loop silently
+            # emitted nothing — every struct method was missing from compiled
+            # mojoc's output. `_moids` is length-aligned with `stmt.methods`.
+                _z7_meths = stmt.methods
+                for _z7k in range(len(_z7_meths)):
+                    m = _z7_meths[_z7k]
+                    overload_id = _moids[_z7k] if _z7k < len(_moids) else ''
+                    if (stmt.name, m.name) in self._supported_generator_methods:
+                        continue
+                    if (m.name == '__new__'
+                            and stmt.name in getattr(self, '_bytes_subclass_structs', ())):
+            # A builtin-`bytes` subclasses `__new__` is handled
+            # inline at the construction site (payload synthesis);
+            # its `return super().__new__(cls, val)` body is not a
+            # callable C method. See _lower_struct_constructor.
+                        continue
+                    method_outer_name = f"{stmt.name}_{m.name}{overload_id}"
+                    _method_outer_scope = self._push_import_scope()
+                    self._collect_body_import_bindings(m.body, _method_outer_scope)
+                    for ci in _gmi_closures_callee_first(self._all_closures.get(method_outer_name, {})):
+                        _gmi_emit_closure_recursive(self, func_parts, _emitted_closures, _emitted_env_allocs, ci, method_outer_name)
+                    self._lambda_parts = []
+            # An INHERITED method body physically belongs to the base
+            # classes module (the merge copied the node), so its `#line`
+            # directives must name that file — see gen_stmt's
+            # `_line_src_file` and _inherited_method_src above.
+                    _imh_src = getattr(self, '_inherited_method_src', {}).get(id(m))
+                    _prev_line_src = getattr(self, '_line_src_file', None)
+                    if _imh_src:
+                        self._line_src_file = (self._module_source_paths.get(_imh_src)
+                                               or self._current_filename)
+            # TRANSACTIONAL body emission (2026-10-21, measured): a
+            # definition-site method body of a struct with unbound type
+            # parameters may be UNLOWERABLE — a field typed by a type
+            # parameter erases to a plain scalar in this TU, so a
+            # `next(self._inner)` in it hits the emit_calls hard refusal
+            # (measured: std/itertools `_Product2___next__` and
+            # std/collections/string `BytesIter___next__` refused the WHOLE
+            # module before this; the instantiating TU emits the same
+            # methods under the mangled name with real field types, so the
+            # bare body is what cannot exist). The FIRST cut of the fix
+            # skipped the bodies of EVERY struct with type parameters —
+            # and that was a regression, measured against the de890235 A/B:
+            # 1,768 definitions dropped, 133 of them referenced from other
+            # TUs (e.g. `Span_count`/`Span_copy_from` — `Span` is generic
+            # but its bodies were lowerable and were genuinely CALLED from
+            # _unicode/_utf8/test_span — undefined symbols at link). So:
+            # attempt every body exactly as master did, and fall back to
+            # prototype-ONLY for the individual methods that REFUSE — the
+            # codegen's own honest `cannot compile module:` RuntimeError
+            # is the boundary. Rollback is the emit_loops regex-fallback
+            # transactional pattern: func_parts from the mark, the scope
+            # stack down to its pre-call depth (the methods own frame is
+            # popped with it), body_lines/decls (cleared at the methods
+            # own `_reset_func`, so they hold nothing but this methods
+            # partial output), the annotation-seeded container maps (the
+            # only shared dicts `_gen_struct_method` setdefault-seeds per
+            # LOCAL name — a rejected methods partial seeds must not
+            # reach the next method), and the line-source override.
+            # Anything that is not a codegen refusal propagates, exactly
+            # as master would have.
+                    _parts_mark = len(func_parts)
+                    _scope_depth = len(self._import_scope_stack)
+                    _elem_snap = dict(self._elem_types)
+                    _nested_snap = dict(self._nested_elem_types)
+                    _dval_snap = dict(self._dict_val_types)
+                    _prev_tp = getattr(self, '_current_struct_type_params', None)
+                    _prev_sn = getattr(self, '_current_struct_name', None)
+                    self._current_struct_type_params = getattr(stmt, 'type_param_names', None)
+                    self._current_struct_name = _as_str(stmt.name)
+                    try:
+                        func_parts.append(self._gen_struct_method(stmt.name, m, overload_id))
+                        func_parts.append('')
+                    except RuntimeError as _me_err:
+                        if not str(_me_err).startswith('cannot compile module'):
+                            raise
+                        del func_parts[_parts_mark:]
+                        while len(self._import_scope_stack) > _scope_depth:
+                            self._import_scope_stack.pop()
+                        self.body_lines.clear()
+                        self.decls.clear()
+                        self._lambda_parts = []
+                        self._elem_types.clear(); self._elem_types.update(_elem_snap)
+                        self._nested_elem_types.clear(); self._nested_elem_types.update(_nested_snap)
+                        self._dict_val_types.clear(); self._dict_val_types.update(_dval_snap)
+                        self._line_src_file = _prev_line_src
+                        self._pop_import_scope()
+            # The class tables name this methods symbol (a `mojo_class_setattr` and a classattr-reader
+            # entry for every non-dunder method). The body above was refused, so that symbol is never
+            # defined in THIS TU: a link reference to it is an undefined symbol (measured: std/iter's
+            # `_PeekableIterator_peek`, which the dylib referenced and never defined). Record it, and the
+            # two table loops leave it out. Only the methods that were refused are recorded.
+                        try:
+                            _proto_cname = self._struct_cname_by_id.get(id(stmt), stmt.name)
+                            self._prototype_only_syms.add(
+                                self._struct_method_csym(_proto_cname, _as_str(m.name), _as_str(overload_id or '')))
+                        except Exception:
+                            pass
+                        func_parts.append(
+                            f"/* {stmt.name}.{m.name}{overload_id}: definition-site "
+                            f"body not lowerable in this TU — {_me_err} — prototype "
+                            f"only; the instantiating TU emits the mangled copy */")
+                        func_parts.append('')
+                        continue
+                    finally:
+                        self._current_struct_type_params = _prev_tp
+                        self._current_struct_name = _prev_sn
+                    self._line_src_file = _prev_line_src
+                    self._pop_import_scope()
+                    if self._lambda_parts:
+                        func_parts.extend(self._lambda_parts)
+                        self._lambda_parts = []
+            # The class body runs at this statement: a class attribute that
+            # reads a module global is stored here, in source order, after
+            # that global's own assignment (see _module_class_attr_global_stores).
+                toplevel_stmts.extend(_module_class_attr_global_stores(self, stmt))
+            elif isinstance(stmt, TraitDef):
+                lines = [f"typedef struct {stmt.name}_vtable {{"]
+                _seen_vtable_members: set = set()
+                for m in stmt.methods:
+                    safe_mname = _safe_name(m.name)
+                    if safe_mname in _seen_vtable_members:
+                        continue
+                    _seen_vtable_members.add(safe_mname)
+                    ret    = self._resolve_type(m.return_type)
+                    if gimple_ctypes._params_have_vararg(m.params):
+                        ptypes = 'MojoList *'
+                    else:
+                        if m.params:
+            # Plain unpack loop, NOT a genexpr with a
+            # tuple-unpack target joined into a string.
+                            _vt_parts = []
+                            for _vtpn, _vtpt in m.params:
+                                _vt_parts.append(self._resolve_type(_vtpt))
+                            ptypes = ', '.join(_vt_parts)
+                        else:
+                            ptypes = 'void'
+                    # Same C-TU rule as every other prototype site: a
+                    # callable-valued trait method parameter is a boxed word
+                    # in C, not the cpp `std::function` spelling.
+                    ret = gimple_ctypes.c_client_callable_ctype(ret)
+                    ptypes = gimple_ctypes.c_client_sanitize_signature_text(ptypes)
+                    lines.append(f"  {ret} (*{safe_mname}) ({ptypes});")
+                lines.append(f"}} {stmt.name}_vtable;")
+                func_parts.extend(lines)
+                func_parts.append('')
+            elif isinstance(stmt, (ImportStmt, FromImportStmt)):
+                pass  # Imports processed in pre-pass; extern declarations generated in preamble
+            elif (isinstance(stmt, ComptimeVarStmt)
+                    and isinstance(stmt.value, (ListExpr, TupleExpr))):
+                toplevel_stmts.append(AssignStmt(
+                    target=IdentExpr(stmt.target, line=stmt.line, col=stmt.col),
+                    value=stmt.value, line=stmt.line, col=stmt.col))
+            elif isinstance(stmt, (AssignStmt, AugAssignStmt, MultiAssignStmt,
+                                   ExprStmt, IfStmt, WhileStmt, ForStmt,
+                                   TryStmt, WithStmt, PassStmt,
+                                   BreakStmt, ContinueStmt, ReturnStmt,
+                                   RaiseStmt, AssertStmt, VarDecl, DelStmt)):
+                # DelStmt: a module-level `del` is a statement the module body
+                # runs, like the others here. It was missing from this list, so
+                # every top-level `del` was dropped with only a debug note
+                # (`del globals()[k]` at module scope never ran).
+                toplevel_stmts.append(stmt)
+            elif isinstance(stmt, ComptimeVarStmt):
+            # PART 6 (2026-10-23, family S): a module-level comptime
+            # constant with a FOLDABLE value (int / bool / str, and after
+            # comptime.py's family-S fold: the string-wrapping constructors
+            # `StringSlice("...")` & co). The old `else` below DROPPED every
+            # non-list top-level ComptimeVarStmt with a TODO comment, so the
+            # name reached no function: a read inside a function fell to the
+            # `(int64_t)0  /* ct param or undeclared: <name> */` placeholder
+            # — a compile-green, run-wrong 0 (measured 2026-10-23: the green
+            # test_string_span C's `_t7 = (int64_t)0;  /* ct param or
+            # undeclared: EVERY_CODEPOINT_LENGTH_STR */`). Recording the
+            # folded value in `self._comptime_vals` (the same table the
+            # per-function scan below at the ComptimeVarStmt-in-body site
+            # feeds) lets the IdentExpr read path answer the real value.
+            # Only FOLDABLE values are recorded; an un-fodable initializer
+            # keeps the pre-branch TODO drop exactly (honest refusal).
+                _cv_val = self._eval_const(stmt.value)
+                if _cv_val is not None:
+                    if isinstance(_cv_val, str):
+                        self._comptime_str_names.add(_as_str(stmt.target))
+                    self._comptime_vals.setdefault(_as_str(stmt.target), _cv_val)
+                else:
+                    _debug_note('top-level statement dropped',
+                                type(stmt).__name__)
+                    func_parts.append(
+                        f"/* TODO: top-level {type(stmt).__name__} */")
+            else:
+                _debug_note('top-level statement dropped', type(stmt).__name__)
+                func_parts.append(f"/* TODO: top-level {type(stmt).__name__} */")
+
+        except Exception as _me_err:
+            try:
+                self._lsp_recovery_errors.append(_me_err)
+                # The refusal itself is not lost: it is recorded here and
+                # re-raised by `gen_module` for LSP/front-end error recovery,
+                # so the caller already sees the compile as refused. The old
+                # unconditional `CAUGHT_IN_MAIN_LOOP` print to stderr only
+                # put the refusal on the console next to the run's PASSED
+                # line, where it read as a failure nobody could act on
+                # (bug:CODEGEN_stdlib_run_prints_elaboration_refusals).
+                # Like every other deliberately-swallowed error in this
+                # module, the detail is diagnosable under MOJO_DEBUG and
+                # otherwise off the console.
+                _debug_note('main-loop statement refused', _me_err)
+            except Exception:
+                pass
+            continue
+
+
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -24845,61 +25216,15 @@ def gen_module_impl(self, stmts: list):
     # and emitted as a `_dummy`-only stub: `BE.v` fell to the runtime
     # `_mojo_dispatch_getattr` and died `AttributeError: v` on the fixed
     # tree while the identical class at unconditional top level read back its
-    # real value (probe_intattr/probe_slots). The flatten is defined at its
-    # FIRST use — this line — and the later Phase-1.7/emit sites call the
-    # same local (the definition that used to live beside them moved up; it
-    # only closes over `self._eval_const_bool_state`, so the earlier position
-    # resolves identically — every site runs before the emission loop's
-    # module-level comptime registrations, the one write that could change
-    # a resolution verdict mid-function).
-    #
-    # The condition is read as the int tri-state (`_eval_const_bool_state`:
-    # CONST_TRUE / CONST_FALSE / CONST_UNKNOWN), never a `bool | None`
-    # spelling: compiled, that spelling collapses an UNKNOWN condition
-    # into False and takes the else arm of a condition nobody could decide
-    # (see comptime.CONST_UNKNOWN). This is the ONLY flatten in this
-    # function; a second, `bool | None` copy used to be defined further down
-    # and rebound the name, so the two evaluators were live at once.
-    def _flatten_resolved_conditionals(_root_list: list) -> list:
-        _out = []
-        _stack = [(_root_list, 0)]
-        while _stack:
-            _frame_body, _frame_idx = _stack[-1]
-            if _frame_idx >= len(_frame_body):
-                _stack.pop()
-                continue
-            _frame_stmt = _frame_body[_frame_idx]
-            _stack[-1] = (_frame_body, _frame_idx + 1)
-            if isinstance(_frame_stmt, IfStmt):
-                _resolved = False
-                _resolved_body = []
-                _cond_val = self._eval_const_bool_state(_frame_stmt.condition)
-                if _cond_val == 1:
-                    _resolved = True
-                    _resolved_body = _frame_stmt.then_body or []
-                elif _cond_val == 0:
-                    _resolved = True
-                    for _cond2, _elif_body2 in (getattr(_frame_stmt, 'elifs', None) or []):
-                        _elif_val = self._eval_const_bool_state(_cond2)
-                        if _elif_val == 1:
-                            _resolved_body = _elif_body2 or []
-                            break
-                        if _elif_val < 0:
-                            _resolved = False
-                            break
-                    else:
-                        _resolved_body = _frame_stmt.else_body or []
-                if _resolved:
-                    _stack.append((_resolved_body, 0))
-                else:
-                    _out.append(_frame_stmt)
-            else:
-                _out.append(_frame_stmt)
-        return _out
-
-    _own_struct_stmts = _flatten_resolved_conditionals(stmts)
+    # The flatten is the module-level `_flatten_resolved_conditionals(self, ...)`,
+    # defined above `gen_module_impl`, and every site below calls it. It only
+    # reads `self._eval_const_bool_state`, so the first site resolves identically
+    # to the later Phase-1.7/emit sites: every one runs before the emission
+    # loop's module-level comptime registrations, the one write that could change
+    # a resolution verdict mid-function.
+    _own_struct_stmts = _flatten_resolved_conditionals(self, stmts)
     all_struct_defs = (_own_struct_stmts
-                       + (_flatten_resolved_conditionals(imported_stmts)
+                       + (_flatten_resolved_conditionals(self, imported_stmts)
                           if (self.do_imports or self.link_imports) else []))
     self._struct_bases = {s.name: list(getattr(s, 'bases', None) or [])
                            for s in all_struct_defs if isinstance(s, StructDef)}
@@ -30098,8 +30423,8 @@ def gen_module_impl(self, stmts: list):
     if self._current_filename:
         self._analyzed_paths.add(os.path.abspath(self._current_filename))
 
-    # `_flatten_resolved_conditionals` is defined once, above, at its first
-    # use (see the comment there); the later call sites resolve to it.
+    # `_flatten_resolved_conditionals` is the module-level function above
+    # `gen_module_impl`; every call site here resolves to that one definition.
 
     _pre_declared_globals = set()
     # Names whose module-level initialiser is the literal `None`. `None` is a
@@ -30113,9 +30438,9 @@ def gen_module_impl(self, stmts: list):
     # then wins.
     _none_init_globals = set()
     _phase17_mod = self.module_name if len(self.module_name) > 0 else "root"  # module name for _global_to_module mapping
-    _phase17_own_stmts = _flatten_resolved_conditionals(stmts)
+    _phase17_own_stmts = _flatten_resolved_conditionals(self, stmts)
     _phase17_stmts = (_phase17_own_stmts
-                       + (_flatten_resolved_conditionals(imported_stmts)
+                       + (_flatten_resolved_conditionals(self, imported_stmts)
                           if (self.do_imports or self.link_imports) else []))
     _phase17_own_ids = set(id(s) for s in _phase17_own_stmts)
     # Binds whose RHS is a dict-subscript read whose dict value type the
@@ -30287,7 +30612,7 @@ def gen_module_impl(self, stmts: list):
             _branch_lists.append(_try_stmt.finally_body)
         _joined = {}
         for _blist in _branch_lists:
-            for _bstmt in _flatten_resolved_conditionals(_blist):
+            for _bstmt in _flatten_resolved_conditionals(self, _blist):
                 _pairs = []
                 if isinstance(_bstmt, AssignStmt) and isinstance(_bstmt.target, IdentExpr):
                     _pairs.append((_as_str(_bstmt.target.name), _bstmt.value))
@@ -30351,7 +30676,7 @@ def gen_module_impl(self, stmts: list):
             _branch_lists.append(_if_stmt.else_body)
         _joined = {}
         for _blist in _branch_lists:
-            for _bstmt in _flatten_resolved_conditionals(_blist):
+            for _bstmt in _flatten_resolved_conditionals(self, _blist):
                 _pairs = []
                 if isinstance(_bstmt, AssignStmt) and isinstance(_bstmt.target, IdentExpr):
                     _pairs.append((_as_str(_bstmt.target.name), _bstmt.value))
@@ -30971,7 +31296,7 @@ def gen_module_impl(self, stmts: list):
         self._func_vararg_slot.pop(_mdn2, None)
         self._vararg_trailing_param_types.pop(_mdn2, None)
     _def_sym_used: set = set()
-    for _ds_pre in _flatten_resolved_conditionals(stmts):
+    for _ds_pre in _flatten_resolved_conditionals(self, stmts):
         if not isinstance(_ds_pre, FunctionDef):
             continue
         if _as_str(_ds_pre.name) == 'main':
@@ -30994,324 +31319,7 @@ def gen_module_impl(self, stmts: list):
         _def_sym_used.add(_ds_sym)
         self._def_sym_by_id[id(_ds_pre)] = _ds_sym
 
-    for stmt in _flatten_resolved_conditionals(stmts):
-        try:
-            if isinstance(stmt, StructDef):
-                # A METHOD's container defaults get their shared cells here
-                # too, initialised at the class statement's own position
-                # (def-time evaluation, as for a top-level def): without
-                # this an omitted method argument padded with the typed
-                # zero and the callee received None for
-                # `def get(self, prefs=['a', 'ax'])` (measured 2026-12-13).
-                # The cell tag carries the struct name so two classes'
-                # same-named methods cannot collide on one cell.
-                for _m in (stmt.methods or []):
-                    if isinstance(_m, FunctionDef):
-                        _gmi_register_mutable_default_cells(
-                            self, _m, toplevel_stmts,
-                            _as_str(stmt.name) + '_' + _as_str(_m.name))
-            if isinstance(stmt, FunctionDef):
-                # A top-level `def`'s mutable default literals get their one
-                # shared cell here, initialised in the module body at this
-                # statement (Python's def-time evaluation; params/06).
-                _gmi_register_mutable_default_cells(self, stmt, toplevel_stmts)
-                if (stmt.name in self._supported_generators or stmt.name in self._supported_async
-                        or stmt.name in self._supported_async_gen):
-                    continue
-                if stmt.name in self._unsupported_generator_names:
-                    continue
-            # A DEVICE function becomes device text for the selected target --
-            # MSL for `metal`, PTX for `nvidia` -- accumulated into
-            # `_device_parts` and embedded as a C string at the end of the
-            # module -- the same trick `test_llm/kernels.metal.inc` uses, and
-            # the reason this needs no offline metallib step at all. It is
-            # NOT emitted as C, because a C definition of a kernel would be
-            # dead code that still has to typecheck. The target picks the
-            # emitter here, not later: the sidecar wraps whatever this loop
-            # produced, so an NVIDIA build must not hand it MSL.
-                if _device_kinds.get(_as_str(stmt.name)) == _gmi_device_select.DEVICE:
-                    _device_text = None
-                    _device_emit = _gmi_emit_metal
-                    _device_lang = 'MSL'
-                    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
-                        _device_emit = _gmi_emit_nvidia
-                        _device_lang = 'PTX'
-                    try:
-                        _device_text = _device_emit.emit_kernel(stmt, kernel=True)
-                    except (_gmi_emit_metal.MetalUnsupported,
-                            _gmi_emit_nvidia.NvidiaUnsupported) as _me:
-                        if _as_str(stmt.name) in _device_explicit:
-            # EXPLICIT `@gpu` that will not lower is a build
-            # error, not a silently-stubbed C function: the user
-            # asked for the GPU, the whole point of the path is
-            # that the GPU runs the code they wrote, and quietly
-            # running it on the CPU is a lie with exit 0.
-                            raise RuntimeError(
-                                f'GPU kernel {_as_str(stmt.name)!r} did not lower '
-                                f'to {_device_lang}: {_me}') from _me
-            # INFERRED (a stdlib kernel reached through
-            # `compile_function[...]`) that will not lower is
-            # different in kind: nobody asked for the device path for
-            # this function, and erroring here made the module
-            # uncompilable. Measured: 10 stdlib/test files died on it
-            # -- std/gpu's `abort_kernel`/`_read_back_kernel`, the
-            # test/asyncrt and test/algorithm/gpu device-pointer
-            # kernels -- so `stdlib-syntax` was 91 unexpected and the
-            # whole stdlib could not be built. Falling back to the
-            # host costs nothing that was asked for: the function
-            # compiles and runs as ordinary C, and the GPU path simply
-            # does not engage for it until the emitter covers it
-            # (`doc/GPU_OFFLOAD_PLAN.md` increment 2).
-                        _device_fallbacks.append(
-                            f'{_as_str(stmt.name)}: {_me}')
-                        _device_kinds[_as_str(stmt.name)] = _gmi_device_select.HOST
-                    if _device_text is not None:
-                        _device_parts.append(_device_text)
-                        continue
-                _nested_pushed = []
-                _prefix = f"{stmt.name}::"
-                for _qn, _info in self._nested_async_api.items():
-                    if _qn.startswith(_prefix):
-                        _nm = _info['nested_name']
-                        self._async_api[_nm] = _info
-                        _nested_pushed.append(_nm)
-                for _cvs in stmt.body:
-                    if isinstance(_cvs, ComptimeVarStmt):
-                        _cv = self._eval_const(_cvs.value)
-                        if _cv is not None:
-                            if isinstance(_cv, str):
-                                self._comptime_str_names.add(
-                                    _as_str(_cvs.target))
-                            self._comptime_vals.setdefault(_cvs.target, _cv)
-                _func_outer_scope = self._push_import_scope()
-                self._collect_body_import_bindings(stmt.body, _func_outer_scope)
-                try:
-                    for ci in _gmi_closures_callee_first(self._all_closures.get(stmt.name, {})):
-                        _gmi_emit_closure_recursive(self, func_parts, _emitted_closures, _emitted_env_allocs, ci, stmt.name)
-                    self._lambda_parts = []
-                    func_parts.append(self.gen_func(stmt))
-                finally:
-                    self._pop_import_scope()
-                    for _nm in _nested_pushed:
-                        self._async_api.pop(_nm, None)
-                if self._lambda_parts:
-                    func_parts.extend(self._lambda_parts)
-                    self._lambda_parts = []
-                func_parts.append('')
-            elif isinstance(stmt, StructDef):
-                _moids = self._struct_method_overload_ids(stmt)
-            # Index loop, NOT `zip(stmt.methods, _moids)`: the self-hosted
-            # backend has no `zip()` lowering (`mojo_unsupported_iter`, body
-            # runs zero times), so this method-BODY emission loop silently
-            # emitted nothing — every struct method was missing from compiled
-            # mojoc's output. `_moids` is length-aligned with `stmt.methods`.
-                _z7_meths = stmt.methods
-                for _z7k in range(len(_z7_meths)):
-                    m = _z7_meths[_z7k]
-                    overload_id = _moids[_z7k] if _z7k < len(_moids) else ''
-                    if (stmt.name, m.name) in self._supported_generator_methods:
-                        continue
-                    if (m.name == '__new__'
-                            and stmt.name in getattr(self, '_bytes_subclass_structs', ())):
-            # A builtin-`bytes` subclasses `__new__` is handled
-            # inline at the construction site (payload synthesis);
-            # its `return super().__new__(cls, val)` body is not a
-            # callable C method. See _lower_struct_constructor.
-                        continue
-                    method_outer_name = f"{stmt.name}_{m.name}{overload_id}"
-                    _method_outer_scope = self._push_import_scope()
-                    self._collect_body_import_bindings(m.body, _method_outer_scope)
-                    for ci in _gmi_closures_callee_first(self._all_closures.get(method_outer_name, {})):
-                        _gmi_emit_closure_recursive(self, func_parts, _emitted_closures, _emitted_env_allocs, ci, method_outer_name)
-                    self._lambda_parts = []
-            # An INHERITED method body physically belongs to the base
-            # classes module (the merge copied the node), so its `#line`
-            # directives must name that file — see gen_stmt's
-            # `_line_src_file` and _inherited_method_src above.
-                    _imh_src = getattr(self, '_inherited_method_src', {}).get(id(m))
-                    _prev_line_src = getattr(self, '_line_src_file', None)
-                    if _imh_src:
-                        self._line_src_file = (self._module_source_paths.get(_imh_src)
-                                               or self._current_filename)
-            # TRANSACTIONAL body emission (2026-10-21, measured): a
-            # definition-site method body of a struct with unbound type
-            # parameters may be UNLOWERABLE — a field typed by a type
-            # parameter erases to a plain scalar in this TU, so a
-            # `next(self._inner)` in it hits the emit_calls hard refusal
-            # (measured: std/itertools `_Product2___next__` and
-            # std/collections/string `BytesIter___next__` refused the WHOLE
-            # module before this; the instantiating TU emits the same
-            # methods under the mangled name with real field types, so the
-            # bare body is what cannot exist). The FIRST cut of the fix
-            # skipped the bodies of EVERY struct with type parameters —
-            # and that was a regression, measured against the de890235 A/B:
-            # 1,768 definitions dropped, 133 of them referenced from other
-            # TUs (e.g. `Span_count`/`Span_copy_from` — `Span` is generic
-            # but its bodies were lowerable and were genuinely CALLED from
-            # _unicode/_utf8/test_span — undefined symbols at link). So:
-            # attempt every body exactly as master did, and fall back to
-            # prototype-ONLY for the individual methods that REFUSE — the
-            # codegen's own honest `cannot compile module:` RuntimeError
-            # is the boundary. Rollback is the emit_loops regex-fallback
-            # transactional pattern: func_parts from the mark, the scope
-            # stack down to its pre-call depth (the methods own frame is
-            # popped with it), body_lines/decls (cleared at the methods
-            # own `_reset_func`, so they hold nothing but this methods
-            # partial output), the annotation-seeded container maps (the
-            # only shared dicts `_gen_struct_method` setdefault-seeds per
-            # LOCAL name — a rejected methods partial seeds must not
-            # reach the next method), and the line-source override.
-            # Anything that is not a codegen refusal propagates, exactly
-            # as master would have.
-                    _parts_mark = len(func_parts)
-                    _scope_depth = len(self._import_scope_stack)
-                    _elem_snap = dict(self._elem_types)
-                    _nested_snap = dict(self._nested_elem_types)
-                    _dval_snap = dict(self._dict_val_types)
-                    _prev_tp = getattr(self, '_current_struct_type_params', None)
-                    _prev_sn = getattr(self, '_current_struct_name', None)
-                    self._current_struct_type_params = getattr(stmt, 'type_param_names', None)
-                    self._current_struct_name = _as_str(stmt.name)
-                    try:
-                        func_parts.append(self._gen_struct_method(stmt.name, m, overload_id))
-                        func_parts.append('')
-                    except RuntimeError as _me_err:
-                        if not str(_me_err).startswith('cannot compile module'):
-                            raise
-                        del func_parts[_parts_mark:]
-                        while len(self._import_scope_stack) > _scope_depth:
-                            self._import_scope_stack.pop()
-                        self.body_lines.clear()
-                        self.decls.clear()
-                        self._lambda_parts = []
-                        self._elem_types.clear(); self._elem_types.update(_elem_snap)
-                        self._nested_elem_types.clear(); self._nested_elem_types.update(_nested_snap)
-                        self._dict_val_types.clear(); self._dict_val_types.update(_dval_snap)
-                        self._line_src_file = _prev_line_src
-                        self._pop_import_scope()
-            # The class tables name this methods symbol (a `mojo_class_setattr` and a classattr-reader
-            # entry for every non-dunder method). The body above was refused, so that symbol is never
-            # defined in THIS TU: a link reference to it is an undefined symbol (measured: std/iter's
-            # `_PeekableIterator_peek`, which the dylib referenced and never defined). Record it, and the
-            # two table loops leave it out. Only the methods that were refused are recorded.
-                        try:
-                            _proto_cname = self._struct_cname_by_id.get(id(stmt), stmt.name)
-                            self._prototype_only_syms.add(
-                                self._struct_method_csym(_proto_cname, _as_str(m.name), _as_str(overload_id or '')))
-                        except Exception:
-                            pass
-                        func_parts.append(
-                            f"/* {stmt.name}.{m.name}{overload_id}: definition-site "
-                            f"body not lowerable in this TU — {_me_err} — prototype "
-                            f"only; the instantiating TU emits the mangled copy */")
-                        func_parts.append('')
-                        continue
-                    finally:
-                        self._current_struct_type_params = _prev_tp
-                        self._current_struct_name = _prev_sn
-                    self._line_src_file = _prev_line_src
-                    self._pop_import_scope()
-                    if self._lambda_parts:
-                        func_parts.extend(self._lambda_parts)
-                        self._lambda_parts = []
-            # The class body runs at this statement: a class attribute that
-            # reads a module global is stored here, in source order, after
-            # that global's own assignment (see _module_class_attr_global_stores).
-                toplevel_stmts.extend(_module_class_attr_global_stores(self, stmt))
-            elif isinstance(stmt, TraitDef):
-                lines = [f"typedef struct {stmt.name}_vtable {{"]
-                _seen_vtable_members: set = set()
-                for m in stmt.methods:
-                    safe_mname = _safe_name(m.name)
-                    if safe_mname in _seen_vtable_members:
-                        continue
-                    _seen_vtable_members.add(safe_mname)
-                    ret    = self._resolve_type(m.return_type)
-                    if gimple_ctypes._params_have_vararg(m.params):
-                        ptypes = 'MojoList *'
-                    else:
-                        if m.params:
-            # Plain unpack loop, NOT a genexpr with a
-            # tuple-unpack target joined into a string.
-                            _vt_parts = []
-                            for _vtpn, _vtpt in m.params:
-                                _vt_parts.append(self._resolve_type(_vtpt))
-                            ptypes = ', '.join(_vt_parts)
-                        else:
-                            ptypes = 'void'
-                    # Same C-TU rule as every other prototype site: a
-                    # callable-valued trait method parameter is a boxed word
-                    # in C, not the cpp `std::function` spelling.
-                    ret = gimple_ctypes.c_client_callable_ctype(ret)
-                    ptypes = gimple_ctypes.c_client_sanitize_signature_text(ptypes)
-                    lines.append(f"  {ret} (*{safe_mname}) ({ptypes});")
-                lines.append(f"}} {stmt.name}_vtable;")
-                func_parts.extend(lines)
-                func_parts.append('')
-            elif isinstance(stmt, (ImportStmt, FromImportStmt)):
-                pass  # Imports processed in pre-pass; extern declarations generated in preamble
-            elif (isinstance(stmt, ComptimeVarStmt)
-                    and isinstance(stmt.value, (ListExpr, TupleExpr))):
-                toplevel_stmts.append(AssignStmt(
-                    target=IdentExpr(stmt.target, line=stmt.line, col=stmt.col),
-                    value=stmt.value, line=stmt.line, col=stmt.col))
-            elif isinstance(stmt, (AssignStmt, AugAssignStmt, MultiAssignStmt,
-                                   ExprStmt, IfStmt, WhileStmt, ForStmt,
-                                   TryStmt, WithStmt, PassStmt,
-                                   BreakStmt, ContinueStmt, ReturnStmt,
-                                   RaiseStmt, AssertStmt, VarDecl, DelStmt)):
-                # DelStmt: a module-level `del` is a statement the module body
-                # runs, like the others here. It was missing from this list, so
-                # every top-level `del` was dropped with only a debug note
-                # (`del globals()[k]` at module scope never ran).
-                toplevel_stmts.append(stmt)
-            elif isinstance(stmt, ComptimeVarStmt):
-            # PART 6 (2026-10-23, family S): a module-level comptime
-            # constant with a FOLDABLE value (int / bool / str, and after
-            # comptime.py's family-S fold: the string-wrapping constructors
-            # `StringSlice("...")` & co). The old `else` below DROPPED every
-            # non-list top-level ComptimeVarStmt with a TODO comment, so the
-            # name reached no function: a read inside a function fell to the
-            # `(int64_t)0  /* ct param or undeclared: <name> */` placeholder
-            # — a compile-green, run-wrong 0 (measured 2026-10-23: the green
-            # test_string_span C's `_t7 = (int64_t)0;  /* ct param or
-            # undeclared: EVERY_CODEPOINT_LENGTH_STR */`). Recording the
-            # folded value in `self._comptime_vals` (the same table the
-            # per-function scan below at the ComptimeVarStmt-in-body site
-            # feeds) lets the IdentExpr read path answer the real value.
-            # Only FOLDABLE values are recorded; an un-fodable initializer
-            # keeps the pre-branch TODO drop exactly (honest refusal).
-                _cv_val = self._eval_const(stmt.value)
-                if _cv_val is not None:
-                    if isinstance(_cv_val, str):
-                        self._comptime_str_names.add(_as_str(stmt.target))
-                    self._comptime_vals.setdefault(_as_str(stmt.target), _cv_val)
-                else:
-                    _debug_note('top-level statement dropped',
-                                type(stmt).__name__)
-                    func_parts.append(
-                        f"/* TODO: top-level {type(stmt).__name__} */")
-            else:
-                _debug_note('top-level statement dropped', type(stmt).__name__)
-                func_parts.append(f"/* TODO: top-level {type(stmt).__name__} */")
-
-        except Exception as _me_err:
-            try:
-                self._lsp_recovery_errors.append(_me_err)
-                # The refusal itself is not lost: it is recorded here and
-                # re-raised by `gen_module` for LSP/front-end error recovery,
-                # so the caller already sees the compile as refused. The old
-                # unconditional `CAUGHT_IN_MAIN_LOOP` print to stderr only
-                # put the refusal on the console next to the run's PASSED
-                # line, where it read as a failure nobody could act on
-                # (bug:CODEGEN_stdlib_run_prints_elaboration_refusals).
-                # Like every other deliberately-swallowed error in this
-                # module, the detail is diagnosable under MOJO_DEBUG and
-                # otherwise off the console.
-                _debug_note('main-loop statement refused', _me_err)
-            except Exception:
-                pass
-            continue
+    _gmp_emit_main_statement_loop(self, stmts, _device_explicit, _device_fallbacks, _device_kinds, _device_parts, _emitted_closures, _emitted_env_allocs, func_parts, toplevel_stmts)
 
     # `_as_funcdef_node`, not a bare `s`: `stmts` is a heterogeneous
     # statement list, so its self-hosted element type is opaque int64_t

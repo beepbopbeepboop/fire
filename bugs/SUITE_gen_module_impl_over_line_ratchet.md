@@ -114,6 +114,57 @@ function with its free variables passed), then `extract_arm.py --phase`, then a
 pin row in `ROUND_*`. Largest single wins first: 30997 (318), 27545 (231),
 25743 (209), 28717 (212).
 
+## Status (2026-12-23, round 3): nested flatten lifted, main loop extracted
+
+Parent is now **8920 lines**, still **499 over** the 8421 ratchet (was 9283).
+`PARENT_LINES` is unchanged. The test is still red, by that one failure.
+
+Landed:
+
+- `_flatten_resolved_conditionals` is a MODULE-LEVEL function
+  (`_flatten_resolved_conditionals(self, _root_list)`, above `gen_module_impl`),
+  not a nested def. It closed over nothing but `self`, so it lifts directly.
+  Every call site passes `self`. The test's one-def pin now checks for a
+  single module-level definition and no nested one. It is not a `_gmp_*`
+  pass, because it is called from many sites.
+- The main per-statement loop (the `for stmt in _flatten_resolved_conditionals`
+  statement, 318 lines, previously refused because it called that nested def)
+  moved whole with `tools/extract_arm.py --phase` to
+  `_gmp_emit_main_statement_loop`, pinned in `ROUND_2026_12_23`. Annotations are
+  the parent's own (`set[str]`, `list`, `dict`, `list[str]`); the C types were
+  checked with `fire.py --dump`: `MojoSet *`, `MojoList *`, `MojoDict *`.
+
+Verification (quick):
+
+- Byte-identical generated C for two sample programs, HEAD vs working tree,
+  via `fire.py --dump` (only the `#line` path differed, normalised). Those
+  samples exercise the flatten path (a top-level `if` of `comptime`s) and the
+  main loop. This is not the `c_oracle` corpus compare, which is still owed.
+- `test_cpp_short_circuit_tristate.py` 8/8, `test_dict_read_source_propagation.py`
+  exit 0, `test_gimple_module_passes.py` red only on the line ratchet (42 pins
+  pass).
+
+Still open: 499 lines. The `--list-phases` output after this round:
+
+    24274 48 binds _imp_stmts          28138 70 calls _static_arg_elems
+    24642 70 binds stmts               28315 60 calls _record_param_container, ...
+    24733 102 binds stmts              28722 36 calls _expr_may
+    25841 98 binds _changed            28786 38 calls _fl_forwardable
+    26068 209 binds _gg_sigs, param_ctypes  29042 212 calls _note_struct_cand
+    26278 157 binds param_ctypes       29257 31 binds _tm
+    26971 152 binds param_ctypes       29513..29966 (8 statements, ~430 lines)
+    27870 231 calls _note_arg_kind, ...     read base/cpp_text/param_ctypes/value_ctype
+    30180 54 calls _arg_generator_prov     (not bound on every path; _register_free_generator)
+    30796 155 calls _phase17_infer_global_type, _phase17_scan_*_branches
+    31358 230 binds parts              31636 94 binds _util_pairs
+    32109 129 reads _tm (not on every path)   32335 139 binds _mo_acc_emitted, parts
+
+Largest first: 27870 (231, nested `_note_arg_kind` / `_static_arg_elems` /
+`_spread_slot_nodes` / ...), 29042 (212, `_note_struct_cand`), 26068 (209),
+30796 (155, `_phase17_*`). The nested-def lifts are the cheapest next step: each
+closes over parent locals that must be passed in, and the 2026-12-11 round
+already did four of these.
+
 ## Next step
 
 1. Work the remaining lines (list above): pick statements whose blockers are
