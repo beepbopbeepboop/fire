@@ -408,6 +408,12 @@ SHOWN_NUMBER, SHOWN_NONE = "number", "None"
 SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
 
 
+def note_holds(stmt, kind) -> None:
+    """The variable this module-level statement binds holds this kind of value,
+    whoever writes it."""
+    stmt._holds = kind
+
+
 def note_shown(node, what) -> None:
     """How `print` writes `node`, found by the whole unit's inference."""
     node._shown_as = what

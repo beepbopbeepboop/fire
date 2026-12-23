@@ -163,6 +163,52 @@ class _Bound:
         self.walk(s.else_body, held)
 
 
+def note_variables(stmts, whole) -> None:
+    """Say on a module's statements which of its variables are always floats: a
+    function that reads one does not say what it was. `R += x` there is written
+    out, because the emitters add the words of a variable that is not a local."""
+    from formal import true_division as TD                     # lazy — cycle
+    if not whole.python or not TD._has_float(stmts):
+        return
+    floats = set()
+    for s in stmts:
+        name = s.name if isinstance(s, F.VarDecl) else getattr(
+            getattr(s, "target", None), "name", None) \
+            if isinstance(s, F.AssignStmt) else None
+        if name and whole.unit().vars.get(("module", name)) == TD._FL:
+            M.note_holds(s, M.FLOAT_KIND)
+            floats.add(name)
+    if not floats:
+        return
+    _write_out(whole.unit()._own(stmts), floats, stmts)
+    for fn in TD._everything(stmts):
+        if isinstance(fn, F.FunctionDef):
+            _write_out(M.iter_nodes(fn.body), floats & {
+                name for n in M.iter_nodes(fn.body)
+                if isinstance(n, F.GlobalStmt) for name in n.names}, fn.body)
+
+
+def _write_out(nodes, names, body=None) -> None:
+    """`x += v` as `x = x + v` for these names, in the bodies of `nodes`."""
+    bodies = [body or []] + [
+        part for n in list(nodes) for name in M._node_field_names(n)
+        for held in [getattr(n, name)] if isinstance(held, list)
+        for part in [held, *[x for t in held if isinstance(t, tuple)
+                             for x in t if isinstance(x, list)]]]
+    for part in bodies:
+        for i, s in enumerate(part):
+            if isinstance(s, F.AugAssignStmt) and isinstance(
+                    s.target, F.IdentExpr) and s.target.name in names:
+                part[i] = F.AssignStmt(
+                    target=s.target, line=s.line, col=s.col,
+                    value=F.BinaryOp(
+                        op=s.op.rstrip("=") or s.op,
+                        left=F.IdentExpr(name=s.target.name, line=s.line,
+                                         col=s.col),
+                        right=s.value, line=s.line, col=s.col))
+                M.note_holds(part[i], M.FLOAT_KIND)
+
+
 def note(stmts, whole) -> None:
     """Say on what `stmts` print whether it is text or a bool."""
     from formal import true_division as TD                     # lazy — cycle

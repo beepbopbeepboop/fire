@@ -4591,10 +4591,14 @@ def _static_initializer(value):
         n = _int_literal_value(value)
         if n is not None:
             return ("int", n)
-    if isinstance(value, F.UnaryOp) and value.op in ("-", "+"):
+    if isinstance(value, F.UnaryOp) and value.op in ("-", "+") \
+            and not isinstance(value.operand, F.FloatLiteral):
         n = _static_word(value.operand)
         if n is not None:
             return ("int", -n if value.op == "-" else n)
+    word = _static_word(value)      # a double's bits, `2 * 3`, None
+    if isinstance(word, int):
+        return ("int", word)
     return ("unknown", None)
 
 
@@ -5059,6 +5063,8 @@ def _static_word(node):
         n = _static_word(node.operand)
         if isinstance(n, (str, StaticNestedBlob)):
             return None
+        if isinstance(node.operand, F.FloatLiteral) and node.op == "-":
+            return n ^ -(1 << 63)           # a double's sign is its top bit
         return None if n is None else (-n if node.op == "-" else n)
     if _is_static_container(node):
         words = _static_container_words(node)
@@ -5645,6 +5651,8 @@ def global_slot_kind(name: str):
     slot = module_slot(name)
     if slot is None:
         return None
+    if getattr(slot.site, "_holds", None) is not None:
+        return slot.site._holds
     if slot.init[0] == "str":
         return STR_KIND
     if slot.init[0] == "blob":

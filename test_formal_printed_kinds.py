@@ -188,6 +188,43 @@ print("a", own(4), 5)
 '''
 
 
+# A module variable that is always a float, in the module and out of it.
+FLOATS = '''R = 0.5
+LOW = -0.5
+K = 2 * 3
+XS = [-0.5, 1.5]
+
+
+def ask(x):
+    global R
+    R += 1.25
+    if x < 50:
+        return R
+    return 0.0
+
+
+def turn(n):
+    global R, K, LOW
+    for i in range(n):
+        if i == 0:
+            R += 1.0
+        elif i == 1:
+            R *= 3
+        else:
+            R /= 4
+    K += 1
+    LOW = LOW - 1
+    return R
+
+
+def rate():
+    return R
+'''
+FLOATS_USE = '''print(ask(9), ask(70), rate())
+print(turn(3), rate(), ask(1) + 1.0)
+'''
+
+
 def cases():
     files = {"lib_kinds.py": LIB, "p.py": NAMES + HERE}
     yield "of_a_library", files, "p.py", O.runs, O.by_cpython(files, "p.py")
@@ -197,6 +234,12 @@ def cases():
     yield "one_name_twice", flow, "p.py", O.runs, O.by_cpython(flow, "p.py")
     made = {"lib_log.py": "def log(n):\n    print(n)\n", "p.py": MADE}
     yield "a_call_is_made", made, "p.py", O.runs, O.by_cpython(made, "p.py")
+    uses = {"lib_rate.py": FLOATS,
+            "p.py": "from lib_rate import ask, turn, rate\n" + FLOATS_USE}
+    yield "float_variable", uses, "p.py", O.runs, O.by_cpython(uses, "p.py")
+    own = {"p.py": FLOATS + "\n\nR += 1.0\nprint(R * 2.0, K, LOW, XS[0])\n"
+           + FLOATS_USE + "print(R, K, LOW)\n"}
+    yield "own_float_variable", own, "p.py", O.runs, O.by_cpython(own, "p.py")
     yield ("refused_a_container_with_no_known_brackets", {
         "lib_kinds.py": LIB,
         "p.py": "from lib_kinds import names\nprint(names())\n"},

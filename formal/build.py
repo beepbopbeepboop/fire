@@ -20528,6 +20528,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     KB.note(stmts, whole)
     KT.note(stmts, whole)
     PK.note(stmts, whole)
+    PK.note_variables(stmts, whole)
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)
