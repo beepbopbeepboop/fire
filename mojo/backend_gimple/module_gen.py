@@ -26621,6 +26621,13 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
+                # A call through the CLASS NAME is evidence only for a float
+                # literal, which the cross-module recorder delivers to the
+                # defining module and every importer alike. Anything else is
+                # seen by one side only, and the two then emit different
+                # signatures (the self-build's `TypeLattice.is_char`).
+                _via_class_name = (isinstance(recv, IdentExpr)
+                                   and _as_str(recv.name) == _as_str(rstruct))
                 # A statically sized `*` spread is positional: its ELEMENTS
                 # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
                 # A runtime-arity spread ends the walk — no later position
@@ -26638,6 +26645,8 @@ def gen_module_impl(self, stmts: list):
                         break
                     st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
                                           prefer_refined_param=True)
+                    if st and _via_class_name and not isinstance(a, FloatLiteral):
+                        st = 'int64_t'
                     if st:
                         _msg = _as_str(rstruct) + '\x1f' + _as_str(call.func.member)
                         if _msg not in _msobs_params:
