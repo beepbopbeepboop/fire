@@ -16,6 +16,7 @@ import regex_compile
 import mlir
 import ownership_destruct
 from ownership_check import _block_terminates
+from mojo.middle.calls_shared import expand_static_star_call_args
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.types import _struct_value_codes  # underscore name: `import *` won't carry it
 from mojo.middle.types import _FOREIGN_CALLABLES  # underscore name: `import *` won't carry it
@@ -2513,7 +2514,7 @@ def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
     for a nested def — a nested def has no bare-name row of its own, and a
     module-level `def g` beside a nested `def g` must not share one row
     (`module_gen._gmi_closure_callsite_tagged_params`)."""
-    for _a in (cn.args or []):
+    for _a in expand_static_star_call_args(cn.args or []):
         if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
             return
     for _kw in (cn.kwargs or []):
@@ -2521,7 +2522,7 @@ def _tag_literal_call_args(fd, cn, out: dict, key: str = None) -> None:
             return
     _params = list(getattr(fd, 'params', None) or [])
     _pairs: list = []
-    for _i, _a in enumerate(cn.args or []):
+    for _i, _a in enumerate(expand_static_star_call_args(cn.args or [])):
         if _i >= len(_params):
             break
         _pn = _as_str(_params[_i][0] if isinstance(_params[_i], (tuple, list))

@@ -980,7 +980,7 @@ def _gmi_callable_param_literal_args(fdef, cname: str, arity: int, mod_index: di
                 and _as_str(call.func.name) == cname:
             calls.append(call)
             continue
-        for k, arg in enumerate(call.args or []):
+        for k, arg in enumerate(expand_static_star_call_args(call.args or [])):
             if not (isinstance(arg, gimple_ctypes.IdentExpr)
                     and _as_str(arg.name) == cname):
                 continue
@@ -2298,13 +2298,31 @@ def _weak_unavailable_stub_name(part: str):
     function must name the same symbol; a part where they differ (an imported
     stub spelled through a mangled `safe` name) is not claimed, so it is kept.
     """
-    if 'unavailable in compiled mode' not in part or '__attribute__((weak))' not in part:
+    # A part is droppable only when the stub is ALL of it. A part can be a whole
+    # imported module's C, which holds such a stub among its own definitions;
+    # claiming it dropped the module (the self-build emitted 5 files of 101).
+    # Plain string work, no regex: this has to answer the same compiled.
+    code: str = ''
+    count: int = 0
+    for line in part.split('\n'):
+        stripped: str = line.strip()
+        if len(stripped) > 0 and not stripped.startswith('#'):
+            code = stripped
+            count += 1
+    if count != 1 or '__attribute__((weak))' not in code:
         return None
-    _msg = re.search(r'\(char \*\)"([A-Za-z_]\w*): unavailable in compiled mode', part)
-    _def = re.search(r'__attribute__\(\(weak\)\)[^(]*?\b([A-Za-z_]\w*) ?\(', part)
-    if _msg is None or _def is None or _msg.group(1) != _def.group(1):
+    halves: list[str] = code.split('(char *)"')
+    if len(halves) != 2 or ': unavailable in compiled mode' not in halves[1]:
         return None
-    return _msg.group(1)
+    message: str = halves[1].split(': unavailable in compiled mode')[0]
+    head: str = code.split('{')[0].replace('__attribute__((weak))', ' ')
+    words: list[str] = head.split('(')[0].split()
+    if len(words) == 0:
+        return None
+    defined: str = words[len(words) - 1].lstrip('*')
+    if defined != message:
+        return None
+    return message
 
 
 def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
@@ -13615,7 +13633,7 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
             _pnames = _ctor_init_params.get(_cs_cname)
             if not _pnames:
                 continue
-            for _i, _a in enumerate(_call.args):
+            for _i, _a in enumerate(expand_static_star_call_args(_call.args)):
                 if _i >= len(_pnames):
                     break
                 _lit_ct = ''
@@ -13759,7 +13777,7 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
                     _ctxlit_pnames = _ctor_init_params.get(_ctxlit_cname)
                     if not _ctxlit_pnames:
                         continue
-                    for _ctxlit_argidx, _ctxlit_argnode in enumerate(_ctxlit_callnode.args):
+                    for _ctxlit_argidx, _ctxlit_argnode in enumerate(expand_static_star_call_args(_ctxlit_callnode.args)):
                         if _ctxlit_argidx >= len(_ctxlit_pnames):
                             break
                         _ctxlit_argct = None
@@ -13833,7 +13851,7 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
             if _as_str(_ctle_call.func.name) != _ctle_cn:
                 continue
             _ctle_pn = _ctor_init_params[_ctle_cn]
-            for _ctle_i, _ctle_a in enumerate(_ctle_call.args):
+            for _ctle_i, _ctle_a in enumerate(expand_static_star_call_args(_ctle_call.args)):
                 if _ctle_i >= len(_ctle_pn):
                     break
                 if not isinstance(_ctle_a, (ListExpr, TupleExpr, SetExpr)):
@@ -14739,7 +14757,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                         continue  # element contracts are generator-only
                     _xg_enc_map = (_xg_local_param_elems.get(_xg_enclosing.name, {})
                                    if isinstance(_xg_enclosing, FunctionDef) else {})
-                    for _xi, _xa in enumerate(_xg_call.args):
+                    for _xi, _xa in enumerate(expand_static_star_call_args(_xg_call.args)):
                         if _xi >= len(_xg_pnames):
                             break
                         if isinstance(_xa, (ListExpr, TupleExpr)):
@@ -14769,7 +14787,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 # arguments forwarded straight through to the generator.
                 _xg_enc_map = (_xg_local_param_elems.get(_xg_enclosing.name, {})
                                if isinstance(_xg_enclosing, FunctionDef) else {})
-                for _xi, _xa in enumerate(_xg_call.args):
+                for _xi, _xa in enumerate(expand_static_star_call_args(_xg_call.args)):
                     if _xi >= len(_xg_pnames):
                         break
                     if isinstance(_xa, (ListExpr, TupleExpr)):
@@ -14932,7 +14950,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 # package whose `__init__.py` re-exports never saw its own
                 # struct's field hints.
                 _xf_key_base = _xf_mod.lstrip('.').replace('.', '_').replace('-', '_') + '::' + _xf_orig
-                for _xfi, _xfa in enumerate(_xf_call.args):
+                for _xfi, _xfa in enumerate(expand_static_star_call_args(_xf_call.args)):
                     if _xfi >= len(_xf_pnames):
                         break
                     _xfct = _xf_lit_ctype(_xfa)
@@ -19950,7 +19968,7 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
                     if not _ann_absent(_fpt):
                         _fann[_as_str(_fp)] = True
                 _fdflt = getattr(_ffn, 'param_defaults', {}) or {}
-                for _fi, _fa in enumerate(_fc.args):
+                for _fi, _fa in enumerate(expand_static_star_call_args(_fc.args)):
                     if _fi >= len(_fpns):
                         break
                     if not isinstance(_fa, IdentExpr):
@@ -25182,6 +25200,13 @@ def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar
                 if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                         and not _pn.startswith('*')):
                     pnames.append(_pn)
+            # A call through the CLASS NAME is evidence only for a float
+            # literal, which the cross-module recorder delivers to the
+            # defining module and every importer alike. Anything else is
+            # seen by one side only, and the two then emit different
+            # signatures (the self-build's `TypeLattice.is_char`).
+            _via_class_name = (isinstance(recv, IdentExpr)
+                               and _as_str(recv.name) == _as_str(rstruct))
             # A statically sized `*` spread is positional: its ELEMENTS
             # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
             # A runtime-arity spread ends the walk — no later position
@@ -25199,6 +25224,8 @@ def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar
                     break
                 st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
                                       prefer_refined_param=True)
+                if st and _via_class_name and not isinstance(a, FloatLiteral):
+                    st = 'int64_t'
                 if st:
                     _msg = _as_str(rstruct) + '\x1f' + _as_str(call.func.member)
                     if _msg not in _msobs_params:
@@ -29424,7 +29451,7 @@ def gen_module_impl(self, stmts: list):
                     _pn0 = _as_str(_pn0)
                     if _pn0 != 'self' and not _pn0.startswith('*'):
                         _mpn0.append(_pn0)
-                for _mi0, _ma0 in enumerate(_mcall.args):
+                for _mi0, _ma0 in enumerate(expand_static_star_call_args(_mcall.args)):
                     if _mi0 >= len(_mpn0):
                         break
                     _mdv0 = _gmh_static_arg_dict_val(self, _ma0, _mdval, caller_name)
@@ -29611,7 +29638,7 @@ def gen_module_impl(self, stmts: list):
                 if callee not in _free_params:
                     continue
                 pnames = _free_params[callee]
-                for i, a in enumerate(call.args):
+                for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
                         break
                     _dv = _gmh_static_arg_dict_val(self, a, dval, caller_name)
@@ -30327,7 +30354,7 @@ def gen_module_impl(self, stmts: list):
                 pnames = _ctor_init_params.get(struct_name)
                 if not pnames:
                     continue
-                for i, a in enumerate(call.args):
+                for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
                         break
                     _skey = struct_name + '::' + _as_str(pnames[i])
@@ -30359,7 +30386,7 @@ def gen_module_impl(self, stmts: list):
                 pnames = _ctor_init_params.get(struct_name)
                 if not pnames:
                     continue
-                for i, a in enumerate(call.args):
+                for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
                         break
                     _skey = struct_name + '::' + _as_str(pnames[i])
@@ -30494,7 +30521,7 @@ def gen_module_impl(self, stmts: list):
                 _cp_pnames = _ctor_init_params.get(_as_str(_cpc.func.name))
                 if not _cp_pnames:
                     continue
-                for _cp_i, _cp_a in enumerate(_cpc.args):
+                for _cp_i, _cp_a in enumerate(expand_static_star_call_args(_cpc.args)):
                     if _cp_i >= len(_cp_pnames):
                         break
                     if not isinstance(_cp_a, IdentExpr):
@@ -31473,7 +31500,7 @@ def gen_module_impl(self, stmts: list):
                 if _callee not in _free_params:
                     continue
                 _pnames = _free_params[_callee]
-                for _i, _a in enumerate(_call.args):
+                for _i, _a in enumerate(expand_static_star_call_args(_call.args)):
                     if _i >= len(_pnames):
                         break
                     prov: str = _arg_generator_prov(_cl_name, _a)

@@ -1052,7 +1052,7 @@ def _gen_stmt_ComptimeVarStmt(gen, node):
     return
 
 
-def _gen_stmt_GlobalStmt(gen, node):
+def _gen_stmt_GlobalStmt(gen, node: gimple_ctypes.GlobalStmt):
     # Mark each listed name as a module-level global so reads/writes in this
     # function route to the module struct (_modname_globals.x) rather than a local.
     for name in node.names:
@@ -1064,7 +1064,7 @@ def _gen_stmt_GlobalStmt(gen, node):
             _var_put(gen, name, gen._global_var_types[name])
 
 
-def _gen_stmt_NonlocalStmt(gen, node):
+def _gen_stmt_NonlocalStmt(gen, node: gimple_ctypes.NonlocalStmt):
     # A `nonlocal` DECLARATION. Like `global` it is a statement that changes no
     # value; unlike `global` it does not name a module-level binding, so the
     # work it asks for is in the closure pass: the declared names must be

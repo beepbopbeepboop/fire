@@ -45,6 +45,7 @@ handed to each job, and the job installs exactly that before compiling.
 """
 
 from __future__ import annotations
+from mojo.middle.calls_shared import expand_static_star_call_args
 
 # `<module>.<Class>.<method>` / `<module>.<func>` -> param key -> sorted kinds
 CALL_KINDS: dict = {}
@@ -329,7 +330,7 @@ def scan_module_calls(src: str, module_name: str, publish: bool = True) -> list:
                             key = mc[0] + '.' + mc[1] + '.' + _name(fn.member)
             if key is None:
                 return
-            for i, a in enumerate(call.args or []):
+            for i, a in enumerate(expand_static_star_call_args(call.args or [])):
                 if isinstance(a, N.UnaryOp) and a.op in ('*', '**'):
                     continue
                 k = _kinds_of(a, env)

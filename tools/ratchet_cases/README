@@ -1,0 +1,2 @@
+One small program per self-host defect; `make ratchet` compares each compiled with CPython.
+KNOWN_FAILING lists the open ones. print_empty_tuple_spread: `print(*(), "end")` prints `None end`.

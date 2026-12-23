@@ -176,7 +176,8 @@ def _call_has_double_star_spread(node) -> bool:
 
 
 def _call_has_star_spread(node) -> bool:
-    """Whether a call carries a `*x` or `**x` argument (a UnaryOp spread).
+    """Whether a call carries a `*x` or `**x` argument (a UnaryOp spread) of
+    run-time arity: a `*` spread of a list/tuple display is already its elements in the lowered pairs.
 
     Written as an explicit loop over `_as_str(op)` rather than
     `any(... _a.op in ('*', '**') for _a in node.args)`: the generator form
@@ -186,12 +187,12 @@ def _call_has_star_spread(node) -> bool:
     at entry under lldb) and pass the three literals straight into the
     `(list, dict)` slots (seen on corpus params/20-style wrappers).
     """
-    # `node.args` read straight into a typed local: `getattr(node, 'args', None)
+    # `expand_static_star_call_args(node.args)` read straight into a typed local: `getattr(node, 'args', None)
     # or []` is an untyped chain whose result the compiled compiler iterated as
     # a box, so a spread-free call still answered True here (params/30:
     # `configure("a")` skipped `_pack_kwargs_slot_call`'s packing and was
     # passed no `*extra` list).
-    _args: list = node.args
+    _args: list = expand_static_star_call_args(node.args)
     _found: bool = False
     for _a in _args:
         if isinstance(_a, gimple_ctypes.UnaryOp):
@@ -17051,9 +17052,11 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
         _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
         gen._rt_void('mojo_list_append_word', [lst, f"{_nw}"])
         return 'n'
-    if isinstance(node, gimple_ctypes.BoolLiteral):
+    if isinstance(node, gimple_ctypes.BoolLiteral) or gimple_ctypes.TypeLattice.is_bool(ctype):
         # A bool's slot is its own kind for the same reason: `False` is the
         # word 0, which an 'i' slot prints as `0` and a `None` slot IS None.
+        # The C type is the other witness: a bool VARIABLE lowers to a `_Bool`
+        # value with no AST literal behind it (`b = True; f(b)` printed `(1,)`).
         _bw = gen._call_expr(
             'int64_t', 'mojo_box_from_bool',
             [('int64_t', gen._to_int64('_Bool', cvalue))])

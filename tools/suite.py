@@ -6902,6 +6902,21 @@ test('gir-closure-decline-dict-spread',
      desc='a closure call with a run-time `*spread` beside `**d` binds the dict by name '
           '(compiled and interpreted output against CPython)')
 BUCKETS['check'].append('gir-closure-decline-dict-spread')
+test('gir-static-star-spread-is-positional',
+     [PY, 'test_gir_spread_static_literal_args.py'], mem='small',
+     desc='`f(*[1, 2])` is `f(1, 2)` for free, method, constructor and imported callees, '
+          'including CPython TypeError on a wrong constructor arity')
+BUCKETS['check'].append('gir-static-star-spread-is-positional')
+test('weak-stub-drop', [PY, 'test_weak_stub_drop.py'], mem='tiny',
+     desc='dropping unused weak stubs never drops a module part that merely holds one')
+BUCKETS['check'].append('weak-stub-drop')
+test('annotated-self-field', [PY, 'test_annotated_self_field.py'], mem='small',
+     desc='`self.x: dict = other.attr` keeps the annotated container type')
+BUCKETS['check'].append('annotated-self-field')
+test('ratchet-cases', [PY, 'tools/ratchet.py', 'cases'], mem='small',
+     desc='small compiled-vs-CPython programs reduced from self-host defects; known '
+          'failures are listed in tools/ratchet_cases/KNOWN_FAILING and only shrink')
+BUCKETS['check'].append('ratchet-cases')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it

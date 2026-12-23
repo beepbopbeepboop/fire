@@ -8318,8 +8318,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # args 1:1 against the trailing params' concrete C types
         # instead of packing them, e.g. "passing argument 2 of
         # '_verbose_message' makes pointer from integer without a cast".
-        _call_has_spread = any(isinstance(_a, gimple_ctypes.UnaryOp) and _a.op in ('*', '**')
-                               for _a in node.value.args)
+        _call_has_spread = _ec_stmt._call_has_star_spread(node.value)
         if not _call_has_spread:
             # Statement-level twin of `_lower_named_call`'s keyword-only check:
             # a bare `area(3, 4)` never reaches that path, so the surplus
