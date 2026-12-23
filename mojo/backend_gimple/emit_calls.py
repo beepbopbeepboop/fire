@@ -17051,9 +17051,11 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
         _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
         gen._rt_void('mojo_list_append_word', [lst, f"{_nw}"])
         return 'n'
-    if isinstance(node, gimple_ctypes.BoolLiteral):
+    if isinstance(node, gimple_ctypes.BoolLiteral) or gimple_ctypes.TypeLattice.is_bool(ctype):
         # A bool's slot is its own kind for the same reason: `False` is the
         # word 0, which an 'i' slot prints as `0` and a `None` slot IS None.
+        # The C type is the other witness: a bool VARIABLE lowers to a `_Bool`
+        # value with no AST literal behind it (`b = True; f(b)` printed `(1,)`).
         _bw = gen._call_expr(
             'int64_t', 'mojo_box_from_bool',
             [('int64_t', gen._to_int64('_Bool', cvalue))])
