@@ -11351,9 +11351,8 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     # A DOUBLE key is its IEEE bits in an int64_t slot, so appending it as an
     # int ordered every negative key after every positive one; append it as a
     # double and record 'd' for the same reason a string key records 'p'.
-    # The int fallback records nothing: an int64_t here may equally be a box
-    # whose real kind only the runtime can answer, and the runtime's probe
-    # (_mojo_sort_keys_kind) already answers that case.
+    # The int fallback records nothing for a plain word; one that may be a box
+    # is unboxed into its slot with its own kind.
     _key_kind = ''
     if gimple_ctypes.TypeLattice.is_cstr(kret_t):
         gen._void_call('mojo_list_append_str', [('MojoList *', keys), ('char *', kret_v)])
@@ -11370,8 +11369,11 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         gen._void_call('mojo_list_append_list_key', [('MojoList *', keys), ('MojoList *', _kcont)])
         _key_kind = "'l'"
     else:
-        if _is_number_member_key(gen, key_expr):
-            # `key=lambda i: i.k` over a field that holds ints and floats: each key's own kind
+        if (_is_number_member_key(gen, key_expr)
+                or (gimple_ctypes.TypeLattice.is_word(kret_t) and gen._word_may_be_box(_as_str(kret_v)))):
+            # `key=lambda i: i.k` over a field that holds ints and floats: each key's own kind.
+            # The same for a word that may be a box: a lambda with a `double` result is called
+            # through its word entry, and its box's address ordered the list by the heap.
             gen._void_call('mojo_list_append_word', [('MojoList *', keys), ('int64_t', kret_v)])
         else:
             kret = gen._to_int64(kret_t, kret_v)

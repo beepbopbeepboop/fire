@@ -109,6 +109,17 @@ from math import sqrt
 f = sqrt
 print(f(2.5))
 '''}, '1.5811388300841898\n'),
+    # A lambda with a `double` result as a sort key: its word is a box, whose
+    # address the keys list ordered by.
+    'lambda_double_key': ({'main': '''\
+xs = [0.9, 0.1, 0.5]
+ws = [3, 1, 2]
+print(sorted(xs, key=lambda x: x), sorted(xs, key=lambda x: x, reverse=True))
+print(min(xs, key=lambda x: -x), max(xs, key=lambda x: -x))
+print(sorted(ws, key=lambda w: w / 2), sorted(ws, key=lambda w: -w / 2))
+xs.sort(key=lambda x: -x)
+print(xs)
+'''}, '[0.1, 0.5, 0.9] [0.9, 0.5, 0.1]\n0.9 0.1\n[1, 2, 3] [3, 2, 1]\n[0.9, 0.5, 0.1]\n'),
 }
 
 
