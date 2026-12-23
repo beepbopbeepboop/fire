@@ -53,6 +53,7 @@ from formal import optional_cells as OC
 from formal import uncompiled as UC
 from formal import kept_blocks as KB
 from formal import key_text as KT
+from formal import module_variables as MV
 from formal import true_division as TD
 from formal.named_results import lower_named_results
 
@@ -2793,6 +2794,10 @@ def compile_formal(source_path: str, output: str = None,
     stmts = _without_own_template_bodies(source_path, stmts,
                                          concrete_generics=True,
                                          drop_dead_fn_templates=True)
+    try:
+        _refuse_before_imports(stmts, source_path)
+    except CodegenError as e:
+        raise FormalBuildError(str(e)) from None
     # `import X` means X is a dependency. Each imported module is compiled in
     # FULL into a dylib that represents it (formal/imports.py) and goes on the
     # link line with everything it itself needs, dependencies first. Without
@@ -20296,6 +20301,113 @@ def _place_in_template(fn, stmt, source_path: str):
     return at and f"{os.path.basename(source_path)}: {at[0]}: line {at[1]}: "
 
 
+def _refuse_own_bodies(functions, source_path, also=lambda fn: None) -> None:
+    """Refuse what the bodies of `functions` say by themselves: no import, and
+    nothing another function or a lowering answers, could lift one of these.
+
+    `_prepare_functions` asks it of every unit, with `also` for what it asks of
+    each function in between. `_refuse_before_imports` asks the same before the
+    libraries a file imports are built."""
+    for fn in M.each_function(functions):
+        found = M.unemitted_handler_arm(fn)
+        if found is not None:
+            raise CodegenError(M.refuse_dropped_handler_arm(
+                fn, found, _place_in_template(fn, found[1], source_path)))
+        also(fn)
+    # A GENERATOR FUNCTION, refused here for the same three reasons as the
+    # handler arm above, and it is the sharpest instance of them. Both emitters
+    # lowered a `yield` to its value evaluated in place and dropped it, so the
+    # body ran to completion at the CALL: `printf("%d", gen())` printed `5`
+    # where CPython cannot print a number at all, and `for v in gen():` read
+    # that word as a container header and died on SIGSEGV with empty stdout on
+    # BOTH backends. Nothing upstream of an emitter could have caught it: the
+    # `yield` reached the emitter as an ordinary expression statement, and each
+    # emitter had its own "Generator lowered as a plain function" comment
+    # agreeing with the other about a lowering neither could honour.
+    #
+    # HERE, in the one pipeline both front ends go through, so the executable
+    # and dylib paths cannot answer differently about one source file and the
+    # sentence comes from `formal/model.py` (`generator_function_refusal`)
+    # rather than being written twice. Before `_flatten_closures`, so the
+    # `yield`'s own function is named by the spelling the reader wrote.
+    why_generator = M.generator_function_refusal(functions)
+    if why_generator is not None:
+        raise CodegenError(why_generator)
+    # A `nonlocal` that WRITES a captured cell, refused here for the same
+    # reason and with the same two-part shape as the two above. Both emitters
+    # now treat a `nonlocal` declaration as a NO-OP (`GlobalStmt`'s arm), so the
+    # only thing that used to refuse it anywhere was their shared
+    # `unsupported statement NonlocalStmt` arm, which named the AST node and
+    # nothing else — and the two spellings were the only thing that differed, so
+    # a reader was told which machine refused without being told what was
+    # refused.
+    #
+    # The capture ABI has no cell for this to write to, and that is the whole
+    # of it: `_flatten_closures` captures by VALUE and prepends the captured
+    # names as leading PARAMETERS, so the lifted function's copy of the name is a
+    # copy — writing it would change only the copy and the enclosing frame would
+    # still read its own, which is precisely the wrong answer the refusal
+    # prevents. A `nonlocal` that only READS is not refused: the read resolves to
+    # the by-value parameter, which is what `nonlocal_no_write`-shaped programs
+    # rely on, and the rows that pin both halves are in
+    # `test_formal_closures.py`
+    # (`a_read_only_nonlocal_builds_when_the_enclosing_frame_writes_the_cell`
+    # and `nonlocal_writes_to_a_captured_cell`).
+    why_nonlocal = M.nonlocal_write_refusal(functions)
+    if why_nonlocal is not None:
+        raise CodegenError(why_nonlocal)
+    # A `@decorator` on a `def`, asked HERE and for the same reasons. Measured on
+    # this tree before this check: the decorator is not APPLIED at all — both
+    # emitters ignore `FunctionDef.decorators` — so
+    #
+    #     def deco(f):
+    #         print("deco ran")
+    #         return other
+    #     @deco
+    #     def g(x): return x * 2
+    #     print(g(3))
+    #
+    # printed 6 and never printed "deco ran", where CPython answers 103 and
+    # prints it. That is a dropped STATEMENT with an observable effect — the
+    # failure class `refuse_dropped_handler_arm` exists for, and the one CLAUDE.md
+    # calls the failure every other check is structurally blind to.
+    #
+    # NARROW on purpose, and the measurement is what makes it safe: a name in
+    # `model.COMPILE_TIME_DECORATOR_NAMES` (`@inline`, `@always_inline`,
+    # `@staticmethod`, `@comptime`, the trait names, …) is a lowering HINT or a
+    # calling-convention selector that the Mojo front end consumes and no
+    # user-level function is called, so dropping it is not a wrong answer. A
+    # decorator that is neither of those two things is a CALLABLE the reader
+    # expects to run, and 202 of the 610 stdlib modules carry a decorated def —
+    # so the check is asked only where the decorated name is DEFINED IN THIS
+    # UNIT as a `def`, which is the case that is provably wrong here (the body is
+    # in the image and nothing calls it), and even that is narrowed again by
+    # `model._decorator_is_identity`, because `return f` is provably not a wrong
+    # answer. Measured over those 610 modules the population is ZERO, so this
+    # check removes wrong builds rather than builds. A decorator imported from
+    # elsewhere is not this check's business: its body is not in this image, so
+    # nothing here can say whether dropping it loses an effect.
+    why_deco = M.unapplied_decorator_refusal(functions)
+    if why_deco is not None:
+        raise CodegenError(why_deco)
+
+
+def _refuse_before_imports(stmts, source_path, library=False) -> None:
+    """Refuse the file at `source_path` for its own text, before a library it
+    imports is built: building them takes minutes for a file of `std`, and
+    `_prepare_functions` says the same afterwards.
+
+    Of a `library` only the module body is asked, which has to be there. A
+    function of it that refuses is left out (`formal/uncompiled.py`)."""
+    body = M.module_body(stmts, M.collect_module_symbols(stmts, source_path))
+    _refuse_unlowerable_module_body(body)
+    functions = _extract_functions(stmts, synthetic=False, body=body)
+    if library:
+        functions = functions[:1] if body else []
+    _refuse_own_bodies(functions, source_path)
+    M.at_no_function()
+
+
 def _prepare_functions(stmts: list, synthetic: bool = True,
                        extra_structs: list = None,
                        as_dylib: bool = False,
@@ -20408,6 +20520,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
               extra_functions, extra_module_functions,
               _compared_by_field(stmts, extra_structs), as_dylib)
+    MV.note_room(stmts)
     whole = TD.Whole(stmts, source_path, as_dylib, extra_functions,
                      _import_module_bindings(stmts), extra_module_functions,
                      extra_structs)
@@ -20554,13 +20667,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         _own = _own_module_identity(source_path)
         if _own:
             M.publish_module_raisers(_own, raise_graph.raising)
-    for fn in M.each_function(functions):
-
-        found = M.unemitted_handler_arm(fn)
-        if found is not None:
-            raise CodegenError(M.refuse_dropped_handler_arm(
-                fn, found, _place_in_template(fn, found[1], source_path)))
-        # And the OTHER half of the same missing edge, asked in the same loop
+    def refuse_uncatchable(fn):
+        # The OTHER half of the same missing edge, asked in the same loop
         # because it is the same fact seen from the raise site: an arm whose
         # body is `pass` loses nothing by being dropped, but a `raise` that was
         # supposed to REACH it ends the process instead, so every statement
@@ -20575,82 +20683,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         uncaught = M.uncatchable_raise(fn, raise_graph)
         if uncaught is not None:
             raise CodegenError(M.refuse_uncatchable_raise(uncaught))
-    # A GENERATOR FUNCTION, refused here for the same three reasons as the
-    # handler arm above, and it is the sharpest instance of them. Both emitters
-    # lowered a `yield` to its value evaluated in place and dropped it, so the
-    # body ran to completion at the CALL: `printf("%d", gen())` printed `5`
-    # where CPython cannot print a number at all, and `for v in gen():` read
-    # that word as a container header and died on SIGSEGV with empty stdout on
-    # BOTH backends. Nothing upstream of an emitter could have caught it: the
-    # `yield` reached the emitter as an ordinary expression statement, and each
-    # emitter had its own "Generator lowered as a plain function" comment
-    # agreeing with the other about a lowering neither could honour.
-    #
-    # HERE, in the one pipeline both front ends go through, so the executable
-    # and dylib paths cannot answer differently about one source file and the
-    # sentence comes from `formal/model.py` (`generator_function_refusal`)
-    # rather than being written twice. Before `_flatten_closures`, so the
-    # `yield`'s own function is named by the spelling the reader wrote.
-    why_generator = M.generator_function_refusal(functions)
-    if why_generator is not None:
-        raise CodegenError(why_generator)
-    # A `nonlocal` that WRITES a captured cell, refused here for the same
-    # reason and with the same two-part shape as the two above. Both emitters
-    # now treat a `nonlocal` declaration as a NO-OP (`GlobalStmt`'s arm), so the
-    # only thing that used to refuse it anywhere was their shared
-    # `unsupported statement NonlocalStmt` arm, which named the AST node and
-    # nothing else — and the two spellings were the only thing that differed, so
-    # a reader was told which machine refused without being told what was
-    # refused.
-    #
-    # The capture ABI has no cell for this to write to, and that is the whole
-    # of it: `_flatten_closures` captures by VALUE and prepends the captured
-    # names as leading PARAMETERS, so the lifted function's copy of the name is a
-    # copy — writing it would change only the copy and the enclosing frame would
-    # still read its own, which is precisely the wrong answer the refusal
-    # prevents. A `nonlocal` that only READS is not refused: the read resolves to
-    # the by-value parameter, which is what `nonlocal_no_write`-shaped programs
-    # rely on, and the rows that pin both halves are in
-    # `test_formal_closures.py`
-    # (`a_read_only_nonlocal_builds_when_the_enclosing_frame_writes_the_cell`
-    # and `nonlocal_writes_to_a_captured_cell`).
-    why_nonlocal = M.nonlocal_write_refusal(functions)
-    if why_nonlocal is not None:
-        raise CodegenError(why_nonlocal)
-    # A `@decorator` on a `def`, asked HERE and for the same reasons. Measured on
-    # this tree before this check: the decorator is not APPLIED at all — both
-    # emitters ignore `FunctionDef.decorators` — so
-    #
-    #     def deco(f):
-    #         print("deco ran")
-    #         return other
-    #     @deco
-    #     def g(x): return x * 2
-    #     print(g(3))
-    #
-    # printed 6 and never printed "deco ran", where CPython answers 103 and
-    # prints it. That is a dropped STATEMENT with an observable effect — the
-    # failure class `refuse_dropped_handler_arm` exists for, and the one CLAUDE.md
-    # calls the failure every other check is structurally blind to.
-    #
-    # NARROW on purpose, and the measurement is what makes it safe: a name in
-    # `model.COMPILE_TIME_DECORATOR_NAMES` (`@inline`, `@always_inline`,
-    # `@staticmethod`, `@comptime`, the trait names, …) is a lowering HINT or a
-    # calling-convention selector that the Mojo front end consumes and no
-    # user-level function is called, so dropping it is not a wrong answer. A
-    # decorator that is neither of those two things is a CALLABLE the reader
-    # expects to run, and 202 of the 610 stdlib modules carry a decorated def —
-    # so the check is asked only where the decorated name is DEFINED IN THIS
-    # UNIT as a `def`, which is the case that is provably wrong here (the body is
-    # in the image and nothing calls it), and even that is narrowed again by
-    # `model._decorator_is_identity`, because `return f` is provably not a wrong
-    # answer. Measured over those 610 modules the population is ZERO, so this
-    # check removes wrong builds rather than builds. A decorator imported from
-    # elsewhere is not this check's business: its body is not in this image, so
-    # nothing here can say whether dropping it loses an effect.
-    why_deco = M.unapplied_decorator_refusal(functions)
-    if why_deco is not None:
-        raise CodegenError(why_deco)
+
+    _refuse_own_bodies(functions, source_path, refuse_uncatchable)
     # A call to a CPython BUILTIN this path does not lower, asked HERE and for
     # the same reason as the three above: one pipeline both front ends go
     # through, so the executable and dylib paths cannot answer differently, and
@@ -24285,7 +24319,8 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
         entries = reflect.collect_exports_src(text, prefix,
                                               requested=requested)
         if not requested and any(name in text for name in (
-                M.MODULE_VARIABLE_GET, M.MODULE_TOLD, M.MODULE_KEY)):
+                M.MODULE_VARIABLE_GET, M.MODULE_VARIABLE_PUT, M.MODULE_TOLD,
+                M.MODULE_KEY)):
             # Private by name, and there for an importer's copies to call.
             entries += [e for e in reflect.collect_exports_src(
                 text, prefix, requested=True) if MV.is_added(e["name"])]

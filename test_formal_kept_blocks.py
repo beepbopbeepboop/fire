@@ -59,7 +59,147 @@ def kept(i: int) -> int:
     return KEPT[i]
 '''
 
+ROOM = """D = {}
+E = {"a": 1, "b": 4}
+F = {1: 2}
+C = {}
+W = {}
+S = {}
+
+
+def ask(x):
+    D["a"] = 3
+    if x:
+        return D["a"]
+    return 0
+
+
+def size():
+    return len(D)
+
+
+def more(x):
+    E["c"] = 9
+    if x:
+        return E["c"] + len(E)
+    return 0
+
+
+def esum():
+    E["a"] = 5
+    return E["a"] + E["b"] + E["c"]
+
+
+def ints(x, n):
+    F[n] = n * 2
+    return F[n] + len(F) if x else len(F)
+
+
+def fib(n: int) -> int:
+    if n < 2:
+        return n
+    if n in C:
+        return C[n]
+    C[n] = fib(n - 1) + fib(n - 2)
+    return C[n]
+
+
+def reset():
+    global W
+    W = {"q": 1}
+    W["r"] = 2
+    return 0
+
+
+def wadd():
+    W["s"] = 3
+    return len(W)
+
+
+def named(k: str, v: int):
+    S[k] = v
+    return len(S)
+
+
+def get(k: str) -> int:
+    return S[k]
+"""
+
+AGAIN = """D = {"a": 1}
+
+
+def again(x):
+    global D
+    if x:
+        D = {"a": 1}
+    D["b"] = 2
+    return D["b"]
+"""
+
 PROGRAMS = {
+    # `D[k] = v` adds a pair to a dict this function did not make.
+    "a_new_key_in_a_module_dict": '''from lib_room import ask, size, more, esum, ints, fib, reset, wadd, named, get
+
+
+class R:
+    def __init__(self, n):
+        self.n = n
+
+    def __bool__(self):
+        print("asked")
+        return self.n > 3
+
+
+def show(n: int) -> int:
+    print(n)
+    return 0
+
+
+T = {}
+U = {"x": 1}
+COUNT = {}
+
+
+def mk(a, b):
+    return a + b
+
+
+def tally(k: str):
+    if k in COUNT:
+        COUNT[k] = COUNT[k] + 1
+    else:
+        COUNT[k] = 1
+    return COUNT[k]
+
+
+def fill(n: int):
+    for i in range(n):
+        T[i] = i * i
+    return len(T)
+
+
+def put():
+    U["y"] = 2
+    U["x"] = 7
+    return U["x"] * 10 + U["y"]
+
+
+print(ask(R(9)), size(), ask(R(2)), ask(5))
+print(more(R(9)), esum(), more(0))
+print(ints(R(9), 4), ints(R(1), 5), ints(1, 4))
+print(fib(50))
+reset()
+print(wadd(), wadd())
+print(named("k", 1), named(mk("k", ""), 5), named("z", 2), get("k"), get(mk("", "z")))
+print(tally("a"), tally(mk("a", "")), tally("b"), tally("a"), len(COUNT))
+show(fill(100))
+show(T[99])
+show(T[0])
+show(put())
+U["z"] = 3
+show(U["z"])
+show(len(U))
+''',
     "what_a_call_leaves_behind": '''from lib_kept import get, lst, nested, tup, comp
 def show(n: int) -> int:
     print(n)
@@ -225,10 +365,30 @@ print(G[0], G[1])
 }
 
 
+REFUSED = '''from lib_again import again
+
+
+class R:
+    def __init__(self, n):
+        self.n = n
+
+    def __bool__(self):
+        print("asked")
+        return self.n > 3
+
+
+print(again(R(9)), again(R(1)))
+'''
+
+
 def cases():
     for name, text in PROGRAMS.items():
-        files = {"lib_kept.py": LIB, "p.py": text}
+        files = {"lib_kept.py": LIB, "lib_room.py": ROOM, "p.py": text}
         yield name, files, "p.py", O.runs, O.by_cpython(files, "p.py")
+    # The dict may be one the copy of `again` made here, with no room there.
+    yield ("refused_a_new_key_in_a_dict_set_from_here", {
+        "lib_again.py": AGAIN, "p.py": REFUSED}, "p.py", O.refused,
+        "is a method of `R`")
 
 
 if __name__ == "__main__":

@@ -6283,9 +6283,9 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
         return None            # cycle: the caller links us, we link them
 
     from formal import uncompiled as UC           # lazy — cycle
-    from formal.build import (compile_formal_dylib, default_format,
-                              FormalBuildError, load_dylib_manifests,
-                              manifest_in_one_write)
+    from formal.build import (_refuse_before_imports, compile_formal_dylib,
+                              default_format, FormalBuildError,
+                              load_dylib_manifests, manifest_in_one_write)
     from formal.arm64_codegen import CodegenError
     from formal.overloads import canonical_statements
 
@@ -6328,6 +6328,10 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # formal/build.py so the two sites cannot drift.
             raise ImportBuildError(unresolvable_import_error(source_path, mod))
         depends.append((mod, dep_path))
+    try:
+        _refuse_before_imports(stmts, source_path, library=True)
+    except CodegenError as e:
+        raise ImportBuildError(f"{os.path.basename(source_path)}: {e}")
     # The clones published in THIS library's compile, made before the dep
     # libraries are built because each answers a demand on one of them:
     #   * a concrete-witness call to a `Some[Trait]` definition (round 7,

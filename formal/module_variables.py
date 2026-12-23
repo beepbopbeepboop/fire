@@ -35,6 +35,13 @@ address of its own. A module with such a function also has
 over the strings its displays hold, and a caller that knows it hands over a
 string passes it through there first (`formal/key_text.py`).
 
+A dict's block has one size, so `D[k] = v` with a new key has to be the
+library's own, which left room for it (`note_room`):
+
+    def _fire_put_D(v: int, k: str) -> int:
+        D[k] = v
+        return v
+
 A getter is made for each variable that a function which could be copied names,
 and a setter for each one such a function sets. Neither adds a fact to the
 library's own analysis: only a name that is set already gets a setter, and what
@@ -50,6 +57,7 @@ from formal import model as M
 from formal import told_tests
 
 GET, SET = M.MODULE_VARIABLE_GET, M.MODULE_VARIABLE_SET
+PUT = M.MODULE_VARIABLE_PUT
 
 #: What a parameter is declared when no struct is ever handed to it.
 _PLAIN = frozenset({"int", "str", "bool", "float", "bytes", "Int", "String",
@@ -67,7 +75,7 @@ class CannotReach(Exception):
 
 
 def is_accessor(name) -> bool:
-    return isinstance(name, str) and name.startswith((GET, SET))
+    return isinstance(name, str) and name.startswith((GET, SET, PUT))
 
 
 def is_added(name) -> bool:
@@ -119,6 +127,13 @@ def _accessors(stmts, text) -> str:
             given, back = (f": {note}", f" -> {note}") if note else ("", "")
             out.append(f"\n\ndef {SET}{name}(v{given}){back}:\n"
                        f"    global {name}\n    {name} = v\n    return v\n")
+        elif note and note.startswith("dict[") and _adds(stmts, name) \
+                and _displays(stmts, name):
+            key, held = note[len("dict["):-1].split(", ")
+            held = "" if held == "object" else f": {held}"
+            out.append(f"\n\ndef {PUT}{name}(v{held}, k: {key})"
+                       f"{held.replace(':', ' ->')}:\n"
+                       f"    {name}[k] = v\n    return v\n")
     out.append(told_tests.written(text, users))
     out.append(_own_keys(stmts))
     return "\n" + "".join(out) if any(out) else ""
@@ -232,8 +247,8 @@ def _annotation(stmts, name):
 
 def _dict(stmts, name):
     """The annotation for the dict `name`: what the displays bound to it hold,
-    and what the module's own statements add. A function adds nothing to a dict
-    it did not make (`M.dict_store_capacity`)."""
+    what the module's own statements add, and what its functions do as far as
+    they spell it."""
     keys, held = [], []
     for node in M.iter_nodes(stmts):
         if isinstance(node, (F.AssignStmt, F.WalrusExpr)) \
@@ -248,6 +263,14 @@ def _dict(stmts, name):
                 and getattr(node.target.obj, "name", None) == name:
             keys.append(node.target.index)
             held.append(node.value)
+    spelled = (F.StringLiteral, F.IntLiteral, F.FloatLiteral)
+    for fn in _functions(stmts):
+        for node in M.iter_nodes([fn]):
+            if isinstance(node, F.AssignStmt) and any(
+                    node.target is s for s in _store_sites(stmts, name, [fn])):
+                keys += [e for e in [node.target.index]
+                         if isinstance(e, spelled)]
+                held += [e for e in [node.value] if isinstance(e, spelled)]
     each = _each(keys) if keys else "int"
     if each is None:
         if not _has_own_keys(stmts) or not all(isinstance(k, (
@@ -311,11 +334,114 @@ def _binds(fn, name) -> bool:
     return any(name in _bound_by(node) for node in M.iter_nodes([fn]))
 
 
-def replace(fn, names, get, put) -> None:
-    """Write each use of the module variables `names` in `fn` as a call.
-    `get[name]` and `put[name]` are what the two functions are called here."""
+def replace(fn, names, get, put, add, stmts) -> None:
+    """Write each use of the module variables `names` of `stmts` in `fn` as a
+    call. `get[name]`, `put[name]` and `add[name]` are what the functions that
+    read it, set it and store a pair in it are called here."""
     _one_scope(fn, names)
-    _Calls(names, get, put).function(fn)
+    for name in set(names) - add.keys():
+        displays = _displays(stmts, name, whole=False)
+        held = set().union(*map(_texts_of, displays))
+        if displays and any(k is not None and k not in held
+                            for k in _stored(stmts, name, [fn])):
+            raise CannotReach         # there is no room for that pair here
+    _Calls(names, get, put, add).function(fn)
+
+
+#: The pairs one `D[k] = v` with a computed key has room to add.
+_COMPUTED_ROOM = 256
+
+
+def note_room(stmts) -> None:
+    """Say how many pairs the dict of each module variable has room for.
+
+    Its block has one size. A store of a key the source spells adds one pair at
+    most, however often it runs, and one with a computed key is checked against
+    what is left. Only for a variable that every binding gives a display: a
+    block made elsewhere has no such room."""
+    names = {s.obj.name for n in M.iter_nodes(stmts)
+             if isinstance(n, F.AssignStmt) for s in [n.target]
+             if isinstance(s, F.SubscriptExpr)
+             and isinstance(s.obj, F.IdentExpr)}
+    for name in names:
+        displays = _displays(stmts, name)
+        if not displays:
+            continue
+        stores = list(_store_sites(stmts, name))
+        keys = {_text(s.index) for s in stores}
+        room = max(len(d.pairs) for d in displays) + len(keys - {None}) \
+            + _COMPUTED_ROOM * sum(_text(s.index) is None for s in stores)
+        for node in [*displays, *(s.obj for s in stores)]:
+            M.note_dict_room(node, room)
+
+
+def _module_level(stmts) -> list:
+    return [s for s in stmts if not isinstance(s, (F.FunctionDef, F.StructDef))]
+
+
+def _functions(stmts) -> list:
+    return [f for s in stmts for f in (
+        [s] if isinstance(s, F.FunctionDef) else M.struct_methods(s)
+        if isinstance(s, F.StructDef) else ())]
+
+
+def _displays(stmts, name, whole=True) -> list:
+    """The dict displays the module variable `name` is bound to, and with
+    `whole` none if it is bound to anything else."""
+    out = []
+    for part in [_module_level(stmts), *(
+            [f] for f in _functions(stmts) if name in globals_of([f]))]:
+        for node in M.iter_nodes(part):
+            if name not in _bound_by(node) and name != getattr(
+                    node, "alias", None):
+                continue
+            value = getattr(node, "value", None)
+            if isinstance(node, (F.AssignStmt, F.VarDecl)) \
+                    and isinstance(value, F.DictExpr) \
+                    and not isinstance(getattr(node, "target", None), (
+                        F.TupleExpr, F.ListExpr)) \
+                    and all(v is not None and not isinstance(k, F.UnaryOp)
+                            for k, v in value.pairs):
+                out.append(value)
+            elif whole:
+                return []
+    return out
+
+
+def _store_sites(stmts, name, functions=None):
+    """The `D[k]` that is assigned to where `D` is the module variable `name`."""
+    from formal import paths as P                    # lazy — cycle
+    for part in [*([_module_level(stmts)] if functions is None else ()), *(
+            [f] for f in (_functions(stmts) if functions is None
+                          else functions)
+            if name in globals_of([f]) or name not in P._bound_inside(f))]:
+        for node in M.iter_nodes(part):
+            if isinstance(node, F.AssignStmt) \
+                    and isinstance(node.target, F.SubscriptExpr) \
+                    and getattr(node.target.obj, "name", None) == name:
+                yield node.target
+
+
+def _text(key):
+    """What a key the source spells is, or None."""
+    return F.decoded_literal(key) if isinstance(key, F.StringLiteral) \
+        and not key.is_bytes else key.value \
+        if isinstance(key, F.IntLiteral) else None
+
+
+def _texts_of(display) -> set:
+    return {_text(k) for k, _v in display.pairs}
+
+
+def _stored(stmts, name, functions=None) -> list:
+    return [_text(s.index) for s in _store_sites(stmts, name, functions)]
+
+
+def _adds(stmts, name) -> bool:
+    """Whether a function may add a pair to the dict `name`."""
+    return any(k is None or any(k not in _texts_of(d) for d in _displays(
+        stmts, name, whole=False)) for k in _stored(
+            stmts, name, _functions(stmts)))
 
 
 def _one_scope(fn, names) -> None:
@@ -355,8 +481,9 @@ def _calls(node) -> bool:
 
 
 class _Calls:
-    def __init__(self, names, get, put):
+    def __init__(self, names, get, put, add):
         self.names, self.get, self.put = set(names), get, put
+        self.add = add
         self.count = 0
 
     def fresh(self, name) -> F.IdentExpr:
@@ -417,6 +544,12 @@ class _Calls:
             if isinstance(s.target, F.IdentExpr) \
                     and s.target.name in self.names:
                 return [F.ExprStmt(self.setting(s.target.name, value))]
+            if isinstance(s.target, F.SubscriptExpr) and getattr(
+                    s.target.obj, "name", None) in self.add:
+                # The library stores it: the value first, as Python has it.
+                return [F.ExprStmt(F.CallExpr(
+                    F.IdentExpr(self.add[s.target.obj.name]),
+                    [value, self.expr(s.target.index)]))]
             if _calls(value) and not isinstance(s.target, F.IdentExpr) and any(
                     isinstance(n, F.IdentExpr) and n.name in self.names
                     for n in M.iter_nodes([s.target])):

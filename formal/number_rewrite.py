@@ -1567,7 +1567,8 @@ class Rewrite:
         def one(arg, name):
             new, held = self.expr(arg, scope)
             inside = u.holds_floats(held)
-            if MV.is_accessor(getattr(fn, "name", None)) and not inside:
+            if MV.is_accessor(getattr(fn, "name", None)) and not inside \
+                    and not (fn.name.startswith(MV.PUT) and name == "k"):
                 kept = rep(abi.result(fn)[0])      # the variable's own word
                 if kept != RAW:
                     return self.to(new, held, kept)
