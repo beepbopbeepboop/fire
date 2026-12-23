@@ -6054,7 +6054,8 @@ def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
             return _cast_target, gen._new_val(
                 _cast_target, gen._coerce_to_type(_cot, _cast_target, _cov))
     inner = gimple_ctypes.CallExpr(func=node.func.obj, args=list(node.args) + extra_args,
-                     kwargs=getattr(node, 'kwargs', []), line=getattr(node, 'line', 0))
+                     kwargs=getattr(node, 'kwargs', []), line=getattr(node, 'line', 0),
+                     comptime_args=len(extra_args))
     return gen._lower_method_call(inner)
 
 
