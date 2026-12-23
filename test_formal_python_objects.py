@@ -842,6 +842,20 @@ def f(d):
         print(e, -d[e])
 f({1: 2.5, 2: 1.5})
 """),
+    ("int_or_float", """\
+def same(x):
+    return x
+def total(x):
+    t = 0
+    for i in range(3):
+        t += x
+    return t
+def pick(n):
+    if n > 2:
+        return 1.5
+    return 2
+print(same(1), same(2.5), total(1), total(2.5), pick(1), pick(3))
+"""),
     ("arms", """\
 def m(n):
     x = 3 if n else 2.5
