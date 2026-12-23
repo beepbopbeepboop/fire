@@ -12,6 +12,24 @@ Related: `tools/SELFHOST_TRACE_DIFF.md` (first divergence by determinism-trace
 hash stream, for crashes and whole-run divergence) — this page is the
 complementary, label-gated approach for a *specific decision*.
 
+## Ratchet first, rebuild last
+
+A self-build costs hours on a loaded machine. Do not use one to find or confirm a
+single defect. Cheapest first:
+
+| step | command | cost |
+|---|---|---|
+| small compiled-vs-CPython cases | `make ratchet` | about a minute each |
+| names read as constant 0 | `make ratchet-markers FIRE_CI=<SH>/work/.fire.build/fire.ci` | instant |
+| an existing binary over single files | `make ratchet-files SH=<SH>` | minutes, no rebuild |
+| full self-build and corpus probe | "The loop" below | hours, once per batch |
+
+1. Collect every failure at once with `ratchet-files` and `ratchet-markers`.
+2. Reduce each cause to a small program in `tools/ratchet_cases/`.
+3. Fix until `make ratchet` passes. `UPDATE=1` (or `--update`) records progress;
+   the known lists only shrink.
+4. Only then self-build, probe, and collect the next list.
+
 ## The loop
 
 1. **Build and probe.**
