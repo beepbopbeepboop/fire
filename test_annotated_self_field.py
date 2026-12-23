@@ -48,6 +48,49 @@ main()
 '''
 
 
+OR_BOOL = '''\
+class G:
+    def __init__(self):
+        self.units: list = []
+        self.bridge: bool = False
+
+
+def check(g):
+    if getattr(g, "units", None) or getattr(g, "bridge", False):
+        print("yes")
+    else:
+        print("no")
+
+
+def main():
+    g = G()
+    check(g)
+    g.bridge = True
+    check(g)
+
+
+main()
+'''
+
+
+class ListOrBoolGetattr(unittest.TestCase):
+    """`xs or getattr(o, 'flag', False)` with `xs` empty selects the bool. It was
+    stored in the list-typed result and tested with `mojo_list_len` on address 1
+    (the self-built compiler's own `_stackswitch_coro_c_units` condition)."""
+
+    def test_empty_list_or_true_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'm.py'), 'w') as f:
+                f.write(OR_BOOL)
+            exe = os.path.join(d, 'm.exe')
+            built = subprocess.run(
+                [sys.executable, os.path.join(ROOT, 'fire.py'), 'build', 'm.py', '-o', exe],
+                cwd=d, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr[-2000:])
+            ran = subprocess.run([exe], cwd=d, capture_output=True, text=True, timeout=60)
+            self.assertEqual((ran.returncode, ran.stdout), (0, 'no\nyes\n'), ran.stderr[-2000:])
+
+
 class AnnotatedSelfField(unittest.TestCase):
     def test_annotated_containers_from_an_imported_object(self):
         with tempfile.TemporaryDirectory() as d:
