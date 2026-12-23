@@ -20,6 +20,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 
 PROGRAMS = {
     'floats': (
@@ -71,9 +72,9 @@ def naming_x18(words: list, tmp: str, tool: str, cc: str) -> list:
     with open(asm, 'w') as f:
         f.write('.text\n' + ''.join(f'.long {w:#x}\n' for w in words))
     subprocess.run([cc, '-c', '-arch', 'arm64', '-o', obj, asm], check=True,
-                   timeout=120)
+                   timeout=COMPILE_TIMEOUT_S)
     text = subprocess.run([tool, '-d', obj], capture_output=True, text=True,
-                          timeout=120, check=True).stdout
+                          timeout=COMPILE_TIMEOUT_S, check=True).stdout
     return [ln.strip() for ln in text.splitlines()
             if re.match(r'\s*[0-9a-f]+:', ln) and re.search(r'\b[xw]18\b', ln)]
 
