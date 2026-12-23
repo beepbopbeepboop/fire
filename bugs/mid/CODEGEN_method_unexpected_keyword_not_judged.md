@@ -1,6 +1,6 @@
 # CODEGEN: a method call with an unexpected keyword runs instead of raising TypeError
 
-Found 2026-12-22 while closing `CODEGEN_method_ctor_arity_typeerror.md` (the
+Found 2026-12-22 while closing the method/constructor arity TypeError bug (the
 ordinary constructor and method count/required judgements are now shared by
 `_cpython_call_binding_message` in `mojo/backend_gimple/emit_calls.py`; this
 keyword shape is not judged on the method path).
