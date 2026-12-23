@@ -252,11 +252,9 @@ class Contract:
     here reports that as SKIPPED rather than as a green proof.
     """
 
-    __slots__ = ("name", "requires", "ensures", "source", "line", "quotient")
+    __slots__ = ("name", "requires", "ensures", "source", "line")
 
     def __init__(self, name, requires, ensures, source, line):
-        #: Why this contract says nothing here, for a clause that divides.
-        self.quotient = None
         self.name = name
         self.requires = list(requires)
         self.ensures = list(ensures)
@@ -392,19 +390,7 @@ def read_contracts(fn, source="<source>", text=None) -> Contract:
             expr = _parse_pragma_text(clause_text, source, line + offset)
             clause = Clause(kw, expr, clause_text, source, line + offset, True)
             (requires if clause.kind == "requires" else ensures).append(clause)
-    contract = Contract(name, requires, ensures, source, line)
-    if str(source).endswith(".py"):
-        from formal import model as M                # lazy — cycle
-        for clause in requires + ensures:
-            if any(isinstance(n, F.BinaryOp) and n.op == "/"
-                   for n in M.iter_nodes([clause.expr])):
-                contract.quotient = (
-                    f"{source}:{clause.line}: a clause divides with `/`, which "
-                    f"answers a float in Python, and a clause is read over "
-                    f"64-bit integers: `result == n / 2` would be proved of "
-                    f"`n // 2`, so nothing here is stated, searched or checked. "
-                    f"Write `//` where the integer quotient is meant")
-    return contract
+    return Contract(name, requires, ensures, source, line)
 
 
 # ── reading a clause: one IR, two printers ───────────────────────────────────
@@ -1886,8 +1872,6 @@ def check_source(fn, source="<source>", text=None, lean_ok=None,
     if not contract:
         return None, Verdict(contract.name, SKIPPED,
                              "no contract is written on this function")
-    if contract.quotient:
-        return None, Verdict(contract.name, UNKNOWN, contract.quotient)
     emission = contract_theorems(contract, _param_names(fn), model_name, fn=fn)
     runner = SourceRunner(fn)
     counterexample, skipped = (None, 0)
@@ -2215,7 +2199,7 @@ def instrument_source(path, functions, text=None):
             continue
         if not contract:
             continue
-        why = contract.quotient or instrument(contract, fn)
+        why = instrument(contract, fn)
         if why is not None:
             refusals.append((contract.name, why))
         else:

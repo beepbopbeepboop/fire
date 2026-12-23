@@ -68,6 +68,19 @@ STEMS = ("wide_expr", "list_literal_index")
 #: 20,000,000 -> 180,000,000 (+1).  No structural count moves -- the budget is
 #: one option line, not a fact.
 #:
+#: 2026-12-21, sequential step emission: each step's `x86_exec_go_exit_step`
+#: rewrite is emitted immediately after its facts (one `rw` or `simp +decide
+#: only` per step, plus `clear` of dead hypotheses) instead of being kept for
+#: one closing rewrite over the whole path.  `wide_expr` is the lockstep
+#: multi-disjunct case: `by_decide` drops 914 -> 11 because the rule itself
+#: carries `decide` and a `simp +decide only` rewrites all eleven disjuncts at
+#: once, while `x86_eff_addr` rises 194 -> 360 because each step's local
+#: `simp` set now names the definitions it needs instead of sharing one hoisted
+#: path bundle.  Every other structural count stays put; on this Linux ELF
+#: host the measured `chars` are `wide_expr` 382632 and `list_literal_index`
+#: 309398 (the Mach-O `PINNED` values keep the measured 3027/1998-char format
+#: deltas: 385659 / 311396).
+#:
 #: **The image-dependent two fields are per HOST FORMAT.**  `compile_formal`
 #: defaults to `default_format` (Mach-O on macOS, ELF on Linux), and the two
 #: containers have different byte/shape text: the image bytes and their
@@ -81,7 +94,7 @@ STEMS = ("wide_expr", "list_literal_index")
 #: rather than guessing.
 PINNED = {
     "wide_expr": {
-        "chars": 408833,
+        "chars": 385659,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -93,8 +106,8 @@ PINNED = {
         "peel_above_below_distinct": 0,
         "peel_same_total": 0,
         "peel_same_distinct": 0,
-        "by_decide": 914,
-        "x86_eff_addr": 194,
+        "by_decide": 11,
+        "x86_eff_addr": 360,
         "hmem_simp_only_total": 0,
         "hmem_simp_only_distinct": 0,
         "mem_fact_theorems": 16,
@@ -102,7 +115,7 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 308163,
+        "chars": 311396,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
@@ -129,11 +142,11 @@ PINNED = {
 #: property of the emitted container's bytes differ from `PINNED` (Mach-O).
 _ELF_PINS = {
     "wide_expr": {
-        "chars": 405806,
+        "chars": 382632,
         "native_decide_max_line": 1253,
     },
     "list_literal_index": {
-        "chars": 306165,
+        "chars": 309398,
         "native_decide_max_line": 799,
     },
 }

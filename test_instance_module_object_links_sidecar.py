@@ -73,7 +73,8 @@ class _Completed:
 
 
 def _fake_compile_module_to_c(src, path, module_name, linkable=True,
-                              no_mangle=(), arch=None):
+                              no_mangle=(), publish_signatures=False,
+                              arch=None):
     STATE['build_calls'] += 1
     if STATE['fail_build']:
         raise RuntimeError('fake compile failure')

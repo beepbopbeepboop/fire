@@ -1088,7 +1088,6 @@ def main():
 
     wanted = set(args.cases)
     passed, failed = 0, 0
-    os.makedirs(os.path.join(HERE, ".tmp"), exist_ok=True)
     with tempfile.TemporaryDirectory(dir=os.path.join(HERE, ".tmp")) as td:
         for entry in CASES:
             name, source = entry[0], entry[1]

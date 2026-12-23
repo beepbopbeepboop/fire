@@ -38,13 +38,10 @@ in its own row:
     PAYLOAD is truthy, so for `Optional[Bool](False)` Mojo says true and Python
     says false. There is no oracle for a deliberate disagreement, so these rows
     pin the Mojo answer and say which is which.
-  * **THE REFUSAL.** An `Optional` whose payload has no niche and is not a
-    full-width scalar must be REFUSED naming the payload type rather than
+  * **THE REFUSAL.** An `Optional` whose payload has no niche — `Int` is the
+    corpus's own case — must be REFUSED naming the payload type rather than
     answered as `== 0`. Those are `REFUSALS`, and the refusal-is-a-failure rule
     is theirs: a build that succeeds is the failure.
-
-A full-width scalar payload (`Int`, `Float64`) has no niche either; those
-programs are built with cells and are `CELL_CASES`.
 
     python3 test_formal_optional.py [-v] [case ...]
 """
@@ -566,408 +563,27 @@ FIXED_CASES = [
 #
 # Each of these is a program that USED to build and compute the wrong answer,
 # so "it builds" is the failure here rather than the outcome.
-# A payload that fills the word (`Int`, `UInt64`, `Float64`) has no niche, so a
-# program that needs its `None` is built with CELLS (`formal/optional_cells.py`).
-# Each row is `(name, {file: text}, stdout)`; the program is the first file. A
-# `.py` program is also run by CPython, whose answer the pin has to be. A
-# `.mojo` one has Mojo's truthiness (has a value) and no oracle here.
-CELL_CASES = [
-    ("int_fields_params_returns_and_equality", {"prog.mojo": """\
-struct Sl:
-    var start: Optional[Int]
-    var end: Optional[Int]
-    var step: Optional[Int]
-    def __init__(out self, start: Int, end: Int):
-        self.start = start
-        self.end = end
-        self.step = None
-    def __init__(out self, start: Optional[Int], end: Optional[Int], step: Optional[Int]):
-        self.start = start
-        self.end = end
-        self.step = step
-    def __eq__(self, other: Self) -> Bool:
-        return (
-            self.start == other.start
-            and self.end == other.end
-            and self.step == other.step
-        )
-    def count(self, d: Int) -> Int:
-        var start = self.start
-        if not start:
-            start = 100 if d > 0 else d - 1
-        elif start.value() < 0:
-            start = start.value() + d
-        return start.value()
-
-struct One:
-    var o: Optional[Int]
-    def get(self) -> Optional[Int]:
-        return self.o
-
-def pick(n: Int) -> Optional[Int]:
-    if n > 0:
-        return n - 1
-    return None
-
-def show(x: Optional[Int]):
-    if x is None:
-        print("none")
-    else:
-        print(x.value())
-
-def main():
-    show(0)
-    show(None)
-    show(pick(1))
-    show(pick(0))
-    show(Optional[Int](7))
-    show(Optional(8))
-    var s = Sl(0, 5)
-    var t = Sl(None, 5, 0)
-    var u = Sl(0, 5)
-    var w = Sl(-2, 1)
-    print(s.step is None, t.step is None, t.start is None, s.start is None)
-    print(s == u, s == t)
-    print(s.count(3), t.count(3), t.count(-3), w.count(9))
-    print(s.step.or_else(1), t.step.or_else(1))
-    var o = One(0)
-    show(o.o)
-    show(o.get())
-    var e = One(None)
-    show(e.o)
-    show(e.get())
-    var z: Optional[Int] = -1
-    z = None
-    if z:
-        print("bad")
-    z = 0
-    if z:
-        print("ok")
-    if z == 0 and z != None and not (z == None):
-        print("eq")
-    z.unsafe_value()
-    print(z.value() + 1)
-"""},
-     "0\nnone\n0\nnone\n7\n8\nTrue False True False\nTrue False\n"
-     "0 100 -4 7\n1 0\n0\n0\nnone\nnone\nok\neq\n1\n"),
-    ("float64_and_uint64_payloads", {"prog.mojo": """\
-def half(x: Float64) -> Optional[Float64]:
-    if x == 0.0:
-        return None
-    return x / 2.0
-def main():
-    var a = half(3.0)
-    var b = half(0.0)
-    var c: Optional[Float64] = 0.0
-    if a:
-        var v: Float64 = a.value()
-        print(v)
-    if not b:
-        print("none")
-    if c is not None:
-        print(c.or_else(9.0))
-    print(b.or_else(9.0))
-    var m: Optional[UInt64] = 18446744073709551615
-    print(m.value())
-"""},
-     "1.5\nnone\n0.0\n9.0\n18446744073709551615\n"),
-    ("while_and_or_of_optionals", {"prog.mojo": """\
-def nxt(n: Int) -> Optional[Int]:
-    return n - 1 if n > 0 else None
-def main():
-    var x = nxt(3)
-    while x:
-        print(x.value())
-        x = nxt(x.value())
-    var y: Optional[Int] = None
-    if y or x:
-        print("bad")
-    elif not (y and x):
-        print("done")
-"""}, "2\n1\n0\ndone\n"),
-    ("a_range_variable_is_an_int", {"prog.mojo": """\
-def main():
-    var x: Optional[Int] = None
-    for i in range(4):
-        if x and x.value() > 1:
-            print("got", x)
-        x = i
-    print(x == 3, x != None, x.or_else(0))
-"""}, "got 2\nTrue True 3\n"),
-    ("python_semantics", {"prog.py": """\
-from typing import Optional
-class H:
-    v: Optional[int] = None
-    n: int = 0
-    def put(self, x: Optional[int]) -> None:
-        self.v = x
-        self.n = self.n + 1
-def find(k: int) -> Optional[int]:
-    if k > 0:
-        return k - 1
-    return None
-def tell(x: Optional[int]) -> int:
-    if x is None:
-        return 100
-    if not x:
-        return 200
-    return x + 1
-def dflt(x: Optional[int] = None, y: int = 3) -> int:
-    if x is None:
-        x = 7
-    return x * y
-def main():
-    print(tell(None)); print(tell(0)); print(tell(5)); print(tell(find(1))); print(tell(find(0)))
-    print(dflt(), dflt(2), dflt(0, 5))
-    a = find(0)
-    b = find(3)
-    print(a, b)
-    print(a == b, b == 2, a != None)
-    h = H()
-    print(h.v)
-    h.put(0)
-    print(h.v)
-    if h.v:
-        print("bad")
-main()
-"""},
-     "100\n200\n6\n200\n100\n21 6 0\nNone 2\nFalse True False\nNone\n0\n"),
-    ("python_or_default", {"prog.py": """\
-from typing import Optional
-def f(x: Optional[int]) -> int:
-    if x is None:
-        return -1
-    return x or 9
-def main():
-    print(f(0))
-    print(f(3))
-    print(f(None))
-main()
-"""}, "9\n3\n-1\n"),
-    # Never looks for a None, so it built before cells and keeps the plain word.
-    ("python_optional_that_never_tests_none", {"prog.py": """\
-from typing import Optional
-def f(x: Optional[int]) -> int:
-    return x + 1
-def g(x: Optional[int] = 4) -> Optional[int]:
-    return x
-def main():
-    print(f(3))
-    y = g()
-    z = g(9)
-    print(f(y), f(z))
-main()
-"""}, "4\n5 10\n"),
-    ("across_a_library", {"prog.mojo": """\
-from olib import Rng, pick, size
-import olib
-def main():
-    var r = Rng(0)
-    var q = Rng(None, 4)
-    print(r.lo, r.hi, q.lo, q.hi)
-    print(r.low(), q.low())
-    print(r.with_low(3), q.with_low(3), q.with_low(None))
-    print(size(None), size(0), size(1, 2), size(None, 5))
-    print(size(pick(0)), size(pick(-1)))
-    var p = pick(-4)
-    if not p:
-        print("empty")
-    print(olib.size(olib.pick(6)))
-""", "olib.mojo": """\
-struct Rng:
-    var lo: Optional[Int]
-    var hi: Optional[Int]
-    def __init__(out self, lo: Optional[Int], hi: Optional[Int] = None):
-        self.lo = lo
-        self.hi = hi
-    def low(self) -> Optional[Int]:
-        return self.lo
-    def with_low(self, d: Optional[Int]) -> Int:
-        return self.lo.or_else(d.or_else(-1))
-def pick(n: Int) -> Optional[Int]:
-    if n < 0:
-        return None
-    return n
-def size(x: Optional[Int], y: Optional[Int] = None) -> Int:
-    if x is None and y is None:
-        return -7
-    return x.or_else(0) + y.or_else(1000)
-"""},
-     "0 None None 4\n0 None\n0 3 -1\n-7 1000 3 5\n1000 -7\nempty\n1006\n"),
-    ("max_in_a_method", {"prog.mojo": """\
-struct A:
-    var a: Int
-    var b: Int
-    def f(self, n: Int) -> Int:
-        var s = self.a
-        if s < 0:
-            s = max(s + n, 0)
-        return s
-def main():
-    var x = A(-3, 1)
-    print(x.f(2), x.f(9))
-"""}, "0 6\n"),
-    # `out r: T` is the function's result and not a parameter
-    # (`formal/named_results.py`). It used to be compiled as one, so a call
-    # printed `None`.
-    ("named_results", {"prog.mojo": """\
-struct P:
-    var x: Int
-    var y: Int
-    def __init__(out self, x: Int, y: Int):
-        self.x = x
-        self.y = y
-    def twice(self, out r: Self):
-        r = P(self.x * 2, self.y * 2)
-    def pick(self, first: Bool, out r: Int):
-        r = self.y
-        if first:
-            r = self.x
-            return
-        r += 100
-    @staticmethod
-    def origin(out r: P):
-        r = P(0, 0)
-        r.x = 5
-def name(a: Int, out s: String):
-    if a > 1:
-        s = "many"
-    else:
-        s = "one"
-def opt(a: Int, out o: Optional[Int]):
-    o = None
-    if a > 2:
-        o = a
-def main():
-    var p = P(3, 4)
-    var q = p.twice()
-    print(q.x, q.y, p.pick(True), p.pick(False))
-    var z = P.origin()
-    print(z.x, z.y)
-    print(name(1), name(2))
-    print(opt(1).or_else(-1), opt(3).or_else(-1))
-"""},
-     "6 8 3 104\n5 0\none many\n-1 3\n"),
-    ("named_result_with_an_early_return", {"prog.mojo": """\
-def f(a: Int, out r: Int):
-    r = 7
-    if a > 3:
-        return
-    r = r + a
-def g(a: Int, *, k: Int = 2, out r: Int):
-    r = a * k
-def main():
-    print(f(3), f(9))
-    print(g(5), g(5, k=4))
-"""},
-     "10 7\n10 20\n"),
-    # `std/memory/memory.mojo::_malloc`: a named result, the pointer type inside
-    # an `Optional[Pointer]` given a local name, and the bit-cast between the
-    # two, which are one word.
-    ("malloc_returns_an_optional_pointer", {"prog.mojo": """\
-from mem import raw_malloc
-def main():
-    var p = raw_malloc[Int64](80)
-    if p is None:
-        print("null")
-        return
-    var q = p.value()
-    q[0] = 41
-    q[1] = 1
-    var t: Int64 = q[0] + q[1]
-    print(t)
-    if not p:
-        print("bad")
-    var b = raw_malloc[UInt8](4, alignment=1)
-    var c = b.unsafe_value()
-    c[1] = 7
-    var u: UInt8 = c[1]
-    print(u)
-""", "mem.mojo": """\
-def raw_malloc[
-    type: AnyType,
-    /,
-](
-    size: Int,
-    /,
-    *,
-    alignment: Int = 8,
-    out result: OptionalPointer[
-        type,
-        MutUntrackedOrigin,
-        address_space=.GENERIC,
-    ],
-):
-    comptime MlirPointerType = type_of(result).T._mlir_type
-    var mlir_pointer: MlirPointerType
-
-    comptime if False:
-        mlir_pointer = external_call["malloc", MlirPointerType](size)
-    else:
-        mlir_pointer = __mlir_op.`pop.aligned_alloc`[_type=MlirPointerType](
-            alignment.__mlir_index__(), size.__mlir_index__()
-        )
-    result = Pointer(to=mlir_pointer).unsafe_bitcast[type_of(result)]()[]
-"""},
-     "42\n7\n"),
-    ("a_null_pointer_is_none", {"prog.mojo": """\
-def raw(n: Int, out r: OptionalPointer[Int32]):
-    if n < 0:
-        r = None
-    else:
-        r = external_call["malloc", OptionalPointer[Int32]](n)
-def none(p: OptionalPointer[Int32]) -> Bool:
-    return p is None
-def main():
-    var a = raw(32)
-    var b = raw(-1)
-    print(none(a), none(b))
-    if not b:
-        print("empty")
-    if a:
-        print("full")
-    var q = a.unsafe_value()
-    q[0] = -5
-    q[1] = 7
-    var x: Int32 = q[0]
-    var y: Int32 = q[1]
-    print(x, y)
-"""},
-     "False True\nempty\nfull\n-5 7\n"),
-]
-
-# Programs whose only answer with cells would be a guess or a misread address.
-CELL_REFUSALS = [
-    ("cell_arithmetic_needs_an_unwrap", """\
-def main():
-    var x: Optional[Int] = None
-    print(x + 1)
-""", "used where only its payload or a test for `None`"),
-    ("cell_from_an_untyped_value", """\
-def show(x: Optional[Int]):
-    if x is None:
-        print("none")
-def main(n):
-    show(n)
-""", "whose type is not stated here"),
-    ("cell_in_a_list", """\
-def main():
-    var x: Optional[Int] = None
-    var l = [1, 2]
-    l.append(x)
-    print(l[2])
-""", "used where only its payload or a test for `None`"),
-    ("cell_captured_by_a_nested_function", """\
-def main():
-    var x: Optional[Int] = None
-    def inner() -> Int:
-        return x.or_else(4)
-    print(inner())
-""", "a nested function uses an `Optional`"),
-]
-
-
 REFUSALS = [
+    ("int_payload_has_no_niche",
+     "def main(n):\n"
+     "    var z: Optional[Int] = 0\n"
+     "    if z is None:\n"
+     "        printf(\"WRONG\\n\")\n"
+     "    return 0\n",
+     "is an `Optional[Int]`"),
+    ("int_payload_unwrap_has_no_niche",
+     "def main(n):\n"
+     "    var z: Optional[Int] = None\n"
+     "    printf(\"%d\\n\", z.or_else(1))\n"
+     "    return 0\n",
+     "is an `Optional[Int]`"),
+    ("float64_payload_has_no_niche",
+     "def main(n):\n"
+     "    var z: Optional[Float64] = None\n"
+     "    if z is None:\n"
+     "        printf(\"empty\\n\")\n"
+     "    return 0\n",
+     "is an `Optional[Float64]`"),
     # An UNSTATED payload type is the same refusal, and it is the case that says
     # WHERE the obligation is: `optional_none_word` returns None for a payload
     # the source does not spell, because knowing the payload's domain is the
@@ -989,7 +605,8 @@ REFUSALS = [
     # "annotate the receiver `Optional[T]`", so a case that annotates it and
     # then builds is the only thing that keeps the sentence true. It is pinned
     # on the WORD the annotation has to be about, because that is the claim
-    # being made.
+    # being made — `Optional[Int]` is annotated and still refused, which is a
+    # different message (`optional_no_niche_refusal`) and is the row above.
     ("a_non_optional_receiver_is_told_to_annotate",
      "struct S:\n"
      "    var step: Int\n"
@@ -1167,57 +784,6 @@ def run_fixed_case(name, source, want_stdout, tmpdir, verbose):
     return True, ""
 
 
-def run_cell_case(name, files, want_stdout, tmpdir, verbose):
-    where = os.path.join(tmpdir, name)
-    os.makedirs(where)
-    for rel, text in files.items():
-        with open(os.path.join(where, rel), "w") as f:
-            f.write(text)
-    src = os.path.join(where, next(iter(files)))
-    if src.endswith(".py"):
-        oracle = run_captured([sys.executable, src])
-        if oracle.stdout != want_stdout:
-            return False, (f"CPython prints {oracle.stdout!r}, so the pinned "
-                           f"{want_stdout!r} is the wrong half")
-    for backend in ("arm64", "x86_64"):
-        exe = os.path.join(where, f"prog.{backend}")
-        rc, text = build_formal(src, exe, backend)
-        if rc != 0:
-            return False, f"--backend={backend} refused: {text.strip()[-400:]}"
-        proc = run_captured([exe])
-        if (proc.returncode, proc.stdout) != (0, want_stdout):
-            return False, (f"--backend={backend} answered {proc.stdout!r} exit="
-                           f"{proc.returncode} where this case pins "
-                           f"{want_stdout!r}")
-        if verbose:
-            print(f"      {backend}: {proc.stdout!r}")
-    return True, ""
-
-
-def run_none_value_aborts(name, _source, _want, tmpdir, verbose):
-    """`.value()` of a None stops the program; it does not read address 0."""
-    src = os.path.join(tmpdir, name + ".mojo")
-    with open(src, "w") as f:
-        f.write("def pick(n: Int) -> Optional[Int]:\n"
-                "    if n > 0:\n"
-                "        return n\n"
-                "    return None\n"
-                "\n"
-                "def main():\n"
-                "    print(pick(2).value())\n"
-                "    print(pick(0).value())\n")
-    for backend in ("arm64", "x86_64"):
-        exe = os.path.join(tmpdir, f"{name}.{backend}")
-        rc, text = build_formal(src, exe, backend)
-        if rc != 0:
-            return False, f"--backend={backend} refused: {text.strip()[-400:]}"
-        proc = run_captured([exe])
-        if proc.returncode not in (-6, 134) or "signal=6" not in proc.stderr:
-            return False, (f"--backend={backend}: exit {proc.returncode}, "
-                           f"{proc.stdout!r}, {proc.stderr[:200]!r}")
-    return True, ""
-
-
 def run_refusal(name, source, needle, tmpdir, verbose):
     src = os.path.join(tmpdir, name + ".mojo")
     with open(src, "w") as f:
@@ -1316,7 +882,7 @@ def check_table(tmpdir, verbose):
         if word is not None:
             failures.append(f"{payload}: answered with a niche ({word!r})")
             continue
-        for needle in (f"`Optional[{payload}]`", "optional_cells.py", "Some(0)"):
+        for needle in (f"`Optional[{payload}]`", "TWO-WORD", "Some(0)"):
             if needle not in why:
                 failures.append(f"{payload}: the refusal does not name "
                                 f"{needle!r}")
@@ -1499,9 +1065,7 @@ def main():
 
     everything = ([(c, False) for c in CASES]
                   + [(c, "fixed") for c in FIXED_CASES]
-                  + [(c, "cell") for c in CELL_CASES]
-                  + [(("cell_value_of_none_aborts", "", ""), "abort")]
-                  + [(c, True) for c in CELL_REFUSALS + REFUSALS])
+                  + [(c, True) for c in REFUSALS])
     selected = [c for c in everything if not args.cases or c[0][0] in args.cases]
     known = {c[0][0] for c in everything}
     if args.cases and len(selected) != len(args.cases):
@@ -1523,11 +1087,6 @@ def main():
                 if kind == "fixed":
                     ok, detail = run_fixed_case(entry[0], entry[1], entry[2],
                                                 tmpdir, args.verbose)
-                elif kind == "cell":
-                    ok, detail = run_cell_case(*entry, tmpdir, args.verbose)
-                elif kind == "abort":
-                    ok, detail = run_none_value_aborts(*entry, tmpdir,
-                                                       args.verbose)
                 elif kind:
                     ok, detail = run_refusal(entry[0], entry[1], entry[2],
                                              tmpdir, args.verbose)

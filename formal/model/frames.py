@@ -919,7 +919,8 @@ def is_none_expr(node) -> bool:
 # PROOF side needs nothing new: `lib/ProofLib.lean` already models a compare
 # against an immediate and a conditional branch, and `NONE_WORD` is already the
 # immediate it would carry.  That is the whole reason this is a niche and not a
-# two-word (tagged) value.
+# two-word (tagged) value — see `OPTIONAL_TWO_WORD` for the alternative and for
+# what it would cost.
 #
 # ## Why a niche is SOUND, and when there is not one
 #
@@ -959,12 +960,33 @@ def is_none_expr(node) -> bool:
 # build and compute the wrong answer now refuses; that is the direction this
 # rule moves, and the measurement above is why.
 #
-# ## Cells: what a full-width scalar uses instead
+# ## `OPTIONAL_TWO_WORD`: what the no-niche row needs, and why it is not here
 #
-# `Int`, `UInt64` and `Float64` have no word left over, so a program that needs
-# their `None` holds the address of a cell with the value, and 0 for `None`.
-# `formal/optional_cells.py` makes the conversions and says when it is used;
-# `optional_none_word` still refuses here, which is what asks for it.
+# The other sound answer is a TAGGED TWO-WORD value: a pair `{tag, payload}`,
+# where `Optional[T]` is a pointer to it.  It covers every `T` including
+# `Int`, and this target already has the machinery for a multi-word value — a
+# struct of two fields IS a frame, and `struct_is_framed` /
+# `struct_constructor_sites` / `receiver_writeback_name` are the whole of it.
+# It is NOT done here for three measured reasons, each of which a later
+# session should check rather than take on trust:
+#
+#   1. `Optional` is a stdlib struct this image does NOT compile, so its frame
+#     is not in any module's `structs_by_name` — and `struct_frame_block_bytes`
+#     sizes a construction site's reservation out of `decls`, so nothing is
+#     reserved for a block whose struct the table does not know.
+#   2. `x is None` where `x` is a LOCAL holding the pair's address is a frame
+#     slot read through a word that is not a receiver.  Measured: every frame
+#     read this path has lowers from a RECEIVER (`self.f`) or from a name whose
+#     candidate struct is known, and a name declared `Optional[…]` has no
+#     candidate struct here.  See `bugs/FORMAL_a_subscript_on_a_frame_slot_is_a_
+#     pointer_dereference_and_the_two_backends_disagree.md` for the shape.
+#   3. `x = None` is then a store of a FRAME into a slot, which is
+#     `_refuse_holder_use`'s case ("it outlives the frame it names"), and that
+#     refusal is `formal13-5`'s claim to answer.
+#
+# The niche row is what this target can do SOUNDLY today, and it is what makes
+# the two-word row decidable rather than guessed at: one table says which `T`
+# the two-word form is needed for, so that work is a list and not a project.
 #
 # ## Why `OptionalReg` is NOT in `OPTIONAL_TYPE_NAMES`
 #
@@ -999,7 +1021,9 @@ def is_none_expr(node) -> bool:
 # `_OptionalRegStorageFor[T]` selects is a TRAIT CONFORMANCE
 # (`conforms_to(T, UnsafeNicheable)`) evaluated at compile time in the stdlib
 # module, and this build reads declarations from the unit it is compiling, not
-# trait resolution.  So `optional_reg_refusal` says that.
+# trait resolution.  So `optional_reg_refusal` says that, and the two-word
+# alternative is `OPTIONAL_TWO_WORD`'s — the same project this section already
+# prices for `Optional[Int]`.
 OPTIONAL_TYPE_NAMES = frozenset({"Optional"})
 
 #: The register-passable sibling, kept as its own name because it is REFUSED
@@ -1307,66 +1331,12 @@ def optional_no_niche_refusal(payload: str, extra: str = None) -> str:
         f"anyway it would have to treat the integer 0 as the empty one, which "
         f"is WRONG about `Some(0)` — measured on both architectures: "
         f"`var z: Optional[Int] = 0; if z is None:` prints the empty branch. So "
-        f"this is refused rather than answered. `formal/optional_cells.py` is "
-        f"what holds a payload that fills the word, and it lowers `Int`, "
-        f"`UInt` and `Float64`")
-
-
-def optional_cell_payload(payload):
-    """`payload` when an `Optional` of it is held as a CELL, else None.
-
-    The complement of `optional_none_word`'s scalar row: a scalar as wide as the
-    word leaves nothing to spell `None` with, so its `Optional` is a reference —
-    0, or the address of an immutable cell holding the value. The conversions
-    are `formal/optional_cells.py`'s, made in the AST both backends compile."""
-    return full_word_payload(payload) if _OPTIONAL_CELLS[0] else None
-
-
-def full_word_payload(payload):
-    """`payload` when it is a scalar as wide as the word, else None."""
-    text = _strip_type_decorations(payload.strip(), None) \
-        if isinstance(payload, str) and payload.strip() else None
-    width = SCALAR_TYPE_WIDTHS.get(text, (0,))[0]
-    return text if width == 64 else None
-
-
-def publish_optional_cells(on: bool) -> None:
-    """Whether this LINK CLOSURE holds such an `Optional` as a cell.
-
-    Off, its word is the bare payload and anything that observes `None` is
-    refused: right for every program that never does, and what they have always
-    been. `optional_cells.retrying_with_cells` turns it on for one that was
-    refused, for the program and every library it builds together."""
-    _OPTIONAL_CELLS[0] = bool(on)
-
-
-def optional_cells_published() -> bool:
-    return _OPTIONAL_CELLS[0]
-
-
-_OPTIONAL_CELLS = [False]
-
-
-#: What `formal/optional_cells.py`'s conversion functions are named with.
-OPTIONAL_CELL_PREFIX = "_fire_optional_"
-
-
-def is_optional_cell_call(node) -> bool:
-    """Whether `node` is a conversion `formal/optional_cells.py` inserted."""
-    return (isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr)
-            and node.func.name.startswith(OPTIONAL_CELL_PREFIX))
-
-
-def optional_empty_word(payload, decls: dict = None):
-    """`(word, None)` for `None` in an `Optional[payload]`, or `(None, why)`.
-
-    What a test for `None` compares with, whichever of the two representations
-    the payload has. A reader of the PAYLOAD asks `optional_none_word`, which
-    has no answer for a cell: that word is an address, not the value."""
-    if optional_cell_payload(payload) is not None and not (
-            decls is not None and structs_declared(payload.strip(), decls)):
-        return (NONE_WORD, None)
-    return optional_none_word(payload, decls)
+        f"this is refused rather than answered. What closes it is the OTHER "
+        f"representation: a tagged TWO-WORD value, `{{tag, payload}}`, where "
+        f"`Optional[T]` is the address of the pair — which is what "
+        f"`formal/model.py`'s `OPTIONAL_TWO_WORD` records, with the three "
+        f"measured reasons it is not a one-line change, and which covers every "
+        f"payload type including this one")
 
 
 def optional_unwrap_lowering(method, annotation, decls: dict = None):
@@ -1566,7 +1536,7 @@ def optional_field_none_word(struct_def, name, decls: dict = None):
     payload = optional_payload_annotation(ann)
     if payload is None:
         return None
-    word, _why = optional_empty_word(payload, decls)
+    word, _why = optional_none_word(payload, decls)
     return word
 
 
@@ -2539,7 +2509,7 @@ def fold_module_value(node, names=None):
     * a `#kgen.param.expr<…>` template about the target this build is emitting
       (`std/sys/info.mojo`'s `_TargetType` machinery, and the `_PLUGIN_COUNT`
       arithmetic beside it);
-    * a `FloatLiteral`, signed or not, as the double it is;
+    * a `FloatLiteral`, truncated toward zero;
     * the VALUE-SELECTING and BOOLEAN shapes — `a if c else b`, `and`, `or`,
       `not`, and a comparison — whose operands are themselves constants, in
       `fold_module_select_expr`. That one is the third bullet for a reason worth
@@ -2557,18 +2527,31 @@ def fold_module_value(node, names=None):
       answers CPython) but a body that outranked `main`. Its docstring is the
       argument; this is the caller.
 
-    **The float arm is the module-level one.** It answers a `float`, which
-    `folded_literal_node` turns back into the `FloatLiteral` the source wrote,
-    so a read of the name is the literal written at that read: both emitters
-    materialize its IEEE binary64 pattern. (It answered `int(value)` from the
-    time the emitters truncated too. They stopped and this did not, so
-    `x = 3.14159; print(x)` printed 3.) Folding it at all is what keeps the
-    store out of the module body: `96.0` is a constant, and a dylib was refused
-    for having a body because of one.
+    **The float arm is the module-level one, and where it sits is the whole
+    argument for it.**  `formal/arm64_codegen.py` and `formal/x86_64_codegen.py`
+    each lower a `FloatLiteral` with `int(expr.value)` — "formal is int-only;
+    truncate toward zero (matches a C cast)" — and `formal/type_vocab.py` types it as
+    `DEFAULT_INT_TYPE` for the same reason, so a module-level float constant was
+    the ONE literal whose value both backends already knew and neither folder
+    answered.  The consequence was not a missing capability but a wrong
+    classification: `collect_module_symbols` got `None`, so the name was recorded
+    `rebound` rather than `assigned`, `module_body`'s `_is_folded_constant`
+    declined it, and a store the image holds became "code that has to run" — a
+    dylib was then refused for having a body at all, and told the reader that
+    "this module's API is its top-level statements", which is a statement about
+    the module's API and not about the one fact that matters (`96.0` is a
+    constant, and four of the six body statements of this repository's own
+    `tools/memslot.py` are float constants).
 
-    A float is not a word, so `fold_literal_expr` neither returns one nor reads
-    one through `names`, and arithmetic on a float (`X = 2.5 * 3`, `Y = X + 1`)
-    is still not folded: its name stays `rebound`.
+    Substituting the truncated word at a read is exactly what the same literal
+    written at that read site would produce — the folder answers a question about
+    the CONSTANT, and the emitters answer the same question the same way about a
+    literal.  That is the test this arm has to pass to live in this folder rather
+    than in `fold_literal_expr`: for `x = 2.5; return x` the image is 2 on both
+    sides of the substitution, so folding decides nothing about the value and
+    only about whether the store is redundant.  A float that is NOT a literal
+    (`X = 2.5 * other`) is still not folded, so its name stays `rebound` and a
+    read of it is refused by name rather than guessed.
 
     The result is not a guess because the target is not a guess: it is the
     `arch`/`fmt` pair `compile_formal` was called with, which the linker is
@@ -2609,18 +2592,16 @@ def fold_module_value(node, names=None):
     got = target_template(node)
     if got is not None and got[0] == "value":
         return got[1]
-    return _float_literal_value(node)
-
-
-def _float_literal_value(node):
-    """The `float` a literal spells, its sign included (`-2.5`), or None."""
-    if isinstance(node, F.UnaryOp) and node.op in ("+", "-"):
-        value = _float_literal_value(node.operand)
-        return None if value is None else -value if node.op == "-" else value
+    # `int()`, not `round()` and not a bit pattern: it is the expression both
+    # emitters evaluate for a `FloatLiteral` and `formal/type_vocab.py`'s
+    # `DEFAULT_INT_TYPE` already means, so this arm and the emitters cannot
+    # disagree about the word a float constant is. A `bool` cannot arrive here
+    # (`fold_literal_expr` returns one for a `BoolLiteral` and returned above),
+    # and a `nan`/`inf` spelling has no literal node to reach this.
     if isinstance(node, F.FloatLiteral):
         try:
-            return float(node.value)
-        except (TypeError, ValueError):
+            return int(node.value)
+        except (TypeError, ValueError, OverflowError):
             return None
     return None
 

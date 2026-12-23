@@ -164,7 +164,13 @@ class TestHmemProofsAreCheap(unittest.TestCase):
             # and must NOT pull in the full wrapper-def/projection set.
             body = []
             for j in range(i + 1, min(i + 4, len(lines))):
-                if re.match(r"\s*(have|obtain|exact|apply|rw \[x86_exec|theorem) ", lines[j]):
+                # The sequential emitter places this step's
+                # `rw [x86_exec_go_exit_step …]` immediately after the hmem
+                # block (and its `clear`), so the proof ends there as surely
+                # as at the next `have`.  Match the prefix, not a trailing
+                # space: the line is `rw [x86_exec_go_exit_step …]`.
+                if re.match(r"\s*(?:(?:have|obtain|exact|apply|theorem) "
+                            r"|rw \[x86_exec)", lines[j]):
                     break
                 body.append(lines[j])
             blob = "\n".join(body)

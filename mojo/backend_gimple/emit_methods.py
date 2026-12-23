@@ -43,7 +43,6 @@ from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.itcursor as itc
-import mojo.middle.cross_module as _cross_module
 import gimple_codegen
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -1342,7 +1341,6 @@ def _bound_call_args_partition(gen, node):
     -- recorded residual, unchanged)."""
     widened = []
     spreads = []
-    _box_floats = is_float_call(gen, node)
     for a in node.args:
         if isinstance(a, UnaryOp) and _as_str(a.op) == '**':
             st, sv = gen.lower_expr(a.operand)
@@ -1357,27 +1355,9 @@ def _bound_call_args_partition(gen, node):
                                else gen._cast('int64_t', _ev))
         else:
             at, av = gen.lower_expr(a)
-            widened.append(word_argument(gen, at, av, _box_floats))
+            widened.append(av if gimple_ctypes.TypeLattice.is_word(at)
+                           else gen._cast('int64_t', av))
     return (widened, spreads)
-
-
-def is_float_call(gen, node) -> bool:
-    """Does the method call or construction `node`, on a value whose class is not known
-    here, reach a parameter the build proved a float slot? (`cross_module.float_callee`)"""
-    if not ginf.attr_dispatch_boxes_floats(gen):
-        return False
-    if isinstance(node.func, gimple_ctypes.MemberExpr):
-        return _cross_module.float_callee(node.func.member)
-    return isinstance(node.func, gimple_ctypes.IdentExpr) and _cross_module.float_callee(node.func.name)
-
-
-def word_argument(gen, atype: str, aval: str, box_floats: bool) -> str:
-    """One argument of a call through a value, as the int64_t word such a call passes."""
-    if gimple_ctypes.TypeLattice.is_word(atype):
-        return aval
-    if box_floats and gimple_ctypes.TypeLattice.is_double(atype):
-        return gen._rt_call('int64_t', 'mojo_box_from_double', [aval])
-    return gen._cast('int64_t', aval)
 
 
 def _bound_call_kw_dict(gen, kwargs, spreads):
@@ -2650,7 +2630,8 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         _widened = []
         for _ea in node.args:
             _at, _av = gen.lower_expr(_ea)
-            _widened.append(word_argument(gen, _at, _av, is_float_call(gen, node)))
+            _widened.append(_av if gimple_ctypes.TypeLattice.is_word(_at)
+                            else gen._cast('int64_t', _av))
         _kwds = getattr(node, 'kwargs', None) or []
         _kwv = (gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in _kwds})
                 if _kwds else None)
@@ -14344,29 +14325,6 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                         _arg_kinds_m, full_param_list,
                         (not is_class_ref) or _is_cls_receiver, _cand_o,
                         _method_dflt_map)
-    # CPython's binding TypeError for an ordinary instance-method call: the
-    # unexpected keyword, the surplus, and the missing required parameters,
-    # judged by the one shared helper (`_method_binding_message`) that the
-    # free-function and constructor binders use. Judged only for a plain
-    # instance method whose name is not overloaded: the recorded
-    # `_full_param_names` row is then the signature the call resolves to. The
-    # raise runs AFTER the arguments are lowered, because Python evaluates them
-    # before binding. Without it a misspelled keyword was dropped and the call
-    # ran (`o.m(1, 2, z=3)` printed `1 2` where CPython raises).
-    _mb_static = (f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._static_methods
-                  or f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names)
-    if (not is_class_ref and not _is_cls_receiver and not _mb_static
-            and _method_candidates is not None and len(_method_candidates) == 1):
-        # The comptime bracket arguments threaded on as trailing runtime
-        # parameters are not the user's positionals: CPython's count is over
-        # what the user wrote (`c.m[f]()` on `def m(self)` is zero arguments).
-        _mb_all = list(getattr(node, 'args', None) or [])
-        _mb_user = _mb_all[:len(_mb_all) - _cnode.comptime_args]
-        _mb_msg = ggc._method_binding_message(
-            gen, struct_name, method, _mb_user,
-            list(getattr(node, 'kwargs', None) or []), _method_dflt_map)
-        if _mb_msg:
-            ggc._emit_binding_type_error(gen, _mb_msg)
     # Static surplus judgment: a literal/elem-expanded spread (or a plain
     # over-arity call) has a compile-time argument count, and a fixed
     # method has nowhere for the surplus to go — CPython's TypeError,

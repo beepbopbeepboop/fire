@@ -38,7 +38,7 @@ Three checks:
 1. Text (fast): every long stem's budget is exactly the priced form, a short
    stem keeps the old text, and no counter-reset tactic is emitted (the nested
    form above is the regression this file exists to prevent).
-2. Lean (real elaboration of `ifonly`, `B = 40_000` unit price, far below the
+2. Lean (real elaboration of `ifonly`, `B = 20_000` unit price, far below the
    real 20,000,000): the FLAT text -- the pre-fix emission -- times out, and the
    priced text of the same walk elaborates.  Heartbeats are an allocation
    count, not a clock, so the pair does not move with machine load.
@@ -68,11 +68,12 @@ EXAMPLES = os.path.join(HERE, "formal", "examples")
 EXAMPLE = os.path.join(EXAMPLES, "ifonly.mojo")
 
 #: Both forms are run at the SAME unit price.  Measured with the pinned
-#: toolchain: `ifonly`'s whole command needs between 40,000 and 100,000 user
-#: units, so the flat text dies at 40,000 and the priced text (40,000 * (4 + 2)
-#: = 240,000) elaborates.  Heartbeats are an allocation count, not a clock, so
-#: the pair does not move with machine load.
-BUDGET = 40000
+#: toolchain after the sequential emission reduced `ifonly`'s whole-command
+#: demand to just under 40,000 user units (flat 38,000 still times out,
+#: 40,000 passes): the flat text dies at 20,000 and the priced text
+#: (20,000 * (4 + 2) = 120,000) elaborates.  Heartbeats are an allocation
+#: count, not a clock, so the pair does not move with machine load.
+BUDGET = 20000
 
 
 def _steps(stem):
