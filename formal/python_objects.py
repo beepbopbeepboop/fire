@@ -1278,7 +1278,7 @@ class _Program:
         words = self.operands([node.args[0], *node.args[2:]], scope)
         if name == "setattr":
             return _call("set_attribute", words[0],
-                         self._slot(text, self.module), words[1])
+                         self._slot(text, self.module), words[1], _quoted(text))
         if name == "hasattr":
             return _call("bool", f"{self._attribute(words[0], text, self.module, _const(R.SKIP))} != {_const(R.SKIP)}")
         return self._attribute(words[0], text, self.module, words[1]
@@ -1988,7 +1988,8 @@ class _Program:
                             fn.temp(_call("load", block, i)), scope)
         elif isinstance(target, F.MemberExpr):
             fn.add(_call("set_attribute", self.expr(target.obj, scope),
-                         self._stored_slot(target, scope), word))
+                         self._stored_slot(target, scope), word,
+                         _quoted(target.member)))
         elif isinstance(target, F.SubscriptExpr):
             fn.add(_call("set_at", *self.operands(
                 [target.obj, target.index], scope), word))
@@ -2035,7 +2036,7 @@ class _Program:
             old = self.fn.temp(_call("attribute", obj, slot, _quoted(
                 t.member), _const(R.UNBOUND)))
             self.fn.add(_call("set_attribute", obj, slot, self._operate(
-                op, old, self.expr(s.value, scope), True)))
+                op, old, self.expr(s.value, scope), True), _quoted(t.member)))
         elif isinstance(t, F.SubscriptExpr) and not t.attrs:
             obj, at = [self.fn.temp(w) for w in self.operands(
                 [t.obj, t.index], scope)]
@@ -3326,16 +3327,28 @@ def lowered(source: str, first=False):
     """The program `source` as the text of one in the words above, or None.
     `first` is whether it is compiled so before anything else was tried."""
     try:
-        source = PC.expanded(source)
-    except (PC.Unknown, SyntaxError):
+        return _lowered(source, first)
+    except (PC.Unknown, _Declined, SyntaxError):
         return None
-    if not _reads_as_python(source):
-        return None
+
+
+def declined(source: str):
+    """What `lowered` has no words for in `source`, None if it has all."""
     try:
-        stmts, renamed = S.completed(source)
-        text = _Program(stmts, source, first, renamed).text()
-    except (_Declined, SyntaxError):
-        return None
+        _lowered(source, False)
+    except PC.Unknown:
+        return "a named tuple whose fields are not written out"
+    except (_Declined, SyntaxError) as e:
+        return str(e)
+    return None
+
+
+def _lowered(source, first):
+    source = PC.expanded(source)
+    if not _reads_as_python(source):
+        raise _Declined("a statement the parser reads otherwise than Python")
+    stmts, renamed = S.completed(source)
+    text = _Program(stmts, source, first, renamed).text()
     runtime, numbers = R.source_of(text)
     return f"{NW.source_of(numbers | {NW.WORD})}\n{runtime}\n{text}\n" \
            f"{P}program()\n"

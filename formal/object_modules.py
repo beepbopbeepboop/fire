@@ -104,6 +104,39 @@ def P_shown_name(o: Int) -> Int:
     if P_is_builtin_class(c) or P_same_text(P_module_of(c), _fire_num_word("__main__")):
         return P_get(c, 1)
     return P_dotted_name(c)
+
+def P_keeps_out(o: Int, slot: Int, name: Int, verb: Int) -> Bool:
+    # A property without a setter, and a named tuple, which has no `__dict__`.
+    c: Int = P_get(o, 1)
+    held: Int = P_find_in_class(c, slot)
+    if held != UNBOUND:
+        if P_kind(held) == 15:
+            if P_is_field(c, name):
+                P_raise(_fire_num_word("AttributeError"), P_cat(P_cat(_fire_num_word("can't "), verb), _fire_num_word(" attribute")))
+                return True
+            verb = P_cat(verb, _fire_num_word("ter"))
+            if P_same_text(verb, _fire_num_word("deleteter")):
+                verb = _fire_num_word("deleter")
+            P_raise(_fire_num_word("AttributeError"), P_cat(P_cat(P_cat(P_cat(P_cat(_fire_num_word("property '"), P_get(P_get(held, 1), 2)), _fire_num_word("' of '")), P_name_of(c)), _fire_num_word("' object has no ")), verb))
+            return True
+    if P_base_slot() == 0 or slot == P_held_slot():
+        return False
+    if P_get(c, P_base_slot()) == UNBOUND or P_builtin_base(c) != 6:
+        return False
+    t: Int = P_cat(_fire_num_word("'"), P_name_of(c))
+    if held != UNBOUND:
+        P_raise(_fire_num_word("AttributeError"), P_cat(P_cat(P_cat(t, _fire_num_word("' object attribute '")), name), _fire_num_word("' is read-only")))
+        return True
+    P_raise(_fire_num_word("AttributeError"), P_cat(P_cat(P_cat(t, _fire_num_word("' object has no attribute '")), name), _fire_num_word("' and no __dict__ for setting new attributes")))
+    return True
+
+def P_is_field(c: Int, name: Int) -> Bool:
+    if P_fields_slot() == 0:
+        return False
+    fields: Int = P_find_in_class(c, P_fields_slot())
+    if P_builtin_base(c) != 6 or fields == UNBOUND:
+        return False
+    return P_in(P_lit(name), fields)
 '''
 
 
@@ -116,7 +149,8 @@ def tables(functions, slots) -> list:
             for i, a in answers if a is not None) + "    return 0\n"
     return [*(f"def {M.OBJECT_PREFIX}{name}_slot() -> Int:\n"
               f"    return {slots.get(key, 0)}\n" for name, key in (
-                  ("module", "__module__"), ("base", BASE), ("held", HELD))),
+                  ("module", "__module__"), ("base", BASE), ("held", HELD),
+                  ("fields", "_fields"))),
             text("function_module", [(i, m) for i, (m, _q) in
                                      functions.items()]),
             text("function_qualname", [(i, q) for i, (_m, q) in

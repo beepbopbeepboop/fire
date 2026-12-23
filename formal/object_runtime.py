@@ -1921,6 +1921,10 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
         P_die("a method every object has is not lowered on this path as a value")
     if missing != UNBOUND:
         return missing
+    return P_no_attribute(o, name)
+
+def P_no_attribute(o: Int, name: String) -> Int:
+    k: Int = P_kind(o)
     t: Int = P_builder()
     if k == 8 or k == 12:
         P_puts(t, _fire_num_word("type object '"))
@@ -1947,12 +1951,11 @@ def P_has_method(o: Int, slot: Int) -> Bool:
         return False
     return P_find_in_class(o, slot) != UNBOUND
 
-def P_set_attribute(o: Int, slot: Int, v: Int) -> Int:
+def P_set_attribute(o: Int, slot: Int, v: Int, name: String) -> Int:
     k: Int = P_kind(o)
     if k == 7:
-        held: Int = P_find_in_class(P_get(o, 1), slot)
-        if held != UNBOUND and P_kind(held) == 15:
-            return P_inexact("AttributeError", _fire_num_word("property has no setter"))
+        if P_keeps_out(o, slot, _fire_num_word(name), _fire_num_word("set")):
+            return NONE
         P_set(o, slot, v)
         return NONE
     if k == 8:
@@ -1962,8 +1965,13 @@ def P_set_attribute(o: Int, slot: Int, v: Int) -> Int:
 
 def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
     k: Int = P_kind(o)
-    if k != 7 and k != 8 or P_get(o, slot) == UNBOUND:
-        return P_raise(_fire_num_word("AttributeError"), _fire_num_word(name))
+    if k == 7:
+        if P_keeps_out(o, slot, _fire_num_word(name), _fire_num_word("delete")):
+            return NONE
+    if k != 7 and k != 8:
+        return P_inexact("AttributeError", _fire_num_word(name))
+    if P_get(o, slot) == UNBOUND:
+        return P_no_attribute(o, name)
     P_set(o, slot, UNBOUND)
     return NONE
 
