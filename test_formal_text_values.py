@@ -267,12 +267,51 @@ print(ask(3), ask(-4) + "x")
 ''',
 }
 
+#: A library that declares nothing, given strings and numbers.
+UNDECLARED = {
+    "glib.py": '''def first(s):
+    return s[0]
+def each(s):
+    n = 0
+    for c in s:
+        if c == "a":
+            n += 1
+    return n
+def twice(s):
+    s += s
+    return s
+def same(a, b):
+    return a == b
+def mid(s):
+    return s[1:3]
+def add(a, b):
+    return a + b
+def add3(a, b, c):
+    return add(add(a, b), c)
+def tell(x, r="k"):
+    print(r)
+    return r + x
+def pad(s, k=" "):
+    while len(s) < 3:
+        s = k + s
+    return f"<{s}>"
+''',
+    "p.py": '''from glib import *
+print(first("xy"), each("banana"), twice("ab"), same("a" + "b", "ab"), mid("abcd"))
+print(first([4, 5]), same(1, 1), twice(4))
+print(add("a", "b"), add(1, 2), add(1.5, 2), add3("x", "y", "z"), add3(1, 2, 3))
+print(tell("3"), tell("a", "z"), pad("x"), pad("x", "-"))
+''',
+}
+
 
 def cases():
     for name, text in {**PROGRAMS, "edges": EDGES}.items():
         files = {"p.py": text}
         yield name, files, "p.py", O.runs, O.by_cpython(files, "p.py")
     yield "a_library", LIBRARY, "p.py", O.runs, O.by_cpython(LIBRARY, "p.py")
+    yield ("a_library_that_declares_nothing", UNDECLARED, "p.py", O.runs,
+           O.by_cpython(UNDECLARED, "p.py"))
     yield ("a_library_of_f_strings", FIELDS, "p.py", O.runs,
            O.by_cpython(FIELDS, "p.py"))
 

@@ -1850,6 +1850,10 @@ _COPIED_STMTS = (F.AssignStmt, F.AugAssignStmt, F.IfStmt, F.WhileStmt, F.ForStmt
                  F.ContinueStmt, F.AssertStmt)
 _COPIED_CALLS = frozenset({"print", "int", "float", "len", "range", "min", "max",
                            "abs", "bool"})
+#: And of what may be copied before the passes over containers and strings run.
+_COPIED_EARLY = _COPIED_CALLS | {"str", "ord", "chr", "sum", "any", "all",
+                                 "sorted", "list", "enumerate", "zip",
+                                 "reversed"}
 
 
 class _Source:
@@ -1881,13 +1885,13 @@ class _Source:
                 self.imported[bound] = fn._home_path, fn.name
 
 
-def _copy_name(path, name):
+def _copy_name(path, name, told=""):
     stem = "".join(c if c.isalnum() else "_"
                    for c in path.rsplit("/", 1)[-1][:-3])
-    return f"_fire_from_{stem}_{name}"
+    return f"_fire_from_{stem}_{name}{told}"
 
 
-def _copied(path, name):
+def _copied(path, name, told=""):
     """`name` of the Python library at `path`, function or class, and what it
     calls, as declarations this unit may hold. None if it reads anything else
     of that unit."""
@@ -1898,7 +1902,8 @@ def _copied(path, name):
             continue
         source = files.get(at) or files.setdefault(at, _Source(at))
         s = source.there.get(n)
-        needs = None if s is None else _needs(s, source)
+        needs = None if s is None else _needs(
+            s, source, _COPIED_EARLY if told else _COPIED_CALLS)
         if needs is None:
             return None
         out[at, n] = s
@@ -1913,7 +1918,7 @@ def _copied(path, name):
                 return copy.deepcopy(source.constants[x.name])
             home = source.imported.get(x.name, (at, x.name))
             if home in out:
-                x.name = _copy_name(*home)
+                x.name = _copy_name(*home, told)
             return x
         for n in _everything(s):
             for f in M._node_field_names(n):
@@ -1922,15 +1927,21 @@ def _copied(path, name):
                     held[:] = [new(x) for x in held]
                 elif isinstance(held, F.IdentExpr):
                     setattr(n, f, new(held))
-        s.name = _copy_name(at, s.name)
+        s.name = _copy_name(at, s.name, told)
         texts = list(s.body) if isinstance(s, F.FunctionDef) else [
             m.body for m in M.struct_methods(s)]
         M.fold_constant_interpolated_literals(texts)
         M.lower_interpolated_literals(texts)
+        if told:
+            from formal import text_values as TV             # lazy — cycle
+            TV.compose(texts)
+            TV.order_sets(texts)
+            if any(M.is_interpolated_literal(n) for n in _everything(texts)):
+                return None                  # a name of its own to refuse
     return list(out.values())
 
 
-def _needs(s, source):
+def _needs(s, source, calls=_COPIED_CALLS):
     """The functions and classes the declaration `s` names, or None where it is
     not one `_copied` can place."""
     methods, needs = [s], []
@@ -1967,15 +1978,49 @@ def _needs(s, source):
                 continue
             if n.name in source.there or n.name in source.imported:
                 needs.append(n.name)
-            elif n.name not in source.constants and n.name not in _COPIED_CALLS:
+            elif n.name not in source.constants and n.name not in calls:
                 return None
     return needs
 
 
-def _bring_in(unit, tried) -> bool:
+def _strings_given(unit, call, scope) -> str:
+    """Which parameters `call` hands a string to, as the end of a name, where
+    the function is another Python unit's, declares none of them and reads one.
+    "" for any other call."""
+    fn = unit.callee(call, scope)
+    if not isinstance(fn, F.FunctionDef) or fn.name == "__init__" \
+            or getattr(fn, "_home_path", None) is None or any(
+                isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+                for a in call.args):
+        return ""
+    shape = M.function_param_shape(fn)
+    given = [*zip(shape.fixed, call.args),
+             *((p, v) for k, v in call.kwargs for p in shape.fixed
+               if p[0] == k)]
+    names = {name for (name, ann), v in given if ann is None
+             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C}
+    if not any(isinstance(n, F.IdentExpr) and n.name in names
+               for n in _everything(fn.body)):
+        return ""
+    return "_text_" + "".join(str(int(name in names))
+                              for name, _ann in shape.fixed)
+
+
+def bring_texts_in(whole) -> None:
+    """A library's `def f(a, b): return a + b` adds two words. A call that hands
+    it strings is made to a copy of it here, where they are known to be some."""
+    tried = {}
+    while whole.python and whole.foreign():
+        if not _bring_in(whole.unit(), tried, early=True):
+            return
+        whole.again()
+
+
+def _bring_in(unit, tried, early=False) -> bool:
     """A library takes integers, so a call that hands one of its functions a
     float is made to a copy of that function here, where it is read as any other
-    of this unit. The same for a class one is constructed with."""
+    of this unit. The same for a class one is constructed with. `early`: a
+    string, and functions alone."""
     wanted = []
     for scope in [unit.module, *unit.scopes.values()]:
         if isinstance(scope.node, F.LambdaExpr):
@@ -1983,6 +2028,15 @@ def _bring_in(unit, tried) -> bool:
         body = unit.stmts if scope.node is None else _scope_body(scope)
         for n in unit._own(body):
             holder = None
+            if early:
+                told = isinstance(n, F.CallExpr) \
+                    and _strings_given(unit, n, scope)
+                if told:
+                    fn = unit.callee(n, scope)
+                    if not MV.is_accessor(fn.name) \
+                            and not _abi_of(fn).is_method(fn):
+                        wanted.append((n, fn, fn._home_path, False, told))
+                continue
             if isinstance(n, (F.AssignStmt, F.AugAssignStmt)) and isinstance(
                     n.target, F.MemberExpr) and (
                         FLOAT in unit.of(n.value)
@@ -1997,7 +2051,7 @@ def _bring_in(unit, tried) -> bool:
                 if isinstance(a, tuple) and a[0] == "ext":
                     st = unit.foreign[a[1]]
                     if getattr(st, "_home_path", None):
-                        wanted.append((n, st, st._home_path, True))
+                        wanted.append((n, st, st._home_path, True, ""))
             if not isinstance(n, F.CallExpr) or not any(
                     FLOAT in unit.of(v) or unit.holds_floats(unit.of(v))
                     for v in [*n.args, *(v for _k, v in n.kwargs)]):
@@ -2012,20 +2066,21 @@ def _bring_in(unit, tried) -> bool:
             if path is None or st is None and (
                     MV.is_accessor(fn.name) or _abi_of(fn).is_method(fn)):
                 continue
-            wanted.append((n, fn, path, st is not None))
+            wanted.append((n, fn, path, st is not None, ""))
     changed, placed = False, set()
-    for call, fn, path, is_class in wanted:
+    for call, fn, path, is_class, told in wanted:
         name = fn.name
-        key = (path, name)
+        key = (path, name, told)
         if key not in tried:
-            held = _copied(path, name)
+            held = _copied(path, name, told)
             have = {s.name for s in unit.stmts
                     if isinstance(s, (F.FunctionDef, F.StructDef))}
             if held is not None and is_class and _leaves(unit, name):
                 held = None
             if held is not None:
                 unit.stmts += [s for s in held if s.name not in have]
-            tried[key] = None if held is None else _copy_name(path, name)
+            tried[key] = None if held is None else _copy_name(
+                path, name, told)
         new = tried[key]
         if new is None or is_class and key in placed:
             continue

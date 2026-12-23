@@ -10,11 +10,14 @@ print something else than CPython (Python source, both architectures):
   `pick("x", 1)`. (One whose answers are all of one kind for the arguments of a
   call is told by `_Unit._handed_back`, where it returns only its parameters and
   literals.)
-* A library's function that indexes an undeclared parameter:
-  `def first(s): return s[0]` reads `s` as a list's block. What is missing is a
-  copy per kind of argument, as `formal/monomorph.py` makes for `.mojo`. For the
-  same reason `for c in s` over such a parameter answers no characters or stops,
-  where `s: str` is right.
+* A library's function that is handed a string for a parameter it does not
+  declare is copied into the caller (`true_division.bring_texts_in`), and is
+  right there. One that cannot be copied (`true_division._needs`: it reads a
+  variable of its module that is no number, has an inner function, a `try`, a
+  decorator, or is a method) still reads the word as a number:
+  `WORDS = ["a"]; def use(s): return s + WORDS[0]` adds two addresses.
+* `def f(x, g=lambda k: k + 1)` of a library: a call that leaves `g` out calls
+  address 0 and dies.
 * `a == b` of two parameters that are lists in one call and numbers in another:
   the lists are compared by address (`f([1], [1])` prints `False`). Called with
   lists alone it is right.
