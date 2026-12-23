@@ -14978,6 +14978,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # local compared the stored None BOX against `mojo_box_word(mojo_box_none())`
     # (== 0), true only while the box was not a registered box -- i.e. by accident.
     _end_given: int = 0
+    _sep_given: int = 0
     if kwargs:
         for kw_name, kw_val in kwargs:
             # The keyword NAME goes through the same same-module `str` view as
@@ -15005,6 +15006,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 # its arguments. CPython's default is ' '; a None literal
                 # means the text "None".
                 sep_node = kw_val
+                _sep_given = 0 if gen._is_none_literal(kw_val) else 1
 
     # Inline string-literal call arguments (e.g. `mojo_print (" ")`) are not
     # valid in __GIMPLE — every literal must go through the _slit_ pool and
@@ -15050,7 +15052,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # absent sep. It was lowered as the word 0 and printed as "0" between the
     # arguments (`print(4, 5, sep=None)` gave `405`).
     def _resolve_sep_var():
-        if sep_node is None or gen._is_none_literal(sep_node):
+        if _sep_given == 0:
             return None, False
         _st, _sv = gen.lower_expr(sep_node)
         if gimple_ctypes.TypeLattice.is_cstr(_st):
