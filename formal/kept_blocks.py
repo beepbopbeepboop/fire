@@ -89,8 +89,7 @@ def _handed_to_a_store(TD, unit, calls):
                     yield unit.of(value)
 
 
-def note(stmts, source_path=None, library=False, imported=None, modules=(),
-         module_functions=None, foreign_structs=()) -> None:
+def note(stmts, whole) -> None:
     """Say on the nodes of `stmts` which blocks are kept."""
     from formal import true_division as TD                     # lazy — cycle
     functions = [s for s in stmts if isinstance(s, (F.FunctionDef,
@@ -98,14 +97,12 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
     if any(getattr(s, "name", None) == M.KEEP_BLOCK for s in functions):
         return
     made = {id(n): n for n in TD._everything(functions) if _makes_a_block(n)}
-    if not made or not (library or imported or any(
+    if not made or not (whole.library or whole.imported or any(
             isinstance(s, (F.AssignStmt, F.VarDecl)) for s in stmts)):
         return
-    unit = TD._Unit(stmts, library, imported, modules, module_functions,
-                    foreign_structs,
-                    python=str(source_path or "").endswith(".py"), every=True)
+    unit = whole.unit()
     held = [types for (home, name), types in unit.vars.items()
-            if home == "module" or library and name == "return"
+            if home == "module" or whole.library and name == "return"
             and home in unit.opened]
     held += _handed_to_a_store(TD, unit, [
         n for n in TD._everything(functions) if isinstance(n, F.CallExpr)])

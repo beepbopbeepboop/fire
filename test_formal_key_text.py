@@ -47,6 +47,11 @@ def table(k: str):
     return 0
 
 
+def left_out(n):              # not in the library, but read with it
+    pick = lambda s: 1 if s in KEYS else 0
+    return pick("ab") + n
+
+
 def unstated(k):
     if k in KEYS:
         return KEYS[k]
