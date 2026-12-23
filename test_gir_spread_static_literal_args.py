@@ -259,18 +259,15 @@ XMOD_EVIDENCE_PROGRAMS = {
         '    rev(*["abc"])\nmain()\n'),
 }
 
-# A float literal argument reaches an imported callee's unannotated
-# parameter as a `double`, through the cross-module scalar hint. Without it,
-# `g(1.5, 2.5)` truncates to int64 (`3`). The static-spread spelling must agree
-# with the ordinary one. The METHOD spelling rides the same channel one level
-# deeper: the recorder's method arm keys `<qualifier>::<Struct>_<method>`, the
-# defining temp_gen applies it to `_inferred_param_types['<Struct>_<method>']`
-# (the slot Pass 1.3e fills for in-module call sites), and the importer's
-# registration loop re-converges the module-qualified `func_param_types` mirror
-# so the call site converts against the refined signature too. Kept apart from
-# XMOD_EVIDENCE_DEFN, whose tagged-literal program is a separate, already-
-# tracked failure.
+# A float argument reaches an imported callee's unannotated parameter as a `double`
+# when every call in the closure passes a float (`cross_module.closure_float_params`).
+# Without it, `g(1.5, 2.5)` truncates to int64 (`3`). The static-spread spelling must
+# agree with the ordinary one. One int, str or None caller and the parameter stays a
+# word: the `mixed` rows printed a box address when agreeing float LITERALS were taken
+# for proof. Kept apart from XMOD_EVIDENCE_DEFN, whose tagged-literal program is a
+# separate, already-tracked failure.
 XMOD_FLOAT_DEFN = ('def g(a, b):\n    return a + b\n\n'
+                   'def show(a):\n    print(a)\n\n'
                    'class A:\n    def m(self, a, b):\n        return a + b\n')
 XMOD_FLOAT_PROGRAMS = {
     'imported_float_literals': (
@@ -285,6 +282,15 @@ XMOD_FLOAT_PROGRAMS = {
     'imported_method_float_spread': (
         'from xdefn import A\n\ndef main():\n'
         '    o = A()\n    print(o.m(*[1.5, 2.5]))\nmain()\n'),
+    'imported_float_variable': (
+        'from xdefn import g\n\ndef main():\n    x = 1.5\n'
+        '    print(g(x, x))\nmain()\n'),
+    'mixed_float_and_int': (
+        'from xdefn import g\n\ndef main():\n    n = 3\n'
+        '    print(g(1.5, 2.5))\n    print(g(n, n))\n    print(g(3, 4))\nmain()\n'),
+    'mixed_float_str_none': (
+        'from xdefn import show\n\ndef main():\n    s = "ab" + str(1)\n'
+        '    show(1.5)\n    show(s)\n    show(None)\nmain()\n'),
 }
 
 

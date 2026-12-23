@@ -16,6 +16,7 @@ from module_loader import load_module, get_symbol_type
 import ast_rewriter
 import mlir
 import regex_compile
+import mojo.middle.cross_module as _cross_module
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.types import _BUILTIN_RET_CTYPES  # underscore name: `import *` won't carry it
 # `_BOXED_CONTAINER_CTYPES` for `bare_global_read_plan`'s `_imp_pending` gate,
@@ -1550,6 +1551,14 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
     for node in _walk_ast(body):
         if isinstance(node, AssignStmt):
             fn = _gmi_self_member(node.target)
+            if isinstance(node.target, TupleExpr):
+                # `self.x, self.y = x, y`: no single store states a type, but a slot the
+                # build proved a float is one whichever store reaches it.
+                for _tel in node.target.elements:
+                    _tfn = _gmi_self_member(_tel)
+                    if _tfn is not None and _cross_module.float_field(_sname, _tfn):
+                        _updates.append((_as_str(_tfn), 'double'))
+                        found[_as_str(_tfn)] = 'double'
             # `if not fn: continue` BEFORE `found.get(fn)`: a non-`self`
             # assignment target (`var x = 1` -> IdentExpr, `a.b = 1` ->
             # some other obj) makes `_gmi_self_member` return None, and
@@ -1733,6 +1742,10 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                     if (isinstance(_aft, str) and gimple_ctypes.TypeLattice.ends_in_star(_aft)
                             and gimple_ctypes._base_ctype(_aft) in self.struct_field_types):
                         ft = _aft
+                    elif _cross_module.float_field(_sname, fn):
+                        # `self.w = w * 2.0`: the store does not say it, the build's
+                        # pre-pass proved it, and the importers lay the field out so.
+                        ft = 'double'
                 _updates.append((fn, ft))
                 # `self._str_pool: dict[str, str] = {}` in
                 # __init__: capture the dict VALUE type from the
@@ -1771,14 +1784,14 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                     continue
                 fn = _as_str(_sm_t)
                 if fn not in found:
-                    found[fn] = _UNKNOWN_FIELD_CTYPE
+                    found[fn] = 'double' if _cross_module.float_field(_sname, fn) else _UNKNOWN_FIELD_CTYPE
         elif isinstance(node, AugAssignStmt):
             _sm_a = _gmi_self_member(node.target)
             if _sm_a is None:
                 continue
             fn = _as_str(_sm_a)
             if fn not in found:
-                found[fn] = 'int64_t'
+                found[fn] = 'double' if _cross_module.float_field(_sname, fn) else 'int64_t'
     # Nested classes/functions: the shared `_walk_ast` above does not
     # reliably RECURSE self-hosted (a nested `StructDef`/`FunctionDef` node
     # is misclassified as a scalar leaf — see `_walk_ast`'s own documented

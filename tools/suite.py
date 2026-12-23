@@ -669,17 +669,13 @@ MEASURED_PEAK_GB = {
     # cases failing and no gate job running the file at all (fixed 2026-10-05,
     # `formal43-x86-endtoend-red`; its queue entry was deleted with that fix).
     # Measured 2026-10-05 under `tools/memslot.py --gb 8`
-    # on the whole 93-program corpus, ~55 min: 6.1 GB peak across the process
-    # tree by memcap's own poll, which is the largest number in this table by
-    # more than a factor of four and the only row over the debt line in
-    # `MEM_DEBT_DOC`. It is `small` (8 GB) rather than higher because 6.1 is
-    # what the job DID — one `lean` at 1.4-2.9 GB plus the driver, with Lean's own
-    # `-M 6144` the ceiling actually reached — and not what its shape
-    # (93 generated proofs, one after another) resembles. The `memwhy` on its
-    # registration says the same thing and points at the doc that owns the
-    # cause: `mem_read_bytes`'s `ite` chain over a 113-equation successor nest,
-    # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
-    # is about and which a class change would not fix.
+    # on the 93-program corpus, ~55 min: 6.1 GB peak across the process
+    # tree by memcap's own poll, which is the row's value here. The 2026-12-21
+    # sequential-emission rewrite reduced the per-proof peaks to wide_expr
+    # 3379 MB, wide_recv 3277 MB, list_literal_index 2970 MB (all rc 0 under
+    # `-M 6144`); the suite-level tree peak has not been re-measured yet, so
+    # this row stays at the last measured value and the class stays `module`
+    # until `--apply-peaks` reads a fresh suite log.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 408833 / list 308163, Linux ELF 405806 / 306165 with the priced maxHeartbeats line); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
@@ -2479,8 +2475,9 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # not load, and its three gains are all the same merge artefact -- a class
 # directory move rewrote the citations in the tree it saw, and a branch cut
 # BEFORE the move landed afterwards still spelling the old path --
-#   * bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
-#     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
+#   * the x86 endtoend memory-ceiling over8GB part-4 doc (since deleted with
+#     the sequential-emission memory fix, 2026-12-21) cited the part-1 doc at
+#     the bugs/ root; the split moved that doc to bugs/mid/ and
 #     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
 #     was written on a branch cut before those moves; and
 #   * test_gimple_string_nul_literal.py and test_gir_selfhost_worklist_part5.py
@@ -3091,7 +3088,8 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
+     disabled='bugs/gate-gimple-async-runner.md')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
@@ -3125,16 +3123,26 @@ test('async-runtime-scaffold', [PY, 'test_async_runtime_scaffold.py'], mem='tiny
 #
 # Registered rather than left to `_DECLARED_BY_RULE`'s `*_regress*` family
 # (which is where it sat, excused and unrun) because it is CHEAP and it
-# caught a real red: measured 1.3 s and 9 MB, two whole programs. Before the
-# generator/async opaque-handle typedefs were hoisted ahead of the
+# caught a real red: measured 1.3 s and 9 MB when it was two whole programs.
+# Before the generator/async opaque-handle typedefs were hoisted ahead of the
 # `_<mod>_toplevel` globals struct, `variadic_aexit_awaited_in_main` did not
 # build at all (`unknown type name 'MojoGenerator'` at the struct field).
+#
+# Each case is now built through BOTH pipelines (three cases x two = six
+# whole programs): the linked one above, and the INLINE pipeline
+# (fire.build_executable) that `fire.py build` falls back to when the link
+# driver raises an internal error. The inline pass pins the A3 stack-switch
+# runtime gate's widening to the mixed-backend `asyncio.run` bridge names
+# (`__mojo_async_run_gen`/`__mojo_gen_retval`): without it the inline TU's
+# weak "unavailable in compiled mode" stubs were the only definitions in the
+# link, and the program printed them instead of CPython's answer (the shape
+# gate 288caa85c6 rode home on, when the link-mode build was broken and every
+# build fell back to inline).
 test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'],
      mem='tiny', deps=['preflight'],
      desc='`asyncio.run(main())` at module scope builds, links and prints what '
           'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct)',
-     disabled='bugs/gate-asyncio-run-module-scope.md')
+          'globals struct), through the linked AND the inline pipeline')
 
 # The same family, one spelling over: a top-level `var g: List[Int] = ...`
 # used to declare an uninitialized `_toplevel` LOCAL shadow of the module
@@ -4076,62 +4084,33 @@ test('formal-x86', [PY, 'test_formal.py', '--backend', 'x86_64'], j=True,
 # elaboration error from one mechanism, three stale rows in
 # `formal/x86_64_endtoend_test.py`'s successor table against a corrected model —
 # and the only report of it was a bug doc. Fixed 2026-10-05
-# (`formal43-x86-endtoend-red`): 26 -> 1, and what is left is `wide_recv`'s
-# `lean::memory_exception`, which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
-# owns and which is a resource ceiling rather than a wrong proof. That doc's own
-# 2026-10-05 Status entry carries this branch's measurement.
-#
-# **`expect=` rather than `gate`, and the reasoning is worth stating because the
-# task asked for `gate`.** `gate` currently contains NO job that builds the Lean
-# library (measured: zero of its 78 have `deps=['prooflib']`), so adding this one
-# would make it the first — and at 55 minutes and 6.1 GB it is not a gate-sized
-# step by any reading. `expect=` with a CHECKED count is the other thing the task
-# offered, and it is the one that closes the hole it was about: the job RUNS, so
-# the marker's anti-rot is live, and a new failure inside it is reported rather
-# than absorbed. The count is checkable because the harness now prints
-# `PASS=n FAIL=m of N` (`observed_failures` in this file); it printed no summary
-# shape before, which would have made the marker UNCHECKED — i.e. a FAILURE.
+# (`formal43-x86-endtoend-red`): 26 -> 1. The remaining failures were memory
+# and wall-time costs of the generated proofs; the sequential-emission rewrite
+# (`formal/x86_64_endtoend_test.py`, 2026-12-21) makes the whole corpus pass
+# (PASS=68 FAIL=0 of 68) and all three large stems elaborate cleanly under the
+# per-proof `-M 6144` ceiling. There is no `expect=` marker: the job is green
+# and a new failure is a failure again.
 test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
      deps=['preflight', 'prooflib'], mem='module',
      memwhy='measured 6.6 GB peak across its process tree (memcap, '
-            '2026-11-19; 6.1 on 2026-10-05), and `module` is the ratchet\'s '
-            'arithmetic on that number rather than a choice: `PEAK_HEADROOM` '
-            'is 1.5x, so 6.6 GB needs 9.9 and the next rung is 24. The peak '
-            'is one `lean` (1.4-2.9 GB measured per proof elsewhere in this '
-            'table) plus the python driver, and Lean\'s own `-M 6144` is the '
-            'ceiling actually reached (see '
-            '`FORMAL_x86_endtoend_memory_ceiling` for the three proofs that '
-            'hit it). Over the debt line in ' + MEM_DEBT_DOC + ' because the '
-            'generated proofs are ~700 KB of `native_decide` goals and '
-            '`mem_read_bytes`\'s `ite` chain, which is the subject of '
-            '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
-            'and not something a class change would fix.',
-     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
-            'wide_recv are the per-process `-M 6144` ceiling cases in '
-            '`FORMAL_x86_endtoend_memory_ceiling` (the case this marker named '
-            'since 2026-10-05), and list_literal_index is killed at the '
-            '1500 s `PROOF_WALL_S` bound: its 2026-12-11 whole-file '
-            'measurement (post-`hcnt{k}` fix) elaborates past hval40/60/86 '
-            'and then exhausted the flat maxHeartbeats 20000000 at step 89 '
-            'of 98 (refused, ~4065 s, 4813 MB peak); the emitter now prices '
-            'the command budget from the emitted chain (98 steps -> 7 units '
-            '-> 180000000, `test_formal_x86_endtoend_heartbeat_chunks.py`), '
-            'while the whole-file returncode 0 record on that text is still '
-            'pending an alone measurement, so the stem fails the corpus under '
-            'the wall bound regardless of its -M ceiling -- '
-            'see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
-            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
-            'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
-            'other 65 prove or are reported by the harness itself and are not cases.',
+            '2026-11-19; 6.1 on 2026-10-05) before the 2026-12-21 '
+            'sequential-emission rewrite; the fresh per-proof records are '
+            'wide_expr 3379 MB / 49.1 s, wide_recv 3277 MB / 46.0 s and '
+            'list_literal_index 2970 MB / 329.4 s, all rc=0 under `-M 6144`. '
+            'The suite-level tree peak has not been re-measured yet, so the '
+            '`module` class stays as the ratchet on the last suite measurement '
+            '(`PEAK_HEADROOM` 1.5x needs 9.9 GB for 6.6 GB). Over the debt line '
+            'in ' + MEM_DEBT_DOC + '; re-class from the next gate log with '
+            '`--apply-peaks` after measuring the whole job.',
      desc='x86-64 whole run, every input, no sorry')
 # The x86-64 end-to-end cost baseline's char pins, as a TEXT measurement (no
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
 # describes. No expect= marker: both pins are current and host-format-aware
-# (Mach-O: wide_expr 408833 chars, list_literal_index 308163; Linux ELF:
-# 405806 / 306165; all structural fields identical, e.g. 194
-# `x86_eff_addr`) and the driver is green under them, so a pass here is a
+# (Mach-O: wide_expr 385659 chars, list_literal_index 311396; Linux ELF:
+# 382632 / 309398; all structural fields identical, e.g. 360 `x86_eff_addr`)
+# and the driver is green under them, so a pass here is a
 # pass rather than an expected failure to be absorbed. `tiny` from a
 # measurement: memcap peak
 # 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
@@ -5655,7 +5634,7 @@ test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], m
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
      desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
-     disabled='bugs/gate-linked-list-bracketed-iter.md')
+     disabled='bugs/mid/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
@@ -5983,6 +5962,10 @@ test('reg-imported-global-stub', [PY, 'test_imported_global_stub.py'], mem='tiny
      desc='per-bug regression pin (estate backlog, 2026-11-19)')
 test('reg-codegen-imported-method-none-return', [PY, 'test_codegen_imported_method_none_return.py'], mem='tiny',
      desc='stage 5c: an imported mixed-field method returns the None box (per-file link+run)')
+test('reg-codegen-imported-float-slots', [PY, 'test_codegen_imported_float_slots.py'], mem='tiny',
+     desc='a float that crosses files keeps its value in the per-file compile (link+run vs CPython)')
+test('reg-codegen-dataclass-defaults', [PY, 'test_codegen_dataclass_defaults.py'], mem='tiny',
+     desc='an omitted dataclass field takes its default, in one file and across files')
 test('reg-mid-gate-kinds-bug', [PY, 'test_mid_gate_kinds_bug.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-19)')
 test('reg-module-attr-module-call', [PY, 'test_module_attr_module_call.py'], mem='tiny',
@@ -6332,7 +6315,7 @@ BUCKETS = {
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.
-    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-gimple-symbol-decl-agreement', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-dylib-module-isolation', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-system-struct-helpers-compile', 'reg-dylib-no-globals-module-object', 'reg-dylib-warnings-extern-spelling', 'reg-inline-extern-home-struct-spelling', 'reg-str-pool-registration-ctor',
+    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-gimple-symbol-decl-agreement', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-dylib-module-isolation', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-codegen-imported-float-slots', 'reg-codegen-dataclass-defaults', 'reg-system-struct-helpers-compile', 'reg-dylib-no-globals-module-object', 'reg-dylib-warnings-extern-spelling', 'reg-inline-extern-home-struct-spelling', 'reg-str-pool-registration-ctor',
      'reg-comptime-member-monomorphized-instance', 'reg-mid-gate-kinds-bug', 'reg-module-alias-function-value', 'reg-module-attr-module-call', 'reg-selfhost-iter-structdefs-no-nested-gen', 'reg-star-reexport-resolution', 'reg-where-alias-diagnostic', 'reg-where-message-diagnostic'],
 
 

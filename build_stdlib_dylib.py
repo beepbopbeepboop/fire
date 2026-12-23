@@ -645,6 +645,15 @@ def _cpython_lib_roots() -> list:
     return roots
 
 
+def _is_library_member(path: str) -> bool:
+    """True when `path` ships in a library dylib as itself (a CPython `Lib` file, or the
+    tree's own replacement for one), so callers outside the build call it."""
+    if _is_cpython_lib_file(path):
+        return True
+    _members = os.path.realpath(os.path.join(HERE, 'runtime', 'dylib_members'))
+    return os.path.realpath(path).startswith(_members + os.sep)
+
+
 def _cpython_lib_module_path(name: str):
     """The host CPython library file providing bare module `name`
     (`<Lib>/argparse.py`), or None. See `_cpython_lib_roots` for the anchors."""
@@ -846,7 +855,12 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
             _stmts = Parser(py_tokenize(src)).parse_module()
+            # What the build's pre-pass proved of this file, as its importers read it too.
+            import mojo.middle.cross_module as _xm_types
+            _xm_types.type_module(_stmts, path)
             if path.endswith('.py'):
+                import ast_rewriter as _ast_rewriter
+                _ast_rewriter._record_dataclass_noninit(_stmts)
                 # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
                 # stack-switch lowering turns each eligible generator into plain C in THIS
                 # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
@@ -2264,14 +2278,14 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     _xsrc = open(_xpath).read()
                 except Exception:
                     continue
-                _xm_build.scan_module_calls(_xsrc, _module_name_for(_xpath))
                 _xsrcs.append((_xpath, _xsrc))
             # The importer half: a job never sees another module's compile,
             # so the parent publishes the one fact the text scan cannot
             # re-derive — a method whose return arm is a REFS-ONLY field
             # ('refs'), which is what makes the importer spell the bare 0 as
-            # None. The C ret/params stay the importer's own text scan.
-            _xm_build.publish_source_ret_classes(_xsrcs)
+            # None. Then the number slots: the C type of a float that more
+            # than one file touches (`cross_module.publish_number_slots`).
+            _xm_build.publish_sources(_xsrcs, _module_name_for, _is_library_member)
             cross_snapshot = _xm_build.snapshot()
         except Exception:
             cross_snapshot = None
