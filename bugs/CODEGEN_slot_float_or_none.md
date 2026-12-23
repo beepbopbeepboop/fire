@@ -40,6 +40,8 @@ They keep their old C type, so they print the old wrong answer:
 - an attribute only ever set from outside its class: cut to an int;
 - a method overridden with an int return in one class and a float in another, called on a value
   of either class;
+- a field that holds a float and then a bool: `self.n = 0.5` in `__init__`, then `c.n = True` and
+  `c.n = 3` outside print `1.0` and `3.0` (CPython: `True` and `3`);
 - a parameter that takes a bool, an int and a float: the bool and int print right, the float is cut.
 
 Next step: `ExactProgram.open_callee` / `scan_modules` name why each is open. Operator methods are
