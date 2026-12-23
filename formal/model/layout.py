@@ -3604,7 +3604,12 @@ EXTERN_RETURN_DOUBLE = "double"
 #: `double pow(double, double)`. Every parameter and the result is a `double`,
 #: which both ABIs pass in the floating-point registers in order. They are in
 #: the C library on macOS and in a library of their own (`elf.LIBM`) on Linux.
-C_DOUBLE_FUNCTIONS = {"pow": 2}
+C_DOUBLE_FUNCTIONS = {
+    **{name: 1 for name in (
+        "sqrt", "cbrt", "exp", "expm1", "log", "log2", "log10", "log1p",
+        "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
+        "asinh", "acosh", "atanh")},
+    "pow": 2, "fmod": 2, "atan2": 2, "copysign": 2}
 
 
 def double_call_refusal(symbol, kinds) -> str:
