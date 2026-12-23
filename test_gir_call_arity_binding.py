@@ -43,12 +43,6 @@ K = ('class K:\n'
      '    def __init__(self, a, **kw):\n'
      '        print(a, len(kw))\n\n')
 F = 'def f(a, b):\n    print(a, b)\n\n'
-V = ('class V:\n'
-     '    def __init__(self, *args):\n'
-     '        print(len(args))\n\n')
-W = ('class W:\n'
-     '    def __init__(self, *args):\n'
-     '        print(args)\n\n')
 
 
 def prog(defs, body):
@@ -98,20 +92,6 @@ PROGRAMS = {
     # Valid keyword spellings of a method must still bind by name.
     'method_keyword_binds': prog(A, ['o = A()', 'o.m(b=2, a=1)']),
     'method_keyword_with_default': prog(A, ['o = A()', 'o.n(1, b=5)']),
-    # `*args` constructor: every trailing positional must reach the pack, not
-    # just the first (compiled printed `1` for `V(1, 2, 3)`).
-    'ctor_varargs_all_positionals': prog(V, ['V(1, 2, 3)']),
-    'ctor_varargs_one_positional': prog(V, ['V(7)']),
-    'ctor_varargs_no_positional': prog(V, ['V()']),
-    # The pack's ELEMENT VALUES, not just its count: the ctor packer kept its
-    # own hand-rolled element boxing, so str/bool elements went in through the
-    # int accessor — `W("a", "b")` printed the pointers' decimal addresses and
-    # `W(True)` printed `1` where CPython prints `('a', 'b')` / `(True,)`.
-    # (The free-function packer has been right about these since
-    # `_append_vararg_element`; the mixed case pins both together.)
-    'ctor_varargs_str_elements': prog(W, ['W("a", "b")']),
-    'ctor_varargs_bool_literal': prog(W, ['W(True)']),
-    'ctor_varargs_mixed_elements': prog(W, ['W("a", 1, None, True, 2.5)']),
 }
 
 

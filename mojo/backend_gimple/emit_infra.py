@@ -307,14 +307,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._fresh_vals = set()
     gen._fresh_str_tmps = set()
     gen._func_global_reads = set()
-    # The float-boxing record is keyed by temp NAME too, so it restarts with
-    # the counter for the same reason (`_literal_arg_nodes` above): a name an
-    # earlier function's `_box_float_call_args` recorded is the SAME SPELLING
-    # as an unrelated temp this function allocates. Within a function the
-    # pairing itself keeps it current (the float boxer clears at its head, the
-    # param boxer consumes at its own), but the per-function reset is the
-    # guarantee that no cross-function entry can ever be read as this one's.
-    gen._float_boxed_call_vals = set()
     # The word facts are the same shape of per-function table and were the
     # bug the list above documents: `temp_counter` restarts at 0 for every
     # function, so a temp name an earlier function recorded as "this
@@ -6617,20 +6609,6 @@ def mixed_scalar_locals(gen) -> set:
     for _n, _ks in kinds.items():
         if len(_ks) > 1 and _n not in annotated:
             mixed.add(_n)
-    _nb_key = ''
-    if gen._number_locals and gen._current_func_node is not None and gen._current_filename:
-        _nb_key = os.path.abspath(_as_str(gen._current_filename)) + ':' + str(gen._current_func_node.line)
-    if _nb_key in gen._number_locals:
-        # The closure's exact solve saw both kinds (`y = x` for an int parameter `x`, then
-        # `y = 0.5`). A name that is only ever added to keeps its C double: a box for each
-        # step of `t += x` would be a new allocation each time.
-        _stepped: dict = {}
-        for _bn in gimple_exprtypes._walk_ast(body):
-            if isinstance(_bn, gimple_ctypes.AugAssignStmt) and isinstance(_bn.target, gimple_ctypes.IdentExpr):
-                _stepped[_as_str(_bn.target.name)] = 1
-        for _nl in gen._number_locals[_nb_key]:
-            if _as_str(_nl) not in _stepped and _as_str(_nl) not in annotated:
-                mixed.add(_as_str(_nl))
     # A MODULE-LEVEL name is a struct FIELD, not a local: it has its own
     # declared C type and its own reader, neither of which knows the box. The
     # mixed-local rule is the local twin of the parameter rule and stops at
@@ -8286,29 +8264,6 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
                                                   defs, pnames)
 
 
-def number_global_store(gen, name, gtype: str, vtype: str, v: str) -> tuple:
-    """`(ctype, value)` to store into the module variable `name`: a float's box when the
-    variable is box-holding (`_box_global_names`)."""
-    if (gimple_ctypes.TypeLattice.is_double(vtype) and gimple_ctypes.TypeLattice.is_word(gtype)
-            and _as_str(name) in gen._box_global_names):
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
-                                         [('double', gen._ensure_local('double', v))])
-    return vtype, v
-
-
-def number_field_store(gen, struct_name, member, vtype: str, v: str, node=None) -> tuple:
-    """`(ctype, value)` to store into `<struct_name>.<member>`: the box of a float or of None
-    when the field holds an int at one time and a float at another, else the value as it is."""
-    if node is not None and is_none_literal_node(node) \
-            and mixed_field_read(gen, struct_name, member):
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_none', [])
-    if (gimple_ctypes.TypeLattice.is_float(vtype) or gimple_ctypes.TypeLattice.is_double(vtype)) \
-            and _gfs.number_field(gen, _as_str(struct_name), _as_str(member)):
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
-                                         [('double', gen._ensure_local('double', v))])
-    return vtype, v
-
-
 def mixed_field_read(gen, struct_name, member) -> bool:
     """True iff `<struct_name>.<member>` is a MIXED field of a struct defined
     in THIS module (`mixed_field_names`): its slot holds a scalar beside
@@ -8323,8 +8278,6 @@ def mixed_field_read(gen, struct_name, member) -> bool:
     # A dataclass field whose default is None: decided by the class source, so an importer
     # reads it as its definer does.
     if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(member)) == 'box':
-        return True
-    if _gfs.number_field(gen, _as_str(struct_name), _as_str(member)):
         return True
     own: set = _as_set(getattr(gen, '_pv_own_structs', None) or set())
     if len(own) == 0 or _as_str(struct_name) not in own:
@@ -14266,8 +14219,7 @@ def _is_float_param_arith(gen, node) -> bool:
     return False
 
 
-def _box_float_call_args(gen, callee: str, arg_pairs: list,
-                         pnames: list = None) -> list:
+def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
     """Box each `double` argument bound for a float-possible parameter of
     `callee` (`_int64_may_hold_float`), so the int64_t slot receives a box
     rather than the float's bits truncated to the integer they happen to name
@@ -14276,47 +14228,19 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     `arg_pairs` is POSITIONAL and already padded to the callee's arity, so
     position `i` is parameter `_func_param_names[callee][i]`. Every other pair
     passes through unchanged, and a callee with no such slot returns the list
-    as it came in.
-
-    `pnames` overrides the name lookup for a callee with NO
-    `_func_param_names` row -- a lifted closure, whose nested `def` is in no
-    function table (`emit_calls._box_lifted_closure_call_args` passes
-    `_closure_param_names(ci)`); the same override `_box_param_call_args`
-    takes for the same reason.
-
-    Every temp this pass builds is recorded in `gen._float_boxed_call_vals`:
-    the param boxer runs right after this one at every entry point (the
-    pairing is FLOAT FIRST), and a may-hold-float slot that a bool/None
-    literal ALSO tagged would otherwise have its box re-boxed by
-    `_box_param_call_args` -- `box_word_value`'s never-re-box guard reads a
-    word fact the `_rt_call` temp carries neither of, and its int-word arm
-    emits `mojo_box_int` of a 'd' box, which answers the truncated integer
-    (the top-level `g(1.5); g(True)` printing `1`; the closure path dodged
-    it by yielding the may-hold-float row to the tagged evidence, the free-
-    function and generator-start paths pair the boxers unconditionally).
-    The record is cleared at the head of EVERY call, so it only ever holds
-    the call being lowered."""
-    _fb = getattr(gen, '_float_boxed_call_vals', None)
-    if _fb is None:
-        _fb = set()
-        gen._float_boxed_call_vals = _fb
-    else:
-        _fb.clear()
+    as it came in."""
     _all_names = _as_dict(gen._int64_may_hold_float)
     if _as_str(callee) not in _all_names:
         return arg_pairs
     _names = _as_set(_all_names[_as_str(callee)])
     if not _names:
         return arg_pairs
-    _pnames = (pnames if pnames is not None
-               else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
+    _pnames = getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or []
     out = []
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
         if _pn is not None and _pn in _names and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
-            _bv = gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])
-            _fb.add(_bv)
-            out.append(('int64_t', _bv))
+            out.append(('int64_t', gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])))
         else:
             out.append((_at, _av))
     return out
@@ -14419,9 +14343,9 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
     return 0
 
 
-def _preserve_tagged_arg_vals(gen, arg_pairs: list, into: set = None) -> None:
+def _preserve_tagged_arg_vals(gen, arg_pairs: list) -> None:
     """Record every already-tagged word among `arg_pairs` in
-    `gen._tagged_call_arg_vals` (or `into`), so `_emit_call` keeps its box.
+    `gen._tagged_call_arg_vals`, so `_emit_call` keeps its box.
 
     A spread expansion (the vararg binder /
     `_expand_sole_spread_into_fixed_slots`) puts tagged words in slots
@@ -14432,7 +14356,7 @@ def _preserve_tagged_arg_vals(gen, arg_pairs: list, into: set = None) -> None:
     for _ap in arg_pairs:
         _av = _as_str(_ap[1])
         if gen._word_is_tagged(_av):
-            (gen._tagged_call_arg_vals if into is None else into).add(_av)
+            gen._tagged_call_arg_vals.add(_av)
 
 
 def _box_param_call_args(gen, callee: str, arg_pairs: list,
@@ -14461,25 +14385,6 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     computes them from the ORIGINAL `FunctionDef` and passes them here
     (`emit_calls._box_generator_start_args`)."""
     gen._tagged_call_arg_vals = set()
-    # CONSUME the float boxer's record (see `_box_float_call_args`): snapshot
-    # into a local and clear the gen set, so this call's never-re-box skip
-    # reads exactly its own floats, and a later param-boxer-only site (a
-    # method or ctor call pairs no float boxer) can never match a stale
-    # name -- `temp_counter` restarts at 0 in every function, so temp names
-    # repeat across functions (`_reset_func` resets the set too; this is the
-    # per-pairing half of the same guarantee).
-    _fb = getattr(gen, '_float_boxed_call_vals', None)
-    _float_boxed: set = set(_fb) if _fb else set()
-    if _fb is not None:
-        _fb.clear()
-    # The tags this call's arguments keep, collected LOCALLY and merged into
-    # `gen._tagged_call_arg_vals` only once every argument is boxed. Boxing an
-    # argument can emit a runtime call (`mojo_box_from_bool` for a `False`
-    # literal), and `_emit_call` consumes and RESETS that shared set at its
-    # start: a tag recorded for an earlier argument was dropped, so the earlier
-    # argument's box was unboxed at the call (`g(x, False)` forwarding a tagged
-    # `x` printed `1`).
-    _kept_tags: set = set()
     # The pointer-view identity helpers (`_as_str(e: object) -> str` & co.) exist to put a
     # STATIC type on a value without changing it. Their `e` parameter reads as box-holding
     # (the body returns it as `str` against an `object` annotation), so a call with an
@@ -14625,7 +14530,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # pointer is nonzero, so it read back True; params/30's
             # `verbose=False` under `**{"x": 1}`).
             if gen._word_is_tagged(_av):
-                _kept_tags.add(_as_str(_av))
+                gen._tagged_call_arg_vals.add(_as_str(_av))
                 out.append((_at, _av))
                 continue
             if _has_pdef:
@@ -14645,7 +14550,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                     _bv, _bt = box_word_value(gen, _pdef, _at, _av,
                                               kind_word=(_pn in _kind_names))
                 out.append((_bt, _bv))
-                _kept_tags.add(_as_str(_bv))
+                gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
             # A spread expansion (the vararg binder /
             # `_expand_sole_spread_into_fixed_slots`) already PUT a tagged
@@ -14653,21 +14558,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # boxes it, but the word already is the box the callee reads,
             # so record it or `_emit_call` unboxes it back to the bare
             # word (`g(*[False])` against a tagged `a` printed 0).
-            _preserve_tagged_arg_vals(gen, [(_at, _av)], _kept_tags)
+            _preserve_tagged_arg_vals(gen, [(_at, _av)])
             out.append((_at, _av))
-            continue
-        # A word `_box_float_call_args` ALREADY boxed for this same call (a
-        # may-hold-float slot a bool/None literal ALSO tagged -- every entry
-        # point pairs the two boxers FLOAT FIRST): it IS the box the callee
-        # reads, and `box_word_value` below would re-box it -- the temp
-        # carries no word fact the never-re-box guard reads, so the int-word
-        # arm emits `mojo_box_int` of a 'd' box, which answers the truncated
-        # integer (`g(1.5); g(True)` printed `1`). Keep the pair and record
-        # it so `_emit_call` keeps the box and binds it for the `int64_t`
-        # slot the definition declares.
-        if _av in _float_boxed:
-            out.append((_at, _av))
-            _kept_tags.add(_av)
             continue
         # The kind-'v' spelling is only for a value that IS an integer: a
         # literal, or a word this compile recorded as one. Boxing an arbitrary
@@ -14681,8 +14573,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             or gen._word_is_int_word(_av))
         _bv, _bt = box_word_value(gen, _node, _at, _av, kind_word=_kind_p)
         out.append((_bt, _bv))
-        _kept_tags.add(_as_str(_bv))
-    gen._tagged_call_arg_vals.update(_kept_tags)
+        gen._tagged_call_arg_vals.add(_as_str(_bv))
     return out
 
 
@@ -15129,22 +15020,27 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # `part_nodes` stays index-aligned with `parts` for the static-type
     # and node-shape checks below: the element node for a literal
     # element, the spread node itself for a tuple-slot element.
-    # One argument at a time, so each pair's source is known exactly: two
-    # tuple spreads in a row (`print(*t, *u, x)`) are not told apart by the
-    # kinds alone.
-    _pairs_p: list = []
-    _kinds_p: list = []
+    _lcap_p = ggc.lower_call_arg_pairs(gen, args)
+    _pairs_p = _lcap_p[0]
+    _kinds_p = _lcap_p[1]
     part_nodes = []
+    _pn_i = 0
     for _a in args:
-        _lcap_p = ggc.lower_call_arg_pairs(gen, [_a])
         _els_p = None
-        if (isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*'
-                and isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr))):
-            _els_p = _a.operand.elements
-        for _pn_i in range(len(_lcap_p[0])):
-            _pairs_p.append(_lcap_p[0][_pn_i])
-            _kinds_p.append(_lcap_p[1][_pn_i])
-            part_nodes.append(_a if _els_p is None else _els_p[_pn_i])
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
+            _els_p = getattr(_a.operand, 'elements', None)
+            if _els_p is not None and not isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                _els_p = None
+        if _els_p is not None:
+            for _el_p in _els_p:
+                part_nodes.append(_el_p)
+                _pn_i += 1
+        else:
+            part_nodes.append(_a)
+            _pn_i += 1
+            while _pn_i < len(_kinds_p) and _kinds_p[_pn_i] == 'elem':
+                part_nodes.append(_a)
+                _pn_i += 1
     parts = []
     for _ppi in range(len(_pairs_p)):
         _pa = _pairs_p[_ppi]
@@ -15197,10 +15093,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
     resolved_parts = []
     # A `*` spread that survived static splicing has a run-time length: its
     # elements are printed by `_emit_runtime_spread` in the argument loop, not
-    # by the per-argument arms. The pair's KIND says so, not its node: an
-    # element spliced out of a tuple of known length keeps the spread as its
-    # node, and `t = (1, 2, 3); print(*t)` iterated the int 1.
-    _rt_spread_idx = [_i for _i, _k in enumerate(_kinds_p) if _k == 'star']
+    # by the per-argument arms. Index-aligned with `parts` (one entry per
+    # part node), so the same index names the spread in both loops.
+    _rt_spread_idx = [
+        _i for _i, _n in enumerate(part_nodes)
+        if isinstance(_n, gimple_ctypes.UnaryOp) and _as_str(_n.op) == '*']
     # `(word, boxed text)` pairs whose release is owed once the WHOLE print
     # has been emitted, because the argument loop below no longer prints the
     # discriminator's answer as it goes (see the `_is_may_hold_str_param`

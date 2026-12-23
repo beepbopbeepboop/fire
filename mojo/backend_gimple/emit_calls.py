@@ -52,7 +52,6 @@ import mojo.middle.loops_shared as _gls
 import mojo.middle.iter_factory as iter_factory
 import gimple_codegen
 import mojo.backend_gimple.emit_exprs as gex
-import mojo.middle.cross_module as _cross_module
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.backend_gimple.emit_calls as ggc
@@ -8865,13 +8864,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'pow' and len(node.args) == 2
             and _pow_exp_ok and _pow_exp_const >= 0):
         _pb, _pv = gen.lower_expr(node.args[0])
-        if gex._word_may_be_float(gen, _pb, _pv):
-            _pe = gen.lower_expr(node.args[1])
-            _pw = gen._call_expr('int64_t', 'mojo_pow_word',
-                                 [('int64_t', _pv), ('int64_t', gen._to_int64(_pe[0], _pe[1]))])
-            gen._word_mark_boxed(_pw)
-            gen._word_mark_tagged(_pw)
-            return 'int64_t', _pw
         if gimple_ctypes.TypeLattice.is_int_word(_pb):
             _pe = gen.lower_expr(node.args[1])
             return 'int64_t', gen._call_expr(
@@ -11189,13 +11181,6 @@ def _lower_predicate_filter(gen, node: gimple_ctypes.CallExpr, keep: str,
     return 'MojoList *', res
 
 
-def _is_number_member_key(gen, key_expr) -> bool:
-    """Is `key_expr` a lambda that returns a number field of some class of this compile?"""
-    if not isinstance(key_expr, gimple_ctypes.LambdaExpr) or not isinstance(key_expr.body, gimple_ctypes.MemberExpr):
-        return False
-    return _cross_module.number_member(gen._closure_number_slots, key_expr.body.member)
-
-
 def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     """The key LIST for a `key=` ordering, shared by `sorted(x, key=f)`
     and `l.sort(key=f)`.
@@ -11369,12 +11354,8 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         gen._void_call('mojo_list_append_list_key', [('MojoList *', keys), ('MojoList *', _kcont)])
         _key_kind = "'l'"
     else:
-        if _is_number_member_key(gen, key_expr):
-            # `key=lambda i: i.k` over a field that holds ints and floats: each key's own kind
-            gen._void_call('mojo_list_append_word', [('MojoList *', keys), ('int64_t', kret_v)])
-        else:
-            kret = gen._to_int64(kret_t, kret_v)
-            gen._void_call('mojo_list_append_int', [('MojoList *', keys), ('int64_t', kret)])
+        kret = gen._to_int64(kret_t, kret_v)
+        gen._void_call('mojo_list_append_int', [('MojoList *', keys), ('int64_t', kret)])
     gen._loop_tail(kidx, bb_cond, '', bb_after, False)
     if _key_kind:
         gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
@@ -14005,21 +13986,6 @@ def _box_lifted_closure_call_args(gen, ci, node: gimple_ctypes.CallExpr,
     call-site-grounded `double` slot keeps its type instead of receiving a
     box's pointer bits.
 
-    The FLOAT half of the same call-site evidence runs here too, in the
-    order every other entry point pairs them (`_lower_named_call`,
-    `_box_generator_start_args`): `_box_float_call_args` first -- a parameter
-    whose call sites passed a `double` beside an integer is the may-hold-
-    float word (`module_gen._gmi_closure_call_site_param_evidence` registers
-    the lifted name's row where it finds that conflict), so a `double`
-    argument is boxed into the word here. It was the one boxing pass the
-    closure paths never reached: `g(1.5); g(2)` on a nested `def g(a):
-    print(a)` grounded `double` from `1.5` alone and printed the int call as
-    `2.0`; with the grounding declined the slot is the word and the float
-    argument arrives as this box. The lifted name has no `_func_param_names`
-    row (a nested def is in no function table), so the parameter names come
-    from `_closure_param_names(ci)` -- the same list `_box_param_call_args`
-    is given below.
-
     Both closure-call paths use it (`_lower_closure_call`, the direct call,
     and `_lower_outer_closure_call`, the sibling call) -- the same pairing
     `_bind_closure_kwargs` documents, so the two cannot drift."""
@@ -14038,13 +14004,10 @@ def _box_lifted_closure_call_args(gen, ci, node: gimple_ctypes.CallExpr,
         (getattr(gen, 'func_param_types', None) or {}).get(lifted) or [])
     if ci.env_struct and _slot_types:
         _slot_types = _slot_types[1:]
-    _fpnames = _closure_param_names(ci)
-    arg_pairs = ginf._box_float_call_args(gen, lifted, arg_pairs,
-                                          pnames=_fpnames)
     return ginf._box_param_call_args(gen, lifted, arg_pairs,
                                      getattr(node, 'args', None),
                                      getattr(node, 'kwargs', None),
-                                     pnames=_fpnames,
+                                     pnames=_closure_param_names(ci),
                                      boxed_names=_bnames,
                                      boxed_defaults=_bdefs,
                                      slot_ctypes=_slot_types)
@@ -14947,16 +14910,6 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         else:
             param_ctypes.append('int64_t')
     gen.func_param_types[lifted_name] = param_ctypes
-    # Every parameter an untyped int64 word (no annotation, no usage-inferred
-    # double/str/container). A call through the value then has to box a double
-    # argument rather than pass its bits in an FP register; the call sites read
-    # this stamp via `_lam_word_params`. Explicit loop: a generator expression
-    # is not a safe construct on the self-hosted path.
-    _word_params = True
-    for _wc in param_ctypes:
-        if _as_str(_wc) != 'int64_t':
-            _word_params = False
-    node._word_params = _word_params
 
     # Generate the lifted function body and queue for emission.
     #
@@ -15089,27 +15042,6 @@ def _lower_LambdaExpr(gen, node) -> tuple:
 
     gen._lambda_parts.append(body_code)
     gen._lambda_parts.append('')
-
-    # A word-parameter lambda's VALUE is the bare `_funcptr_<lifted>` static
-    # (the `not _env_struct` arm below), and a call site whose callee is a
-    # PARAMETER cannot know its parameter classes at compile time — so the
-    # record travels with the VALUE: this constructor registers the address
-    # with the runtime (`mojo_fnval_word_params_register`), and `mojo_dyn_call`
-    # boxes a packed double for a registered callee instead of refusing it —
-    # the same convention a call site that CAN name the lambda applies via
-    # `_lam_word_params` / `mojo_args_box_double_slots`. Raw C beside the
-    # lifted body (the same shape as module_gen's `_mojo_reg_alloc_<sn>`):
-    # `_elaborated_externs` — which carries this function's forward
-    # declaration — is emitted ahead of every func_part, so the name is
-    # declared here. A capturing lambda's value is a bound method whose
-    # signature leads with the env, not this address, so it gets no record
-    # (and a variadic lambda's value is a MojoVarargFn, and its `MojoList *`
-    # parameter already made `_word_params` False).
-    if _word_params and not _env_struct:
-        gen._lambda_parts.append(f"__attribute__((constructor)) static void {lifted_name}_wordparams_reg (void) {{")
-        gen._lambda_parts.append(f"    mojo_fnval_word_params_register((void *)(intptr_t){lifted_name});")
-        gen._lambda_parts.append("}")
-        gen._lambda_parts.append('')
 
     # Forward declaration so the preamble's static pointer initialiser can
     # reference the function before its definition appears in the output.
@@ -15628,28 +15560,6 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         arg_pairs.append(('int64_t', _dv))
 
 
-def _called_lambda_node(gen, node):
-    """The LambdaExpr a call goes to, when the callee is one: the lambda
-    written in place, or a name the enclosing body binds to one
-    (`_gld.lambda_bound_to`). None for any other callee, whose parameter
-    classes this compile does not know."""
-    if isinstance(node.func, gimple_ctypes.LambdaExpr):
-        return node.func
-    if isinstance(node.func, gimple_ctypes.IdentExpr):
-        try:
-            return _gld.lambda_bound_to(gen, _as_str(node.func.name))
-        except Exception:
-            return None
-    return None
-
-
-def _lam_word_params(lam_node) -> bool:
-    """Does this lambda take every parameter as an untyped int64 word? Stamped
-    by `_lower_LambdaExpr` as `_word_params`; such a callee receives a double
-    as a double box (see `mojo_args_box_double_slots`), not as FP bits."""
-    return lam_node is not None and bool(getattr(lam_node, '_word_params', False))
-
-
 def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.CallExpr,
                              ret_type: str = 'int64_t') -> tuple[str, str]:
     """A call through a function VALUE whose argument list has a `*x` / `**x`
@@ -15698,11 +15608,6 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     _k = gen._pack_kwargs_dict(_kw_pairs)
     for _w in _kw_spreads:
         gen._rt_void('mojo_kwargs_merge_word', [f"{_k}", f"{_w}"])
-    # A callee whose parameters are all untyped words takes each double as a
-    # double box (its arithmetic answers over boxes); the runtime rewrites the
-    # packed doubles before dispatch. Any other callee keeps the refusal below.
-    if _lam_word_params(_called_lambda_node(gen, node)):
-        gen._rt_void('mojo_args_box_double_slots', [f"{_a}", f"{_k}"])
     if gimple_ctypes.TypeLattice.is_word(ret_type):
         ret_type = gen._callable_ret_types.get(fp_raw, ret_type)
     _fn = gen._cast('int64_t', f"{fp_void}")
@@ -15766,7 +15671,14 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # Which of THIS callee's parameters only ever ask the value's KIND
     # (`isinstance(x, T)` / `type(x)`) — stamped by `_lower_LambdaExpr`, and
     # resolvable here for a lambda the enclosing body binds to a local.
-    _lam_node = _called_lambda_node(gen, node)
+    _lam_node = None
+    if isinstance(node.func, gimple_ctypes.LambdaExpr):
+        _lam_node = node.func
+    elif isinstance(node.func, gimple_ctypes.IdentExpr):
+        try:
+            _lam_node = _gld.lambda_bound_to(gen, _as_str(node.func.name))
+        except Exception:
+            _lam_node = None
     _kt_names = (set(getattr(_lam_node, '_kind_tested_params', ()) or ())
                  if _lam_node is not None else set())
     _kt_slots: set = set()
@@ -15792,30 +15704,11 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # integer part) and the callee reads FP registers the GP-register call
     # never wrote — measured on std.builtin.sort's comparator for
     # `List[Scalar[DType.float32]]`, where every comparison answered from
-    # garbage. When EVERY argument is `float` and the result is not itself a
-    # double, the typed `mojo_fnptr_call_fN` twin carries the values as-is.
-    #
-    # The `double`-argument twin (`_DN`) is GONE, and the reason the float32
-    # comparator needs the f family is the reason it must not come back: a
-    # function VALUE whose C signature keeps a `double` is now redirected to
-    # a word entry (`module_gen._float_value_word_entry` — the wrapper takes
-    # and returns int64_t words, a float riding as its box), so the
-    # per-argument loop's boxed double is exactly what the value wants, and
-    # the FP-register twin would hand the wrapper's integer parameter an xmm
-    # register while reading its int64_t return from rax (`apply(half, 3.0)`
-    # printed the garbage a `double`-in-xmm0 return left in rax — the
-    # float-function-called-through-a-value bug). The f family
-    # stays: a NARROW-float signature (`float`/`__fp16`/`__bf16` — a Mojo
-    # Float32 monomorph, the comparator's shape) is never redirected (a word
-    # wrapper's integer parameters cannot serve FP-register arguments), so
-    # those callees keep the raw signature and the typed twin.
+    # garbage. When EVERY argument is `float` (or every one `double`) and
+    # the result is not itself a double (the `_d` family owns that), the
+    # typed `mojo_fnptr_call_fN`/`_DN` twins carry the values as-is.
     _fnptr_family = None
-    # A callee whose every parameter is an untyped word (`_word_params`) takes
-    # a double as a double BOX, never as FP-register bits: the typed twins
-    # below would pass the bits to an integer parameter (`f(1.5, 2.5)` printed
-    # 0). The per-argument loop boxes a double, so it is the route for it.
     if (1 <= n <= 4 and not _kt_slots and not _kind_fwd
-            and not _lam_word_params(_lam_node)
             and not (getattr(node, 'kwargs', None) or [])):
         _ret_probe = ret_type
         if gimple_ctypes.TypeLattice.is_word(_ret_probe):
@@ -15824,6 +15717,8 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             _arg_cts = [_as_str(_ap[0]) for _ap in arg_pairs]
             if all(gimple_ctypes.TypeLattice.is_c_float(_ct) for _ct in _arg_cts):
                 _fnptr_family = 'f'
+            elif all(gimple_ctypes.TypeLattice.is_double(_ct) for _ct in _arg_cts):
+                _fnptr_family = 'D'
     widened = []
     if _fnptr_family is not None:
         widened = [_as_str(_ap[1]) for _ap in arg_pairs]
@@ -15934,18 +15829,27 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         # (the marked refs-none convention), not a bare int 0.
         gen._rt_void(helper, call_args)
         return gmp._mutator_none_value(gen)
-    # A `double`-returning callee has NO dedicated twin here any more. This
-    # branch used to emit `mojo_fnptr_call_dN` (the value comes back in an
-    # SSE register the `int64_t` return does not read — before that twin
-    # existed, `d = lambda: 1.5; print(d())` printed 2.1393696074e-314).
-    # The twin is gone because the callee's VALUE is now a word entry:
-    # `module_gen._float_value_word_entry` redirects `_funcptr_<sym>` to a
-    # wrapper that boxes the `double` return into the word, so the `int64_t`
-    # helper reads the answer in the general-purpose register — and the old
-    # `_d` twin's word ARGUMENTS were only half right (its return side read
-    # the raw signature's xmm0, which the wrapper's int64_t return never
-    # writes). The result is a 'd' box: marked may-be-box below so every
-    # consumer (compare, float arithmetic, print) dispatches on the box.
+    if gimple_ctypes.TypeLattice.is_double(ret_type):
+        # A `double`-returning callee cannot be called through the `int64_t`
+        # helper at all — the value comes back in an SSE register the `int64_t`
+        # return does not read, so what the caller got was whatever the ABI
+        # happened to leave in the general-purpose one (measured:
+        # `d = lambda: 1.5; print(d())` printed 2.1393696074e-314). This is the
+        # `double` twin of the helper family, not a reinterpretation of its
+        # result; a reinterpretation cannot work because the bits are not there
+        # to reinterpret.
+        #
+        # KNOWN GAP, stated rather than hidden: the runtime defines
+        # `mojo_fnptr_call_d0..d4` and no `_d` twin of the `_kw_` family, so a
+        # call that both passes KEYWORDS and wants a double is emitted through
+        # the `_d` twin with its positional arguments only — the packed dict is
+        # not passed. Neither branch had a helper that could, and inventing one
+        # here is a runtime change rather than a merge decision; the alternative
+        # (narrowing the `int64_t` helper's result) is the silent wrong value
+        # this arm exists to stop.
+        t = gen._call_expr('double', f'mojo_fnptr_call_d{min(n, 4)}',
+                           [('void *', fp_void)] + [('int64_t', w) for w in widened[:4]])
+        return 'double', t
     raw_t = gen._rt_call('int64_t', helper, call_args)
     if gimple_ctypes.TypeLattice.is_bool(ret_type):
         # A callee this call site KNOWS returns a bool: `mojo_fpret` may have
@@ -15965,15 +15869,6 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             gen._word_mark_tagged(raw_t)
         else:
             gen._word_mark_dyn(raw_t)   # nothing says what the callee returns: a word of unknown kind
-    if gimple_ctypes.TypeLattice.is_double(ret_type):
-        # A `double`-returning callee's result is a 'd' box (the word-entry
-        # wrapper boxes it — see the comment above the call): marking it
-        # may-be-box makes the compare / float-arith / print consumers
-        # dispatch on the box instead of reading the box's address as a
-        # value. Boxed, NOT dyn: the kind is known (a double), and every
-        # reader that consults the mark asks `mojo_is_boxed` at run time —
-        # the same contract the bigint-param marks in `_reset_func` carry.
-        gen._word_mark_boxed(raw_t)
     # Calling a HIGHER-ORDER PARAMETER whose declared default is a compiled
     # generator of this compile (`def walk_tree(root, *, walk=_walk_tree)`
     # — Tools/c-analyzer/c_common/fsutil.py's whole idiom, and the shape
@@ -16016,16 +15911,6 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         return 'MojoGenerator *', _gen_t
     if gimple_ctypes.TypeLattice.is_int_word(ret_type):
         return ret_type, raw_t
-    if gimple_ctypes.TypeLattice.is_double(ret_type):
-        # A `double`-returning callee's VALUE is a word entry (the redirect
-        # in `_gmp_emit_funcptr_builtins`): the helper hands back the boxed
-        # word the wrapper's `mojo_box_from_double` produced, NOT a raw
-        # double in a register — narrowing it to `double` here would cast
-        # the box's ADDRESS (`print(fs[0](3.0))` printed the decimal of a
-        # heap pointer as a float — the float-function-called-through-a-
-        # value bug). Hand the word on as its own type; it is marked
-        # may-be-box above, so print/compare/arithmetic dispatch on the box.
-        return 'int64_t', raw_t
     # Narrow back to declared return type.
     t = gen._cast(ret_type, raw_t)
     return ret_type, t
@@ -17087,8 +16972,7 @@ def _mark_varargs_pack(gen, lst: str) -> None:
 
 def _mark_prepacked_varargs(gen, lst: str) -> None:
     """Record that the `*args` list `lst` is already the callee's COMPLETE
-    vararg tuple, built by `_bind_spread_vararg_call` or by `_lower_varargs_pack`
-    (the candidate builder's pack, handed to `_emit_call` by a constructor).
+    vararg tuple, built by `_bind_spread_vararg_call`.
 
     The binder's output is the callee's C argument list, not the call's
     argument list, so `_emit_call`'s trailing-`'...'` packer cannot tell its
@@ -18850,11 +18734,6 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
     at, av = arg_pairs[0]
-    if gex._word_may_be_float(gen, at, av):
-        _aw = gen._call_expr('int64_t', 'mojo_abs_word', [('int64_t', av)])
-        gen._word_mark_boxed(_aw)
-        gen._word_mark_tagged(_aw)
-        return 'int64_t', _aw
     # EVERY integer ctype, not just int64_t/long long. A narrower one
     # ('int' from a bool-typed comparison, 'int32_t' from an explicit
     # annotation) used to fall through to the real libc `abs`, whose
@@ -20783,10 +20662,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # `round()` would give 3 and -3.
     if fname_raw == 'round' and len(node.args) == 1:
         (xt, xv), = arg_pairs
-        if gex._word_may_be_float(gen, xt, xv):
-            _rw = gen._call_expr('int64_t', 'mojo_round_word', [('int64_t', xv)])
-            gen._word_mark_boxed(_rw)
-            return 'int64_t', _rw
         xd = xv if gimple_ctypes.TypeLattice.is_double(xt) else gen._cast('double', f"{xv}")
         _r = gen._rt_call('double', 'rint', [f"{xd}"])
         return 'int64_t', gen._cast('int64_t', _r)
@@ -20794,12 +20669,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # round(x, ndigits): the runtime rounds the exact binary value (2.675 -> 2.67)
     if fname_raw == 'round' and len(node.args) == 2:
         (xt, xv), (nt, nv) = arg_pairs
-        if gex._word_may_be_float(gen, xt, xv):
-            _rw = gen._call_expr('int64_t', 'mojo_round_ndigits_word',
-                                 [('int64_t', xv), ('int64_t', gen._to_int64(nt, nv))])
-            gen._word_mark_boxed(_rw)
-            gen._word_mark_tagged(_rw)
-            return 'int64_t', _rw
         xd = xv if gimple_ctypes.TypeLattice.is_double(xt) else gen._cast('double', f"{xv}")
         nd = gen._to_int64(nt, nv)
         return 'double', gen._rt_call('double', 'mojo_round_ndigits', [f"{xd}", f"{nd}"])
@@ -21313,57 +21182,38 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     parameter into a single MojoList* value. A lone arg that already
     lowers to a MojoList* (e.g. `*args` re-forwarded from the caller's
     own pack param, as in `def f(*args): g(*args)`) is passed straight
-    through unchanged; otherwise each value is boxed by the SAME shared
-    element appender `_emit_call`'s trailing-'...' packer uses
-    (`_append_vararg_element`), with the per-slot kinds row recorded the
-    same way (`_pack_vararg_kinds`), so an element keeps its own slot
-    kind here exactly as it does in a free-function pack.
-
-    The hand-rolled copy of that dispatch this function used to carry
-    pushed every non-double element through `mojo_list_append_int`, so a
-    ctor pack described nothing: `V("a", "b")` against
-    `def __init__(self, *args)` printed the pointers' decimal addresses
-    (a kinds row appeared only when a None/float element happened to
-    create one, and then by `_slot_kind_derive` luck), and `V(True)`
-    printed `1` where CPython prints `(True,)` — a None element worked
-    only through this function's own special case. One appender, one
-    behaviour; the str/bool/None/float arms are `_append_vararg_element`'s
-    (a `None`/`False` argument is a boxed word under a kind no C type
-    carries, see funcs/27)."""
+    through unchanged; otherwise each value is boxed individually,
+    mirroring _emit_call's trailing-'...' packing convention."""
     lowered = [gen.lower_expr(a) for a in pack_args]
     if len(lowered) == 1 and gimple_ctypes.TypeLattice.is_list(lowered[0][0]):
         return lowered[0]
     lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    # One kind byte per slot, in slot order — the record `_emit_call`'s
-    # trailing-'...' arm keeps around the same appender.
-    _kind_bytes: list = []
     for _vi in range(len(lowered)):
         atype = _as_str(lowered[_vi][0])
         aval = _as_str(lowered[_vi][1])
-        if gimple_ctypes.TypeLattice.is_c_float(atype):
-            # A float32 element widens to double EXACTLY before the appender
-            # stores it under the double's bit pattern (`d` slot,
-            # `mojo_list_append_double`/`mojo_list_get_double`); the
-            # consumer's double->float coercion narrows it back. Packed as an
-            # int64 word it truncates (1.5 -> 1, measured:
-            # LinkedList[Float64](1.5) hashed as the lane 1). The widening
-            # stays local: the shared appender has no float arm of its own
-            # yet (bugs/CODEGEN_varargs_float32_truncated_outside_ctor_pack),
-            # so it only ever sees the already-widened double here.
-            aval = gen._coerce_to_type(atype, 'double', aval)
-            atype = 'double'
-        _kind_bytes.append(_append_vararg_element(
-            gen, lst, atype, aval, pack_args[_vi]))
-    _pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
+        if _vi < len(pack_args) and gen._is_none_literal(pack_args[_vi]):
+            # A `None` in the pack is the shared None box, appended under its
+            # own slot kind; the callee's `*args` is slot-kinded
+            # (`_reset_func`), so `args[i]` reads it back as None, not 0.
+            _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
+            gen._void_call('mojo_list_append_word', [('MojoList *', lst),
+                                                     ('int64_t', _nw)])
+            gen._word_mark_slot_kinds(lst)
+            continue
+        if (gimple_ctypes.TypeLattice.is_double(atype)
+                or gimple_ctypes.TypeLattice.is_c_float(atype)):
+            # A float element packed as an int64 word truncates (1.5 -> 1,
+            # measured: LinkedList[Float64](1.5) hashed as the lane 1).
+            # The slot holds the double's bit pattern
+            # (`mojo_list_append_double`/`mojo_list_get_double`); a float32
+            # widens exactly and the consumer's double->float coercion
+            # narrows it back.
+            _dv = gen._coerce_to_type(atype, 'double', aval)
+            gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
+            continue
+        aval = gen._coerce_to_type(atype, 'int64_t', aval)
+        gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])
     _mark_varargs_pack(gen, lst)
-    # The list just built IS the callee's complete `*args` tuple. A caller that
-    # hands this pair to `_emit_call` as the callee's pack slot (the struct
-    # constructor's `__init__` path does) must have it passed through: without
-    # the mark `_emit_call`'s trailing-'...' packer wraps it in a one-element
-    # list, so `V(1, 2, 3)` against `def __init__(self, *args)` saw
-    # `len(args) == 1` and `V()` saw 1. The passthrough arm above is NOT marked:
-    # it returns a caller's own list by name, and a name is not a fresh temp.
-    _mark_prepacked_varargs(gen, lst)
     return ('MojoList *', lst)
 
 
@@ -21404,10 +21254,6 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
         value = row[2]
         if name in given or name not in fields or kind == 'class':
             continue
-        if kind == 'make':
-            if _gfs.class_method_def(gen, struct_name, _as_str(value)) is not None:
-                _call_own_method(gen, struct_name, obj, _as_str(value))
-            continue
         ftype = _as_str(fields[name])
         if not imported and row[3] and class_attr_seeds_default(gen, struct_name, name, kind, value, ftype):
             continue
@@ -21422,13 +21268,6 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
             continue        # `_init_<S>` stores it (`module_gen._dataclass_default_seeds`)
         at, av = gen.lower_expr(value)
         gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
-
-
-def _call_own_method(gen, struct_name: str, obj: str, method: str) -> None:
-    """`obj.method()` for the object `obj` a constructor is building."""
-    func = gimple_ctypes.MemberExpr(obj=gimple_ctypes.IdentExpr(name=obj), member=method)
-    gen._lower_struct_method_call(obj, struct_name + ' *', method,
-                                  gimple_ctypes.CallExpr(func=func, args=[], kwargs=[]))
 
 
 def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
@@ -21787,7 +21626,6 @@ def _lower_struct_constructor(gen, struct_name: str,
                 _given.append(_fnm)
                 _ft = _sft[_fnm]
                 at, av = gen.lower_expr(arg)
-                at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
                 gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
                 # BUG CODEGEN_fw_provenance_struct_fields: the constructor
                 # field-store hook — the exact field this argument lands in,
@@ -21801,13 +21639,10 @@ def _lower_struct_constructor(gen, struct_name: str,
                 _given.append(_kn)
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
-                at, av = ginf.number_field_store(gen, struct_name, _kn, at, av, kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
     if not _did_init_call:
         _store_dataclass_defaults(gen, struct_name, t, _given)
-        if _gfs.dataclass_def(gen, struct_name) is not None and _gfs.has_post_init(gen, struct_name):
-            _call_own_method(gen, struct_name, t, '__post_init__')
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types

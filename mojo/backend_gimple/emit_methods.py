@@ -824,10 +824,6 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
     ret_type = gen.func_return_types.get(
         _gmm_as_str(mangled), gen.func_return_types.get(f"{struct_name}_{method}", 'int64_t'))
     gen._funcptr_builtins_needed.add(mangled)
-    # This static feeds `mojo_bound_method_new` — the bound-method dispatch
-    # supplies the receiver itself, so the symbol is excluded from the free
-    # function's word-entry redirect (see `_bound_method_fnptr_syms`).
-    gen._bound_method_fnptr_syms.add(mangled)
     static_name = f'_funcptr_{mangled}'
     fn_ptr = gen._new_val('void *', static_name)
     if f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names:
@@ -11592,8 +11588,6 @@ def _format_arg_word(gen, at: str, av: str) -> str:
     an integer or a string pointer as itself (the runtime tells them apart,
     and `!r` needs to know which it was), anything else rendered with
     `str()` here, where its type is still known."""
-    if gimple_ctypes.TypeLattice.is_word(at) and gen._word_is_tagged(av):
-        return av   # an int, or a float's box, which the runtime reads by its kind
     if (gimple_ctypes.TypeLattice.is_word(at) or gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_i8(at) or gimple_ctypes.TypeLattice.is_i16(at) or gimple_ctypes.TypeLattice.is_i32(at) or gimple_ctypes.TypeLattice.is_u8(at) or gimple_ctypes.TypeLattice.is_u16(at) or gimple_ctypes.TypeLattice.is_u32(at) or gimple_ctypes.TypeLattice.is_uword(at)):
         return gen._to_int64(at, av)
     if at in gimple_ctypes._FLOAT_TYPES:

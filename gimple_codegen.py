@@ -1281,19 +1281,9 @@ class GimpleGen:
         # is exactly the tuple-key-plus-iteration shape that breaks self-
         # hosted compilation.
         self._xmod_gen_param_hints: dict[str, dict[str, str]] = {}
-        # abspath of a Python file of this compile -> its number slots
-        # (`cross_module.closure_number_slots`).
-        self._closure_number_slots: dict = {}
-        # Has this file a parameter, field, return or variable that holds ints and floats? Only
-        # then can a word of unknown kind be the result of arithmetic on a float's box, and
-        # only then does the code ask the runtime for its kind.
-        self._number_words: bool = False
-        # The root file's variables that hold ints and floats.
-        self._number_globals: list = []
-        # '<abspath>:<line>' of a function -> its locals that hold ints and floats.
-        self._number_locals: dict = {}
-        # `funcs_shared.number_field`'s answers: a class name, or class SEP field -> 1.
-        self._number_field_cache: dict = {}
+        # abspath of an imported Python file -> {'f' | 'Cls_m' -> [parameters that only ever
+        # hold floats]} (`cross_module.closure_float_params`).
+        self._xmod_float_params: dict = {}
         # Companion to _xmod_gen_param_hints for LIST-ELEMENT types:
         # "<home-qualifier>::<fn>" -> {param name -> unanimous element ctype}.
         # Collected from THIS module's own call sites whose argument is a
@@ -3456,16 +3446,6 @@ class GimpleGen:
         self._emitted_dispatch_typedefs: set[str] = set()  # Track typedef names already emitted
         self._emitted_dispatch_tables: set[str] = set()    # Track table names already emitted
         self._funcptr_builtins_needed: set[str] = set()    # builtin C names needing static void* vars
-        # The mangled symbols `_lower_bound_method_value` put in
-        # `_funcptr_builtins_needed` AS A BOUND METHOD's `fn`: their
-        # `_funcptr_<sym>` static feeds `mojo_bound_method_new`, whose dispatch
-        # calls `bm->fn(self, args...)` — the receiver is the dispatch's own
-        # first argument, so these symbols must NOT be redirected to a free
-        # function's word entry (which has no receiver slot and would treat
-        # the receiver as an ordinary parameter). The float-method value side
-        # is `_word_entry`'s receiver-form wrapper, recorded in
-        # `_float_method_sigs`; everything else keeps the raw symbol.
-        self._bound_method_fnptr_syms: set[str] = set()
         # Value name -> the source-level function name, for the values that
         # are FUNCTION OBJECTS rather than any other `void *`. A function
         # value has no `char *` spelling, so every consumer of one used to
@@ -4121,12 +4101,6 @@ class GimpleGen:
         # Argument values bound for a tagged-word parameter in the call being lowered
         # (`_box_param_call_args` fills it, `_emit_call` consumes it): they keep their box.
         self._tagged_call_arg_vals: set[str] = set()
-        # Temps `_box_float_call_args` boxed for the call pairing being lowered
-        # (`_box_param_call_args` consumes it at its head): the param boxer
-        # never re-boxes one of these — `mojo_box_int` of a float box answers
-        # the truncated integer. Per-pairing AND per-function (reset with
-        # `temp_counter` in `_reset_func`): temp names repeat across functions.
-        self._float_boxed_call_vals: set[str] = set()
         # `<Struct>\x1f<field>` of every field store emitted with no presence bit (see
         # `types.presence_set_emit`); `_mark_presence_field` will not mint those.
         self._stores_without_presence: set[str] = set()
@@ -6322,32 +6296,12 @@ class GimpleGen:
         with "invalid operand in unary operation", and the same cast as a
         gimple call argument is rejected as "invalid argument to gimple call".
         Returns the helper's name.
-
-        A function whose C signature keeps a `double` returns the WORD ENTRY
-        instead of the raw symbol, exactly as the `_funcptr_<sym>` static does
-        (`module_gen._float_value_word_entry`): this helper is the capturing
-        lambda's materialization path (`mojo_bound_method_new`'s `fn`), and a
-        value called through it must carry the uniform word ABI — the wrapper
-        boxes the `double` return so the `int64_t` call helpers read it
-        (`def outer(): s = 9.5; return (lambda: s)` then `outer()()` printed
-        the garbage register a `double`-in-xmm0 return left behind once the
-        `double`-return call twin was retired — the float-function-called-
-        through-a-value bug, fixed together with this redirect). The wrapper's
-        definition rides in the SAME registered source (the helper is emitted
-        inline at its single use point, and C needs the wrapper declared
-        before the accessor that returns its address); the `_word_entries`
-        dedup keeps the end-of-module `_funcptr_` redirect from emitting a
-        second copy."""
+        """
         hname = '_mojo_fnaddr_' + func_name
         if hname not in self._c_helpers_needed:
-            _wparts: list = []
-            _word = gmg._float_value_word_entry(self, func_name, func_name,
-                                                _wparts)
-            _target = _word if _word else func_name
             self._c_helpers_needed[hname] = (
-                ''.join(_wparts) +
                 f'static void * {hname} (void) '
-                f'{{ return (void *){_target}; }}')
+                f'{{ return (void *){func_name}; }}')
         return hname
     def _c_helper_def(self, hname: str) -> str:
         """The full C definition of a registered helper, or '' if this
@@ -6397,28 +6351,6 @@ class GimpleGen:
         return gfn._resolved_export_entry(self, module, name, info)
     def _resolve_test_relative_module(self, module: str) -> str | None:
         return gfn._resolve_test_relative_module(self, module)
-    def _type_closure_module(self, stmts, path) -> None:
-        """Write the closure's number slots of the file at `path` into its statements."""
-        key = os.path.abspath(_as_str(path)) if path else ''
-        if key in self._closure_number_slots:
-            from mojo.middle.cross_module import type_stmts
-            row = self._closure_number_slots[key]
-            type_stmts(stmts, row)
-            self._note_number_locals(stmts, row, key)
-    def _note_number_locals(self, stmts, row, key: str) -> None:
-        """Remember which locals of the file `key`, whose slots are `row`, hold both kinds."""
-        from mojo.middle.cross_module import number_locals_of
-        for pair in number_locals_of(stmts, row):
-            self._number_locals[key + ':' + str(pair[0].line)] = pair[1]
-    def _use_number_slots(self, slots: dict, row, stmts, path) -> None:
-        """Compile the file at `path` with the number slots `slots`, its own being `row`."""
-        from mojo.middle.cross_module import slots_have_numbers
-        self._closure_number_slots = slots
-        self._number_words = slots_have_numbers(slots)
-        if row:
-            self._note_number_locals(stmts, row, os.path.abspath(_as_str(path)))
-            for name in row['globals']:
-                self._number_globals.append(_as_str(name))
     def _parsed_import(self, module: str):
         return gfn._parsed_import(self, module)
     def _module_attr_module(self, module: str, attr: str):
@@ -8007,12 +7939,12 @@ def _solve_import_closure(gen, filename: str, stmts: list):
     return solve_closure(root, stmts, ClosureLoader(gen))
 
 
-def _closure_number_slots(gen, filename: str, stmts: list) -> dict:
-    """The number slots of the Python files of this compile (`cross_module`)."""
-    from mojo.middle.cross_module import closure_number_slots
+def _closure_float_params(gen, filename: str, stmts: list) -> dict:
+    """The float parameters of the imported Python files of this compile."""
+    from mojo.middle.cross_module import closure_float_params
     from mojo.middle.funcs_shared import ClosureLoader
     root = os.path.abspath(filename) if filename else ''
-    return closure_number_slots(root, stmts, ClosureLoader(gen))
+    return closure_float_params(root, stmts, ClosureLoader(gen))
 
 
 def _write_tsolve_ledger(gen) -> None:
@@ -8167,7 +8099,6 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gen._closure_call_stmts = [stmts]
     gen._namedtuple_class_names = _namedtuple_names
     gimple_gen_coro.register_abi_externs(gen)
-    gimple_gen_coro.register_async_shims(gen)
     if _coro_meta or gimple_gen_coro._NATIVE_FUTURE_CLASSES:
         gimple_gen_coro.register(gen, _coro_meta)
         grsl.publish_a3_generators(gen, _coro_meta)
@@ -8275,11 +8206,7 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
         gen._tsolve_on = True
-        _slots: dict = _closure_number_slots(gen, filename, stmts)
-        _root_key = os.path.abspath(filename) if filename else ''
-        gen._use_number_slots(_slots, _slots[_root_key] if _root_key in _slots else {},
-                              stmts, filename)
-        gen._type_closure_module(stmts, filename)
+        gen._xmod_float_params = _closure_float_params(gen, filename, stmts)
         _selfhost_adopt_seeded_gimplegen_fields(gen)
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)

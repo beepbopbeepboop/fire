@@ -34,14 +34,9 @@ class ExactProgram:
 
     def __init__(self, root_path: str, root_stmts: list, loader):
         s = _summarize._Summarizer(root_path, root_stmts, loader, True)
-        prev = sty._EXACT_NUMBERS[0]
-        sty._EXACT_NUMBERS[0] = True        # an `int | float` annotation is a join as well
-        try:
-            s.collect()
-            s.declare()
-            s.summarize()
-        finally:
-            sty._EXACT_NUMBERS[0] = prev
+        s.collect()
+        s.declare()
+        s.summarize()
         self.prog: Program = s.prog
         self.mods: dict = s.mods          # abspath -> _Mod
         self.class_list: list = s.class_list
@@ -334,27 +329,6 @@ class ExactProgram:
             k = self.number_kind(cs.field_vars[f])
             if k != '':
                 out[f] = k
-        return out
-
-    def number_locals(self, fs: FnSummary) -> list:
-        """The unannotated locals of `fs` that hold an int at one time and a float at another."""
-        out: list = []
-        if self.all_open or not fs.decidable:
-            return out
-        for name in fs.local_vars:
-            if self.number_kind(fs.local_vars[name]) == 'num':
-                out.append(name)
-        return out
-
-    def number_globals(self, path: str) -> list:
-        """The module variables of `path` that hold an int at one time and a float at another."""
-        out: list = []
-        if self.all_open:
-            return out
-        tops: dict = self.mods[path].top_names
-        for name in tops:
-            if tops[name].kind == 'var' and self.number_kind(tops[name].var) == 'num':
-                out.append(name)
         return out
 
     def number_kind(self, var: int) -> str:

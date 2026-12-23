@@ -2,7 +2,6 @@ from . import *
 
 import copy as _copy
 import dataclasses as _dataclasses
-import itertools
 
 # ── `__init__`'s ASSIGNMENTS: a second source for a field's type ─────────
 #
@@ -145,11 +144,10 @@ def _init_field_assignments(struct_def) -> dict:
     every method for the same reason this one asks it about one.
     """
     out: dict = {}
-    receivers = struct_receivers(struct_def)
     for m in struct_methods(struct_def):
         if m.name != "__init__":
             continue
-        for name, value in _method_field_stores(m, receivers):
+        for name, value in _method_field_stores(m, struct_receivers(struct_def)):
             out.setdefault(name, []).append(value)
     return out
 
@@ -266,11 +264,6 @@ def assigned_value_base_name(value, decls: dict = None):
     return None
 
 
-#: `struct_init_field_types` by `id(struct)`, while `struct_nested_frame_fields`
-#: asks it about each field of that struct. Not kept: passes rewrite the bodies.
-_HELD_INIT_TYPES: dict = {}
-
-
 def struct_init_field_types(struct_def, decls: dict = None) -> dict:
     """`{field_name: (base, spelling)}` — the type `__init__`'s assignments AGREE on.
 
@@ -290,8 +283,6 @@ def struct_init_field_types(struct_def, decls: dict = None) -> dict:
     `decls` is `assigned_value_base_name`'s and its absence is why a
     constructor-only field is untyped for a caller that cannot supply it.
     """
-    if id(struct_def) in _HELD_INIT_TYPES:
-        return _HELD_INIT_TYPES[id(struct_def)]
     out = {}
     for name, values in _init_field_assignments(struct_def).items():
         bases = {assigned_value_base_name(v, decls) for v in values}
@@ -419,24 +410,13 @@ def struct_nested_frame_fields(struct_def, decls: dict, depth=None):
     out = []
     if depth <= 0:
         return out
-    written = None
-    slots = struct_frame_slots(struct_def)
-    held = {}
-    if slots and decls is not None:
-        _HELD_INIT_TYPES[id(struct_def)] = struct_init_field_types(
-            struct_def, decls)
-    try:
-        for name in slots:
-            held[name] = frame_field_type_candidates([struct_def], name, decls)
-    finally:
-        _HELD_INIT_TYPES.pop(id(struct_def), None)
-    for name in slots:
-        nested, (disagree, _rows) = held[name]
-        if nested is None or disagree:
-            continue
-        if written is None:             # a walk of every method body
-            written = struct_fields_written_outside_init(struct_def)
+    written = struct_fields_written_outside_init(struct_def)
+    for name in struct_frame_slots(struct_def):
         if name in written:
+            continue
+        nested, (disagree, _rows) = frame_field_type_candidates(
+            [struct_def], name, decls)
+        if nested is None or disagree:
             continue
         slot = struct_frame_slot(struct_def, name)
         if slot is None:
@@ -4445,51 +4425,6 @@ def _node_subtree_fields(node) -> tuple:
     return names
 
 
-_SHARED_WHEN_COPIED = frozenset((
-    str, int, bool, float, bytes, complex, type(None), type, frozenset))
-
-
-def copy_nodes(tree):
-    """`copy.deepcopy` of statements, for a pass that rewrites its own copy.
-
-    A library is compiled again without each definition it cannot have, from a
-    fresh copy each time, and `deepcopy` asks every value of every node how it
-    is reduced. A node's state is its `__dict__`: the fields, and what earlier
-    passes noted on it. What is one object in `tree` is one in the copy."""
-    done: dict = {}
-
-    def copied(value):
-        cls = value.__class__
-        if cls in _SHARED_WHEN_COPIED:
-            return value
-        out = done.get(id(value))
-        if out is not None:
-            return out
-        if cls is list:
-            out = done[id(value)] = []
-            for item in value:
-                out.append(item if item.__class__ in _SHARED_WHEN_COPIED
-                           else copied(item))
-        elif cls is dict:
-            out = done[id(value)] = {}
-            for key, item in value.items():
-                out[copied(key)] = copied(item)
-        elif cls is tuple:
-            out = done[id(value)] = tuple([copied(item) for item in value])
-        elif cls.__module__ == F.__name__ \
-                and hasattr(cls, "__dataclass_fields__"):
-            out = done[id(value)] = object.__new__(cls)
-            state = out.__dict__
-            for name, item in value.__dict__.items():
-                state[name] = item if item.__class__ in _SHARED_WHEN_COPIED \
-                    else copied(item)
-        else:
-            out = done[id(value)] = _copy.deepcopy(value, done)
-        return out
-
-    return copied(tree)
-
-
 def iter_nodes(node, skip=None):
     """Every dataclass node in a statement tree, parents before children.
 
@@ -4517,41 +4452,18 @@ def iter_nodes(node, skip=None):
     walk's.  A caller that must not see another scope's bindings asks with
     `skip`; a caller that wants the whole subtree says nothing.
     """
-    # One generator with a stack of iterators, not one generator per level: the
-    # tree is about ten levels deep and a build walks tens of millions of nodes.
-    # Each iterator is lazy, so what a caller changes in a node it was given is
-    # what the walk then descends into.
-    stack = [iter((node,))]
-    while stack:
-        for x in stack[-1]:
-            cls = type(x)
-            names = _WALKED.get(cls, False)
-            if names is False:
-                names = _WALKED[cls] = _walked_fields(x)
-            if names is None:
-                continue
-            if names is _SEQUENCE:
-                stack.append(iter(x))
-                break
-            yield x
-            if skip is not None:
-                names = [n for n in names if (cls.__name__, n) not in skip]
-            stack.append(map(getattr, itertools.repeat(x), names))
-            break
-        else:
-            stack.pop()
-
-
-_SEQUENCE = object()
-_WALKED: dict = {}
-
-
-def _walked_fields(value):
-    """What `iter_nodes` descends into in a value of this type: the fields of a
-    node, `_SEQUENCE` for a list or a tuple, None for anything else."""
-    if isinstance(value, (list, tuple)):
-        return _SEQUENCE
-    return _node_subtree_fields(value)
+    if isinstance(node, (list, tuple)):
+        for x in node:
+            yield from iter_nodes(x, skip)
+        return
+    if not hasattr(node, "__dataclass_fields__"):
+        return
+    yield node
+    kind = type(node).__name__
+    for name in _node_field_names(node):
+        if skip is not None and (kind, name) in skip:
+            continue
+        yield from iter_nodes(getattr(node, name), skip)
 
 
 def iter_nodes_with_parent(node, parent=None):

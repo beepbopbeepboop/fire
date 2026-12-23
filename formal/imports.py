@@ -24,7 +24,6 @@ that imports it.
 
 import contextlib
 import functools
-import hashlib
 import os
 import re
 import sys
@@ -37,7 +36,6 @@ import cas
 import fire_compiler as F
 
 from formal import model as _model
-from formal import module_variables
 from formal import true_division
 from formal.named_results import lower_named_results
 from formal.build import ImportBuildError  # noqa: E402  (cycle-free: build
@@ -2190,46 +2188,12 @@ def imported_module_bindings(stmts) -> dict:
     return out
 
 
-_CONTENTS: dict = {}
-
-
-def _module_contents(path: str) -> tuple:
-    """`(digest, bytes)` of the module at `path`: the file, and the functions
-    `formal/module_variables.py` adds to it. Raises OSError.
-
-    Read again only when its stat changed, in any of the fields a rewrite moves
-    (the change time is the kernel's, so a restored mtime does not hide one),
-    and looked at once in a build (`resolving_once`)."""
-    if _RESOLVED is not None:
-        hit = _RESOLVED.get(("contents", path))
-        if hit is not None:
-            return hit
-    st = os.stat(path)
-    stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    hit = _CONTENTS.get(path)
-    if hit is None or hit[0] != stamp:
-        with open(path, "rb") as f:
-            raw = module_variables.extended(path, f.read())
-        hit = _CONTENTS[path] = (stamp, cas.hash_parts(raw), raw)
-    if _RESOLVED is not None:
-        _RESOLVED["contents", path] = hit[1:]
-    return hit[1:]
-
-
-def _real_path(path: str) -> str:
-    """`os.path.realpath`, asked once per path of a build."""
-    if _RESOLVED is None:
-        return os.path.realpath(path)
-    key = ("real", path)
-    if key not in _RESOLVED:
-        _RESOLVED[key] = os.path.realpath(path)
-    return _RESOLVED[key]
-
-
 def fresh_statements(path: str) -> list:
     """`module_statements` without what it marks, for a reader that rewrites."""
+    with open(path, "rb") as f:
+        raw = f.read()
     return lower_named_results(
-        F.Parser(F.py_tokenize(module_source_text(path)))
+        F.Parser(F.py_tokenize(raw.decode("utf-8", "replace")))
         .with_filename(path).parse_module())
 
 
@@ -2249,9 +2213,11 @@ def module_statements(path: str) -> list:
     three callers already did: a module whose source has gone is a module with
     no declarations, and each caller has a better message for its own case."""
     try:
-        digest, raw = _module_contents(path)
+        with open(path, "rb") as f:
+            raw = f.read()
     except OSError:
         return []
+    digest = cas.hash_parts(raw)
     key = (os.path.abspath(path), digest)
     _PARSED_DIGEST[key[0]] = digest
     hit = _PARSED.get(key)
@@ -2576,9 +2542,11 @@ _SOURCE_TEXT: dict = {}
 def module_source_text(path: str) -> str:
     """The text of the module at `path`, or "" — cached per (path, content)."""
     try:
-        digest, raw = _module_contents(path)
+        with open(path, "rb") as f:
+            raw = f.read()
     except OSError:
         return ""
+    digest = cas.hash_parts(raw)
     key = (os.path.abspath(path), digest)
     hit = _SOURCE_TEXT.get(key)
     if hit is None:
@@ -2891,12 +2859,6 @@ def module_templates_by_path(path: str, project_root: str = None) -> dict:
     return _closure_template_slice(templates, edges, path)
 
 
-@functools.lru_cache(maxsize=512)
-def _words_of(text: str) -> frozenset:
-    """The names `text` spells, in code or not."""
-    return frozenset(re.findall(r"\w+", text))
-
-
 def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                            project_root: str = None,
                            own_templates=(), closure=None,
@@ -2965,7 +2927,6 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         templates = _closure_template_slice(closure[0], closure[1], module_path)
     out = {}
     bare_out = {}
-    words = _words_of(consumer_src)
     for p, names in templates.items():
         own_here = (own_templates
                     if os.path.abspath(p) == os.path.abspath(module_path) else ())
@@ -2974,12 +2935,6 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
                 continue
             visited.add((p, bool(own_here)))
         module_src = module_source_text(p)
-        # Every reader below looks for a use of one of these names, and a use
-        # spells it, if only in the import that renames it. A program asks each
-        # module of its closure and names a few of them.
-        if (words.isdisjoint(names)
-                and words.isdisjoint(MM.variadic_arities(module_src))):
-            continue
         bare_here: dict = {}
         got = MM.demands_from_calls(found, names, own=own_here)
         value_names = {n for n in names
@@ -3353,42 +3308,8 @@ def _relative_candidates(module_name: str, relative_to: str, ext: str) -> list:
             os.path.join(base, rel, "__init__" + ext)]
 
 
-#: While one build goes on, what it asked about the files it reads: imports
-#: resolved, contents, real paths, and what a module declares. Else None.
-_RESOLVED = None
-
-
-@contextlib.contextmanager
-def resolving_once():
-    """One answer per import for the length of a build: the sources it reads do
-    not come and go under it, and `std.python.bindings` asks 600,000 times about
-    a thousand imports."""
-    global _RESOLVED
-    before = _RESOLVED
-    if before is None:
-        _RESOLVED = {}
-    try:
-        yield
-    finally:
-        _RESOLVED = before
-
-
 def resolve_module_path(module_name: str, relative_to: str = None,
                         project_root: str = None, roots: list = None) -> str:
-    """`_resolve_module_path`, asked once per import of a build."""
-    if _RESOLVED is None:
-        return _resolve_module_path(module_name, relative_to, project_root,
-                                    roots)
-    key = (module_name, relative_to, project_root,
-           None if roots is None else tuple(roots))
-    if key not in _RESOLVED:
-        _RESOLVED[key] = _resolve_module_path(module_name, relative_to,
-                                              project_root, roots)
-    return _RESOLVED[key]
-
-
-def _resolve_module_path(module_name: str, relative_to: str = None,
-                         project_root: str = None, roots: list = None) -> str:
     """The source file for `module_name`, or None if it cannot be resolved.
 
     The search is four ordered passes, and the order is the contract — it is
@@ -3911,7 +3832,7 @@ def _function_def(path: str, name: str, project_root: str,
     from formal.overloads import canonical_statements   # lazy — cycle
     found = [] if found is None else found
     try:
-        real = _real_path(path)
+        real = os.path.realpath(path)
     except OSError:
         return None
     if real in seen:
@@ -3947,7 +3868,7 @@ def _module_function_defs(path: str, project_root: str,
     """
     out = {} if out is None else out
     try:
-        real = _real_path(path)
+        real = os.path.realpath(path)
     except OSError:
         return out
     if real in seen:
@@ -4090,9 +4011,8 @@ def _own_declared_kinds(path: str) -> dict:
     """{name: "function"|"type"|"template"|"comptime"} for what ONE file
     declares.
 
-    `"comptime"` is a module-level `comptime` name with no folded value
-    (`comptime default_hasher = AHasher[…]`): it has no symbol to be missing, so
-    a package may re-export it.
+    `"comptime"` is a `comptime_names_without_a_value` name: it has no symbol
+    to be missing, so a package may re-export it.
 
     A FUNCTION whose node is instantiation-dependent (bracket
     parameters, a variadic parameter, a `Some[…]` existential —
@@ -4121,7 +4041,7 @@ def _own_declared_kinds(path: str) -> dict:
                 or name in overloaded else "function")
         elif isinstance(st, (F.StructDef, F.TraitDef)):
             out.setdefault(name, "type")
-    for name in _unfolded_comptime_names(path):
+    for name in comptime_names_without_a_value(path):
         out.setdefault(name, "comptime")
     return out
 
@@ -4147,7 +4067,7 @@ def _forwarded_kind(name: str, module: str, path: str, memo: dict, hops: int,
     if not target:
         return None
     try:
-        real = _real_path(target)
+        real = os.path.realpath(target)
     except OSError:
         return None
     if real in seen:
@@ -4216,14 +4136,9 @@ def declared_kinds(path: str) -> dict:
     and cannot add one. A name nothing resolves, or that a cycle hides, stays
     absent — which is the pre-existing behaviour and the one that still catches
     a re-export of something that does not exist."""
-    known = _RESOLVED.get(("kinds", path)) if _RESOLVED is not None else None
-    if known is None:
-        known = _own_declared_kinds(path)
-        _fill_forwarded_kinds(path, known, {}, 0,
-                              frozenset({_real_path(path)}))
-        if _RESOLVED is not None:
-            _RESOLVED["kinds", path] = known
-    return dict(known)
+    out = _own_declared_kinds(path)
+    _fill_forwarded_kinds(path, out, {}, 0, frozenset({os.path.realpath(path)}))
+    return out
 
 
 def _from_import_bindings(stmts) -> list:
@@ -4696,9 +4611,6 @@ def comptime_names_without_a_value(path: str) -> set:
     fold (`std/sys/_io.mojo`'s `comptime stderr = FileDescriptor(2)`). A use of
     one is refused where it is used, by name.
 
-    A subset of `_unfolded_comptime_names`: that one is every name with no value.
-    This one also has to know that the edge asks for no symbol by another name.
-
     The third is an alias with parameters (`comptime downcast[T: AnyType, …] = …`
     in `std/builtin/rebind.mojo`): each application has a value and the name
     has none.
@@ -4709,37 +4621,17 @@ def comptime_names_without_a_value(path: str) -> set:
     `collect_module_symbols`, the table the library's own `constants` are read
     from.
     """
-    stmts = module_statements(path)
-    declares = any(isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
-                   for st in stmts)
-    return {name for name, st in _unfolded_comptime_names(path).items()
-            if not declares or st.comptime_params
-            or isinstance(st.value, (F.FunctionType, F.CallExpr))}
-
-
-_UNFOLDED: dict = {}
-
-
-def _unfolded_comptime_names(path: str) -> dict:
-    """`{name: statement}` for the module-level `comptime` names of `path` this
-    build folds to no value. Asked of each module once per name forwarded from
-    it, and a target query folds by the target."""
     from formal import model as M                   # lazy — cycle
-    module_statements(path)                         # which the digest is of
-    key = (os.path.abspath(path), module_statements_digest(path),
-           repr(M.target()))
-    if key not in _UNFOLDED:
-        _UNFOLDED[key] = _find_unfolded_comptime_names(path, M)
-    return _UNFOLDED[key]
-
-
-def _find_unfolded_comptime_names(path: str, M) -> dict:
     stmts = module_statements(path)
     symbols = M.collect_module_symbols(stmts, path)
-    return {st.target: st for st in stmts
+    declares = any(isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef))
+                   for st in stmts)
+    return {st.target for st in stmts
             if isinstance(st, F.ComptimeVarStmt) and isinstance(st.target, str)
             and getattr(symbols.get(st.target), "site", None) == "comptime"
-            and symbols[st.target].literal is None}
+            and symbols[st.target].literal is None
+            and (not declares or st.comptime_params
+                 or isinstance(st.value, (F.FunctionType, F.CallExpr)))}
 
 
 def declaring_module(module: str, name: str, relative_to: str,
@@ -5898,17 +5790,6 @@ def _variadic_trailing_map(demap: dict, module_texts: list) -> dict:
 
 def _own_demands_from_instantiated_text(module_src: str, text: str,
                                         own_names) -> tuple:
-    """`_own_demands_in_text`, once per pair of texts: a library is asked for
-    by each module that imports it, and each asks this of every body it has.
-    The answer is shared, so READ-ONLY."""
-    from formal import monomorph as MM            # lazy — pulls the middle tier
-    return MM._derived_from_source(
-        "own_demands_in_text", text,
-        lambda: _own_demands_in_text(module_src, text, own_names),
-        (MM._source_digest(module_src), frozenset(own_names)))
-
-
-def _own_demands_in_text(module_src: str, text: str, own_names) -> tuple:
     """`(demands, bare_inferred)` this module's OWN templates are asked for by
     one INSTANTIATED body `text` — bracketed (type and admitted value) and
     bare-inferred alike.
@@ -6076,133 +5957,6 @@ def build_module_dylib(module_name: str, source_path: str, out_dir: str,
         return build(str(why))
 
 
-#: What `_own_question` answered, by all it is a function of.
-_OWN_QUESTIONS: dict = {}
-
-
-def _own_question(source_path: str, asked: dict, asked_bare: dict,
-                  asked_existential: dict, withhold: bool) -> tuple:
-    """`(demands, bare-inferred, existential, asked originals, nested texts,
-    trait-bound definitions, key)`: what the module at `source_path` is built
-    for when its importers ask `asked`, its own uses included, and the key of
-    the library that is.
-
-    A module's library is asked for by everything that imports it, 774 times for
-    the 126 libraries below `std.python.bindings`, and most of those only need
-    the key. READ-ONLY."""
-    question = (os.path.abspath(source_path), _module_contents(source_path)[0],
-                withhold, repr([sorted((n, sorted(map(tuple, asks)))
-                                       for n, asks in table.items())
-                                for table in (asked, asked_bare,
-                                              asked_existential)]))
-    if question not in _OWN_QUESTIONS:
-        _OWN_QUESTIONS[question] = _answer_own_question(
-            source_path, asked, asked_bare, asked_existential, withhold)
-    return _OWN_QUESTIONS[question]
-
-
-def _answer_own_question(source_path: str, asked: dict, asked_bare: dict,
-                         asked_existential: dict, withhold: bool) -> tuple:
-    """`_own_question`'s answer."""
-    from formal import monomorph as MM            # lazy — pulls the middle tier
-    source_text = module_source_text(source_path)
-    mine = {n: list(asks) for n, asks in asked.items()}
-    # What the importing chain asks of this module's `Some[Trait]` definitions
-    # (round 7, locus 5): each name here is dropped from this library's compile
-    # below, its per-witness clones living in the demanding consumers' images.
-    # Part of the artifact identity for the `demands` reason stated in the
-    # docstring.
-    mine_exist = {n: sorted({tuple(w) for w in ws})
-                  for n, ws in asked_existential.items()}
-    # The originals an importer's live code still binds under their plain names
-    # (`MM.original_demands`): kept in this library's compile below, and roots
-    # of its liveness walk here and there. `withhold` is why they do not
-    # compile, and then none is kept.
-    asked_originals = MM.demanded_originals(mine_exist)
-    mine_originals = set() if withhold else asked_originals
-
-    # Every demand below is one this module's own compiled calls make.
-    _own_live = MM.without_dead_templates(
-        source_text, roots=mine_originals | set(mine))
-
-    # …plus what this module asks of the templates IT DECLARES, and this is
-    # §9a of `bugs/FORMAL_generic_monomorph_scope.md`: `instantiation_demands`
-    # below is asked with `own_templates=`, which empties the own set on purpose
-    # (a local specialisation covers a FUNCTION template), so the one demand set
-    # no importer could see was this module's own and a library that APPLIES its
-    # own struct template was refused with "`Pair` calls a name this unit does
-    # not compile … so a call arriving here asked for none" — a sentence about
-    # an importer, asked of a file with no importer in it.
-    #
-    # It is merged HERE and not at the call to `_instantiated_sources`, because
-    # this line is what the artifact's IDENTITY is computed from: the own
-    # instantiations change what the library publishes, so they belong in
-    # `dkey` exactly as an importer's do, and a library built for its own
-    # `Pair[Int]` must not share a path with one built for its own `Pair[Bool]`.
-    for _tmpl, _args in MM.own_demands(_own_live).items():
-        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
-    # …and the type arguments this module writes in a NON-CALL position, which
-    # `own_demands` cannot see: `var a: Box[Int] = Box(…)` states the
-    # instantiation in the annotation and leaves the construction bare.  The same
-    # table the executable path merges (`_own_instantiations`), and it belongs in
-    # `mine` for the same reason the call-site demands do — it changes what the
-    # library publishes, so it is part of the artifact's identity.
-    for _tmpl, _args in MM.own_annotation_demands(
-            source_text, module_statements(source_path)).items():
-        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
-    # The bare-inferred provenance for `mine`: what the importing chain
-    # handed down in `demands_bare_inferred`, plus what this module asks of
-    # its OWN templates by a bare call — the same two sources `mine` itself
-    # merges, read through the provenance half of each.
-    mine_bare = {n: list(asks) for n, asks in asked_bare.items()}
-    for _tmpl, _args in MM.own_bare_inferred_demands(_own_live).items():
-        mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
-    # Trait-bound dispatch demands whose concrete receiver type this
-    # module does NOT declare (step-22-d locus iii-2): the clone cannot
-    # compile here -- the witness type and its methods are not in this
-    # image -- so this library does not publish that instantiation; the
-    # demanding consumer publishes it in its own image
-    # (`_trait_bound_clone_fixpoint`, both paths).  A witness declared
-    # HERE keeps today's publication (the clone compiles where its type
-    # lives).  Asked before the nested fixpoint and before `dkey`, so
-    # the artifact identity is the filtered set either way.
-    _tb_here = MM.trait_bound_definitions(module_source_text(source_path))
-    if _tb_here:
-        _declared_here = (set(MM.declared_struct_names(
-            module_source_text(source_path)))
-            | set(MM._EXISTENTIAL_BUILTIN_WITNESSES))
-
-        def _tb_foreign(args, _idx):
-            if _idx >= len(args):
-                return False
-            _a = str(args[_idx]).strip()
-            _m = re.match(r"[A-Za-z_]\w*", _a)
-            return (_m is not None and "." not in _a
-                    and _m.group(0) not in _declared_here)
-
-        for _tbl in (mine, mine_bare):
-            for _tmpl in list(_tbl):
-                if _tmpl in _tb_here:
-                    _idx = _tb_here[_tmpl][0]
-                    _kept = [a for a in _tbl[_tmpl]
-                             if not _tb_foreign(a, _idx)]
-                    _tbl[_tmpl] = _kept
-                    if not _tbl[_tmpl]:
-                        del _tbl[_tmpl]
-    # Nested-instantiation fixpoint (step-22-c round 6, locus 3): grow `mine`
-    # over the concrete bodies it publishes, BEFORE `dkey` is taken — a nested
-    # own demand changes what this library publishes exactly as an importer's
-    # does, so it belongs in the artifact's identity — and keep the final
-    # bodies' texts beside it for the import demands below, which are read
-    # off those bodies rather than off the generic source they came from.
-    mine, mine_bare, _nested_texts = _nested_instantiated_texts(
-        source_path, mine, mine_bare)
-    dkey = (MM.demands_key(mine) + MM.demands_key(mine_exist)
-            + ("without" if withhold else ""))
-    return (mine, mine_bare, mine_exist, asked_originals, _nested_texts,
-            _tb_here, dkey)
-
-
 def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                         arch: str, project_root: str, _stack, _parent: str,
                         demands: dict, closure: dict,
@@ -6269,23 +6023,117 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     """
     from formal import monomorph as MM            # lazy — pulls the middle tier
     here = os.path.abspath(source_path)
+    mine = dict((demands or {}).get(here) or {})
     source_text = module_source_text(source_path)
-    (mine, mine_bare, mine_exist, asked_originals, _nested_texts, _tb_here,
-     dkey) = _own_question(source_path, *(
-         (table or {}).get(here) or {} for table in (
-             demands, demands_bare_inferred, demands_existential)),
-         bool(withhold))
+    # What the importing chain asks of this module's `Some[Trait]` definitions
+    # (round 7, locus 5): each name here is dropped from this library's compile
+    # below, its per-witness clones living in the demanding consumers' images.
+    # Part of the artifact identity for the `demands` reason stated in the
+    # docstring.
+    mine_exist = {n: sorted({tuple(w) for w in ws})
+                  for n, ws in ((demands_existential or {}).get(here)
+                                or {}).items()}
+    # The originals an importer's live code still binds under their plain names
+    # (`MM.original_demands`): kept in this library's compile below, and roots
+    # of its liveness walk here and there. `withhold` is why they do not
+    # compile, and then none is kept.
+    asked_originals = MM.demanded_originals(mine_exist)
     mine_originals = set() if withhold else asked_originals
+
+    # Every demand below is one this module's own compiled calls make.
+    _own_live = MM.without_dead_templates(
+        source_text, roots=mine_originals | set(mine))
+
+    # …plus what this module asks of the templates IT DECLARES, and this is
+    # §9a of `bugs/FORMAL_generic_monomorph_scope.md`: `instantiation_demands`
+    # below is asked with `own_templates=`, which empties the own set on purpose
+    # (a local specialisation covers a FUNCTION template), so the one demand set
+    # no importer could see was this module's own and a library that APPLIES its
+    # own struct template was refused with "`Pair` calls a name this unit does
+    # not compile … so a call arriving here asked for none" — a sentence about
+    # an importer, asked of a file with no importer in it.
+    #
+    # It is merged HERE and not at the call to `_instantiated_sources`, because
+    # this line is what the artifact's IDENTITY is computed from: the own
+    # instantiations change what the library publishes, so they belong in
+    # `dkey` exactly as an importer's do, and a library built for its own
+    # `Pair[Int]` must not share a path with one built for its own `Pair[Bool]`.
+    for _tmpl, _args in MM.own_demands(_own_live).items():
+        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
+    # …and the type arguments this module writes in a NON-CALL position, which
+    # `own_demands` cannot see: `var a: Box[Int] = Box(…)` states the
+    # instantiation in the annotation and leaves the construction bare.  The same
+    # table the executable path merges (`_own_instantiations`), and it belongs in
+    # `mine` for the same reason the call-site demands do — it changes what the
+    # library publishes, so it is part of the artifact's identity.
+    for _tmpl, _args in MM.own_annotation_demands(
+            source_text, module_statements(source_path)).items():
+        mine[_tmpl] = sorted(set(mine.get(_tmpl, [])) | set(_args))
+    # The bare-inferred provenance for `mine`: what the importing chain
+    # handed down in `demands_bare_inferred`, plus what this module asks of
+    # its OWN templates by a bare call — the same two sources `mine` itself
+    # merges, read through the provenance half of each.
+    mine_bare = dict((demands_bare_inferred or {}).get(here) or {})
+    for _tmpl, _args in MM.own_bare_inferred_demands(_own_live).items():
+        mine_bare[_tmpl] = sorted(set(mine_bare.get(_tmpl, [])) | set(_args))
+    # Trait-bound dispatch demands whose concrete receiver type this
+    # module does NOT declare (step-22-d locus iii-2): the clone cannot
+    # compile here -- the witness type and its methods are not in this
+    # image -- so this library does not publish that instantiation; the
+    # demanding consumer publishes it in its own image
+    # (`_trait_bound_clone_fixpoint`, both paths).  A witness declared
+    # HERE keeps today's publication (the clone compiles where its type
+    # lives).  Asked before the nested fixpoint and before `dkey`, so
+    # the artifact identity is the filtered set either way.
+    _tb_here = MM.trait_bound_definitions(module_source_text(source_path))
+    _tb_dropped: set = set()
+    if _tb_here:
+        _declared_here = (set(MM.declared_struct_names(
+            module_source_text(source_path)))
+            | set(MM._EXISTENTIAL_BUILTIN_WITNESSES))
+
+        def _tb_foreign(args, _idx):
+            if _idx >= len(args):
+                return False
+            _a = str(args[_idx]).strip()
+            _m = re.match(r"[A-Za-z_]\w*", _a)
+            return (_m is not None and "." not in _a
+                    and _m.group(0) not in _declared_here)
+
+        for _tbl in (mine, mine_bare):
+            for _tmpl in list(_tbl):
+                if _tmpl in _tb_here:
+                    _idx = _tb_here[_tmpl][0]
+                    _kept = [a for a in _tbl[_tmpl]
+                             if not _tb_foreign(a, _idx)]
+                    if len(_kept) != len(_tbl[_tmpl]):
+                        # The original body drops with the filtered
+                        # demand (`_drop_fn` below): compiled
+                        # uninstantiated it refuses at the trait-bound
+                        # receiver, and the consumer's clone is the only
+                        # definition on the link line.
+                        _tb_dropped.add(_tmpl)
+                    _tbl[_tmpl] = _kept
+                    if not _tbl[_tmpl]:
+                        del _tbl[_tmpl]
+    # Nested-instantiation fixpoint (step-22-c round 6, locus 3): grow `mine`
+    # over the concrete bodies it publishes, BEFORE `dkey` is taken — a nested
+    # own demand changes what this library publishes exactly as an importer's
+    # does, so it belongs in the artifact's identity — and keep the final
+    # bodies' texts beside it for the import demands below, which are read
+    # off those bodies rather than off the generic source they came from.
+    mine, mine_bare, _nested_texts = _nested_instantiated_texts(
+        source_path, mine, mine_bare)
+    dkey = (MM.demands_key(mine) + MM.demands_key(mine_exist)
+            + ("without" if withhold else ""))
     key = (arch, here, dkey)
     if key in _BUILT:
         return _BUILT[key]
     if os.path.abspath(source_path) in _stack:
         return None            # cycle: the caller links us, we link them
 
-    from formal import uncompiled as UC           # lazy — cycle
-    from formal.build import (_refuse_before_imports, compile_formal_dylib,
-                              default_format, FormalBuildError,
-                              load_dylib_manifests, manifest_in_one_write)
+    from formal.build import (compile_formal_dylib, default_format,
+                              FormalBuildError)
     from formal.arm64_codegen import CodegenError
     from formal.overloads import canonical_statements
 
@@ -6328,10 +6176,6 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # formal/build.py so the two sites cannot drift.
             raise ImportBuildError(unresolvable_import_error(source_path, mod))
         depends.append((mod, dep_path))
-    try:
-        _refuse_before_imports(stmts, source_path, library=True)
-    except CodegenError as e:
-        raise ImportBuildError(f"{os.path.basename(source_path)}: {e}")
     # The clones published in THIS library's compile, made before the dep
     # libraries are built because each answers a demand on one of them:
     #   * a concrete-witness call to a `Some[Trait]` definition (round 7,
@@ -6403,7 +6247,6 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
         roots=mine_originals, library=True,
         clones=((_exist_made, _exist_demands), _tb_made, _fv_made)))
     dep_dylibs = []
-    dep_edges = []                   # (module, source, dylib) of each of them
     # PER EDGE (`library_free_edges`): an import that binds nothing the
     # dependency could publish as one symbol needs no library, and asking for one
     # anyway is what turned `std/collections/__init__.mojo`'s re-export of the
@@ -6433,16 +6276,8 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
     _carried = MM.without_undemanded_originals(
         {source_path: _carried}, roots=mine_originals).get(source_path,
                                                            _carried)
-    left_out = UC.LeftOut()
-    _compile_what_compiles(
-        lambda without: check_library_free_calls(
-            source_path, UC.without({source_path: _carried}, without)[
-                source_path], library_free, demands_existential=below_exist),
-        {source_path: _carried}, left_out,
-        {n.replace(".", "_") for n in mine_originals})
-    # The edges back to a module that is being built further up: a cycle.
-    cyclic = {m for m, p in depends if os.path.abspath(p) in _stack
-              and os.path.abspath(p) not in library_free}
+    check_library_free_calls(source_path, _carried, library_free,
+                             demands_existential=below_exist)
     for _mod, dep_path in depends:
         if os.path.abspath(dep_path) in library_free:
             continue
@@ -6455,7 +6290,6 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                                demands_existential=below_exist)
         if d:
             dep_dylibs.append(d)
-            dep_edges.append((_mod, dep_path, d))
 
     os.makedirs(out_dir, exist_ok=True)
     # The library's identity is the module NAME the importer used, not the
@@ -6878,11 +6712,8 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
             # demanded leave the compile (`MM.without_undemanded_originals`),
             # asked last: the calls above name their clones by now.
             from formal.build import parse_module as _parse_source
-            # A body is named by its content, so one demanded by two routes (a
-            # bracket, and a trait-bound call) is one file.
-            _sources = list(dict.fromkeys(
-                [source_path] + [p for _t, _m, _a, p in extra_sources]
-                + _exist_clone_paths))
+            _sources = ([source_path] + [p for _t, _m, _a, p in extra_sources]
+                        + _exist_clone_paths)
             _lists = {p: (_rewritten[p] if p in _rewritten
                           else _parse_source(module_source_text(p),
                                              filename=p))
@@ -6898,157 +6729,40 @@ def _build_module_dylib(module_name: str, source_path: str, out_dir: str,
                     s.name for p in _sources[1:] for s in _lists[p]
                     if isinstance(s, F.FunctionDef)},
                 struct_bases={m: t for t, m, _a, _p in extra_sources}))
-            _borrowed = list(borrowed.values()) + [
-                v for k, v in _nested_borrowed.items() if k not in borrowed]
-            _reexports = _qualified_reexports(
-                reexported_names(
-                    stmts, {m: declared_kinds(p) for m, p in depends}),
-                module_identity)
-
-            _unbound = UC.forwarded(
-                _reexports, load_dylib_manifests(dep_dylibs),
-                {_module_identity(m, module_identity) for m in cyclic})
-
-            def compile_without(left_out):
-                # A compile rewrites the statements it is given.
-                lists, structs = _model.copy_nodes((_rewritten, _borrowed))
-                missing = {**_unbound, **left_out}
-                less = _uncompiled_key(missing, dep_dylibs)
-                variant = dkey + less
-                target = module_dylib_path(out_dir, module_identity,
-                                           source_path, arch, variant)
-                with _model.unbuilt_imports(cyclic), (
-                        contextlib.nullcontext() if target == out
-                        else _dylib_lock(target)), (
-                        manifest_in_one_write(_manifest_path(target))):
-                    compile_formal_dylib(
-                        _sources, output=target, prove=False, check=False,
-                        statements=lists, borrowed_structs=structs,
-                        module_prefixes={
-                            source_path: prefix, **extra_prefixes,
-                            **_exist_prefixes},
-                        link_dylibs=dep_dylibs, arch=arch,
-                        fmt=default_format(arch), reexports=_reexports,
-                        left_out=left_out, unbound=_unbound)
-                    # The dependencies, so a program can link them without
-                    # re-deriving this module's imports, each with the demands
-                    # digest IT was built with: `dylib_chain` looks one up in
-                    # `_BUILT` by (arch, path, digest), and a miss leaves the
-                    # library off the link line.  This module's OWN digest is
-                    # beside them, for whoever links against IT.
-                    _record_depends(
-                        _manifest_path(target),
-                        [(m, p, _manifest_instantiations(d))
-                         for m, p, d in dep_edges], variant,
-                        {n.replace(".", "_"): withhold
-                         for n in asked_originals} if withhold else {},
-                        missing, less,
-                        [n for n in left_out if UC.source_name(n) in {
-                            m for _t, m, _a, _p in extra_sources}])
-                return target, variant
-
-            memo = _UncompiledMemo(out, dep_dylibs, _unbound, cyclic)
-            left_out.update(memo.read())
-            out, variant = _compile_what_compiles(
-                compile_without, {p: _rewritten.get(p) or _lists[p]
-                                  for p in _sources},
-                left_out, {n.replace(".", "_") for n in mine_originals},
-                memo.write, _unbound)
+            result = compile_formal_dylib(
+                _sources,
+                output=out, prove=False, check=False,
+                statements=_rewritten,
+                borrowed_structs=list(borrowed.values()) + [
+                    v for k, v in _nested_borrowed.items()
+                    if k not in borrowed],
+                module_prefixes=dict(
+                    {source_path: prefix}, **extra_prefixes,
+                    **_exist_prefixes),
+                link_dylibs=dep_dylibs, arch=arch,
+                fmt=default_format(arch),
+                reexports=_qualified_reexports(
+                    reexported_names(
+                        stmts, {m: declared_kinds(p) for m, p in depends}),
+                    module_identity))
         except (FormalBuildError, CodegenError) as e:
             raise ImportBuildError(f"{os.path.basename(source_path)}: {e}")
-    _BUILT[(arch, here, variant)] = out
+        # Record the dependencies in the manifest so a program can link them
+        # without re-deriving this module's imports, each with the demands
+        # digest IT was built with, because `dylib_chain` looks a dependency up
+        # in `_BUILT` by (arch, path, digest) and a lookup that missed would
+        # leave the library off the link line altogether — see that function's
+        # own docstring for the measurement and for why the old claim that a
+        # miss was harmless was false.  This module's OWN digest is recorded
+        # beside them and read by whoever links against IT.
+        _record_depends(
+            _manifest_path(out),
+            [(m, p, _manifest_instantiations(d)) for (m, p), d
+             in zip(depends, dep_dylibs) if d],
+            dkey, {n.replace(".", "_"): withhold for n in asked_originals}
+            if withhold else {})
     _BUILT[key] = out
     return out
-
-
-def _compile_what_compiles(compile_without, statements: dict, left_out: dict,
-                           keep: set, note=lambda left_out: None,
-                           unbound: dict = None):
-    """`compile_without(left_out)`, repeated without each definition that
-    refuses, which joins `left_out`; `note` is told each time.
-    A name a package forwards from a module that has none by it (std imports
-    names of its prelude from any module) joins `unbound`, and so does its
-    reason: the name is what cannot be used, not the package.
-
-    `statements` is what the library is compiled from. `keep` names the template
-    originals an importer asked for: one of those is `build_module_dylib`'s to
-    leave out. The refusal that is about no definition, or about one that has
-    to be there, is the module's."""
-    from formal import optional_cells as OC       # lazy — cycle
-    from formal import uncompiled as UC
-    from formal.build import FormalBuildError
-    left_out.update(UC.marked(statements))
-    while True:
-        _model.at_no_function()
-        try:
-            return compile_without(left_out)
-        except (FormalBuildError, _model.CodegenError) as e:
-            absent = {name: why for name, why in UC.unprovided_names(e).items()
-                      if unbound is not None and name not in unbound}
-            if absent:
-                unbound.update(absent)
-                continue
-            found = UC.refused_definitions(e, statements, left_out)
-            if not found or keep & found.keys() or OC.asks_for_cells(e):
-                raise
-            cells = next(filter(OC.asks_for_cells, found.values()), None)
-            if cells:
-                raise FormalBuildError(cells) from e
-            left_out.update(found)
-            left_out.suspects = UC.refusing_sources(e)
-            note(left_out)
-        except UC.SuspectsPass:
-            left_out.suspects = ()
-
-
-class _UncompiledMemo:
-    """What the last compile of a library left out, beside the library.
-
-    Each definition that refuses costs a compile of the whole module, and `std`
-    has modules with dozens. Which ones refuse is a fact about the sources, the
-    compiler and the libraries below, all in the name: the module's path has the
-    first two, and the libraries' paths have the same of theirs. An entry says
-    what cannot be compiled, so a compile killed half way leaves a true one."""
-
-    def __init__(self, out, dep_dylibs, unbound, cyclic):
-        digest = hashlib.sha256(repr((
-            [os.path.basename(d) for d in dep_dylibs], sorted(unbound),
-            sorted(cyclic))).encode()).hexdigest()[:12]
-        self.path = f"{out}.{digest}.uncompiled.json"
-
-    def read(self) -> dict:
-        import json
-        try:
-            with open(self.path) as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return {}
-
-    def write(self, left_out: dict) -> None:
-        import json
-        temp = f"{self.path}.{os.getpid()}"
-        with open(temp, "w") as f:
-            json.dump(left_out, f)
-        os.replace(temp, self.path)
-
-
-def _uncompiled_key(left_out: dict, dep_dylibs: list) -> str:
-    """The part of a library's identity that says what it is built without, or
-    "" for one built in full from libraries built in full.
-
-    What refuses can depend on the build it is part of (a cycle leaves an edge
-    unbound), so the same source and compiler make two libraries. A program
-    already linked to the one with the definition must not find the other at its
-    path. The libraries below count because the load commands name them."""
-    import json
-    below = []
-    for d in dep_dylibs:
-        with open(_manifest_path(d)) as f:
-            below.append(json.load(f).get("uncompiled_key") or "")
-    if not left_out and not any(below):
-        return ""
-    return "less" + hashlib.sha256(
-        repr((sorted(left_out), below)).encode()).hexdigest()[:12]
 
 
 def _instantiated_sources(source_path: str, wanted: dict, prefix: str,
@@ -7100,7 +6814,7 @@ def _scoped_statements(path: str, module_path: str) -> list:
     from formal.overloads import select_in_module
     stmts = parse_module(module_source_text(path), filename=path)
     try:
-        select_in_module(stmts, path, module_path, refuse=True, leave_out=True)
+        select_in_module(stmts, path, module_path, refuse=True)
     except CodegenError as e:
         raise ImportBuildError(f"{os.path.basename(module_path)}: {e}") from None
     return stmts
@@ -7558,9 +7272,7 @@ def _own_instantiations(consumer_src: str, source_path: str, demap: dict,
 
 
 def _record_depends(manifest_path: str, depends: list,
-                    instantiations: str = "", withheld: dict = None,
-                    uncompiled: dict = None, uncompiled_key: str = "",
-                    uncompiled_instances: list = ()) -> None:
+                    instantiations: str = "", withheld: dict = None) -> None:
     """Record this module's resolved imports in its own manifest, plus the
     demands digest its own library was built with.
 
@@ -7575,10 +7287,7 @@ def _record_depends(manifest_path: str, depends: list,
     what every module that declares no generic template writes.
 
     `withheld` is `{function: why}` for the templates an importer asked for and
-    this library was built without (`build_module_dylib`). `uncompiled` is
-    `{definition: why}` for what does not compile here, its own or forwarded
-    (`formal/uncompiled.py`), `uncompiled_instances` those of them that are
-    instantiations of a template, and `uncompiled_key` is `_uncompiled_key`'s.
+    this library was built without (`build_module_dylib`).
 
     Through `formal.build.update_dylib_manifest`, like every other manifest
     write, so the read-modify-write is atomic: this is the fourth of the four
@@ -7597,9 +7306,6 @@ def _record_depends(manifest_path: str, depends: list,
             for m, p, k in depends]
         payload["instantiations"] = instantiations
         payload["withheld"] = dict(withheld or {})
-        payload["uncompiled"] = dict(uncompiled or {})
-        payload["uncompiled_key"] = uncompiled_key
-        payload["uncompiled_instances"] = sorted(uncompiled_instances)
 
     update_dylib_manifest(manifest_path, _record)
 

@@ -12631,24 +12631,35 @@ def register_abi_externs(gen) -> None:
     gen.func_return_types.setdefault('mojo_tagged_list', 'int64_t')
     gen.func_param_types.setdefault('mojo_tagged_double', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('mojo_tagged_double', 'double')
-def register_async_shims(gen) -> None:
-    """Register the await/asyncio.run bridge shim names on `gen`,
-    unconditionally and before any meta-dependent registration.
 
-    Split out of `register` for the same reason `register_abi_externs`
-    was (see its docstring): a call to asyncio.run(<imported async fn>())
-    can appear in a module whose own async defs were all lowered by a
-    non-meta path (or that has none of its own), so gating these names
-    on `meta` containing an is_async entry left them out of
-    `gen.func_return_types`, the unknown-name path in emit_stmts.py
-    stubbed them with weak "unavailable in compiled mode" definitions,
-    and a weak definition wins at static link -- the program printed
-    the stub message instead of running the coroutine. `register`
-    still calls this (setdefault makes the double registration a
-    no-op), because its meta path additionally needs the names before
-    the Awaitable-protocol registrations that follow.
-    """
-    gen._async_run_shims = True
+
+def register(gen, meta: list) -> None:
+    """Populate gen so the ordinary generator-call / for / next consumers
+    treat each lowered generator exactly like a cpp-path one."""
+    # The native-Future-class bridge (_rewrite_native_future_refs) drops the
+    # user's `Future` StructDef wholesale, so a module that ONLY defines
+    # such a class produces no coro `meta` -- but its ordinary (sync)
+    # module-level functions still call `.cancel()` / `.set_exception()` /
+    # `.add_done_callback()` etc. on the bare int64_t handle and need the
+    # __mojo_future_* shim externs declared + the sync hooks armed.
+    if _NATIVE_FUTURE_CLASSES:
+        gen._native_future_bridge = True
+    if not meta and not _NATIVE_FUTURE_CLASSES:
+        return
+    units = getattr(gen, '_stackswitch_coro_c_units', None)
+    if units is None:
+        units = gen._stackswitch_coro_c_units = []
+    # Declared param types for the body-called shims so _emit_call coerces a
+    # char*/pointer/double yield value to the int64_t the shim takes,
+    # instead of emitting a raw "makes integer from pointer" call.
+    gen.func_param_types.setdefault('__mojo_coro_yield_i', ['int64_t', 'int64_t'])
+    gen.func_param_types.setdefault('__mojo_coro_yield_p', ['int64_t', 'int64_t'])
+    gen.func_param_types.setdefault('__mojo_coro_yield_d', ['int64_t', 'double'])
+    gen.func_param_types.setdefault('__mojo_gen_arg', ['int64_t', 'int64_t'])
+    gen.func_param_types.setdefault('__mojo_gen_arg_d', ['int64_t', 'int64_t'])
+    gen.func_return_types.setdefault('__mojo_gen_arg_d', 'double')
+    gen.func_param_types.setdefault('__mojo_gen_set_return', ['int64_t', 'int64_t'])
+    register_abi_externs(gen)
     # await/asyncio.run shims -- registered unconditionally (cheap; a call
     # to asyncio.run(<imported async fn>()) can appear in a module with no
     # async def of its own, so gating this on `meta` containing an
@@ -12755,36 +12766,6 @@ def register_async_shims(gen) -> None:
     gen.func_return_types.setdefault('__mojo_async_task_schedule', 'void')
     gen.func_param_types.setdefault('__mojo_async_await_task', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('__mojo_async_await_task', 'int64_t')
-
-
-def register(gen, meta: list) -> None:
-    """Populate gen so the ordinary generator-call / for / next consumers
-    treat each lowered generator exactly like a cpp-path one."""
-    # The native-Future-class bridge (_rewrite_native_future_refs) drops the
-    # user's `Future` StructDef wholesale, so a module that ONLY defines
-    # such a class produces no coro `meta` -- but its ordinary (sync)
-    # module-level functions still call `.cancel()` / `.set_exception()` /
-    # `.add_done_callback()` etc. on the bare int64_t handle and need the
-    # __mojo_future_* shim externs declared + the sync hooks armed.
-    if _NATIVE_FUTURE_CLASSES:
-        gen._native_future_bridge = True
-    if not meta and not _NATIVE_FUTURE_CLASSES:
-        return
-    units = getattr(gen, '_stackswitch_coro_c_units', None)
-    if units is None:
-        units = gen._stackswitch_coro_c_units = []
-    # Declared param types for the body-called shims so _emit_call coerces a
-    # char*/pointer/double yield value to the int64_t the shim takes,
-    # instead of emitting a raw "makes integer from pointer" call.
-    gen.func_param_types.setdefault('__mojo_coro_yield_i', ['int64_t', 'int64_t'])
-    gen.func_param_types.setdefault('__mojo_coro_yield_p', ['int64_t', 'int64_t'])
-    gen.func_param_types.setdefault('__mojo_coro_yield_d', ['int64_t', 'double'])
-    gen.func_param_types.setdefault('__mojo_gen_arg', ['int64_t', 'int64_t'])
-    gen.func_param_types.setdefault('__mojo_gen_arg_d', ['int64_t', 'int64_t'])
-    gen.func_return_types.setdefault('__mojo_gen_arg_d', 'double')
-    gen.func_param_types.setdefault('__mojo_gen_set_return', ['int64_t', 'int64_t'])
-    register_abi_externs(gen)
-    register_async_shims(gen)
     # Awaitable protocol: Future/Event handles (runtime/mojo_coro_gen.c).
     gen.func_param_types.setdefault('__mojo_future_new', [])
     gen.func_return_types.setdefault('__mojo_future_new', 'int64_t')

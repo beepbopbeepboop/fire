@@ -119,8 +119,6 @@ DEFAULT_BASE = 0x400000
 # The C library the extern symbols resolve against. macOS has everything in
 # libSystem; on Linux the symbols formal needs (exit, printf) live in libc.
 DEFAULT_LIBC = "libc.so.6"
-# …and the C functions of doubles in a library of their own.
-LIBM = "libm.so.6"
 
 # The dynamic loader a dynamic executable names in its PT_INTERP: the glibc
 # x86-64 loader, at the path every glibc system provides. Naming it is what
@@ -1338,17 +1336,6 @@ def _st_name(strings: bytes, offset: int) -> str:
     if end < 0:
         raise ValueError(f"the .dynstr entry at {offset} is not terminated")
     return strings[offset:end].decode("utf-8", "replace")
-
-
-def with_c_libraries(deps: list, external_syms) -> list:
-    """`deps` and the libraries of C an image that binds `external_syms` needs
-    besides the C library itself, which `elf_needed` adds."""
-    from formal.model import C_DOUBLE_FUNCTIONS          # lazy — cycle
-    out = list(deps or [])
-    if LIBM not in out and any(s in C_DOUBLE_FUNCTIONS
-                               for s in external_syms or ()):
-        out.append(LIBM)
-    return out
 
 
 def elf_needed(deps: list, has_externs: bool,
