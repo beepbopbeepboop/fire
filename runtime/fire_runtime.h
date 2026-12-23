@@ -1716,6 +1716,14 @@ char       *mojo_char_to_str(char c);
  * see mojo_char_at_str's own comment in fire_runtime.c. */
 char       *mojo_char_at_str(char *s, int64_t i);
 int64_t     mojo_ord(char *s);
+/* Builtins as VALUES (`f = ord`), in the word-in/word-out ABI that
+ * `mojo_fnptr_call_1` dispatches through. */
+int64_t     mojo_ord_w(int64_t v);
+int64_t     mojo_chr_w(int64_t v);
+int64_t     mojo_float_w(int64_t v);
+int64_t     mojo_bool_w(int64_t v);
+int64_t     mojo_list_w(int64_t v);
+int64_t     mojo_repr_w(int64_t v);
 char       *mojo_chr(int64_t code);
 
 /* New string operations */

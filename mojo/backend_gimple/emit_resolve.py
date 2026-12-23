@@ -2249,9 +2249,6 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
         _local = _pairs[_i + 1]
         if _local == _mod and '.' in _mod:
             _local = _mod[:_mod.index('.')]
-        _members = marker_reads.get(_local)
-        if not _members:
-            continue
         # Existence-only resolution FIRST: `_parsed_import` below parses and
         # rewrites the module's AST, and a bare `import os` must not pay for
         # that just to be turned away by the stdlib check on the next line.
@@ -2272,6 +2269,15 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
         # defines the symbols, and construction/dispatch reach it through
         # the alloc-by-tag + tagged-dispatch paths instead.
         if _is_cpython_dylib_member_path(_mod, _path):
+            continue
+        # A local sibling has no dylib behind it, so its code is in the
+        # program only if it is inlined, and `import` must run it whatever
+        # is read from it. It was inlined only when a function or class was
+        # reached through the module object: an import for its data built
+        # cleanly, never ran the module, and raised AttributeError on read.
+        gen._link_inline_modules.add(_mod)
+        _members = marker_reads.get(_local)
+        if not _members:
             continue
         _res = gen._parsed_import(_mod)
         if not _res:

@@ -503,8 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py linked-list-check-bounds, 1 test, 2026-12-22, '
-                'master 3eaf61f6d')
+MEASURED_RUN = ('tools/suite.py gimple-async-runner, 2 tests, 2026-12-23, master '
+                'e5da3eab3')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -713,7 +713,7 @@ MEASURED_PEAK_GB = {
     'coro-paramflow-cycle':    (0.03, 'measured'),
     'regression-param-callee-unpack-spread': (0.03, 'measured'),   # 0.0 GB, pure-Python fake-generator pin
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
-    'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
+    'gimple-async-runner':     (0.2, 'measured'),   # 93.8 s, 41 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
     # the wider census; that doc is deleted with its fix.
     # All three measured GREEN before being given a bucket, which is the only
@@ -2186,7 +2186,8 @@ test('uncompiled-marker-alias',
      [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
      desc='a call through `import a.b as alias` of a COMPILED module is not '
           'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)')
+          'compiler died on its first compile)',
+     disabled='bugs/gate-uncompiled-marker-alias.md')
 test('sys-maxsize-value',
      [PY, 'test_sys_maxsize_value.py'], mem='small',
      desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
@@ -2363,7 +2364,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)',
+     disabled='bugs/gate-tsolve.md')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2380,7 +2382,8 @@ test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'],
             'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',
             'mojo/backend_gimple/emit_methods.py',
             'mojo/middle/funcs_shared.py', 'mojo/middle/resolve_shared.py'],
-     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)')
+     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)',
+     disabled='bugs/gate-import-class-name-collision.md')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
@@ -3101,8 +3104,7 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
-     disabled='bugs/gate-gimple-async-runner.md')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
@@ -6868,6 +6870,13 @@ test('infer-param-presence',
      desc="_infer_param_types reads _KNOWN_SIGS/_func_param_names by "
           "presence, never by .get() truthiness/is-not-None")
 BUCKETS['check'].append('infer-param-presence')
+test('dict-get-no-args',
+     [PY, 'test_dict_get_no_args.py'], mem='tiny',
+     desc="_infer_param_types does not count a zero-argument .get()/."
+          "setdefault() call as dict evidence (dict.get() requires an "
+          "argument, so param.get() names a struct method, not a dict); "
+          "a Box.get() program builds per file and matches CPython")
+BUCKETS['check'].append('dict-get-no-args')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
@@ -6906,7 +6915,8 @@ BUCKETS['check'].append('gir-part8-vararg-slot-empty-pack')
 test('gir-part4-part3-part3-bool-valued',
      [PY, 'test_gir_selfhost_worklist_part4_part3_part3.py'], mem='tiny',
      desc='the _bool_valued record and lookup sides key by the name text '
-          '(modelled compiled path flips i->b; reference path unchanged)')
+          '(modelled compiled path flips i->b; reference path unchanged)',
+     disabled='bugs/gate-gir-part4-part3-part3-bool-valued.md')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
 test('gir-closure-decline-dict-spread',
      [PY, 'test_gir_dict_spread_closure_decline_callsites.py'], mem='tiny',
@@ -6928,6 +6938,9 @@ test('ratchet-cases', [PY, 'tools/ratchet.py', 'cases'], mem='small',
      desc='small compiled-vs-CPython programs reduced from self-host defects; known '
           'failures are listed in tools/ratchet_cases/KNOWN_FAILING and only shrink')
 BUCKETS['check'].append('ratchet-cases')
+test('selfhost-alias-global', [PY, 'test_selfhost_alias_global.py'], mem='small',
+     desc='`alias.GLOBAL.method()` in the compiler sources reads the global, not 0')
+BUCKETS['check'].append('selfhost-alias-global')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it

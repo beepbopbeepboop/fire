@@ -1053,13 +1053,16 @@ class GimpleGen:
         # defines. See that table for the exact scope and for what is
         # deliberately excluded.
         'print': 'mojo_print',
-        'len': 'mojo_len',
+        'len': 'mojo_len_word',
         'range': 'mojo_range',
         'str': 'mojo_str',
         'int': 'mojo_make_int',
-        'float': 'mojo_make_float',
-        'bool': 'mojo_make_bool',
-        'list': 'mojo_make_list',
+        'float': 'mojo_float_w',
+        'bool': 'mojo_bool_w',
+        'list': 'mojo_list_w',
+        'ord': 'mojo_ord_w',
+        'chr': 'mojo_chr_w',
+        'repr': 'mojo_repr_w',
         'dict': 'mojo_make_dict',
         'set': 'mojo_make_set',
         'tuple': 'mojo_make_tuple',
@@ -2124,6 +2127,12 @@ class GimpleGen:
         # spelling disagreement inside the integer word joins per slot and
         # never lands a function here.
         self._return_slot_types_conflict: set = set()
+        # Per function, one '1'/'0' per tuple slot: '1' when EVERY return arm
+        # puts a bool there. Kept apart from `_return_slot_types`, which is
+        # withdrawn whole when any slot's storage differs (`return None,
+        # False` beside `return "-", True`) and would take the bool slot with
+        # it. An empty list means some arm's slots are unknown.
+        self._return_bool_slots: dict[str, list] = {}
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
         # and print ask the word's kind instead of comparing its address.
@@ -2249,6 +2258,8 @@ class GimpleGen:
         # the right accessor (get_str vs get_int) instead of the joined elem
         # type ('char *') reading a boxed function pointer as a string.
         self._tuple_slot_types: dict[str, list] = {}
+        # A call result's copy of the callee's `_return_bool_slots` row.
+        self._tuple_bool_slots: dict[str, list] = {}
         # Per-slot types of the TUPLE elements of a list value, recorded when
         # every element appended/literal-built into it carries the same
         # `_tuple_slot_types` row (summarize_stats' histogram `rows`: a list
@@ -4156,6 +4167,10 @@ class GimpleGen:
         # an annotated assignment in another module is a dynamic getattr in the compiled
         # compiler, and `name in gen._dyn_word_locals` answered False for every parameter.
         self._dyn_word_locals: set = set()
+        # Temps holding a READ of a captured word. The parent's knowledge that
+        # it is boxed (a `bool` passed to an unannotated parameter) does not
+        # reach the closure, so their truth value is asked of the runtime.
+        self._capture_word_reads: set = set()
         self._dict_get_boxed_temps: set = set()
         self._cur_default_none_params: set = set()
         # ANNOTATED parameters declared `= None` whose slot is the plain word

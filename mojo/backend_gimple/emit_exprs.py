@@ -82,6 +82,7 @@ from mojo.middle.calls_shared import _RUNTIME_CALLABLE_VALUES as _RUNTIME_CALLAB
 from mojo.middle.calls_shared import _py_box_expr
 from mojo.middle.calls_shared import _struct_operator_receiver, _STRUCT_OP_DUNDER
 from mojo.middle.calls_shared import FRAME_SETTABLE_IDS
+from mojo.middle.methods_shared import _hub_member_is_global
 
 
 def _extract_type_from_kgen_attr(attr_text: str) -> str:
@@ -2039,6 +2040,8 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
             t = gen._new_val(ctype, f'*{mut_ptr[name]}')
         else:
             t = gen._new_val(ctype, f'{gen._env_param}->{gimple_ctypes._c_field_name(name)}')
+        if gimple_ctypes.TypeLattice.is_word(ctype):
+            gen._capture_word_reads.add(t)
         return ctype, t
     # A module namespace alias (`import M as A` / `import M`), visible as a
     # marker in this lexical scope but not a local/capture here. Lifted
@@ -2411,6 +2414,7 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
                 or (gimple_ctypes.TypeLattice.is_word(ot) and (
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
                     or ov in gen._cur_untyped_params
+                    or ov in gen._capture_word_reads
                     or _as_str(ov) in (getattr(gen, '_dict_read_src', None) or {})))):
             # Delegate to _ensure_bool_cond for real Python truthiness
             # (container length / non-empty string), then negate.
@@ -2594,6 +2598,29 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     return actual_ot, t
 
 
+def _forget_unequal_arity(gen, result: str, then_node, tv: str, else_node, ev: str):
+    """A tuple's recorded slot list is also its ARITY, which a `*` spread uses
+    to read that many elements. It is copied to a ternary's result from
+    whichever arm has one, so `("x",) if c else ()` claimed one element even
+    when `()` was taken (`print(*that)` printed `None`)."""
+    if result not in gen._tuple_slot_types:
+        return
+    slots: list = gen._tuple_slot_types[result]
+    want: int = len(slots)
+    same: int = 1
+    for arm_node, arm_val in ((then_node, tv), (else_node, ev)):
+        if isinstance(arm_node, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
+            elements: list = arm_node.elements
+            if len(elements) != want:
+                same = 0
+        elif arm_val in gen._tuple_slot_types:
+            arm_slots: list = gen._tuple_slot_types[arm_val]
+            if len(arm_slots) != want:
+                same = 0
+    if same == 0:
+        del gen._tuple_slot_types[result]
+
+
 def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # Real branching, not a C `?:` built from two already-evaluated
     # operands: the previous lowering unconditionally emitted code for
@@ -2677,6 +2704,7 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
         gen._safe_coerce_emit(et, res_type, ev, result)
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
+    _forget_unequal_arity(gen, result, node.then_val, tv, node.else_val, ev)
     # A ternary over two operands this codegen already KNOWS are integers
     # produces an integer — the same no-inference argument as every other
     # producer on `gen._int_word_vals`, one expression wider. Gated on BOTH
@@ -3724,7 +3752,10 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # (→ AttributeError) or an UNRESOLVED-class-attr stub.
     if (isinstance(node.obj, gimple_ctypes.MemberExpr)
             and isinstance(node.obj.obj, gimple_ctypes.IdentExpr)
-            and gmp._is_selfhost_sibling_alias(gen, node.obj.obj.name)):
+            and gmp._is_selfhost_sibling_alias(gen, node.obj.obj.name)
+            and not _hub_member_is_global(
+                gen, _as_str(gen.imported_symbols.get(node.obj.obj.name, {}).get('module') or ''),
+                _as_str(node.obj.member))):
         # `_as_str` on BOTH member reads: they are boxed AST field reads, and
         # passing the boxed values straight into the re-dispatched
         # `IdentExpr(member=...)` / `MemberExpr(member=...)` made the later
@@ -14984,7 +15015,13 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         for _slt in lowered:
             if _is_star_spread(_slt[0]):
                 continue
-            _slot_ts.append(_as_str(_slt[1]))
+            # A `True`/`False` slot is lowered as a plain int; the slot's
+            # KIND still says bool, and a read back has to say so too or
+            # `t[1]` and `a, b = t` print 1 where CPython prints True.
+            if _list_literal_slot_kind(gen, _slt[0], _as_str(_slt[1])) == 'b':
+                _slot_ts.append('_Bool')
+            else:
+                _slot_ts.append(_as_str(_slt[1]))
         gen._tuple_slot_types[t] = _slot_ts
         # Stage 5c: which slots hold a callable whose lifted body returns a
         # scalar beside None (a factory `return push, pop, size`). Carried to

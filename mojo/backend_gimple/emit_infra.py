@@ -578,6 +578,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     # of a set did not carry the names across, so `_is_dyn_word` was false for an
     # untyped parameter and `1 + a` lowered through the plain-add arm.
     gen._dyn_word_locals: set = set()
+    gen._capture_word_reads: set = set()
     for _up in gen._cur_untyped_params:
         gen._dyn_word_locals.add(_as_str(_up))
     # Temp names `_ldm_get` boxed for a no-default `d.get(k)`: a store of one
@@ -855,6 +856,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._dict_item_int_key_vars: set = set()
     gen._int_key_loop_vars: set = set()
     gen._tuple_slot_types: dict[str, list] = {}
+    gen._tuple_bool_slots: dict[str, list] = {}
     # NOTE: `gen._return_slot_types` (the name-keyed, CROSS-function half of
     # per-slot tuple types, written at a return and read at a later call
     # site) is deliberately NOT re-created here. It is initialized once per
@@ -1242,6 +1244,7 @@ class FuncState:
         self.fs_owned_box_names: set = set()
         self.fs_emit_frames: list = []
         self.fs_dyn_word_locals: set = set()
+        self.fs_capture_word_reads: set = set()
         self.fs_dict_get_boxed_temps: set = set()
         self.fs_dict_slot_reads: dict = {}
         self.fs_untyped_keep_none: dict = {}
@@ -1379,6 +1382,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_owned_box_names = gen._owned_box_names
     st.fs_emit_frames = gen._emit_frames
     st.fs_dyn_word_locals = gen._dyn_word_locals
+    st.fs_capture_word_reads = gen._capture_word_reads
     st.fs_dict_get_boxed_temps = gen._dict_get_boxed_temps
     st.fs_dict_slot_reads = gen._dict_slot_reads
     st.fs_untyped_keep_none = gen._untyped_keep_none
@@ -1525,6 +1529,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._owned_box_names = st.fs_owned_box_names
     gen._emit_frames = st.fs_emit_frames
     gen._dyn_word_locals = st.fs_dyn_word_locals
+    gen._capture_word_reads = st.fs_capture_word_reads
     gen._dict_get_boxed_temps = st.fs_dict_get_boxed_temps
     gen._dict_slot_reads = st.fs_dict_slot_reads
     gen._untyped_keep_none = st.fs_untyped_keep_none
@@ -3228,6 +3233,8 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._actual_types[dst] = gen._actual_types[src]
     if src in gen._tuple_slot_types and dst not in gen._tuple_slot_types:
         gen._tuple_slot_types[dst] = gen._tuple_slot_types[src]
+    if src in gen._tuple_bool_slots:
+        gen._tuple_bool_slots[dst] = gen._tuple_bool_slots[src]
     if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
         gen._struct_slot_kinds[dst] = gen._struct_slot_kinds[src]
     if src in gen._struct_formats and dst not in gen._struct_formats:
