@@ -72,15 +72,15 @@ self.step)`. Next steps, in this order: `optional_cells` passes a cell to a
 `*args: *Ts` parameter as an `Optional[Int]`, so the instantiation knows the
 type; `Optional.write_to` gets a body over the cell; and `fields()` on a
 constructed `FormatStruct` is lifted like any other method call.
+`std.format` itself, which declares `Writer`, stops earlier at
+`enum_like.mojo`'s `KGENString`, an MLIR type template.
 
 ## 5. An import cycle leaves the back edge unbound
 
 `std.sys` and `std.memory` import each other. A module already being built is
 left off the link line of the ones it imports (`build_module_dylib`, "the caller
-links us, we link them"), so a call along that edge has no library to bind. It no
-longer refuses the module: the function that makes the call is left out
-(`doc/ABI.md`, "Any definition the formal path cannot compile"), and a use of it
-says that the two modules import each other. So which half of a cycle has its
-bodies depends on which module the program imports first. Next step: compute the
+links us, we link them"), so a call along that edge is refused, with a sentence
+that blames the export rule: "`unlikely` is called, and it is imported from
+`std.sys.intrinsics` … That module does not export it". Next step: compute the
 exports of a module on the stack from its source, as the overload rows already
 are, and bind them undefined until load time.

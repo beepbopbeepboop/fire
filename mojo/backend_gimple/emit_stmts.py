@@ -100,8 +100,7 @@ from mojo.middle.calls_shared import _struct_operator_receiver, _STRUCT_OP_DUNDE
 # for why the two arms treat it differently from a plain `ValueError`.
 from mojo.middle.loops_shared import (ZipLongestFillRefusal, desugar_loop_else,
                                      _emit_starred_slot_list,
-                                     starred_slot_index, starred_slot_name,
-                                     template_items)
+                                     starred_slot_index, starred_slot_name)
 
 _ENUM_BASES = {'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'}
 
@@ -7579,7 +7578,6 @@ def _gen_stmt_ForStmt(gen, node):
     # lands on the same target both times.
     if isinstance(node.target, str) and not for_target_is_tuple(node.target):
         node.target = for_target_single_name(node.target)
-    node.iterable = template_items(gen, node.iterable)
     # The loop REBINDS every target name to iteration elements -- values that
     # are never copies of a recorded `d[k]` read -- so a record the name
     # carried from an earlier binding cannot survive the loop: the consumers

@@ -739,11 +739,9 @@ SET_CASES = [
      "membership works after runtime dedup"),
     ("s_float_elem_r", ["x = 1", "s = {1.5, x}"], None,
      "float elements refused in set literals (word equality is not float equality)"),
-    ("s_len_computed_str", ['a = "x"', 's = {a + "y", "xy", "z"}'], "len(s)",
-     "a computed string is the element whose text it has"),
-    ("s_in_computed_str", ['a = "x"', 's = {a + "y", "z"}',
-                           'v = (1 if "xy" in s else 0) + (2 if "x" in s else 0)'],
-     "v", "membership compares text, wherever each string was made"),
+    ("s_computed_str_elem_r", ["def f(name: String) -> Int:", "    s = {name, \"a\"}", "    return len(s)"],
+     None,
+     "computed/non-literal string elements refused in runtime set literals"),
 ]
 
 TUPLE_CASES = [

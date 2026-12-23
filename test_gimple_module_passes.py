@@ -142,7 +142,7 @@ ROUND_2026_12_22 = [
     ('_gmp_resolve_bridge_groups', 'self, _bridge_group_owners: dict, _bridge_groups: dict, _bridge_pass: int, _bridge_pending: list'),
     ('_gmp_collect_function_copy_graph', 'self, _calls: dict, _copies: dict, _fn_by_name: dict, _nested_lifted: dict, _params: dict, _rets: dict'),
     ('_gmp_register_method_return_inference', 'self, all_structs_for_methods: list'),
-    ('_gmp_seed_constant_bindings_from_stmts', 'self, stmts: list'),
+    ('_gmp_seed_constant_bindings_from_stmts', 'self, stmts: list, _seed_bad: set, _seeded_here: dict'),
 ]
 
 # 2026-12-23: `_flatten_resolved_conditionals` was lifted out of

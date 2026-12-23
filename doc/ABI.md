@@ -783,17 +783,6 @@ it: the call is what brings the body, or its refusal, back.
 What a left-out body calls is not demanded either: an image's demands are read
 from the definitions it carries (`formal/monomorph.py::without_dead_templates`).
 
-**Any definition the formal path cannot compile is left out in the same way**
-(2026-12-22, `formal/uncompiled.py`). The library is compiled again without the
-body, or the module-level `comptime` name, that its refusal is about. The
-declaration stays, so dispatch and field layout read what the source says and no
-other definition takes the name over. The manifest's `uncompiled` maps each name
-to the reason, and the library's path says that it lacks them. A use is refused
-with that reason: a call, a function passed as a value, a method, an operator,
-`len`, a name a package forwards, and for a type every signature, local and
-field written with it. In the library, a definition that uses one is left out in
-its turn. The file being built is not a library: a refusal in it stands.
-
 The mangling is `monomorphize.mangle`, and `Pair[Int]` is `Pair_1_T_3_Int` — not
 `Pair_Int`, and the difference is load-bearing: `mangle` is INJECTIVE, each
 argument emitted as `{len(name)}_{name}_{len(value)}_{value}` under the base

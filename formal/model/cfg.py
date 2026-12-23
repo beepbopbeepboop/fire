@@ -4702,8 +4702,6 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     directory entry and reproduce, in one line, the defect the kind was added to
     remove.
     """
-    if kind in (None, INT_KIND):
-        kind = length_kind(expr) or kind
     if kind == STR_KIND:
         return LEN_FROM_STRLEN
     if is_list_kind(kind) or lowers_to_counted_blob(expr):

@@ -24401,36 +24401,35 @@ def _gmp_register_method_return_inference(self, all_structs_for_methods: list) -
             self._current_struct_name = _saved_sn
 
 
-def _gmp_seed_constant_bindings_from_stmts(self, stmts: list) -> None:
-    """Seed `_comptime_vals` with the module-level names of `stmts` that are
-    bound exactly once in the whole module, by a value that folds to a constant.
+def _gmp_seed_constant_bindings_from_stmts(self, stmts: list, _seed_bad: set, _seeded_here: dict) -> None:
+    """Seed the module-level constant bindings from stmts: a name whose value folds to a constant joins _seeded_here, and any name assigned twice or with a non-constant value joins _seed_bad.
 
     One pass of `gen_module_impl`, which calls this once."""
-    _seed_once: set = set()
-    _seed_rebound: set = set()
     for _tls in stmts:
-        if isinstance(_tls, AssignStmt) and isinstance(_tls.target, IdentExpr):
+        if (isinstance(_tls, AssignStmt) and isinstance(_tls.target, IdentExpr)):
             _tl_name = _as_str(_tls.target.name)
-            if _tl_name in _seed_once:
-                _seed_rebound.add(_tl_name)
-            _seed_once.add(_tl_name)
-        else:
-            # Every other statement that binds a name, at any depth: a store
-            # in a loop, a branch, a `with` or a `try` is a second value too.
-            _seed_rebound.update(bound_name_set([_tls]))
-    # ... and so is a store in a function that declares the name `global`.
-    for _gn in _walk_ast(stmts):
-        if isinstance(_gn, GlobalStmt):
-            for _gname in (_gn.names or []):
-                _seed_rebound.add(_as_str(_gname))
-    for _tls in stmts:
-        if isinstance(_tls, AssignStmt) and isinstance(_tls.target, IdentExpr):
-            _tl_name = _as_str(_tls.target.name)
-            if _tl_name in _seed_rebound or _tl_name in self._comptime_vals:
-                continue
             _tlv = self._eval_const(_tls.value)
-            if _tlv is not None:
+            if _tlv is None:
+                _seed_bad.add(_tl_name)
+            elif _tl_name in _seeded_here:
+                _seed_bad.add(_tl_name)
+            elif _tl_name not in self._comptime_vals:
                 self._comptime_vals[_tl_name] = _tlv
+                _seeded_here[_tl_name] = _tlv
+        elif isinstance(_tls, AugAssignStmt) and isinstance(_tls.target, IdentExpr):
+            _seed_bad.add(_as_str(_tls.target.name))
+        elif isinstance(_tls, MultiAssignStmt):
+            for _mt in (_tls.targets or []):
+                if isinstance(_mt, IdentExpr):
+                    _seed_bad.add(_as_str(_mt.name))
+        elif isinstance(_tls, AssignStmt):
+            _tstack = [_tls.target]
+            while _tstack:
+                _tg = _tstack.pop()
+                if isinstance(_tg, IdentExpr):
+                    _seed_bad.add(_as_str(_tg.name))
+                elif type(_tg).__name__ in ('TupleExpr', 'ListExpr'):
+                    _tstack.extend(getattr(_tg, 'elements', None) or [])
 
 
 # The condition is read as the int tri-state (`_eval_const_bool_state`:
@@ -25959,13 +25958,19 @@ def gen_module_impl(self, stmts: list):
     # without the trailing `xA = 7` kept both arms. Same shape bit the
     # module-level global dict-read case (`xA = d["f"]; if xA: ...; xA = 7`),
     # where the seeded 7 folded the stored-False read's truthiness true.
-    # So the names bound a second time anywhere in the module are collected
-    # first (`n = 0`, then `n += 1` in a `while`, folded a later `if n:` to
-    # its false arm), and only the others are seeded, in source order: an
-    # alias chain (`B = A` after `A = <const>`) still folds B from A's seeded
-    # value. A name whose entry predates this loop (an imported comptime,
-    # seeded above) keeps it -- this loop never owned it.
-    _gmp_seed_constant_bindings_from_stmts(self, stmts)
+    # Track what this loop seeded and drop any name a later toplevel bind
+    # rebinding (a second constant assign, a non-constant assign, an
+    # augmented / multi / unpack assign) makes stale; seeding stays inline
+    # and in source order, so an alias chain (`B = A` after `A = <const>`)
+    # still folds B from A's seeded value. A name whose entry predates this
+    # loop (an imported comptime, seeded above) keeps the old setdefault
+    # behaviour -- this loop never owned it.
+    _seeded_here: dict = {}
+    _seed_bad: set = set()
+    _gmp_seed_constant_bindings_from_stmts(self, stmts, _seed_bad, _seeded_here)
+    for _sb_name in _seed_bad:
+        if _sb_name in _seeded_here:
+            self._comptime_vals.pop(_sb_name, None)
     _cond_fn_counts: dict = {}
     _cond_worklist = [s for s in stmts if isinstance(s, IfStmt)]
     while _cond_worklist:

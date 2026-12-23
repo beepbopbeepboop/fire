@@ -1330,7 +1330,15 @@ MIX_BUILD_ARCH = "x86_64"
 #:   `audit_refusal`, and a mix that stopped reaching a refusal would report a
 #:   clean sweep while measuring nothing. `check_mix_refuses` is that check.
 #:
-#: There were none before it, and the row above is why the small table
+#:   `fstrings` — `f"n={n}"` printed the literal's own SOURCE SPELLING on both
+#:   architectures (exit 0) until the fuzz-3 sweep found it, and it is refused
+#:   now because composition needs a buffer a `char *` has nowhere to put it in
+#:   (`formal/model.py`'s `interpolated_literal_refusal`, pinned by
+#:   `test_formal_run.py`'s `fstring_literal_refused`). So the mix answers with
+#:   refusals BY DESIGN, and dropping it the day interpolation is implemented is
+#:   what would turn this row into the hole the check is for.
+#:
+#: There were none before these two, and the rows above are why the small table
 #: is a fact rather than a shrug: a family added to `MIXES` is a family whose
 #: construct the backend lowers unless it comes with a doc saying otherwise. The
 #: `field_read` row in `tools/formal_fuzz.py` is why the check exists at all —
@@ -1340,6 +1348,8 @@ MIXES_NOT_LOWERED = {
     "limits": "the corpus's refusal half — every construct in it is outside "
               "the modelled subset, and it is the only mix that reaches "
               "`audit_refusal`",
+    "fstrings": "formal/model.py:interpolated_literal_refusal (a documented "
+                "refusal, pinned by test_formal_run.py)",
 }
 
 
