@@ -2930,6 +2930,11 @@ class GimpleGen:
         self._nested_gen_captures: dict = {}
         self._nested_gen_sibling_defs: dict = {}
         self._out_param_seq: int = 0
+        # id(method node) -> (home module ref, defining struct name), for the
+        # methods the per-file base pool grafts in from another file's class
+        # (emit_infra._per_file_base_structdefs; consumed by module_gen's
+        # method emission loop, which forwards them to the definer's symbol).
+        self._per_file_base_definers: dict = {}
         self._rtobj_kinds: dict = {}
         self._source_text: str = ''
         self._toplevel_calls_main: bool = False
@@ -6469,8 +6474,9 @@ class GimpleGen:
     @staticmethod
     def _struct_method_csym_static(qualifier: str, struct_name: str, method_name: str, overload_id: str) -> str:
         return gfn._struct_method_csym_static(qualifier, struct_name, method_name, overload_id)
-    def _gen_struct_method(self, struct_name: str, node: FunctionDef, overload_id: str='') -> str:
-        return gfn._gen_struct_method(self, struct_name, node, overload_id)
+    def _gen_struct_method(self, struct_name: str, node: FunctionDef, overload_id: str='',
+                           forward=None) -> str:
+        return gfn._gen_struct_method(self, struct_name, node, overload_id, forward)
 
     # ---- delegates: gimple_gen_loops.py ----
     def _gen_for_range(self, node: ForStmt):
