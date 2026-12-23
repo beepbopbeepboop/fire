@@ -14219,7 +14219,8 @@ def _is_float_param_arith(gen, node) -> bool:
     return False
 
 
-def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
+def _box_float_call_args(gen, callee: str, arg_pairs: list,
+                         pnames: list = None) -> list:
     """Box each `double` argument bound for a float-possible parameter of
     `callee` (`_int64_may_hold_float`), so the int64_t slot receives a box
     rather than the float's bits truncated to the integer they happen to name
@@ -14228,14 +14229,21 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
     `arg_pairs` is POSITIONAL and already padded to the callee's arity, so
     position `i` is parameter `_func_param_names[callee][i]`. Every other pair
     passes through unchanged, and a callee with no such slot returns the list
-    as it came in."""
+    as it came in.
+
+    `pnames` overrides the name lookup for a callee with NO
+    `_func_param_names` row -- a lifted closure, whose nested `def` is in no
+    function table (`emit_calls._box_lifted_closure_call_args` passes
+    `_closure_param_names(ci)`); the same override `_box_param_call_args`
+    takes for the same reason."""
     _all_names = _as_dict(gen._int64_may_hold_float)
     if _as_str(callee) not in _all_names:
         return arg_pairs
     _names = _as_set(_all_names[_as_str(callee)])
     if not _names:
         return arg_pairs
-    _pnames = getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or []
+    _pnames = (pnames if pnames is not None
+               else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
     out = []
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
