@@ -15059,27 +15059,22 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # `part_nodes` stays index-aligned with `parts` for the static-type
     # and node-shape checks below: the element node for a literal
     # element, the spread node itself for a tuple-slot element.
-    _lcap_p = ggc.lower_call_arg_pairs(gen, args)
-    _pairs_p = _lcap_p[0]
-    _kinds_p = _lcap_p[1]
+    # One argument at a time, so each pair's source is known exactly: two
+    # tuple spreads in a row (`print(*t, *u, x)`) are not told apart by the
+    # kinds alone.
+    _pairs_p: list = []
+    _kinds_p: list = []
     part_nodes = []
-    _pn_i = 0
     for _a in args:
+        _lcap_p = ggc.lower_call_arg_pairs(gen, [_a])
         _els_p = None
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
-            _els_p = getattr(_a.operand, 'elements', None)
-            if _els_p is not None and not isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-                _els_p = None
-        if _els_p is not None:
-            for _el_p in _els_p:
-                part_nodes.append(_el_p)
-                _pn_i += 1
-        else:
-            part_nodes.append(_a)
-            _pn_i += 1
-            while _pn_i < len(_kinds_p) and _kinds_p[_pn_i] == 'elem':
-                part_nodes.append(_a)
-                _pn_i += 1
+        if (isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*'
+                and isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr))):
+            _els_p = _a.operand.elements
+        for _pn_i in range(len(_lcap_p[0])):
+            _pairs_p.append(_lcap_p[0][_pn_i])
+            _kinds_p.append(_lcap_p[1][_pn_i])
+            part_nodes.append(_a if _els_p is None else _els_p[_pn_i])
     parts = []
     for _ppi in range(len(_pairs_p)):
         _pa = _pairs_p[_ppi]
@@ -15132,11 +15127,10 @@ def _gen_print(gen, args: list, kwargs: list = None):
     resolved_parts = []
     # A `*` spread that survived static splicing has a run-time length: its
     # elements are printed by `_emit_runtime_spread` in the argument loop, not
-    # by the per-argument arms. Index-aligned with `parts` (one entry per
-    # part node), so the same index names the spread in both loops.
-    _rt_spread_idx = [
-        _i for _i, _n in enumerate(part_nodes)
-        if isinstance(_n, gimple_ctypes.UnaryOp) and _as_str(_n.op) == '*']
+    # by the per-argument arms. The pair's KIND says so, not its node: an
+    # element spliced out of a tuple of known length keeps the spread as its
+    # node, and `t = (1, 2, 3); print(*t)` iterated the int 1.
+    _rt_spread_idx = [_i for _i, _k in enumerate(_kinds_p) if _k == 'star']
     # `(word, boxed text)` pairs whose release is owed once the WHOLE print
     # has been emitted, because the argument loop below no longer prints the
     # discriminator's answer as it goes (see the `_is_may_hold_str_param`

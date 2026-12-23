@@ -65,6 +65,14 @@ PROGRAMS = {
     'leading_empty_spread': 'def g():\n    xs = []\n    a = 7\n    print(*xs, a)\ng()\n',
     'two_spreads_empty_first': 'def g():\n    xs = []\n    ys = [5, 6]\n    print(*xs, *ys, 9)\ng()\n',
     'two_spreads_both_empty': 'def g():\n    xs = []\n    ys = []\n    print(*xs, 8, *ys)\ng()\n',
+    # A tuple whose length the compiler knows is spliced into its elements,
+    # whichever way it is held; the elements are not spreads themselves.
+    'tuple_local': 'def g():\n    t = (1, 2, 3)\n    print(*t)\n    print("a", *t, "b", sep=", ")\ng()\n',
+    'tuple_global': 't = (1, "x")\nprint(*t)\n',
+    'tuple_mixed_kinds': 'def g():\n    p = ("k", 1.5, None, True)\n    print(*p, end="!\\n")\ng()\n',
+    'two_tuples_then_bool': 'def g():\n    t = (1, 2)\n    u = (3, 4)\n    b = True\n    print(*t, *u, b, None)\ng()\n',
+    'list_tuple_literal': 'def g():\n    xs = [1]\n    t = (2, 3)\n    print(*xs, *t, *[4, True], *xs, False)\ng()\n',
+    'varargs_forwarded': 'def f(*args):\n    print(*args)\n    print("n", *args)\nf(1, "x", 2.5)\nf()\n',
     # A dict spreads its keys, a set its members (materialized as a list).
     'dict_keys': 'def g():\n    d = {"k": 1, "j": 2}\n    print(*d)\ng()\n',
     # A spread used inside a loop prints the current list each time.
