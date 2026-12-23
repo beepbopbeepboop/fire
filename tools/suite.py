@@ -503,8 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py implicit-string-concat, 1 test, 2026-12-16, master '
-                'ac9527f0f')
+MEASURED_RUN = ('tools/suite.py linked-list-check-bounds, 1 test, 2026-12-22, '
+                'master 3eaf61f6d')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -1038,9 +1038,10 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-pop-values':                 (0.8, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-check-bounds':               (0.2, 'measured'),
+    # Updated by --apply-peaks from a 1-job run of this job alone, 2026-12-22
+    # (MEASURED_RUN's run; the row's own provenance is this comment). That run
+    # rebuilt the stdlib dylib from scratch, so the peak is the dylib build's.
+    'linked-list-check-bounds':               (1, 'measured'),
     # 2026-12-12, the pin's own one-job run (~1050 files parsed, a few
     # seconds): memcap's poll of the whole process tree, 0.1 GB.
     'exec-budget-check':                      (0.1, 'measured'),
@@ -2004,8 +2005,7 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages',
-     disabled='bugs/gate-modcache.md')
+     desc='module cache end-to-end stages')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -5474,8 +5474,9 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
-     disabled='bugs/gate-arms-extracted.md')
+     extra=['mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_exprs.py',
+            'mojo/backend_gimple/emit_methods.py', 'tools/extract_arm.py'],
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
@@ -5518,8 +5519,7 @@ test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('enum-desugar', [PY, 'test_enum_desugar.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)',
-     disabled='bugs/gate-enum-desugar.md')
+     desc='registered by the estate audit (every test file runs)')
 test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='tiny',
      desc='a packaged importer does not search its own directory for a bare import; '
           'flat, entry-dir and relative imports still resolve')
@@ -5619,8 +5619,7 @@ test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
 test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny',
      extra=['test_linked_list_pop_values.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList pop/maybe_pop return the popped values',
-     disabled='bugs/gate-linked-list-pop-values.md')
+     desc='link-mode LinkedList pop/maybe_pop return the popped values')
 # check_bounds at indexed-access call sites: the generic @inline helper is
 # never elaborated into an importing TU, so indexed pops/inserts printed
 # the weak stub's "unavailable in compiled mode" text and checked nothing.
@@ -5629,8 +5628,7 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
 test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
      extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds',
-     disabled='bugs/gate-linked-list-check-bounds.md')
+     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
 # reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
 # `__iter__`, silently forward), the `forward=False` iterator materialized
 # from a direct annotation mention, and brace-init return lowering.
@@ -5648,8 +5646,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
 test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'], mem='tiny',
      extra=['test_linked_list_dunder_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types',
-     disabled='bugs/gate-linked-list-dunder-reversed.md')
+     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types')
 # Bracketed `_LinkedListIter[...]` construction in user code: the graft
 # enqueued a bogus Pointer[LinkedList[Self.Element]] instance (undefined
 # litref helpers at link). One combined program (Int + struct element)
@@ -6825,6 +6822,11 @@ test('gir-part4-part3-part3-bool-valued',
      desc='the _bool_valued record and lookup sides key by the name text '
           '(modelled compiled path flips i->b; reference path unchanged)')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
+test('gir-closure-decline-dict-spread',
+     [PY, 'test_gir_dict_spread_closure_decline_callsites.py'], mem='tiny',
+     desc='a closure call with a run-time `*spread` beside `**d` binds the dict by name '
+          '(compiled and interpreted output against CPython)')
+BUCKETS['check'].append('gir-closure-decline-dict-spread')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it

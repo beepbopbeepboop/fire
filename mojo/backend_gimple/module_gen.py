@@ -2123,14 +2123,35 @@ def _names_identifier(text: str, name: str) -> bool:
     return False
 
 
-def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
-    """`parts` without the `static` unimplemented-helper stubs (`id`,
-    `_Bool_items`, `_ReflectTable_in_dll`) that nothing in the module names.
+def _weak_unavailable_stub_name(part: str):
+    """The name a weak 'unavailable in compiled mode' definition answers to, or None.
 
-    They are emitted for every module so that a call to one resolves, but a
-    `static` function nothing calls is dead weight in every object -- about
-    two hundred bytes of the reflection client the module-cache gate holds
-    to a size line. The decision is a whole-text search for the name as an
+    `_gmh_guarded_stub` (the utility table) and the unknown-name path both
+    emit `__attribute__((weak)) <ret> NAME (...) { mojo_print ((char *)"NAME:
+    unavailable in compiled mode"); ... }`. The message and the defined
+    function must name the same symbol; a part where they differ (an imported
+    stub spelled through a mangled `safe` name) is not claimed, so it is kept.
+    """
+    if 'unavailable in compiled mode' not in part or '__attribute__((weak))' not in part:
+        return None
+    _msg = re.search(r'\(char \*\)"([A-Za-z_]\w*): unavailable in compiled mode', part)
+    _def = re.search(r'__attribute__\(\(weak\)\)[^(]*?\b([A-Za-z_]\w*) ?\(', part)
+    if _msg is None or _def is None or _msg.group(1) != _def.group(1):
+        return None
+    return _msg.group(1)
+
+
+def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
+    """`parts` without the stub DEFINITIONS nothing in the module names.
+
+    Two classes, one rule. The `static` unimplemented-helper stubs (`id`,
+    `_Bool_items`, `_ReflectTable_in_dll`) and the weak 'unavailable in
+    compiled mode' definitions the utility table emits (`iter`, `next`,
+    `Pointer`, ...) are both emitted for every module so that a call to one
+    resolves, but a function nothing calls is dead weight in every object.
+    The weak ones were ~23 KB of a one-struct client (the module-cache gate's
+    size line) -- a body per table row in every translation unit.
+    The decision is a whole-text search for the name as an
     identifier: a stub kept by mistake costs bytes, a stub dropped by mistake
     is an undeclared call, so the test errs toward keeping.
     """
@@ -2161,6 +2182,14 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                 if _rk not in ref_seen:
                     ref_seen[_rk] = True
                     ref_count[name] = ref_count[name] + 1
+    # Weak stubs: each stub is claimed by the NON-stub parts only, joined once,
+    # so a stub's own message (`"NAME: unavailable ..."`) and a sibling stub's
+    # text never keep it. One identifier search per stub over that text.
+    _ref_parts: list[str] = []
+    for part in parts:
+        if _weak_unavailable_stub_name(part) is None:
+            _ref_parts.append(part)
+    _ref_text: str = '\n'.join(_ref_parts)
     keep: list[str] = []
     for part in parts:
         text: str = part
@@ -2173,6 +2202,9 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                         _others = _others - 1
                     if _others <= 0:
                         dropped = True
+        _weak_name = _weak_unavailable_stub_name(text)
+        if _weak_name is not None and not _names_identifier(_ref_text, _weak_name):
+            dropped = True
         if not dropped:
             keep.append(part)
     return keep
@@ -26585,18 +26617,17 @@ def gen_module_impl(self, stmts: list):
                     if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
                             and not _pn.startswith('*')):
                         pnames.append(_pn)
-                # A STATIC `*` spread contributes its ELEMENTS — the same
-                # one-call expansion every other evidence collector applies
-                # (see `_xg_record_scalar_args` and
+                # A statically sized `*` spread is positional: its ELEMENTS
+                # are the arguments the callee binds (`A.m(*[1.5, 2.5])`).
+                # A runtime-arity spread ends the walk — no later position
+                # is known past it, the same rule the cross-module recorder
+                # uses (see `_xg_record_scalar_args` and
                 # test_gir_spread_static_literal_args's docstring). Without
-                # it `o.m(*[1.5, 2.5])` classified the spread NODE, which has
-                # no scalar answer, and an unannotated parameter kept the
-                # int64_t default where the ordinary spelling refines double
-                # (`3` where CPython prints `4.0`). A runtime-arity spread
-                # ends the walk — no later position is known past it, the
-                # same rule the cross-module recorder uses.
-                _mobs_args = expand_static_star_call_args(call.args)
-                for i, a in enumerate(_mobs_args):
+                # the expansion `o.m(*[1.5, 2.5])` classified the spread
+                # NODE, which has no scalar answer, and an unannotated
+                # parameter kept the int64_t default where the ordinary
+                # spelling refines double (`3` where CPython prints `4.0`).
+                for i, a in enumerate(expand_static_star_call_args(call.args)):
                     if i >= len(pnames):
                         break
                     if isinstance(a, UnaryOp) and _as_str(a.op) == '*':
