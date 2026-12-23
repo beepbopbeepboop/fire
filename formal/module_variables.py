@@ -109,6 +109,8 @@ def _accessors(stmts, text) -> str:
     for name in read:
         try:
             note = _annotation(stmts, name)
+            if note == "dict" and name in written:
+                raise CannotReach     # its strings would be the caller's own
         except CannotReach:
             continue
         out.append(f"\n\ndef {GET}{name}()"

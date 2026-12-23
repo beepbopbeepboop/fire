@@ -191,6 +191,12 @@ class _Keys:
                 out.add(key)
         for group in self.unit.groups:
             out.update(a[1] for a in group if a[0] == "box")
+        # What a setter is given was made in another unit, literals and all.
+        for fn in self.unit.defs.values():
+            if fn.name.startswith(MV.SET):
+                out.update(a[1] for a in self.unit.vars.get(
+                    ("module", fn.name[len(MV.SET):]), ())
+                    if isinstance(a, tuple) and a[0] == "box")
         for held, key, at in self.sites:
             if TD.STR in self.of(key) and not isinstance(key, F.StringLiteral):
                 if at is not None and isinstance(at[0], F.BinaryOp):

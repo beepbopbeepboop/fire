@@ -17,6 +17,9 @@ expressions that make those, and both backends then hand the finished block to
 `M.KEEP_BLOCK`, which copies it to one of its own. Nothing frees it: what a
 module variable held may still be held by another name.
 
+A block handed to another unit's function that stores it is the caller's to keep:
+a copy made by the function would not be the list the caller still has.
+
 The module's own statements run in a frame that lasts as long as the program.
 """
 
@@ -53,6 +56,39 @@ def _makes_a_block(node) -> bool:
             "+", "*", "|", "&", "-", "^")
 
 
+def _stores(fn) -> list:
+    """The parameters of `fn` that it puts in a variable of its module."""
+    nodes = list(M.iter_nodes(fn.body))
+    shared = {name for n in nodes if isinstance(n, F.GlobalStmt)
+              for name in n.names}
+    own = {p[0] for p in fn.params} | {
+        n.target.name for n in nodes if isinstance(n, F.AssignStmt)
+        and isinstance(n.target, F.IdentExpr)} - shared
+    found = {}
+    for n in nodes:
+        if not isinstance(n, F.AssignStmt):
+            continue
+        at = n.target
+        while isinstance(at, (F.SubscriptExpr, F.MemberExpr)):
+            at = at.obj
+        if isinstance(at, F.IdentExpr) and at.name not in own:
+            found.update((e.name, None) for e in M.iter_nodes([n.value])
+                         if isinstance(e, F.IdentExpr))
+    return [p[0] for p in fn.params if p[0] in found]
+
+
+def _handed_to_a_store(TD, unit, calls):
+    """What each call hands to a function of another unit that stores it."""
+    for call in calls:
+        fn = unit.reached.get(id(call))
+        stored = _stores(fn) if fn is not None else ()
+        if stored:
+            names = [p[0] for p in fn.params][TD._abi_of(fn).is_method(fn):]
+            for name, value in [*zip(names, call.args), *call.kwargs]:
+                if name in stored:
+                    yield unit.of(value)
+
+
 def note(stmts, source_path=None, library=False, imported=None, modules=(),
          module_functions=None, foreign_structs=()) -> None:
     """Say on the nodes of `stmts` which blocks are kept."""
@@ -62,7 +98,7 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
     if any(getattr(s, "name", None) == M.KEEP_BLOCK for s in functions):
         return
     made = {id(n): n for n in TD._everything(functions) if _makes_a_block(n)}
-    if not made or not (library or any(
+    if not made or not (library or imported or any(
             isinstance(s, (F.AssignStmt, F.VarDecl)) for s in stmts)):
         return
     unit = TD._Unit(stmts, library, imported, modules, module_functions,
@@ -71,6 +107,8 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
     held = [types for (home, name), types in unit.vars.items()
             if home == "module" or library and name == "return"
             and home in unit.opened]
+    held += _handed_to_a_store(TD, unit, [
+        n for n in TD._everything(functions) if isinstance(n, F.CallExpr)])
     seen, todo, any_kept = set(), [a for types in held for a in types], False
     while todo:
         atom = todo.pop()
