@@ -11349,9 +11349,19 @@ class TestTheFloatReprHelperIsEmittedOnlyForAFloatPrint(unittest.TestCase):
             info = self.info[(arch, "float")]
             syms = [e["sym"] for e in info.get("extern_calls") or []]
             with self.subTest(arch=arch):
-                self.assertEqual(len(info.get("float_repr_calls") or []), 2,
-                                 "a float print must publish the helper's two "
-                                 "extern calls (snprintf, strtod)")
+                # Every call the helper makes, whatever their number: x86-64
+                # writes the exponent forms with calls of their own.
+                at = {e["addr"]: e["sym"]
+                      for e in info.get("extern_calls") or []}
+                calls = info.get("float_repr_calls") or []
+                self.assertEqual({at.get(addr) for addr in calls},
+                                 {"snprintf", "strtod"},
+                                 "a float print must publish the helper's "
+                                 "extern calls, and only those")
+                self.assertEqual(
+                    len(calls),
+                    sum(sym in ("snprintf", "strtod") for sym in syms),
+                    "a call the helper makes is not published")
                 self.assertIn("snprintf", syms)
                 self.assertIn("strtod", syms)
                 if arch == "x86_64":

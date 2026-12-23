@@ -115,11 +115,14 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"),
-`CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
-`CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
+`CODEGEN_fnptr_spread_double_slot_crash.md`,
+the method/constructor arity TypeError (ordinary constructor calls, fixed by `test_gir_call_arity_binding.py`), `CODEGEN_print_runtime_list_spread.md`,
 `SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
 `work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
-Check each against master before working it.
+Check each against master before working it. (An imported-float-param-
+evidence doc was on this list too; it is FIXED — 2026-12-22, free functions
+and imported methods, whole-program and per-file — and was deleted with the
+fix.)
 `CODEGEN_closure_float_param_evidence` was carried here too; it is FIXED as of 2026-12-22 and its doc is deleted.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
@@ -255,7 +258,7 @@ Two pre-existing callable-value gaps the probe measured, FILED not fixed
 bound-method-value kwargs path (f = o.m; f(1, b=9)) — the keyword
 channel was missing from _lower_bound_method_call_value, now fixed via
 expansion of `*` spreads in _bound_call_args_partition; and
-`bugs/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
+`bugs/mid/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
 lambda value crashes at run time — master's `_lower_fnptr_spread_call`
 double-slot kind handling).
 
@@ -416,15 +419,16 @@ No code changed. What this round did:
 - Re-measured round 6's two "measured non-shapes" controls (reference GIMPLE
   backend, compile+run vs CPython on the same text) and FILED them, each with
   the exact programs, the verdict table and the code-path pointers:
-  - `bugs/mid/CODEGEN_method_ctor_arity_typeerror.md` -- and the too-few facet is
+  - the method/constructor arity TypeError (since fixed; see `test_gir_call_arity_binding.py`) -- and the too-few facet is
     WORSE than round 6 recorded: `o.m(1)` prints `1 0` and `C(1)` constructs
     silently (exit 0, no raise), where CPython raises a catchable TypeError;
     the too-many facet is the gcc error round 6 described. The free-function
     controls (both directions) and the ctor SPLAT spellings already raise
     correctly (`_direct_call_binding_message` is gated to this module's free
     functions; `_bind_call_with_star_splat` owns the splat shapes).
-  - `bugs/mid/CODEGEN_imported_float_param_evidence.md` -- the imported free
-    function prints `3` in both spellings as recorded; the imported METHOD
+  - The imported-float-param-evidence bug (FIXED 2026-12-22, doc deleted with
+    the fix) -- as recorded there: the imported free
+    function prints `3` in both spellings; the imported METHOD
     prints `3.0` (its definition is double-typed while the call site
     truncated the literals). Root read: the cross-module scalar-hint
     classifier `_gmi_literal_ctype` (`mojo/backend_gimple/module_gen.py:162`)
@@ -485,13 +489,13 @@ part 1. Two measured non-shapes, pinned by controls, NOT fixed here (both
 FILED in round 7 -- see the Status entry above):
 an ordinary method/constructor too-many call (`o.m(1, 2, 3)`) is a gcc
 error exactly like its literal spelling (a free function's is a TypeError;
-the method arity check is a separate gap:
-`bugs/mid/CODEGEN_method_ctor_arity_typeerror.md`, whose too-few facet is worse
+the method arity check was a separate gap (since fixed; see `test_gir_call_arity_binding.py`), whose too-few facet was worse
 than recorded -- it silently zero-pads), and an imported unannotated
 free function/method called with floats (`g(1.5, 2.5)` from another module)
 prints `3` in BOTH spellings (a cross-module evidence gap, not the literal
-arm: `bugs/mid/CODEGEN_imported_float_param_evidence.md`; the imported-method
-spelling prints `3.0`, a call-site/definition mismatch). A classmethod
+arm -- FIXED 2026-12-22, the imported-method
+spelling's `3.0` call-site/definition mismatch included; both now print
+`4.0`). A classmethod
 called THROUGH THE CLASS NAME is wrong in both
 spellings too: the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence").
 
@@ -768,3 +772,23 @@ Plan for the next round (executes without re-investigating):
 
 Verified this round: `python3 fire.py run` and `python3 <file>` (with `main()`) agree on all three
 shapes. The tree is unchanged.
+
+## Status (2026-12-22, round 14): 8 cases red on master; a parser desugar is a dead end; decision recorded
+
+**Measured** on master `3145c8f5c`, `test_gir_spread_static_literal_args.py`: 8 FAIL (not 13; other landings fixed five):
+`literal_into_kwargs_callee`, `method_tagged_spread`, `ctor_float_spread`, `ctor_tagged_spread`, `imported_tagged_literals`,
+`imported_str_element_evidence`, `imported_ctor_float_spread`, `imported_ctor_tagged_spread`.
+
+**Tried** (branch `work/gir-static-spread`, not merged): `fire_compiler` rewrites `f(*[1, 2])` to `f(1, 2)` when it builds the
+`CallExpr`, and the `expand_static_star_call_args` call sites are deleted. All 8 pass, and `compile_stdlib.py` is `FAILED: 0`.
+**Rejected:** a wrong-arity spread (`inner(*[1, 2, 3, 4])` against three slots) stops being a catchable `TypeError` and becomes a
+gcc error on every call path, because a written-out wrong-arity call is already a gcc error
+(`test_gir_dict_spread_closure_decline_callsites.py` caught it). Fixing that means an arity check on every lowering path.
+
+**Next step (do this, not the desugar):** keep the AST as written and expand only in the EVIDENCE collectors and the `**kw`
+packer. The prototype is the oracle for which readers matter: each of the 8 passes once that reader sees the elements. Add
+one helper that returns the expanded view of `call.args` (the existing `expand_static_star_call_args`) and apply it at the
+collectors not yet using it: the constructor/method tagged and float evidence, the cross-module literal hints
+(`mojo/middle/cross_module.py`, `for i, a in enumerate(call.args or [])`), and the imported-constructor hints. For
+`literal_into_kwargs_callee`, `_expand_sole_spread_into_fixed_slots` must pack an empty dict into the `**kw` slot.
+Separately, a written-out wrong-arity call failing in gcc instead of raising `TypeError` is its own defect.

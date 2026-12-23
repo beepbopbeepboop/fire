@@ -1217,28 +1217,14 @@ def test_module_body_classification(tmpdir, verbose):
         ("X = 5\n", []),                       # folds: substituted at reads
         ('X = "s"\n', []),                      # folds
         ("X = 5 + 2 * 3\n", []),                # folds: the folder's closure
-        # A FLOAT constant, which is the one literal that did not fold until the
-        # module-level folder grew an arm for it (`model.fold_module_value`).
-        # It is body-only-by-omission: both emitters lower a `FloatLiteral` with
-        # `int(expr.value)` ("formal is int-only; truncate toward zero") and
-        # `formal/type_vocab.py` types it `DEFAULT_INT_TYPE`, so the build KNEW the
-        # value and the folder declined to say so — `collect_module_symbols`
-        # recorded the name `rebound`, `module_body` declined the store, and a
-        # dylib was refused for having a body at all. Measured on this
-        # repository's own `tools/memslot.py`: four of its six body statements
-        # are float constants. So this row is the doc's item 3.
+        # A FLOAT constant folds to the double it is, sign included, so a read
+        # of it is the literal. A dylib was refused for having a body because
+        # of one (four of `tools/memslot.py`'s six body statements).
         ("X = 96.0\n", []),
-        ("X = 0.5\n", []),                      # …including a fractional one:
-                                               # the word is 0, which is what a
-                                               # read of the literal itself is
-        # …but a float inside an EXPRESSION is NOT a folded constant, and
-        # folding it would be a wrong answer rather than a widening. The
-        # emitters compute `2.5 * 3` as `int(2.5) * 3` = 0, and a folder that
-        # said 7 would have the substitution put 7 at a read site where the
-        # same expression written there yields 0 — so the module-level folder
-        # truncates a LITERAL and nothing wider, exactly the node the emitters
-        # have a rule for. This row is what stops the next reader from adding
-        # the binary arm.
+        ("X = 0.5\n", []),
+        ("X = -2.5\n", []),
+        # …but arithmetic on a float is not folded: the folders compute on
+        # words, and a float is not one.
         ("X = 2.5 * 3\n", ["AssignStmt"]),
         ("comptime X = 5\n", []),               # a compile-time binding
         ("exit(0)\n", ["ExprStmt"]),

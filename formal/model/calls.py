@@ -273,6 +273,38 @@ def function_returns_none_resolver(functions):
     return resolve
 
 
+def function_return_statements(fn) -> list:
+    """Every `return` of `fn` itself, a nested function's excluded."""
+    out, todo = [], list(getattr(fn, "body", None) or [])
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (list, tuple)):
+            todo.extend(node)
+        elif isinstance(node, F.ReturnStmt):
+            out.append(node)
+        elif not isinstance(node, (F.FunctionDef, F.StructDef, F.LambdaExpr)):
+            todo.extend(getattr(node, name) for name in
+                        getattr(node, "__dataclass_fields__", ()))
+    return out
+
+
+def function_may_return_none(fn) -> bool:
+    """Whether undeclared `fn` returns a value on one path and None on another.
+
+    None is a written `return None` or bare `return`, or a body whose last
+    statement plainly runs off the end. Only a last statement that always does
+    is read that way: a `while True` or a call to `exit` may never get there."""
+    if getattr(fn, "return_type", None) or getattr(fn, "is_generator", False):
+        return False
+    absent = [r.value is None or is_none_expression(r.value)
+              for r in function_return_statements(fn)]
+    if all(absent):
+        return False
+    last = fn.body[-1]
+    return any(absent) or isinstance(last, (F.ForStmt, F.AssignStmt)) or (
+        isinstance(last, F.IfStmt) and not last.else_body)
+
+
 def function_returns_a_value(fn, callee_returns_value=None) -> bool:
     """Whether a call to `fn` produces a value this path can carry."""
     if getattr(fn, "is_generator", False) or getattr(fn, "is_async", False):
@@ -571,6 +603,7 @@ class ValueKinds:
                  float_names=(), bool_names=(),
                  callee_is_bool=None, deref_kind=None,
                  pointer_pointee_kind=None, callee_returned_parameter=None,
+                 callee_handed_back=None, python_source=False,
                  functions=None):
         self._int_names = frozenset(int_names)
         self._fn = fn
@@ -640,6 +673,10 @@ class ValueKinds:
         # result is forced to be the argument's provenance.
         self._callee_returned_parameter = callee_returned_parameter or (
             lambda name: None)
+        # `model.handed_back_arguments` of an undeclared callee, or None.
+        self._callee_handed_back = callee_handed_back or (lambda name: None)
+        # Whether the unit is a `.py` file; see `concatenates_strings`.
+        self._python_source = python_source
         self._dict_names_vocab = frozenset(dict_names)
         self.locals: dict = {}
         self._conflicts: set = set()
@@ -774,6 +811,8 @@ class ValueKinds:
         # The recursion cut-off `_element_kind_in_flow` uses; see that method.
         self._resolving = False
         self._param_names: set = set()
+        # …and those of them the signature gives a type.
+        self._typed_params = {p for p, ann in _param_list(fn) if ann}
         for pname, pann in _param_list(fn):
             self._param_names.add(pname)
             # An unannotated parameter is a word arriving from the caller, and
@@ -862,6 +901,13 @@ class ValueKinds:
         # returns a dict on one path and a list on another has no shape for
         # `d["k"]` and guessing is the fault this axis exists to remove.
         self.return_is_dict = self._returns_dict == {True}
+        # …and on the bool axis, where "every return" includes the one Python
+        # adds: a body that can fall off its end also returns None.
+        returned = [getattr(s, "value", None)
+                    for s in function_return_statements(fn)]
+        self.return_is_bool = (
+            bool(returned) and returns_on_every_path(fn.body)
+            and all(self.is_bool_value(v) for v in returned))
         # Whether this function produces a value at all — the question
         # `returnless_value_refusal` is about, and a different one from
         # `return_kind`: a function with no `return` has no kind to be
@@ -1154,7 +1200,9 @@ class ValueKinds:
         frame address."""
         kind = self.kind_of(value)
         if kind is None:
-            if not _is_container_literal(value):
+            if not _is_container_literal(value) and not (
+                    isinstance(value, F.CallExpr) and self._handed_back_text(
+                        value, _flat_callee(value)) is False):
                 return INT_KIND
         return kind
 
@@ -1551,7 +1599,9 @@ class ValueKinds:
                     self._note_field_stores(t)
                     self._note_no_value_call(t, s.value)
             elif isinstance(s, F.ReturnStmt):
-                self._returns.add(self.kind_of(s.value))
+                # None is no evidence about what the other returns hold.
+                if s.value is not None and not is_none_expression(s.value):
+                    self._returns.add(self.kind_of(s.value))
                 # The dict half of the same statement. Recorded beside the kind
                 # rather than derived from it, because the kind cannot say it:
                 # a `return {"a": 1}` and a `return [1]` are the same kind here
@@ -1915,6 +1965,10 @@ class ValueKinds:
             return True
         if isinstance(e, self._NOT_A_BOOL):
             return False
+        arms = selected_operands(e)
+        if arms is not None:
+            found = {self.is_bool_value(a) for a in arms}
+            return found.pop() if len(found) == 1 else None
         if isinstance(e, F.IdentExpr):
             if e.name in self._bool_conflicts:
                 return None
@@ -1923,10 +1977,7 @@ class ValueKinds:
             # A `-> Bool` CALLEE, which is the `callee_is_dict` hook read on this
             # axis and for the same reason: the evidence is about ANOTHER
             # function, so it is the emitter's table and its recursion guard.
-            # Only the DECLARED return type is read — a callee that returns
-            # `True` from every `return` without saying `-> Bool` claims
-            # nothing, which is the conservative direction and keeps a new
-            # `return_*` axis out of this class for one spelling of one fact.
+            # The callee's declared return type, or its `return_is_bool`.
             callee = _flat_callee(e) or subscript_callee_name(e)
             if callee is None:
                 return None
@@ -2125,6 +2176,49 @@ class ValueKinds:
             self._appended_names = frozenset(out)
         return self._appended_names
 
+    def _handed_back_text(self, e, callee):
+        """True when call `e` returns a text argument, None when it cannot.
+
+        False when it may return one and may return something that is not text:
+        the word is then an address or a number and nothing says which."""
+        handed = self._callee_handed_back(callee)
+        if handed is None:
+            return None
+        positions, other = handed
+        args = e.args or []
+        if any(isinstance(a, F.UnaryOp) and a.op in ("*", "**") for a in args):
+            return None
+        kinds = [self.kind_of(args[p]) for p in positions if p < len(args)]
+        if not any(is_non_pointer_string(k) for k in kinds):
+            return None
+        return not other and all(is_non_pointer_string(k) for k in kinds)
+
+    def concatenates_strings(self, e, kind_of=None) -> bool:
+        """Whether `e` is `+` building text, rather than offsetting an address.
+
+        Two strings do. A string and an operand of no stated type does in
+        PYTHON source, where nothing else can be added to a string: adding the
+        two words printed garbage for `"[" + p + "]"`. In a `.mojo` module it
+        is an offset, `dst + n` or `UPPER + k`, which is how the host modules
+        step through a buffer and a literal table. `kind_of` is the emitter's
+        flow-sensitive reader where there is one."""
+        if not isinstance(e, F.BinaryOp) or e.op != "+":
+            return False
+        kind_of = kind_of or self.kind_of
+        operands = [(o, kind_of(o)) for o in (e.left, e.right)]
+        text = [is_non_pointer_string(k) for _o, k in operands]
+        return all(text) or (self._python_source and any(text) and all(
+            known or self._is_unsaid_word(o, k)
+            for (o, k), known in zip(operands, text)))
+
+    def _is_unsaid_word(self, e, kind) -> bool:
+        """Whether `e` is a value whose type no part of the source states."""
+        if isinstance(e, F.IdentExpr):
+            return (kind in (INT_KIND, None) and e.name in self.locals
+                    and e.name not in self._typed_params
+                    and self.own_shape_kind(e.name) is None)
+        return kind is None and isinstance(e, (F.MemberExpr, F.SubscriptExpr))
+
     def own_shape_kind(self, name: str):
         """What a statement of THIS function bound `name` to, on the EVIDENCE
         of that statement alone — or None when no such statement says.
@@ -2295,8 +2389,13 @@ class ValueKinds:
             # A lambda expression evaluates to a closure (function pointer + environment)
             return CLOSURE_KIND
         if isinstance(e, F.BinaryOp):
-            if e.op in _COMPARISON_OPS or e.op in ("and", "or"):
-                return INT_KIND          # a comparison or a bool is 0/1
+            if e.op in _COMPARISON_OPS:
+                return INT_KIND          # a comparison is 0/1
+            if e.op in ("and", "or"):
+                # One of the two operands, unchanged (`selected_operands`).
+                return _unify(self.kind_of(e.left), self.kind_of(e.right))
+            if self.concatenates_strings(e):
+                return STR_KIND
             return _unify(self.kind_of(e.left), self.kind_of(e.right), e.op)
         if isinstance(e, F.CompareChain):
             return INT_KIND
@@ -2477,6 +2576,9 @@ class ValueKinds:
                 except Exception:
                     pass
             kind = _kind_of_call(callee, self._func_kind(callee))
+            handed = self._handed_back_text(e, callee)
+            if handed is not None and kind in (None, INT_KIND):
+                return STR_KIND if handed else None
             if kind is not None:
                 return kind
             if (self._func_kind(callee) is not None
@@ -4114,8 +4216,10 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
     `List[Int]` → `list:int`, `List[Box]` → `list` (a struct of ANOTHER image
     is not a kind this model has, and the bare prefix is the honest answer).
 
-    **Only a container answer is taken from the declaration.** An `-> Int` is
-    deliberately NOT claimed, even though the declaration states it, because
+    **Only a container or a double is taken from the declaration.** A double's
+    signature is a `double`, but the word that comes back holds its bits like
+    any other, and read as unclassified `print(mod.half(3.0))` printed
+    4609434218613702656. An `-> Int` is deliberately NOT claimed, even though the declaration states it, because
     this path cannot tell an integer from a frame address and the unclassified
     answer is the one that refuses rather than guessing; widening this to the
     scalars is a decision with its own blast radius, and the measured gap this
@@ -4144,6 +4248,8 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
         return seeded
     ann = getattr(declaration, "return_type", None) if declaration else None
     if isinstance(ann, str):
+        if word_annotation_is_float(ann):
+            return FLOAT_KIND
         kind = declared_type_kind(ann, int_names, string_names, decls)
         if is_list_kind(kind or ""):
             elem = declared_type_kind(
@@ -4154,6 +4260,18 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
             # path can carry, and the bare prefix is the honest thing to leave.
             return list_kind(elem) if elem and not is_list_kind(elem) else kind
     return dylib_export_return_kind(entry)
+
+
+def imported_receiver_count(fdef) -> int:
+    """How many leading parameters `imported_optional_param_annotations` skips.
+
+    A lifted method call `S_m(recv, x)` carries its receiver as an argument, so
+    a reader of that table skips the same number of ARGUMENTS."""
+    shape = function_param_shape(fdef) if fdef is not None else None
+    if not shape or not shape.positional:
+        return 0
+    return int(shape.positional[0].split(":")[0].strip()
+               .split()[-1] in ("self", "cls", "Self", "this"))
 
 
 def imported_optional_param_annotations(fdef) -> dict:
@@ -4194,8 +4312,7 @@ def imported_optional_param_annotations(fdef) -> dict:
     shape = function_param_shape(fdef)
     if not shape.positional:
         return out
-    offset = 1 if shape.positional[0].split(":")[0].strip() \
-        .split()[-1] in ("self", "cls", "Self", "this") else 0
+    offset = imported_receiver_count(fdef)
     for i, spelling in enumerate(shape.positional[offset:], start=offset):
         ann = param_annotation(fdef, spelling)
         if optional_payload_annotation(ann) is not None:
@@ -4293,9 +4410,11 @@ def dylib_export_tables(dylib_exports: list):
     by_module: dict = {}
     forwarded: dict = {}
     libs = list(dylib_exports or [])
+    by_symbol: dict = {}
     for lib in libs:
         for entry in (lib.get("exports") or []):
             by_name.setdefault(entry.get("name"), entry)
+            by_symbol.setdefault(entry.get("symbol"), entry)
     for lib in libs:
         module = lib.get("module") or ""
         if module:
@@ -4316,7 +4435,10 @@ def dylib_export_tables(dylib_exports: list):
             # that publishes `g` for `f`'s symbol must classify `g`'s result
             # exactly as it classifies `f`'s, or a re-exported `char *` prints
             # as an integer under one spelling and as a string under the other.
-            known = by_name.get(fwd.get("defines") or name)
+            # By SYMBOL first: two libraries may export one name, and `by_name`
+            # keeps the first.
+            known = by_symbol.get(fwd.get("symbol")) \
+                or by_name.get(fwd.get("defines") or name)
             entry = {"name": name, "symbol": fwd.get("symbol"),
                      "module": fwd.get("module") or module,
                      "signature": (known.get("signature") or "")
@@ -4324,6 +4446,9 @@ def dylib_export_tables(dylib_exports: list):
                      else "",
                      "arity": known.get("arity") if known else None,
                      "call": known.get("call")
+                     if known and known.get("symbol") == fwd.get("symbol")
+                     else None,
+                     "returns_frame": known.get("returns_frame")
                      if known and known.get("symbol") == fwd.get("symbol")
                      else None,
                      "forwarded_by": module}
@@ -4438,7 +4563,8 @@ def dylib_callee_export(by_name: dict, by_module: dict, forwarded: dict,
     # and the symbol reader (`dylib_extern_symbol`) cannot answer about two
     # different modules for the same call.
     callee = _respell_aliased_module_qualifier(callee, aliases)
-    entry = dylib_aliased_export(by_name, by_module, callee, aliases)
+    entry = dylib_aliased_export(by_name, by_module, callee, aliases,
+                                 forwarded)
     if entry is not None:
         return entry
     return dylib_export_lookup(by_name, by_module, callee, forwarded)
@@ -4530,6 +4656,79 @@ def export_call_contract(fn) -> dict:
         "required": [p for p in positional if not shape.has_default.get(p)],
         "variadic": bool(shape.variadic),
     }
+
+
+def returned_frame_layout(struct_def, decls: dict) -> dict:
+    """What a library publishes about the block a returned frame is copied into.
+
+    The callee lays the block out from its own view of the struct, and the
+    caller reserves it and reads its slots from another build's view. The two
+    are compared (`imported_returned_struct`), so everything a reader takes from
+    the layout is here: the size, the slots in order with their declared types,
+    and where each nested frame sits.
+    """
+    def slots(st):
+        anns = {struct_field_name(f): getattr(f, "type_ann", None)
+                for f in struct_fields(st)}
+        return [[name, anns.get(name)] for name in struct_frame_slots(st)]
+
+    nested, block = struct_frame_block_layout(struct_def, decls)
+    return {"bytes": block, "slots": slots(struct_def),
+            "nested": [[field, slot, child.name, offset, slots(child)]
+                       for field, slot, child, offset in nested]}
+
+
+def imported_returned_struct(callee: str, entry,
+                             structs_by_name: dict) -> tuple:
+    """`(struct, why)` for the frame the imported function `entry` returns.
+
+    `(None, "")` when it returns no frame. A function whose result is a struct
+    of two or more fields copies it into a block its CALLER reserves and passes
+    as one hidden trailing word (`struct_returned_frame_sites`), so the caller
+    has to hold the struct the library compiled. The importer's declarations
+    are looked up by name, and a name is not enough: another module, or this
+    file, may declare a different struct under it. `why` says so.
+    """
+    info = (entry or {}).get("returns_frame") or {}
+    name = info.get("struct")
+    if not name or name == "heap":
+        return None, ""
+    what = f"{callee}() is imported and returns a {name}"
+    st = (structs_by_name or {}).get(name)
+    if st is None:
+        return None, (f"{what}, and no module this file imports declares that "
+                      f"struct, so this image cannot lay out the block the "
+                      f"result is written into. Import {name} from the module "
+                      f"that declares it")
+    theirs = info.get("source")
+    mine = getattr(st, "_declaring_path", None)
+    if theirs and mine and os.path.realpath(theirs) != os.path.realpath(mine):
+        return None, (f"{what} declared in {theirs}, while {name} in this file "
+                      f"is the one declared in {mine}. Reading one through the "
+                      f"other's fields would be a wrong answer: rename one of "
+                      f"the two structs")
+    if returned_frame_layout(st, structs_by_name) != info.get("layout"):
+        return None, (f"{what}, whose fields the library lays out differently "
+                      f"from this file's reading of {name}, so a field would be "
+                      f"read out of the wrong word")
+    return st, ""
+
+
+def imported_frame_return_refusal(callee: str, entry, whys: dict) -> str:
+    """Why this call to an imported frame-returning function has no block, or "".
+
+    Asked by both emitters of a call `struct_returned_frame_sites` reserved
+    nothing for: the callee would copy its result through whatever the hidden
+    word's register held. `whys` is what the build pass decided about each
+    callee (`build._imported_frame_returns`).
+    """
+    struct = ((entry or {}).get("returns_frame") or {}).get("struct")
+    if not struct or struct == "heap":
+        return ""
+    return (whys or {}).get(callee) or (
+        f"{callee}() is imported and returns a {struct}, a struct of more than "
+        f"one field, and this call has no block for the callee to write it "
+        f"into")
 
 
 def extern_call_count_refusal(callee: str, got: int, entry) -> str:
@@ -5056,9 +5255,8 @@ def dylib_module_constants(dylib_exports: list) -> dict:
         if not module or not constants:
             continue
         for name, value in constants.items():
-            if isinstance(value, bool) or not isinstance(value, (int, str)):
-                # Only what `fold_literal_expr` can produce crosses here, and
-                # anything else in a manifest is a producer this path does not
+            if not is_publishable_constant(value):
+                # Anything else in a manifest is a producer this path does not
                 # understand. Refusing to invent a value for it is the honest
                 # answer; the read then falls through to the ordinary
                 # module-global refusal, which says so.
@@ -5180,15 +5378,12 @@ def constant_literal_node(value, line: int = 0, col: int = 0):
 
     At the READ site's line and column, not the module-level line the value was
     written on: a diagnostic raised after the substitution points at the read,
-    which is the line the reader wrote. `folded_literal_node` is the same rule for the
-    in-unit case and is deliberately not reused here — it takes a template node
-    to copy the position from, and a value that arrived through a manifest has
-    no node behind it.
+    which is the line the reader wrote. `folded_literal_node` builds it, as it
+    does for the in-unit case, so a constant is the same literal on both sides
+    of the boundary.
     """
-    if isinstance(value, str):
-        return F.StringLiteral(value=value, line=line or 0, col=col or 0,
-                               is_bytes=False)
-    return F.IntLiteral(value=value, line=line or 0, col=col or 0, raw="")
+    return folded_literal_node(value, F.IdentExpr("", line=line or 0,
+                                                  col=col or 0))
 
 
 

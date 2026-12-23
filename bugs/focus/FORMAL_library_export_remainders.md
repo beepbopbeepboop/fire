@@ -1,10 +1,10 @@
 # Formal module libraries: what is left of the export refusals
 
-Status 2026-12-21. Concrete overloads now cross a module boundary
+Status 2026-12-22. Concrete overloads now cross a module boundary
 (`formal/overloads.py`, `doc/ABI.md` "Functions and methods"), and an import
-that has nothing to bind needs no library. Three things are left.
+that has nothing to bind needs no library. Five things are left.
 
-## 1. `readfirstlane`: an uncompiled template body refuses the module
+## 1. `readfirstlane`: a GPU branch nobody folds refuses the module
 
 `std/sys/intrinsics.mojo` declares two `readfirstlane` overloads and both are
 templates, so neither has a boundary symbol. The only call in `std/_gpu` is in
@@ -12,29 +12,16 @@ templates, so neither has a boundary symbol. The only call in `std/_gpu` is in
 `comptime if broadcast: comptime if is_amd_gpu():`, which is dead on arm64 and
 on x86_64.
 
-Two facts combine, both read from the code:
+A library no longer carries a template nothing reaches, and
+`formal/imports.py::check_library_free_calls` reads only the bodies it does
+carry (`monomorph.without_undemanded_originals`). What is left is `_warp_id`
+demanded with `broadcast=True`: `comptime if is_amd_gpu():` and the other GPU
+predicates are folded when an image is compiled (`build.drop_gpu_target_branches`),
+but the check reads the module's own parse, before that. Next step: give it the
+folded statements.
 
-- `formal/imports.py::check_library_free_calls` walks every body in the file,
-  including a function template nobody has demanded.
-- A library keeps its undemanded function templates and compiles them
-  generically. `_without_own_template_bodies(drop_dead_fn_templates=…)` drops
-  them for an executable only; its docstring gives the reason, which is that a
-  library is several sources and the helper sees one at a time.
-
-So skipping template bodies in the check alone moves the refusal to the bind
-audit. Next step, in this order:
-
-1. In `build_module_dylib`, where all of the library's sources are in hand,
-   compute the function templates no source names outside their own body and
-   drop them (`monomorph._dead_fn_template_names` over the union). This changes
-   what every library contains, so it needs the full formal suites.
-2. Skip those same bodies in `check_library_free_calls`.
-3. If `_warp_id` is demanded with `broadcast=True`, fold `comptime if` on the
-   target predicates (`is_amd_gpu`, `is_nvidia_gpu`, `is_apple_gpu`) before the
-   callee check. No such fold exists on this path.
-
-Proof: a library with an undemanded template calling an overloaded imported
-template builds; the same template demanded is still refused.
+`std._gpu.primitives.id` does not get this far today. It stops at
+`_builtin_targets.mojo`'s `_metal_m1_target`, an MLIR attribute template.
 
 ## 2. Two templates of one name
 
@@ -49,23 +36,51 @@ Next step: make the demand key `(name, overload)`, with the overload chosen from
 the bracket parameters' kinds as well as the arguments, and mangle it into the
 instantiation's symbol. `std/algorithm/backend/tile.mojo` needs the same.
 
-## 3. `KGEN_CompilerRT_GetArgV` has no provider (owner's decision)
+## 3. What a caller cannot do with a struct an imported function returns
 
-`std/sys/arg.mojo::argv` calls it to fill a `Span[StaticString]`. It is Modular's
-compiler runtime; nothing on a formal link line defines it
-(`step-22-verdicts-d.md`, row 40).
+The call itself works (`build._imported_frame_returns`,
+`model.imported_returned_struct`). Left:
 
-It is no longer one file's problem. Measured 2026-12-21, arm64:
-`std/atomic/atomic.mojo` gets past its `is_apple_gpu` calls and stops here,
-because its `std.memory.unsafe` import reaches `std/sys/arg.mojo` as a library.
+- **Two modules' structs of one name.** An image keys its structs by bare name,
+  so a program holding `base.P` and `other.P` is refused by name. Next step: key
+  the struct table by `(declaring path, name)`.
+- **`len(argv())`, `argv()[1]`, `for a in argv()`.** The result is a
+  `Span[StaticString, …]` instantiation. `len` emits a call to its `__len__`,
+  which the library that instantiated it does not export, and the other two are
+  refused as container operations on a frame. The words are right:
+  `argv()._len` is the count and `_data` points at two-word strings.
+  Next step: export the demanded `Span` methods from the module that
+  instantiates them, then lower `x[i]` and `for` through `__getitem__` and
+  `__iter__` when the operand is a frame.
+- **A library that constructs an imported struct** (`from base import P` and
+  `P(1, 2)` in a module something else imports) is refused as having no
+  declaration. `build._returned_struct_declarations` already reads one for a
+  returned struct; the same reader would serve a constructed one.
 
-| option | what it takes | cost |
-|---|---|---|
-| A. Define it in `runtime/fire_runtime.c` | the runtime dylib is already put on a formal link line for `mojo_*` calls (`build.py::runtime_library`); admit this name too, and read `_NSGetArgc`/`_NSGetArgv` on Darwin and the process arguments on Linux, since a formal entry stub never calls `mojo_set_argv` | pins the `Span`/`StringSlice` layout in C; the proof treats it as an external call |
-| B. Entry stub saves argc/argv and the backend emits the function | both backends' stubs, the start-state model and every example proof | largest; nothing external to trust |
-| C. Link Modular's own runtime library | a binary dependency on the link line | not self-contained |
-| D. Keep refusing | nothing | `std.sys` as a whole stays unbuildable as an entry file |
+## 4. `Slice.write_to`, called
 
-A is the smallest change that gives a correct answer. Not checked: whether this
-path lays `Span[StaticString]` out as the pointer/length pairs the callee
-writes. That has to be measured before A is written.
+Importing `std.builtin.builtin_slice` works and `slice()` runs, because a method
+nothing calls is left out together with what it calls
+(`monomorph.without_dead_templates`). A program that calls
+`s.write_to(w)` with a writer of its own is refused, on both architectures:
+
+    Slice_write_to__existential_Out: `argument self.start` is an `Optional[Int]`
+    used where only its payload or a test for `None` is lowered
+
+The call is `FormatStruct(writer, "Slice").fields(self.start, self.end,
+self.step)`. Next steps, in this order: `optional_cells` passes a cell to a
+`*args: *Ts` parameter as an `Optional[Int]`, so the instantiation knows the
+type; `Optional.write_to` gets a body over the cell; and `fields()` on a
+constructed `FormatStruct` is lifted like any other method call.
+`std.format` itself, which declares `Writer`, stops earlier at
+`enum_like.mojo`'s `KGENString`, an MLIR type template.
+
+## 5. An import cycle leaves the back edge unbound
+
+`std.sys` and `std.memory` import each other. A module already being built is
+left off the link line of the ones it imports (`build_module_dylib`, "the caller
+links us, we link them"), so a call along that edge is refused, with a sentence
+that blames the export rule: "`unlikely` is called, and it is imported from
+`std.sys.intrinsics` … That module does not export it". Next step: compute the
+exports of a module on the stack from its source, as the overload rows already
+are, and bind them undefined until load time.

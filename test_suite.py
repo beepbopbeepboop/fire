@@ -223,6 +223,9 @@ def run(names, jobs=4, log='-', quiet=True, budget=NO_WAIT_BUDGET_GB,
             ledger = stack.enter_context(tempfile.TemporaryDirectory())
         stack.enter_context(_SandboxEnv(MEMSLOT_DIR=ledger,
                                         MEMSLOT_BUDGET_GB=budget,
+                                        # Nor may the machine's real memory use:
+                                        # the jobs are stand-ins that use none.
+                                        MEMSLOT_SYSTEM_CAP_GB=0,
                                         MEMSLOT_HELD=''))
         with redirect_stdout(out):
             rc = suite.main(argv + ['-j', str(jobs), '-o', log])

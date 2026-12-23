@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-imported-float-param-evi land?
+# Land: should finished branch bug-mid-gir-selfhost-worklist-part2-part land?
 
-**Branch:** `work/bug-mid-codegen-imported-float-param-evi` (task `bug-mid-codegen-imported-float-param-evi`; its tip is also saved as `refs/archive/work/bug-mid-codegen-imported-float-param-evi`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 3 commit(s) ahead of master, 25 behind it; task started 2026-12-22 08:36:32
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-imported-float-param-evidenc, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/m
-**Original claims:** bug:CODEGEN_imported_float_param_evidence
+**Branch:** `work/bug-mid-gir-selfhost-worklist-part2-part` (task `bug-mid-gir-selfhost-worklist-part2-part`; its tip is also saved as `refs/archive/work/bug-mid-gir-selfhost-worklist-part2-part`, so dropping it loses nothing).
+**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 7 commit(s) ahead of master, 126 behind it; task started 2026-12-22 16:12:35
+**Original work:** An earlier attempt left 5 commit(s) on branch work/bug-mid-gir-selfhost-worklist-part2-part-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
+**Original claims:** bug:GIR_selfhost_worklist-part2-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 10:06:23: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 3 commit(s) ahead of master, 25 behind it; task started 2026-12-22 08:36:32)
-  Branch: work/bug-mid-codegen-imported-float-param-evi
-  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md, mojo/backend_gimple/module_gen.py
+- 2026-12-22 17:51:07: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 7 commit(s) ahead of master, 126 behind it; task started 2026-12-22 16:12:35)
+  Branch: work/bug-mid-gir-selfhost-worklist-part2-part
+  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md, mojo/backend_gimple/emit_calls.py

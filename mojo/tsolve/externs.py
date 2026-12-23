@@ -33,6 +33,16 @@ FUNCS = {
     'math.sqrt': 'float',
 }
 
+# Read only by an EXACT solve (`exact.py`): functions that answer a float for every
+# argument they accept.
+FLOAT_FUNCS = {
+    'math.sin': 'float', 'math.cos': 'float', 'math.tan': 'float',
+    'math.asin': 'float', 'math.acos': 'float', 'math.atan': 'float', 'math.atan2': 'float',
+    'math.exp': 'float', 'math.log': 'float', 'math.log2': 'float', 'math.log10': 'float',
+    'math.pow': 'float', 'math.hypot': 'float', 'math.fabs': 'float', 'math.fmod': 'float',
+    'math.radians': 'float', 'math.degrees': 'float', 'math.copysign': 'float',
+}
+
 ATTRS = {
     'os.sep': 'str',
     'os.path.sep': 'str',

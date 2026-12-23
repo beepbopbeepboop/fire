@@ -381,7 +381,7 @@ def main():
         print("  TOO-LARGE is NOT a verdict on the proof and NOT a known gap: "
               "Lean's own memory ceiling fired, so no checker decided it. "
               "Each of these is a statement about `-M "
-              f"{formal_lean_memory_mb()} MB` and about the proof's size.")
+              f"{formal_lean_memory_mb} MB` and about the proof's size.")
     if set(too_large) & set(expected_failures):
         print("  ERROR: a stem is both KNOWN-GAP and TOO-LARGE, so the marker "
               "is claiming to know a fact the run could not measure",

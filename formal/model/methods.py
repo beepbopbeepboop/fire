@@ -2248,6 +2248,29 @@ def _offset_scale(fn, expr, width, seen=()):
 NULLABLE_POINTER_UNWRAP_ALIASES = ("OptionalPointer", "_CPointer")
 
 
+def is_nullable_pointer_type(text) -> bool:
+    """Whether a declared type is `Optional[Pointer[…]]`, under any spelling."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    base = annotation_base_name(text)
+    if base == "Optional":
+        args = pointee_args(text)
+        return bool(args) and annotation_base_name(args[0]) in POINTER_TYPE_CTORS
+    return base in NULLABLE_POINTER_UNWRAP_ALIASES
+
+
+def nullable_pointer_payload(text) -> str | None:
+    """The pointer type inside a nullable one: `Pointer[T]` for
+    `OptionalPointer[T, …]`. None for any other type, or for one that does not
+    say what it points at."""
+    if not is_nullable_pointer_type(text):
+        return None
+    args = pointee_args(text)
+    if annotation_base_name(text) == "Optional":
+        return args[0]
+    return f"Pointer[{args[0]}]" if args and args[0] != "..." else None
+
+
 def nullable_pointer_unwrap(fn, expr, decls: dict, functions: dict = None):
     """`(True, why)` when this receiver's DECLARED type is a nullable pointer.
 
@@ -2301,23 +2324,12 @@ def nullable_pointer_unwrap(fn, expr, decls: dict, functions: dict = None):
     returns None for everything else rather than re-deriving the derivation.
     """
     text = _rhs_declared_text(fn, expr, decls, functions)
-    if not text:
+    if not is_nullable_pointer_type(text):
         return (False, None)
-    base = annotation_base_name(text)
-    if base in NULLABLE_POINTER_UNWRAP_ALIASES:
-        return (True, f"{text} is `Optional[Pointer[...]]` — the stdlib's own "
-                      f"definition of {base} — so `value()` is "
-                      f"`Optional.value()`, the UNWRAP, and a nullable "
-                      f"pointer's payload is one word on this path: the "
-                      f"receiver is already the pointer")
-    if base == "Optional":
-        args = pointee_args(text)
-        if args and annotation_base_name(args[0]) in POINTER_TYPE_CTORS:
-            return (True, f"{text} is `Optional[Pointer[...]]`, so `value()` is "
-                          f"`Optional.value()`, the UNWRAP, and a nullable "
-                          f"pointer's payload is one word on this path: the "
-                          f"receiver is already the pointer")
-    return (False, None)
+    return (True, f"{text} is `Optional[Pointer[...]]`, so `value()` is "
+                  f"`Optional.value()`, the UNWRAP, and a nullable pointer's "
+                  f"payload is one word on this path: the receiver is already "
+                  f"the pointer")
 
 
 def dereference_lowering(fn, expr, decls: dict, functions: dict = None,

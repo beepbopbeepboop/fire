@@ -988,38 +988,266 @@ def test_self_comptime_alias_expands_in_an_init_right_hand_side(_tmpdir):
           "an undeclared Self.<name> was rewritten")
 
 
-def test_pointer_unsafe_dangling_materializes_as_the_fresh_word(tmpdir):
-    """Step-22-d row 40 tail, measured as a library import: a consumer
-    calling `argv()` from `std.sys.arg` does NOT meet the standalone
-    entry-frame wall -- the arg library builds to the bind audit,
-    which formerly named two symbols nothing provides:
-    `unsafe_dangling` (Span.__init__'s inlined default store) and
-    `KGEN_CompilerRT_GetArgV`.  The first is lowered now
-    (`model.unsafe_dangling_is_call`: the well-aligned dangling word
-    0, both backends, beside debug_assert); the second is the Mojo
-    compiler-rt provider this link line does not have, a provider
-    decision rather than a lowering, so it stands named alone.  The
-    same-module `Self._Ptr` Holder shape still refuses at the
-    class-constant walk (locus ii's recorded remainder) and is not
-    this pin."""
+def test_argv_returns_a_span_of_the_program_arguments(tmpdir):
+    """`argv()` from `std.sys.arg` hands back a two-field `Span` instantiation.
+
+    The library's two former unprovided binds are answered, `unsafe_dangling`
+    by a lowering (`model.unsafe_dangling_is_call`) and
+    `KGEN_CompilerRT_GetArgV` by fire_runtime.c, and the caller reserves the
+    block the `Span` is copied into. The strings are written through their two
+    words, because the `Span`'s own `len` and subscript are not lowered here."""
     prog = ("from std.sys.arg import argv\n"
             "\n"
+            "struct Text:\n"
+            "    var start: Int\n"
+            "    var size: Int\n"
+            "    def __init__(out self, start: Int, size: Int):\n"
+            "        self.start = start\n"
+            "        self.size = size\n"
+            "\n"
             "def main():\n"
-            "    var args = argv()\n"
-            "    print(1)\n")
+            "    var a = argv()\n"
+            "    var b = argv()\n"
+            "    for i in range(1, a._len):\n"
+            "        var t = Text(0, 0)\n"
+            "        external_call[\"memcpy\", Int]("
+            "Pointer(to=t), b._data + 16 * i, 16)\n"
+            "        external_call[\"write\", Int](1, t.start, t.size)\n"
+            "        external_call[\"write\", Int](1, \"|\", 1)\n"
+            "    print(a._len, argv()._len + b._len)\n")
     for arch in ARCHES:
         fresh_cas()
-        text = run_pair_case(tmpdir, arch, "mm_row40_lib", None,
-                             prog, "", expect_ok=False)
-        check("KGEN_CompilerRT_GetArgV" in text,
-              f"[{arch}] the compiler-rt provider is no longer the "
-              f"named bind: {text.strip()[-400:]}")
-        check("unsafe_dangling" not in text,
-              f"[{arch}] unsafe_dangling is back on the bind audit: "
-              f"{text.strip()[-400:]}")
-        check("frame address" not in text,
-              f"[{arch}] the entry-frame wall fires for a library "
-              f"import: {text.strip()[-400:]}")
+        _root, out, result = build_pair_case(tmpdir, arch, "mm_row40_lib",
+                                             None, prog)
+        text = (result.stderr or "") + (result.stdout or "")
+        check(result.returncode == 0,
+              f"[{arch}] did not build: {text.strip()[-400:]}")
+        run = run_captured([out, "one", "two"])
+        check((run.returncode, run.stdout) == (0, "one|two|3 6\n"),
+              f"[{arch}] exit {run.returncode}, {run.stdout!r}")
+
+
+PRIVATE_LIB = """\
+struct _Box[T: AnyType]:
+    var v: Int
+    var w: T
+    def __init__(out self, v: Int, w: T):
+        self.v = v
+        self.w = w
+    def get(self) -> Int:
+        return self.v + helper(self.w)
+
+def helper[T: AnyType](x: T) -> Int:
+    return 7
+
+def plain(x: Int) -> Int:
+    return x + 1
+
+def _pick[T: Copyable](c: Bool, a: T, b: T) -> T:
+    if c:
+        return a
+    return b
+"""
+
+
+def test_a_private_template_is_instantiated_like_a_public_one(tmpdir):
+    """`struct _Box[T]` and `def _pick[T]` are templates whatever their names
+    start with. Compiled as a concrete struct, `_Box`'s own generic body
+    stopped every importer of its module, `plain`'s included; and an
+    instantiation of a private function was compiled but never exported, so the
+    importer bound a symbol nothing defined."""
+    prog = """\
+from pairlib import plain, _Box, _pick as select
+
+struct A:
+    var v: Int
+    def __init__(out self, v: Int):
+        self.v = v
+    def least(self, rhs: Self) -> Int:
+        return select(rhs.v > 2, self.v, 0)
+
+def main():
+    var b = _Box[Int](4, 5)
+    print(plain(4), b.v, b.w)
+    var a = A(5)
+    print(a.least(A(1)), a.least(A(3)))
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_private", PRIVATE_LIB, prog,
+                      "def main():\n    print(5, 4, 5)\n    print(0, 5)\n")
+
+
+def test_a_private_struct_template_of_the_program_itself(tmpdir):
+    prog = """\
+struct _Box[T: Copyable]:
+    var v: T
+    def __init__(out self, v: T):
+        self.v = v
+    def get(self) -> T:
+        return self.v
+
+def main():
+    var b = _Box[Int](4)
+    print(b.get())
+    var c = _Box[String]("hi")
+    print(c.get())
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_private_own", None, prog,
+                      "def main():\n    print(4)\n    print('hi')\n")
+
+
+PICK_LIB = """\
+def pick[T: Copyable](c: Bool, a: T, b: T) -> T:
+    if c:
+        return a
+    return b
+
+def dbl(x: Float64) -> Float64:
+    return x + 0.5
+"""
+
+
+def test_a_bare_call_binds_the_instantiation_its_arguments_name(tmpdir):
+    """Two bare calls to one imported template with different argument types
+    are two instantiations. Both used to bind the first, and an imported
+    `-> Float64` result was printed as its raw bits (`1 4609434218613702656`
+    for the first line here)."""
+    prog = """\
+from pairlib import pick, dbl
+
+struct A:
+    var v: Int
+    var f: Float64
+    def __init__(out self, v: Int, f: Float64):
+        self.v = v
+        self.f = f
+    def m(self, c: Bool, v: Float64) -> Int:
+        return pick(c, self.v, 0)
+    def n(self, c: Bool) -> Float64:
+        return pick(c, 1.5, self.f)
+
+def f(c: Bool, x: Int, y: Int) -> Int:
+    return pick(c, x, y)
+
+def g(c: Bool, x: Float64, y: Float64) -> Float64:
+    return pick(c, x, y)
+
+def main():
+    print(f(True, 1, 2), g(True, 1.5, 2.5))
+    var a = A(5, 2.25)
+    print(a.m(True, 1.0), a.m(False, 1.0), a.n(True), a.n(False))
+    print(dbl(3.0))
+"""
+    cpython = """\
+def main():
+    print(1, 1.5)
+    print(5, 0, 1.5, 2.25)
+    print(3.5)
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_pick2", PICK_LIB, prog, cpython)
+
+
+def test_a_bare_call_whose_arguments_disagree_is_refused(tmpdir):
+    """`pick(c, x, y)` with an `Int` and a `Float64` names no single `T`. It
+    used to instantiate at the first argument's type and return the other's
+    bits; so did an unannotated name."""
+    rows = {
+        "mixed": "def f(c: Bool, x: Int, y: Float64) -> Float64:\n"
+                 "    return pick(c, x, y)\n",
+        "text": "def f(c: Bool, x: Int, y: Float64) -> Int:\n"
+                "    return pick(c, \"abc\", x)\n",
+        "untyped": "def h():\n    return 2.5\n\n"
+                   "def f(c: Bool, x: Int, y: Float64) -> Int:\n"
+                   "    var z = h()\n    return pick(c, x, z)\n",
+    }
+    for key, body in rows.items():
+        prog = ("from pairlib import pick\n\n" + body
+                + "\ndef main():\n    print(f(False, 1, 2.5))\n")
+        for arch in ARCHES:
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_disagree_{key}", PICK_LIB,
+                                 prog, "", expect_ok=False)
+            check("Built:" not in text,
+                  f"[{arch}/{key}] a call that names no single type built")
+            check("pick" in text, f"[{arch}/{key}] the refusal does not name "
+                                  f"the call: {text.strip()[-400:]}")
+
+
+def test_a_method_argument_is_checked_against_its_own_parameter(tmpdir):
+    """The receiver of a lifted method call is its first ARGUMENT, so the
+    parameters line up with it included. Dropped from one side only, `m`'s
+    `Bool` was compared with the `Float64` after it and the call refused."""
+    prog = """\
+struct A:
+    var v: Int
+    var f: Float64
+    def __init__(out self, v: Int, f: Float64):
+        self.v = v
+        self.f = f
+    def m(self, c: Bool, v: Float64) -> Int:
+        if c:
+            return self.v
+        return 0
+
+def main():
+    var a = A(5, 2.25)
+    print(a.m(True, 1.0), a.m(False, 1.0))
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_receiver", None, prog,
+                      "def main():\n    print(5, 0)\n")
+
+
+def test_a_variadic_clone_keeps_its_bodys_grouping_and_statements(tmpdir):
+    """A variadic template's clone is published as SOURCE. It was written
+    without parentheses, so `(3 + 4) * 2` printed 11, and a statement the
+    writer did not know became `pass`: both built and exited 0."""
+    prog = """\
+def g(n: Int) -> Int:
+    return n
+
+def f[*Ts: AnyType](*values: *Ts, a: Int, b: Int) -> Int:
+    var t = (a + b) * 2
+    var u = a - (b - 1)
+    var v = 5 if a > b else 6
+    assert a > 0
+    comptime if True:
+        t = t + 100
+    print("it's\\t\\"so\\"")
+    return t * 1000 + u * 10 + v + g(n=b)
+
+def main():
+    print(f(1, 2, a=3, b=4))
+"""
+    cpython = """\
+def main():
+    print("it's\\t\\"so\\"")
+    print(((3 + 4) * 2 + 100) * 1000 + (3 - (4 - 1)) * 10 + 6 + 4)
+"""
+    lost = """\
+def f[*Ts: AnyType](*values: *Ts, a: Int) -> Int:
+    var t = 1
+    with open("/dev/null") as fh:
+        t = 2
+    return t
+
+def main():
+    print(f(1, 2, a=3))
+"""
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_varbody", None, prog, cpython)
+        fresh_cas()
+        text = run_pair_case(tmpdir, arch, "mm_varlost", None, lost, "",
+                             expect_ok=False)
+        check("Built:" not in text,
+              f"[{arch}] a clone that cannot carry its `with` built")
 
 
 def test_bare_inferred_provenance_admits_a_value_function_uniformly(_tmpdir):
@@ -1965,6 +2193,177 @@ def test_a_demanded_original_that_cannot_compile_is_still_refused(tmpdir):
             check("Box declares `write_to`" in text,
                   f"[{arch}/{tag}] formatting a Box did not refuse: "
                   f"{text.strip()[:600]}")
+
+
+#: `Box.show` cannot compile uninstantiated, and `Box` is not the only struct
+#: with a `show`; neither can `tell`, beside a `plain` that is no template.
+#: `Cell.get` needs the second `Optional` representation, so its library is
+#: built, refused, and built again (`optional_cells.retrying_with_cells`).
+WITHHELD_LIB = """\
+trait Sink:
+    def put(mut self, n: Int):
+        ...
+
+struct Box(Movable):
+    var n: Int
+    def __init__(out self, n: Int):
+        self.n = n
+    def get(self) -> Int:
+        return self.n + 1
+    def show(self, mut w: Some[Sink]):
+        comptime name = reflect[Box].name()
+        w.put(name.byte_length())
+
+def plain(n: Int) -> Int:
+    return n * 2
+
+def half(n: Int) -> Optional[Int]:
+    if n % 2 == 0:
+        return n // 2
+    return None
+
+def tell(w: Some[Writable]) -> Int:
+    comptime name = reflect[Int].name()
+    return name.byte_length()
+"""
+
+
+def test_an_original_nothing_binds_does_not_refuse_its_library(tmpdir):
+    """2026-12-22.  `o.show(3)` on a receiver the demand reader cannot type
+    asks every struct with a `show` for its original, and one that does not
+    compile refused the whole library: `std/reflection/type_info.mojo`'s
+    `reflect` stopped a third of `std` that way.  The library is built without
+    it.  A call that does bind it, as a method, a function or a member of the
+    module, is refused in the program with the reason the library recorded."""
+    other = ("struct Other(Movable):\n    var k: Int\n    var j: Int\n"
+             "    def __init__(out self):\n"
+             "        self.k = 5\n        self.j = 1\n"
+             "    def show(self, n: Int) -> Int:\n"
+             "        return self.k + n\n\n"
+             "def made() -> Other:\n    return Other()\n\n")
+    uses = ("from boxlib import Box, plain, half\n\n" + other +
+            "def main():\n    var b = Box(4)\n"
+            "    var o = made()\n    var r: Int = o.show(3)\n"
+            "    print(b.get(), r, plain(6))\n"
+            "    print(half(0).or_else(9), half(3).or_else(9))\n")
+    uses_py = "def main():\n    print(5, 8, 12)\n    print(0, 9)\n"
+    pick = "def pick(n: Int) -> Int:\n    return n\n\n"
+    binds = (
+        ("method", "Box_show", "from boxlib import Box\n\n" + pick +
+         "def main():\n    var b = Box(4)\n    b.show(pick(3))\n"),
+        ("function", "tell", "from boxlib import tell\n\n" + pick +
+         "def main():\n    print(tell(pick(3) + 1))\n"),
+        ("member", "tell",
+         "import boxlib\n\ndef main():\n    print(boxlib.tell(3))\n"),
+    )
+    for arch in ARCHES:
+        fresh_cas()
+        run_pair_case(tmpdir, arch, "mm_withheld_uses", WITHHELD_LIB, uses,
+                      uses_py, libname="boxlib.mojo")
+        for tag, name, prog in binds:
+            fresh_cas()
+            text = run_pair_case(tmpdir, arch, f"mm_withheld_{tag}",
+                                 WITHHELD_LIB, prog, "", expect_ok=False,
+                                 libname="boxlib.mojo")
+            check(f"`{name}` is a template of `boxlib`" in text
+                  and "'reflect' has no home" in text,
+                  f"[{arch}/{tag}] does not name the withheld original and "
+                  f"why: {text.strip()[:600]}")
+
+
+#: `Named[Optional[Int]]` cannot be compiled, and only `Cut.show`, a template
+#: by its writer, asks for it (`std/builtin/builtin_slice.mojo`'s `Slice`).
+DEAD_DEMAND_LIB = """\
+from fmtlib import Named, Sink, emit, scaled
+
+struct Cut(Movable):
+    var start: Optional[Int]
+    var stop: Optional[Int]
+    def __init__(out self, start: Optional[Int], stop: Optional[Int]):
+        self.start = start
+        self.stop = stop
+    def show(self, mut w: Some[Sink]):
+        Named(1, self.start).show(w)
+        Named(2, self.stop).show(w)
+    def size(self) -> Int:
+        return self.stop.or_else(10) - self.start.or_else(0)
+
+struct Mark(Movable):
+    var n: Int
+    def __init__(out self, n: Int):
+        self.n = n
+    def tell(self, by: Some[Intable]) -> Int:
+        return scaled[Int](self.n, 7) + by
+
+def marked(n: Int) -> Int:
+    var m = Mark(n)
+    return emit(m)
+"""
+
+DEAD_DEMAND_EXTRA = {"fmtlib.mojo": """\
+trait Sink:
+    def put(mut self, n: Int):
+        ...
+
+trait Teller:
+    def tell(self, by: Some[Intable]) -> Int:
+        ...
+
+struct Named[T: Copyable](Movable):
+    var name: Int
+    var value: Pointer[Self.T]
+    def __init__(out self, name: Int, value: Self.T):
+        self.name = name
+        self.value = Pointer(to=value)
+    def show(self, mut w: Some[Sink]):
+        w.put(self.name)
+
+def scaled[T: Copyable](n: Int, x: T) -> Int:
+    return n * 10
+
+def emit(x: Some[Teller]) -> Int:
+    var by: Int = 4
+    return x.tell(by)
+"""}
+
+
+def test_a_body_no_library_carries_demands_nothing(tmpdir):
+    """2026-12-22.  The calls in a template left out of its library asked for
+    their instantiations all the same, and one that does not compile refused
+    every importer.  `Mark.tell` is the other side: nothing in its own module
+    calls it, but the clone of `emit` made for `marked` does."""
+    prog = ("from boxlib import Cut\n\ndef main():\n"
+            "    var c = Cut(None, 7)\n    var d = Cut(2, None)\n"
+            "    print(c.size(), d.size())\n")
+    marked = ("from boxlib import marked\n\ndef main():\n"
+              "    print(marked(3))\n")
+    # A program that declares the template itself reads its demands its own way.
+    whole = (DEAD_DEMAND_LIB + "\ndef main():\n    var c = Cut(None, 7)\n"
+             "    print(c.size(), marked(3))\n")
+    # The stdlib's own `Slice`, with the answers CPython's `slice` gives.
+    sliced = ("from std.builtin.builtin_slice import slice, Slice\n\n"
+              "def width(s: Slice, n: Int) -> Int:\n"
+              "    a, b, c = s.indices(n)\n    return b - a\n\n"
+              "def main():\n"
+              "    var r = slice(None, None, -1)\n"
+              "    a, b, c = r.indices(5)\n"
+              "    print(a, b, c)\n"
+              "    var s = slice(1, 5)\n    var t = slice(2, None, 3)\n"
+              "    print(s.start.value(), s.end.value(), s.step.or_else(7))\n"
+              "    print(t.end.or_else(0), t.step.value())\n"
+              "    print(width(slice(-2, None, None), 9), width(slice(4), 9))\n")
+    sliced_py = ("print(*slice(None, None, -1).indices(5)); print(1, 5, 7); "
+                 "print(0, 3); print(2, 4)")
+    for arch in ARCHES:
+        for tag, lib, text, want in (
+                ("cut", DEAD_DEMAND_LIB, prog, "print(7, 8)"),
+                ("marked", DEAD_DEMAND_LIB, marked, "print(34)"),
+                ("whole", None, whole, "print(7, 34)"),
+                ("slice", None, sliced, sliced_py)):
+            fresh_cas()
+            run_pair_case(tmpdir, arch, f"mm_dead_demand_{tag}", lib, text,
+                          f"def main():\n    {want}\n",
+                          extra=DEAD_DEMAND_EXTRA, libname="boxlib.mojo")
 
 
 def test_an_unbound_scalar_parameter_makes_a_template(tmpdir):
@@ -8151,8 +8550,20 @@ TESTS = [
      test_instantiate_completes_a_deduced_prefix_and_trailing_defaults),
     ("a Self comptime alias expands in an init RHS (step-22-d locus ii)",
      test_self_comptime_alias_expands_in_an_init_right_hand_side),
-    ("Pointer.unsafe_dangling materializes as the fresh word (step-22-d row 40)",
-     test_pointer_unsafe_dangling_materializes_as_the_fresh_word),
+    ("argv() returns a Span of the program's arguments (step-22-d row 40)",
+     test_argv_returns_a_span_of_the_program_arguments),
+    ("a private template is instantiated like a public one",
+     test_a_private_template_is_instantiated_like_a_public_one),
+    ("a private struct template of the program itself",
+     test_a_private_struct_template_of_the_program_itself),
+    ("a bare call binds the instantiation its arguments name",
+     test_a_bare_call_binds_the_instantiation_its_arguments_name),
+    ("a bare call whose arguments disagree is refused",
+     test_a_bare_call_whose_arguments_disagree_is_refused),
+    ("a method argument is checked against its own parameter",
+     test_a_method_argument_is_checked_against_its_own_parameter),
+    ("a variadic clone keeps its body's grouping and statements",
+     test_a_variadic_clone_keeps_its_bodys_grouping_and_statements),
     ("bare-inferred provenance admits uniformly (step-22-c locus 1)",
      test_bare_inferred_provenance_admits_a_value_function_uniformly),
     ("a bare keep call with an inferred origin builds (step-22-c locus 2)",
@@ -8173,6 +8584,10 @@ TESTS = [
      test_an_unbound_existential_method_is_dropped_in_the_executable),
     ("an undemanded existential original stays out of its library",
      test_an_undemanded_existential_original_stays_out_of_its_library),
+    ("an original nothing binds does not refuse its library",
+     test_an_original_nothing_binds_does_not_refuse_its_library),
+    ("a body no library carries demands nothing",
+     test_a_body_no_library_carries_demands_nothing),
     ("a demanded original that cannot compile is still refused",
      test_a_demanded_original_that_cannot_compile_is_still_refused),
     ("an unbound Scalar parameter makes a template",

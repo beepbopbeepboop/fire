@@ -1056,7 +1056,8 @@ def call_result_frame_struct(call, functions: dict, decls: dict):
 
     Three conditions, each load-bearing:
 
-      * the callee is a bare name in `functions` -- a lifted method call
+      * the callee is a struct of this image (a construction, whose value is
+        that struct) or a bare name in `functions` -- a lifted method call
         (`A_m`), a dotted call (`mod.f`) and an `external_call` all name
         something whose return type is not stated here, and a receiver's own
         declared type is a different question with a different answer;
@@ -1077,10 +1078,11 @@ def call_result_frame_struct(call, functions: dict, decls: dict):
                                                         F.IdentExpr):
         return None
     callee = (functions or {}).get(call.func.name)
-    ann = getattr(callee, "return_type", None) if callee is not None else None
-    if not ann:
-        return None
-    base = annotation_base_name(ann)
+    if callee is None:
+        # A CONSTRUCTION, `a == A(1, 2)`: the callee is the struct itself.
+        base = call.func.name
+    else:
+        base = annotation_base_name(getattr(callee, "return_type", None) or "")
     st = (decls or {}).get(base) if base else None
     if st is None:
         return None
@@ -1268,7 +1270,21 @@ def folded_literal_node(folded, template):
         # and so never reaches here, so this arm is the target-query folder's
         # alone.
         return F.BoolLiteral(value=folded, line=line, col=col)
+    if isinstance(folded, float):
+        return F.FloatLiteral(value=folded, line=line, col=col)
     return F.IntLiteral(value=folded, line=line, col=col, raw="")
+
+
+def is_publishable_constant(value) -> bool:
+    """A folded value a library's manifest may carry to an importer.
+
+    An `int`, a `str` or a finite `float` (JSON carries a double exactly, and
+    keeps `2.0` apart from `2`). Not a `bool`: `True` and `1` are one word, and
+    only one of them can be published without the read changing meaning. Asked
+    by the writer and by the reader, which have to agree."""
+    if isinstance(value, float):
+        return value - value == 0           # neither an infinity nor a NaN
+    return isinstance(value, (int, str)) and not isinstance(value, bool)
 
 
 def import_bindings(stmt) -> list:
@@ -1950,6 +1966,24 @@ def comptime_fold_refusal(name: str) -> str:
         f"knowable here. Make the initializer a literal (or an expression of "
         f"literals and other `comptime` names), or bind it with an ordinary "
         f"`var` and read it at run time")
+
+
+def withheld_original_refusal(name: str, fn_name: str, link_line,
+                              module: str = None):
+    """The refusal of a call to a template's original that its library was built
+    without (`formal/imports.py::build_module_dylib`), or None if no library of
+    `link_line` left out `name`. `module` limits the question to one library."""
+    for lib in link_line or ():
+        why = (lib.get("withheld") or {}).get(name)
+        if why is None or (module and module != lib.get("module")):
+            continue
+        who = f"{fn_name}: " if fn_name else ""
+        return (f"{who}`{name}` is a template of `{lib.get('module')}`, and "
+                f"this call gives it no type to be instantiated at, so it needs "
+                f"the original. That module's library was built without the "
+                f"originals its importers asked for, because they do not all "
+                f"compile here: {why}")
+    return None
 
 
 def export_rule_for(name: str, module: str, link_line=None,
@@ -6767,6 +6801,13 @@ class ParamShape:
             out.append(n)
         return out
 
+    @property
+    def registers(self):
+        """`[name]` -- every parameter with a register, in register order: the
+        positional ones, then the keyword-only ones."""
+        positional = self.positional
+        return positional + [n for n in self.names if n not in positional]
+
     def index_of(self, name: str):
         """The parameter index a keyword `name` binds to, or None.
 
@@ -6843,7 +6884,8 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         written after a `*` is keyword-only and is not in that list, so a
         positional argument that would reach one is "too many positional
         arguments" -- which is what Python says, and which this used to accept
-        silently;
+        silently. It has a register all the same (`shape.registers`), filled
+        by its keyword or its default;
       * a parameter with a DEFAULT fills its own gap from the callee's own
         table (`param_defaults`), and one without is a "missing required
         argument". Every omitted parameter that has a default is FILLED, not
@@ -6898,13 +6940,13 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         # emitter evaluates them for their side effects. See the docstring.
         dropped.extend(slots[len(positional):])
         slots = slots[:len(positional)]
-    # Fill remaining slots (beyond implicit ones) with None for _fill_gaps
-    explicit_needed = len(positional) - implicit_args
-    if len(slots) < implicit_args + explicit_needed:
-        slots.extend([None] * (implicit_args + explicit_needed - len(slots)))
+    # Every other parameter starts empty, the keyword-only ones included: they
+    # have registers like the rest, and only a keyword or a default fills them.
+    registers = shape.registers
+    slots.extend([None] * (len(registers) - len(slots)))
     for k, v in kwargs:
         idx = shape.index_of(k)
-        if idx is None or shape.names[idx] not in positional:
+        if idx is None:
             if shape.kwarg is not None:
                 # `**kwargs` swallows it; no register to put it in, but the
                 # VALUE is still evaluated by CPython, so it is kept in
@@ -6919,11 +6961,11 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
             return None, [], (f"call {name}(): multiple values for argument "
                               f"{k!r}")
         slots[idx] = v
-    slots, err = _fill_gaps(name, shape, positional, slots)
+    slots, err = _fill_gaps(name, shape, registers, slots)
     return slots, dropped, err
 
 
-def _fill_gaps(name: str, shape, positional: list, slots: list) -> tuple:
+def _fill_gaps(name: str, shape, registers: list, slots: list) -> tuple:
     """Fill every unfilled slot from the callee's own defaults, or say which.
 
     NO trailing trim, which is the whole fix.  An omitted parameter with a
@@ -6939,7 +6981,7 @@ def _fill_gaps(name: str, shape, positional: list, slots: list) -> tuple:
         if s is _IMPLICIT_ARG_SENTINEL:
             # Implicit argument provided by calling convention (e.g., __env for closures)
             continue
-        pname = positional[i]
+        pname = registers[i]
         if shape.has_default.get(pname):
             slots[i] = shape.defaults[pname]
         else:
@@ -7170,11 +7212,8 @@ def _literal_return_truthiness(node):
       * a FLOAT literal is read from its own value, because `fold_literal_expr`
         is the word reader and has no float arm on purpose -- that folder is also
         the struct-field, class-constant and default-parameter reader, where a
-        float is not an integer word.  `fold_module_value` is the one that turns
-        a float literal into a word, by `int(...)`, and that truncation is
-        exactly what must NOT be used here: `int(0.5)` is 0 while CPython reads
-        the returned 0.5 as TRUE, so a gate built on it would answer the wrong
-        way for every fraction.  A unary `+`/`-` over one follows it (`-0.5` is
+        float is not an integer word: `int(0.5)` is 0 while CPython reads the
+        returned 0.5 as TRUE.  A unary `+`/`-` over one follows it (`-0.5` is
         a `UnaryOp`, `-0.0` is falsy in CPython).
       * `len(<string literal>)` is a constant length, and its truthiness is "the
         text is non-empty" -- which is the same answer for every encoding this
@@ -7371,8 +7410,7 @@ def context_exit_returns_truthy(method) -> bool:
     answer as the `return True` case above.  `return ""`, `return 0.0`, `return
     0`, `return False` and `return None` are all falsy in CPython and all still
     lower.  **The word reader is deliberately not reused for the float**:
-    `fold_literal_expr` has no float arm, and `fold_module_value`'s truncation
-    (`int(0.5)` is 0) would answer the truthiness the wrong way, which is why
+    `fold_literal_expr` has no float arm, which is why
     `_literal_return_truthiness` reads a float's own value.  **A return need
     not be a single literal to be decided**: a COMPARISON, `and`/`or`/`not`, a
     bitwise op, a select or `len(<string literal>)` over constants all fold, so

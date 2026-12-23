@@ -1398,8 +1398,7 @@ def _emit_dynattr_setattr_dispatch(gen, member: str, vtype: str, v: str,
         gen._except_attr_str_fields.add(member)
     key_slit = gen._intern_string(gimple_ctypes._c_escape(member))
     key_tmp = gen._new_val('char *', f"{key_slit}")
-    v64 = gen._new_temp('int64_t')
-    gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+    v64 = ginf.dispatch_store_word(gen, _as_str(member), vtype, v)
     obj64 = gen._to_int64(ot, ov)
     vp_tmp = gen._cast('void *', obj64)
     gen._emit_call('void', '', '_mojo_dispatch_setattr',
@@ -3366,8 +3365,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             member_str = node.target.member
             key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
             key_tmp = gen._new_val('char *', f"{key_slit}")
-            v64 = gen._new_temp('int64_t')
-            gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+            v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
             obj64 = gen._to_int64(ot, ov)
             vp_tmp = gen._cast('void *', obj64)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
@@ -3389,8 +3387,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             member_str = node.target.member
             key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
             key_tmp = gen._new_val('char *', f"{key_slit}")
-            v64 = gen._new_temp('int64_t')
-            gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+            v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
             obj64 = gen._to_int64(ot, ov)
             vp_tmp = gen._cast('void *', obj64)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
@@ -3442,8 +3439,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 member_str = node.target.member
                 key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
                 key_tmp = gen._new_val('char *', f"{key_slit}")
-                v64 = gen._new_temp('int64_t')
-                gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+                v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
                 obj64 = gen._to_int64(ot, ov)
                 vp_tmp = gen._cast('void *', obj64)
                 gen._emit_call('void', '', '_mojo_dispatch_setattr',
@@ -4454,8 +4450,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             member_str = node.target.member
             key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
             key_tmp = gen._new_val('char *', f"{key_slit}")
-            v64 = gen._new_temp('int64_t')
-            gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+            v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
             vp_tmp = gen._cast('void *', ov)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
                             [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
@@ -4470,8 +4465,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             member_str = node.target.member
             key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
             key_tmp = gen._new_val('char *', f"{key_slit}")
-            v64 = gen._new_temp('int64_t')
-            gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+            v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
             vp_tmp = gen._cast('void *', ov)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
                             [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
@@ -7383,8 +7377,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 member_str = target.member
                 key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
                 key_tmp = gen._new_val('char *', f"{key_slit}")
-                v64 = gen._new_temp('int64_t')
-                gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+                v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
                 obj64 = gen._to_int64(ot, ov)
                 vp_tmp = gen._cast('void *', obj64)
                 gen._emit_call('void', '', '_mojo_dispatch_setattr',
@@ -7396,8 +7389,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 member_str = target.member
                 key_slit = gen._intern_string(gimple_ctypes._c_escape(member_str))
                 key_tmp = gen._new_val('char *', f"{key_slit}")
-                v64 = gen._new_temp('int64_t')
-                gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
+                v64 = ginf.dispatch_store_word(gen, _as_str(member_str), vtype, v)
                 obj64 = gen._to_int64(ot, ov)
                 vp_tmp = gen._cast('void *', obj64)
                 gen._emit_call('void', '', '_mojo_dispatch_setattr',

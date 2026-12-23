@@ -760,6 +760,10 @@ dylib_exports: list = None, globals_base: int = None,
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless` and for the same reason.
         self._text_measured = None
+        self._handed_back: dict = {}
+        # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
+        self.python_source = False
+        self._stored_members_memo = None
         # Lazily filled by `_callee_returned_parameter`: `{name: index or None}`
         # for the call whose result is its own argument handed back. Computed
         # once per callee, because it walks the callee's body.
@@ -4803,6 +4807,9 @@ dylib_exports: list = None, globals_base: int = None,
         if isinstance(expr, M.FloatPrintOperand):
             self._emit_float_print_operand(expr)
             return
+        if isinstance(expr, M.GuardedPrintOperand):
+            self._emit_guarded_print_operand(expr)
+            return
         if isinstance(expr, M.TemplatePrintOperand):
             self._emit_template_print_operand(expr)
             return
@@ -5308,6 +5315,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             callee_returns_value=self._callee_returns_value,
             callee_returns_none=self._callee_returns_none,
             callee_returned_parameter=self._callee_returned_parameter,
+            callee_handed_back=self._callee_handed_back,
+            python_source=self.python_source,
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
@@ -5371,6 +5380,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         frame_candidates = dict(self._frame_candidates)
         fdefs = dict(self._functions)
         structs = self._structs
+        returned = self._image_returns_frame
+        stored = self._stored_members()
 
         def kind_of_slot(expr):
             if isinstance(expr, F.IdentExpr):
@@ -5400,18 +5411,16 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # ONE level only.  `a.b.c` is a load of a load and the outer
                 # field's declared type is the type of the WORD, not of
                 # whatever that word points at, so a chain says nothing here.
-                if not isinstance(expr.obj, F.IdentExpr):
-                    return None
-                root = expr.obj.name
-                if owner is not None and root in M.struct_receivers(owner):
-                    cands = [owner]
-                else:
-                    cands = frame_candidates.get(root)
+                cands = M.member_base_structs(expr, owner, frame_candidates,
+                                              returned)
                 if not cands:
                     return None
                 return M.frame_slot_field_kind(
                     cands, expr.member, TYPE_NAMES, STRING_TYPE_NAMES,
-                    structs, DTYPE_TYPE_NAMES, FLOAT_TYPE_NAMES)
+                    structs, DTYPE_TYPE_NAMES, FLOAT_TYPE_NAMES) \
+                    or M.constructed_scalar_field_kind(
+                        cands, expr.member, TYPE_NAMES, STRING_TYPE_NAMES,
+                        FLOAT_TYPE_NAMES, stored)
             if isinstance(expr, F.CallExpr) and isinstance(expr.func,
                                                             F.IdentExpr):
                 return M.one_word_receiver_kind(
@@ -5421,6 +5430,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             return None
 
         return kind_of_slot
+
+    def _stored_members(self):
+        """`model.members_stored_outside_init` for Python, None for Mojo."""
+        if not self.python_source:
+            return None
+        if self._stored_members_memo is None:
+            self._stored_members_memo = M.members_stored_outside_init(
+                self._functions.values())
+        return self._stored_members_memo
 
     def _declared_is_dict_for(self, fn_name):
         """`declared_is_dict` bound to the function `fn_name`, for `ValueKinds`.
@@ -5439,20 +5457,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         owner = M.method_owner_struct(self._structs, fn_name)
         frame_candidates = dict(self._frame_candidates)
         structs = self._structs
-
-        def slot_candidates(expr):
-            """The structs whose FIELD `expr.member` is, or None."""
-            if not isinstance(expr, F.MemberExpr) \
-                    or not isinstance(expr.obj, F.IdentExpr):
-                return None
-            root = expr.obj.name
-            if owner is not None and root in M.struct_receivers(owner):
-                return [owner]
-            return frame_candidates.get(root)
+        returned = self._image_returns_frame
 
         return lambda expr: M.frame_slot_field_is_dict(
-            slot_candidates(expr), getattr(expr, "member", None),
-            DICT_TYPE_NAMES, structs)
+            M.member_base_structs(expr, owner, frame_candidates, returned)
+            if isinstance(expr, F.MemberExpr) else None,
+            getattr(expr, "member", None), DICT_TYPE_NAMES, structs)
 
     def _ctor_field_value_for(self, fn_name):
         """`ctor_field_value` bound to `fn_name`, for `ValueKinds`.
@@ -5827,9 +5837,20 @@ ctor_field_value=self._ctor_field_value_for(name),
                 None if fn is None else M.returned_parameter_position(fn))
         return self._returned_parameter[name]
 
+    def _callee_handed_back(self, name):
+        """`model.handed_back_arguments` of an undeclared local function."""
+        if name not in self._handed_back:
+            fn = self._functions.get(name)
+            self._handed_back[name] = (
+                None if fn is None or getattr(fn, "return_type", None)
+                else M.handed_back_arguments(fn, self._functions.get))
+        return self._handed_back[name]
+
     def _callee_kind(self, name, stack):
         """What a call to the local function `name` produces, or None."""
         fn = self._functions.get(name)
+        if fn is not None and fn.return_type in FLOAT_TYPE_NAMES:
+            return M.FLOAT_KIND              # at any depth, as declared
         if fn is None or name in stack or len(stack) >= 3:
             if fn is not None:
                 return M.INT_KIND
@@ -5901,13 +5922,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         `b = flag(); print(b)` printed `1` where CPython prints `True`, on both
         architectures.
 
-        Only the DECLARED return type is read, where `_callee_is_dict` also
-        consults the RETURN STATEMENTS: `return_is_bool` would be a third
-        `return_*` axis on `ValueKinds` for a second spelling of the same fact,
-        and the declared type is what `_print_operand_is_bool` reads for the
-        same question at the same call site. A callee that returns `True`
-        without saying `-> Bool` claims nothing, which is the conservative
-        direction and leaves `print` with the number it printed.
+        The DECLARED return type decides when there is one. Without one, the
+        RETURN STATEMENTS do (`ValueKinds.return_is_bool`): `def small(n):
+        return n < 10` returns a bool, and `print(small(3))` printed `1`.
 
         The stack is `_callee_kind`'s, for the reason `_callee_is_dict`'s is: a
         `def a(): return b()` / `def b(): return a()` cycle must stop rather
@@ -5916,10 +5933,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         fn = self._functions.get(name)
         if fn is None or name in stack or len(stack) >= 3:
             return None
-        if M.annotation_is_bool(getattr(fn, "return_type", None),
-                                BOOL_TYPE_NAMES):
-            return True
-        return None
+        ann = getattr(fn, "return_type", None)
+        if ann:
+            return M.annotation_is_bool(ann, BOOL_TYPE_NAMES) or None
+        return self._vkinds_for(name, fn, stack).return_is_bool or None
 
     def _scan_list_caps(self, fn, vkinds: M.ValueKinds):
         """({ListExpr node: slots}, {name: slots}) for `fn`'s appendable lists.
@@ -7855,8 +7872,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             is_signed=lambda a: cmp_signed(self._ttype(a)),
             is_bool=self._print_operand_is_bool,
             is_none=self._vkinds.is_none_value,
+            maybe_none=self._print_operand_may_be_none,
             is_bytes=self._vkinds.is_bytes_value,
             backend="arm64")
+
+    def _print_operand_may_be_none(self, e) -> bool:
+        """Whether `e` calls a function of this module that may return None."""
+        fn = (self._functions.get(M._flat_callee(e) or "")
+              if isinstance(e, F.CallExpr) else None)
+        return fn is not None and M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -7868,8 +7892,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         EMITTER's tables rather than the model's — which is why they are here
         and not in `is_bool_value`:
 
-          * a CALL to a function of this module, whose declared return type is
-            `formal/arm64_codegen.py`'s own `_functions` table to read. The
+          * a CALL to a function of this module (`_callee_is_bool`), which is
+            the emitter's own `_functions` table to read. The
             model cannot: `formal/build.py` lifts a method to one flat name
             (`Box.put`), so only the emitter knows which flat name is a `Bool`
             one;
@@ -7882,19 +7906,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         operand to be printed as the number it is, exactly as before."""
         if M.bool_valued_shape(e):
             return True
+        arms = M.selected_operands(e)
+        if arms is not None:
+            return all(self._print_operand_is_bool(a) for a in arms)
         if isinstance(e, F.IdentExpr):
             return bool(self._vkinds.is_bool_value(e))
         if isinstance(e, F.CallExpr):
-            fn = self._functions.get(M._flat_callee(e) or "")
-            if fn is None:
-                return False
-            return M.annotation_is_bool(getattr(fn, "return_type", None),
-                                        BOOL_TYPE_NAMES)
+            return bool(self._callee_is_bool(M._flat_callee(e) or "",
+                                             frozenset()))
         if isinstance(e, F.MemberExpr):
-            root = e.obj
-            if not isinstance(root, F.IdentExpr):
-                return False
-            cands = self._frame_candidates.get(root.name) or []
+            cands = M.member_base_structs(e, None, self._frame_candidates,
+                                          self._image_returns_frame)
             if not cands:
                 return False
             return M.frame_slot_field_is_bool(cands, e.member,
@@ -7991,9 +8013,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         is safe to add to a path with 664 stdlib files behind it: **it can only
         fire where the source contradicts itself.**
 
-        **The receiver is dropped rather than counted**, because
-        `method_function_name` lifts `Box.put` to one flat name and its `params`
-        still carry `self` in position 0 while `b.put(1, 2)`'s `args` do not. A
+        **The receiver is dropped for a dotted callee only.** Its `params` carry
+        `self` in position 0 while `b.put(1, 2)`'s `args` do not; a call already
+        lifted to the flat method name passes the receiver as its first
+        argument, and there both lists have it. A
         misalignment there would compare 1.0 against `self` and 2.0 against the
         first REAL parameter — which can refuse a correct program, so the
         receiver is removed by name and only a name that is not there is
@@ -8006,11 +8029,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         `model.call_argument_kind_refusal`, read by x86-64 from the same one, so
         the two architectures cannot disagree about what `g(d)` means.
         """
-        callee = self._functions.get(name)
+        callee = M.callee_declaration(
+            self._functions, self._dylib_by_name, self._dylib_by_module,
+            self._dylib_forwarded, self._import_aliases, self._extern_decls,
+            name)
         if callee is None:
             return
         params = list(getattr(callee, "params", None) or [])
-        if params and params[0][0] == "self":
+        if params and params[0][0] == "self" \
+                and isinstance(e.func, F.MemberExpr):
             params = params[1:]
         if not params:
             return
@@ -8458,16 +8485,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.label("L_fix_frac")
         a.emit(encode_sub_xd_xn_xm(15, 4, 5))        # E = q - p (negative)
         a.label("L_sci_test")
-        a.emit(encode_cmp_xn_imm(15, 16))
-        a.emit(encode_b_cond("ge", 0))
-        a.emit_label_rel("L_write_sign", -4)
-        a.emit(encode_neg_xd_xn(8, 15))
-        a.emit(encode_cmp_xn_imm(8, 5))
-        a.emit(encode_b_cond("ge", 0))
-        a.emit_label_rel("L_write_sign", -4)
-        a.emit(encode_b(0))
-        a.emit_label_rel("L_write_sign", -4)
-        a.label("L_write_sign")
         a.emit(encode_cbz_xn(0, 12))
         a.emit_label_rel("L_nosign", -4)
         a.emit(encode_movz_xd_imm(8, 0x2d))          # '-'
@@ -8475,6 +8492,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.label("L_nosign")
         a.emit(encode_cmp_xn_imm(15, 16))
+        a.emit(encode_b_cond("ge", 0))
+        a.emit_label_rel("fr_sci", -4)
+        a.emit(encode_neg_xd_xn(8, 15))
+        a.emit(encode_cmp_xn_imm(8, 5))
         a.emit(encode_b_cond("ge", 0))
         a.emit_label_rel("fr_sci", -4)
         a.emit(encode_b(0))
@@ -8546,6 +8567,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.emit(encode_add_xd_xn_imm(9, 9, 0x30))
         a.emit(encode_strb_wd_wn(9, 16, 0))
+        a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.emit(encode_b(0))
         a.emit_label_rel("L_tail", -4)
         a.label("L_exp2")
@@ -8558,6 +8580,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.emit(encode_add_xd_xn_imm(9, 9, 0x30))
         a.emit(encode_strb_wd_wn(9, 16, 0))
+        a.emit(encode_add_xd_xn_imm(16, 16, 1))
         a.label("L_tail")
         a.emit(encode_movz_xd_imm(8, 0))
         a.emit(encode_strb_wd_wn(8, 16, 0))
@@ -8706,6 +8729,21 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._float_repr_used = True
         self.asm.emit(encode_bl(0))
         self.asm.emit_label_rel(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
+    def _emit_guarded_print_operand(self, guarded) -> None:
+        """`model.GuardedPrintOperand`: the value in X0, or a stop."""
+        self._emit_expr(guarded.expr)
+        for word in ((0,) if guarded.none_text else guarded.stops):
+            self._if_counter += 1
+            fine = f"{self.func_name}_gp{self._if_counter}"
+            self.asm.emit(encode_cmp_xn_imm(0, word))
+            self._emit_b_cond_to("ne", fine)
+            if guarded.none_text:
+                self._emit_expr(F.StringLiteral(M.NONE_TEXT))
+            else:
+                self._emit_stop_diagnostic(guarded.message)
+                self._emit_exit(1)
+            self.asm.label(fine)
 
     def _emit_template_print_operand(self, tp) -> None:
         """The `TemplatePrintOperand` arm: the struct pointer to the repr.
@@ -9507,30 +9545,33 @@ ctor_field_value=self._ctor_field_value_for(name),
         _emit_add_imm(self.asm, 31, 31, 48)
 
     def _emit_str_concat(self, e: F.BinaryOp) -> None:
-        """`a + b` on two strings via strdup + strcat — the runtime buffer.
+        """`a + b` on two strings: a buffer sized for both, for the program's life.
 
-        `_emit_binop` asks the lowered shape's admission
-        (`is_non_pointer_string` on both operands; `model.
-        string_concat_refusal` answers None for exactly it) before this
-        is reached, so a `char *` here is a string's bytes and never a C
-        pointer. The buffer is a `strdup` of the LEFT operand — a literal
-        is interned read+execute and cannot be appended to in place —
-        extended by `strcat`, and lives for the program
-        (`STRING_BUFFER_LIFETIME`), the same rule `upper`/`strip`'s copies
-        live under. Byte-wise by construction, so it is correct on
-        non-ASCII text in a way a cased method is not: UTF-8 concatenation
-        is byte concatenation. Stack: `[SP+0]` = the buffer while the
-        right operand evaluates (nested emits work below SP and restore
-        it), X0 = the result on exit, `strcat`'s return being its dest.
-        """
+        `ValueKinds.concatenates_strings` admits the shape, so a `char *` here
+        is a string's bytes and never a C pointer. Byte-wise, which for UTF-8
+        is concatenation of the characters. The buffer is `malloc`ed for the
+        two lengths and the NUL (`STRING_BUFFER_LIFETIME`): a `strdup` of the
+        left operand has no room for the right one, and `strcat` onto it wrote
+        past the end of the heap block."""
+        # [SP+0] left, [SP+8] right, [SP+16] left's length, then the buffer.
         _emit_sub_imm(self.asm, 31, 31, 32)
         self._emit_expr(e.left)
-        self._emit_extern_call("strdup")
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))   # [SP+0] = buffer
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
         self._emit_expr(e.right)
-        self.asm.emit(encode_mov_zr_xn(1, 0))           # X1 = right
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))   # X0 = buffer
-        self._emit_extern_call("strcat")
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 16))
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))
+        self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))
+        self.asm.emit(encode_add_xd_xn_imm(0, 0, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))
+        self._emit_extern_call("strcpy")                # returns the buffer
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 8))
+        self._emit_extern_call("strcat")                # and so does this
         _emit_add_imm(self.asm, 31, 31, 32)
 
     def _emit_str_case(self, e: F.CallExpr, libc_fn: str) -> None:
@@ -10154,7 +10195,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_str_xt_xn_imm(0, 31, 24))     # cap = 256
         self._emit_mov_imm("X0", 257)
         self._emit_extern_call("malloc")
-        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit(encode_cbz_xn(0, 0))
         self.asm.emit_label_rel(empty_label, here_offset=-4)
         self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # buf
         self._emit_mov_imm("X0", 0)
@@ -10175,7 +10216,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_add_xd_xn_xm(1, 1, 1))        # 2*cap
         self.asm.emit(encode_add_xd_xn_imm(1, 1, 1))       # +1 for the NUL
         self._emit_extern_call("realloc")
-        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit(encode_cbz_xn(0, 0))
         self.asm.emit_label_rel(done_label, here_offset=-4)
         self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))      # grown buf
         self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 24))
@@ -11074,9 +11115,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # the backends. A pointer operand never reaches this arm (the
         # gate still refuses it); the augmented form keeps its own
         # refusal in its own emitter.
-        if op == "+" and M.is_non_pointer_string(
-                self._expr_str_kind(e.left)) and M.is_non_pointer_string(
-                self._expr_str_kind(e.right)):
+        if self._vkinds.concatenates_strings(e, self._expr_str_kind):
             self._emit_str_concat(e)
             return
         # `|` on a container is a SET UNION only between two SETS, and it must
@@ -11898,6 +11937,12 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_truthy_word(expr.right)
             self.asm.label(join)
             return
+        self._refuse_untestable(expr)
+        self._emit_expr(expr)
+        self._emit_truthiness_of_value(expr, reg)
+
+    def _refuse_untestable(self, expr) -> None:
+        """Refuse a value whose truth its word does not hold."""
         # A Template `.conversion`'s TEXT has no truthiness to test: the
         # no-conversion case is falsy in CPython (`None`) and its spelling
         # `"None"` is a four-character string, so the strlen lowering below
@@ -11909,6 +11954,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._is_template_conversion_value(expr):
             raise CodegenError(M.template_conversion_refusal(
                 expr, "tested for truthiness"))
+
+    def _emit_truthiness_of_value(self, expr, reg: str = "X0") -> None:
+        """Turn `expr`'s value, in X0, into the word `_emit_truthy_word` wants."""
         # An `Optional` is the FOURTH lowering, and it is asked before the kind
         # table because the kind cannot carry it: an `Optional[Bool]` is
         # INT_KIND, and `TRUTHY_NONZERO` — "the word itself" — would say that
@@ -11922,10 +11970,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         ann = self._optional_receiver_annotation(expr)
         payload = M.optional_payload_annotation(ann)
         if payload is not None:
-            niche, why = M.optional_none_word(payload, self._structs)
+            niche, why = M.optional_empty_word(payload, self._structs)
             if niche is None:
                 raise CodegenError(why)
-            self._emit_expr(expr)
             self._emit_mov_imm("X2", niche)
             self.asm.emit(encode_cmp_xn_xm(0, 2))
             self.asm.emit(encode_cset_xd_cond(0, "ne"))
@@ -11944,7 +11991,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             # The `FCMP` reads X0 against a `+0.0` that `FMOV D1, XZR`
             # materialises, because the integer zero register IS the double
             # zero's pattern.
-            self._emit_expr_to(expr, reg)
+            if reg != "X0":
+                self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
             self.asm.emit(encode_fmov_gpr_to_v(0, _reg_num(reg)))
             self.asm.emit(encode_fmov_gpr_to_v(1, 31))
             self.asm.emit(encode_fcmp_dn_dm(0, 1))
@@ -11952,7 +12000,8 @@ ctor_field_value=self._ctor_field_value_for(name),
                 _reg_num(reg), ARM64_FLOAT_READINGS[M.FLOAT_NE]))
             self._signed = False
             return
-        self._emit_expr_to(expr, reg)
+        if reg != "X0":
+            self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
         if how == M.TRUTHY_FROM_STRLEN:
             if reg != "X0":
                 self.asm.emit(encode_mov_zr_xn(0, _reg_num(reg)))
@@ -11960,6 +12009,54 @@ ctor_field_value=self._ctor_field_value_for(name),
         elif how == M.TRUTHY_FROM_BLOB_FIELD:
             self.asm.emit(encode_ldr_xt_xn_imm(
                 _reg_num(reg), _reg_num(reg), 0))
+
+    def _is_its_own_truthiness(self, expr) -> bool:
+        """Whether testing `expr` for truth leaves its VALUE in the register.
+
+        False for a string (tested by `strlen`), a blob (by its count), a
+        double and an `Optional`. A chain is its leaves, because one of them is
+        what it evaluates to."""
+        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
+            return (self._is_its_own_truthiness(expr.left)
+                    and self._is_its_own_truthiness(expr.right))
+        return (M.optional_payload_annotation(
+                    self._optional_receiver_annotation(expr)) is None
+                and M.truthy_lowering(self._expr_str_kind(expr), expr)
+                == M.TRUTHY_NONZERO)
+
+    def _emit_deciding_operand(self, expr, stop: bool, done: str) -> None:
+        """Leave `expr`'s value in X0 and go to `done` when its truth is `stop`.
+
+        Falls through otherwise, with the value no longer needed. `and`/`or`
+        yield an OPERAND, and for a string the word that says whether it is
+        empty is its length: `s or "dflt"` left that length as the result, and
+        printing it as text read address 2. So the operand is kept across its
+        own test, and each leaf of a chain is tested by its own kind."""
+        if isinstance(expr, F.BinaryOp) and expr.op in ("and", "or"):
+            decides = expr.op == "or"
+            if decides == stop:
+                self._emit_deciding_operand(expr.left, stop, done)
+                self._emit_deciding_operand(expr.right, stop, done)
+                return
+            self._if_counter += 1
+            go_on = f"{self.func_name}_do{self._if_counter}_n"
+            self._emit_deciding_operand(expr.left, decides, go_on)
+            self._emit_deciding_operand(expr.right, stop, done)
+            self.asm.label(go_on)
+            return
+        self._refuse_untestable(expr)
+        self._emit_expr(expr)
+        if self._is_its_own_truthiness(expr):
+            tested = 0
+        else:
+            tested = 1
+            self.asm.emit(encode_stp_sp_pre(0, 31))
+            self._emit_truthiness_of_value(expr)
+            self.asm.emit(encode_mov_zr_xn(1, 0))
+            self.asm.emit(encode_ldp_sp_post(0, 31))
+        self.asm.emit(encode_cbnz_xn(0, tested) if stop
+                      else encode_cbz_xn(0, tested))
+        self.asm.emit_label_rel(done, here_offset=-4)
 
     def _static_bit_mask(self, e):
         """The bit number `e` selects, or None when `e` is not a single bit.
@@ -12487,8 +12584,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # or a list left falls through to the branching form at the end, which
         # is not the slower answer — it is the only one of the two that can
         # compute a length.
-        if (M.truthy_lowering(self._expr_str_kind(left), left)
-                == M.TRUTHY_NONZERO
+        if (self._is_its_own_truthiness(left)
                 and self._is_pure_expr(left) and self._is_pure_expr(right)):
             # Branchless, and it also removes the block the proof generator
             # used to mistake for an `if`'s entry condition: a short-circuit
@@ -12534,6 +12630,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         fn = self.func_name
         end_label = f"{fn}_ao{aid}_end"
         skip_label = f"{fn}_ao{aid}_skip"
+        if not self._is_its_own_truthiness(left):
+            self._emit_deciding_operand(left, is_or, end_label)
+            self._emit_expr(right)
+            self.asm.label(end_label)
+            return
         self._emit_truthy_word(left)
         self.asm.emit(encode_cmp_xn_imm(0, 0))
         # or: nonzero → done (skip right); and: zero → done.
@@ -14444,6 +14545,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             # the BL, the GOT slot and the bind stream all name the symbol the
             # library actually defines.
             symbol = self._extern_symbol(name)
+            refusal = sret_site is None and M.imported_frame_return_refusal(
+                name, M.dylib_callee_export(
+                    self._dylib_by_name, self._dylib_by_module,
+                    self._dylib_forwarded, self._import_aliases, name),
+                getattr(self._cur_fn, "_imported_frame_whys", None))
+            if refusal:
+                raise CodegenError(refusal)
             # A VARIADIC callee whose arguments overflow the registers is
             # refused rather than guessed at, and the gate is
             # `variadic_named_args` and NOT `is_extern`: an ordinary dylib
@@ -15856,6 +15964,10 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         Left of link i is the right of link i-1 (kept on the stack).
         Result 0/1 in X0."""
+        links = M.compare_chain_links(e, self._expr_str_kind)
+        if links is not None:
+            self._emit_expr(links)
+            return
         ops = e.ops
         operands = e.operands
         if len(operands) != len(ops) + 1:

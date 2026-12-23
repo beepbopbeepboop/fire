@@ -997,8 +997,13 @@ FRAME_VARIADIC_BUILTIN_CALLS = {
 
 #: The builtins that turn a value into TEXT, so the ones that owe a struct's
 #: own `write_to`/`write_repr_to` a call.
+# An f-string field with a format spec or a conversion, `(value, spec, conv)`.
+# Built by `lower_interpolated_literals` as an argument of `print` and rendered
+# by `print_arg_parts`; it is no function, so nothing else may emit it.
+FORMAT_FIELD_CALL = "__format_field__"
+
 FORMATTING_BUILTIN_CALLS = FRAME_VARIADIC_BUILTIN_CALLS | {
-    "String", "str", "repr"}
+    FORMAT_FIELD_CALL, "String", "str", "repr"}
 
 
 def one_word_formatting_refusal(callee: str, structs) -> str | None:
@@ -2448,6 +2453,10 @@ def frame_return_refusal(owner, received: bool, struct_names) -> str:
 # caller's to establish.
 GIMPLE_RUNTIME_PREFIX = "mojo_"
 
+#: The namespace of Modular's compiler runtime, which the stdlib calls through
+#: `external_call`; `runtime/fire_compiler_rt.h` declares the ones defined here.
+COMPILER_RT_PREFIX = "KGEN_CompilerRT_"
+
 
 
 # ── The runtime ABI, and what a formal image can do with it ───────────────
@@ -2491,7 +2500,7 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1253 entry
+# a list that rots, and the shape answers the same question for all 1254 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2673,7 +2682,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1253 entry points for that reason looks
+    scalar — and a rule that refuses all 1254 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -3984,6 +3993,82 @@ def bool_valued_shape(e) -> bool:
     return False
 
 
+def compare_chain_links(e, kind_of):
+    """`a < b < c` as `a < b and b < c`, or None for a chain of integers.
+
+    A chain's own lowering compares WORDS, which is the comparison for integers
+    and nothing else: for two strings or two lists it compared their addresses,
+    where a single `==` compares text or is refused by name. So a chain over
+    anything else is its links, each answered by the ordinary comparison.
+    Refused when that would evaluate a middle operand twice."""
+    if all(kind_of(o) in (INT_KIND, None) for o in e.operands):
+        return None
+    for middle in e.operands[1:-1]:
+        node = middle
+        while isinstance(node, F.MemberExpr):
+            node = node.obj
+        if not isinstance(node, (F.IdentExpr, F.IntLiteral, F.BoolLiteral,
+                                 F.FloatLiteral, F.StringLiteral, F.ListExpr,
+                                 F.TupleExpr, F.DictExpr, F.SetExpr)):
+            raise CodegenError(
+                f"`{spelled(e)}` is refused on the formal path: "
+                f"`{spelled(middle)}` is compared twice and must be evaluated "
+                f"once, and this chain compares values that are not integers. "
+                f"Bind it to a name first")
+    links = [F.BinaryOp(op=op, left=left, right=right) for op, left, right
+             in zip(e.ops, e.operands, e.operands[1:])]
+    chained = links[0]
+    for link in links[1:]:
+        chained = F.BinaryOp(op="and", left=chained, right=link)
+    return chained
+
+
+def selected_operands(e):
+    """The two expressions one of which IS the value of `e`, or None.
+
+    `a and b` and `a or b` evaluate to an OPERAND, not to a truth value, and
+    `x if c else y` to an arm. So whatever holds of both holds of the result:
+    `"" or "last"` is text, and `f() and g()` is a bool when both calls are."""
+    if isinstance(e, F.BinaryOp) and e.op in ("and", "or"):
+        return e.left, e.right
+    if isinstance(e, F.TernaryExpr):
+        return e.then_val, e.else_val
+    return None
+
+
+def _some_operand_is_bool(e, is_bool) -> bool:
+    """Whether one of the values `e` selects between is a bool."""
+    arms = selected_operands(e)
+    if arms is None:
+        return bool(bool_valued_shape(e) or is_bool(e))
+    return any(_some_operand_is_bool(a, is_bool) for a in arms)
+
+
+def _guarded_print_operand(a, kind, is_bool, maybe_none):
+    """`a`, or the `GuardedPrintOperand` for it when its word is ambiguous."""
+    if maybe_none is not None and maybe_none(a):
+        if string_operand_is_string(kind):
+            return GuardedPrintOperand(a, none_text=True)
+        return GuardedPrintOperand(a, (0,), (
+            f"print({spelled(a)}): the function returned None or 0, and this "
+            f"formal image holds both as the same word. CPython prints them "
+            f"differently, so it stops here. Test the result with `is None`, "
+            f"or return a number other than 0.\n"))
+    if is_bool is None or selected_operands(a) is None \
+            or not _some_operand_is_bool(a, is_bool) or is_bool(a):
+        return a
+    stops = (0, 1)
+    if isinstance(a, F.BinaryOp) and is_bool(a.left) \
+            and not _some_operand_is_bool(a.right, is_bool):
+        # The left decides `and` only as False, and `or` only as True.
+        stops = (0,) if a.op == "and" else (1,)
+    return GuardedPrintOperand(a, stops, (
+        f"print({spelled(a)}): the value is a bool or a number, and this "
+        f"formal image holds False as 0 and True as 1. CPython prints them "
+        f"differently, so it stops here. Print each case in its own "
+        f"branch.\n"))
+
+
 def bool_print_operand(e):
     """A `%s` operand that renders the bool `e` as `True`/`False`.
 
@@ -4054,6 +4139,23 @@ class FloatPrintOperand:
         self.expr = expr
         self.index = index
         self.position = position
+
+
+class GuardedPrintOperand:
+    """A `print` operand whose word can mean two things CPython prints apart.
+
+    None is the word 0 and a bool is 0 or 1, so for a function that returns
+    None or a number, and for `flag and n`, a few words are ambiguous and all
+    others are not. The emitters evaluate `expr` once; one of the `stops` words
+    ends the program with `message` instead of printing a guess. With
+    `none_text` the word 0 can only be None, because the other values are
+    addresses, and the operand becomes the text `None`."""
+
+    def __init__(self, expr, stops=(), message="", none_text=False):
+        self.expr = expr
+        self.stops = tuple(stops)
+        self.message = message
+        self.none_text = none_text
 
 
 class TemplatePrintOperand:
@@ -4944,8 +5046,121 @@ def print_container_loop_flags(fn) -> bool:
 # exists to stop.  For the same reason a value this build knows holds `None` is
 # asked before it too: `n = None; print(n)` classifies as an integer and used
 # to print `0`.
+_FORMAT_SPEC = re.compile(
+    r"(?:(?P<fill>.)?(?P<align>[<>=^]))?(?P<sign>[+\- ])?(?P<alt>#)?"
+    r"(?P<zero>0)?(?P<width>\d+)?(?P<group>[,_])?(?:\.(?P<prec>\d+))?"
+    r"(?P<type>[a-zA-Z%])?", re.S)
+
+
+def _constant_operand(e):
+    """`(True, value)` for a number, bool or text literal, sign included."""
+    if isinstance(e, F.UnaryOp) and e.op == "-":
+        known, value = _constant_operand(e.operand)
+        if known and not isinstance(value, str):
+            return True, -value
+    elif isinstance(e, F.StringLiteral):
+        if not e.is_bytes and not e.is_interpolated:
+            return True, F.decoded_literal(e)
+    elif isinstance(e, (F.IntLiteral, F.FloatLiteral, F.BoolLiteral)) \
+            and isinstance(e.value, (int, float)):
+        return True, bool(e.value) if isinstance(e, F.BoolLiteral) else e.value
+    return False, None
+
+
+def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
+    """The `print` part for one `FORMAT_FIELD_CALL`: CPython's
+    `format(value, spec)`.
+
+    A literal is formatted here, by CPython's own `format`. Any other value is
+    formatted by the C library, so only the specs `printf` renders the way
+    CPython does are accepted, and the rest are refused by name: centring, a
+    fill character, digit grouping, and the hex of a number that may be
+    negative (`printf` writes the two's complement, CPython writes `-5`)."""
+    value, spec_node, conv_node = call.args
+    spec, conv = spec_node.value, conv_node.value
+    said = "f-string field `{" + spelled(value) \
+        + (f"!{conv}" if conv else "") + (f":{spec}" if spec else "") + "}`"
+
+    def refuse(why):
+        return CodegenError(
+            f"the {said} is refused on this path: {why}. The text is written "
+            f"by the C library's printf, and printing something else in its "
+            f"place would be a silent wrong answer")
+
+    known, constant = _constant_operand(value)
+    if known:
+        try:
+            shown = {"": lambda v: v, "s": str, "r": repr,
+                     "a": ascii}[conv](constant)
+            return ("text", print_literal_text(format(shown, spec)))
+        except (KeyError, ValueError) as e:
+            raise refuse(f"CPython rejects it ({e})") from None
+
+    kind = kind_of(value) if kind_of else None
+    boolean = bool(is_bool and (bool_valued_shape(value) or is_bool(value)))
+    if is_none and is_none(value):
+        raise refuse("the value is None, which takes no format spec")
+    text = string_operand_is_string(kind) and not boolean
+    if conv and conv not in "rsa":
+        raise refuse("the conversion is not one of !r, !s and !a")
+    if conv in ("r", "a") and text:
+        raise refuse("the repr of a string is quoted and escaped, and only a "
+                     "literal's is known when the image is built")
+    if conv and spec and not text:
+        raise refuse("the conversion makes a string of the value first, and "
+                     "there is no buffer to hold one")
+    if conv and not text:
+        return None                     # `str(x)`, which `print` writes itself
+
+    m = _FORMAT_SPEC.fullmatch(spec)
+    if m is None:
+        raise refuse("the format spec is not one this path reads")
+    g = m.groupdict()
+    if g["group"]:
+        raise refuse("printf does not group digits")
+    if g["align"] in ("^", "="):
+        raise refuse(f"printf has no `{g['align']}` alignment")
+    if g["fill"] not in (None, " ") or (g["zero"] and g["align"]):
+        raise refuse("printf pads with spaces, or with zeros after the sign")
+    width, sign = g["width"] or "", (g["sign"] or "").replace("-", "")
+    prec = f".{g['prec']}" if g["prec"] is not None else ""
+
+    if text:
+        if g["type"] not in (None, "s") or sign or g["alt"] or g["zero"]:
+            raise refuse("the value is a string and the spec is a number's")
+        if (width or prec) and non_ascii_strings():
+            raise refuse("printf counts bytes and CPython counts characters, "
+                         "and this program holds text where the two differ")
+        flags = "" if g["align"] == ">" or not width else "-"
+        return ("value", f"%{flags}{width}{prec}s", value)
+
+    flags = ("-" if g["align"] == "<" else "") + sign + ("0" if g["zero"] else "")
+    if kind == FLOAT_KIND and not boolean:
+        if g["type"] not in ("f", "F", "e", "E", "g", "G"):
+            raise refuse("printf writes a double only as f, e or g")
+        return ("value", f"%{flags}{'#' if g['alt'] else ''}{width}{prec}"
+                         f"{g['type']}", value)
+    if not (is_number_kind(kind) or boolean):
+        raise refuse("the value's kind is not known to be a number, a bool or "
+                     "a string")
+    if prec or g["type"] not in (None, "d", "x", "X", "o"):
+        raise refuse("the value is an integer, and printf formats one only as "
+                     "d, x, X or o")
+    signed = not boolean and bool(is_signed and is_signed(value))
+    if g["type"] in (None, "d"):
+        return ("value", f"%{flags}{width}{'lld' if signed else 'llu'}"
+                if signed or not sign else f"%{flags}{width}lld", value)
+    if signed:
+        raise refuse("the value may be negative, and printf writes a negative "
+                     "number's two's complement where CPython writes a sign")
+    if g["alt"] or sign:
+        raise refuse("printf's prefix and sign differ from CPython's here")
+    return ("value", f"%{flags}{width}ll{g['type']}", value)
+
+
 def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                     is_signed=None, is_bool=None, is_none=None,
+                    maybe_none=None,
                     is_bytes=None, container_shape=None, dict_init_of=None,
                     dict_key_kind=None, backend="this path"):
     """One PART per `print(*args)` argument, in order — the shared loop.
@@ -4988,6 +5203,15 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
     float_index = 0
     n_values = 0
     for a in args:
+        if isinstance(a, F.CallExpr) and isinstance(a.func, F.IdentExpr) \
+                and a.func.name == FORMAT_FIELD_CALL:
+            part = format_field_part(a, kind_of=kind_of, is_signed=is_signed,
+                                     is_bool=is_bool, is_none=is_none)
+            if part is not None:
+                parts.append(part)
+                n_values += part[0] == "value"
+                continue
+            a = a.args[0]
         if isinstance(a, F.StringLiteral):
             # `print_literal` renders a `str` literal's text and a `bytes`
             # literal's CPython `repr()`, and refuses the one `bytes` literal
@@ -5043,6 +5267,7 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                 "b" + bytes_repr_body(lit.value))))
             continue
         kind = kind_of(a) if kind_of else None
+        a = _guarded_print_operand(a, kind, is_bool, maybe_none)
         if kind == TEMPLATE_KIND:
             # Asked before the string arm and it is not a string: a
             # Template's word is its struct pointer, so neither the
@@ -5077,7 +5302,8 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
             # printed before `TYPE_KIND` existed (`t` was then an `int` by
             # `_value_kind`'s default).
             parts.append(("value",
-                          "%lld" if (is_signed and is_signed(a)) else "%llu",
+                          "%lld" if (is_signed and is_signed(getattr(
+                              a, "expr", a))) else "%llu",
                           a))
             n_values += 1
             continue
@@ -5104,7 +5330,7 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
 
 def print_call_spelling(args, *, no_value_callee=None, kind_of=None,
                         is_signed=None, is_bool=None, is_none=None,
-                        is_bytes=None, container_shape=None,
+                        maybe_none=None, is_bytes=None, container_shape=None,
                         dict_init_of=None, dict_key_kind=None,
                         backend="this path"):
     """`(fragments, operands)` for `print(*args)` — see the section above.
@@ -5133,7 +5359,7 @@ def print_call_spelling(args, *, no_value_callee=None, kind_of=None,
     parts = print_arg_parts(
         args, no_value_callee=no_value_callee, kind_of=kind_of,
         is_signed=is_signed, is_bool=is_bool, is_none=is_none,
-        is_bytes=is_bytes, container_shape=container_shape,
+        maybe_none=maybe_none, is_bytes=is_bytes, container_shape=container_shape,
         dict_init_of=dict_init_of, dict_key_kind=dict_key_kind,
         backend=backend)
     frags, operands = [], []
