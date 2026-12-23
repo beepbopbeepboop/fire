@@ -2780,12 +2780,50 @@ def which(c):
 print(which(Color.RED), which(Color.GREEN), sorted(Color, key=lambda c: str(c.value)))
 '''
 
+# What an operation answers with the object it was given, and what with a new one.
+IDENTITIES = r'''
+def same(x): return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+def f(p, q):
+    a = 1000
+    b = a
+    c = a + 1 - 1
+    d = 1000
+    e = p + 0
+    n = 1024 + p - p
+    print(a is b, a is c, a is d, e is p, a is not c, c is c, p is p, n is 1024, a is 1001, n + 1 - 1 is n)
+    x = 2.5
+    y = x * 1
+    z = x
+    print(x is y, x is z, x is 2.5, y is not x, x is 5 / 2, len("ab") is 2)
+    w = float("nan")
+    v = w
+    print(w is w, w is v, w == w)
+f(5000, 7)
+def words(s, t, b):
+    print(str(s) is s, s[:] is s, s + "" is s, "" + s is s, s * 1 is s, s.strip() is s, s.replace("z", "y") is s, "".join([s]) is s, f"{s}" is s, "%s" % s is s, "{}".format(s) is s)
+    print(s.lstrip("x") is s, s.split("x")[0] is s, s.center(3) is s, s.ljust(1) is s, s.zfill(2) is s, format(s, "") is s, s.removeprefix("q") is s, s.expandtabs() is s, s.partition("x")[0] is s, s.rstrip() is s, s.rjust(2) is s, s.removesuffix("q") is s)
+    print(s.lower() is s, s.upper() is s, s[1:3] is s, s.title() is s, repr(s) is s, min(s, s) is s, s.capitalize() is s, s.splitlines()[0] is s, s.split(" ")[1] is "w", s[0:7] is s, f"{s!s}" is s, f"{s:>3}" is s, s.rsplit("x")[0] is s, s.rpartition("x")[2] is s, s.split()[0] is s)
+    print(tuple(t) is t, t[:] is t, t + () is t, () + t is t, t * 1 is t, (*t,) is t, tuple(list(t)) is t, () is tuple([]), t[1:1] is ())
+    print(bytes(b) is b, b[:] is b, b + b"" is b, b.strip() is b, b"".join([b]) is b, b.lower() is b, b * 1 is b, b.replace(b"z", b"") is b, b.split(b"x")[0] is b, b"a" is bytes([97]))
+    u = s
+    k = s + "!"
+    print(u is s, k is s + "!", s is "hello w", "a" + "b" is "ab", s[0] is "h", "é" is chr(233), "日" is chr(0x65e5), [s][0] is s, {"k": s}["k"] is s)
+words("hello w", (1, 2, "z"), b"abc")
+i = 300
+j = i
+while i < 303:
+    i += 1
+print(i is j, i is 303 or i == 303, int("70000") is int("70000"), same is same, [] is [], None is None)
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
           ("modules", MODULES),
           ("iterators", ITERATORS),
-          ("enumeration", ENUMERATION)]
+          ("enumeration", ENUMERATION),
+          ("identities", IDENTITIES)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),

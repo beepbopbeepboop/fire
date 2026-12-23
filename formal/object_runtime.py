@@ -65,6 +65,7 @@ import fire_compiler as F
 
 from formal import model as M
 from formal import number_words as NW
+from formal import python_identity as PI
 from formal import python_modules as PM
 
 PREFIX = M.OBJECT_PREFIX
@@ -90,6 +91,7 @@ _WORDS = {
     "NOT_IMPLEMENTED": NOT_IMPLEMENTED, "TEXT": TEXT, "OBJECT": OBJECT,
     "OBJECT_END": _OBJECT_END, "ZERO": ZERO, "SMALLEST": SMALLEST,
     "LARGEST": LARGEST,
+    **dict(zip(("SMALL_FROM", "SMALL_TO"), PI.smallest_and_largest())),
     # In 64-bit words, for `P_get`: the object at p is `OBJECT` + p.
     "OBJECT_WORDS": -OBJECT // 8}
 
@@ -1169,34 +1171,53 @@ def P_unequal_word(a: Int, b: Int) -> Int:
     return P_bool(not P_equal(a, b))
 
 def P_same(a: Int, b: Int) -> Bool:
-    j: Int = P_kind(a)
-    k: Int = P_kind(b)
-    if j != k:
-        return False
-    if j == 12:
-        return P_get(a, 1) == P_get(b, 1)
-    if j == 11 or j == 22:
-        return P_get(a, 1) == P_get(b, 1)
-    if j <= 1 or j == 5 or j >= 7 and j != 10 and j != 13 and j != 23:
-        return a == b
-    if a == b and (j == 4 or j == 6 or j == 23):
-        return True
-    if a == b and j == 2 and P_num(a) >= -5 and P_num(a) <= 256:
-        return True
-    if not P_equal(a, b):
-        return False
-    P_die("whether these two equal values are one object is up to CPython's caches, so `is` has no answer here")
-    return False
+    k: Int = P_kind(a)
+    if a != b and P_is_number(k) and k == P_kind(b) and P_equal(a, b):
+        P_die("whether these two equal numbers are one object is not known on this path, so `is` has no answer here")
+    return P_same_word(a, b)
 
 def P_same_word(a: Int, b: Int) -> Bool:
     k: Int = P_kind(a)
-    if k == P_kind(b) and (P_is_number(k) or k == 4 and P_length(P_text(a)) <= 1):
-        return P_equal(a, b)
-    if k == 10 or k == 13:
-        return a == b
-    if k == 6 or k == 23 or k == 4:
-        return a == b
-    return P_same(a, b)
+    if a == b:
+        return True
+    if k != P_kind(b):
+        return False
+    if k == 4:
+        return P_equal(a, b) and P_chars(P_text(a)) <= 1 and P_code(P_text(a), 0) < 256
+    if k == 23 or k == 6:
+        return P_get(a, 1) == P_get(b, 1) and P_get(a, 1) <= k // 23 and P_equal(a, b)
+    if k == 11 or k == 12 or k == 22:
+        return P_get(a, 1) == P_get(b, 1)
+    return k <= 3 and P_equal(a, b)
+
+def P_unchanged(w: Int, r: Int) -> Int:
+    k: Int = P_kind(w)
+    i: Int = 0
+    if (k == 4 or k == 23) and P_kind(r) == k and P_equal(w, r):
+        return w
+    if k == 6 and P_kind(r) == 6 and P_get(w, 1) == P_get(r, 1):
+        while i < P_get(w, 1) and P_item(w, i) == P_item(r, i):
+            i = i + 1
+        if i == P_get(w, 1):
+            return w
+    elif (k == 4 or k == 23) and (P_kind(r) == 5 or P_kind(r) == 6):
+        while i < P_get(r, 1):
+            P_store(P_get(r, 3), i, P_unchanged(w, P_item(r, i)))
+            i = i + 1
+    return r
+
+def P_unchanged_joined(v: Int, r: Int) -> Int:
+    if (P_kind(v) == 5 or P_kind(v) == 6) and P_get(v, 1) == 1:
+        return P_unchanged(P_item(v, 0), r)
+    return r
+
+def P_same_one(a: Int, b: Int) -> Bool:
+    return a == b or P_kind(a) == P_kind(b) and P_equal(a, b)
+
+def P_same_other(a: Int, b: Int) -> Bool:
+    if P_kind(a) == 3 and P_kind(b) == 3:
+        return False
+    return P_same_word(a, b) and (P_kind(a) != 2 or P_num(a) >= SMALL_FROM and P_num(a) <= SMALL_TO)
 
 def P_less(a: Int, b: Int, op: Int) -> Int:
     j: Int = P_kind(a)
