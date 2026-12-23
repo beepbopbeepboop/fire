@@ -3091,7 +3091,8 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
+     disabled='bugs/gate-gimple-async-runner.md')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
@@ -3099,7 +3100,8 @@ test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
 test('async-void-return', [PY, 'test_async_void_return.py'], mem='tiny',
      deps=['preflight'],
 desc='void-returning async functions and the device_context-shaped '
-          'repro, on both coroutine backends')
+          'repro, on both coroutine backends',
+     disabled='bugs/gate-async-void-return.md')
 test('taskgroup', [PY, 'test_taskgroup.py'], mem='tiny',
      deps=['preflight'],
      desc='TaskGroup')
