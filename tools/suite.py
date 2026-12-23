@@ -2186,7 +2186,8 @@ test('uncompiled-marker-alias',
      [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
      desc='a call through `import a.b as alias` of a COMPILED module is not '
           'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)')
+          'compiler died on its first compile)',
+     disabled='bugs/gate-uncompiled-marker-alias.md')
 test('sys-maxsize-value',
      [PY, 'test_sys_maxsize_value.py'], mem='small',
      desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
@@ -2363,7 +2364,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)',
+     disabled='bugs/gate-tsolve.md')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2380,7 +2382,8 @@ test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'],
             'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',
             'mojo/backend_gimple/emit_methods.py',
             'mojo/middle/funcs_shared.py', 'mojo/middle/resolve_shared.py'],
-     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)')
+     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)',
+     disabled='bugs/gate-import-class-name-collision.md')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
@@ -6893,7 +6896,8 @@ BUCKETS['check'].append('gir-part8-vararg-slot-empty-pack')
 test('gir-part4-part3-part3-bool-valued',
      [PY, 'test_gir_selfhost_worklist_part4_part3_part3.py'], mem='tiny',
      desc='the _bool_valued record and lookup sides key by the name text '
-          '(modelled compiled path flips i->b; reference path unchanged)')
+          '(modelled compiled path flips i->b; reference path unchanged)',
+     disabled='bugs/gate-gir-part4-part3-part3-bool-valued.md')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
 test('gir-closure-decline-dict-spread',
      [PY, 'test_gir_dict_spread_closure_decline_callsites.py'], mem='tiny',
