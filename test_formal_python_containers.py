@@ -286,6 +286,12 @@ print(sum([1, 2]))
 
 f(20)
 ''',
+    "max_of_several": '''xs = [1, 2, 3]
+def s(x):
+    print(x)
+    return x
+print(max(xs[0], 2), min(s(4), s(2), s(3)), max(xs[1], 2) + 1, max("ab", "b" + "c"))
+''',
 }
 
 LIBRARY = {

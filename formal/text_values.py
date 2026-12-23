@@ -137,6 +137,7 @@ class Texts:
 
     def _says(self, node) -> None:
         """`str(x)`."""
+        from formal.text_items import _again
         x, TD = node.args[0], self.TD
         held = self.of(x)
         if held == TD._I:
@@ -150,6 +151,15 @@ class Texts:
                 condition=x, then_val=F.StringLiteral("True"),
                 else_val=F.StringLiteral("False"), line=node.line,
                 col=node.col))
+        elif held == TD._N and _again(x):
+            _become(node, F.StringLiteral("None", line=node.line,
+                                          col=node.col))
+        elif held == TD._S | TD._N and _again(x):
+            _become(node, F.TernaryExpr(
+                condition=F.BinaryOp("is", x, F.IdentExpr(
+                    "None", line=node.line, col=node.col), line=node.line,
+                    col=node.col), then_val=F.StringLiteral("None"),
+                else_val=copy.copy(x), line=node.line, col=node.col))
         else:
             return
         self.done.add(id(node))

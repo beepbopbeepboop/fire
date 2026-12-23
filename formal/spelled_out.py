@@ -395,6 +395,10 @@ class _Writer:
                 and n.func.member == "join" \
                 and self.walks.of(n.func.obj) == TD._S
             name = "join" if joins else getattr(n.func, "name", None)
+            if name in ("max", "min") and name not in self.own \
+                    and len(n.args) > 1:
+                self._choice(n, name)
+                continue
             if name not in _FOLDS or name in self.own or len(n.args) > (
                     2 if name == "sum" else 1):
                 continue
@@ -414,6 +418,20 @@ class _Writer:
                 self._asked(n, _GET, _FOLDS[name], n.func.obj, xs)
             else:
                 self._asked(n, _GET, _FOLDS[name], xs)
+
+    def _choice(self, n, name) -> None:
+        """`max(a, b, c)`, each evaluated once and in order."""
+        kinds = [self.walks.of(a) for a in n.args]
+        if not all(kinds) or any(isinstance(a, F.UnaryOp) and a.op in (
+                "*", "**") for a in n.args) or not any(
+                    all(k <= kind for k in kinds)
+                    for kind in (self.TD._I, self.TD._S)):
+            return
+        names = [f"x{i}" for i in range(len(n.args))]
+        sign = ">" if name == "max" else "<"
+        self._asked(n, _GET, f"({', '.join(names)}):\n" + "".join(
+            f"    if {x} {sign} x0:\n        x0 = {x}\n"
+            for x in names[1:]) + "    return x0\n", *n.args)
 
     def equals(self) -> None:
         """`a == b` and `a != b` of two lists, tuples or dicts."""

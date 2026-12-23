@@ -19,6 +19,7 @@ f-string is, as `mojo/middle/comptime.py` treats it already.
 * `from string.templatelib import Template, Interpolation, convert` compiles
   the module as source: `isinstance(t, Template)` is False, `Interpolation(1)`
   prints `1`, and `Interpolation.__match_args__` raises AttributeError. The
+  `type(t).__name__` is `int`. The
   names have to be the runtime's `MojoTStrTemplate` and `MojoTStrInterpolation`.
 * A function that binds a name to a t-string and later to a number crashes: the
   name has the one C type `MojoTStrTemplate *`.

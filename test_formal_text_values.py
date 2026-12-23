@@ -115,6 +115,49 @@ print(xs[0].upper())
 s = xs[1].upper()
 print(s)
 ''',
+    "none_and_bools": '''b = True
+s = f"{b} {not b} {1 < 2} {None}"
+print(s)
+def g(k):
+    if k:
+        return "yes"
+    return None
+v = g(0)
+w = g(1)
+print(f"{v}" + ".", str(w) + ".")
+t = f"<{v} {w}>"
+print(t)
+''',
+    "characters_asked_twice": '''w = "a b"
+k = 0
+for c in w:
+    if c == " " or c in "xyz":
+        k += 1
+    elif c.isalpha():
+        k += 10
+print(k, [ord(c) for c in w][2], max([ord(c) for c in w]))
+t = "".join([c.upper() for c in w])
+print(t)
+''',
+    "a_loop_left_early": '''s = "abc"
+c = "zz"
+r = [c for c in s]
+print(c, r[1])
+d = {"a": 1}
+k = "q"
+t = [k + "x" for k in d.keys()]
+print(k, t[0])
+for c in s:
+    if c == "b":
+        break
+else:
+    print("never")
+print(c)
+''',
+    "a_declared_string": '''def f(s) -> str:
+    return s[1]
+print(f("abc"), f("abc") + "x")
+''',
 }
 
 LIBRARY = {
