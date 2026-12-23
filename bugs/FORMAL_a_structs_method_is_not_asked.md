@@ -65,5 +65,6 @@ one image, where it does not:
   (`def has(d, k): return k in d`), or an object's dict field looked in by a
   method with an undeclared key.
 * A key of a kind nothing states, and a container that holds one.
-* `.get`, `.pop`, `.setdefault`, `.update` and `.remove`, `.discard`, `==`, `<=`
-  on a dict or a set are refused by name, whatever the keys are.
+* `.pop`, `.setdefault`, `.update` and `.remove`, `.discard`, `<=` and a merge
+  with `|` of two dicts are refused by name in a program with imports, whatever
+  the keys are.
