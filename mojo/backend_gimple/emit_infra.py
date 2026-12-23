@@ -44,7 +44,6 @@ import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
 import mojo.middle.lambdareduce as gimple_lambdareduce
-import mojo.middle.cross_module as _cross_module
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.coro as coro_mod
@@ -65,7 +64,6 @@ import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
 import mojo.ir.types as gir_types
-import mojo.middle.funcs_shared as _gfs
 from mojo.ir.instr import AsmOperand, render_lines
 from build_config import find_gxx, runtime_dir as _bc_runtime_dir
 import mojo.backend_gimple.emit_methods as gmp
@@ -4822,11 +4820,6 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             and gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))
             and _as_str(fname) in (getattr(gen, '_imported_refs_ret_syms', None) or ())):
         gen._word_mark_refs_none(result_var)
-    # What a list from another Python file holds is a run-time fact: its own kinds row says
-    # which slots are floats. `x[0]` read one as an integer word.
-    if (result_var and gimple_ctypes.TypeLattice.is_list(_as_str(ret_type))
-            and attr_dispatch_boxes_floats(gen) and _cross_module.returns_from_typed_file(fname)):
-        gen._word_mark_slot_kinds(_as_str(result_var).strip())
     for _lv, _bv, _le in _pending_list_unpacks:
         build.if_block(gen, _bv)
         build.call_void(gen, _list_unpack_name(_le), [_lv, _bv, '-1'], True, 4)
@@ -8275,10 +8268,6 @@ def mixed_field_read(gen, struct_name, member) -> bool:
     own compile sees, so an imported struct (whose defining module made its
     own decision from its own call sites) is left as it was rather than read
     with a representation its stores may not use."""
-    # A dataclass field whose default is None: decided by the class source, so an importer
-    # reads it as its definer does.
-    if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(member)) == 'box':
-        return True
     own: set = _as_set(getattr(gen, '_pv_own_structs', None) or set())
     if len(own) == 0 or _as_str(struct_name) not in own:
         return False
@@ -14244,42 +14233,6 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
         else:
             out.append((_at, _av))
     return out
-
-
-def attr_dispatch_boxes_floats(gen) -> bool:
-    """Does this unit's attribute dispatch carry a float field as a box?
-
-    `_mojo_dispatch_getattr`/`_setattr` move one int64_t word, and `(int64_t)obj->w` made
-    1.5 a 1. A Python module compiled alone is where that word crosses files: its importers
-    read the fields of a class whose layout only its own compile knows. Both ends ask here,
-    and `mojo_box_double` reads a plain integer word as its value, so an end that does not
-    box is still read correctly. A whole-closure compile and a Mojo module keep the cast."""
-    return (not gen.do_imports
-            and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py'))
-
-
-def dispatch_read_as(gen, ctype: str, raw: str) -> str:
-    """The word `raw` that `_mojo_dispatch_getattr` returned, as a `ctype`."""
-    if gimple_ctypes.TypeLattice.ends_in_star(ctype):
-        return gen._cast(ctype, raw)
-    if gimple_ctypes.TypeLattice.is_double(ctype) and attr_dispatch_boxes_floats(gen):
-        return gen._rt_call('double', 'mojo_box_double', [raw])
-    t = gen._new_temp(ctype)
-    gen._cast_into(f"{t}", ctype, raw)
-    return t
-
-
-def dispatch_store_word(gen, member: str, vtype: str, v: str) -> str:
-    """The word that carries `v` to `_mojo_dispatch_setattr` for attribute `member`.
-
-    A float is boxed only for a name some class proves to be a float field: any other
-    slot of that name is a plain word, whose readers do not expect a box."""
-    if (gimple_ctypes.TypeLattice.is_double(vtype) and attr_dispatch_boxes_floats(gen)
-            and _cross_module.float_member(member)):
-        return gen._rt_call('int64_t', 'mojo_box_from_double', [v])
-    v64 = gen._new_temp('int64_t')
-    gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
-    return v64
 
 
 def _keep_tagged_arg(gen, csym: str, index: int, aval: str) -> bool:

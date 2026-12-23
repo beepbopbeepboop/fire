@@ -43,7 +43,6 @@ from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.itcursor as itc
-import mojo.middle.cross_module as _cross_module
 import gimple_codegen
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -1342,7 +1341,6 @@ def _bound_call_args_partition(gen, node):
     -- recorded residual, unchanged)."""
     widened = []
     spreads = []
-    _box_floats = is_float_call(gen, node)
     for a in node.args:
         if isinstance(a, UnaryOp) and _as_str(a.op) == '**':
             st, sv = gen.lower_expr(a.operand)
@@ -1357,27 +1355,9 @@ def _bound_call_args_partition(gen, node):
                                else gen._cast('int64_t', _ev))
         else:
             at, av = gen.lower_expr(a)
-            widened.append(word_argument(gen, at, av, _box_floats))
+            widened.append(av if gimple_ctypes.TypeLattice.is_word(at)
+                           else gen._cast('int64_t', av))
     return (widened, spreads)
-
-
-def is_float_call(gen, node) -> bool:
-    """Does the method call or construction `node`, on a value whose class is not known
-    here, reach a parameter the build proved a float slot? (`cross_module.float_callee`)"""
-    if not ginf.attr_dispatch_boxes_floats(gen):
-        return False
-    if isinstance(node.func, gimple_ctypes.MemberExpr):
-        return _cross_module.float_callee(node.func.member)
-    return isinstance(node.func, gimple_ctypes.IdentExpr) and _cross_module.float_callee(node.func.name)
-
-
-def word_argument(gen, atype: str, aval: str, box_floats: bool) -> str:
-    """One argument of a call through a value, as the int64_t word such a call passes."""
-    if gimple_ctypes.TypeLattice.is_word(atype):
-        return aval
-    if box_floats and gimple_ctypes.TypeLattice.is_double(atype):
-        return gen._rt_call('int64_t', 'mojo_box_from_double', [aval])
-    return gen._cast('int64_t', aval)
 
 
 def _bound_call_kw_dict(gen, kwargs, spreads):
@@ -2650,7 +2630,8 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         _widened = []
         for _ea in node.args:
             _at, _av = gen.lower_expr(_ea)
-            _widened.append(word_argument(gen, _at, _av, is_float_call(gen, node)))
+            _widened.append(_av if gimple_ctypes.TypeLattice.is_word(_at)
+                            else gen._cast('int64_t', _av))
         _kwds = getattr(node, 'kwargs', None) or []
         _kwv = (gen._pack_kwargs_dict({kn: gen.lower_expr(kv) for kn, kv in _kwds})
                 if _kwds else None)
