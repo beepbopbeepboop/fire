@@ -24220,6 +24220,10 @@ def gen_module_impl(self, stmts: list):
     # `Parser___init__` emitted as `fire_compiler_Parser___init__` natively).
     # `_as_str` the name too — a boxed `s.name` would key the set by pointer.
     self._local_struct_names = set()
+    # Rebuilt by the post-collision pass below once cnames are assigned;
+    # None until then so `_struct_method_qualifier` keeps its source-name
+    # fallback for a gen that never runs that pass.
+    self._local_struct_cnames = None
     for _lsn_s in stmts:
         if isinstance(_lsn_s, StructDef):
             self._local_struct_names.add(_as_str(_lsn_s.name))
@@ -25435,6 +25439,51 @@ def gen_module_impl(self, stmts: list):
     # is what keeps the self-hosting closure's struct set unchanged.
     _gmp_publish_body_class_imports(self, stmts, imported_stmts)
     _gmp_assign_struct_cnames(self, all_struct_defs)
+    # The struct-method qualifier and the base table key on C identity once
+    # the collision pass has assigned cnames. Before it, a local class that
+    # lost its bare name to an imported same-named class and the imported
+    # winner shared that bare name: a name-keyed base table dropped the
+    # renamed local struct (leaving it unregistered, its class-table method
+    # row pointing at a nonexistent bare symbol) and the local-name test in
+    # `_struct_method_qualifier` misclassified the imported winner as local
+    # (composing the same bare symbol for it). Rebuild both cname-keyed here,
+    # before `_gmp_register_struct_fields` rewrites `s.name` and every later
+    # pass reads them by cname. Base names of THIS module's structs resolve
+    # through its own `_local_cname_map` / from-import homes (the struct's own
+    # binding); an imported struct keeps its source spelling, already its
+    # defining module's identity.
+    _own_struct_ids: set = set()
+    for _own_s in _own_struct_stmts:
+        if isinstance(_own_s, StructDef):
+            _own_struct_ids.add(id(_as_structdef_node(_own_s)))
+    self._local_struct_cnames = set()
+    for _lcn_s in all_struct_defs:
+        if not isinstance(_lcn_s, StructDef):
+            continue
+        _lcn_s = _as_structdef_node(_lcn_s)
+        if id(_lcn_s) in _own_struct_ids:
+            self._local_struct_cnames.add(_as_str(
+                self._struct_cname_by_id.get(id(_lcn_s), _lcn_s.name)))
+    self._struct_bases = {}
+    for _sbs_s in all_struct_defs:
+        if not isinstance(_sbs_s, StructDef):
+            continue
+        _sbs_s = _as_structdef_node(_sbs_s)
+        _sbs_c = _as_str(self._struct_cname_by_id.get(id(_sbs_s), _sbs_s.name))
+        _sbs_bases: list = []
+        for _sbs_b in (getattr(_sbs_s, 'bases', None) or []):
+            _sbs_bn = _as_str(_sbs_b)
+            if id(_sbs_s) in _own_struct_ids:
+                _sbs_bh = (getattr(self, '_own_imported_struct_home', None)
+                           or {}).get(_sbs_bn)
+                if _sbs_bh:
+                    _sbs_bn = _as_str(_resolve_struct_cname(
+                        self, _sbs_bn, _as_str(_sbs_bh)))
+                else:
+                    _sbs_bn = _as_str(
+                        self._local_cname_map.get(_sbs_bn, _sbs_bn))
+            _sbs_bases.append(_sbs_bn)
+        self._struct_bases[_sbs_c] = _sbs_bases
     for s in all_struct_defs:
         s = _as_structdef_node(s)
         if isinstance(s, StructDef):
