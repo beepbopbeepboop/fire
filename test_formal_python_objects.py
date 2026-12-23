@@ -2722,11 +2722,62 @@ q = deepcopy([shared, shared])
 print(q[0] is q[1], q[0] is shared)
 '''
 
+# An `Enum`: its members, going through it, and asking it for one.
+ENUMERATION = r'''
+from enum import Enum, auto
+class Color(Enum):
+    RED = 1
+    GREEN = "g"
+    BLUE = 2.5
+    def pretty(self):
+        return self.name.lower() + "=" + str(self.value)
+class Step(Enum):
+    ONE = auto()
+    TWO = auto()
+    TEN = 10
+    MORE = auto()
+class Op(Enum):
+    ADD = "+"
+    def __str__(self):
+        return "op " + self.value
+def same(x):
+    return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+print(Color.RED, repr(Color.RED), Color.RED.name, Color.RED.value, Color.BLUE.pretty(), [Color.GREEN])
+print(Color.RED == Color.RED, Color.RED is Color.RED, Color.RED != Color.GREEN, Color.RED == 1)
+for c in Color:
+    print(c.name, c.value, end="; ")
+print([s.value for s in Step], len(Step), list(Step)[1])
+print(Color(1), Color("g") is Color.GREEN, Color["BLUE"], same(Color.RED))
+d = {Color.RED: "r", Step.ONE: 1}
+print(d[Color.RED], Color.GREEN in d, d)
+print(f"{Color.RED} {Op.ADD} {Op.ADD!r} {Color.RED:>12}|", isinstance(Color.RED, Color), type(Color.RED).__name__)
+try:
+    Color(9)
+except ValueError as e:
+    print(e)
+try:
+    Color["ZZ"]
+except KeyError as e:
+    print("KeyError", e)
+try:
+    Color.RED < Color.GREEN
+except TypeError as e:
+    print(e)
+print(Color.RED in Color, Color.RED in [Color.GREEN, Color.RED], (Color.RED or 0) is Color.RED, bool(Color.RED))
+def which(c):
+    if c is Color.RED:
+        return "red!"
+    return c.value
+print(which(Color.RED), which(Color.GREEN), sorted(Color, key=lambda c: str(c.value)))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
           ("modules", MODULES),
-          ("iterators", ITERATORS)]
+          ("iterators", ITERATORS),
+          ("enumeration", ENUMERATION)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),

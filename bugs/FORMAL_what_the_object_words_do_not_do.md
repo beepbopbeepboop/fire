@@ -13,8 +13,8 @@ running program by name. Largest first, with the programs of
 No program of the corpus needs any of these, which are not lowered either:
 
 - modules other than `sys` (`stdout`, `stderr`, `maxsize`, `exit`,
-  `setrecursionlimit`), `typing`, `dataclasses` and those of
-  `formal/python_modules.py`: `enum`, `collections`, `random`, `os`, `abc`,
+  `setrecursionlimit`), `typing`, `dataclasses`, `Enum` and `auto`, and those of
+  `formal/python_modules.py`: `IntEnum`, `collections`, `random`, `os`, `abc`,
   `time`, `re`, `json`;
 - `match`, `async`, a class inside a function or of two bases, a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
@@ -32,7 +32,7 @@ first. If this file's gaps refuse such a program, the first build still compiles
 it and can print a wrong answer, because the same shape is sometimes right there
 and may not be refused. The same holds for a build with proofs and for a `.mojo`
 file. Closing a gap above closes this for the programs that need it. Seen to be
-wrong for this reason: `Enum`, `random`, `os.path`, an integer literal past 64
+wrong for this reason: `IntEnum`, `random`, `os.path`, an integer literal past 64
 bits, and a function that has `open` in it, each in a program that also passes
 values of several kinds to one parameter.
 

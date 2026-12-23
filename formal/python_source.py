@@ -1,8 +1,8 @@
 """What Python's own parser says of a program that the tree of this one leaves
 out, for `formal/python_objects.py`.
 
-`completed` puts it into the tree: the cause of a `raise`, and the methods the
-decorator `dataclass` writes. `kept_whole` is whether nothing else is lost."""
+`completed` puts it into the tree: the cause of a `raise`, the methods the
+decorator `dataclass` writes and the members of an `Enum`. `kept_whole` is whether nothing else is lost."""
 
 import ast
 import builtins
@@ -66,6 +66,7 @@ def completed(source) -> tuple:
     tree, stmts = ast.parse(source), parsed(source)
     _with_causes(stmts, tree, source)
     stmts = _with_dataclasses(stmts, tree, source)
+    stmts = _with_enums(stmts, tree)
     _without_annotations(stmts)
     return python_modules.inlined(stmts, tree)
 
@@ -291,3 +292,199 @@ def _methods(fields, order, hooked) -> str:
     return "".join(f"    def {name}({given}):\n"
                    + "".join(f"        {line}\n" for line in lines)
                    for name, given, lines in out)
+
+
+# ── enumerations ──
+
+#: The builtins that go through an enumeration as through a tuple of it.
+_GO_THROUGH = ("list", "tuple", "len", "sorted", "enumerate", "zip", "map",
+               "filter", "reversed", "iter", "any", "all")
+#: What of a class would say that an enumeration has a class of its own.
+_NOT_OF_ENUMS = {"__init__", "__new__", "__format__", "__call__", "__eq__",
+                 "__hash__", "__bool__", "__getattribute__", "name", "value"}
+
+
+def _with_enums(stmts, tree) -> list:
+    """`stmts` with a class whose attributes are its own instances for each
+    `Enum`, and a tuple of them where the class is gone through."""
+    imports = [s for s in stmts if isinstance(s, F.FromImportStmt)
+               and s.module == "enum"]
+    if not imports:
+        return stmts
+    if any(alias or name not in ("Enum", "auto")
+           for s in imports for name, alias in s.names) \
+            or any(s.wildcard or s.lazy for s in imports):
+        raise Declined("this import of enum")
+    nodes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    members, out = {}, []
+    for s in stmts:
+        if s in imports:
+            continue
+        out.append(s)
+        if not isinstance(s, F.StructDef) or "Enum" not in map(str, s.bases):
+            continue
+        held = members[s.name] = _members(nodes[s.name])
+        s.bases, s.fields = [], []
+        text = _enum_class(s.name, held)
+        cls, *more = parsed(text)
+        own = {m.name for m in s.methods}
+        s.methods.extend(m for m in cls.methods if m.name not in own)
+        more[-4].target = F.IdentExpr(name=f"enum.{s.name}")
+        for f in more[-3:]:
+            f.name += "." + s.name
+        for n in M.iter_nodes(more[-3:]):
+            if isinstance(n, F.IdentExpr) and n.name == "_members":
+                n.name = f"enum.{s.name}"
+        out += more
+    _uses_of_enums(tree, members)
+    return _through_enums(out, members)
+
+
+def _members(node) -> dict:
+    """`{name: value as text}` of the enumeration `node`."""
+    out, values = {}, []
+    if len(node.bases) != 1 or node.keywords or node.decorator_list:
+        raise Declined("an enumeration of this shape")
+    for s in node.body:
+        if isinstance(s, ast.FunctionDef):
+            if s.name in _NOT_OF_ENUMS or any(
+                    getattr(d, "id", "") not in ("property", "staticmethod")
+                    for d in s.decorator_list):
+                raise Declined("this method of an enumeration")
+        elif isinstance(s, ast.Assign):
+            if len(s.targets) != 1 or not isinstance(s.targets[0], ast.Name) \
+                    or s.targets[0].id.startswith("_") \
+                    or s.targets[0].id in (*out, *_NOT_OF_ENUMS):
+                raise Declined("this member of an enumeration")
+            if ast.unparse(s.value) == "auto()":
+                if any(type(v) is not int for v in values):
+                    raise Declined("auto() after a member that is no integer")
+                value = max(values, default=0) + 1
+            elif _is_literal(s.value):
+                value = ast.literal_eval(s.value)
+            else:
+                raise Declined("the value of a member of an enumeration")
+            if value in values:
+                raise Declined("two names of one member")
+            values.append(value)
+            out[s.targets[0].id] = repr(value)
+        elif not isinstance(s, (ast.Expr, ast.Pass)):
+            raise Declined("an enumeration of this shape")
+    if not out or {s.name for s in node.body
+                   if isinstance(s, ast.FunctionDef)} & set(out):
+        raise Declined("an enumeration of this shape")
+    return out
+
+
+def _enum_class(name, members) -> str:
+    made = "".join(f"{name}.{m} = {name}({m!r}, {value})\n"
+                   for m, value in members.items())
+    held = "".join(f"{name}.{m}, " for m in members)
+    return f"""class {name}:
+    def __init__(self, name, value):
+        self.name = name
+        self.value = value
+    def __repr__(self):
+        return f"<{name}.{{self.name}}: {{self.value!r}}>"
+    def __str__(self):
+        return "{name}." + self.name
+    def __format__(self, spec):
+        return format(str(self), spec)
+{made}_members = ({held})
+def by_value(value):
+    for m in _members:
+        if m.value == value:
+            return m
+    raise ValueError(f"{{value!r}} is not a valid {name}")
+def is_in(value):
+    for m in _members:
+        if m is value or m.value == value:
+            return True
+    return False
+def by_name(name):
+    for m in _members:
+        if m.name == name:
+            return m
+    raise KeyError(name)
+"""
+
+
+def _uses_of_enums(tree, members):
+    """Decline a program that asks more of the class than `_through_enums`
+    answers, or asks what class a member's class is."""
+    about = {id(n.value): n for n in ast.walk(tree)
+             if isinstance(n, ast.Attribute)}
+    shown = {id(m) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)
+             for m in ast.walk(n)}
+    called = {id(n.func): n for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and n.attr == "__class__" \
+                or isinstance(n, ast.Name) and n.id == "type":
+            whole = called.get(id(n), n)
+            if getattr(about.get(id(whole)), "attr", "") != "__name__":
+                raise Declined("the class of a member of an enumeration")
+        if isinstance(n, ast.ClassDef) and any(
+                getattr(b, "id", "") in members for b in n.bases):
+            raise Declined("a class of an enumeration")
+        if not isinstance(n, ast.Name) or n.id not in members:
+            continue
+        use = about.get(id(n))
+        if use is None and id(n) in shown \
+                or not isinstance(n.ctx, ast.Load) \
+                or use is not None and (use.attr not in members[n.id]
+                                        or not isinstance(use.ctx, ast.Load)):
+            raise Declined("this use of an enumeration")
+
+
+def _through_enums(node, members):
+    """`node` with each enumeration that is gone through, called or
+    subscripted spelled as what does that."""
+    def held(x):
+        return isinstance(x, F.IdentExpr) and x.name in members
+
+    def through(x):
+        return F.IdentExpr(name=f"enum.{x.name}") if held(x) \
+            else _through_enums(x, members)
+    if isinstance(node, (list, tuple)):
+        return type(node)(_through_enums(x, members) for x in node)
+    if isinstance(node, dict):
+        return {k: _through_enums(v, members) for k, v in node.items()}
+    if not hasattr(node, "__dataclass_fields__"):
+        return node
+    if held(node):
+        raise Declined("an enumeration as a value")
+    if isinstance(node, F.MemberExpr) and held(node.obj):
+        return node
+    if isinstance(node, F.SubscriptExpr) and held(node.obj):
+        return F.CallExpr(
+            func=F.IdentExpr(name=f"by_name.{node.obj.name}"),
+            args=[_through_enums(node.index, members)], kwargs=[],
+            line=node.line, col=node.col)
+    if isinstance(node, F.CallExpr):
+        name = getattr(node.func, "name", None)
+        if held(node.func):
+            if len(node.args) != 1 and not node.kwargs:
+                return node                         # what makes the members
+            node.func = F.IdentExpr(name=f"by_value.{name}")
+        elif name == "isinstance" and len(node.args) == 2 \
+                and held(node.args[1]):
+            node.args = [_through_enums(node.args[0], members), node.args[1]]
+            return node
+        elif name in _GO_THROUGH:
+            node.args = [through(a) for a in node.args]
+    elif isinstance(node, F.BinaryOp) and node.op in ("in", "not in"):
+        if held(node.right):
+            found = F.CallExpr(
+                func=F.IdentExpr(name=f"is_in.{node.right.name}"),
+                args=[_through_enums(node.left, members)], kwargs=[],
+                line=node.line, col=node.col)
+            return found if node.op == "in" else F.UnaryOp(
+                op="not", operand=found, line=node.line, col=node.col)
+    elif isinstance(node, (F.ForStmt, F.Generator)):
+        node.iterable = through(node.iterable)
+    for key in node.__dataclass_fields__:
+        value = getattr(node, key)
+        if isinstance(value, (list, tuple, dict)) \
+                or hasattr(value, "__dataclass_fields__"):
+            setattr(node, key, _through_enums(value, members))
+    return node
