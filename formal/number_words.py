@@ -492,21 +492,34 @@ NAMES = frozenset(re.findall(r"^def (\w+)", SOURCE, re.M))
 _PARSED: list = []
 
 
-def definitions(names) -> list:
-    """Fresh definitions of `names` and of every helper they call."""
-    import copy
+def _reached(names) -> set:
+    """`names` and every helper they call."""
     if not _PARSED:
         _PARSED.append({fn.name: fn for fn in F.Parser(
             F.py_tokenize(SOURCE)).parse_module()})
-    held, todo = {}, list(names)
+    held, todo = set(), list(names)
     while todo:
         name = todo.pop()
         if name in held:
             continue
-        held[name] = _PARSED[0][name]
-        todo += [n.name for n in M.iter_nodes(held[name].body)
+        held.add(name)
+        todo += [n.name for n in M.iter_nodes(_PARSED[0][name].body)
                  if isinstance(n, F.IdentExpr) and n.name in NAMES]
+    return held
+
+
+def definitions(names) -> list:
+    """Fresh definitions of `names` and of every helper they call."""
+    import copy
+    held = _reached(names)
     return [copy.deepcopy(_PARSED[0][n]) for n in _PARSED[0] if n in held]
+
+
+def source_of(names) -> str:
+    """The text of the same."""
+    held = _reached(names)
+    return "\n".join(part for part in re.split(r"\n(?=def )", SOURCE)
+                     if re.match(r"def (\w+)", part).group(1) in held)
 
 
 def small_word(n):

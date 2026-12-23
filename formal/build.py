@@ -50,6 +50,7 @@ from formal import dataclass_transform as DC
 from formal import operators as OPS
 from formal import paths as PATHS
 from formal import optional_cells as OC
+from formal import python_objects as PO
 from formal import uncompiled as UC
 from formal import true_division as TD
 from formal.named_results import lower_named_results
@@ -2587,6 +2588,7 @@ def _with_compile_lock(fn):
 
 
 @_with_compile_lock
+@PO.retrying_with_objects
 @OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
                    test_input: int = 10, prove: bool = True,

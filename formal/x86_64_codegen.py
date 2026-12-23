@@ -1892,7 +1892,8 @@ class X86_64Codegen:
         #                              moves below it, so it cannot reach a
         #                              blob or a spill slot)
         self._top_bytes = 8 * (len(self._var_regs) + len(self._var_spills))
-        self._blob_base = -(self._top_bytes + _BLOB_BYTES)
+        self._blob_bytes = M.frame_scratch(f, _BLOB_BYTES)
+        self._blob_base = -(self._top_bytes + self._blob_bytes)
         self._blob_cap = -self._top_bytes
         # Receiver frames occupy the BOTTOM of the blob region and the blob
         # cursor starts above them. arm64's `_emit_function` says why this is
@@ -2003,7 +2004,7 @@ class X86_64Codegen:
             raise CodegenError(M.frame_blob_refusal(
                 "a container handed back by a call",
                 self._blob_used(), self._blob_available()))
-        self._frame_bytes = _align16(self._top_bytes + _BLOB_BYTES
+        self._frame_bytes = _align16(self._top_bytes + self._blob_bytes
                                      + _TEMP_SLACK)
 
 
@@ -4805,7 +4806,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         a reader needs: `self._blob_cap` is the region's top as a negative
         frame OFFSET, and printing that next to a byte count is how the old
         message came to say "16368 > -16 bytes"."""
-        return _BLOB_BYTES - self._frame_recv_bytes
+        return self._blob_bytes - self._frame_recv_bytes
 
     def _blob_used(self) -> int:
         """Bytes of container area already reserved, as a SIZE.
