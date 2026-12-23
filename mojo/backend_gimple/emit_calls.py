@@ -14005,6 +14005,21 @@ def _box_lifted_closure_call_args(gen, ci, node: gimple_ctypes.CallExpr,
     call-site-grounded `double` slot keeps its type instead of receiving a
     box's pointer bits.
 
+    The FLOAT half of the same call-site evidence runs here too, in the
+    order every other entry point pairs them (`_lower_named_call`,
+    `_box_generator_start_args`): `_box_float_call_args` first -- a parameter
+    whose call sites passed a `double` beside an integer is the may-hold-
+    float word (`module_gen._gmi_closure_call_site_param_evidence` registers
+    the lifted name's row where it finds that conflict), so a `double`
+    argument is boxed into the word here. It was the one boxing pass the
+    closure paths never reached: `g(1.5); g(2)` on a nested `def g(a):
+    print(a)` grounded `double` from `1.5` alone and printed the int call as
+    `2.0`; with the grounding declined the slot is the word and the float
+    argument arrives as this box. The lifted name has no `_func_param_names`
+    row (a nested def is in no function table), so the parameter names come
+    from `_closure_param_names(ci)` -- the same list `_box_param_call_args`
+    is given below.
+
     Both closure-call paths use it (`_lower_closure_call`, the direct call,
     and `_lower_outer_closure_call`, the sibling call) -- the same pairing
     `_bind_closure_kwargs` documents, so the two cannot drift."""
@@ -14023,10 +14038,13 @@ def _box_lifted_closure_call_args(gen, ci, node: gimple_ctypes.CallExpr,
         (getattr(gen, 'func_param_types', None) or {}).get(lifted) or [])
     if ci.env_struct and _slot_types:
         _slot_types = _slot_types[1:]
+    _fpnames = _closure_param_names(ci)
+    arg_pairs = ginf._box_float_call_args(gen, lifted, arg_pairs,
+                                          pnames=_fpnames)
     return ginf._box_param_call_args(gen, lifted, arg_pairs,
                                      getattr(node, 'args', None),
                                      getattr(node, 'kwargs', None),
-                                     pnames=_closure_param_names(ci),
+                                     pnames=_fpnames,
                                      boxed_names=_bnames,
                                      boxed_defaults=_bdefs,
                                      slot_ctypes=_slot_types)
