@@ -7,6 +7,17 @@
 build") — the same commit that broke the stdlib-dylib build (that half is
 fixed on `work/fix-gate-linked-list-dunder-reversed`; this half is not).
 
+**Update 2026-12-22 (the gate-modcache fix, `gate: modcache green: weak
+utility stubs kept only where named`):** `_drop_unreferenced_unimpl_stubs`
+now also prunes these weak DEFINITIONS when nothing else in the module names
+them — the keep-iff-named rule the `static` unimpl stubs already used,
+extended to the weak class. The symptom and the next step below are UNCHANGED:
+a program that CALLS a libc name names it, so that stub is kept and still
+interposes. What changed is the surface: a program calling none of these names
+now carries no stubs at all. The "68 names on a trivial program" measurement
+below predates the pruning — the getpid-calling program there now carries the
+getpid stub alone, which is still exactly the bug.
+
 ## What was run
 
 1. `gimple_codegen.compile_to_gimple` on a two-line program that calls
