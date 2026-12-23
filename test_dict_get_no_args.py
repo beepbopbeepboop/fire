@@ -33,6 +33,15 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 from fire_compiler import Parser, py_tokenize, FunctionDef
+# `mojo.middle.infra_infer` must NOT be the first `mojo.middle` module this
+# process imports: calls_shared -> funcs_shared -> cross_module -> calls_shared
+# is an import cycle whose last edge is a from-import of a name calls_shared
+# has not defined yet, so entering it through infra_infer raises ImportError
+# (filed as bugs/COMPILE_FAIL_mojo_middle_import_cycle.md). Importing
+# cross_module first resolves the cycle — the same pattern as
+# test_ownership_destruct.py, which loads gimple_codegen first for the same
+# reason.
+import mojo.middle.cross_module  # noqa: F401
 from mojo.middle.infra_infer import _infer_param_types
 from test_codegen_imported_method_none_return import run_per_file
 
