@@ -44,6 +44,27 @@ TIMEOUT = 120
 # the only reason the dict form can exist at all. The sources are therefore
 # annotation-free: `def f(v):` is a Mojo parameter list and a Python one.
 CORPUS = {
+    # A body on the line of its header is every statement of that line: what
+    # followed an expression statement ran after the loop, or not at all.
+    'one_line_bodies': '''
+class A:
+    def f(self, x): print("f", x); return x + 1
+
+def g(x): print("g"); y = x * 2; return y
+
+def main():
+    print(A().f(1), g(4))
+    for i in range(2): print(i); print("in")
+    n = 0
+    while True: n += 1; print("w"); break
+    if n: print("a"); print("b")
+    if not n: print("never"); print("nor this")
+    elif n > 5: print("no"); print("no")
+    else: print("c"); print("d")
+    print("end")
+
+main()
+''',
     # `@classmethod` binds the CLASS. The interpreter had no classmethod
     # support at all: `Paths.who()` returned the raw unbound function, so the
     # call bound the first real ARGUMENT to `cls` — `Paths.gen(5)` made
