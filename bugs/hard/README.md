@@ -28,3 +28,4 @@ deleted in the same commit, as for any bug.
 (part1, part2 and part3 rows removed: all closed - part2-part4-part1 a20n439 ccde47e27, part2-part4-part2 a20n438 51467edc4, part3 a20n443 0fc68eebc)
 | `GIR_selfhost_worklist-part2-part4-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | see doc | workers |
+| `gate-linked-list-reversed.md` | see doc | workers |
