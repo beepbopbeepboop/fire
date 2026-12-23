@@ -1320,6 +1320,7 @@ class FuncState:
         self.fs_func_declared_globals: set = set()
         self.fs_func_declared_nonlocals: set = set()
         self.fs_func_global_reads: set = set()
+        self.fs_float_boxed_call_vals: set = set()
         self.fs_in_toplevel_gen: bool = False
         self.fs_toplevel_bound_globals: list = []
         self.fs_cstr_key_src: dict = {}
@@ -1457,6 +1458,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_func_declared_globals = gen._func_declared_globals
     st.fs_func_declared_nonlocals = gen._func_declared_nonlocals
     st.fs_func_global_reads = gen._func_global_reads
+    st.fs_float_boxed_call_vals = gen._float_boxed_call_vals
     st.fs_in_toplevel_gen = gen._in_toplevel_gen
     st.fs_toplevel_bound_globals = gen._toplevel_bound_globals
     st.fs_cstr_key_src = gen._cstr_key_src
@@ -1604,6 +1606,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._func_declared_globals = st.fs_func_declared_globals
     gen._func_declared_nonlocals = st.fs_func_declared_nonlocals
     gen._func_global_reads = st.fs_func_global_reads
+    gen._float_boxed_call_vals = st.fs_float_boxed_call_vals
     gen._in_toplevel_gen = st.fs_in_toplevel_gen
     gen._toplevel_bound_globals = st.fs_toplevel_bound_globals
     gen._cstr_key_src = st.fs_cstr_key_src
