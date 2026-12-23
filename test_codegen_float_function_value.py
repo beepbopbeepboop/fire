@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Pin: a function that takes or returns a float is right when called through a VALUE.
+
+A free function whose C signature keeps a `double` — `/` makes the RETURN a
+`double` whatever the evidence says, while an unannotated parameter that
+escapes as a value stays an int64_t word (`exact.open_params` for
+`value_fns`) — was called through a function value from the wrong registers on
+both sides: the word-ABI dispatch (`mojo_fnptr_call_N` / the `_funcptr_<sym>`
+static) passed and read integer registers, so `apply(half, 3.0)` printed the
+garbage a `double`-in-xmm0 return left in rax, and the body's bare `(double)`
+cast of the word parameter read a double box's ADDRESS (`fs[0](3.0)` printed
+2186332472.0 for 1.5). The float-function-called-through-a-value bug.
+
+The fix gives free functions the entry bound methods already have:
+`module_gen._float_value_word_entry` emits `_mojo_word_<sym>` — a static
+wrapper that takes and returns int64_t words and boxes a `double` — and points
+`_funcptr_<sym>` at it; the call sites' `double`-argument and `double`-return
+typed twins are gone (the word family + the wrapper is the one ABI), and a
+double-returning function's word parameters are marked may-be-box so the body
+reads them with `mojo_box_double`.
+
+Every program is built the way `build_stdlib_dylib.build` builds a module set
+(shared harness: `test_codegen_imported_method_none_return.run_per_file`), run,
+and compared with CPython.
+
+Run: python3 tools/memslot.py --gb 8 --label float-fn-value -- \
+     python3 test_codegen_float_function_value.py
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from build_config import find_gcc  # noqa: E402
+from test_codegen_imported_method_none_return import (  # noqa: E402
+    RUNTIME_C, RUNTIME_DIR, run_per_file)
+
+# The doc's own fixture: `half` escapes as a value, so its parameter is a
+# word while `/` keeps its return a raw `double`.
+DOC_HELPER = '''\
+def apply(f, x):
+    return f(x)
+def half(x):
+    return x / 2
+'''
+
+# name -> ({module: source}, expected stdout)
+CASES = {
+    # The doc's measured program: the forwarded call printed a large integer
+    # (the garbage rax) where CPython prints 1.5.
+    'doc_fixture': ({'helper': DOC_HELPER, 'main': '''\
+from helper import apply, half
+print(apply(half, 3.0), half(5.0))
+'''}, '1.5 2.5\n'),
+    # The doc's second measurement: a function value read out of a list.
+    # The call site knew the return was a `double` (the container's recorded
+    # callable ret), so this went through the `double`-return twin — whose
+    # word argument the body then read with a bare `(double)` cast: the box's
+    # ADDRESS, printed as a float.
+    'list_value': ({'helper': '''\
+def half(x):
+    return x / 2
+''', 'main': '''\
+from helper import half
+fs = [half]
+print(fs[0](3.0))
+'''}, '1.5\n'),
+    # The same value through a local name.
+    'local_value': ({'helper': '''\
+def half(x):
+    return x / 2
+''', 'main': '''\
+from helper import half
+f = half
+print(f(3.0))
+'''}, '1.5\n'),
+    # A callee whose PARAMETER is the raw `double` (annotated, so it stays a
+    # double even though it escapes): the `double`-argument twin passed the
+    # right register but read the `double` return from rax.
+    'double_param_forwarded': ({'helper': '''\
+def apply(f, x):
+    return f(x)
+def g(x: float):
+    return x * 2.0
+''', 'main': '''\
+from helper import apply, g
+print(apply(g, 3.0))
+'''}, '6.0\n'),
+    # The lifted-lambda twin of the doc fixture: the lambda's word parameter
+    # held a double box the body read with a bare cast.
+    'lambda_div': ({'main': '''\
+f = lambda x: x / 2
+print(f(3.0))
+'''}, '1.5\n'),
+    # The `double`-return lambda the old `_d` twin existed for: it must keep
+    # printing 1.5 through the word family + wrapper.
+    'lambda_double_ret': ({'main': '''\
+d = lambda: 1.5
+print(d())
+'''}, '1.5\n'),
+    # A libc function as a value: `sqrt` is `double sqrt(double)`, and the
+    # `double`-argument twin read its `double` return from rax.
+    'sqrt_value': ({'main': '''\
+from math import sqrt
+f = sqrt
+print(f(2.5))
+'''}, '1.5811388300841898\n'),
+}
+
+
+def _runtime_object(td: str) -> str:
+    obj = os.path.join(td, 'fire_runtime.o')
+    subprocess.run([find_gcc(), f'-I{RUNTIME_DIR}', '-c', RUNTIME_C, '-o', obj],
+                   check=True)
+    return obj
+
+
+def test_float_function_called_through_value() -> int:
+    failed = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        runtime_obj = _runtime_object(tmp)
+        for name, (files, want) in CASES.items():
+            case_dir = os.path.join(tmp, name)
+            os.mkdir(case_dir)
+            try:
+                run_per_file(name, files, want, case_dir, runtime_obj)
+            except AssertionError as e:
+                failed += 1
+                print(f'FAIL {name}: {str(e)[:600]}')
+            else:
+                print(f'PASS {name}')
+    return failed
+
+
+def main() -> int:
+    failed = test_float_function_called_through_value()
+    print(f'Results: {len(CASES) - failed} passed, {failed} failed')
+    return 0 if failed == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

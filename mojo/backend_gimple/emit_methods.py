@@ -824,6 +824,10 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
     ret_type = gen.func_return_types.get(
         _gmm_as_str(mangled), gen.func_return_types.get(f"{struct_name}_{method}", 'int64_t'))
     gen._funcptr_builtins_needed.add(mangled)
+    # This static feeds `mojo_bound_method_new` — the bound-method dispatch
+    # supplies the receiver itself, so the symbol is excluded from the free
+    # function's word-entry redirect (see `_bound_method_fnptr_syms`).
+    gen._bound_method_fnptr_syms.add(mangled)
     static_name = f'_funcptr_{mangled}'
     fn_ptr = gen._new_val('void *', static_name)
     if f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names:

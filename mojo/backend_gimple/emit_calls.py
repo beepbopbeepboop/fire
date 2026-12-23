@@ -15771,9 +15771,23 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # integer part) and the callee reads FP registers the GP-register call
     # never wrote — measured on std.builtin.sort's comparator for
     # `List[Scalar[DType.float32]]`, where every comparison answered from
-    # garbage. When EVERY argument is `float` (or every one `double`) and
-    # the result is not itself a double (the `_d` family owns that), the
-    # typed `mojo_fnptr_call_fN`/`_DN` twins carry the values as-is.
+    # garbage. When EVERY argument is `float` and the result is not itself a
+    # double, the typed `mojo_fnptr_call_fN` twin carries the values as-is.
+    #
+    # The `double`-argument twin (`_DN`) is GONE, and the reason the float32
+    # comparator needs the f family is the reason it must not come back: a
+    # function VALUE whose C signature keeps a `double` is now redirected to
+    # a word entry (`module_gen._float_value_word_entry` — the wrapper takes
+    # and returns int64_t words, a float riding as its box), so the
+    # per-argument loop's boxed double is exactly what the value wants, and
+    # the FP-register twin would hand the wrapper's integer parameter an xmm
+    # register while reading its int64_t return from rax (`apply(half, 3.0)`
+    # printed the garbage a `double`-in-xmm0 return left in rax — the
+    # float-function-called-through-a-value bug). The f family
+    # stays: a NARROW-float signature (`float`/`__fp16`/`__bf16` — a Mojo
+    # Float32 monomorph, the comparator's shape) is never redirected (a word
+    # wrapper's integer parameters cannot serve FP-register arguments), so
+    # those callees keep the raw signature and the typed twin.
     _fnptr_family = None
     # A callee whose every parameter is an untyped word (`_word_params`) takes
     # a double as a double BOX, never as FP-register bits: the typed twins
@@ -15789,8 +15803,6 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             _arg_cts = [_as_str(_ap[0]) for _ap in arg_pairs]
             if all(gimple_ctypes.TypeLattice.is_c_float(_ct) for _ct in _arg_cts):
                 _fnptr_family = 'f'
-            elif all(gimple_ctypes.TypeLattice.is_double(_ct) for _ct in _arg_cts):
-                _fnptr_family = 'D'
     widened = []
     if _fnptr_family is not None:
         widened = [_as_str(_ap[1]) for _ap in arg_pairs]
@@ -15901,27 +15913,18 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         # (the marked refs-none convention), not a bare int 0.
         gen._rt_void(helper, call_args)
         return gmp._mutator_none_value(gen)
-    if gimple_ctypes.TypeLattice.is_double(ret_type):
-        # A `double`-returning callee cannot be called through the `int64_t`
-        # helper at all — the value comes back in an SSE register the `int64_t`
-        # return does not read, so what the caller got was whatever the ABI
-        # happened to leave in the general-purpose one (measured:
-        # `d = lambda: 1.5; print(d())` printed 2.1393696074e-314). This is the
-        # `double` twin of the helper family, not a reinterpretation of its
-        # result; a reinterpretation cannot work because the bits are not there
-        # to reinterpret.
-        #
-        # KNOWN GAP, stated rather than hidden: the runtime defines
-        # `mojo_fnptr_call_d0..d4` and no `_d` twin of the `_kw_` family, so a
-        # call that both passes KEYWORDS and wants a double is emitted through
-        # the `_d` twin with its positional arguments only — the packed dict is
-        # not passed. Neither branch had a helper that could, and inventing one
-        # here is a runtime change rather than a merge decision; the alternative
-        # (narrowing the `int64_t` helper's result) is the silent wrong value
-        # this arm exists to stop.
-        t = gen._call_expr('double', f'mojo_fnptr_call_d{min(n, 4)}',
-                           [('void *', fp_void)] + [('int64_t', w) for w in widened[:4]])
-        return 'double', t
+    # A `double`-returning callee has NO dedicated twin here any more. This
+    # branch used to emit `mojo_fnptr_call_dN` (the value comes back in an
+    # SSE register the `int64_t` return does not read — before that twin
+    # existed, `d = lambda: 1.5; print(d())` printed 2.1393696074e-314).
+    # The twin is gone because the callee's VALUE is now a word entry:
+    # `module_gen._float_value_word_entry` redirects `_funcptr_<sym>` to a
+    # wrapper that boxes the `double` return into the word, so the `int64_t`
+    # helper reads the answer in the general-purpose register — and the old
+    # `_d` twin's word ARGUMENTS were only half right (its return side read
+    # the raw signature's xmm0, which the wrapper's int64_t return never
+    # writes). The result is a 'd' box: marked may-be-box below so every
+    # consumer (compare, float arithmetic, print) dispatches on the box.
     raw_t = gen._rt_call('int64_t', helper, call_args)
     if gimple_ctypes.TypeLattice.is_bool(ret_type):
         # A callee this call site KNOWS returns a bool: `mojo_fpret` may have
@@ -15941,6 +15944,15 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             gen._word_mark_tagged(raw_t)
         else:
             gen._word_mark_dyn(raw_t)   # nothing says what the callee returns: a word of unknown kind
+    if gimple_ctypes.TypeLattice.is_double(ret_type):
+        # A `double`-returning callee's result is a 'd' box (the word-entry
+        # wrapper boxes it — see the comment above the call): marking it
+        # may-be-box makes the compare / float-arith / print consumers
+        # dispatch on the box instead of reading the box's address as a
+        # value. Boxed, NOT dyn: the kind is known (a double), and every
+        # reader that consults the mark asks `mojo_is_boxed` at run time —
+        # the same contract the bigint-param marks in `_reset_func` carry.
+        gen._word_mark_boxed(raw_t)
     # Calling a HIGHER-ORDER PARAMETER whose declared default is a compiled
     # generator of this compile (`def walk_tree(root, *, walk=_walk_tree)`
     # — Tools/c-analyzer/c_common/fsutil.py's whole idiom, and the shape
@@ -15983,6 +15995,16 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         return 'MojoGenerator *', _gen_t
     if gimple_ctypes.TypeLattice.is_int_word(ret_type):
         return ret_type, raw_t
+    if gimple_ctypes.TypeLattice.is_double(ret_type):
+        # A `double`-returning callee's VALUE is a word entry (the redirect
+        # in `_gmp_emit_funcptr_builtins`): the helper hands back the boxed
+        # word the wrapper's `mojo_box_from_double` produced, NOT a raw
+        # double in a register — narrowing it to `double` here would cast
+        # the box's ADDRESS (`print(fs[0](3.0))` printed the decimal of a
+        # heap pointer as a float — the float-function-called-through-a-
+        # value bug). Hand the word on as its own type; it is marked
+        # may-be-box above, so print/compare/arithmetic dispatch on the box.
+        return 'int64_t', raw_t
     # Narrow back to declared return type.
     t = gen._cast(ret_type, raw_t)
     return ret_type, t
