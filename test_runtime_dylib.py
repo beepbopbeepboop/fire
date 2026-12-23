@@ -165,6 +165,46 @@ def test_arch_flags_and_units_differ_by_target():
                   str(flags))
 
 
+def test_optional_runtime_units_stay_out_of_the_dylib_unit_list():
+    """`runtime_units` feeds EVERY dylib build — the stdlib dylib
+    `driver.compile_program`/`fire.py build` links against on every program,
+    and the runtime dylib — so it may carry only units every machine can
+    compile.
+
+    The optional units (build_config._OPTIONAL_RUNTIME_UNITS) are compiled ON
+    DEMAND (`referenced_optional_runtime_units`), per program, with the system
+    dependency probed per machine: fire_cuda.c needs `cuda.h`, fire_sqlite3.c
+    needs `sqlite3.h`, fire_ssl.c needs OpenSSL, fire_metal.m needs the Metal
+    framework. Folding one into the unconditional list makes EVERY dylib build
+    die on a machine missing that dependency — measured: 46f5d4e359 folded
+    fire_cuda.c (and fire_ncurses.c/fire_zlib.c/fire_python.c and a
+    mojo_weak_stubs.c duplicate of module_gen's per-module weak stubs) into
+    `_RUNTIME_UNITS`, and the whole link-mode suite went red on a CUDA-less
+    box: `cuda.h: No such file or directory`, before any program compiled.
+    fire_python.c stays out for its own documented reason (silent NULLs from
+    every mojo_python_* call — test_sqlite3_runtime.py's
+    test_fire_python_is_deliberately_excluded says the same of the registry).
+    """
+    import build_config
+    excluded = {os.path.basename(build_config.optional_unit_source(u))
+                for u in build_config.optional_unit_names()}
+    # Not registry rows, but out of the unconditional list for the same or a
+    # worse reason: fire_python.c (documented silent-NULL hazard above) and
+    # the dylib-level weak-stub duplicate whose `(...)` definitions only GCC's
+    # extension accepts — the per-module preamble's dual-spelled weak stubs in
+    # module_gen._gmh_guarded_stub are the one home that mechanism has.
+    excluded |= {'fire_python.c', 'mojo_weak_stubs.c'}
+    for arch in (ARM, X86):
+        names = {os.path.basename(s) for s, _l, _f in bsd.runtime_units(arch)}
+        clashing = sorted(excluded & names)
+        check(not clashing,
+              f'runtime_units({arch}): the unconditional dylib list carries no '
+              'optional or design-excluded unit', str(clashing))
+        check('fire_runtime.c' in names,
+              f'runtime_units({arch}): the runtime itself is still in the list',
+              str(sorted(names)))
+
+
 def test_context_switch_unit_follows_the_host_container():
     """The Layer-3 context switch is chosen by the TARGET's architecture and by
     the HOST's container, and the second axis was missing.
@@ -1506,6 +1546,7 @@ def test_declared_symbols_are_real_definitions_where_the_unit_compiles():
 def main():
     test_arch_names_canonicalize()
     test_arch_flags_and_units_differ_by_target()
+    test_optional_runtime_units_stay_out_of_the_dylib_unit_list()
     test_context_switch_unit_follows_the_host_container()
     test_toolchain_selection_is_measured()
     test_unreachable_arch_fails_with_a_reason()

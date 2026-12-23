@@ -13213,12 +13213,31 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
         if gimple_ctypes.TypeLattice.is_cstr(xt):
             gen._emit_call('int', ti, 'mojo_in_dispatch_str',
                            [('int64_t', _cv), ('char *', xv)])
-        elif gimple_ctypes.TypeLattice.ends_in_star(xt):
-            _nv = gen._cast('char *', f"{xv}")
-            gen._emit_call('int', ti, 'mojo_in_dispatch_str',
-                           [('int64_t', _cv), ('char *', _nv)])
         else:
-            _nv = gen._cast('int64_t', f"{xv}")
+            # A needle that is a pointer but NOT `char *` — a struct instance
+            # (an enum member, a dataclass value), a tuple's `MojoList *`, a
+            # `void *` — is NOT a string. This arm used to cast every such
+            # needle to `char *` and ask `mojo_in_dispatch_str`, which probes
+            # the container's STRING slots: a struct word strcmp'd against
+            # member slots answered False for every element, silently inverting
+            # whatever the test guarded (`m in cls.TYPES` in an enum's
+            # classmethod took the else branch for a member that IS in the
+            # frozenset — gate-enum-desugar, exposed when S4's parameter
+            # adoption (FIRE_TSOLVE_PARAMS, default ON since 2026-12-21)
+            # refined the unannotated parameter to `Kind *`; before that the
+            # needle was measured as the boxed `int64_t` word and reached the
+            # int view below). `mojo_in_dispatch_int` is the runtime's
+            # word-aware entry point and answers every kind correctly: it
+            # classifies the NEEDLE by provenance (`mojo_boxed_is_str`
+            # excludes struct instances, so a member probes the int domain;
+            # a live non-struct heap block — a real string behind a `void *` —
+            # is routed to the str view), and the dict branch builds the same
+            # content key a tuple needle got on the str view (`_kw_kind`'s
+            # `_KW_CONT` arm, `mojo_dict_key_for`). A pointer reaches int64_t
+            # through `_to_int64`, the GIMPLE void*-intermediate conversion.
+            _nv = (gen._to_int64(xt, xv)
+                   if gimple_ctypes.TypeLattice.ends_in_star(xt)
+                   else gen._cast('int64_t', f"{xv}"))
             gen._emit_call('int', ti, 'mojo_in_dispatch_int',
                            [('int64_t', _cv), ('int64_t', _nv)])
     else:

@@ -482,17 +482,25 @@ _C_UNIT = 'c'
 _CPP_UNIT = 'fire_async_runtime.cpp'
 _ASM_UNIT = 'asm'
 
+# ONLY the units every dylib needs. The optional units (fire_cuda.c,
+# fire_ncurses.c, fire_zlib.c, fire_sqlite3.c, fire_ssl.c, fire_metal.m) are
+# NOT here: build_config._OPTIONAL_RUNTIME_UNITS is their home, compiled
+# on demand (`referenced_optional_runtime_units`) exactly when a program
+# references their symbols, with the system dependency probed per machine.
+# Folding fire_cuda.c in unconditionally made EVERY dylib build die on
+# `cuda.h: No such file or directory` on a machine without the CUDA toolkit
+# (46f5d4e359, measured: the whole link-mode suite went red with it, because
+# `driver.compile_program` asks for this dylib on every build). fire_python.c
+# stays out for the documented reason in build_config.py: its whole surface is
+# `#if USE_PYTHON 0` stubs, so linking it trades a loud link error for a
+# silent NULL from every mojo_python_* call (test_sqlite3_runtime.py's
+# `test_fire_python_is_deliberately_excluded` says the same of the registry).
 _RUNTIME_UNITS = (
     ('fire_runtime.c', _C_UNIT),
     (_CPP_UNIT, 'c++'),
     ('fire_coro.c', _C_UNIT),
     ('fire_coro_gen.c', _C_UNIT),
     ('fire_async_sched.c', _C_UNIT),
-    ('fire_python.c', _C_UNIT),
-    ('fire_cuda.c', _C_UNIT),
-    ('fire_ncurses.c', _C_UNIT),
-    ('fire_zlib.c', _C_UNIT),
-    ('mojo_weak_stubs.c', _C_UNIT),
 )
 
 # Per-language base flags. `fire_async_runtime.cpp` is a real C++20 translation
@@ -2740,16 +2748,24 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # fire.py's own link_executable(cxx=True) convention exactly.
             if link_runtime:
                 # For test modules: link against runtime dylib, all symbols must resolve
-                link = _dylink(cc, staged, objs, undefined=False, extra_libs=[rt_path, '-lcuda', '-lncurses', '-lz'],
+                link = _dylink(cc, staged, objs, undefined=False, extra_libs=[rt_path],
                                rpath=os.path.dirname(rt_path), link_driver=cxx,
                                install_name='@rpath/' + os.path.basename(out),
                                arch=arch)
             else:
-                # For production: cross-module references resolve at load time
-                # Link against CUDA, ncurses, and zlib for symbols used by runtime units
+                # For production: cross-module references resolve at load time.
+                # NO `-lcuda`/`-lncurses`/`-lz` here: those are the optional
+                # units' link flags (build_config._OPTIONAL_RUNTIME_UNITS),
+                # applied per program by `referenced_optional_runtime_units`
+                # when — and only when — a program references their symbols.
+                # A blanket `-lcuda` fails the dylib link on every machine
+                # without the CUDA driver library (`ld: library 'cuda' not
+                # found` — every macOS machine, NVIDIA having never shipped
+                # CUDA for it), which is how 46f5d4e359 took the whole
+                # link-mode suite down with it.
                 link = _dylink(cc, staged, objs, undefined=True, link_driver=cxx,
                                install_name='@rpath/' + os.path.basename(out),
-                               arch=arch, extra_libs=['-lcuda', '-lncurses', '-lz'])
+                               arch=arch)
             subprocess.run(link, check=True)
             _arch_or_die(staged, arch, 'linked dylib')
             shutil.move(staged, out)
