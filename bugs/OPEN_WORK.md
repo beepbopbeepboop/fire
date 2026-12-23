@@ -88,7 +88,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md` | `bug-formal-x86-endtoend-stale-peak-recor-2` | FORMAL x86 endtoend: bigbody_proof's peak record is stale |
-| `bugs/FORMAL_x86_endtoend_cost_baseline_pins_stale.md` | **unclaimed** | FORMAL x86 endtoend: cost-baseline char pins are stale, gated `formal-x86-cost-baseline` is red |
+| `bugs/mid/FORMAL_x86_endtoend_cost_baseline_pins_stale.md` | **unclaimed** | FORMAL x86 endtoend: cost-baseline char pins are stale, gated `formal-x86-cost-baseline` is red |
 
 ---
 
