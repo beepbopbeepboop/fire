@@ -5013,7 +5013,7 @@ test('formal-monomorph', [PY, 'test_formal_monomorph.py'],
 # local and imported, one field and several, on both backends against CPython.
 test('formal-operators', [PY, 'test_formal_operators.py'],
      mem='tiny', deps=['preflight'],
-     extra=['test_formal_operators.py', 'formal/operators.py',
+     extra=['test_formal_operators.py', 'formal/operators.py', 'formal/paths.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc="an operator on a struct calls the struct's method or is refused")
 

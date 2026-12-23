@@ -2760,10 +2760,13 @@ def compile_formal(source_path: str, output: str = None,
 
     # A copy of an imported function made for this file's structs is this
     # file's own from here on, and can import more.
-    PATHS.settle(stmts, _unit_structs(stmts, imported_structs), source_path,
-                 *imported_definitions(),
-                 _compared_by_field(stmts, imported_structs),
-                 reload=imported_definitions)
+    try:
+        PATHS.settle(stmts, _unit_structs(stmts, imported_structs),
+                     source_path, *imported_definitions(),
+                     _compared_by_field(stmts, imported_structs),
+                     reload=imported_definitions)
+    except CodegenError as e:
+        raise FormalBuildError(str(e)) from None
     imported_functions, imported_module_functions = imported_definitions()
     # …and the source's own GENERIC TEMPLATE bodies leave the statement list
     # here, after `_imported_structs` has APPENDED the instantiated ones. The

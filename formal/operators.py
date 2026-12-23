@@ -101,6 +101,9 @@ class Unit:
         self.library = False            # and others may call it
         self._trials: dict = {}
         self.homes = lambda fn: {}      # the functions beside an imported one
+        self._overloads: dict = {}
+        self.enter_function = None      # takes one more function of the unit
+        self.source = (), None          # its statements, and their file
         self._framed: dict = {}
         self._natural: dict = {}
         self._asked: set = set()
@@ -121,6 +124,13 @@ class Unit:
                                        and self.plain(self.structs[b])
                                        for b in bases))
         return self._natural[st.name]
+
+    def mark(self, node, held):
+        """Say on `node` that it is a frame: no holder table lists an element
+        of a list, or a parameter given only constructions."""
+        if isinstance(held, Obj) and not held.none \
+                and len(held.structs) == 1 and self.framed(held.structs[0]):
+            node.frame_of = held.structs[0].name
 
     def framed(self, st) -> bool:
         if st.name not in self._framed:
@@ -164,7 +174,10 @@ class Unit:
 
     def handed(self, name, index):
         """What the calls of the function `name` pass as parameter `index`."""
-        calls = None if self.library else self.calls.get(name)
+        # Another file can call a library's functions, but not what
+        # `formal/paths.py` made for one call.
+        calls = None if self.library and not hasattr(
+            self.function(name), "made_for") else self.calls.get(name)
         out = BOTTOM
         for scope, call in calls or ():
             arg = _argument(call, index, self.function(name))
@@ -196,6 +209,23 @@ class Unit:
             self._trials[key] = counts[0] != counts[1]
         return self._trials[key]
 
+    def overload(self, owner, taking):
+        """The name of a function that is the one method of `taking`, made here
+        since the overloads of a method share a symbol; None when it cannot be.
+        """
+        if len(taking) != 1 or self.enter_function is None:
+            return None
+        method = taking[0]
+        if id(method) not in self._overloads:
+            from formal import paths                 # lazy: it reads this module
+            self._overloads[id(method)] = made = paths.method_function(
+                self, owner, method, len(self._overloads))
+            if made is not None:
+                self.functions[made.name] = made
+                self.enter_function(made)
+        made = self._overloads[id(method)]
+        return made.name if made is not None else None
+
     def siblings(self, fn) -> dict:
         """The functions the body of `fn` calls by name."""
         return self.functions if self.functions.get(fn.name) is fn \
@@ -217,12 +247,27 @@ class Unit:
         if not isinstance(fn, F.FunctionDef):
             return
         for index, (name, ann) in enumerate(M.function_param_shape(fn).fixed):
-            if ann is not None:
+            if ann is not None and not through:
                 continue
             arg = _argument(node, index, fn)
             held = None if arg is None else scope.of(arg)
+            if ann is not None:
+                held = self.like_none(fn, ann, held)
             if isinstance(held, Obj) and self.answers(fn, name, held, through):
                 yield fn, index, name, arg, held
+
+    def like_none(self, fn, ann, held):
+        """What an imported function is given for a parameter that declares a
+        struct, when its library reads the word as None or as a value and it is
+        the other: None itself, or a value that is always true and can be 0."""
+        said = self.declared(ann)
+        if self.functions.get(fn.name) is fn or not isinstance(said, Obj) \
+                or self.framed(said.structs[0]):
+            return None
+        if held is NONE or isinstance(held, Obj) and held.none:
+            return Obj(said.structs, True)
+        return held if isinstance(held, Obj) and M.truth_method(
+            said.structs[0], self.structs) is None else None
 
     def returned(self, fn, owner=None):
         """The type `fn` returns: declared, or what its returns agree on."""
@@ -397,7 +442,7 @@ class Scope:
         if isinstance(out, Items):
             for scope, value in self.unit.stored.get(name, ()):
                 if scope.home(name) is self:
-                    out = _join(out, Items(scope.of(value)))
+                    out = _join(out, Items(scope._held(value)))
         self._reading.discard(name)
         if not self._reading:
             self._types[name] = out
@@ -409,7 +454,7 @@ class Scope:
         if isinstance(how, tuple):
             if how[0] == "handed":
                 return self.unit.handed(*how[1:])
-            held = self.of(how[1])
+            held = self.of(as_list(how[1]))
             return held.item if isinstance(held, Items) else (
                 BOTTOM if held is BOTTOM else None)
         if isinstance(how, F.AugAssignStmt):
@@ -525,7 +570,18 @@ class Held(Scope):
 
     def __init__(self, unit, fn, owner, frames, words):
         self.frames, self.words = frames, words
+        self._numbers: dict = {}
         super().__init__(unit, fn.body, fn, owner)
+
+    def is_a_number_too(self, name) -> bool:
+        """Whether some binding of `name` is a plain number: `for x in [1, 2]:`
+        after `x = S(3)`."""
+        if name not in self._numbers:
+            self._numbers[name] = False
+            self._numbers[name] = any(
+                self._held(how) is WORD and not _is_zero(how)
+                for how in self._bound.get(name, ()))
+        return self._numbers[name]
 
     def name(self, name):
         # A one-field struct whose field is a frame is in both tables, and the
@@ -536,13 +592,21 @@ class Held(Scope):
         kept = [st for st in cands if not M.is_native_struct(st)]
         if len(kept) != len(cands) or not all(map(self.unit.plain, kept)):
             return WORD
+        if self.is_a_number_too(name):
+            return None
         known = super().name(name)
         return Obj(kept, not isinstance(known, Obj) or known.none,
                    isinstance(known, Obj) and known.exact)
 
 
+def as_list(node):
+    """What a loop goes over, a tuple written there as the list it reads as."""
+    return F.ListExpr(node.elements) if isinstance(node, _TUPLES) else node
+
+
 def stored_item(node):
-    """`(list, value)` when `node` puts `value` into the list a name holds."""
+    """`(list, value)` when `node` puts `value` into the list a name holds;
+    `("each", values)` for a list of them."""
     if isinstance(node, F.AssignStmt) and isinstance(
             node.target, F.SubscriptExpr) and isinstance(
             node.target.obj, F.IdentExpr):
@@ -552,7 +616,17 @@ def stored_item(node):
                 node.func.member, len(node.args)) in (("append", 1),
                                                       ("insert", 2)):
         return node.func.obj.name, node.args[-1]
+    if isinstance(node, F.CallExpr) and isinstance(node.func, F.MemberExpr) \
+            and isinstance(node.func.obj, F.IdentExpr) \
+            and node.func.member == "extend" and len(node.args) == 1:
+        return node.func.obj.name, ("each", node.args[0])
     return None, None
+
+
+def _is_zero(how) -> bool:
+    """Whether a binding is the literal 0 or False, which stands for no struct
+    as None does."""
+    return isinstance(how, (F.IntLiteral, F.BoolLiteral)) and not how.value
 
 
 def _each(held) -> list:
@@ -629,24 +703,45 @@ class Rewriter:
     # ── making calls ──
 
     def call(self, owner, method, receiver, *args):
-        others = [a.structs[0] if isinstance(a, Obj) else
-                  None if a is WORD else ... for a in map(self.scope.of, args)]
+        others = self.operands(args)
+        if not self.unit.python and not self.lifted \
+                and len(M.dunder_methods(owner, method.name)) > 1:
+            name = self.unit.overload(owner, M.overloads_taking(
+                owner, method.name, others))
+            if name is not None:
+                self.moved += 1
+                self.settled(receiver)
+                return F.CallExpr(F.IdentExpr(name), [receiver, *args], [])
         if not self.unit.python and not M.reaches_method(owner, method, others):
             return self.refused(
                 receiver, [], (), receiver, *args, why=f"`{owner.name}` "
                 f"declares several `{method.name}`, and a call of a method on "
                 f"this path does not choose between them")
         self.moved += 1
-        held = None if self.lifted else self.scope.of(receiver)
-        if isinstance(held, Obj) and not held.none \
-                and len(held.structs) == 1 and self.unit.framed(held.structs[0]):
-            receiver.frame_of = held.structs[0].name
+        self.settled(receiver)
         if self.lifted:
             return F.CallExpr(F.IdentExpr(M.method_function_name(
                 owner.name, method.name)), [receiver, *args], [])
         out = F.CallExpr(F.MemberExpr(receiver, method.name), list(args), [])
         out.operator_struct = owner
         return out
+
+    def operands(self, args) -> list:
+        """What `M.overloads_taking` asks about each operand."""
+        return [a.structs[0] if isinstance(a, Obj) else
+                None if a is WORD else ... for a in map(self.scope.of, args)]
+
+    def settled(self, receiver):
+        if not self.lifted:
+            self.unit.mark(receiver, self.scope.of(receiver))
+
+    def on_the_word(self, owner, name, op, other, same) -> bool:
+        """Whether each overload that could answer is `op` on the one field, so
+        that the word's own operation is the answer whichever it is."""
+        taking = [] if self.unit.python or self.unit.framed(owner) \
+            or len(M.dunder_methods(owner, name)) < 2 \
+            else M.overloads_taking(owner, name, self.operands([other]))
+        return bool(taking) and all(same(m) for m in taking)
 
     def refused(self, node, held, wanted, *operands, why=None):
         names = [st.name for h in held if isinstance(h, Obj)
@@ -710,7 +805,8 @@ class Rewriter:
             if self.overridden(held, "__bool__") \
                     or self.overridden(held, "__len__"):
                 return self._derived(node, held, "__bool__")
-            if framed or held.none or self.trial:
+            if framed or self.through is None and (
+                    held.none or self.trial or self.from_outside(node)):
                 return None                  # an address is not 0, and None is
             if _simple(node):
                 self.moved += 1
@@ -737,6 +833,16 @@ class Rewriter:
             word.word_truth = True
             out = F.BinaryOp("and", word, out)
         return out
+
+    def from_outside(self, node) -> bool:
+        """Whether `node` is a parameter a caller in another file gives: it can
+        be None there, whatever the annotation says."""
+        scope = self.scope
+        return self.unit.library and self.unit.python \
+            and isinstance(node, F.IdentExpr) and node.name in scope.params \
+            and not hasattr(scope.fn, "made_for") and (
+                scope.owner is None or node.name
+                != M.function_param_shape(scope.fn).fixed[0][0])
 
     def _says_none(self, node) -> bool:
         known = Scope.name(self.scope, node.name) if isinstance(
@@ -831,7 +937,8 @@ class Rewriter:
         if op in ("and", "or"):
             return self._choice(node, left)
         if not isinstance(left, Obj) and not isinstance(right, Obj) \
-                or left is BOTTOM or right is BOTTOM:
+                or left is BOTTOM or right is BOTTOM \
+                or hasattr(node, "on_the_word"):
             return node
         compares = op in M.COMPARE_DUNDERS
         if not compares and op not in M.BINARY_DUNDERS:
@@ -873,8 +980,15 @@ class Rewriter:
             return self._derived(node, held, method.name)
         receiver, other = (node.right, node.left) if reflected \
             else (node.left, node.right)
+        moved = self.moved
         out = self._swapped(node, (owner, method), receiver, other) \
             if reflected else self.call(owner, method, receiver, other)
+        if _is_refusal(out) and not reflected and self.on_the_word(
+                owner, method.name, op, other,
+                lambda m: M.is_word_operation(owner, m, op)):
+            self.moved = moved
+            node.on_the_word = True          # decided, whoever asks next
+            return node
         return F.UnaryOp("not", out) if negate else self._flag(
             out, owner, method) if compares else out
 
@@ -1110,14 +1224,21 @@ class Rewriter:
         self._place(s.target)
         left, right = self.scope.of(s.target), self.scope.of(s.value)
         if not isinstance(left, Obj) and not isinstance(right, Obj) \
-                or op not in M.BINARY_DUNDERS:
+                or op not in M.BINARY_DUNDERS or hasattr(s, "on_the_word"):
             return s
         name = f"__i{M.BINARY_DUNDERS[op]}__"
         found = _method(self.unit, left, name)
         if found is not None:
             if self.overridden(left, name):
                 return F.ExprStmt(self._derived(s.target, left, name))
+            moved = self.moved
             done = self._changing(s.target, left, found, s.target, s.value)
+            if _is_refusal(done) and self.on_the_word(
+                    found[0], name, op, s.value,
+                    lambda m: M.is_word_update(m, op)):
+                self.moved = moved
+                s.on_the_word = True
+                return s
             return F.ExprStmt(done) if not self.unit.python \
                 or _returns_receiver(found[1]) \
                 else F.AssignStmt(copy.deepcopy(s.target), done)
@@ -1136,6 +1257,11 @@ class Rewriter:
             return self._store(out, s.target, value) or out
         except _Wait:
             return out
+
+
+def _is_refusal(node) -> bool:
+    return isinstance(node, F.CallExpr) and isinstance(
+        node.func, F.IdentExpr) and node.func.name == REFUSED
 
 
 def _returns_receiver(method) -> bool:
@@ -1204,14 +1330,20 @@ def unit_of(stmts, structs, source_path=None, foreign=None, modules=None,
 
     enter(stmts, None, None, None)
     unit.escapes(M.iter_nodes(stmts))
+    unit.source = stmts, source_path
+    unit.enter_function = lambda fn: enter(fn.body, fn, None, scopes[0])
     return unit, scopes
 
 
 def lower(*args, **kwargs) -> None:
     """Rewrite the operations in a unit's statements, in place; `unit_of` says
     what it takes."""
-    for scope in (unit_of(*args, **kwargs) or ((), ()))[1]:
+    unit, scopes = unit_of(*args, **kwargs) or (None, ())
+    for scope in scopes:                 # `Unit.overload` adds to them
         Rewriter(scope, lifted=False).body(scope.body)
+    if unit is not None:
+        unit.source[0].extend(
+            fn for fn in unit._overloads.values() if fn is not None)
 
 
 def lower_held(functions, structs_by_name, python, frames, words, owners,

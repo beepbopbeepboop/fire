@@ -177,10 +177,12 @@ class _Look:
                         new.append(made[key][1])
                 if made[key][1] is not None:
                     copied.add(id(fn))
+                    for _fn, _index, _name, arg, held in given:
+                        unit.mark(arg, held)
                     node.func = F.IdentExpr(made[key][1].name)
+        self.add(new)
         if copied and not unit.library:
             self.drop_uncalled(copied)
-        self.add(new)
         return bool(copied)
 
     def settled(self, fn, index, held) -> bool:
@@ -222,6 +224,8 @@ class _Look:
         if isinstance(held, OPS.Items):
             if isinstance(node, OPS._LISTS):
                 return F.ListExpr([self.kind(scope, e) for e in node.elements])
+            if held.item is OPS.WORD or held.item is None:
+                raise _Unknown
         elif not isinstance(held, OPS.Obj):
             raise _Unknown
         elif len(held.structs) == 1 and not held.none:
@@ -276,12 +280,17 @@ class _Look:
         self.need(("name", id(scope.fn), name),
                   lambda writes: self.name_writes(scope, name, writes))
 
+    def postpone(self, stmt, node):
+        """Have `stmt` spelled out for `node`, and the operation wait for it."""
+        self.split[id(stmt)] = node
+        self.waits = True
+
     def value_kind(self, scope, stmt, value):
         """`kind` of what `stmt` binds; a choice is spelled out as an `if`
         first, and the operation waits for the next round."""
         if isinstance(value, F.TernaryExpr) or isinstance(value, F.BinaryOp) \
                 and value.op in ("and", "or"):
-            self.split[id(stmt)] = stmt
+            self.postpone(stmt, stmt)
             return _number(0)
         return self.kind(scope, value)
 
@@ -311,11 +320,11 @@ class _Look:
             elif isinstance(node, F.MultiAssignStmt):
                 hits = sum(_names(t, name) for t in node.targets)
                 if hits:
+                    if not all(isinstance(t, F.IdentExpr)
+                               for t in node.targets):
+                        raise _Unknown
                     bound += hits
-                    number = self.kind(scope, node.value)
-                    writes.append(lambda node=node, number=number: self.after(
-                        scope.body, node,
-                        F.AssignStmt(F.IdentExpr(kept), number)))
+                    self.postpone(node, node)
             elif isinstance(node, F.AugAssignStmt) \
                     and _names(node.target, name):
                 bound += 1
@@ -335,9 +344,9 @@ class _Look:
 
     def loop_writes(self, scope, loop, kept, writes):
         """`for x in xs:` reads the numbers of `xs` in step."""
-        if loop.is_async or not isinstance(scope.of(loop.iterable), OPS.Items):
+        if loop.is_async:
             raise _Unknown
-        numbers = self.kind(scope, loop.iterable)
+        numbers = self.kind(scope, OPS.as_list(loop.iterable))
         at = self.fresh("at")
         first = [F.AssignStmt(F.IdentExpr(at), _number(0))]
         kinds = numbers.name if isinstance(numbers, F.IdentExpr) else None
@@ -360,8 +369,7 @@ class _Look:
     def indexed(self, scope, loop):
         """`[f(x) for x in xs]` reads `xs` by index first, since a number has
         nowhere to be kept inside it. The operation waits for that."""
-        if not isinstance(scope.of(loop.iterable), OPS.Items):
-            raise _Unknown
+        loop.iterable = OPS.as_list(loop.iterable)
         self.kind(scope, loop.iterable)
         for stmts in _statement_lists(scope.body):
             for stmt in stmts:
@@ -370,7 +378,7 @@ class _Look:
                     for node in M.iter_nodes(stmt):
                         if isinstance(node, F.Comprehension) \
                                 and node.generators[0] is loop:
-                            self.split[id(stmt)] = node
+                            self.postpone(stmt, node)
                             return
         raise _Unknown
 
@@ -399,6 +407,8 @@ class _Look:
 
     def stored_writes(self, scope, node, kept, value, writes):
         """`xs.append(v)` and `xs[i] = v`, done to the numbers as well."""
+        if isinstance(value, tuple):
+            raise _Unknown
         number = self.kind(scope, value)
         if isinstance(node, F.AssignStmt):
             if not OPS._simple(node.target.index):
@@ -424,7 +434,8 @@ class _Look:
         for node in scope.own_nodes():
             if isinstance(node, F.AssignStmt) and _names(node.target, name):
                 seen += 1
-            elif isinstance(node, F.ForStmt) and _names(node.iterable, name):
+            elif isinstance(node, (F.ForStmt, F.Generator)) \
+                    and _names(node.iterable, name):
                 seen += 1
             elif isinstance(node, F.SubscriptExpr) and _names(node.obj, name) \
                     and not isinstance(node.index, F.SliceExpr):
@@ -455,7 +466,8 @@ class _Look:
         index = [n for n, _ann in shape.fixed].index(name) \
             if name in [n for n, _ann in shape.fixed] else None
         calls = unit.calls.get(fn.name)
-        if index is None or shape.vararg or shape.kwarg or unit.library \
+        if index is None or shape.vararg or shape.kwarg \
+                or unit.library and not hasattr(fn, "made_for") \
                 or calls is None or unit.functions.get(fn.name) is not fn \
                 or scope.owner is not None or fn.kwonly:
             raise _Unknown
@@ -471,7 +483,9 @@ class _Look:
             for call, number in given:
                 call.kwargs = [*(call.kwargs or ()), (_KIND + name, number)]
         writes.append(write)
-        return 1 + (name in (fn.param_defaults or {}))
+        # An undeclared one is bound by its default as well.
+        return 1 + (shape.fixed[index][1] is None
+                    and name in (fn.param_defaults or {}))
 
     def need_result(self, fn):
         self.need(("result", id(fn)),
@@ -533,8 +547,8 @@ class _Look:
         where[at:at] = new
 
     def spell_out(self, body):
-        """`x = a if c else b` as the `if` statement it is, and `x = a or b` as
-        one on `a`."""
+        """`x = a if c else b` as the `if` statement it is, `x = a or b` as one
+        on `a`, and `x = y = a` as two assignments."""
         for node_list in _statement_lists(body):
             for at in reversed(range(len(node_list))):
                 stmt = node_list[at]
@@ -545,6 +559,12 @@ class _Look:
                     node_list[at:at + 1] = self.by_index(stmt, asked)
                     continue
                 value = stmt.value
+                if isinstance(stmt, F.MultiAssignStmt):
+                    node_list[at:at + 1] = [
+                        F.AssignStmt(t, value if i == 0 else copy.copy(
+                            stmt.targets[0])) for i, t in
+                        enumerate(stmt.targets)]
+                    continue
 
                 def bind(node):
                     out = copy.copy(stmt)
@@ -555,13 +575,16 @@ class _Look:
                         value.condition, [bind(value.then_val)], [],
                         [bind(value.else_val)])]
                     continue
-                name = self.fresh("held")
-                arms = [bind(F.IdentExpr(name)), bind(value.right)]
+                first = value.left
+                if not isinstance(first, F.IdentExpr):
+                    first = F.IdentExpr(self.fresh("held"))
+                arms = [bind(copy.copy(first)), bind(value.right)]
                 if value.op == "and":
                     arms.reverse()
                 node_list[at:at + 1] = [
-                    F.AssignStmt(F.IdentExpr(name), value.left),
-                    F.IfStmt(F.IdentExpr(name), [arms[0]], [], [arms[1]])]
+                    *([F.AssignStmt(copy.copy(first), value.left)]
+                      if first is not value.left else ()),
+                    F.IfStmt(copy.copy(first), [arms[0]], [], [arms[1]])]
 
     # ── doing an operation on the struct it turns out to be ──
 
@@ -572,7 +595,7 @@ class _Look:
         held = [scope.of(o) for o in operands]
         mixed = [isinstance(h, OPS.Obj) and (len(h.structs) > 1
                                              or truth and h.none) for h in held]
-        self.plan = {}
+        self.plan, self.waits = {}, False
         split = dict(self.split)
         try:
             numbers = [self.kind(scope, o) if m else None
@@ -580,8 +603,7 @@ class _Look:
         except _Unknown:
             self.plan, self.split = {}, split
             return None
-        waits = len(self.split) != len(split)
-        if waits:
+        if self.waits:
             self.plan = {}
             return None                  # the next round has the numbers
         self.wanted.update(self.plan)
@@ -660,10 +682,10 @@ class _Look:
         first = found[0]
         if any((f and f[1]) is not (first and first[1]) for f in found):
             return True
-        return first is not None and held.none and not all(
-            map(self.unit.framed, held.structs)) \
-            and not M.is_word_truth(first[1], False) \
-            and M.truth_at_zero(first[1]) is not False
+        # One struct or None, which one field's word does not tell apart.
+        return held.none and not all(map(self.unit.framed, held.structs)) \
+            and (first is None or not M.is_word_truth(first[1], False)
+                 and M.truth_at_zero(first[1]) is not False)
 
     def method_chooses(self, held, names) -> bool:
         """Whether the structs of `held` answer `names` with several methods."""
@@ -888,6 +910,36 @@ def _statement_lists(body):
                       if isinstance(b, list) and b]
 
 
+def method_function(unit, owner, method, number):
+    """A function of this unit that is `owner`'s `method`, or None."""
+    mutates = (method.param_convs or {}).get(method.params[0][0]) not in (
+        None, "read", "ref", "borrowed")
+    if owner.bracket_params or owner.type_param_names or method.comptime_params \
+            or mutates and not unit.framed(owner):
+        return None                      # a word is not handed back
+    stmts, source_path = unit.source
+    out = M.copy_nodes([method])[0]
+    out.name = f"_fire_{owner.name}_{method.name.strip('_')}_{number}"
+    out.decorators = []
+    out.params[0] = (out.params[0][0], owner.name, *out.params[0][2:])
+    out.params = [(p[0], _said(p[1], owner.name), *p[2:]) for p in out.params]
+    out.return_type = _said(out.return_type, owner.name)
+    for node in M.iter_nodes(out.body):
+        if isinstance(getattr(node, "type_ann", None), str):
+            node.type_ann = _said(node.type_ann, owner.name)
+    _swap(out, {"Self": F.IdentExpr(owner.name)})
+    path = None if owner.name in unit.local \
+        else getattr(owner, "_declaring_path", None)
+    if owner.name in unit.local or path is not None and Carried(
+            stmts, source_path).bring_from(path, out, unit.structs):
+        return out
+    return None
+
+
+def _said(ann, name):
+    return re.sub(r"\bSelf\b", name, ann) if isinstance(ann, str) else ann
+
+
 class Carried:
     """What a copy of an imported function needs imported beside it."""
 
@@ -1003,6 +1055,16 @@ class Carried:
         if not found or not any(s is fn for s in found[2]):
             return False
         module, path, stmts, _name = found
+        return self.bring_names(module, path, stmts, out)
+
+    def bring_from(self, path, out, structs) -> bool:
+        """The same for a method of the module at `path`, once this file's
+        imports are resolved: only what needs none is brought."""
+        from formal.overloads import canonical_statements
+        return self.bring_names(None, path, canonical_statements(path), out,
+                                structs)
+
+    def bring_names(self, module, path, stmts, out, structs=None) -> bool:
         mine = self.bindings(self.stmts)
         theirs = self.bindings(stmts)
         inside = _bound_inside(out)
@@ -1015,6 +1077,13 @@ class Carried:
                     return False         # a builtin there, and not one here
                 continue
             how = theirs[name]
+            if structs is not None:
+                if isinstance(how, F.StructDef) and structs.get(name) is how:
+                    continue
+                if isinstance(how, F.AssignStmt) and not _is_display(how.value):
+                    swaps[name] = how.value
+                    continue
+                return False
             if isinstance(how, F.FunctionDef):
                 origin = module, name
             elif isinstance(how, F.StructDef):
@@ -1109,6 +1178,9 @@ class Carried:
                          if isinstance(n, F.IdentExpr)]
             elif isinstance(node, (F.VarDecl, F.WalrusExpr)):
                 names = [node.name]
+            elif isinstance(node, F.ComptimeVarStmt):
+                names = [n.name for n in _targets(node.target)] \
+                    if not isinstance(node.target, str) else [node.target]
             for name in names:
                 constant = isinstance(node, F.AssignStmt) \
                     and _names(node.target, name) \

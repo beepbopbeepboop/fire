@@ -36,15 +36,19 @@ def dunder_methods(struct_def, name: str) -> list:
             and (getattr(m, "params", None) or [])]
 
 
+def overloads_taking(owner, name: str, others) -> list:
+    """The `owner` methods called `name` that take these operands."""
+    return [m for m in dunder_methods(owner, name)
+            if len(function_param_shape(m).fixed) == len(others) + 1
+            and all(_accepts(owner, m, o, i) for i, o in enumerate(others, 1))]
+
+
 def reaches_method(owner, method, others) -> bool:
     """Whether a call of `owner`'s overloaded method with these operands is
     answered by the one a call reaches, and by no other."""
     several = dunder_methods(owner, method.name)
-    return len(several) < 2 or [
-        m for m in several
-        if len(function_param_shape(m).fixed) == len(others) + 1
-        and all(_accepts(owner, m, o, i) for i, o in enumerate(others, 1))
-    ] == [several[-1]]
+    return len(several) < 2 or overloads_taking(
+        owner, method.name, others) == [several[-1]]
 
 
 def dunder_owner(struct_def, name: str, structs_by_name: dict):
@@ -210,6 +214,16 @@ def is_word_operation(owner, method, op: str) -> bool:
         and _field_of(value.left, params[0]) and (
             _field_of(value.right, params[1]) or isinstance(
                 value.right, F.IdentExpr) and value.right.name == params[1])
+
+
+def is_word_update(method, op: str) -> bool:
+    """Whether a one-field struct's `__iadd__` is `op=` on the field."""
+    params = [p for p, _ann in function_param_shape(method).fixed]
+    only = method.body[0] if len(method.body) == 1 else None
+    return isinstance(only, F.AugAssignStmt) and len(params) == 2 \
+        and only.op.rstrip("=") == op and _field_of(only.target, params[0]) \
+        and (_field_of(only.value, params[1]) or isinstance(
+            only.value, F.IdentExpr) and only.value.name == params[1])
 
 
 def truth_at_zero(method):

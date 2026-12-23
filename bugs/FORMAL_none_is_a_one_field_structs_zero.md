@@ -14,14 +14,18 @@ the word 0. In Python code a name that can hold either cannot tell them apart:
 
     print(f(None), f(S(0)))
 
-prints `0 0`; CPython prints `0 1`, because an object without `__bool__` and
-`__len__` is true. Programs whose field is never 0 are right.
+prints what CPython does, `0 1`: `formal/paths.py` keeps a number beside a name
+that can be None, and copies an imported function that is given one. Without
+the number the word is asked, which says that `S(0)` is None:
 
-A truth test is refused by name when the struct's own `__bool__` says that the
-value 0 is true (`Rewriter._truth_of` in `formal/operators.py`,
-`truth_at_zero` in `formal/model/operators.py`). When the struct has neither
-method the word test is kept, because refusing it would refuse programs that
-work.
+* a function of a library that another library calls, or that uses a variable of
+  its module, prints `0 0` here;
+* so does a method's parameter, a field and a global name.
+
+Programs whose field is never 0 are right. When the struct's own `__bool__` says
+that the value 0 is true and nothing can keep a number, the truth test is
+refused by name (`Rewriter._truth_of` in `formal/operators.py`, `truth_at_zero`
+in `formal/model/operators.py`).
 
 A fix gives such a struct the representation `Optional[T]` has
 (`optional_none_word`, a word that is no value of the field) wherever None can

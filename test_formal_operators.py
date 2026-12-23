@@ -119,8 +119,29 @@ PYTHON = [
      "def plus(x):\n    return x + 3\n\n\n"),
 ]
 
+TWO_ADD = ["    def __add__(self, o: Self) -> Self:\n"
+           "        return S(self.a + o.a)\n",
+           "    def __add__(self, o: Int) -> Self:\n"
+           "        return S(self.a * 10 + o)\n",
+           "    def __lt__(self, o: Self) -> Bool:\n"
+           "        return self.a % 5 < o.a\n",
+           "    def __lt__(self, o: Int) -> Bool:\n        return self.a < o\n",
+           "    def __iadd__(mut self, o: Self):\n        self.a += o.a\n",
+           "    def __iadd__(mut self, o: Int):\n        self.a += o\n"]
+TWO_ADD_MAIN = """    var x = S(9)
+    var y = S(5)
+    var z = x + y
+    var w = x + 5
+    print(z.a, w.a, 1 if x < y else 0, 1 if x < 5 else 0)
+    x += y
+    x += 3
+    print(x.a)
+"""
 # (name, methods, main, expected); run with one field and two.
 MOJO = [
+    ("overloaded", "".join(TWO_ADD), TWO_ADD_MAIN, "14 95 1 0\n17"),
+    ("overloaded_reversed", "".join(reversed(TWO_ADD)), TWO_ADD_MAIN,
+     "14 95 1 0\n17"),
     ("bool", BOOL.replace("bool:", "Bool:"),
      "    var x = S(0)\n    var y = S(3)\n"
      "    print(1 if x else 0, 1 if not x else 0, 1 if y else 0)\n"
@@ -143,6 +164,144 @@ MOJO = [
      "    print(x.a)\n", "43\n207"),
 ]
 
+# Two structs that answer with different methods; a name, a parameter or a list
+# can hold either. The first program of each pair is the one that built before
+# and was right by luck: the address and the method agreed.
+EITHER = """class Q:
+    def __init__(self, n):
+{pad}        self.n = n
+    def __len__(self):
+        return self.n
+    def __add__(self, o):
+        return self.n + o
+    def __lt__(self, o):
+        return self.n < o
+
+
+class R:
+    def __init__(self, n):
+{pad}        self.n = n
+    def __bool__(self):
+        return self.n > 3
+    def __add__(self, o):
+        return self.n * 100 + o
+    def __lt__(self, o):
+        return self.n < o - 5
+
+
+class T:
+    def __init__(self, n):
+{pad}        self.n = n
+
+
+"""
+PICK = """LIMIT = 5
+STEPS = [1, 2]
+
+
+def helper(z):
+    return z + LIMIT
+
+
+def pick(x, d):
+    if x:
+        return 1
+    return d
+
+
+def deep(y, d):
+    return pick(y, d)
+
+
+def plain(x):
+    if x:
+        return 3
+    return 4
+
+
+def named(x, d):
+    if not x:
+        return helper(d) + len(STEPS)
+    return d
+
+
+def add(a, b):
+    return a + b
+
+
+def less(a, b):
+    return a < b
+
+
+"""
+BRANCH = """def either(c, v):
+    if c > 0:
+        x = Q(v)
+    else:
+        x = R(v)
+"""
+# (name, functions beside the program, the program)
+CHOSEN = [
+    ("given_to_a_function", PICK,
+     "print(pick(R(9), 7), pick(R(1), 7), pick(Q(3), 7), pick(Q(0), 7))\n"
+     "print(pick(4, 7), pick(0, 7), plain(T(0)), pick(d=7, x=R(1)))\n"
+     "print(deep(R(9), 7), deep(R(1), 7), deep(Q(0), 7), deep(5, 7))\n"
+     "print(named(R(9), 7), named(R(1), 7), named(Q(0), 7))\n"
+     "print(add(Q(3), 4), add(R(9), 4), add(1, 2))\n"
+     "print(less(Q(3), 4), less(R(3), 4), less(R(3), 9))\n"),
+    ("bound_on_two_paths", BRANCH + "    if x:\n        return 1\n"
+     "    return 0\n\n\n",
+     "print(either(1, 3), either(1, 0), either(0, 9), either(0, 1))\n"),
+    ("operated_on_from_two_paths", BRANCH
+     + "    print(x + 2, x < 7, bool(x), 5 if not x else 6)\n"
+     "    if x and c < 9:\n        return x.n\n    return 0\n\n\n",
+     "print(either(1, 3), either(1, 0), either(0, 9), either(0, 1))\n"),
+    ("chosen_by_an_expression", "def either(c, v):\n"
+     "    x = Q(v) if c > 0 else R(v)\n    y = x\n    z = y or R(9)\n"
+     "    return (1 if y else 0) + (10 if z else 0) + "
+     "(100 if (Q(v) if c else R(v)) else 0)\n\n\n",
+     "print(either(1, 3), either(1, 0), either(0, 9), either(0, 1))\n"),
+    ("changed_in_a_loop", "def count(k, v):\n    x = Q(1)\n    n = 0\n"
+     "    while x and n < k:\n        n += 1\n        if n == 2:\n"
+     "            x = R(v)\n    return n\n\n\n",
+     "print(count(4, 9), count(4, 1))\n"),
+    ("handed_on", PICK + "def ask(x, d=3):\n    return d if x else -d\n\n\n"
+     + BRANCH + "    return ask(x) + ask(x, 10) + pick(x, 500)\n\n\n",
+     "print(either(1, 3), either(1, 0), either(0, 9), either(0, 1))\n"),
+    ("in_a_list", "def many(xs):\n    n = 0\n    for x in xs:\n"
+     "        n = n * 10 + (1 if x else 2)\n    return n\n\n\n"
+     "def grown(v):\n    xs = [Q(v)]\n    xs.append(R(v))\n"
+     "    q = R(v)\n    n = 5 if q else 6\n    for x in xs:\n"
+     "        n = n * 10 + (1 if x else 2)\n"
+     "    return n * 100 + len([1 for x in xs if x]) "
+     "+ (10 if xs[1] else 20)\n\n\n",
+     "print(many([Q(0), R(9), R(1), Q(3)]), grown(9), grown(1), grown(0))\n"),
+]
+# A frame and None are not one result on this path, so these have one field.
+CHOSEN_WORDS = [
+    ("returned", "def make(c, v):\n    if c == 0:\n        return None\n"
+     "    if c == 1:\n        return Q(v)\n    return R(v)\n\n\n"
+     "def ask(c, v):\n    x = make(c, v)\n    if x:\n        return 1\n"
+     "    return 0\n\n\n",
+     "print(ask(0, 9), ask(1, 0), ask(1, 2), ask(2, 2), ask(2, 9))\n"
+     "print(1 if make(1, 1) else 0, 1 if make(2, 1) else 0)\n"),
+    ("none_or_the_value_zero", "class S:\n    def __init__(self, a):\n"
+     "        self.a = a\n\n    def __bool__(self):\n"
+     "        return self.a == 0\n\n\n"
+     "def make(n):\n    if n:\n        return S(n - 1)\n    return None\n\n\n",
+     "print([1 if make(n) else 0 for n in range(1)][0])\nx = make(0)\n"
+     "y = make(1)\nz = make(2)\n"
+     "print(1 if x else 0, 1 if y else 0, 1 if z else 0)\n"),
+    ("none_or_an_object", "def make(n):\n    if n:\n        return T(n - 1)\n"
+     "    return None\n\n\ndef ask(x=None):\n    if x:\n        return 1\n"
+     "    return 0\n\n\n",
+     "x = make(1)\nprint(1 if x else 0, 1 if make(0) else 0, ask(T(0)), "
+     "ask(), ask(None))\n"),
+    ("a_number_too", "def reused(c):\n    x = R(9)\n    if x:\n"
+     "        c += 10\n    for x in [1, 2]:\n        if x:\n"
+     "            c += x\n    return c\n\n\n", "print(reused(1))\n"),
+]
+
 NO_METHOD = "is an operation on `S`, which has no "
 # (name, file name, source, what the refusal says)
 REFUSED = [
@@ -152,20 +311,11 @@ REFUSED = [
      "    print(3 * x)\nmain()\n", NO_METHOD + "`__mul__`"),
     ("no_unary_method", "p.mojo", MOJO_TWO + "def main():\n"
      "    var x = S(4)\n    print(-x)\n", NO_METHOD + "`__neg__`"),
-    ("two_answers", "p.py", TWO + BOOL + TWO.replace("S:", "T:")
-     + BOOL.replace("==", "!=")
-     + "def ask(x):\n    return 1 if x else 0\n"
-     "def main():\n    print(ask(S(0)), ask(T(0)))\nmain()\n",
-     "which `__bool__` answers it depends on the path taken"),
-    ("overloaded", "p.mojo", MOJO_TWO
+    ("overloaded_for_two_numbers", "p.mojo", MOJO_TWO
      + "    def __add__(self, o: Int) -> Int:\n        return self.a + o\n"
-     "    def __add__(self, o: Self) -> Int:\n        return self.a * o.a\n"
+     "    def __add__(self, o: Float64) -> Int:\n        return self.a * 2\n"
      "def main():\n    var x = S(4)\n    print(x + 3)\n",
      "`S` declares several `__add__`"),
-    ("none_or_the_value_zero", "p.py", ONE + BOOL
-     + "def pick(n: int) -> S:\n    if n:\n        return S(0)\n"
-     "    return None\ndef main():\n    x = pick(0)\n"
-     "    print(1 if x else 0)\nmain()\n", "the value can be None"),
 ]
 
 LIB_UNTYPED = ("def ask(x):\n    if x:\n        return 1\n    return 0\n")
@@ -237,8 +387,43 @@ def cases():
                {"lib_ops.mojo": LEFT_OUT, "p.mojo": "from lib_ops import S\n"
                 "def main():\n    var x = S(4)\n    print(" + use + ")\n"},
                "p.mojo", refused, f"`S___{method}__` is used here")
-    yield ("refused_given_to_an_undeclared_parameter",
-           {"lib_ops.py": LIB_UNTYPED, "p.py": "from lib_ops import ask\n\n"
+    for name, beside, text, fields in (
+            *((*c, f) for c in CHOSEN for f in (1, 2)),
+            *((*c, 1) for c in CHOSEN_WORDS)):
+        structs = EITHER.replace(
+            "{pad}", "" if fields == 1 else "        self.b = 7\n")
+        want = subprocess.run([sys.executable, "-c", structs + beside + text],
+                              capture_output=True, text=True, check=True).stdout
+        names = [line[4:line.index("(")] for line in beside.splitlines()
+                 if line.startswith("def ")]
+        yield (f"chosen_{name}_{fields}", {"p.py": structs + beside + text},
+               "p.py", runs, want)
+        # The structs elsewhere, then the functions given them elsewhere.
+        yield (f"chosen_{name}_{fields}_structs_imported",
+               {"lib_ops.py": structs, "p.py": "from lib_ops import Q, R, T\n\n\n"
+                + beside + text}, "p.py", runs, want)
+        if beside.startswith(PICK):
+            yield (f"chosen_{name}_{fields}_function_imported",
+                   {"lib_ops.py": PICK, "p.py": "from lib_ops import "
+                    + ", ".join(names[1:7]) + "\n\n\n" + structs
+                    + beside[len(PICK):] + text}, "p.py", runs, want)
+    yield ("a_library_chooses", {
+        "lib_ops.py": EITHER.replace("{pad}", "") + PICK + BRANCH
+        + "    return pick(x, 5) * 100 + pick(R(v), 7)\n",
+        "p.py": "from lib_ops import either\n\n\n"
+        "print(either(1, 3), either(1, 0), either(0, 9), either(0, 1))\n"},
+        "p.py", runs, "107 507 101 507")
+    yield ("none_given_to_a_library", {
+        "lib_ops.py": "class S:\n    def __init__(self, a: int):\n"
+        "        self.a = a\n\n\ndef ask(x: S = None) -> int:\n    if x:\n"
+        "        return 1\n    return 0\n",
+        "p.py": "from lib_ops import S, ask\n\n\n"
+        "print(ask(None), ask(S(0)), ask(S(2)), ask())\n"},
+        "p.py", runs, "0 1 1 0")
+    yield ("refused_given_to_a_function_with_a_variable",
+           {"lib_ops.py": "SEEN = 0\n\n\ndef ask(x):\n    global SEEN\n"
+            "    SEEN += 1\n    return SEEN if x else 0\n",
+            "p.py": "from lib_ops import ask\n\n"
             + TWO + BOOL + "def main():\n    print(ask(S(0)))\nmain()\n"},
            "p.py", refused, "without knowing the type of its parameter `x`")
     yield ("a_word_given_to_an_undeclared_parameter",
