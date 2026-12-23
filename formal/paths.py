@@ -92,8 +92,7 @@ class _Look:
                        if scope.fn is not None}
 
     def run(self) -> bool:
-        changed = self.copies()
-        if changed:
+        if self.copies():
             return True                  # the types of the copies' names first
         answers, self.carried.answers = self.carried.answers, []
         for fn in answers:
@@ -122,7 +121,7 @@ class _Look:
             self.known["module"] = None
             self.add([F.AssignStmt(F.IdentExpr(_RESULT), _number(0))])
         # The functions are kept, so that an id stays the one it was.
-        self.known.update((key, self.stmts and self.owners.get(key[1]))
+        self.known.update((key, self.owners.get(key[1]))
                           for key in self.wanted)
         for scope in self.scopes:
             self.spell_out(scope.body)
