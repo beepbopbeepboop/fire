@@ -8,25 +8,15 @@ deleted in the same commit, as for any bug.
 |---|---|---|
 | `GPU_offload_validation_modular.md` | see doc | workers |
 | `GPU_offload_validation_nvidia.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | see doc | workers |
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL ELF runtime not built` (ELF runtime library missing for `mojo_*` calls) | fixed 2026-12-17 | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |
 | `gate-native-dumpfull.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part1.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part1-part3.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | see doc | workers |
 | `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
 | `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | see doc | workers |

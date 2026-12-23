@@ -4847,6 +4847,7 @@ class GimpleGen:
         'mojo_cstr_or_int_release': ('void',   ['int64_t', 'char *']),
         'mojo_str_word_fresh':   ('char *',    ['int64_t']),
         'mojo_word_str_or_none': ('char *',    ['int64_t']),
+        'mojo_str_spread_list':  ('char *',    ['MojoList *', 'const char *']),
         'mojo_dict_new':         ('MojoDict *', []),
         'mojo_dict_set_str': ('void',      ['MojoDict *', 'char *', 'char *']),
         'mojo_dict_set_int': ('void',      ['MojoDict *', 'char *', 'int64_t']),

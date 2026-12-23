@@ -773,12 +773,12 @@ def test_gate_doc_refs_688759c0_gains_are_retargeted():
     move rewrites the citations in the tree it sees, and a branch cut
     BEFORE that move lands afterwards with the old path still in its
     text --
-      * `bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md`
-        cites the part-1 doc at the bugs/ root. The part-1 doc has lived
-        in `bugs/mid/` and then `bugs/hard/` since the split
-        (`b3b330087`, moved into `bugs/hard/` by `0373d4dfe`), while the
-        correction paragraph was written on a branch cut before the
-        class move and kept the root spelling when it merged; and
+      * the x86 endtoend memory-ceiling part-4 doc cited the part-1 doc
+        at the bugs/ root. The part-1 doc has lived in `bugs/mid/` and
+        then `bugs/hard/` since the split (`b3b330087`, moved into
+        `bugs/hard/` by `0373d4dfe`), while the correction paragraph was
+        written on a branch cut before the class move and kept the root
+        spelling when it merged; and
       * `test_gimple_string_nul_literal.py` and
         `test_gir_selfhost_worklist_part5.py` cite the NUL-string
         worklist doc at the bugs/ root. That branch (`7ef2d92f4`) was
@@ -787,10 +787,12 @@ def test_gate_doc_refs_688759c0_gains_are_retargeted():
         a path the move had already retired (the mover's own rewrite saw
         the moved test file, `test_gir_selfhost_worklist_part8.py`, but
         not these two, which were not on master yet).
-    All three citations now name the doc in the class directory it
-    actually lives in, so they resolve and the ratchet is green. The
-    gain that stranded them is a merge artefact, not a deletion, so the
-    cited docs stay where they are: they are open work. The gate doc
+    All three citations named the doc in the class directory it
+    actually lived in, so they resolved and the ratchet was green. The
+    x86 memory-ceiling docs were later fixed and deleted (2026-12-21,
+    the sequential-emission memory fix), so what is pinned for them now
+    is that they stay gone; the NUL-string worklist doc is still open
+    and stays in `bugs/hard/`. The gate doc
     (`gate-doc-refs`) leaves with the fix and the job's `disabled=`
     marker goes with it, pinned by test_doc_refs_job_is_enabled above.
     This pin asserts the citing texts themselves, not only a green
@@ -804,19 +806,13 @@ def test_gate_doc_refs_688759c0_gains_are_retargeted():
         f'ratchet red after the 688759c0f gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     part1 = 'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1'
-    part1_doc = os.path.join(HERE, 'bugs', 'hard', part1 + '.md')
-    assert os.path.exists(part1_doc), \
-        f'{part1} left its class directory; its work is still open, so ' \
-        f'the citation should have been retargeted, not the doc deleted'
-    with open(os.path.join(HERE, 'bugs', 'hard',
-                           'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4'
-                           + '.md'), encoding='utf-8') as f:
-        part4_text = f.read()
-    assert 'bugs/' + part1 + '.md' not in part4_text, \
-        'the part-4 doc cites the part-1 doc at the bugs/ root again, ' \
-        'where it no longer lives'
-    assert 'bugs/hard/' + part1 + '.md' in part4_text, \
-        'the part-4 doc lost its pointer to the part-1 doc in bugs/hard/'
+    part4 = 'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4'
+    for rel in (os.path.join('bugs', 'hard', part1 + '.md'),
+                os.path.join('bugs', 'x86', part1 + '.md'),
+                os.path.join('bugs', 'hard', part4 + '.md'),
+                os.path.join('bugs', 'x86', part4 + '.md')):
+        assert not os.path.exists(os.path.join(HERE, rel)), \
+            f'{rel} is back after the memory-ceiling fix deleted it'
     nul = 'GIR_selfhost_worklist-part5'
     # The doc has since moved on to bugs/hard/ (c70b2ded2, which also
     # retargeted both citing tests); the pin follows it there.
@@ -892,18 +888,17 @@ def test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted():
     assert deleted + '.md' not in open_work, \
         'the open-work index cites the deleted bridge part-1 doc again'
     moved_x86 = 'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1'
-    # The doc moved again after this pin was written: e18471f3d moved it from
-    # `bugs/mid/` to `bugs/hard/` in the same commit that regenerated the
-    # open-work index, so the assertion follows the doc to its class directory
-    # rather than pinning a path that has itself moved.
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', moved_x86 + '.md')), \
-        f'{moved_x86} left its class directory; its work is still open, so ' \
-        f'the index row should follow it, not name a retired path'
-    assert 'bugs/' + moved_x86 + '.md' not in open_work, \
-        'the open-work index cites the moved x86-endtoend doc at the ' \
-        'bugs/ root again, where it no longer lives'
-    assert 'bugs/hard/' + moved_x86 + '.md' in open_work, \
-        'the open-work index lost its row for the moved x86-endtoend doc'
+    # The doc moved from `bugs/mid/` to `bugs/hard/` (e18471f3d) and was then
+    # fixed and deleted with the sequential-emission memory fix (2026-12-21),
+    # so the pin now asserts it is gone and its row left the regenerated index.
+    for rel in (os.path.join('bugs', 'hard', moved_x86 + '.md'),
+                os.path.join('bugs', 'mid', moved_x86 + '.md'),
+                os.path.join('bugs', 'x86', moved_x86 + '.md')):
+        assert not os.path.exists(os.path.join(HERE, rel)), \
+            f'{rel} is back after its memory-ceiling fix deleted it'
+    assert moved_x86 + '.md' not in open_work, \
+        'the open-work index still carries a row for the deleted ' \
+        'x86-endtoend doc'
     # The current (2361498) half: the ELF part-1 move's two
     # late-landing citations. The doc has since moved again within the
     # queue (it lives in `bugs/hard/` now), so the assertions follow its
@@ -1033,22 +1028,16 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     ret_part2 = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
     assert not os.path.exists(os.path.join(HERE, ret_part2)), \
         f'{ret_part2} is back after its fix landed and deleted it'
-    # The wide_expr gap-branch doc: the planned part 4 is a stem in prose,
-    # never a `bugs/` path, because the file does not exist yet. It too
-    # moved from the bugs/ root to bugs/mid/, and on to bugs/hard/
-    # (9e897e472); the pin follows it to its current class directory.
-    with open(os.path.join(
-            HERE, 'bugs', 'hard', 'FORMAL_x86_endtoend_memory_ceiling_over8GB'
-            '-part4-part1-part3-part2' + '.md'), encoding='utf-8') as f:
-        text = f.read()
-    planned = ('bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB'
-               '-part4-part1-part3-part4' + '.md')
-    assert planned not in text, \
-        'the gap-branch doc names the not-yet-filed part 4 by path again, ' \
-        'which dangles from birth'
-    assert ('FORMAL_x86_endtoend_memory_ceiling_over8GB'
-            '-part4-part1-part3-part4') in text, \
-        'the gap-branch doc lost the planned part-4 name'
+    # The wide_expr gap-branch doc was fixed and deleted with the
+    # sequential-emission memory fix (2026-12-21), so the planned part-4 path
+    # it used to name is no longer a live text to read. Pin that the gap doc
+    # stays gone from every class directory it lived in.
+    gap_doc = ('FORMAL_x86_endtoend_memory_ceiling_over8GB'
+               '-part4-part1-part3-part2')
+    for d in ('hard', 'mid', 'x86'):
+        assert not os.path.exists(os.path.join(
+            HERE, 'bugs', d, gap_doc + '.md')), \
+            f'bugs/{d}/{gap_doc}.md is back after its fix deleted it'
     # The finding doc and the gate doc leave with the fix.
     assert not os.path.exists(os.path.join(
         HERE, 'bugs', 'DOCREFS_ratchet_three_citations_of_deleted_docs'
@@ -1113,10 +1102,12 @@ def test_gate_doc_refs_2d2d8670_gains_are_retargeted():
     # (331c37a1e), so its pointer to the x86 part-1 doc has no file left to
     # live in. The x86 doc itself still lives in bugs/hard/, which is what the
     # retarget pointed at; pin that, and that the part-2 doc stays gone.
-    x86_part = ('bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB'
-                '-part4-part1' + '.md')
-    assert os.path.exists(os.path.join(HERE, x86_part)), \
-        f'{x86_part} is not where the x86 part-1 doc lives'
+    x86_part = ('FORMAL_x86_endtoend_memory_ceiling_over8GB'
+                '-part4-part1')
+    for d in ('hard', 'x86'):
+        assert not os.path.exists(os.path.join(
+            HERE, 'bugs', d, x86_part + '.md')), \
+            f'bugs/{d}/{x86_part}.md is back after its fix deleted it'
     assert not os.path.exists(os.path.join(
             HERE, 'bugs',
             'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md')), \

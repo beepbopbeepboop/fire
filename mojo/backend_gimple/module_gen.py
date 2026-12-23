@@ -21286,6 +21286,10 @@ def _gmp_emit_entry_point(self, stmts: list, func_parts: list[str], has_toplevel
             func_parts.append("#if USE_PYTHON")
             func_parts.append("  Py_Initialize ();")
             func_parts.append("#endif")
+            # Seed class-attribute defaults before any sub-module toplevel stores
+            # one (see the matching call in emit_funcs' user-`main` wrapper).
+            if self.emit_struct_defs:
+                func_parts.append("  _mojo_classattr_init ();")
             for sub_fn in self._sub_toplevels:
                 func_parts.append(f"  {sub_fn} ();")
             if has_toplevel_code:
@@ -33210,8 +33214,14 @@ def gen_module_impl(self, stmts: list):
     # emit_registration_functions=False, so we need a separate condition here.
     if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
+        # One-shot: it is reached from `main()` (before any imported toplevel)
+        # and again from the root `_toplevel` / a library `<mod>_init`. A second
+        # run would re-zero globals a toplevel has already stored.
         parts.append("static void _mojo_classattr_init (void)")
         parts.append("{")
+        parts.append("  static int _seeded = 0;")
+        parts.append("  if (_seeded) return;")
+        parts.append("  _seeded = 1;")
         if class_attr_inits:
             parts.extend(class_attr_inits)
         parts.append("}")

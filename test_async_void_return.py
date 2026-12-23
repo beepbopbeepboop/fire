@@ -247,6 +247,48 @@ def main() raises:
           out == "idx 0\nidx 1\nidx 2\n", detail=repr(out))
 
 
+def test_comptime_bracket_arg_not_counted_as_user_positional():
+    """Regression pin for the threaded-comptime arity judgement: a method
+    whose comptime bracket parameter is threaded onto the call as a trailing
+    runtime argument must count only what the USER wrote when it raises
+    CPython's "takes N positional arguments but M were given". Counting the
+    threaded `func` made the valid `c.m[f]()` reject itself (the whole
+    device_context-shaped chain went red on the gate at 83133fdc10), and the
+    surplus `c.m[f](5)` reported "but 3 were given" for one user argument.
+    The valid call must run, and the surplus must raise with the user's count."""
+    src = """\
+async def noop() -> None:
+    pass
+
+struct Ctx:
+    var _handle: Int
+    def __init__(out self):
+        self._handle = 0
+
+    def enqueue_cpu_function[
+        func: def() capturing -> None,
+    ](self) raises:
+        func()
+
+fn func_impl():
+    print("ran-for-real")
+
+def main() raises:
+    var c = Ctx()
+    try:
+        c.enqueue_cpu_function[func_impl](5)
+    except e:
+        print("caught", e)
+    c.enqueue_cpu_function[func_impl]()
+    print("done")
+"""
+    out = _build_and_run(src)
+    check("comptime bracket arg: surplus user positional reports the user's count",
+          out == ("caught Ctx.enqueue_cpu_function() takes 1 positional argument "
+                  "but 2 were given\nran-for-real\ndone\n"),
+          detail=repr(out))
+
+
 def test_cpp_harness_pins_its_own_backend():
     """Regression pin for the gate job's three failures: importing this
     file's stack-switch harness (test_coro_future_await) used to leave
