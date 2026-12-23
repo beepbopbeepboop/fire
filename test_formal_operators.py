@@ -444,6 +444,24 @@ VARIABLES = (
 )
 
 
+_PRINTS = "        print(\"asked\")\n        return self.n > 3"
+#: A dict of a library with string keys, and a `__bool__` that is asked where
+#: the dict is looked in, so that both are in one image with other strings.
+STRING_KEYS = [
+    ("a_dict_of_strings_and_a_method_that_prints", '{"ab": 1, "cd": 2}',
+     _PRINTS),
+    ("a_dict_of_strings_and_a_method_that_divides", '{"a" + "b": 4, "cd": 5}',
+     "        return 4 // self.n < 1"),
+    ("a_dict_of_strings_and_a_method_that_loops", '{"ab": 4, "cd": 5}',
+     "        t = 0\n        for i in range(3):\n            t += self.n\n"
+     "        return t > 9"),
+    ("a_dict_of_strings_and_numbers", '{"ab": 4, "cd": 5, 3: 6}', _PRINTS),
+    # A key that is neither has no such comparison in another image.
+    ("refused_a_dict_of_strings_and_tuples", '{"ab": 4, "cd": 5, (1, 2): 6}',
+     _PRINTS),
+]
+
+
 def by_cpython(files, name) -> str:
     with tempfile.TemporaryDirectory() as folder:
         for file, text in files.items():
@@ -558,14 +576,17 @@ def cases():
                 files["lib_two.py"] = SECOND
             yield (f"variable_{name}_{fields}", files, "p.py", runs,
                    by_cpython(files, "p.py"))
-    yield ("refused_a_dict_of_strings_and_a_method_that_prints",
-           {"lib_seen.py": "D = {\"a\": 1}\n\n\ndef ask(x):\n"
-            "    return D[\"a\"] if x else 0\n",
-            "p.py": "from lib_seen import ask\n\n\n" + GIVEN.replace(
-                "{pad}", "").replace("        return self.n > 3", "        "
-                                     "print(\"asked\")\n        return self.n > 3")
-            + "print(ask(R(9)))\n"},
-           "p.py", refused, "without knowing the type of its parameter `x`")
+    for name, table, method in STRING_KEYS:
+        files = {"lib_seen.py": f"D = {table}\n\n\ndef ask(x):\n"
+                 "    if x:\n        return D[\"ab\"]\n    return D[\"cd\"]\n",
+                 "p.py": "from lib_seen import ask\n\n\n" + GIVEN.replace(
+                     "{pad}", "").replace("        return self.n > 3", method)
+                 + "print(ask(R(9)), ask(R(1)), ask(1), ask(0))\n"}
+        if name.startswith("refused"):
+            yield (name, files, "p.py", refused,
+                   "without knowing the type of its parameter `x`")
+        else:
+            yield (name, files, "p.py", runs, by_cpython(files, "p.py"))
     yield ("a_word_given_to_an_undeclared_parameter",
            {"lib_ops.py": LIB_UNTYPED, "p.py": "from lib_ops import ask\n\n"
             + ONE + "    def __bool__(self) -> bool:\n        return self.a != 0\n"
@@ -586,8 +607,8 @@ def run_case(case, arch, tmp):
         return str(e)
 
 
-def main():
-    todo = list(cases())
+def main(todo, title):
+    todo = list(todo)
     wanted = set(sys.argv[1:])
     unknown = wanted - {c[0] for c in todo}
     if unknown:
@@ -607,9 +628,9 @@ def main():
             if why:
                 failed += 1
                 print(f"  FAIL  {case[0]} [{arch}]: {why}")
-    print(f"formal operators: PASS={len(todo) - failed} FAIL={failed}")
+    print(f"{title}: PASS={len(todo) - failed} FAIL={failed}")
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(cases(), "formal operators"))

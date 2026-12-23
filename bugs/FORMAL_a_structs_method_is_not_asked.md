@@ -32,9 +32,9 @@ these, because a program whose values are all true is right.
 A function of a library that uses its module's variables is told the answers to
 its tests (`formal/told_tests.py`), or given the field its tests are about
 (`truth_only.field_asked`), or copied with calls that read and set the variables
-(`formal/module_variables.py`). The copy cannot hold a dict whose keys are not
-integers: a string key is found by its address, and each image has its own
-strings. So with `D = {"a": 1}`
+(`formal/module_variables.py`). The copy cannot hold a dict with a key that is
+neither an integer literal nor a string literal (or literals added): with
+`D = {"a": 1, (1, 2): 3}`
 
     def ask(x):
         return D["a"] if x else 0
@@ -42,12 +42,17 @@ strings. So with `D = {"a": 1}`
 is refused by name when `x`'s method is not one that `truth_only._only_reads`
 can find early: it loops, divides by something other than a literal, indexes, or
 prints. Before the operators were methods such a program built, and was right
-when the word's own truth happened to be the method's:
+when the word's own truth happened to be the method's.
 
-    class R:
-        def __init__(self, n): self.n = n
-        def __bool__(self): return 20 // self.n > 0
-    print(ask(R(9)))
+## Keys whose text is not compared
 
-A loop over `range` could be let through in `_only_reads`. The rest needs keys
-compared by their text in the dict lookups of both backends.
+`formal/key_text.py` compares a key by its text where the inference knows it is
+a string. It keeps the word comparison, which is right only between literals of
+one image, where it does not:
+
+* A dict handed to a library's function that declares neither parameter
+  (`def has(d, k): return k in d`), or an object's dict field looked in by a
+  method with an undeclared key.
+* A key of a kind nothing states, and a container that holds one.
+* `.get`, `.pop`, `.setdefault`, `.update` and `.remove`, `.discard`, `==`, `<=`
+  on a dict or a set are refused by name, whatever the keys are.
