@@ -6848,6 +6848,13 @@ test('infer-param-presence',
      desc="_infer_param_types reads _KNOWN_SIGS/_func_param_names by "
           "presence, never by .get() truthiness/is-not-None")
 BUCKETS['check'].append('infer-param-presence')
+test('dict-get-no-args',
+     [PY, 'test_dict_get_no_args.py'], mem='tiny',
+     desc="_infer_param_types does not count a zero-argument .get()/."
+          "setdefault() call as dict evidence (dict.get() requires an "
+          "argument, so param.get() names a struct method, not a dict); "
+          "a Box.get() program builds per file and matches CPython")
+BUCKETS['check'].append('dict-get-no-args')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
      desc='set(x) over a tuple/list value converts by runtime kind '
