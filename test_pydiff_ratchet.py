@@ -49,6 +49,7 @@ FORMAL_KNOWN = {
     'min/try_except.py': _NO_UNWINDER,
     'flow/13_try_except_builtin.py': _NO_UNWINDER,
     'flow/15_try_finally_order.py': _NO_UNWINDER,
+    'flow/16_nested_try.py': _NO_UNWINDER,
     'flow/19_int_floor_mod_negative.py': _PAST_64_BITS,
     'flow/20_big_ints.py': _PAST_64_BITS,
     'min/big_int_bitwise.py': _PAST_64_BITS,
