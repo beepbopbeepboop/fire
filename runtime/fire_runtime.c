@@ -16171,6 +16171,23 @@ int64_t mojo_word_subscript_str(int64_t w, char *key)
  * header as a MojoList header (which is what the old cast did: `t.append(5)`
  * on a tagged list crashed writing through the box). The caller's list arms
  * all take that pointer; nothing here guesses an element type. */
+int64_t mojo_ord_w(int64_t v) { return mojo_ord(mojo_word_cstr_value(v)); }
+int64_t mojo_chr_w(int64_t v) { return (int64_t)(intptr_t)mojo_chr(v); }
+int64_t mojo_float_w(int64_t v) { return mojo_box_from_double(mojo_box_double(v)); }
+int64_t mojo_bool_w(int64_t v) { return mojo_box_from_bool(mojo_truthy_word(v)); }
+int64_t mojo_repr_w(int64_t v) { return (int64_t)(intptr_t)mojo_repr_word(v); }
+int64_t mojo_list_w(int64_t v)
+{
+    MojoList *src;
+    if (mojo_is_registered_dict(v))
+        src = mojo_dict_keys((MojoDict *)(intptr_t)v);
+    else if (mojo_is_registered_set(v))
+        src = mojo_set_to_list((MojoSet *)(intptr_t)v);
+    else
+        src = mojo_iter_boxed_list(v);
+    return (int64_t)(intptr_t)mojo_list_copy(src);
+}
+
 MojoList *mojo_word_as_list(int64_t w)
 {
     int64_t u = mojo_box_word(w);
