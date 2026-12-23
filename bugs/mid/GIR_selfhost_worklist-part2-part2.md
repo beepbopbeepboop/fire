@@ -115,7 +115,9 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"),
-`CODEGEN_fnptr_spread_double_slot_crash.md`,
+a double element in a `*` spread through a lambda value (`f(*[1.5, 2.5])` crashed at run
+time; fixed 2026-12-22 by the commit "CODEGEN: a double through an untyped lambda is a box
+word", pinned by `test_codegen_fnptr_spread_double.py`; its doc was deleted with the fix),
 the method/constructor arity TypeError (ordinary constructor calls, fixed by `test_gir_call_arity_binding.py`),
 the runtime-spread `print` bug (`print(*xs)` printed the list repr instead of
 the elements; fixed 2026-12-22, `_gen_print`'s `_emit_runtime_spread`, pinned
@@ -261,9 +263,8 @@ Two pre-existing callable-value gaps the probe measured, FILED not fixed
 bound-method-value kwargs path (f = o.m; f(1, b=9)) — the keyword
 channel was missing from _lower_bound_method_call_value, now fixed via
 expansion of `*` spreads in _bound_call_args_partition; and
-`bugs/mid/CODEGEN_fnptr_spread_double_slot_crash.md` (`f(*[1.5, 2.5])` through a
-lambda value crashes at run time — master's `_lower_fnptr_spread_call`
-double-slot kind handling).
+a double element in a `*` spread through a lambda value (`f(*[1.5, 2.5])` crashed at
+run time; fixed by the commit "CODEGEN: a double through an untyped lambda is a box word").
 
 Still open, unchanged in kind: the Done-when test's self-hosted half. The
 integrator builds the binary from the landed tree

@@ -14947,6 +14947,16 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         else:
             param_ctypes.append('int64_t')
     gen.func_param_types[lifted_name] = param_ctypes
+    # Every parameter an untyped int64 word (no annotation, no usage-inferred
+    # double/str/container). A call through the value then has to box a double
+    # argument rather than pass its bits in an FP register; the call sites read
+    # this stamp via `_lam_word_params`. Explicit loop: a generator expression
+    # is not a safe construct on the self-hosted path.
+    _word_params = True
+    for _wc in param_ctypes:
+        if _as_str(_wc) != 'int64_t':
+            _word_params = False
+    node._word_params = _word_params
 
     # Generate the lifted function body and queue for emission.
     #
@@ -15597,6 +15607,28 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         arg_pairs.append(('int64_t', _dv))
 
 
+def _called_lambda_node(gen, node):
+    """The LambdaExpr a call goes to, when the callee is one: the lambda
+    written in place, or a name the enclosing body binds to one
+    (`_gld.lambda_bound_to`). None for any other callee, whose parameter
+    classes this compile does not know."""
+    if isinstance(node.func, gimple_ctypes.LambdaExpr):
+        return node.func
+    if isinstance(node.func, gimple_ctypes.IdentExpr):
+        try:
+            return _gld.lambda_bound_to(gen, _as_str(node.func.name))
+        except Exception:
+            return None
+    return None
+
+
+def _lam_word_params(lam_node) -> bool:
+    """Does this lambda take every parameter as an untyped int64 word? Stamped
+    by `_lower_LambdaExpr` as `_word_params`; such a callee receives a double
+    as a double box (see `mojo_args_box_double_slots`), not as FP bits."""
+    return lam_node is not None and bool(getattr(lam_node, '_word_params', False))
+
+
 def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.CallExpr,
                              ret_type: str = 'int64_t') -> tuple[str, str]:
     """A call through a function VALUE whose argument list has a `*x` / `**x`
@@ -15645,6 +15677,11 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     _k = gen._pack_kwargs_dict(_kw_pairs)
     for _w in _kw_spreads:
         gen._rt_void('mojo_kwargs_merge_word', [f"{_k}", f"{_w}"])
+    # A callee whose parameters are all untyped words takes each double as a
+    # double box (its arithmetic answers over boxes); the runtime rewrites the
+    # packed doubles before dispatch. Any other callee keeps the refusal below.
+    if _lam_word_params(_called_lambda_node(gen, node)):
+        gen._rt_void('mojo_args_box_double_slots', [f"{_a}", f"{_k}"])
     if gimple_ctypes.TypeLattice.is_word(ret_type):
         ret_type = gen._callable_ret_types.get(fp_raw, ret_type)
     _fn = gen._cast('int64_t', f"{fp_void}")
@@ -15708,14 +15745,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # Which of THIS callee's parameters only ever ask the value's KIND
     # (`isinstance(x, T)` / `type(x)`) — stamped by `_lower_LambdaExpr`, and
     # resolvable here for a lambda the enclosing body binds to a local.
-    _lam_node = None
-    if isinstance(node.func, gimple_ctypes.LambdaExpr):
-        _lam_node = node.func
-    elif isinstance(node.func, gimple_ctypes.IdentExpr):
-        try:
-            _lam_node = _gld.lambda_bound_to(gen, _as_str(node.func.name))
-        except Exception:
-            _lam_node = None
+    _lam_node = _called_lambda_node(gen, node)
     _kt_names = (set(getattr(_lam_node, '_kind_tested_params', ()) or ())
                  if _lam_node is not None else set())
     _kt_slots: set = set()
@@ -15745,7 +15775,12 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # the result is not itself a double (the `_d` family owns that), the
     # typed `mojo_fnptr_call_fN`/`_DN` twins carry the values as-is.
     _fnptr_family = None
+    # A callee whose every parameter is an untyped word (`_word_params`) takes
+    # a double as a double BOX, never as FP-register bits: the typed twins
+    # below would pass the bits to an integer parameter (`f(1.5, 2.5)` printed
+    # 0). The per-argument loop boxes a double, so it is the route for it.
     if (1 <= n <= 4 and not _kt_slots and not _kind_fwd
+            and not _lam_word_params(_lam_node)
             and not (getattr(node, 'kwargs', None) or [])):
         _ret_probe = ret_type
         if gimple_ctypes.TypeLattice.is_word(_ret_probe):

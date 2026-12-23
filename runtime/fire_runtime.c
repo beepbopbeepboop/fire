@@ -6417,6 +6417,39 @@ MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src)
     return dst;
 }
 
+/* A `*x` / `**x` spread through a callee whose every parameter is an untyped
+ * integer WORD (a lambda with no annotations: `_word_params` in
+ * `_lower_LambdaExpr`) cannot take a double as bits: a double in an FP
+ * register is read from an integer register that holds 0, and `mojo_dyn_call`
+ * refuses a double outright for every other plain callee. Such a callee takes
+ * a double as a double BOX word instead, the representation its own arithmetic
+ * already answers over (`mojo_mul_word`, `mojo_float_arith_select`). So each
+ * 'd' slot of the packed positional list and of the keyword dict is rewritten
+ * in place as a box word under kind 'i', and the call proceeds down the
+ * ordinary integer-word path. Only the caller that KNOWS the callee's
+ * parameter classes invokes this; `mojo_dyn_call` itself is unchanged. */
+void mojo_args_box_double_slots(MojoList *args, MojoDict *kw)
+{
+    /* Re-read the kinds row each step: writing a slot may prune the row
+     * (an all-int row is never stored), so no pointer is held across a write.
+     * A row shorter than the list leaves the rest 'i' (the int fallback). */
+    for (int64_t i = 0; args && i < args->len; i++) {
+        const char *k = mojo_list_get_kinds(args);
+        if (!k || (size_t)i >= strlen(k)) break;
+        if (k[i] == 'd')
+            mojo_list_set_int(args, i, mojo_box_from_double(mojo_list_get_double(args, i)));
+    }
+    if (kw && kw->used > 0) {
+        int64_t *order = mojo_dict_order_indices(kw);
+        for (int64_t i = 0; i < kw->used; i++) {
+            char *key = _slot_key(&kw->slots[order[i]]);
+            if (mojo_dict_slot_kind(kw, key) == 1)
+                mojo_dict_set_int(kw, key, mojo_box_from_double(mojo_dict_get_double(kw, key)));
+        }
+        free(order);
+    }
+}
+
 int64_t mojo_vararg_call_0(void *fp, void *kw) {
     return _mojo_vararg_invoke((MojoVarargFn *)fp, 0, 0, (MojoDict *)kw);
 }
