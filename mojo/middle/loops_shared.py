@@ -82,6 +82,9 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
             _pst = gen._tuple_slot_types.get(_as_str(lp))
         if _pst is not None and 0 <= idx < len(_pst):
             _pct = _as_str(_pst[idx])
+            if gimple_ctypes.TypeLattice.is_bool(_pct):
+                _bw = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{lp}", idx64])
+                return '_Bool', gen._cast('_Bool', _bw)
             if gimple_ctypes.TypeLattice.ends_in_star(_pct):
                 _pw = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{lp}", idx64])
                 _ptyped = gen._new_temp(_pct)

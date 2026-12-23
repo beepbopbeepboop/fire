@@ -15011,7 +15011,13 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         for _slt in lowered:
             if _is_star_spread(_slt[0]):
                 continue
-            _slot_ts.append(_as_str(_slt[1]))
+            # A `True`/`False` slot is lowered as a plain int; the slot's
+            # KIND still says bool, and a read back has to say so too or
+            # `t[1]` and `a, b = t` print 1 where CPython prints True.
+            if _list_literal_slot_kind(gen, _slt[0], _as_str(_slt[1])) == 'b':
+                _slot_ts.append('_Bool')
+            else:
+                _slot_ts.append(_as_str(_slt[1]))
         gen._tuple_slot_types[t] = _slot_ts
         # Stage 5c: which slots hold a callable whose lifted body returns a
         # scalar beside None (a factory `return push, pop, size`). Carried to
