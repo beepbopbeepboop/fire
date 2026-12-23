@@ -17206,6 +17206,22 @@ def _gmh_guarded_ctor(name, decl):
             + (decl + '\n#endif\n#endif'))
 
 
+def _gmh_libc_declaration(name, decl):
+    """Emit a utility-table row for a REAL libc function as a declaration only.
+
+    The weak "unavailable in compiled mode" definition (`_gmh_guarded_stub`)
+    is correct for a name the system does not implement, but wrong for libc:
+    a weak definition in the executable satisfies the executable's own
+    references at static link, so `getpid()` would be the stub (message and
+    0) instead of the libc answer. A declaration leaves the reference
+    undefined in the TU, and libc resolves it at link time. The shared guard
+    is kept, so the unknown-name path cannot add a weak definition for the
+    same name either.
+    """
+    guard = _stub_guard_name(name)
+    return f'#ifndef {guard}\n#define {guard}\n{decl}\n#endif'
+
+
 def _gmh_guarded_stub(name, decl):
     """Emit a weak 'unavailable in compiled mode' definition for a utility function.
     
@@ -32381,7 +32397,12 @@ def gen_module_impl(self, stmts: list):
         ('_Empty_copy',            'void _Empty_copy(...);'),
         ('_get_global_or_null',    'int64_t _get_global_or_null(...);'),
     ]
-    _util_stubs = [_gmh_guarded_stub(name, decl) for name, decl in _util_pairs if name not in _skip_util]
+    # A row whose name is a real libc function (`_LIBC_DECLARED`: getpid,
+    # getuid, getgid, getppid, isatty, sysconf) is emitted as a declaration
+    # only; every other row keeps the weak definition. See _gmh_libc_declaration.
+    _util_stubs = [(_gmh_libc_declaration(name, decl) if name in self._LIBC_DECLARED
+                    else _gmh_guarded_stub(name, decl))
+                   for name, decl in _util_pairs if name not in _skip_util]
     # Explicit accumulation loop, NOT the
     # `[{rt} {fn}(...); for fn, rt in sorted(...)]` comprehension that used
     # to live inline in the `parts.extend` below: the 2-tuple unpack of a
