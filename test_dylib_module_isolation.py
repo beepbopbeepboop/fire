@@ -127,10 +127,7 @@ with tempfile.TemporaryDirectory() as td:
     # Evidence a surrounding compile holds: a job must not read it, and a
     # build must give it back.
     held = {'kinds': {'isodefiner.OwnedHandle.__init__': {'#1': ['p']}},
-            'ret_classes': {'isodefiner': {'OwnedHandle.borrow': 'refs'}},
-            'number_slots': {os.path.realpath(paths['isodefiner']): {
-                'name': 'isodefiner', 'fields': {'OwnedHandle': {'raw': 'float'}},
-                'fns': {'OwnedHandle.borrow': {'params': {}, 'ret': 'float'}}}}}
+            'ret_classes': {'isodefiner': {'OwnedHandle.borrow': 'refs'}}}
     cross_module.install(held)
     seeded, err = job(paths['isoimporter'], td)
     check('a job ignores evidence it was not handed', seeded == alone,

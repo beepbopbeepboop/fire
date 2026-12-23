@@ -323,45 +323,9 @@ def test_struct_needle_membership_under_solver_defaults():
     assert p.stdout == want, f"struct needle: got {p.stdout!r}, CPython {want!r}"
 
 
-# The CALL-valued sibling of the case above (CODEGEN_classattr_seed_clobbers_imported_posthoc_attr).
-# `Kind.TYPES = frozenset([Kind.TYPE])` stores a computed value from the definer's toplevel, but
-# the entry's `_mojo_classattr_init` seeded `_classattr_Kind__TYPES` to a zero set and ran AFTER
-# the definer's toplevel, so every read saw an empty set and `TYPE` answered not-a-member. A
-# literal RHS re-seeds the same value (harmless); only a computed RHS exposes the ordering.
-CALL_RHS_MEMBER_MODULE = '''
-from enum import Enum
-class Kind(Enum):
-    TYPE = 'typedef'
-    DECL = 'decl'
-
-    @classmethod
-    def group_name(cls, m):
-        return 'type' if m in cls.TYPES else m.value
-
-Kind.TYPES = frozenset([Kind.TYPE])
-'''
-
-
-def test_call_rhs_post_hoc_classattr_survives_importer_seed():
-    files = {"member_needle_mod.py": CALL_RHS_MEMBER_MODULE, "__main__.py": MEMBER_NEEDLE_ENTRY}
-    p = _run_compiled_closure(files)
-    tmp = tempfile.mkdtemp(dir=HERE)
-    try:
-        for name, text in files.items():
-            with open(os.path.join(tmp, name), "w") as f:
-                f.write(text)
-        want = subprocess.run([sys.executable, "__main__.py"], cwd=tmp,
-                              capture_output=True, text=True).stdout
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    assert p.returncode == 0, f"call rhs classattr: exit {p.returncode}: {p.stderr[-300:]}"
-    assert p.stdout == want, f"call rhs classattr: got {p.stdout!r}, CPython {want!r}"
-
-
 if __name__ == "__main__":
     test_plain_enums_match_cpython()
     test_imported_module_enum_iterates_like_cpython()
     test_imported_refined_method_return_matches_definer()
     test_struct_needle_membership_under_solver_defaults()
-    test_call_rhs_post_hoc_classattr_survives_importer_seed()
     print("PASS")

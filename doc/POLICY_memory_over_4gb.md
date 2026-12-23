@@ -117,15 +117,6 @@ Other measured footprints (same gates):
   and an ABORT). It is a per-step-invariant problem and not a size problem, so
   raising `-M` would move the ceiling and not the curve. Registered as `module`
   because that is `PEAK_HEADROOM`'s arithmetic on 6.1 and carries a `memwhy`.
-  **Update 2026-12-21:** sequential step emission and dead-hypothesis
-  `clear` reduced the generated proofs below the per-process ceiling. Fresh
-  harness measurements under `-M 8192`: `wide_expr` peak 3379 MB / 49.1 s,
-  `wide_recv` peak 3277 MB / 46.0 s, `list_literal_index` peak 2970 MB /
-  329.4 s, all `returncode` 0, and the corpus run reports `PASS=68 FAIL=0 of
-  68` (no failing proofs; the remaining 26 are loops or uncovered forms). The
-  whole-job tree peak has not been re-measured under `memcap` since that
-  rewrite, so `formal-x86-endtoend` stays at the last suite measurement
-  (6.1 GB, `module`) until a gate log is applied with `--apply-peaks`.
 
 ## Why this is one bug and not many
 
