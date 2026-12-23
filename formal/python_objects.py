@@ -878,6 +878,12 @@ class _Program:
         return self._applied(op, a, b, onto)
 
     def _applied(self, op, a, b, onto) -> str:
+        if onto and self.raises:
+            # The text of an error says which statement it was.
+            name = _BINARY.get(op) or _NAMES_OF_BITS.get(op)
+            if name is None:
+                raise _Declined(op)
+            return _call("onto", R.SPECIAL[f"__{name}__"], a, b)
         if op in _BITS:
             return _call("bits_to" if onto else "bits", _BITS[op], a, b)
         if op not in _BINARY:
@@ -1009,7 +1015,7 @@ class _Program:
         t = self.fn.temp(_call("seq", kind, len(nodes)))
         for e in nodes:
             if _starred(e):
-                self.fn.add(_call("extend", t, self.expr(e.operand, scope)))
+                self.fn.add(_call("splice", t, self.expr(e.operand, scope)))
             else:
                 self.fn.add(_call("push", t, self.expr(e, scope)))
         return t
@@ -1537,7 +1543,7 @@ class _Program:
             raise _Declined("many parameters")
         defaults = self.operands([v for _n, v in _defaults_of(node)], scope)
         fid = self._number(node)
-        self._compile(node, inner, fid, name)
+        self._compile(node, inner, fid, _qualified(name, inner, scope))
         return _call("function", fid, _quoted(name),
                      self._block_of(defaults), self._captured(inner))
 
@@ -1590,10 +1596,8 @@ class _Program:
             known = [n for n in shape.names
                      if n not in (shape.rest, shape.others)]
             listed = _quoted("," + "".join(n + "," for n in known))
-            text.append("        " + _call(
-                "check_call", _quoted(name), "n",
-                0 if shape.others else "names",
-                -1 if shape.rest else len(shape.positional), listed))
+            takes = _call("takes", "n", 0 if shape.others else "names",
+                          -1 if shape.rest else len(shape.positional), listed)
             for n in shape.names:
                 if n == shape.rest:
                     given.append(_call("rest", "n", "args",
@@ -1608,6 +1612,20 @@ class _Program:
                 given.append(_call(
                     "argument", "f", "n", "args", "names", at, _quoted(n),
                     shape.defaults.index(n) if n in shape.defaults else -1))
+            for i, code in enumerate(given[len(cells):]):
+                text.append(f"        a{i}: Int = {code}")
+            given[len(cells):] = [f"a{i}" for i in range(len(shape.names))]
+            missing = [f"a{i} == {_const(R.UNBOUND)}"
+                       for i, n in enumerate(shape.names) if n in known]
+            text.append("        if " + " or ".join(
+                ["not " + takes, *missing]) + ":")
+            marked = [n + "=" * (n in shape.defaults) for n in known]
+            text.append("            return " + _call(
+                "bad_call", _quoted(name),
+                _quoted(" ".join(marked[:len(shape.positional)])),
+                _quoted(" ".join(marked[len(shape.positional):])),
+                (shape.rest is not None) + 2 * (shape.others is not None),
+                "n", "names"))
         else:
             given.append(_call("load", "args", 0))
         text.append(f"        return {P}def_{fid}({', '.join(given)})")
@@ -1870,7 +1888,7 @@ class _Program:
                 names = [_ident(n) for n in _caught(h)]
                 what = self.expr(names[0], scope) if isinstance(
                     h.exc_type, str) else self._display(R.TUPLE, names, scope)
-                fn.add(f"if {_call('matches', e, what)}:")
+                fn.add(f"if {_call('handles', e, what)}:")
                 ends.append(self._handler(h, e, scope))
                 fn.add("else:")
                 fn.depth += 1
@@ -2244,6 +2262,20 @@ def _caught(handler) -> list:
 
 def _ident(name):
     return F.IdentExpr(name=name)
+
+
+def _qualified(name, inner, scope) -> str:
+    """The name of a function made in `scope` as its errors say it."""
+    if inner.owner is not None:
+        name = f"{inner.owner.name}.{name}"
+    s = scope.function()
+    while s.parent is not None:
+        around = getattr(s.node, "name", "<lambda>") if not isinstance(
+            s.node, F.Comprehension) else "<genexpr>"
+        if s.owner is not None:
+            around = f"{s.owner.name}.{around}"
+        name, s = f"{around}.<locals>.{name}", s.parent.function()
+    return name
 
 
 def _alias(item) -> str:
