@@ -247,7 +247,7 @@ def P_wrong(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
     P_puts(t, head)
     P_puts(t, P_type_name(a))
     P_puts(t, middle)
-    if b != 0:
+    if b != UNBOUND:
         P_puts(t, P_type_name(b))
     P_puts(t, tail)
     return P_raise(_fire_num_word("TypeError"), P_built(t))
@@ -261,7 +261,7 @@ def P_error(name: String, why: String) -> Int:
 
 def P_index_of(w: Int) -> Int:
     if not P_is_whole(P_kind(w)):
-        return P_wrong(_fire_num_word("'"), w, _fire_num_word("' object cannot be interpreted as an integer"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), w, _fire_num_word("' object cannot be interpreted as an integer"), UNBOUND, _fire_num_word(""))
     return P_num(w)
 
 def P_seq(kind: Int, cap: Int) -> Int:
@@ -354,7 +354,7 @@ def P_iter(v: Int) -> Int:
         return P_iterator(1, P_text(v), 0, 0, 0)
     if k == 13:
         return P_iterator(2, P_get(v, 1), P_range_len(v), P_get(v, 3), 0)
-    return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not iterable"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not iterable"), UNBOUND, _fire_num_word(""))
 
 def P_next(it: Int) -> Int:
     which: Int = P_get(it, 1)
@@ -395,7 +395,7 @@ def P_reversed(v: Int) -> Int:
         v = P_seq_of(5, v)
         k = 5
     if k != 5 and k != 6:
-        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not reversible"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not reversible"), UNBOUND, _fire_num_word(""))
     return P_iterator(4, v, P_get(v, 1) - 1, 0, 0)
 
 def P_iters(vs: Int) -> Int:
@@ -486,7 +486,7 @@ def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
 
 def P_next_value(it: Int, fallback: Int) -> Int:
     if P_kind(it) != 14:
-        return P_wrong(_fire_num_word("'"), it, _fire_num_word("' object is not an iterator"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), it, _fire_num_word("' object is not an iterator"), UNBOUND, _fire_num_word(""))
     e: Int = P_next(it)
     if e != STOP:
         return e
@@ -533,7 +533,7 @@ def P_len(v: Int) -> Int:
         return P_int(P_get(v, 1))
     if k == 13:
         return P_int(P_range_len(v))
-    return P_wrong(_fire_num_word("object of type '"), v, _fire_num_word("' has no len()"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("object of type '"), v, _fire_num_word("' has no len()"), UNBOUND, _fire_num_word(""))
 
 def P_truth(v: Int) -> Bool:
     k: Int = P_kind(v)
@@ -592,7 +592,7 @@ def P_add(a: Int, b: Int) -> Int:
         P_extend_by(out, a, P_get(a, 1))
         return P_extend_by(out, b, P_get(b, 1))
     if j == 4:
-        return P_wrong(_fire_num_word("can only concatenate str (not \""), b, _fire_num_word("\") to str"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("can only concatenate str (not \""), b, _fire_num_word("\") to str"), UNBOUND, _fire_num_word(""))
     return P_no_operator(_fire_num_word("+"), a, b)
 
 def P_add_to(a: Int, b: Int) -> Int:
@@ -772,7 +772,7 @@ def P_neg(a: Int) -> Int:
         return P_int(0 - P_num(a))
     if k == 3:
         return P_float(-_fire_float_word(a))
-    return P_wrong(_fire_num_word("bad operand type for unary -: '"), a, _fire_num_word("'"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("bad operand type for unary -: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_pos(a: Int) -> Int:
     k: Int = P_kind(a)
@@ -780,12 +780,12 @@ def P_pos(a: Int) -> Int:
         return P_int(P_num(a))
     if k == 3:
         return a
-    return P_wrong(_fire_num_word("bad operand type for unary +: '"), a, _fire_num_word("'"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("bad operand type for unary +: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_invert(a: Int) -> Int:
     if P_is_whole(P_kind(a)):
         return P_int(-1 - P_num(a))
-    return P_wrong(_fire_num_word("bad operand type for unary ~: '"), a, _fire_num_word("'"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("bad operand type for unary ~: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_abs(a: Int) -> Int:
     k: Int = P_kind(a)
@@ -798,7 +798,7 @@ def P_abs(a: Int) -> Int:
         if a < 0:
             return P_float(-_fire_float_word(a))
         return a
-    return P_wrong(_fire_num_word("bad operand type for abs(): '"), a, _fire_num_word("'"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("bad operand type for abs(): '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
 
 def P_equal(a: Int, b: Int) -> Bool:
     j: Int = P_kind(a)
@@ -908,14 +908,14 @@ def P_in(e: Int, v: Int) -> Bool:
     k: Int = P_kind(v)
     if k == 4:
         if P_kind(e) != 4:
-            P_wrong(_fire_num_word("'in <string>' requires string as left operand, not "), e, _fire_num_word(""), 0, _fire_num_word(""))
+            P_wrong(_fire_num_word("'in <string>' requires string as left operand, not "), e, _fire_num_word(""), UNBOUND, _fire_num_word(""))
         return external_call["strstr", Int](P_text(v), P_text(e)) != 0
     if k == 13 and P_is_whole(P_kind(e)):
         n: Int = P_num(e) - P_get(v, 1)
         step: Int = P_get(v, 3)
         return n % step == 0 and n // step >= 0 and n // step < P_range_len(v)
     if k != 5 and k != 6 and k != 13 and k != 14:
-        P_wrong(_fire_num_word("argument of type '"), v, _fire_num_word("' is not iterable"), 0, _fire_num_word(""))
+        P_wrong(_fire_num_word("argument of type '"), v, _fire_num_word("' is not iterable"), UNBOUND, _fire_num_word(""))
     it: Int = P_iter(v)
     x: Int = P_next(it)
     while x != STOP:
@@ -926,7 +926,7 @@ def P_in(e: Int, v: Int) -> Bool:
 
 def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
     if not P_is_whole(P_kind(at)):
-        return P_wrong(P_cat(P_type_name(v), _fire_num_word(" indices must be integers or slices, not ")), at, _fire_num_word(""), 0, _fire_num_word(""))
+        return P_wrong(P_cat(P_type_name(v), _fire_num_word(" indices must be integers or slices, not ")), at, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     i: Int = P_num(at)
     if i < 0:
         i = i + n
@@ -945,17 +945,17 @@ def P_at(v: Int, at: Int) -> Int:
     if k == 13:
         i = P_place(v, at, P_range_len(v), _fire_num_word(" object index out of range"))
         return P_int(P_get(v, 1) + i * P_get(v, 3))
-    return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
 
 def P_set_at(v: Int, at: Int, e: Int) -> Int:
     if P_kind(v) != 5:
-        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
     P_store(P_get(v, 3), P_place(v, at, P_get(v, 1), _fire_num_word(" assignment index out of range")), e)
     return NONE
 
 def P_delete_at(v: Int, at: Int) -> Int:
     if P_kind(v) != 5:
-        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object doesn't support item deletion"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object doesn't support item deletion"), UNBOUND, _fire_num_word(""))
     P_take(v, P_place(v, at, P_get(v, 1), _fire_num_word(" assignment index out of range")))
     return NONE
 
@@ -995,7 +995,7 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
     elif k == 13:
         n = P_range_len(v)
     else:
-        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
     step: Int = 1
     if by != NONE:
         step = P_index_of(by)
@@ -1030,7 +1030,7 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
 
 def P_replace_slice(v: Int, start: Int, stop: Int, new: Int) -> Int:
     if P_kind(v) != 5:
-        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
     n: Int = P_get(v, 1)
     given: Int = P_seq_of(5, new)
     i: Int = P_bound_of(start, n, 1, 0)
@@ -1255,7 +1255,7 @@ def P_name_of(v: Int) -> Int:
         return P_get(v, 2)
     if k == 10:
         return P_get(P_get(v, 1), 2)
-    P_wrong(_fire_num_word("'"), v, _fire_num_word("' object has no attribute '__name__'"), 0, _fire_num_word(""))
+    P_wrong(_fire_num_word("'"), v, _fire_num_word("' object has no attribute '__name__'"), UNBOUND, _fire_num_word(""))
     return 0
 
 def P_plain(v: Int) -> Int:
@@ -1274,7 +1274,7 @@ def P_repr(v: Int) -> Int:
 
 def P_text_result(w: Int, name: Int) -> Int:
     if P_kind(w) != 4:
-        P_wrong(P_cat(name, _fire_num_word(" returned non-string (type ")), w, _fire_num_word(")"), 0, _fire_num_word(""))
+        P_wrong(P_cat(name, _fire_num_word(" returned non-string (type ")), w, _fire_num_word(")"), UNBOUND, _fire_num_word(""))
     return P_text(w)
 
 def P_type(v: Int) -> Int:
@@ -1458,7 +1458,7 @@ def P_set_attribute(o: Int, slot: Int, v: Int) -> Int:
     if k == 8:
         P_set(o, slot, v)
         return NONE
-    return P_wrong(_fire_num_word("'"), o, _fire_num_word("' object has no such attribute to set"), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("'"), o, _fire_num_word("' object has no such attribute to set"), UNBOUND, _fire_num_word(""))
 
 def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
     k: Int = P_kind(o)
@@ -1549,7 +1549,7 @@ def P_call(f: Int, n: Int, args: Int, names: Int) -> Int:
     if k == 12:
         return P_enter_type(P_get(f, 1), n, args, names)
     if k != 8 and k != 10:
-        return P_wrong(_fire_num_word("'"), f, _fire_num_word("' object is not callable"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("'"), f, _fire_num_word("' object is not callable"), UNBOUND, _fire_num_word(""))
     m: Int = n
     if names != 0:
         m = n + P_load(names, 0)
@@ -1622,7 +1622,7 @@ def P_count_wrong(name: String) -> Int:
     return P_call_error(_fire_num_word(name), "() was given arguments it does not take", _fire_num_word(""))
 
 def P_no_method(o: Int, name: String) -> Int:
-    return P_wrong(_fire_num_word("'"), o, P_cat(_fire_num_word("' object has no attribute '"), P_cat(_fire_num_word(name), _fire_num_word("'"))), 0, _fire_num_word(""))
+    return P_wrong(_fire_num_word("'"), o, P_cat(_fire_num_word("' object has no attribute '"), P_cat(_fire_num_word(name), _fire_num_word("'"))), UNBOUND, _fire_num_word(""))
 
 def P_call_with(f: Int, args: Int) -> Int:
     return P_call(f, P_get(args, 1), P_get(args, 3), 0)
@@ -1849,7 +1849,7 @@ def P_to_int(w: Int) -> Int:
     if k == 4:
         return P_parse_int(w, 10)
     if k != 3:
-        return P_wrong(_fire_num_word("int() argument must be a string, a bytes-like object or a real number, not '"), w, _fire_num_word("'"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("int() argument must be a string, a bytes-like object or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     x: Float64 = _fire_float_word(w)
     if x != x:
         P_error("ValueError", "cannot convert float NaN to integer")
@@ -1881,7 +1881,7 @@ def P_to_float(w: Int) -> Int:
     if P_is_number(k):
         return P_float(P_double(w))
     if k != 4:
-        return P_wrong(_fire_num_word("float() argument must be a string or a real number, not '"), w, _fire_num_word("'"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("float() argument must be a string or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     s: Int = P_trimmed(P_text(w))
     i: Int = 0
     if P_byte(s, 0) == 45 or P_byte(s, 0) == 43:
@@ -1917,7 +1917,7 @@ def P_round(w: Int) -> Int:
     if P_is_whole(k):
         return P_int(P_num(w))
     if k != 3:
-        return P_wrong(_fire_num_word("type "), w, _fire_num_word(" doesn't define __round__ method"), 0, _fire_num_word(""))
+        return P_wrong(_fire_num_word("type "), w, _fire_num_word(" doesn't define __round__ method"), UNBOUND, _fire_num_word(""))
     x: Float64 = _fire_float_word(w)
     if x != x:
         P_error("ValueError", "cannot convert float NaN to integer")
@@ -2224,7 +2224,7 @@ def P_formatted(w: Int, s: Int) -> Int:
     if P_byte(s, 0) == 0:
         return P_plain(w)
     if k == 0 or k > 4:
-        P_wrong(_fire_num_word("unsupported format string passed to "), w, _fire_num_word(".__format__"), 0, _fire_num_word(""))
+        P_wrong(_fire_num_word("unsupported format string passed to "), w, _fire_num_word(".__format__"), UNBOUND, _fire_num_word(""))
     fill: Int = 32
     align: Int = 0
     at: Int = 0
@@ -2466,10 +2466,10 @@ def P_converted(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int, 
     if not whole and low != 102 and low != 101 and low != 103:
         P_error("ValueError", "unsupported format character")
     if not P_is_number(k):
-        P_wrong(_fire_num_word("% format: a real number is required, not "), w, _fire_num_word(""), 0, _fire_num_word(""))
+        P_wrong(_fire_num_word("% format: a real number is required, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     if whole and k == 3:
         if c != 100:
-            P_wrong(_fire_num_word("% format: an integer is required, not "), w, _fire_num_word(""), 0, _fire_num_word(""))
+            P_wrong(_fire_num_word("% format: an integer is required, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
         w = P_to_int(w)
     if whole and places >= 0:
         P_die("a precision with an integer % conversion is not lowered on this path")
@@ -2483,7 +2483,7 @@ def P_converted(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int, 
 _TEXT = r'''
 def P_need_text(w: Int) -> Int:
     if P_kind(w) != 4:
-        P_wrong(_fire_num_word("a str is needed, not "), w, _fire_num_word(""), 0, _fire_num_word(""))
+        P_wrong(_fire_num_word("a str is needed, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     return P_text(w)
 
 def P_is_lower(c: Int) -> Bool:
@@ -2799,7 +2799,7 @@ def P_str_join(w: Int, v: Int) -> Int:
     i: Int = 0
     while i < P_get(vs, 1):
         if P_kind(P_item(vs, i)) != 4:
-            P_wrong(P_cat(P_cat(_fire_num_word("sequence item "), P_int_text(i)), _fire_num_word(": expected str instance, ")), P_item(vs, i), _fire_num_word(" found"), 0, _fire_num_word(""))
+            P_wrong(P_cat(P_cat(_fire_num_word("sequence item "), P_int_text(i)), _fire_num_word(": expected str instance, ")), P_item(vs, i), _fire_num_word(" found"), UNBOUND, _fire_num_word(""))
         if i > 0:
             P_puts(b, P_text(w))
         P_puts(b, P_text(P_item(vs, i)))
