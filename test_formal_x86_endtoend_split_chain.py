@@ -57,7 +57,7 @@ class TestSplitChain(unittest.TestCase):
         # Hoist forced ON in both texts, so the step lines plain and split
         # cite are the same shortened steps and check 1 compares like with
         # like.  `ifonly` is not in `SIMP_HOIST`, so its DEFAULT text is the
-        # unhoisted one -- asserted in test_sequential_default_and_hoist_is_gated.
+        # unhoisted one -- asserted in test_hoist_default_is_stem_gated.
         cls.plain = E.emit_terminates(EXAMPLE, chain_block=None,
                                       simp_hoist=True)
         cls.split = E.emit_terminates(EXAMPLE, chain_block=BLOCK,
@@ -68,33 +68,20 @@ class TestSplitChain(unittest.TestCase):
                                            simp_hoist=True),
                          self.plain)
 
-    def test_sequential_default_and_hoist_is_gated(self):
-        # The sequential emission is the default; `simp_hoist=False` asks for
-        # it explicitly.  The legacy hoisted emission is still reachable with
-        # `simp_hoist=True` (used by this file's Decision A checks) and stays
-        # stem-gated when a split leaves the sequential path.
+    def test_hoist_default_is_stem_gated(self):
+        # Off unless the stem is gated in: `ifonly`'s default text is the
+        # unhoisted text, byte for byte, and `wide_expr`'s default text is
+        # the hoisted one (text only -- no Lean run on `wide_expr` here).
         self.assertEqual(E.emit_terminates(EXAMPLE),
                          E.emit_terminates(EXAMPLE, simp_hoist=False))
         self.assertNotEqual(E.emit_terminates(EXAMPLE), self.plain)
-        wide_path = os.path.join(HERE, "formal", "examples", "wide_expr.mojo")
-        wide = E.emit_terminates(wide_path)
-        self.assertIn("simp +decide only", wide)
-        self.assertNotIn("have hsimp", wide)
-        wide_hoist = E.emit_terminates(wide_path, simp_hoist=True)
-        self.assertNotEqual(wide, wide_hoist)
+        wide = E.emit_terminates(os.path.join(HERE, "formal", "examples",
+                                               "wide_expr.mojo"))
+        self.assertEqual(wide, E.emit_terminates(
+            os.path.join(HERE, "formal", "examples", "wide_expr.mojo"),
+            simp_hoist=True))
         # One bundle per path: `wide_expr` has 11 leaves.
-        self.assertEqual(len(re.findall(r"have hsimp\d+ :=", wide_hoist)), 11)
-        # With an explicit non-sequential split, `wide_expr` still defaults to
-        # the hoisted bundle and `ifonly` does not (`SIMP_HOIST`).
-        self.assertEqual(
-            E.emit_terminates(wide_path, chain_block=16),
-            E.emit_terminates(wide_path, chain_block=16, simp_hoist=True))
-        self.assertNotEqual(
-            E.emit_terminates(EXAMPLE, chain_block=2),
-            E.emit_terminates(EXAMPLE, chain_block=2, simp_hoist=True))
-        self.assertEqual(
-            E.emit_terminates(EXAMPLE, chain_block=2),
-            E.emit_terminates(EXAMPLE, chain_block=2, simp_hoist=False))
+        self.assertEqual(len(re.findall(r"have hsimp\d+ :=", wide)), 11)
 
     def test_hoist_emits_one_bundle_per_path_and_shortens_every_step(self):
         bundles = re.findall(r"have (hsimp\d+) := And\.intro ([^\n]*)",

@@ -66,7 +66,7 @@ from mojo.middle.funcs_shared import (
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
     _home_signature_ctypes, _param_ctype, _solver_param_adoption, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
     _parser_node_class_names, _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
-    _struct_is_local, _struct_method_overload_ids, _struct_method_qualifier
+    _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
 from mojo.middle.stmts_shared import _note_dict_rebind
@@ -5813,15 +5813,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         lines.append(f"#if USE_PYTHON")
         lines.append(f"  Py_Initialize ();")
         lines.append(f"#endif")
-        # Seed the class-attribute defaults BEFORE any sub-module toplevel runs.
-        # A sub-module's toplevel can store a computed class attribute
-        # (`Kind.TYPES = frozenset([Kind.TYPE])`); the seed for that global is
-        # a zero container, and running it after the store clobbers the stored
-        # value (CODEGEN_classattr_seed_clobbers_imported_posthoc_attr). The
-        # root's `_toplevel` also calls it, but `_mojo_classattr_init` is
-        # one-shot, so that later call is a no-op here.
-        if gen.emit_struct_defs:
-            lines.append(f"  _mojo_classattr_init ();")
         # Call sub-module toplevels first, then root's own _toplevel (if present)
         for sub_fn in gen._sub_toplevels:
             lines.append(f"  {sub_fn} ();")
@@ -6124,13 +6115,6 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     _imp_path0, _imp_src0, _imp_mod0 = gen._parsed_import(module)
     if _imp_src0 and gimple_ctypes.source_declares(_imp_src0, ['struct'], nm, '['):
         return False
-    _py_home = (_imp_path0 or '').endswith('.py')
-    if _py_home and getattr(sdef, 'bases', None):
-        # A subclass of a class of the same file: its definer copies the base's methods into
-        # it (`helper_Sub_get`, `helper_Sub___init__`) and calls those. Without the same merge
-        # here `Sub(1.5)` ran no `__init__` at all.
-        gimple_codegen._merge_struct_inheritance(
-            [_hs for _hs in (_imp_mod0 or []) if isinstance(_hs, gimple_ctypes.StructDef)])
     # Fixed-size-array fields (`var x: [ElemType; N]`, BUG-2026-008's own
     # shape) need the SAME "ElemCtype[N]" marker string the own-module
     # struct-field-registration path produces (see gen_module's
@@ -6172,23 +6156,6 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # is stated that way the layout is complete here; otherwise it stays as it was, no
         # fields, and the class's layout is the definer's alone (see `py_class_init_fields`).
         _decl_fields = py_class_init_fields(sdef) or []
-    if _py_home and ast_rewriter._struct_is_dataclass(sdef):
-        gen._imported_dataclass_defs[local] = sdef
-        for _dd in dataclass_defaults(sdef):
-            if _dd[1] == 'class':
-                # Its definer's allocator copies the value from the class attribute.
-                gen._opaque_imported_classes.add(local)
-        # `y: float = 2.5` in the class body is a field of the definer's struct as well.
-        _decl_fields = []
-        for _f0 in sdef.fields:
-            if isinstance(_f0, gimple_ctypes.VarDecl):
-                _decl_fields.append(_f0)
-            elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann
-                    and isinstance(_f0.target, gimple_ctypes.IdentExpr)):
-                _decl_fields.append(VarDecl(name=_as_str(_f0.target.name), type_ann=_f0.type_ann,
-                                            value=_f0.value))
-    if _py_home and not py_layout_is_stated(sdef, [_as_str(_df.name) for _df in _decl_fields]):
-        gen._opaque_imported_classes.add(local)
     for f in _decl_fields:
         # NOT `isinstance(f.type_ann, str)`: VarDecl.type_ann is hardcoded
         # ambiguous `int64_t` in struct_field_types (struct_boxed_fields
@@ -6248,8 +6215,6 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
                 and not gimple_ctypes.type_map_has(_fann)):
             gen._materialize_imported_struct(module, _fann, _fann)
         fields[f.name] = gen._imported_field_ctype(f.type_ann)
-        if gimple_ctypes.is_boxed_number_ann(f.type_ann):
-            fields[f.name] = 'int64_t'      # the tagged word, as in the definer's layout
     # Carry the struct's real methods along so the signature-registration
     # pass (all_structs_for_methods) resolves their return/param C types
     # and mangled names exactly as it would for an in-file struct (see
@@ -6573,10 +6538,6 @@ def _register_imported_structs(gen, stmts: list) -> None:
         return None
 
     _locally_constructed: dict = {}
-    # The classes of a Python module this file constructs or derives from. Their layout and
-    # methods are needed whatever is done with them: `Box(1.5)` with only `b.w` read after it
-    # lowered to its bare argument, and a subclass's `__init__` is the imported one.
-    _py_classes: set = set()
     for _node in gimple_exprtypes._walk_ast(stmts):
         _ctor_name = None
         _target_name = None
@@ -6588,7 +6549,6 @@ def _register_imported_structs(gen, stmts: list) -> None:
                 and _as_str(_node.func.name)[:1].isupper()
                 and (gen._parsed_import(_imported_name_to_module[_as_str(_node.func.name)])[0] or '').endswith('.py')):
             _locally_constructed.setdefault(_as_str(_node.func.name), set())
-            _py_classes.add(_as_str(_node.func.name))
         if isinstance(_node, gimple_ctypes.AssignStmt) and isinstance(_node.target, gimple_ctypes.IdentExpr):
             _target_name = _node.target.name
             _val = _node.value
@@ -6626,14 +6586,6 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _used_as_element = False
             if local in src and 'LinkedList' in src and re.search(r'\b' + re.escape(local) + r'\b', src):
                 _used_as_element = True
-            if local in _py_classes and not gen.link_imports:
-                # (A link-mode unit already holds every class of the closure, under the name the
-                # collision pass gave it: a second, bare `K` would replace another module's.)
-                try:
-                    gen._materialize_imported_struct(st.module, nm, local)
-                except Exception:
-                    pass
-                continue
             if local not in param_type_names and nm not in _locally_constructed and not _used_as_element:
                 continue
             sdef = gen._find_imported_struct(st.module, nm)
@@ -7085,7 +7037,7 @@ def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: st
     lookup still keyed by the historical bare mangled string keeps
     resolving — no call site needs a simultaneous flag-day rename."""
     qualifier = gen._struct_method_qualifier(struct_name)
-    if qualifier and not _struct_is_local(gen, struct_name):
+    if qualifier and struct_name not in getattr(gen, '_local_struct_names', ()):
         # A QUALIFIED symbol means the struct belongs to another module, so
         # this section needs a prototype for it (see
         # `_ensure_struct_typedef_for_home`).

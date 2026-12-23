@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
-from fire_compiler import split_top_level_commas, _ann_absent, is_fstring_literal, _float_c_literal
+from fire_compiler import split_top_level_commas, _ann_absent
 import ast_rewriter
 import regex_compile
 import mlir
@@ -19,7 +19,6 @@ from mojo.middle.types import _body_builds_struct_tuple  # noqa: F401
 from mojo.middle.exprtypes import *  # noqa: F401,F403
 from mojo.middle.solvers import *  # noqa: F401,F403
 import mojo.middle.coro as _coro
-import mojo.middle.cross_module as _cross_module
 # NO module-level `import gimple_codegen` here, and that is the layering rule
 # rather than an omission: the edge middle-tier -> `gimple_codegen` (which
 # imports the whole `mojo/backend_gimple/*` tier at its own top level,
@@ -1812,17 +1811,6 @@ def register_imported_symbol(gen, name: str, info: dict,
                 gen, _fn_node, _sk)
         except Exception:
             _int_tested = set()
-        # A parameter that holds ints and floats receives a float as its box, as in the
-        # definer's own calls; an int stays the plain word, so it is not a kind test's.
-        _numbers: set = number_params(_fn_node)
-        if _numbers:
-            gen._number_words = True
-            _nbt = getattr(gen, '_param_box_names', None)
-            _nbd = getattr(gen, '_param_box_defaults', None)
-            if _nbt is not None and _nbd is not None:
-                _as_dict(_nbt).setdefault(_sk, set()).update(_numbers)
-                _as_dict(_nbd).setdefault(_sk, {}).update(
-                    _ginf.param_tagged_defaults(_fn_node, _numbers))
         if _int_tested:
             for _tbl_name in ('_param_box_names', '_param_kind_names'):
                 _tbl = getattr(gen, _tbl_name, None)
@@ -1984,320 +1972,7 @@ def py_class_init_fields(sdef) -> list | None:
                     and _st.target.obj.name == 'self' \
                     and _as_str(_st.target.member) not in _anns:
                 return None
-            # `self.a, self.b = ...` states no type: the layout is the definer's alone.
-            _untyped = None
-            if isinstance(_st, MultiAssignStmt):
-                _untyped = _st.targets
-            elif isinstance(_st, AssignStmt) and isinstance(_st.target, TupleExpr):
-                _untyped = _st.target
-            if _untyped is not None:
-                for _tg in gimple_exprtypes._walk_ast(_untyped):
-                    if isinstance(_tg, MemberExpr) and isinstance(_tg.obj, IdentExpr) \
-                            and _tg.obj.name == 'self' and _as_str(_tg.member) not in _anns:
-                        return None
     return [VarDecl(name=_n, type_ann=_anns[_n], value=None) for _n in _order]
-
-
-def py_layout_is_stated(sdef, names: list) -> bool:
-    """Does `names`, the fields an importer read off the class `sdef`, name every attribute
-    its methods store on `self`? If not, the definer's struct is larger than the importer's
-    typedef, and only the definer can allocate one."""
-    if getattr(sdef, 'bases', None):
-        return False
-    for _m in sdef.methods:
-        for _st in gimple_exprtypes._walk_ast(_m.body):
-            _tgts: list = []
-            if isinstance(_st, (AssignStmt, AugAssignStmt)):
-                _tgts = gimple_exprtypes._walk_ast(_st.target)
-            elif isinstance(_st, MultiAssignStmt):
-                _tgts = gimple_exprtypes._walk_ast(_st.targets)
-            for _tg in _tgts:
-                if isinstance(_tg, MemberExpr) and isinstance(_tg.obj, IdentExpr) \
-                        and _tg.obj.name == 'self' and _as_str(_tg.member) not in names:
-                    return False
-    return True
-
-
-def dataclass_defaults(sdef) -> list:
-    """`[(field, kind, value, plain)]` for the fields of the `@dataclass` `sdef` (merged with its
-    bases, an override last) that state a default. The kinds:
-
-      * 'value': an expression of constants, the same whenever it is evaluated;
-      * 'list' / 'dict' / 'set': `field(default_factory=...)`, a new container each time;
-      * 'make': any other `default_factory`; the value is the name of the method that stores
-        what it returns (`ast_rewriter.add_factory_methods`);
-      * 'class': anything else. It was evaluated once, by the class statement, and only the
-        class attribute of the defining unit holds the result.
-
-    `plain` is False when the value was written `field(default=value)`: the class attribute
-    was then declared from the `field` call and holds nothing."""
-    rows: list = []
-    names: list = []
-    if not ast_rewriter._struct_is_dataclass(sdef):
-        return rows
-    for _f in (sdef.fields or []):
-        if isinstance(_f, AssignStmt) and isinstance(_f.target, IdentExpr):
-            _name = _as_str(_f.target.name)
-        elif isinstance(_f, VarDecl):
-            _name = _as_str(_f.name)
-        else:
-            continue
-        _ann = _as_str(_f.type_ann) if _f.type_ann else ''
-        if not _ann or 'ClassVar' in _ann or 'InitVar' in _ann:
-            continue
-        _kind = ''
-        _value = _f.value
-        _res = ast_rewriter._field_call_default(_value)
-        if _res is not None:
-            _kind = _as_str(_res[0])
-            _value = ast_rewriter.factory_method_name(_name) if _kind == 'make' else _res[1]
-        elif _value is None and isinstance(_f, AssignStmt):
-            # A desugared `default_factory` (`ast_rewriter.desugar_field_defaults`).
-            for _c in ('list', 'dict', 'set'):
-                if _ann.lower().startswith(_c):
-                    _kind = _c
-        if _kind == '' or _kind == 'value':
-            if _value is None:
-                _kind = ''
-            else:
-                _kind = 'value' if _is_constant_expr(_value) else 'class'
-        if _name in names:
-            rows[names.index(_name)] = (_name, _kind, _value, _res is None)
-        else:
-            names.append(_name)
-            rows.append((_name, _kind, _value, _res is None))
-    return [_r for _r in rows if _r[1] != '']
-
-
-def class_method_def(gen, struct_name: str, method: str):
-    """The FunctionDef of `method` in the class this unit knows as `struct_name`, or in the
-    nearest base that has one, or None."""
-    seen: list = []
-    todo: list = [struct_name]
-    while todo:
-        name: str = _as_str(todo.pop(0))
-        if name in seen:
-            continue
-        seen.append(name)
-        if name in gen._imported_dataclass_defs:
-            sdef = gen._imported_dataclass_defs[name]
-        else:
-            sdef = (gen._struct_name_owner or {}).get(name)
-        if sdef is not None:
-            for m in sdef.methods:
-                if _as_str(m.name) == method:
-                    return m
-        if name in gen._struct_bases:
-            for b in gen._struct_bases[name]:
-                todo.append(_as_str(b))
-    return None
-
-
-def in_library_dylib(path) -> bool:
-    """Does the Python file at `path` ship in a library dylib, as an object of its own?
-    Such a module keeps the code it has always had: no method that
-    `ast_rewriter.add_factory_methods` writes, and no `__post_init__` call."""
-    if not path or not _as_str(path).endswith('.py'):
-        return False
-    import build_stdlib_dylib
-    return build_stdlib_dylib._is_library_member(_as_str(path))
-
-
-def has_post_init(gen, struct_name: str) -> bool:
-    """Has the dataclass `struct_name` a `__post_init__(self)`? One that takes `InitVar`s is
-    not modelled."""
-    m = class_method_def(gen, struct_name, '__post_init__')
-    if m is None or in_library_dylib(gen._current_filename):
-        return False
-    fn: FunctionDef = _as_funcdef_node(m)
-    return len(fn.params) == 1
-
-
-def returns_number(fn) -> bool:
-    """Is `fn` declared to return an int at one time and a float at another? A generator's
-    result is its handle, whatever the annotation says."""
-    f: FunctionDef = _as_funcdef_node(fn)
-    return (gimple_ctypes.is_number_union(f.return_type) and not f.is_generator
-            and not f.is_async)
-
-
-def number_params(fn) -> set:
-    """The parameters of `fn` that take an int in one call and a float in another."""
-    out: set = set()
-    if fn.is_generator or fn.is_async:
-        return out
-    for p in fn.params or []:
-        if len(p) > 1 and gimple_ctypes.is_number_union(p[1]):
-            out.add(_as_str(p[0]))
-    return out
-
-
-def number_field(gen, struct_name: str, field: str) -> bool:
-    """Does `struct_name.field` hold an int, or None, at one time and a float at another?
-
-    Decided by the class source (`self.<field>: int | float = ...`, written there by
-    `cross_module.type_module` or by the programmer) and, for a field no method of the class
-    stores, by the number slots themselves; so the definer, an importer and a subclass
-    answer the same. A field declared in the class body (a dataclass's) is one by its
-    declaration (`x: float | None`)."""
-    if gen._closure_number_slots and _cross_module.field_slot_kind(
-            gen._closure_number_slots, gen._struct_bases, struct_name, field) == 'num':
-        return True
-    seen: list = []
-    todo: list = [struct_name]
-    while todo:
-        name: str = _as_str(todo.pop())
-        if name in seen:
-            continue
-        seen.append(name)
-        if (name + '\x1f' + field) in _number_fields_of(gen, name):
-            gen._number_words = True
-            return True
-        if name in gen._struct_bases:
-            for b in gen._struct_bases[name]:
-                todo.append(_as_str(b))
-    return False
-
-
-def number_member_everywhere(gen, member: str) -> bool:
-    """Is `member` a field that holds ints and floats in every class that has one of that
-    name? Then a read of it from a value of unknown class is a tagged word."""
-    if not gen._number_words:
-        return False
-    found = False
-    for sn in gen.struct_field_types:
-        if member in gen.struct_field_types[sn]:
-            if not number_field(gen, _as_str(sn), member):
-                return False
-            found = True
-    return found or _cross_module.number_member(gen._closure_number_slots, member)
-
-
-def _class_field_name(d) -> str:
-    """The name a class-body declaration (`x: T` or `x: T = v`) declares, or ''."""
-    if isinstance(d, VarDecl):
-        return _as_str(d.name)
-    if isinstance(d, AssignStmt) and isinstance(d.target, IdentExpr):
-        return _as_str(d.target.name)
-    return ''
-
-
-def _number_fields_of(gen, name: str) -> dict:
-    """{class SEP field: 1} of the number fields the body of class `name` declares, for every
-    class asked about so far."""
-    cache: dict = gen._number_field_cache
-    if name in cache:
-        return cache
-    if name in gen._imported_dataclass_defs:
-        sdef = gen._imported_dataclass_defs[name]
-    else:
-        sdef = (gen._struct_name_owner or {}).get(name)
-    if sdef is None:
-        return cache            # not registered yet: ask again
-    cache[name] = 1
-    for d in sdef.fields:
-        if isinstance(d, (VarDecl, AssignStmt)) and gimple_ctypes.is_boxed_number_ann(d.type_ann):
-            cache[name + '\x1f' + _class_field_name(d)] = 1
-    for m in sdef.methods:
-        fn: FunctionDef = _as_funcdef_node(m)
-        for n in gimple_exprtypes._walk_ast(fn.body):
-            if (isinstance(n, AssignStmt) and isinstance(n.target, MemberExpr)
-                    and isinstance(n.target.obj, IdentExpr) and _as_str(n.target.obj.name) == 'self'
-                    and gimple_ctypes.is_number_union(n.type_ann)):
-                cache[name + '\x1f' + _as_str(n.target.member)] = 1
-    return cache
-
-
-def dataclass_def(gen, struct_name: str):
-    """The StructDef of the `@dataclass` this unit knows as `struct_name`, or None."""
-    if struct_name in gen._imported_dataclass_defs:
-        return gen._imported_dataclass_defs[struct_name]
-    _sd = (gen._struct_name_owner or {}).get(struct_name)
-    if _sd is not None and ast_rewriter._struct_is_dataclass(_sd):
-        return _sd
-    return None
-
-
-def dataclass_none_kind(gen, struct_name: str, field: str) -> str:
-    """How the dataclass field `field` with the default `None` holds it, from the class source
-    alone, so that every unit that reads the field answers the same:
-
-      * 'box': the slot is a word that can also be a number (`int | None`, `object`): `None`
-        is the shared box, or it would be the integer 0;
-      * 'null': the slot holds a reference, and `None` is 0;
-      * '': no such default, or a slot (`double`) that has no None."""
-    sdef = dataclass_def(gen, struct_name)
-    if sdef is None:
-        return ''
-    for _r in dataclass_defaults(sdef):
-        if _r[0] != field:
-            continue
-        if not (_r[1] == 'value' and _is_none_value(_r[2])):
-            return ''
-        _ct = _as_str(gen.struct_field_types.get(struct_name, {}).get(field) or '')
-        if gimple_ctypes.TypeLattice.ends_in_star(_ct):
-            return 'null'
-        if not gimple_ctypes.TypeLattice.is_word(_ct):
-            return ''
-        for _f in sdef.fields:
-            if isinstance(_f, AssignStmt) and isinstance(_f.target, IdentExpr) \
-                    and _as_str(_f.target.name) == field:
-                for _w in re.split(r'[^A-Za-z0-9_]+', _as_str(_f.type_ann or '')):
-                    if _w in ('int', 'bool', 'float', 'object', 'Any', 'Int', 'Bool'):
-                        return 'box'
-        return 'null'
-    return ''
-
-
-def _is_none_value(node) -> bool:
-    return isinstance(node, NoneLiteral) or (
-        isinstance(node, IdentExpr) and _as_str(node.name) == 'None')
-
-
-def dataclass_default_text(gen, struct_name: str, field: str, value) -> str:
-    """The C value `_init_<S>` stores for a number, bool or None default, or ''."""
-    if _is_none_value(value):
-        return 'mojo_box_none ()' if dataclass_none_kind(gen, struct_name, field) == 'box' else ''
-    _ct = _as_str(gen.struct_field_types.get(struct_name, {}).get(field) or '')
-    if gimple_ctypes.TypeLattice.ends_in_star(_ct) or '[' in _ct:
-        return ''
-    _neg = False
-    if isinstance(value, UnaryOp) and _as_str(value.op) == '-':
-        _neg = True
-        value = value.operand
-    if isinstance(value, BoolLiteral):
-        _txt = '1' if value.value else '0'
-    elif isinstance(value, IntLiteral):
-        if abs(value.value) >= (1 << 63):
-            return ''
-        _txt = str(value.value) + 'LL'
-    elif isinstance(value, FloatLiteral) and gimple_ctypes.TypeLattice.is_double(_ct):
-        _txt = _float_c_literal(value.value)
-    elif isinstance(value, FloatLiteral) and number_field(gen, struct_name, field):
-        return 'mojo_box_from_double (' + ('-' if _neg else '') + _float_c_literal(value.value) + ')'
-    else:
-        return ''
-    return '(' + _ct + ')' + ('-' if _neg else '') + _txt
-
-
-def _is_constant_expr(node) -> bool:
-    """Is `node` built from literals alone?"""
-    if isinstance(node, (IntLiteral, FloatLiteral, BoolLiteral, NoneLiteral)):
-        return True
-    if isinstance(node, StringLiteral):
-        return not is_fstring_literal(node)
-    if isinstance(node, IdentExpr):
-        return _as_str(node.name) == 'None'
-    if isinstance(node, UnaryOp):
-        return _as_str(node.op) in ('-', '+', '~', 'not') and _is_constant_expr(node.operand)
-    if isinstance(node, BinaryOp):
-        return _is_constant_expr(node.left) and _is_constant_expr(node.right)
-    if isinstance(node, TupleExpr):
-        for _e in node.elements:
-            if not _is_constant_expr(_e):
-                return False
-        return True
-    return False
 
 
 def annotated_return_ctype(gen, fn_node: gimple_ctypes.FunctionDef) -> str:
@@ -3696,27 +3371,6 @@ def _restore_home_boxed_params(gen, fname: str, token) -> None:
         del pbn[fname]
 
 
-def _foreign_py_classes(gen, module: str) -> set:
-    """The imported classes registered in this unit that the Python module `module` does not
-    register in its own compile, which it does for a class it imports and constructs."""
-    out: set = set()
-    _path, _src, _stmts = gen._parsed_import(module)
-    if not (_path or '').endswith('.py'):
-        return out
-    _called: set = set()
-    _named: set = set()
-    for _n in gimple_exprtypes._walk_ast(_stmts or []):
-        if isinstance(_n, CallExpr) and isinstance(_n.func, IdentExpr):
-            _called.add(_as_str(_n.func.name))
-        elif isinstance(_n, FromImportStmt):
-            for _pair in (_n.names or []):
-                _named.add(_as_str(_pair[1] or _pair[0]))
-    for _k in gen._imported_struct_names:
-        if _as_str(_k) not in _called or _as_str(_k) not in _named:
-            out.add(_as_str(_k))
-    return out
-
-
 def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
@@ -3771,14 +3425,11 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
                 _home_ft = _home_struct_field_table(gen, module)
             except Exception:
                 _home_ft = {}
-            # A class this unit IMPORTED is no more the definer's than one it declares:
-            # `a.v = x` in the home of `upd(a, x)` typed `a` as the importer's own `A`.
-            _foreign: set = _foreign_py_classes(gen, module)
-            if _home_ft or _foreign:
+            if _home_ft:
                 _local_names = getattr(gen, '_local_struct_names', None) or ()
                 _seed_ft: dict = {}
                 for _k in _sft:
-                    if _k not in _local_names and _k not in _foreign:
+                    if _k not in _local_names:
                         _seed_ft[_k] = _sft[_k]
                 for _k in _home_ft:
                     _seed_ft[_k] = _home_ft[_k]
@@ -4026,10 +3677,6 @@ def _parsed_import(gen, module: str):
                 # A pointer-typed `out` result is a pointer return (see middle/out_result).
                 from mojo.middle.out_result import lower_pointer_out_results
                 lower_pointer_out_results(_pst)
-                if in_library_dylib(path):
-                    ast_rewriter.drop_factory_methods(_pst)
-                _cross_module.type_module(_pst, path)
-                gen._type_closure_module(_pst, path)
             cache[module] = (path, src, _pst)
         except Exception:
             gimple_ctypes._debug_note('cannot resolve/parse module', module)
@@ -4078,7 +3725,7 @@ def _local_sibling_module_exports(gen, module: str):
     if not path:
         return None, None
     import module_loader as _mlmod
-    exports = _cross_module.typed_exports(_mlmod.load_module_from_path(path), _stmts, path)
+    exports = _mlmod.load_module_from_path(path)
     path_key = os.path.abspath(path)
     if gen.do_imports and path_key in gen._inline_module_qualifiers:
         module_key = module.lstrip('.').replace('.', '_').replace('-', '_')
@@ -4209,22 +3856,6 @@ def _struct_method_overload_ids(stmt: StructDef) -> list:
                 oid = f"{oid}_{c + 1}"
         ids.append(oid)
     return ids
-
-def _struct_is_local(gen, struct_name: str) -> bool:
-    """Whether `struct_name` identifies a struct THIS gen owns.
-
-    Once module_gen's collision pass has run it leaves `_local_struct_cnames`
-    (the cnames — C identities — of this module's own StructDefs), and the
-    test must key on that identity: a local class whose bare name lost a
-    cross-module collision was renamed (`_local_cname_map`), so its bare
-    source name now names the imported winner, not this module's struct.
-    Before that pass, or on a gen that never runs it (synthetic gens in the
-    self-host method-symbol tests), fall back to the source-name set."""
-    _local_cnames = getattr(gen, '_local_struct_cnames', None)
-    if _local_cnames is None:
-        return struct_name in getattr(gen, '_local_struct_names', ())
-    return struct_name in _local_cnames
-
 
 def _struct_method_qualifier(gen, struct_name: str) -> str:
     """Home-module prefix for struct_name's method C symbols, or '' when
@@ -4414,9 +4045,7 @@ def _struct_method_qualifier(gen, struct_name: str) -> str:
     # value `_local_struct_names`-based qualification would produce
     # anyway (see `_compile_imported_module`'s Phase 0 registration),
     # so the two branches agree whenever there's no real collision.
-    # The local test keys on the struct's C identity (cname) once the
-    # collision pass has assigned one (see `_struct_is_local`).
-    if _struct_is_local(gen, struct_name):
+    if struct_name in getattr(gen, '_local_struct_names', ()):
         return _sanitize_qualifier(gen.module_name) or ''
     # Only apply an IMPORTED module's qualifier to a struct genuinely
     # reached via `from X import Struct` and registered into

@@ -116,16 +116,13 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 **Carried bug docs (unverified against master, filed by earlier rounds of this branch):**
 the class-name evidence fix (commit "CODEGEN: a bare class name resolves as a method's owning struct for param evidence"),
 `CODEGEN_fnptr_spread_double_slot_crash.md`,
-the method/constructor arity TypeError (ordinary constructor calls, fixed by `test_gir_call_arity_binding.py`),
-the runtime-spread `print` bug (`print(*xs)` printed the list repr instead of
-the elements; fixed 2026-12-22, `_gen_print`'s `_emit_runtime_spread`, pinned
-by `test_gir_print_runtime_spread.py`; its doc was deleted with the fix),
+the method/constructor arity TypeError (ordinary constructor calls, fixed by `test_gir_call_arity_binding.py`), `CODEGEN_print_runtime_list_spread.md`,
 `SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
 `work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
 Check each against master before working it. (An imported-float-param-
-evidence doc was on this list too; it is FIXED — 2026-12-22, free functions
-and imported methods, whole-program and per-file — and was deleted with the
-fix.)
+evidence doc was on this list too; it is FIXED — 2026-12-22, both the
+free-function and the imported-method float spellings — and was deleted
+with the fix.)
 `CODEGEN_closure_float_param_evidence` was carried here too; it is FIXED as of 2026-12-22 and its doc is deleted.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the
@@ -642,9 +639,8 @@ Still open:
 - The Done-when test's self-hosted half (`SELFHOST_OUT` + probe) has NOT been
   run; the ~15-minute binary build is the integrator's. Record the per-shape
   verdict here when it exists.
-- `print(*xs)` for a runtime-sized `xs` printed the list repr; fixed 2026-12-22
-  (`_gen_print`'s `_emit_runtime_spread`, mixed arguments included; pinned by
-  `test_gir_print_runtime_spread.py`).
+- `print(*xs)` for a runtime-sized `xs` still prints the list repr:
+  `bugs/mid/CODEGEN_print_runtime_list_spread.md`.
 - `print` in VALUE position (`r = print(1, 2, 3)`) prints one argument and
   yields 0: fixed (`emit_infra.lower_print_value_call`, pinned by
   `test_gir_print_value_position.py`).

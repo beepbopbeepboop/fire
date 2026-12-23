@@ -386,25 +386,24 @@ LEAN_HEARTBEATS = 200000
 #: record of a run that elaborated the file (`returncode` 0), at exactly
 #: `proof_ceiling_mb(peak_rss_mb)` -- read through `entry_ceiling_mb`
 #: below and pinned by `test_formal_lean_proof_memory_ceiling.py`. A
-#: refused run's peak is how far Lean got before it died, not what the
-#: proof costs, so a refused record backs no entry: `list_literal_index`'s
-#: 6656 -- derived from a refused record's peak -- was removed with that
-#: rule.
-#:
-#: 2026-12-21, sequential emission: the `terminates` walk emits each step's
-#: rewrite as it goes and clears dead hypotheses. The three x86 stems all
-#: elaborated under the harness (rc=0, -M 8192):
-#:   wide_recv          peak 3277 MB, wall 46.0 s
-#:   wide_expr          peak 3379 MB, wall 49.1 s
-#:   list_literal_index peak 2970 MB, wall 329.4 s
-#: Every one has `proof_ceiling_mb(peak) == LEAN_MEMORY_MB == 6144`, so
-#: `wide_recv`'s grandfathered 8192 entry is re-derived to 6144 (the
-#: re-derivation the previous comment deferred to this clean measurement),
-#: and `wide_expr` / `list_literal_index` get their entries at 6144 too.
+#: refused run's peak is how
+#: far Lean got before it died, not what the proof costs, so a refused
+#: record backs no entry: `list_literal_index`'s 6656 -- derived from a
+#: refused record's peak -- was removed with that rule, and its fresh
+#: record is refused too (heartbeat timeout at step 89 of 98,
+#: `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`).
+#: `wide_recv`'s 8192 predates the rule (its record is refused too); it is
+#: left as-is -- re-deriving it is a behavior change for that stem, owned
+#: by its own measurement line, and flagged in the heartbeat doc's Status.
+#: The entry is PINNED, not merely left: `test_wide_recv_ceiling_matches_policy`
+#: asserts it at exactly 8192 while the record is refused (and that it
+#: equals `proof_ceiling_mb` of the refused peak), and
+#: `test_wide_recv_record_is_fresh` pins the fingerprint the re-measurement
+#: must carry. A clean record switches the ceiling test to the generic
+#: policy above, where a derived value other than 8192 fails by design --
+#: the re-derivation must then land deliberately, with this comment.
 PROOF_MEMORY_MB: dict[str, int] = {
-    "wide_expr": 6144,
-    "wide_recv": 6144,
-    "list_literal_index": 6144,
+    "wide_recv": 8192,
     # Derived from the harness record (tools/measure_proof_peaks.py
     # bigbody_proof, 2026-12-13: rc=0 under -M 8192, peak 6246 MB ->
     # ceil_to_512(6246 * 1.25) = 8192). The corpus default tripped the

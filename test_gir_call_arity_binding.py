@@ -43,6 +43,9 @@ K = ('class K:\n'
      '    def __init__(self, a, **kw):\n'
      '        print(a, len(kw))\n\n')
 F = 'def f(a, b):\n    print(a, b)\n\n'
+V = ('class V:\n'
+     '    def __init__(self, *args):\n'
+     '        print(len(args))\n\n')
 
 
 def prog(defs, body):
@@ -92,6 +95,11 @@ PROGRAMS = {
     # Valid keyword spellings of a method must still bind by name.
     'method_keyword_binds': prog(A, ['o = A()', 'o.m(b=2, a=1)']),
     'method_keyword_with_default': prog(A, ['o = A()', 'o.n(1, b=5)']),
+    # `*args` constructor: every trailing positional must reach the pack, not
+    # just the first (compiled printed `1` for `V(1, 2, 3)`).
+    'ctor_varargs_all_positionals': prog(V, ['V(1, 2, 3)']),
+    'ctor_varargs_one_positional': prog(V, ['V(7)']),
+    'ctor_varargs_no_positional': prog(V, ['V()']),
 }
 
 

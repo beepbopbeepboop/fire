@@ -3930,15 +3930,8 @@ def _isolate(thunk):
     return None
 
 
-# `--shard I/N` runs every N-th isolated case, starting at the I-th.
-_SHARD, _SHARDS, _CASE_NUMBER = 0, 1, 0
-
-
 def _run_isolated(thunk, label):
-    global _FAIL, _CASE_NUMBER
-    _CASE_NUMBER += 1
-    if (_CASE_NUMBER - 1) % _SHARDS != _SHARD:
-        return
+    global _FAIL
     e = _isolate(thunk)
     if e is not None:
         _FAIL += 1
@@ -22675,16 +22668,6 @@ def test_public_module_alias_is_canonicalised_at_parse_time():
 
 
 if __name__ == '__main__':
-    import argparse
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--shard", metavar="I/N", default="0/1",
-                    help="run every N-th isolated case starting at I; the N "
-                         "shards together run them all, and each also runs the "
-                         "few checks written inline")
-    args = ap.parse_args()
-    _SHARD, _SHARDS = (int(part) for part in args.shard.split("/"))
-    if not 0 <= _SHARD < _SHARDS:
-        ap.error(f"--shard {args.shard}: want 0 <= I < N")
     _check_gcc()
     ok = run_tests()
     sys.exit(0 if ok else 1)
