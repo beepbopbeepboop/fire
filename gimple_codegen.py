@@ -4111,6 +4111,12 @@ class GimpleGen:
         # Argument values bound for a tagged-word parameter in the call being lowered
         # (`_box_param_call_args` fills it, `_emit_call` consumes it): they keep their box.
         self._tagged_call_arg_vals: set[str] = set()
+        # Temps `_box_float_call_args` boxed for the call pairing being lowered
+        # (`_box_param_call_args` consumes it at its head): the param boxer
+        # never re-boxes one of these — `mojo_box_int` of a float box answers
+        # the truncated integer. Per-pairing AND per-function (reset with
+        # `temp_counter` in `_reset_func`): temp names repeat across functions.
+        self._float_boxed_call_vals: set[str] = set()
         # `<Struct>\x1f<field>` of every field store emitted with no presence bit (see
         # `types.presence_set_emit`); `_mark_presence_field` will not mint those.
         self._stores_without_presence: set[str] = set()
