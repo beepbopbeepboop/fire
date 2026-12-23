@@ -402,9 +402,24 @@ def note_value(node, kind) -> None:
     node._value_kind = kind
 
 
+#: What `print` writes for an operand: a bool's `True` or `False`, or text.
+SHOWN_BOOL, SHOWN_TEXT = "bool", "text"
+SHOWN_NUMBER, SHOWN_NONE = "number", "None"
+SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
+
+
+def note_shown(node, what) -> None:
+    """How `print` writes `node`, found by the whole unit's inference."""
+    node._shown_as = what
+
+
+def shown_as(node):
+    return getattr(node, "_shown_as", None)
+
+
 def carry_notes(old, new):
     """`new`, which stands for the same value as `old`, with what is noted."""
-    for note in ("_is_text", "_keys_are", "_is_pairs"):
+    for note in ("_is_text", "_keys_are", "_is_pairs", "_shown_as"):
         if hasattr(old, note):
             setattr(new, note, getattr(old, note))
     return new

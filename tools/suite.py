@@ -5032,6 +5032,13 @@ test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='a container outlives the call that makes it where it is kept')
 
+test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_printed_kinds.py', 'test_formal_operators.py',
+            'formal/printed_kinds.py', 'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='print writes a bool, a string and None as CPython does')
+
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
 # and `formal/build.py`'s `apply_optional_none_representation`, which is where
@@ -6485,6 +6492,7 @@ BUCKETS = {
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
+                'formal-printed-kinds',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet',

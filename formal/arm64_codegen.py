@@ -5843,7 +5843,14 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._returns_none is None:
             self._returns_none = M.function_returns_none_resolver(
                 self._functions)
-        return self._returns_none(name)
+        return self._returns_none(name) or self._imported_answers(name)[1]
+
+    def _imported_answers(self, name) -> tuple:
+        """`model.imported_callee_answers` of a function of another unit."""
+        if name in self._functions:
+            return False, False, False
+        return M.imported_callee_answers(self._callee_decl(name),
+                                         BOOL_TYPE_NAMES)
 
     def _callee_returned_parameter(self, name):
         """The positional index of a parameter `name` hands straight back.
@@ -5964,7 +5971,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         than recurse.
         """
         fn = self._functions.get(name)
-        if fn is None or name in stack or len(stack) >= 3:
+        if fn is None:
+            return self._imported_answers(name)[0] or None
+        if name in stack or len(stack) >= 3:
             return None
         ann = getattr(fn, "return_type", None)
         if ann:
@@ -7962,10 +7971,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             backend="arm64")
 
     def _print_operand_may_be_none(self, e) -> bool:
-        """Whether `e` calls a function of this module that may return None."""
-        fn = (self._functions.get(M._flat_callee(e) or "")
-              if isinstance(e, F.CallExpr) else None)
-        return fn is not None and M.function_may_return_none(fn)
+        """Whether `e` calls a function that may return None, where the print
+        can tell: another unit's only if it answers text otherwise."""
+        name = (M._flat_callee(e) or "") if isinstance(e, F.CallExpr) else ""
+        fn = self._functions.get(name)
+        if fn is None:
+            return bool(name) and self._imported_answers(name)[2]
+        return M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -8821,6 +8833,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in X0, or a stop."""
         self._emit_expr(guarded.expr)
+        if guarded.always_none:
+            self._emit_expr(F.StringLiteral(M.NONE_TEXT))
+            return
         for word in ((0,) if guarded.none_text else guarded.stops):
             self._if_counter += 1
             fine = f"{self.func_name}_gp{self._if_counter}"

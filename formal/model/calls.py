@@ -1029,8 +1029,11 @@ class ValueKinds:
         direction, and neither is "not this" — claiming a name is not a bool
         because a statement did not annotate it would refuse to print the bool
         of a name that plainly is one.
+
+        A name whose KINDS disagree is still heard here: `z = None` and then
+        `z = "w"` is that name, and left out it stayed None and printed `None`.
         """
-        if name in self._conflicts or answer is None:
+        if answer is None:
             return
         if name in conflicts:
             return
@@ -4198,7 +4201,9 @@ def imported_callee_is_dict(declaration, dict_names):
     if getattr(declaration, "_home_path", None) and declared_type_is_dict(
             getattr(declaration, "return_type", None), dict_names):
         return True
-    return None
+    from formal import true_division as TD                     # lazy — cycle
+    found = TD.answer(declaration)
+    return found[1] if isinstance(found, tuple) else None
 
 
 def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
@@ -4269,7 +4274,29 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
             # ask for; a container element (`List[List[Int]]`) is not one this
             # path can carry, and the bare prefix is the honest thing to leave.
             return list_kind(elem) if elem and not is_list_kind(elem) else kind
+    from formal import true_division as TD                     # lazy — cycle
+    found = TD.answer(declaration)
+    if found == TD.STR:
+        return STR_KIND
+    if isinstance(found, tuple):
+        held = found[2]
+        return list_kind(
+            STR_KIND if held == TD._S else FLOAT_KIND if held == TD._FL
+            else INT_KIND if held and held <= TD._I | TD._B else None)
     return dylib_export_return_kind(entry)
+
+
+def imported_callee_answers(declaration, bool_names) -> tuple:
+    """`(always a bool, always None, text or None)` for a function of another
+    unit: its declaration decides, or what the inference finds."""
+    from formal import true_division as TD                     # lazy — cycle
+    if declaration is None:
+        return False, False, False
+    ann = getattr(declaration, "return_type", None)
+    if ann:
+        return annotation_is_bool(ann, bool_names), False, False
+    found = TD.answer(declaration)
+    return found == TD.BOOL, found == TD.NONE, found == TD.STR
 
 
 def imported_receiver_count(fdef) -> int:
