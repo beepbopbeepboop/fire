@@ -269,7 +269,7 @@ XMOD_EVIDENCE_PROGRAMS = {
 }
 
 # A float argument reaches an imported callee's unannotated parameter as a `double`
-# when every call in the closure passes a float (`cross_module.closure_number_slots`).
+# when every call in the closure passes a float (`cross_module.closure_float_params`).
 # Without it, `g(1.5, 2.5)` truncates to int64 (`3`). The static-spread spelling must
 # agree with the ordinary one. One int, str or None caller and the parameter stays a
 # word: the `mixed` rows printed a box address when agreeing float LITERALS were taken

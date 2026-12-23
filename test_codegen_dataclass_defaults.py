@@ -4,7 +4,7 @@
 `D(1).y` for `y: float = 2.5` printed 0.0, and with the class in another file and each module
 its own object every default was 0 whatever its type. Each program below is compared with
 CPython in three builds: one file, two files compiled one at a time (in either order), and,
-for the rows of `WHOLE`, the whole program at once and the ordinary `fire.py build` of two files.
+for the first row, the whole program at once.
 
 Run: python3 test_codegen_dataclass_defaults.py
 """
@@ -21,10 +21,10 @@ import mojo.middle.cross_module as cross_module
 from build_config import find_gcc
 from build_stdlib_dylib import compile_module_to_c
 from test_codegen_imported_method_none_return import (
-    RUNTIME_C, RUNTIME_DIR, link_mode_output, run_per_file)
+    RUNTIME_C, RUNTIME_DIR, run_per_file)
 from test_gir_spread_static_literal_args import compile_two_files
 
-HEAD = 'from dataclasses import dataclass, field\nfrom typing import Optional\n\n'
+HEAD = 'from dataclasses import dataclass, field\n\n'
 
 # name -> (class definitions, body of main())
 ROWS = {
@@ -68,21 +68,6 @@ d.i = 4
 print(d.i is None, d.i)
 f = D(d.i)
 print(f.x)'''),
-    'float_or_none': ('''@dataclass
-class D:
-    x: int
-    f: float | None = None
-    g: Optional[float] = 2.5
-    n: int | float = 1
-''', '''d = D(1)
-print(d.f, d.f is None, d.g, d.n, "T" if d.f else "F")
-e = D(1, 2.5, None, 3.5)
-print(e.f, e.f is None, e.g, e.g is None, e.n, e.f + 1)
-e.f = None
-e.n = 4
-print(e.f, e.f is None, e.n, e.n / 2)
-e.f = 7.25
-print(e.f, e.f * 2, "%s" % e.f)'''),
     'field_call': ('''@dataclass
 class D:
     x: int
@@ -102,58 +87,6 @@ class D:
     y: int = field(default=7, init=False)
     z: int = 3
 ''', 'd = D(1, 2)\nprint(d.x, d.y, d.z)'),
-    'post_init': ('''@dataclass
-class R:
-    w: int
-    h: int = 2
-    area: int = 0
-    def __post_init__(self):
-        if self.w < 0:
-            raise ValueError("neg")
-        self.area = self.w * self.h
-
-@dataclass
-class S(R):
-    n: str = "s"
-
-@dataclass
-class T(S):
-    twice: int = 0
-    def __post_init__(self):
-        super().__post_init__()
-        self.twice = self.area * 2
-''', '''print(R(3).area, R(3, 4).area, R(w=5, h=6).area)
-print(S(2, 3).area, S(2).n, T(2, 5).twice, T(1).area)
-try:
-    R(-1)
-except ValueError as e:
-    print("err", e)'''),
-    # The factory is looked up where the class is written, and called only for an omitted field.
-    'factories': ('''made = []
-def mk():
-    made.append(1)
-    return [len(made)]
-
-def txt():
-    return "ab"
-
-class C:
-    def __init__(self):
-        self.z = 5
-
-@dataclass
-class D:
-    x: int
-    l: list = field(default_factory=mk)
-    s: str = field(default_factory=txt)
-    c: C = field(default_factory=C)
-    k: list = field(default_factory=lambda: [0] * 3)
-    m: dict = field(default_factory=lambda: {"a": 1})
-''', '''mk = 3
-d = D(mk)
-print(d.x, d.l, d.s, d.c.z, d.k, d.m)
-d.l.append(9)
-print(d.l, D(2, [8]).l, D(2, s="q").s, D(2).l)'''),
     'inherited': ('''@dataclass
 class B:
     x: int
@@ -183,8 +116,6 @@ class D:
     y: int | None = None
 ''', 'd = D(1)\ne = D(d.y)\nprint(e.x is None)'),
 }
-
-WHOLE = ('scalars', 'float_or_none', 'post_init', 'factories')
 
 
 def cpython(td: str, src: str) -> str:
@@ -252,12 +183,8 @@ def main() -> int:
             order_dir = os.path.join(td, 'order_' + name)
             os.makedirs(order_dir)
             report(same_c_in_either_order(order_dir, files), name + ': same C in either order')
-        for name in WHOLE:
-            want = cpython(td, one_file(name))
-            report(compile_two_files('', one_file(name)) == want, name + ': whole program')
-            case_dir = os.path.join(td, 'link_' + name)
-            os.makedirs(case_dir)
-            report(link_mode_output(two_files(name), case_dir) == want, name + ': link mode')
+        want = cpython(td, one_file('scalars'))
+        report(compile_two_files('', one_file('scalars')) == want, 'scalars: whole program')
     print(f'{failed} failed')
     return 1 if failed else 0
 

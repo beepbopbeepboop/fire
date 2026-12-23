@@ -6609,20 +6609,6 @@ def mixed_scalar_locals(gen) -> set:
     for _n, _ks in kinds.items():
         if len(_ks) > 1 and _n not in annotated:
             mixed.add(_n)
-    _nb_key = ''
-    if gen._number_locals and gen._current_func_node is not None and gen._current_filename:
-        _nb_key = os.path.abspath(_as_str(gen._current_filename)) + ':' + str(gen._current_func_node.line)
-    if _nb_key in gen._number_locals:
-        # The closure's exact solve saw both kinds (`y = x` for an int parameter `x`, then
-        # `y = 0.5`). A name that is only ever added to keeps its C double: a box for each
-        # step of `t += x` would be a new allocation each time.
-        _stepped: dict = {}
-        for _bn in gimple_exprtypes._walk_ast(body):
-            if isinstance(_bn, gimple_ctypes.AugAssignStmt) and isinstance(_bn.target, gimple_ctypes.IdentExpr):
-                _stepped[_as_str(_bn.target.name)] = 1
-        for _nl in gen._number_locals[_nb_key]:
-            if _as_str(_nl) not in _stepped and _as_str(_nl) not in annotated:
-                mixed.add(_as_str(_nl))
     # A MODULE-LEVEL name is a struct FIELD, not a local: it has its own
     # declared C type and its own reader, neither of which knows the box. The
     # mixed-local rule is the local twin of the parameter rule and stops at
@@ -8278,29 +8264,6 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
                                                   defs, pnames)
 
 
-def number_global_store(gen, name, gtype: str, vtype: str, v: str) -> tuple:
-    """`(ctype, value)` to store into the module variable `name`: a float's box when the
-    variable is box-holding (`_box_global_names`)."""
-    if (gimple_ctypes.TypeLattice.is_double(vtype) and gimple_ctypes.TypeLattice.is_word(gtype)
-            and _as_str(name) in gen._box_global_names):
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
-                                         [('double', gen._ensure_local('double', v))])
-    return vtype, v
-
-
-def number_field_store(gen, struct_name, member, vtype: str, v: str, node=None) -> tuple:
-    """`(ctype, value)` to store into `<struct_name>.<member>`: the box of a float or of None
-    when the field holds an int at one time and a float at another, else the value as it is."""
-    if node is not None and is_none_literal_node(node) \
-            and mixed_field_read(gen, struct_name, member):
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_none', [])
-    if (gimple_ctypes.TypeLattice.is_float(vtype) or gimple_ctypes.TypeLattice.is_double(vtype)) \
-            and _gfs.number_field(gen, _as_str(struct_name), _as_str(member)):
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
-                                         [('double', gen._ensure_local('double', v))])
-    return vtype, v
-
-
 def mixed_field_read(gen, struct_name, member) -> bool:
     """True iff `<struct_name>.<member>` is a MIXED field of a struct defined
     in THIS module (`mixed_field_names`): its slot holds a scalar beside
@@ -8315,8 +8278,6 @@ def mixed_field_read(gen, struct_name, member) -> bool:
     # A dataclass field whose default is None: decided by the class source, so an importer
     # reads it as its definer does.
     if _gfs.dataclass_none_kind(gen, _as_str(struct_name), _as_str(member)) == 'box':
-        return True
-    if _gfs.number_field(gen, _as_str(struct_name), _as_str(member)):
         return True
     own: set = _as_set(getattr(gen, '_pv_own_structs', None) or set())
     if len(own) == 0 or _as_str(struct_name) not in own:
@@ -14258,8 +14219,7 @@ def _is_float_param_arith(gen, node) -> bool:
     return False
 
 
-def _box_float_call_args(gen, callee: str, arg_pairs: list,
-                         pnames: list = None) -> list:
+def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
     """Box each `double` argument bound for a float-possible parameter of
     `callee` (`_int64_may_hold_float`), so the int64_t slot receives a box
     rather than the float's bits truncated to the integer they happen to name
@@ -14268,21 +14228,14 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     `arg_pairs` is POSITIONAL and already padded to the callee's arity, so
     position `i` is parameter `_func_param_names[callee][i]`. Every other pair
     passes through unchanged, and a callee with no such slot returns the list
-    as it came in.
-
-    `pnames` overrides the name lookup for a callee with NO
-    `_func_param_names` row -- a lifted closure, whose nested `def` is in no
-    function table (`emit_calls._box_lifted_closure_call_args` passes
-    `_closure_param_names(ci)`); the same override `_box_param_call_args`
-    takes for the same reason."""
+    as it came in."""
     _all_names = _as_dict(gen._int64_may_hold_float)
     if _as_str(callee) not in _all_names:
         return arg_pairs
     _names = _as_set(_all_names[_as_str(callee)])
     if not _names:
         return arg_pairs
-    _pnames = (pnames if pnames is not None
-               else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
+    _pnames = getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or []
     out = []
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
@@ -15067,22 +15020,27 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # `part_nodes` stays index-aligned with `parts` for the static-type
     # and node-shape checks below: the element node for a literal
     # element, the spread node itself for a tuple-slot element.
-    # One argument at a time, so each pair's source is known exactly: two
-    # tuple spreads in a row (`print(*t, *u, x)`) are not told apart by the
-    # kinds alone.
-    _pairs_p: list = []
-    _kinds_p: list = []
+    _lcap_p = ggc.lower_call_arg_pairs(gen, args)
+    _pairs_p = _lcap_p[0]
+    _kinds_p = _lcap_p[1]
     part_nodes = []
+    _pn_i = 0
     for _a in args:
-        _lcap_p = ggc.lower_call_arg_pairs(gen, [_a])
         _els_p = None
-        if (isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*'
-                and isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr))):
-            _els_p = _a.operand.elements
-        for _pn_i in range(len(_lcap_p[0])):
-            _pairs_p.append(_lcap_p[0][_pn_i])
-            _kinds_p.append(_lcap_p[1][_pn_i])
-            part_nodes.append(_a if _els_p is None else _els_p[_pn_i])
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
+            _els_p = getattr(_a.operand, 'elements', None)
+            if _els_p is not None and not isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                _els_p = None
+        if _els_p is not None:
+            for _el_p in _els_p:
+                part_nodes.append(_el_p)
+                _pn_i += 1
+        else:
+            part_nodes.append(_a)
+            _pn_i += 1
+            while _pn_i < len(_kinds_p) and _kinds_p[_pn_i] == 'elem':
+                part_nodes.append(_a)
+                _pn_i += 1
     parts = []
     for _ppi in range(len(_pairs_p)):
         _pa = _pairs_p[_ppi]
@@ -15135,10 +15093,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
     resolved_parts = []
     # A `*` spread that survived static splicing has a run-time length: its
     # elements are printed by `_emit_runtime_spread` in the argument loop, not
-    # by the per-argument arms. The pair's KIND says so, not its node: an
-    # element spliced out of a tuple of known length keeps the spread as its
-    # node, and `t = (1, 2, 3); print(*t)` iterated the int 1.
-    _rt_spread_idx = [_i for _i, _k in enumerate(_kinds_p) if _k == 'star']
+    # by the per-argument arms. Index-aligned with `parts` (one entry per
+    # part node), so the same index names the spread in both loops.
+    _rt_spread_idx = [
+        _i for _i, _n in enumerate(part_nodes)
+        if isinstance(_n, gimple_ctypes.UnaryOp) and _as_str(_n.op) == '*']
     # `(word, boxed text)` pairs whose release is owed once the WHOLE print
     # has been emitted, because the argument loop below no longer prints the
     # discriminator's answer as it goes (see the `_is_may_hold_str_param`

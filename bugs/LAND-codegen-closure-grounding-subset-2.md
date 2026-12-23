@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-fnptr-spread-double-slot land?
+# Land: should finished branch bug-codegen-closure-grounding-subset-2 land?
 
-**Branch:** `work/bug-mid-codegen-fnptr-spread-double-slot` (task `bug-mid-codegen-fnptr-spread-double-slot`; its tip is also saved as `refs/archive/work/bug-mid-codegen-fnptr-spread-double-slot`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 4 commit(s) ahead of master, 68 behind it; task started 2026-12-22 19:18:53
-**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-mid-codegen-fnptr-spread-double-slot-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:CODEGEN_fnptr_spread_double_slot_crash
+**Branch:** `work/bug-codegen-closure-grounding-subset-2` (task `bug-codegen-closure-grounding-subset-2`; its tip is also saved as `refs/archive/work/bug-codegen-closure-grounding-subset-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 39 behind it; task started 2026-12-22 17:49:40
+**Original work:** Fix the bug in CODEGEN_closure_grounding_subset (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report)
+**Original claims:** bug:CODEGEN_closure_grounding_subset
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 19:49:36: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 4 commit(s) ahead of master, 68 behind it; task started 2026-12-22 19:18:53)
-  Branch: work/bug-mid-codegen-fnptr-spread-double-slot
-  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md
+- 2026-12-22 19:49:35: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 39 behind it; task started 2026-12-22 17:49:40)
+  Branch: work/bug-codegen-closure-grounding-subset-2
+  Conflicting files: bugs/mid/CODEGEN_varargs_ctor_len_wrong.md
