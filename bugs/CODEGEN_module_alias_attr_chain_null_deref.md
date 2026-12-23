@@ -39,7 +39,7 @@ case is the trigger: a lowercase alias takes the working path.
 
 Expected (CPython): the uppercase-alias shapes print what CPython prints
 (`type` for the row above, once the classattr-seed bug — filed separately as
-`bugs/CODEGEN_classattr_seed_clobbers_imported_posthoc_attr.md` — is out of
+`bugs/mid/CODEGEN_classattr_seed_clobbers_imported_posthoc_attr.md` — is out of
 the way; with a plain class and no post-hoc attribute the printed value is
 unambiguous).
 
