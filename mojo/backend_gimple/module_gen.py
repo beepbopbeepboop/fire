@@ -12177,9 +12177,10 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                 # init (the allocator's init is gated on the field type and
                 # the global type agreeing) and read back 0. Resolving the
                 # type ONCE above, then upgrading from it, is what makes the
-                # two agree for every spelling.
+                # two agree for every spelling. A field that is the tagged word by its
+                # annotation (`x: float | None = 2.5`) stays the word whatever its default is.
                 cur = self.struct_field_types[s.name].get(aname)
-                if cur is not None and gimple_ctypes.TypeLattice.is_int_word(cur) and not gimple_ctypes.TypeLattice.is_word(ctype):
+                if cur is not None and not gimple_ctypes.is_boxed_number_ann(getattr(field, 'type_ann', None)) and gimple_ctypes.TypeLattice.is_int_word(cur) and not gimple_ctypes.TypeLattice.is_word(ctype):
                     self.struct_field_types[s.name][aname] = ctype
                 if gimple_ctypes.TypeLattice.is_list(ctype) and isinstance(v, (ListExpr, TupleExpr)):
                     self._field_elem_types.setdefault(s.name, {})[aname] = (

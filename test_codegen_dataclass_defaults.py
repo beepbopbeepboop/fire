@@ -4,7 +4,7 @@
 `D(1).y` for `y: float = 2.5` printed 0.0, and with the class in another file and each module
 its own object every default was 0 whatever its type. Each program below is compared with
 CPython in three builds: one file, two files compiled one at a time (in either order), and,
-for the rows of `WHOLE`, the whole program at once.
+for the rows of `WHOLE`, the whole program at once and the ordinary `fire.py build` of two files.
 
 Run: python3 test_codegen_dataclass_defaults.py
 """
@@ -21,7 +21,7 @@ import mojo.middle.cross_module as cross_module
 from build_config import find_gcc
 from build_stdlib_dylib import compile_module_to_c
 from test_codegen_imported_method_none_return import (
-    RUNTIME_C, RUNTIME_DIR, run_per_file)
+    RUNTIME_C, RUNTIME_DIR, link_mode_output, run_per_file)
 from test_gir_spread_static_literal_args import compile_two_files
 
 HEAD = 'from dataclasses import dataclass, field\nfrom typing import Optional\n\n'
@@ -255,6 +255,9 @@ def main() -> int:
         for name in WHOLE:
             want = cpython(td, one_file(name))
             report(compile_two_files('', one_file(name)) == want, name + ': whole program')
+            case_dir = os.path.join(td, 'link_' + name)
+            os.makedirs(case_dir)
+            report(link_mode_output(two_files(name), case_dir) == want, name + ': link mode')
     print(f'{failed} failed')
     return 1 if failed else 0
 

@@ -26,15 +26,15 @@ class K:
 print(Q(1.5).tot(), K().z)  # CPython: 4.0 1      ld: symbol(s) not found
 ```
 
-## 3. Related: an inherited method's float result prints as an int
-
-`class Mine(Base)` in the main file, `Base` imported, `get` returning
-`self.w * 2`, `twice` returning `self.get() * 2`: `Mine(0.5).twice()` prints `2`
-where CPython prints `2.0`.
-
 ## Next step
 
 The names a link-mode unit uses for closure classes come from
 `_gmp_assign_struct_cnames` (`mojo/backend_gimple/module_gen.py`). Read the generated
 C of shape 1 for the field defaults looked up under the bare name `K`, and of shape 2
 for the undefined symbol. `test_import_class_name_collision.py` is where the cases go.
+
+## Status
+
+2026-12-22: the third shape, an imported base's method whose float result printed as an int
+(`Mine(0.5).twice()` gave `2`), is fixed by the number slots; row `inherited_method_result` of
+`test_codegen_imported_float_slots.py` holds it in every build. Shapes 1 and 2 are open.

@@ -27,7 +27,7 @@ from build_config import find_gcc  # noqa: E402
 from build_stdlib_dylib import compile_module_to_c  # noqa: E402
 import mojo.middle.cross_module as cross_module  # noqa: E402
 from test_codegen_imported_method_none_return import (  # noqa: E402
-    RUNTIME_C, RUNTIME_DIR, run_per_file)
+    RUNTIME_C, RUNTIME_DIR, link_mode_output, run_per_file)
 from test_gir_spread_static_literal_args import compile_two_files  # noqa: E402
 
 BOX = '''\
@@ -202,6 +202,23 @@ class Sq(Shape):
 # Slots that hold an int at one time and a float at another: name -> (definitions, main).
 # Built from one file and from two; the answer is CPython's.
 NUMBER_ROWS = {
+    'inherited_method_result': ('''\
+class Base:
+    def __init__(self, w):
+        self.w = w
+    def get(self):
+        return self.w * 2
+''', '''\
+class Mine(Base):
+    def twice(self):
+        return self.get() * 2
+class Own(Base):
+    def __init__(self, w):
+        super().__init__(w)
+    def twice(self):
+        return self.get() * 2
+print(Mine(0.5).twice(), Mine(3).twice(), Own(0.5).twice(), Own(3).twice(), Base(1.25).get())
+'''),
     'super_passes_a_float': ('''\
 class B:
     def __init__(self, w):
@@ -320,6 +337,22 @@ def test_number_slots_per_file(td: str) -> int:
     return failed
 
 
+def test_number_slots_link_mode(td: str) -> int:
+    """The same two files through the ordinary `fire.py build`: an object per file."""
+    failed = 0
+    for name, (defs, main) in NUMBER_ROWS.items():
+        case_dir = os.path.join(td, f'{name}_link')
+        os.mkdir(case_dir)
+        got = link_mode_output(two_files_of(defs, main), case_dir)
+        want = subprocess.run([sys.executable, 'main.py'], cwd=case_dir, capture_output=True,
+                              text=True, check=True).stdout
+        failed += got != want
+        print(('PASS ' if got == want else 'FAIL ') + f'{name}: link mode, two files')
+        if got != want:
+            print(f'  want {want!r}\n  got  {got[-600:]!r}')
+    return failed
+
+
 def _runtime_object(td: str) -> str:
     obj = os.path.join(td, 'fire_runtime.o')
     subprocess.run([find_gcc(), f'-I{RUNTIME_DIR}', '-c', RUNTIME_C, '-o', obj], check=True)
@@ -389,6 +422,7 @@ def main() -> int:
         failed += test_importer_evidence_is_in_the_definers_key(td)
         failed += test_number_slots_whole_program(td)
         failed += test_number_slots_per_file(td)
+        failed += test_number_slots_link_mode(td)
     print(f'{failed} failed')
     return 1 if failed else 0
 
