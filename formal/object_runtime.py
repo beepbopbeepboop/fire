@@ -1931,7 +1931,7 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
             P_puts(t, _fire_num_word("'super"))
         else:
             P_put(t, 39)
-            P_puts(t, P_type_name(o))
+            P_puts(t, P_said_type(o))
         P_puts(t, _fire_num_word("' object has no attribute '"))
     P_puts(t, _fire_num_word(name))
     P_put(t, 39)

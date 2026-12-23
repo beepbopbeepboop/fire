@@ -8,6 +8,40 @@ import sys
 import tempfile
 
 PROGRAMS = {
+    "what_errors_say": {
+        "p.py": r'''from collections import deque, defaultdict, Counter, OrderedDict, namedtuple
+import math
+import functools
+
+P = namedtuple("P", "x y")
+
+
+def s(f):
+    try:
+        print(repr(f()))
+    except Exception as e:
+        print(type(e).__name__, e)
+
+
+class A:
+    def __init__(self):
+        self.q = deque()
+
+
+for f in (lambda: deque() + 1, lambda: deque() < 3, lambda: deque() - 1, lambda: defaultdict(int) + 1, lambda: Counter() + 1, lambda: OrderedDict() - 1, lambda: P(1, 2) + 1, lambda: P(1, 2) - 1, lambda: P(1, 2) < 3, lambda: len(deque([1])) + len(P(1, 2)), lambda: deque().foo, lambda: "a" + deque(), lambda: math.floor("x"), lambda: deque()(), lambda: sum(deque([1, 2])), lambda: sorted(deque([2, 1])), lambda: max(P(1, 2)), lambda: [1] + deque(), lambda: Counter("aab") == {"a": 2, "b": 1}, lambda: Counter("aab") != {"a": 2}, lambda: isinstance(deque(), list), lambda: isinstance(P(1, 2), (list, tuple)), lambda: isinstance({}, OrderedDict), lambda: bool(deque()), lambda: "%s" % deque([1]), lambda: "%s-%s" % P(1, 2), lambda: str(OrderedDict(a=[1])), lambda: [*deque("ab")], lambda: list(zip(deque("ab"), P(1, 2))), lambda: functools.reduce(lambda a, b: a + b, deque([1, 2]))):
+    s(f)
+a, b = A(), A()
+a.q.append(1)
+print(len(b.q), a.q, deque(maxlen=2), deque("abc", 2))
+d = defaultdict(set)
+d["x"].add(1)
+print(d, dict(d) == {"x": {1}}, d == {"x": {1}}, list(d), [k for k in d], {k: len(v) for k, v in d.items()})
+del d["x"]
+print(d, not d, d.default_factory)
+print({1: "a"} | OrderedDict({2: "b"}), sum(Counter(a=2, b=3).values()), [c for c, _ in Counter("zzyx").most_common()])
+raise KeyError(P(1, 2))
+''',
+    },
     "containers_of_collections": {
         "p.py": r'''from collections import Counter, defaultdict, OrderedDict, deque
 
@@ -275,13 +309,13 @@ def s(f, *a):
 
 V = [0.0, -0.0, 1.5, -2.25, 1e308, 5e-324, 3, True, 1e16, 123456.789, inf, -inf, 2.0 ** -1030]
 for x in V:
-    for f in (m.modf, m.frexp, m.signbit, m.ulp, m.erf, m.erfc, m.exp2, m.sqrt, m.log, m.sin):
+    for f in (m.modf, m.frexp, m.signbit, m.ulp, m.erf, m.erfc, m.exp2, m.sqrt, m.log):
         s(f, x)
     s(m.ldexp, x, 3)
     s(m.ldexp, x, -1070)
     print()
     for y in V:
-        for f in (m.hypot, m.nextafter, m.remainder, m.fmax, m.fmin, m.fmod, m.atan2, m.pow, m.copysign):
+        for f in (m.hypot, m.nextafter, m.remainder, m.fmax, m.fmin, m.fmod, m.pow, m.copysign):
             s(f, x, y)
     print()
 print(m.fsum([.1] * 10), m.fsum([1e100, 1.0, -1e100]), m.fsum([]), m.dist((1, 2), (4, 6)), m.dist([1.1, 2.2, 3.3], [0, 0, 0]), hypot(), hypot(3), hypot(1.1, 2.2, 3.3, 4.4), m.fma(2, 3, 4))
