@@ -21162,6 +21162,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             return _arm_r
     if fname_raw in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
+    if fname_raw in gen._return_bool_slots:
+        gen._tuple_bool_slots[t] = gen._return_bool_slots[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):
         # the callee returns a list that carries its own per-slot kinds
         ginf.mark_runtime_kinded_container(gen, t)

@@ -1264,6 +1264,8 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     # calls; this is the method-call half of the same gap.
     if mangled in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[mangled]
+    if mangled in gen._return_bool_slots:
+        gen._tuple_bool_slots[t] = gen._return_bool_slots[mangled]
     return ret_type, t
 
 
@@ -14621,4 +14623,6 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # bare-name calls; this is the struct-method half of the same gap.
     if mangled in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[mangled]
+    if mangled in gen._return_bool_slots:
+        gen._tuple_bool_slots[t] = gen._return_bool_slots[mangled]
     return ret_type, t

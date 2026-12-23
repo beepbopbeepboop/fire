@@ -856,6 +856,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._dict_item_int_key_vars: set = set()
     gen._int_key_loop_vars: set = set()
     gen._tuple_slot_types: dict[str, list] = {}
+    gen._tuple_bool_slots: dict[str, list] = {}
     # NOTE: `gen._return_slot_types` (the name-keyed, CROSS-function half of
     # per-slot tuple types, written at a return and read at a later call
     # site) is deliberately NOT re-created here. It is initialized once per
@@ -3232,6 +3233,8 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._actual_types[dst] = gen._actual_types[src]
     if src in gen._tuple_slot_types and dst not in gen._tuple_slot_types:
         gen._tuple_slot_types[dst] = gen._tuple_slot_types[src]
+    if src in gen._tuple_bool_slots:
+        gen._tuple_bool_slots[dst] = gen._tuple_bool_slots[src]
     if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
         gen._struct_slot_kinds[dst] = gen._struct_slot_kinds[src]
     if src in gen._struct_formats and dst not in gen._struct_formats:

@@ -2127,6 +2127,12 @@ class GimpleGen:
         # spelling disagreement inside the integer word joins per slot and
         # never lands a function here.
         self._return_slot_types_conflict: set = set()
+        # Per function, one '1'/'0' per tuple slot: '1' when EVERY return arm
+        # puts a bool there. Kept apart from `_return_slot_types`, which is
+        # withdrawn whole when any slot's storage differs (`return None,
+        # False` beside `return "-", True`) and would take the bool slot with
+        # it. An empty list means some arm's slots are unknown.
+        self._return_bool_slots: dict[str, list] = {}
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
         # and print ask the word's kind instead of comparing its address.
@@ -2252,6 +2258,8 @@ class GimpleGen:
         # the right accessor (get_str vs get_int) instead of the joined elem
         # type ('char *') reading a boxed function pointer as a string.
         self._tuple_slot_types: dict[str, list] = {}
+        # A call result's copy of the callee's `_return_bool_slots` row.
+        self._tuple_bool_slots: dict[str, list] = {}
         # Per-slot types of the TUPLE elements of a list value, recorded when
         # every element appended/literal-built into it carries the same
         # `_tuple_slot_types` row (summarize_stats' histogram `rows`: a list
