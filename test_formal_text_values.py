@@ -296,7 +296,8 @@ def pad(s, k=" "):
         s = k + s
     return f"<{s}>"
 ''',
-    "p.py": '''from glib import *
+    "p.py": '''from glib import (add, add3, each, first, mid, pad, same, tell,
+                  twice)
 print(first("xy"), each("banana"), twice("ab"), same("a" + "b", "ab"), mid("abcd"))
 print(first([4, 5]), same(1, 1), twice(4))
 print(add("a", "b"), add(1, 2), add(1.5, 2), add3("x", "y", "z"), add3(1, 2, 3))
