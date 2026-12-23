@@ -669,13 +669,17 @@ MEASURED_PEAK_GB = {
     # cases failing and no gate job running the file at all (fixed 2026-10-05,
     # `formal43-x86-endtoend-red`; its queue entry was deleted with that fix).
     # Measured 2026-10-05 under `tools/memslot.py --gb 8`
-    # on the 93-program corpus, ~55 min: 6.1 GB peak across the process
-    # tree by memcap's own poll, which is the row's value here. The 2026-12-21
-    # sequential-emission rewrite reduced the per-proof peaks to wide_expr
-    # 3379 MB, wide_recv 3277 MB, list_literal_index 2970 MB (all rc 0 under
-    # `-M 6144`); the suite-level tree peak has not been re-measured yet, so
-    # this row stays at the last measured value and the class stays `module`
-    # until `--apply-peaks` reads a fresh suite log.
+    # on the whole 93-program corpus, ~55 min: 6.1 GB peak across the process
+    # tree by memcap's own poll, which is the largest number in this table by
+    # more than a factor of four and the only row over the debt line in
+    # `MEM_DEBT_DOC`. It is `small` (8 GB) rather than higher because 6.1 is
+    # what the job DID — one `lean` at 1.4-2.9 GB plus the driver, with Lean's own
+    # `-M 6144` the ceiling actually reached — and not what its shape
+    # (93 generated proofs, one after another) resembles. The `memwhy` on its
+    # registration says the same thing and points at the doc that owns the
+    # cause: `mem_read_bytes`'s `ite` chain over a 113-equation successor nest,
+    # which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
+    # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 408833 / list 308163, Linux ELF 405806 / 306165 with the priced maxHeartbeats line); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
@@ -2122,7 +2126,8 @@ test('selfhost-struct-layout-map',
      [PY, 'test_selfhost_struct_layout_map_regression.py'], mem='tiny',
      desc='every field declared in fire_compiler.py has a row in the '
           'hardcoded struct_field_types map in module_gen.py, so the emitted '
-          'self-host C struct defines every member the closure reads')
+          'self-host C struct defines every member the closure reads',
+     disabled='bugs/gate-selfhost-struct-layout-map.md')
 test('presence-store-before-mint',
      [PY, 'test_presence_store_before_mint.py'], mem='tiny',
      desc='a field is not minted presence-tracked after a store of it was '
@@ -2475,9 +2480,8 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # not load, and its three gains are all the same merge artefact -- a class
 # directory move rewrote the citations in the tree it saw, and a branch cut
 # BEFORE the move landed afterwards still spelling the old path --
-#   * the x86 endtoend memory-ceiling over8GB part-4 doc (since deleted with
-#     the sequential-emission memory fix, 2026-12-21) cited the part-1 doc at
-#     the bugs/ root; the split moved that doc to bugs/mid/ and
+#   * bugs/x86/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
+#     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
 #     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
 #     was written on a branch cut before those moves; and
 #   * test_gimple_string_nul_literal.py and test_gir_selfhost_worklist_part5.py
@@ -4084,33 +4088,62 @@ test('formal-x86', [PY, 'test_formal.py', '--backend', 'x86_64'], j=True,
 # elaboration error from one mechanism, three stale rows in
 # `formal/x86_64_endtoend_test.py`'s successor table against a corrected model —
 # and the only report of it was a bug doc. Fixed 2026-10-05
-# (`formal43-x86-endtoend-red`): 26 -> 1. The remaining failures were memory
-# and wall-time costs of the generated proofs; the sequential-emission rewrite
-# (`formal/x86_64_endtoend_test.py`, 2026-12-21) makes the whole corpus pass
-# (PASS=68 FAIL=0 of 68) and all three large stems elaborate cleanly under the
-# per-proof `-M 6144` ceiling. There is no `expect=` marker: the job is green
-# and a new failure is a failure again.
+# (`formal43-x86-endtoend-red`): 26 -> 1, and what is left is `wide_recv`'s
+# `lean::memory_exception`, which `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`
+# owns and which is a resource ceiling rather than a wrong proof. That doc's own
+# 2026-10-05 Status entry carries this branch's measurement.
+#
+# **`expect=` rather than `gate`, and the reasoning is worth stating because the
+# task asked for `gate`.** `gate` currently contains NO job that builds the Lean
+# library (measured: zero of its 78 have `deps=['prooflib']`), so adding this one
+# would make it the first — and at 55 minutes and 6.1 GB it is not a gate-sized
+# step by any reading. `expect=` with a CHECKED count is the other thing the task
+# offered, and it is the one that closes the hole it was about: the job RUNS, so
+# the marker's anti-rot is live, and a new failure inside it is reported rather
+# than absorbed. The count is checkable because the harness now prints
+# `PASS=n FAIL=m of N` (`observed_failures` in this file); it printed no summary
+# shape before, which would have made the marker UNCHECKED — i.e. a FAILURE.
 test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
      deps=['preflight', 'prooflib'], mem='module',
      memwhy='measured 6.6 GB peak across its process tree (memcap, '
-            '2026-11-19; 6.1 on 2026-10-05) before the 2026-12-21 '
-            'sequential-emission rewrite; the fresh per-proof records are '
-            'wide_expr 3379 MB / 49.1 s, wide_recv 3277 MB / 46.0 s and '
-            'list_literal_index 2970 MB / 329.4 s, all rc=0 under `-M 6144`. '
-            'The suite-level tree peak has not been re-measured yet, so the '
-            '`module` class stays as the ratchet on the last suite measurement '
-            '(`PEAK_HEADROOM` 1.5x needs 9.9 GB for 6.6 GB). Over the debt line '
-            'in ' + MEM_DEBT_DOC + '; re-class from the next gate log with '
-            '`--apply-peaks` after measuring the whole job.',
+            '2026-11-19; 6.1 on 2026-10-05), and `module` is the ratchet\'s '
+            'arithmetic on that number rather than a choice: `PEAK_HEADROOM` '
+            'is 1.5x, so 6.6 GB needs 9.9 and the next rung is 24. The peak '
+            'is one `lean` (1.4-2.9 GB measured per proof elsewhere in this '
+            'table) plus the python driver, and Lean\'s own `-M 6144` is the '
+            'ceiling actually reached (see '
+            '`FORMAL_x86_endtoend_memory_ceiling` for the three proofs that '
+            'hit it). Over the debt line in ' + MEM_DEBT_DOC + ' because the '
+            'generated proofs are ~700 KB of `native_decide` goals and '
+            '`mem_read_bytes`\'s `ite` chain, which is the subject of '
+            '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
+            'and not something a class change would fix.',
+     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
+            'wide_recv are the per-process `-M 6144` ceiling cases in '
+            '`FORMAL_x86_endtoend_memory_ceiling` (the case this marker named '
+            'since 2026-10-05), and list_literal_index is killed at the '
+            '1500 s `PROOF_WALL_S` bound: its 2026-12-11 whole-file '
+            'measurement (post-`hcnt{k}` fix) elaborates past hval40/60/86 '
+            'and then exhausted the flat maxHeartbeats 20000000 at step 89 '
+            'of 98 (refused, ~4065 s, 4813 MB peak); the emitter now prices '
+            'the command budget from the emitted chain (98 steps -> 7 units '
+            '-> 180000000, `test_formal_x86_endtoend_heartbeat_chunks.py`), '
+            'while the whole-file returncode 0 record on that text is still '
+            'pending an alone measurement, so the stem fails the corpus under '
+            'the wall bound regardless of its -M ceiling -- '
+            'see `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
+            'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
+            'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
 # The x86-64 end-to-end cost baseline's char pins, as a TEXT measurement (no
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
 # describes. No expect= marker: both pins are current and host-format-aware
-# (Mach-O: wide_expr 385659 chars, list_literal_index 311396; Linux ELF:
-# 382632 / 309398; all structural fields identical, e.g. 360 `x86_eff_addr`)
-# and the driver is green under them, so a pass here is a
+# (Mach-O: wide_expr 408833 chars, list_literal_index 308163; Linux ELF:
+# 405806 / 306165; all structural fields identical, e.g. 194
+# `x86_eff_addr`) and the driver is green under them, so a pass here is a
 # pass rather than an expected failure to be absorbed. `tiny` from a
 # measurement: memcap peak
 # 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the

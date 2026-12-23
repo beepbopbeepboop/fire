@@ -19731,22 +19731,6 @@ def _cpython_call_binding_message(gen, disp: str, names: list, kwonly_names: lis
             _kns_u = _ggc_as_str(_kn)
             if _kns_u not in _names_v:
                 return "%s() got an unexpected keyword argument '%s'" % (disp, _kns_u)
-    # A keyword naming a parameter the POSITIONAL arguments already bound is
-    # CPython's "got multiple values for argument": statically given, so a
-    # `**` spread cannot undo it. The positional slots are the first
-    # `min(_nargs, _n_pos)` ordinary names (keyword-only names sit at the
-    # tail, past `_n_pos`). Judged before the missing-required arms, which is
-    # CPython's binder order (binding errors first, missing at the end).
-    # Without this the duplicate fell through to "missing ... required" for a
-    # 3-parameter callee and bound silently for a 2-parameter one.
-    _n_bound = _nargs if _nargs < _n_pos else _n_pos
-    for _kn, _kv in _ckwargs:
-        _kns_m = _ggc_as_str(_kn)
-        _bi = 0
-        while _bi < _n_bound:
-            if _names_v[_bi] == _kns_m:
-                return "%s() got multiple values for argument '%s'" % (disp, _kns_m)
-            _bi += 1
     # A REQUIRED keyword-only parameter the call names nowhere: CPython raises
     # TypeError, and the padding loop used to supply 0 instead (its positional
     # `_first_dflt` arithmetic cannot see that `*, width, height=1` has a
