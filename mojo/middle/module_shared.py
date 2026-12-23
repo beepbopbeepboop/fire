@@ -1751,13 +1751,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                         and isinstance(_ann_sf, str)):
                     _aft = self._resolve_type(_ann_sf)
                     if (isinstance(_aft, str) and gimple_ctypes.TypeLattice.ends_in_star(_aft)
-                            and (gimple_ctypes._base_ctype(_aft) in self.struct_field_types
-                                 # `self.mods: dict = other.mods`: the store does not
-                                 # say what it holds, the annotation does. Left a word,
-                                 # `for k in self.mods` walked the dict as a list.
-                                 or gimple_ctypes.TypeLattice.is_dict(_aft)
-                                 or gimple_ctypes.TypeLattice.is_list(_aft)
-                                 or gimple_ctypes.TypeLattice.is_set(_aft))):
+                            and gimple_ctypes._base_ctype(_aft) in self.struct_field_types):
                         ft = _aft
                     elif _float_slot(self, _sname, fn):
                         # `self.w = w * 2.0`: the store does not say it, the build's

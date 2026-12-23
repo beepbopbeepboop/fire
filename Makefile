@@ -8,7 +8,7 @@
 # test is in, which driver runs it, which memory ceiling applies, and what it
 # depends on. `python3 tools/suite.py --dry-run <bucket>` prints the plan.
 
-.PHONY: ratchet ratchet-markers ratchet-files run demo mathlib check gate native check-gimple check-runner check-gimple-runner \
+.PHONY: run demo mathlib check gate native check-gimple check-runner check-gimple-runner \
         check-modcache check-selfhost check-runtimediff check-linkmode \
         check-no-new-casts check-coro check-stdlib check-stdlib-interp \
         check-examples-parse \
@@ -287,21 +287,6 @@ gate:
 # `make native` queues behind a running gate instead of stacking with it.
 native:
 	@$(SUITE) $(SUITE_J) native
-
-# Self-host defects without a rebuild (tools/ratchet.py, and the working loop in
-# doc/SELFHOST_DIVERGENCE_WORKFLOW.md). `ratchet`: the small compiled-vs-CPython
-# cases. `ratchet-markers`: read-as-0 names in a kept fire.ci. `ratchet-files`:
-# an already built self-hosted binary against the reference, file by file.
-# UPDATE=1 records the run as the new known list.
-RATCHET_UPDATE = $(if $(UPDATE),--update,)
-ratchet:
-	@$(SUITE) $(SUITE_J) ratchet-cases
-ratchet-markers:
-	@test -n "$(FIRE_CI)" || { echo "usage: make ratchet-markers FIRE_CI=<SH>/work/.fire.build/fire.ci"; exit 2; }
-	@python3 tools/ratchet.py markers $(FIRE_CI) $(RATCHET_UPDATE)
-ratchet-files:
-	@test -n "$(SH)" || { echo "usage: make ratchet-files SH=<dir holding mojo_selfhost> [FILES='a.py b.py']"; exit 2; }
-	@$(call memslot,ratchet-files,module) python3 tools/ratchet.py files $(SH) $(FILES) $(RATCHET_UPDATE)
 
 # Every individual check, still one `make` target each, now a one-line recipe.
 # (The old recipes each carried their own copy of the list of files that

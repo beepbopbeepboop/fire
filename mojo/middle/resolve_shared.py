@@ -305,7 +305,7 @@ _STR_PREDICATE_METHODS: dict[str, bool] = {
 
 def _and_or_operand_type(gen, node) -> str:
     """The C type the RIGHT operand of an `and` / `or` will lower to, asked
-    before it is lowered: `_quick_type`, except that the call shapes whose
+    before it is lowered: `_quick_type`, except that two call shapes whose
     result is certainly a `bool` say `_Bool`.
 
         args and hasattr(args[-1], 'op')
@@ -324,14 +324,6 @@ def _and_or_operand_type(gen, node) -> str:
         fn = node.func
         if (isinstance(fn, gimple_ctypes.IdentExpr) and _as_str(fn.name) == 'hasattr'
                 and not gen._locally_binds_name('hasattr')):
-            return '_Bool'
-        # `getattr(x, 'flag', False)`: a flag read. Left a word, `xs or
-        # getattr(...)` kept the list's type and stored the bool 1 into it, and
-        # the truth test ran `mojo_list_len` on address 1.
-        if (isinstance(fn, gimple_ctypes.IdentExpr) and _as_str(fn.name) == 'getattr'
-                and len(node.args) == 3
-                and isinstance(node.args[2], gimple_ctypes.BoolLiteral)
-                and not gen._locally_binds_name('getattr')):
             return '_Bool'
         if (isinstance(fn, gimple_ctypes.MemberExpr)
                 and _as_str(fn.member) in _STR_PREDICATE_METHODS

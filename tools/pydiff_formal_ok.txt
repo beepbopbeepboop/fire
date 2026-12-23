@@ -81,7 +81,6 @@ arm64 containers/38_tuple_return_multi.py
 arm64 containers/39_list_of_dicts.py
 arm64 containers/40_sorted_key_ties.py
 arm64 containers/41_dict_get_container_values.py
-arm64 containers/42_dict_get_bytes_values.py
 arm64 flow/01_truthiness.py
 arm64 flow/02_and_or_operands.py
 arm64 flow/03_chained_and_or.py
@@ -145,7 +144,6 @@ arm64 funcs/22_gen_with_args.py
 arm64 funcs/23_genexpr_sum_any_all.py
 arm64 funcs/24_genexpr_join_max.py
 arm64 funcs/25_varargs_counts.py
-arm64 funcs/26_kwargs_sorted_items.py
 arm64 funcs/27_normal_plus_varargs.py
 arm64 funcs/28_star_double_star_unpack.py
 arm64 funcs/29_keyword_only_params.py
@@ -161,7 +159,6 @@ arm64 funcs/38_dict_items_sorted_by_value.py
 arm64 funcs/39_pipeline_compose.py
 arm64 funcs/40_sort_stable_multikey.py
 arm64 funcs/41_kwargs_statement_fixed_param.py
-arm64 funcs/42_print_file_stderr.py
 arm64 funcs/43_kwargs_statement_default_view.py
 arm64 min/big_int.py
 arm64 min/bool_call_values.py
@@ -190,7 +187,6 @@ arm64 min/print_end.py
 arm64 min/print_sep_end.py
 arm64 min/ptr_print.py
 arm64 min/slice_step.py
-arm64 min/slice_str_step.py
 arm64 min/sort_key.py
 arm64 min/sort_strings.py
 arm64 min/sort_tuples.py
@@ -259,14 +255,11 @@ arm64 strings/06_fstring_align.py
 arm64 strings/07_fstring_precision.py
 arm64 strings/08_fstring_zero_pad.py
 arm64 strings/09_fstring_hex_bin.py
-arm64 strings/10_fstring_conversions.py
 arm64 strings/11_percent_format_d_s.py
 arm64 strings/12_percent_repr_float.py
 arm64 strings/13_str_format_positional.py
-arm64 strings/14_str_format_named.py
 arm64 strings/16_str_repr_floats.py
 arm64 strings/17_str_repr_bool_none.py
-arm64 strings/18_repr_string_quotes.py
 arm64 strings/19_repr_containers.py
 arm64 strings/20_tuple_repr.py
 arm64 strings/21_print_args_sep_end.py
@@ -280,12 +273,10 @@ arm64 strings/28_partition_splitlines.py
 arm64 strings/29_slicing.py
 arm64 strings/30_string_compare_sort.py
 arm64 strings/31_in_concat_repeat.py
-arm64 strings/32_ord_chr_iterate.py
 arm64 strings/34_int_base_float.py
 arm64 strings/35_bool_of_strings.py
 arm64 strings/36_build_string_loop.py
 arm64 strings/37_multiline_strings.py
-arm64 strings/38_escapes_len.py
 arm64 strings/39_char_count_dict.py
 arm64 strings/40_word_methods_mixed.py
 x86_64 classes/01_basic_class.py
@@ -370,7 +361,6 @@ x86_64 containers/38_tuple_return_multi.py
 x86_64 containers/39_list_of_dicts.py
 x86_64 containers/40_sorted_key_ties.py
 x86_64 containers/41_dict_get_container_values.py
-x86_64 containers/42_dict_get_bytes_values.py
 x86_64 flow/01_truthiness.py
 x86_64 flow/02_and_or_operands.py
 x86_64 flow/03_chained_and_or.py
@@ -434,7 +424,6 @@ x86_64 funcs/22_gen_with_args.py
 x86_64 funcs/23_genexpr_sum_any_all.py
 x86_64 funcs/24_genexpr_join_max.py
 x86_64 funcs/25_varargs_counts.py
-x86_64 funcs/26_kwargs_sorted_items.py
 x86_64 funcs/27_normal_plus_varargs.py
 x86_64 funcs/28_star_double_star_unpack.py
 x86_64 funcs/29_keyword_only_params.py
@@ -450,7 +439,6 @@ x86_64 funcs/38_dict_items_sorted_by_value.py
 x86_64 funcs/39_pipeline_compose.py
 x86_64 funcs/40_sort_stable_multikey.py
 x86_64 funcs/41_kwargs_statement_fixed_param.py
-x86_64 funcs/42_print_file_stderr.py
 x86_64 funcs/43_kwargs_statement_default_view.py
 x86_64 min/big_int.py
 x86_64 min/bool_call_values.py
@@ -479,7 +467,6 @@ x86_64 min/print_end.py
 x86_64 min/print_sep_end.py
 x86_64 min/ptr_print.py
 x86_64 min/slice_step.py
-x86_64 min/slice_str_step.py
 x86_64 min/sort_key.py
 x86_64 min/sort_strings.py
 x86_64 min/sort_tuples.py
@@ -548,14 +535,11 @@ x86_64 strings/06_fstring_align.py
 x86_64 strings/07_fstring_precision.py
 x86_64 strings/08_fstring_zero_pad.py
 x86_64 strings/09_fstring_hex_bin.py
-x86_64 strings/10_fstring_conversions.py
 x86_64 strings/11_percent_format_d_s.py
 x86_64 strings/12_percent_repr_float.py
 x86_64 strings/13_str_format_positional.py
-x86_64 strings/14_str_format_named.py
 x86_64 strings/16_str_repr_floats.py
 x86_64 strings/17_str_repr_bool_none.py
-x86_64 strings/18_repr_string_quotes.py
 x86_64 strings/19_repr_containers.py
 x86_64 strings/20_tuple_repr.py
 x86_64 strings/21_print_args_sep_end.py
@@ -569,11 +553,9 @@ x86_64 strings/28_partition_splitlines.py
 x86_64 strings/29_slicing.py
 x86_64 strings/30_string_compare_sort.py
 x86_64 strings/31_in_concat_repeat.py
-x86_64 strings/32_ord_chr_iterate.py
 x86_64 strings/34_int_base_float.py
 x86_64 strings/35_bool_of_strings.py
 x86_64 strings/36_build_string_loop.py
 x86_64 strings/37_multiline_strings.py
-x86_64 strings/38_escapes_len.py
 x86_64 strings/39_char_count_dict.py
 x86_64 strings/40_word_methods_mixed.py
