@@ -12,6 +12,7 @@ never reaches the second one.
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -966,9 +967,10 @@ def build(src, out, arch, *more):
 
 
 def stopped_by(text):
-    """The name of the exception it ends with."""
-    lines = text.strip().splitlines()
-    return lines[-1].split(":")[0] if lines else ""
+    """The name of the exception it ends with. CPython adds lines of its own
+    to some, as after `dict([1])`."""
+    names = re.findall(r"^([\w.]+)(?::.*)?$", text, re.M)
+    return names[-1] if names else ""
 
 
 def against_cpython(name, source, d, stops=False):
