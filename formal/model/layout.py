@@ -359,6 +359,113 @@ def container_dict_membership_admitted(vk, needle, haystack) -> bool:
                  or container_name_needle_is_blob(vk, needle)))
 
 
+# ── keys that are text ──────────────────────────────────────────────────────
+#
+# Two strings are one key when their text is equal, and a string here is the
+# address of its bytes. Every literal of an image with the same text is one
+# address, so a word comparison is right between those and wrong for a string
+# made at run time or by another library. `formal/key_text.py` knows what a
+# whole unit puts in each container, and says so on the nodes; what follows is
+# the one decision both backends make from it.
+
+#: Every key is a string literal of this image, every key is a string, or equal
+#: strings among the keys are already one word.
+KEYS_LITERAL, KEYS_TEXT, KEYS_WORDS = "literal", "text", "words"
+
+#: The function of the image that answers one word for equal strings.
+KEY_WORD = "_fire_key_word"
+
+#: The functions of the image that leave one pair for each key of a dict that
+#: was written with a key twice: the first place and the last value.
+PAIRS_ONCE_TEXT = "_fire_key_pairs_once"
+PAIRS_ONCE_WORD = "_fire_key_words_once"
+
+
+def note_text(node) -> None:
+    """`node` is a string wherever it is evaluated (or None, which is 0)."""
+    node._is_text = True
+
+
+def note_keys(node, what) -> None:
+    """What the keys (or elements) of the container `node` are."""
+    node._keys_are = what
+
+
+def note_dict(node) -> None:
+    """The container `node` is a dict, whatever this function's own source says
+    of it."""
+    node._is_pairs = True
+
+
+def note_value(node, kind) -> None:
+    """The subscript `node` reads a value of this kind out of a dict."""
+    node._value_kind = kind
+
+
+def carry_notes(old, new):
+    """`new`, which stands for the same value as `old`, with what is noted."""
+    for note in ("_is_text", "_keys_are", "_is_pairs"):
+        if hasattr(old, note):
+            setattr(new, note, getattr(old, note))
+    return new
+
+
+def is_noted_dict(node) -> bool:
+    return getattr(node, "_is_pairs", False)
+
+
+def key_is_text(node) -> bool:
+    return getattr(node, "_is_text", False)
+
+
+def key_comparison(container, key, kind=None) -> bool:
+    """Whether `key` is compared with the keys of `container` by its text.
+
+    Only when each side is known to be a string: a number is no address. `kind`
+    is what the emitter knows of the key. And not between literals, whose words
+    answer it."""
+    keys = getattr(container, "_keys_are", None)
+    return key_element_is_text(kind, key) and (
+        keys == KEYS_TEXT
+        or keys == KEYS_LITERAL and not isinstance(key, F.StringLiteral))
+
+
+def element_comparison(left, right) -> bool:
+    """`key_comparison` between the elements of two containers."""
+    held = {getattr(c, "_keys_are", None) for c in (left, right)}
+    return held <= {KEYS_TEXT, KEYS_LITERAL} and KEYS_TEXT in held
+
+
+def element_word_is_settled(container, element, kind=None) -> bool:
+    """Whether the string `element` can be looked for in the set `container`:
+    by its text, or because equal strings in it are one word."""
+    return isinstance(element, F.StringLiteral) \
+        or key_comparison(container, element, kind) \
+        or isinstance(element, F.CallExpr) \
+        and getattr(element.func, "name", None) == KEY_WORD
+
+
+def key_element_is_text(kind, element) -> bool:
+    """Whether an element of a container key is a string, by its kind or by
+    what the unit puts there."""
+    return is_non_pointer_string(kind) or key_is_text(element)
+
+
+def pairs_once(node):
+    """The function a dict display has to be handed to, because two of its keys
+    may turn out equal, or None."""
+    keys = getattr(node, "_keys_are", None)
+    if isinstance(node, F.DictExpr):
+        texts = {F.decoded_literal(k) for k, _v in node.pairs
+                 if isinstance(k, F.StringLiteral)}
+        if len(node.pairs) < 2 or len(texts) == len(node.pairs):
+            return None
+    elif not (isinstance(node, F.Comprehension) and node.kind == "dict"):
+        return None
+    return {KEYS_TEXT: PAIRS_ONCE_TEXT, KEYS_LITERAL: PAIRS_ONCE_TEXT,
+            KEYS_WORDS: PAIRS_ONCE_WORD}.get(keys)
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.

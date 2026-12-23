@@ -2099,7 +2099,7 @@ class ValueKinds:
         """
         if e is None:
             return None
-        if is_dict_expr(e):
+        if is_dict_expr(e) or is_noted_dict(e):
             return True
         if isinstance(e, F.IdentExpr):
             if e.name in self._dict_conflicts:
@@ -2616,7 +2616,8 @@ class ValueKinds:
                 # `subscript_element_kind`, not a bare `list_elem_kind`, so a
                 # `char *` still answers INT (`s[0]` is a BYTE, which is what
                 # makes `printf("%s", s[0])` a refusal rather than a SIGSEGV).
-                keyed = self._dict_subscript_kind(e)
+                keyed = self._dict_subscript_kind(e) \
+                    or getattr(e, "_value_kind", None)
                 if keyed is not None:
                     return keyed
                 return subscript_element_kind(self.kind_of(e.obj))

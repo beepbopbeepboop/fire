@@ -202,8 +202,12 @@ class _Unit:
     Sets only grow, so the walk is repeated until none does."""
 
     def __init__(self, stmts, library, imported, modules, module_functions,
-                 foreign_structs=(), probe=False, python=True):
+                 foreign_structs=(), probe=False, python=True, every=False):
         self.stmts, self.library = stmts, library
+        #: Ask another unit about each container, and not only those with a
+        #: float in them, and say that a character of a string is an integer,
+        #: which its word is (`formal/key_text.py`).
+        self.every = every
         #: False for a `.mojo` unit, whose own `/` divides integers as integers.
         self.python = python
         #: Each opened parameter also carries an atom of its own, so that what
@@ -476,7 +480,7 @@ class _Unit:
         out = _EMPTY
         for a in types:
             if a == STR:
-                out |= _S
+                out |= _I if self.every else _S
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 self._whole(a[1])
@@ -849,7 +853,7 @@ class _Unit:
         return value
 
     def _children(self, node, scope):
-        for name in M._node_field_names(node):
+        for name in M._node_field_names(node) if _is_node(node) else ():
             self._any(getattr(node, name), scope)
 
     def _any(self, value, scope):
@@ -1050,7 +1054,8 @@ class _Unit:
         at = node.index.value if isinstance(node.index, F.IntLiteral) else None
         for a in held:
             if a == STR:
-                out |= _S
+                out |= _I if self.every and not isinstance(
+                    node.index, F.SliceExpr) else _S
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 if isinstance(node.index, F.SliceExpr):
@@ -1089,7 +1094,8 @@ class _Unit:
                             if getattr(f, "name", None) == node.member), None)
                 abi = _abi_of(st)
                 out |= self._stated(self.bring(
-                    abi.fields.get(node.member, ()),
+                    (abi.held if self.every else abi.fields).get(
+                        node.member, ()),
                     (abi.path, node.member)) or self._annotation(ann) or _T)
                 if node.member in self.either_fields:
                     out |= _I | _FL
@@ -1295,7 +1301,7 @@ class _Unit:
         if not abi.known(fn):
             return self._stated(
                 self._annotation(getattr(fn, "return_type", None)) or _T)
-        held, pars = abi.result(fn)
+        held, pars = abi.result(fn, self.every)
         types = self.bring(held, (abi.path, fn._home_name))
         names = [p[0].lstrip("*") for p in fn.params]
         if any(("attr", n) in pars for n in self.either_fields) \
@@ -1337,9 +1343,12 @@ class _Unit:
     def _method_call(self, node, f, args, kwargs, spread, scope):
         name = f.member
         values = args + [v for _k, v in kwargs]
-        if isinstance(f.obj, F.IdentExpr) \
-                and self._home(f.obj.name, scope) is None:
-            held = self.module_functions.get(f.obj.name) or {}
+        root = f.obj
+        while self.every and isinstance(root, F.MemberExpr):    # `os.path.f()`
+            root = root.obj
+        if isinstance(root, F.IdentExpr) \
+                and self._home(root.name, scope) is None:
+            held = self.module_functions.get(root.name) or {}
             if name in held:
                 return self._foreign(held[name], args, kwargs, node)
             if name in self.foreign:
@@ -2140,7 +2149,9 @@ class _Abi:
         self.unit = None
         self.fields: dict = {}
         self.shown: set = set()
-        self._results: dict = {}
+        #: Every field, and each result with every container in it.
+        self.held: dict = {}
+        self._results, self._every = {}, {}
         self._methods: set = set()
         self._stored: dict = {}
         if stmts is None:
@@ -2163,12 +2174,15 @@ class _Abi:
                     if isinstance(a, tuple) and a[0] == "par"
                     and a[1] in (fid, "attr")}
             self._results[name] = (self._described(unit, held), pars)
+            self._every[name] = (self._described(unit, held, every=True), pars)
         self.shown = {(names[f].split(".")[-1] if f != "attr" else f, n)
                       for f, n in unit.shown if f == "attr" or f in names}
         self.fields = {k[1]: self._described(unit, held)
                        for k, held in unit.vars.items()
                        if k[0] == "attr" and (FLOAT in held
                                               or unit.holds_floats(held))}
+        self.held = {k[1]: self._described(unit, held, every=True)
+                     for k, held in unit.vars.items() if k[0] == "attr"}
         for s in unit.stmts:
             maker = _Unit._maker(s) if isinstance(s, F.StructDef) else None
             for k, held in unit.vars.items() if maker is not None else ():
@@ -2183,9 +2197,10 @@ class _Abi:
     def known(self, fn):
         return getattr(fn, "_home_name", None) in self._results
 
-    def result(self, fn):
+    def result(self, fn, every=False):
         """`(types, the parameters whose own words it is made of)`."""
-        return self._results.get(getattr(fn, "_home_name", None), (_T, set()))
+        return (self._every if every else self._results).get(
+            getattr(fn, "_home_name", None), (_T, set()))
 
     def stored(self, name):
         """`{parameter: [fields]}` for the constructor of class `name`."""
@@ -2226,7 +2241,7 @@ class _Abi:
                     else _I, rep(slot))
 
     @staticmethod
-    def _described(unit, types, depth=0):
+    def _described(unit, types, depth=0, every=False):
         """`types` in terms another unit can read. A container is
         `("box", which, elements, keys, one for each item or None)`, and there
         is one of each kind: `_level` gave those that one read may reach the
@@ -2237,14 +2252,15 @@ class _Abi:
                 out.add(a)
             elif a[0] == "obj":
                 out.add(("ext", a[1]))
-            elif a[0] == "box" and depth < 4 \
-                    and unit.holds_floats(frozenset({a})):
+            elif a[0] == "box" and depth < 4 and (
+                    every or unit.holds_floats(frozenset({a}))):
                 kinds.setdefault(unit.shapes.get(a[1]), []).append(
                     unit.boxes[a[1]])
             elif a[0] != "par":
                 out.add(TOP)
         for which, boxes in kinds.items():
-            elem, k = (_Abi._described(unit, frozenset().union(*held), depth + 1)
+            elem, k = (_Abi._described(unit, frozenset().union(*held),
+                                       depth + 1, every)
                        for held in ([b.elem for b in boxes],
                                     [b.key for b in boxes]))
             items = [b.items for b in boxes]
@@ -2252,7 +2268,7 @@ class _Abi:
                 items = None
             else:
                 items = tuple(_Abi._described(
-                    unit, frozenset().union(*at), depth + 1)
+                    unit, frozenset().union(*at), depth + 1, every)
                     for at in zip(*items))
             out.add(("box", which, elem, k, items))
         return frozenset(out)

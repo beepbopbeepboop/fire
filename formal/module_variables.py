@@ -125,8 +125,9 @@ def _annotation(stmts, name):
     """What the module's own binding of `name` says it holds, for a kind a word
     does not show. A number needs none.
 
-    Raises `CannotReach` for a dict with other keys than integers: a string key
-    is found by its address, and each image has strings of its own."""
+    Raises `CannotReach` for a dict whose keys are not all integers or all
+    strings, unless each one looked up is an integer: another image cannot tell
+    which of those keys has a text to compare."""
     from formal import paths as P                    # lazy — cycle
     value = None
     for s in stmts:
@@ -137,12 +138,47 @@ def _annotation(stmts, name):
     kinds = {_kind(node.value, name) for node in M.iter_nodes(stmts)
              if isinstance(node, (F.AssignStmt, F.WalrusExpr))
              and name in _bound_by(node)} - {"itself"}
-    if any(k and k.startswith("dict") and not k.startswith("dict[int")
-           for k in kinds):
-        raise CannotReach
+    if any(k and k.startswith("dict") for k in kinds):
+        return _dict(stmts, name)
     if len(kinds) > 1 and all(k and k.startswith("list") for k in kinds):
         return "list"
     return kinds.pop() if len(kinds) == 1 else None
+
+
+def _looked_up(stmts, name):
+    for node in M.iter_nodes(stmts):
+        if isinstance(node, F.SubscriptExpr) \
+                and getattr(node.obj, "name", None) == name:
+            yield node.index
+        elif isinstance(node, F.BinaryOp) and node.op in ("in", "not in") \
+                and getattr(node.right, "name", None) == name:
+            yield node.left
+
+
+def _dict(stmts, name):
+    """The annotation for the dict `name`: what the displays bound to it hold,
+    and what the module's own statements add. A function adds nothing to a dict
+    it did not make (`M.dict_store_capacity`)."""
+    keys, held = [], []
+    for node in M.iter_nodes(stmts):
+        if isinstance(node, (F.AssignStmt, F.WalrusExpr)) \
+                and name in _bound_by(node) \
+                and isinstance(node.value, F.DictExpr):
+            keys += [k for k, _v in node.value.pairs]
+            held += [v for _k, v in node.value.pairs]
+    for node in M.iter_nodes([s for s in stmts if not isinstance(
+            s, (F.FunctionDef, F.StructDef))]):
+        if isinstance(node, F.AssignStmt) \
+                and isinstance(node.target, F.SubscriptExpr) \
+                and getattr(node.target.obj, "name", None) == name:
+            keys.append(node.target.index)
+            held.append(node.value)
+    each = _each(keys) if keys else "int"
+    if each is None:
+        if not all(isinstance(k, F.IntLiteral) for k in _looked_up(stmts, name)):
+            raise CannotReach
+        return "dict"
+    return f"dict[{each}, {_each(held) or 'object'}]"
 
 
 def _kind(value, name):
@@ -163,9 +199,15 @@ def _kind(value, name):
 
 
 def _each(nodes):
-    """"int" or "str" when every one of `nodes` is such a literal."""
+    """"int" or "str" when every one of `nodes` is such a literal, or literals
+    added."""
+    def holds(e, literal):
+        return isinstance(e, literal) or isinstance(e, F.BinaryOp) \
+            and e.op == "+" and holds(e.left, literal) \
+            and holds(e.right, literal)
+
     for literal, kind in ((F.StringLiteral, "str"), (F.IntLiteral, "int")):
-        if nodes and all(isinstance(e, literal) for e in nodes):
+        if nodes and all(holds(e, literal) for e in nodes):
             return kind
     if nodes and any(isinstance(e, F.FloatLiteral) for e in nodes):
         return "float"

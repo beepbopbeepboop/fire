@@ -3102,7 +3102,8 @@ MODULE_TOLD = "_fire_told_"
 def takes_a_word(callee: str) -> bool:
     """Whether `callee` is a helper that reads its argument's word, whatever its
     kind: `formal/number_words.py`."""
-    return callee == FLOAT_WORD_CALL or str(callee).startswith("_fire_num_")
+    return callee == FLOAT_WORD_CALL or str(callee).startswith(
+        ("_fire_num_", "_fire_key_"))
 
 
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
