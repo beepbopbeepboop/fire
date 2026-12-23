@@ -570,6 +570,22 @@ for v in data.values():
     total += sum(v)
 print("total", total)
 ''',
+    "a_key_a_function_makes": '''def f(text):
+    return text.lower()
+c = {f("Ab"): 1}
+for k in sorted(c):
+    print(k)
+''',
+    "a_loop_and_then_the_end": '''def f(n):
+    out = []
+    for i in range(n):
+        row = []
+        for j in range(2):
+            row.append(i * 10 + j)
+        out.append(row)
+    print(7)
+f(3)
+''',
 }
 
 LIBRARY = {

@@ -20503,6 +20503,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     M.lower_interpolated_literals(stmts)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
+        TV.order_sets(stmts)
     M.refuse_interpolated_literals(stmts)
     # A default EXPRESSION lives in a FunctionDef's `param_defaults` DICT, and
     # `iter_nodes` does not descend a dict's values (it recurses through

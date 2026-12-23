@@ -193,6 +193,37 @@ def is_pal(s):
     return t == t[::-1]
 print(rev("abc"), is_pal("A man, a plan"), is_pal("Never odd or even"))
 ''',
+    "counted_words": '''def count_words(text):
+    counts = {}
+    for word in text.lower().split():
+        word = word.strip(".,!")
+        if word not in counts:
+            counts[word] = 0
+        counts[word] += 1
+    return counts
+c = count_words("The cat. the dog, the end!")
+for k in sorted(c):
+    print(f"{k}: {c[k]}")
+''',
+    "filled_in": '''print("%d items" % 3, "a" * 3, "%s=%d%%" % ("x", 4), "%s" % True)
+n = 5
+s = "%i|%s|" % (n, "zz"[0])
+print(s)
+print(chr(n + 60), chr(65), [chr(97 + i) for i in range(3)])
+print(-7 // 2)
+''',
+    "stripped": '''print("..a.b,.".strip(".,"), "xxax".rstrip("x"), "".strip("x") + "|", " a ".strip() + "|", "--".strip("-") + "|")
+''',
+    "letters_of_numbers": '''def caesar(s, k):
+    out = ""
+    for c in s:
+        if c.isupper():
+            out += chr((ord(c) - 65 + k) % 26 + 65)
+        else:
+            out += c
+    return out
+print(caesar("HELLO, W", 3))
+''',
 }
 
 LIBRARY = {

@@ -1687,6 +1687,9 @@ def _converts(unit, stmts) -> bool:
     if unit.foreign_float:
         return True
     for n in _everything(stmts):
+        if unit.python and isinstance(n, (F.IdentExpr, F.CallExpr)) \
+                and {INT, FLOAT} <= unit.of(n):
+            return True      # an int here and a float there: its word says which
         if isinstance(n, F.BinaryOp):
             op, left, right = n.op, unit.of(n.left), unit.of(n.right)
         elif isinstance(n, F.AugAssignStmt):

@@ -93,6 +93,24 @@ _OF_A_BYTE = frozenset({"ord", "int", "print", "format", M.FORMAT_FIELD_CALL,
                         "isinstance", "type"})
 
 
+def order_sets(stmts) -> None:
+    """`{3, 1}` is walked and written `{1, 3}`: a set of integers has the order
+    CPython's table gives it, whatever order it is written in."""
+    for n in M.iter_nodes(stmts):
+        if not isinstance(n, F.SetExpr):
+            continue
+        held = {}
+        for e in n.elements:
+            number = e.operand if isinstance(e, F.UnaryOp) and e.op == "-" else e
+            if not isinstance(number, F.IntLiteral):
+                break
+            held.setdefault(number.value if number is e else -number.value, e)
+        else:
+            # The display itself, for a table made in another way may differ.
+            n.elements = [held[v] for v in eval(
+                "{" + ", ".join(map(str, held)) + "}")] if held else []
+
+
 def compose(stmts) -> None:
     """Write each f-string that is a value as `"a" + str(x) + "b"`. One with a
     conversion or a spec is left to the refusal."""

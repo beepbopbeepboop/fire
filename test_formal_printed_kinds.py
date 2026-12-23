@@ -269,6 +269,97 @@ PAST = '''def at(s, i):
 print(at("hey", {}))
 '''
 
+#: What a library's parameter is given where the caller gives nothing.
+DEFAULTS = {
+    "left_out": ('''def f(x, r=0.5, n=2):
+    print(r, n)
+    return x * r + n
+def g(x):
+    return f(x) + f(x, 2) + f(x, 1.5, n=0.5)
+''', '''import glib
+print(glib.f(3))
+print(glib.f(3, n=1))
+print(glib.g(1.5))
+'''),
+    "left_out_of_an_object": ('''class C:
+    def __init__(self, r=0.5, n=2):
+        self.r = r
+        self.n = n
+    def m(self, k=1.5):
+        return self.r * k + self.n
+''', '''from glib import C
+c = C()
+print(c.r, c.n, c.m(), c.m(2))
+d = C(2, 1.5)
+print(d.r, d.n, d.m(), d.m(2))
+'''),
+    "of_a_constant": ('''STEP = 3
+W = "w"
+R = -1.5
+LATE = 1
+def f(x, k=STEP, w=W, r=R):
+    print(w, r)
+    return x + k
+class C:
+    def __init__(self, n=STEP):
+        self.n = n
+''', '''from glib import f, C
+print(f(1), f(1, 2))
+print(f(2, w="z", r=2.0))
+'''),
+    "compared_with_a_default": ('''def f(x, r=0.5):
+    if x > r:
+        return 1
+    return 2
+''', '''from glib import f
+print(f(3))
+print(f(3, 9.25))
+print(f(0.25))
+'''),
+    "an_int_or_a_float": ('''def f(x, r=2):
+    return x * r
+''', '''from glib import f
+print(f(3))
+print(f(3, 0.25))
+print(f(3, 2))
+'''),
+}
+#: One name that holds an int here and a float there.
+BOTH = {
+    "compared": '''def f(x, r):
+    if x > r:
+        return 1
+    return 2
+print(f(3, 0.5))
+print(f(0.25, 0.5))
+''',
+    "printed": '''def f(x):
+    print(x)
+    return x
+f(1)
+f(2.5)
+print(f(3), f(0.5))
+''',
+    "clamped": '''def f(x, lo=0, hi=1):
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+print(f(0.5), f(2), f(-1), f(3.5, 1, 3.25))
+''',
+    "equal": '''def f(x, r=2):
+    if x == r:
+        return "same"
+    return "other"
+print(f(2), f(2.0), f(2, 2.0), f(2.5))
+''',
+    "times": '''def f(x, r=2):
+    return x * r
+print(f(3, 0.25), f(3))
+''',
+}
+
 
 def stops(arch, folder, file, _want):
     """The program ends with an error before it prints anything."""
@@ -307,13 +398,22 @@ def cases():
     for i in (3, -4):
         yield (f"past_the_end_{'after' if i > 0 else 'before'}",
                {"p.py": PAST.format(i)}, "p.py", stops, None)
+    for name, (lib, text) in DEFAULTS.items():
+        files = {"glib.py": lib, "p.py": text}
+        yield "default_" + name, files, "p.py", O.runs, O.by_cpython(
+            files, "p.py")
+    for name, text in BOTH.items():
+        files = {"p.py": text}
+        yield "int_and_float_" + name, files, "p.py", O.runs, O.by_cpython(
+            files, "p.py")
     whole = {"lib_kinds.py": LIB,
              "p.py": "from lib_kinds import names\nprint(names())\n"}
     yield "a_library_s_container", whole, "p.py", O.runs, O.by_cpython(
         whole, "p.py")
-    unordered = {"p.py": "print({3, 1})\n"}
-    yield ("refused_a_set", unordered, "p.py", O.refused,
-           "print() of a SetExpr is refused")
+    ordered = {"p.py": "print({3, 1})\ns = {9, -4, 100, 33, 1, 9}\nprint(s)\n"
+               "for x in s:\n    print(x)\n"}
+    yield "a_set_in_its_order", ordered, "p.py", O.runs, O.by_cpython(
+        ordered, "p.py")
 
 
 if __name__ == "__main__":
