@@ -1,0 +1,331 @@
+"""A Python program with imports, compiled as one file (`formal/one_source.py`),
+and one whose classes have methods that Python asks (`formal/special_methods.py`).
+
+Each program is checked twice: the one file is run by CPython and has to print
+what the modules print, and the program is built for both architectures and has
+to print it too."""
+
+import os
+import subprocess
+import sys
+import tempfile
+
+from formal import one_source as ONE
+from formal import special_methods
+import test_formal_operators as O
+
+_R = '''class R:
+    def __init__(self, n):
+        self.n = n
+
+    def __bool__(self):
+        print("asked", self.n)
+        return self.n > 3
+
+
+'''
+
+#: `{name: {file: text}}`; `p.py` is the program.
+PROGRAMS = {
+    "an_object_a_library_keeps": {
+        "lib.py": "LAST = None\n\n\ndef ask(x):\n    global LAST\n"
+                  "    LAST = x\n    if x:\n        return 1\n    return 0\n\n\n"
+                  "def kept():\n    return 1 if LAST else 0\n",
+        "p.py": "from lib import ask, kept\n\n\n" + _R +
+                "print(ask(R(9)), kept())\nprint(ask(R(1)), kept())\n"},
+    "a_library_gives_another_its_object": {
+        "lib.py": "SEEN = 0\n\n\ndef ask(x):\n    global SEEN\n    SEEN += 1\n"
+                  "    return SEEN if x else 0\n",
+        "two.py": "from lib import ask\n\n\nclass S:\n"
+                  "    def __init__(self, n):\n        self.n = n\n\n"
+                  "    def __bool__(self):\n        return self.n == 2\n\n\n"
+                  "def tell():\n    return ask(S(2)) + ask(S(3))\n",
+        "p.py": "import lib\nfrom two import tell\n\nprint(tell(), lib.SEEN)\n"},
+    "a_default_that_is_a_lambda": {
+        "lib.py": "STEP = 3\n\n\ndef f(x, g=lambda k: k + STEP):\n"
+                  "    return g(x)\n",
+        "p.py": "from lib import f\n\nprint(f(1), f(1, lambda q: q * 9))\n"},
+    "one_name_in_two_modules": {
+        "lib.py": "N = 1\n\n\ndef step(x):\n    return x + N\n\n\n"
+                  "def up():\n    global N\n    N += 10\n    return N\n",
+        "two.py": "N = 100\n\n\ndef step(x):\n    return x * N\n",
+        "p.py": "import lib\nimport two\nfrom lib import N, step, up\n\n"
+                "print(step(1), two.step(2), N, lib.N, two.N)\n"
+                "up()\nprint(step(1), N, lib.N)\n\n\n"
+                "def put(N):\n    lib.N = N\n    return lib.step(5)\n\n\n"
+                "print(put(50), N, lib.N, up())\n"},
+    "a_name_another_scope_has": {
+        "lib.py": "def low(xs):\n    m = xs[0]\n    for x in xs:\n"
+                  "        if x < m:\n            m = x\n    return m\n\n\n"
+                  "def len(x):\n    return 77\n",
+        "p.py": "from lib import low as least, len as size\n\n\n"
+                "def f(low):\n    return least([low, 4]) + len([low])\n\n\n"
+                "print(f(9), f(2), size(0), [low for low in range(3)],\n"
+                "      (lambda low: least([low, 1]))(5))\n"},
+    "a_package": {
+        "pk/__init__.py": "from . import a\nfrom .a import f as g\n"
+                          "import pk.b as bb\n\nV = a.N + bb.M\n",
+        "pk/a.py": "N = 1\n\n\ndef f(x):\n    return x + N\n",
+        "pk/b.py": "from pk.a import N, f\nfrom . import a\n\nM = 10\n\n\n"
+                   "def up():\n    global M\n    M += 1\n    a.N += 100\n"
+                   "    return f(M) + N\n",
+        "p.py": "import pk\nimport pk.b\nfrom pk import g, V\n"
+                "from pk.b import M, up\n\nN = 7\n"
+                "print(g(1), V, M, up(), pk.b.M, pk.a.N, M, N)\n"},
+    "statements_in_the_order_of_the_imports": {
+        "lib.py": "print('lib', __name__)\nfrom two import T\n\nL = T + 1\n"
+                  "if __name__ == '__main__':\n    print('never')\n",
+        "two.py": "print('two')\nT = 5\n",
+        "p.py": "print('first')\nimport lib\nimport two\n\n"
+                "if __name__ == '__main__':\n    print(lib.L, two.T)\n"},
+    "a_star": {
+        "lib.py": "__all__ = ['f', 'G']\nG = [1, 2]\n_h = 4\n\n\n"
+                  "def f():\n    G.append(_h)\n    return len(G)\n",
+        "p.py": "from lib import *\n\nprint(f(), f(), G)\n"},
+    "containers_of_a_module": {
+        "lib.py": "D = {'a': 1, 'b': 2}\nL = [3, 1]\nS = {1, 2}\n\n\n"
+                  "def take(k):\n    return D.pop(k, None)\n\n\n"
+                  "def grow(n):\n    L.extend([n, n + 1])\n    L.sort()\n"
+                  "    S.discard(1)\n    S.update([n])\n"
+                  "    D.setdefault('z', n)\n    return len(L) + len(S)\n\n\n"
+                  "def merged(a, b):\n    return a | b\n\n\n"
+                  "def joined(a, b):\n    return a + b\n",
+        "p.py": "import lib\n\nprint(lib.take('a'), lib.take('a'), lib.D)\n"
+                "print(lib.grow(8), lib.L, sorted(lib.S), lib.D)\n"
+                "print(lib.merged({1: 2}, {1: 3, 4: 5}))\n"
+                "print(lib.joined([1], ['x']), lib.joined((1,), (2.5,)))\n"},
+    "a_field_of_what_a_library_is_given": {
+        "lib.py": "def name(p):\n    return p.first + '!' + str(p.n)\n",
+        "p.py": "from lib import name\n\n\nclass P:\n"
+                "    def __init__(self, first, n):\n"
+                "        self.first = first\n        self.n = n\n\n\n"
+                "print(name(P('ab', 3)), name(P('c', 1.5)))\n"},
+    "more_than_a_block_holds": {
+        "lib.py": "ALL = {}\nSEEN = []\n\n\ndef put(k, v):\n    ALL[k] = v\n"
+                  "    SEEN.append(k)\n\n\ndef fill(n):\n    out = []\n"
+                  "    for i in range(n):\n        out.append(i * 2)\n"
+                  "    return out\n\n\ndef squares(n):\n"
+                  "    return [i * i for i in range(n)]\n\n\n"
+                  "def joined(a, b):\n    return a + b\n\n\n"
+                  "def rest(xs):\n    return xs[1:]\n\n\ndef deep(n):\n"
+                  "    if n == 0:\n        return []\n"
+                  "    return [n] + deep(n - 1)\n",
+        "p.py": "from lib import put, fill, squares, joined, rest, deep\n"
+                "import lib\n\nfor i in range(600):\n    put(i, i + 1)\n"
+                "print(len(lib.ALL), len(lib.SEEN), lib.ALL[599])\n"
+                "xs = fill(1000)\nprint(len(xs), xs[999], sum(squares(700)))\n"
+                "print(len(joined(xs, xs)), len(rest(xs)), len(deep(500)))\n"},
+}
+
+#: What one file would not be the same program as.
+DECLINED = {
+    "a_module_as_a_value": {
+        "lib.py": "N = 1\n", "p.py": "import lib\n\nprint(getattr(lib, 'N'))\n"},
+    "an_import_in_a_function": {
+        "lib.py": "print('late')\n",
+        "p.py": "def f():\n    import lib\n\n\nprint('early')\nf()\n"},
+    "modules_that_import_each_other": {
+        "lib.py": "import two\nN = 1\n", "two.py": "import lib\nM = 2\n",
+        "p.py": "import lib\n\nprint(lib.N)\n"},
+    "a_class_that_is_printed": {
+        "lib.py": "class A:\n    pass\n",
+        "p.py": "from lib import A\n\nprint(A, type(A()))\n"},
+    "a_name_the_module_lacks": {
+        "lib.py": "N = 1\n",
+        "p.py": "import lib\n\ntry:\n    print(lib.M)\n"
+                "except AttributeError:\n    print('none')\n"},
+    "a_name_that_says_its_function": {
+        "lib.py": "def f():\n    return 1\n",
+        "p.py": "import lib\n\n\ndef f():\n    return 2\n\n\n"
+                "print(lib.f.__name__, f())\n"},
+}
+
+#: The same, with operators on objects written as calls first.
+METHODS = {
+    "operators_of_a_class": {"p.py": '''class V:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+    def __add__(self, o):
+        if not isinstance(o, V):
+            return NotImplemented
+        return V(self.x + o.x, self.y + o.y)
+    def __radd__(self, o):
+        return self if o == 0 else NotImplemented
+    def __mul__(self, k):
+        return V(self.x * k, self.y * k)
+    def __rmul__(self, k):
+        return self * k
+    def __neg__(self):
+        return V(-self.x, -self.y)
+    def __eq__(self, o):
+        return isinstance(o, V) and self.x == o.x and self.y == o.y
+    def __lt__(self, o):
+        return self.x < o.x
+    def __getitem__(self, i):
+        return self.x if i == 0 else self.y
+    def __setitem__(self, i, v):
+        if i == 0:
+            self.x = v
+        else:
+            self.y = v
+    def __len__(self):
+        return 2
+    def __contains__(self, v):
+        return v == self.x or v == self.y
+    def __bool__(self):
+        return self.x != 0
+    def __repr__(self):
+        return "V(" + str(self.x) + ", " + str(self.y) + ")"
+
+
+a, b = V(1, 2), V(3, 4.5)
+print(a + b, a * 3, 3 * b, -a, sum([a, b]), sum([1, 2.5]))
+print(a == V(1, 2), a != b, a == 3, [a, "x"] == [V(1, 2), "x"], a in [b, V(1, 2)])
+a[1] += 5
+a[0] = 9
+print(a, a[0], len(a), 9 in a, 4 not in a, len([1]), [7, 8][1])
+print(sorted([a, b, V(2, 0)]), min(a, b), max([a, b]), sorted([3, 1], reverse=True))
+z = V(0, 1)
+print(z or "empty", b and "full", not z, bool(z), any([z, 0]), all([a, b]), 1 if z else 2)
+xs = [a, V(4, 4), b]
+xs.sort(key=lambda v: v[0])
+print(xs, 1 < 2 < 3, "a" + "b", [x for x in xs if x], {1: [a]} == {1: [V(9, 7)]})
+t = "s"
+t += "t"
+l = m = [1]
+l += [2]
+w = a
+w += b
+print(t, m, w, a)
+while z:
+    print("no")
+'''},
+    "a_class_of_a_library": {"glib.py": '''class Money:
+    def __init__(self, n):
+        self.n = n
+
+    def __add__(self, o):
+        return Money(self.n + o.n)
+
+    def __eq__(self, o):
+        return self.n == o.n
+
+    def __str__(self):
+        return "$" + str(self.n)
+
+
+ALL = []
+
+
+def total(xs):
+    t = Money(0)
+    for x in xs:
+        t = t + x
+        ALL.append(x)
+    return t
+
+
+def find(x):
+    return x in ALL
+''',
+                             "p.py": '''from glib import Money, total, find
+import glib
+print(total([Money(i) for i in range(300)]), find(Money(7)), find(Money(-1)), len(glib.ALL))
+print(Money(1) == Money(1), "a" + "b")
+'''},
+}
+
+#: Where a built-in would ask a method and find none.
+UNASKED = {
+    "a_method_not_known": "class A:\n    def __call__(self):\n"
+                          "        return 1\n\n\nprint(A()())\n",
+    "an_index_of_objects": "class A:\n    def __eq__(self, o):\n"
+                           "        return True\n\n\n"
+                           "print([1].index(A()))\n",
+    "a_method_named_so_already": "class A:\n    def __bool__(self):\n"
+                                 "        return True\n\n"
+                                 "    def _bool(self):\n        return 1\n\n\n"
+                                 "print(bool(A()))\n",
+}
+
+#: Containers whose length the source bounds: the first build has the room.
+FITS = {
+    "a_short_loop": "out = []\nfor i in range(5):\n    out.append(i)\n"
+                    "print(len(out))\n",
+    "known_through_a_call": "def f(xs):\n    return [x * 2 for x in xs]\n\n\n"
+                            "print(len(f([1, 2, 3])))\n",
+}
+
+
+def written(folder, files):
+    for name, text in files.items():
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+    return os.path.join(folder, "p.py")
+
+
+def run(path):
+    r = subprocess.run([sys.executable, os.path.basename(path)],
+                       cwd=os.path.dirname(path), capture_output=True,
+                       text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def fits(text):
+    import fire_compiler as F
+    from formal import outgrows, true_division as TD
+    stmts = F.Parser(F.py_tokenize(text)).parse_module()
+    return outgrows._Lengths(stmts, TD.Whole(stmts, "p.py").unit()).fits()
+
+
+def main():
+    failed = []
+
+    def check(name, wrong):
+        print(f"{'FAIL' if wrong else 'PASS'}: {name}"
+              + (f": {wrong}" if wrong else ""), flush=True)
+        if wrong:
+            failed.append(name)
+
+    count = 0
+    for name, files in {**PROGRAMS, **METHODS}.items():
+        with tempfile.TemporaryDirectory() as folder:
+            path = written(folder, files)
+            code, want, err = run(path)
+            assert code == 0, (name, err)
+            text, _first = ONE.as_one(path)
+            if name in METHODS:
+                text = ONE._plainly(path, text)
+            if text is None:
+                got = "declined"
+            else:
+                one = os.path.join(folder, "one_file.py")
+                with open(one, "w") as f:
+                    f.write(text)
+                got = run(one)
+            count += 1
+            check(f"{name}: the one file",
+                  None if got == (0, want, "") else f"{got}, want {want!r}")
+            for arch in ("arm64", "x86_64"):
+                count += 1
+                check(f"{name} {arch}", O.runs(arch, folder, "p.py", want))
+    for name, files in DECLINED.items():
+        with tempfile.TemporaryDirectory() as folder:
+            text, _first = ONE.as_one(written(folder, files))
+            count += 1
+            check(f"{name} is not one file", text)
+    for name, text in UNASKED.items():
+        count += 1
+        check(f"{name} is not rewritten", special_methods.plainly(text))
+    for name, text in FITS.items():
+        count += 1
+        check(f"{name} fits", None if fits(text) else "it does not")
+    print(f"\n{count - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

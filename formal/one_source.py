@@ -32,6 +32,7 @@ import sys
 import tempfile
 
 from formal import model as M
+from formal import python_objects, special_methods
 
 #: Names whose answer depends on which file asks.
 _ASKS_THE_FILE = frozenset((
@@ -43,6 +44,12 @@ _ASKS_THE_MODULE = frozenset(("__module__", "__globals__", "__dict__",
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _IMPORTS = (ast.Import, ast.ImportFrom)
+
+
+#: The most lines of source that are compiled again. A refused program of this
+#: size has taken half a minute already, and one that imports a compiler would
+#: take the machine's memory.
+_MOST_LINES = 10000
 
 
 class _Declined(Exception):
@@ -136,6 +143,8 @@ class _Program:
         self.path = path
         self.modules = {}
         self.order = []                 # as their statements finish
+        self.lines = 0
+        self.started = []               # what the import at hand has loaded
         self.main = _Module("__main__", path, main=True)
         self._load(self.main)
 
@@ -144,7 +153,11 @@ class _Program:
         if module.path is not None:
             try:
                 with open(module.path, encoding="utf-8") as f:
-                    tree = ast.parse(f.read())
+                    source = f.read()
+                self.lines += source.count("\n")
+                if self.lines > _MOST_LINES:
+                    raise _Declined
+                tree = ast.parse(source)
             except (OSError, SyntaxError, ValueError):
                 raise _Declined from None
             module.body = [s for s in tree.body
@@ -213,6 +226,7 @@ class _Program:
                 if path is None:
                     raise _Declined
                 module = self.modules[part] = _Module(part, path or None)
+                self.started.append(module)
                 self._load(module)
             elif module.state != "done" and part == name:
                 raise _Declined         # they import each other
@@ -223,7 +237,12 @@ class _Program:
 
     def _note_import(self, module, s):
         """Load what `s` imports and note its names. `s._steps` is what is left
-        to do for it at run time."""
+        to do for it at run time, `s._loaded` the modules it runs."""
+        outer, self.started = self.started, []
+        self._note_names(module, s)
+        s._loaded, self.started = self.started, outer
+
+    def _note_names(self, module, s):
         s._steps = []
 
         def note(name, what):
@@ -234,7 +253,6 @@ class _Program:
 
         if isinstance(s, ast.ImportFrom) and s.module == "__future__":
             return
-        loaded = len(self.order)
         for name in _modules_of(s, module):
             if self._path_of(name) is None:
                 for a in s.names:
@@ -270,7 +288,6 @@ class _Program:
                     what = ("module", self._import(f"{source.name}.{a.name}"))
                 note(_binding(a), what)
                 s._steps.append((_binding(a), what))
-        s._loaded = self.order[loaded:]
 
     # --------------------------------------------------------------- spelling
 
@@ -406,7 +423,7 @@ class _Program:
             if not isinstance(s, _IMPORTS):
                 out.append(_Speller(self, module).visit(s))
                 continue
-            for m in getattr(s, "_loaded", ()):
+            for m in s._loaded:
                 self._emit(m, out, hosts)
             for step in s._steps:
                 if isinstance(step, tuple):
@@ -726,23 +743,18 @@ _ASKED = frozenset(("__bool__", "__len__", "__eq__", "__ne__", "__lt__",
 def _goes_first(program) -> bool:
     """Whether the build of module by module answers wrongly in silence: a
     library compiled alone cannot know the class of an object that it keeps in
-    a variable or hands to another library, nor make the function that a
-    caller leaves out."""
+    a variable or hands to another library."""
     asks = any(isinstance(s, ast.ClassDef) and any(
         isinstance(f, _FUNCTIONS) and f.name in _ASKED for f in s.body)
         for m in program.order for s in m.body)
     for m in program.order:
-        if m.main:
-            continue
-        hands_on = any(isinstance(w, tuple) and w[0] in ("name", "module")
-                       for w in m.table.values())
+        hands_on = not m.main and any(
+            isinstance(w, tuple) and w[0] in ("name", "module")
+            for w in m.table.values())
         if asks and hands_on:
             return True
         for f in (n for s in m.body for n in ast.walk(s)
                   if isinstance(n, _FUNCTIONS)):
-            if any(isinstance(d, ast.Lambda)
-                   for d in (*f.args.defaults, *f.args.kw_defaults)):
-                return True
             shared = set(_globals_set(f.body))
             given = set(_parameters(f.args))
             if asks and any(
@@ -761,38 +773,39 @@ def as_one(path) -> tuple:
     for the text where it has none, or is one file."""
     try:
         program = _Program(path)
-        if len(program.order) == 1:
-            return None, False
         first = _goes_first(program)
         if _shows_a_class(program):
-            return None, False
+            return None, first
         return program.text(), first
     except (_Declined, RecursionError):
         return None, False
 
 
 def retrying_as_one(build):
-    """`build`, repeated on the program as one file if it was refused, or done
-    so to begin with where the modules one by one would answer wrongly."""
+    """`build`, repeated on the program as one file, and on that with the
+    methods Python asks called by name (`formal/special_methods.py`) and in
+    object words. The first that is not refused is the program; where the build
+    of module by module would answer wrongly, it is the last one asked."""
     @functools.wraps(build)
     def run(source_path, output=None, *args, **kwargs):
         from formal.arm64_codegen import CodegenError       # lazy — cycle
         from formal.build import FormalBuildError
         refusals = (CodegenError, FormalBuildError)
-        text, first = None, False
-        if not args and not kwargs.get("prove", True) \
-                and not any(kwargs.get(k) for k in (
-                    "link_dylibs", "check_contracts", "loop_invariants")) \
-                and str(source_path).endswith(".py"):
-            text, first = as_one(source_path)
-        if text is None:
+        if args or kwargs.get("prove", True) or any(kwargs.get(k) for k in (
+                "link_dylibs", "check_contracts", "loop_invariants")) \
+                or not str(source_path).endswith(".py"):
             return build(source_path, output, *args, **kwargs)
+        text, first = as_one(source_path)
+        plain = _plainly(source_path, text)
 
-        def whole():
+        def as_it_is():
+            return build(source_path, output, **kwargs)
+
+        def of(source):
             with tempfile.TemporaryDirectory(prefix="fire_one_") as d:
                 path = os.path.join(d, os.path.basename(source_path))
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write(text)
+                    f.write(source)
                 result = build(path, output, **kwargs)
                 if output is None:
                     result["path"] = shutil.move(
@@ -801,21 +814,48 @@ def retrying_as_one(build):
                             os.path.basename(result["path"])))
                 return result
 
+        def in_object_words():
+            source = python_objects.lowered(plain)
+            if source is None:
+                raise CodegenError("not a program in object words")
+            return of(source)
+
+        ways = [as_it_is]
+        if text is not None:
+            ways.append(lambda: of(text))
+        if plain is not None:
+            ways.append(in_object_words)
         if first:
+            ways.reverse()
+        again, refusal = [], None
+        for i, way in enumerate(ways):
             try:
-                return whole()
-            except refusals:
-                return build(source_path, output, **kwargs)
-        try:
-            with M.other_build() as other:
-                return build(source_path, output, **kwargs)
-        except refusals:
-            asked = other["asked"]
+                if i == len(ways) - 1:
+                    return way()
+                with M.other_build() as other:
+                    return way()
+            except refusals as e:
+                if way is as_it_is:
+                    refusal = e
+                if i < len(ways) - 1 and other["asked"]:
+                    again.append(way)
+        for way in again:
             try:
-                return whole()
-            except refusals:
-                pass
-            if asked:
-                return build(source_path, output, **kwargs)
-            raise
+                return way()
+            except refusals as e:
+                if way is as_it_is:
+                    refusal = e
+        raise refusal
     return run
+
+
+def _plainly(path, text):
+    if text is None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, ValueError):
+            return None
+    if text.count("\n") > _MOST_LINES:
+        return None
+    return special_methods.plainly(text)
