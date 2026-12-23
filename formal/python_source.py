@@ -62,11 +62,11 @@ def kept_whole(tree) -> bool:
 def completed(source) -> tuple:
     """The statements of `source`, with what is left out of them, and what does
     to an expression in a string what was done to those."""
-    from formal import python_modules                # lazy — cycle
+    from formal import object_modules, python_modules       # lazy — cycle
     tree, stmts = ast.parse(source), parsed(source)
     _with_causes(stmts, tree, source)
     stmts = _with_dataclasses(stmts, tree, source)
-    stmts = _with_enums(stmts, tree)
+    stmts = _with_enums(stmts, tree, object_modules.identities(source))
     _without_annotations(stmts)
     return python_modules.inlined(stmts, tree)
 
@@ -304,7 +304,7 @@ _NOT_OF_ENUMS = {"__init__", "__new__", "__format__", "__call__", "__eq__",
                  "__hash__", "__bool__", "__getattribute__", "name", "value"}
 
 
-def _with_enums(stmts, tree) -> list:
+def _with_enums(stmts, tree, identities) -> list:
     """`stmts` with a class whose attributes are its own instances for each
     `Enum`, and a tuple of them where the class is gone through."""
     imports = [s for s in stmts if isinstance(s, F.FromImportStmt)
@@ -325,7 +325,8 @@ def _with_enums(stmts, tree) -> list:
             continue
         held = members[s.name] = _members(nodes[s.name])
         s.bases, s.fields = [], []
-        text = _enum_class(s.name, held)
+        text = _enum_class(s.name, held,
+                           identities.get(s.name, (None, s.name))[1])
         cls, *more = parsed(text)
         own = {m.name for m in s.methods}
         s.methods.extend(m for m in cls.methods if m.name not in own)
@@ -376,7 +377,8 @@ def _members(node) -> dict:
     return out
 
 
-def _enum_class(name, members) -> str:
+def _enum_class(name, members, shown) -> str:
+    """`shown` is what Python calls the class `name`."""
     made = "".join(f"{name}.{m} = {name}({m!r}, {value})\n"
                    for m, value in members.items())
     held = "".join(f"{name}.{m}, " for m in members)
@@ -385,9 +387,9 @@ def _enum_class(name, members) -> str:
         self.name = name
         self.value = value
     def __repr__(self):
-        return f"<{name}.{{self.name}}: {{self.value!r}}>"
+        return f"<{shown}.{{self.name}}: {{self.value!r}}>"
     def __str__(self):
-        return "{name}." + self.name
+        return "{shown}." + self.name
     def __format__(self, spec):
         return format(str(self), spec)
 {made}_members = ({held})
@@ -395,7 +397,7 @@ def by_value(value):
     for m in _members:
         if m.value == value:
             return m
-    raise ValueError(f"{{value!r}} is not a valid {name}")
+    raise ValueError(f"{{value!r}} is not a valid {shown}")
 def is_in(value):
     for m in _members:
         if m is value or m.value == value:

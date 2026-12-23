@@ -20,8 +20,10 @@ module uses it too.
 
 `_Declined` where one file would not be the same program: a module that is
 passed around or changed as an object, an import that is not at the top level,
-modules that import each other, `globals()`, a printed library class (its text
-names the module)."""
+an import of a name that a running module does not have yet, `globals()`.
+
+What a class or a function says of its module goes along in comments
+(`formal/object_modules.py`), which only the build in object words reads."""
 
 import ast
 import builtins
@@ -32,15 +34,14 @@ import sys
 import tempfile
 
 from formal import model as M
-from formal import python_objects, special_methods
+from formal import object_modules, python_objects
 
 #: Names whose answer depends on which file asks.
 _ASKS_THE_FILE = frozenset((
     "globals", "locals", "vars", "dir", "exec", "eval", "__import__",
     "__file__", "__doc__", "__spec__", "__loader__", "__package__",
     "__builtins__", "__path__", "__annotations__"))
-_ASKS_THE_MODULE = frozenset(("__module__", "__globals__", "__dict__",
-                              "__code__"))
+_ASKS_THE_MODULE = frozenset(("__globals__", "__dict__", "__code__"))
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _IMPORTS = (ast.Import, ast.ImportFrom)
@@ -67,7 +68,10 @@ class _Module:
         self.bound = {}                 # how often each name is bound
         self.spelling = {}
         self.uses = set()
+        self.asks_its_name = False
         self.state = "new"
+        self.has_bound = set()          # by the import that is running
+        self.set_while_running = set()  # and imported from it by then
 
 
 # --------------------------------------------------------------------- names
@@ -144,6 +148,8 @@ class _Program:
         self.modules = {}
         self.order = []                 # as their statements finish
         self.lines = 0
+        #: Whether it asks for a name that the text does not have as it was.
+        self.tells_names = False
         self.started = []               # what the import at hand has loaded
         self.main = _Module("__main__", path, main=True)
         self._load(self.main)
@@ -163,10 +169,14 @@ class _Program:
             module.body = [s for s in tree.body
                            if not (isinstance(s, ast.Expr)
                                    and isinstance(s.value, ast.Constant))]
+        module.asks_its_name = not module.main and any(
+            isinstance(n, ast.Name) and n.id == "__name__"
+            for s in module.body for n in ast.walk(s))
         module.body = _with_its_name(module.body, module.name)
         self._check(module)
-        for s in module.body:
+        for i, s in enumerate(module.body):
             if isinstance(s, _IMPORTS):
+                module.has_bound = set(_bound_in(module.body[:i]))
                 self._note_import(module, s)
         names = _bound_in([s for s in module.body
                            if not isinstance(s, _IMPORTS)])
@@ -182,8 +192,20 @@ class _Program:
         if any(n.startswith("__") and not n.endswith("__")
                for n in module.table):
             raise _Declined             # a class body spells it otherwise
+        for s in module.body:
+            if not isinstance(s, _FUNCTIONS) and any(
+                    self._is_early(module, n) for n in ast.walk(s)):
+                raise _Declined         # an AttributeError when it runs
         module.state = "done"
         self.order.append(module)
+
+    def _is_early(self, module, node) -> bool:
+        """Whether `node` reads a variable of a running module before that has
+        it."""
+        of = _module_at(module, node.value, lambda _name: True) \
+            if isinstance(node, ast.Attribute) else None
+        return of is not None and of.state != "done" \
+            and node.attr not in of.has_bound and node.attr not in of.parts
 
     def _check(self, module):
         top = {id(s) for s in module.body}
@@ -216,8 +238,8 @@ class _Program:
         return own
 
     def _import(self, name):
-        """The module `name`, run by now, with the packages it is in. A package
-        may be running still: it is what imports its own modules."""
+        """The module `name` with the packages it is in, run by now or running
+        still: the module at hand is imported by what it imports."""
         for i in range(1, name.count(".") + 2):
             part = ".".join(name.split(".")[:i])
             module = self.modules.get(part)
@@ -228,8 +250,6 @@ class _Program:
                 module = self.modules[part] = _Module(part, path or None)
                 self.started.append(module)
                 self._load(module)
-            elif module.state != "done" and part == name:
-                raise _Declined         # they import each other
             if i > 1:
                 self.modules[part.rpartition(".")[0]].parts[
                     part.rpartition(".")[2]] = module
@@ -247,8 +267,11 @@ class _Program:
 
         def note(name, what):
             module.bound[name] = module.bound.get(name, 0) + 1
-            if module.table.get(name, what) != what:
-                raise _Declined
+            old = module.table.get(name, what)
+            if old != what:             # a variable that holds one, then another
+                if what[0] != "name" or old != "own" and old[0] != "name":
+                    raise _Declined
+                what = "own"
             module.table[name] = what
 
         if isinstance(s, ast.ImportFrom) and s.module == "__future__":
@@ -270,18 +293,19 @@ class _Program:
                                    else self.modules[a.name.split(".")[0]]))
         else:
             name, names = _modules_of(s, module)[0], s.names
-            running = self.modules.get(name)
-            if running is None or running.state == "done" \
-                    or not module.name.startswith(name) \
-                    or os.path.basename(running.path or "") != "__init__.py":
-                running, source = None, self._import(name)
+            source = self._import(name)
+            running = source.state != "done"
             if names[0].name == "*":
+                if running:
+                    raise _Declined
                 names = [ast.alias(n) for n in _public(source)]
             for a in names:
-                if running is not None:  # `from . import part`
-                    what = ("module", self._import(f"{name}.{a.name}"))
-                    if running.table.get(a.name, what) != what:
-                        raise _Declined
+                if source.table.get(a.name, "own")[0] == "module":
+                    what = source.table[a.name]
+                elif running and a.name in source.has_bound:
+                    # What it has now; `_settle_names` asks if that changes.
+                    source.set_while_running.add(a.name)
+                    what = ("name", source, a.name)
                 elif a.name in source.table:
                     what = ("name", source, a.name)
                 else:
@@ -302,7 +326,13 @@ class _Program:
         self._spell()
         lines, hosts = [], set()
         self._emit(self.main, lines, hosts)
-        return ast.unparse(ast.Module(lines, [])) + "\n"
+        return self._identities() + ast.unparse(ast.Module(lines, [])) + "\n"
+
+    def _identities(self) -> str:
+        return "".join(
+            object_modules.line(m.spelling[name], name, m.name)
+            for m in self.order if not m.main
+            for name, what in m.table.items() if what == "own")
 
     def _note_sets(self):
         for m in self.order:
@@ -321,16 +351,25 @@ class _Program:
     def _settle_names(self):
         """A name imported from a module is that module's variable, unless one
         of the two is bound again."""
-        for m in self.order:            # what a module imports is before it
-            for name, what in list(m.table.items()):
-                if what == "own" or what[0] != "name":
-                    continue
-                _kind, source, n = what
-                if n in source.set_elsewhere or name in m.set_elsewhere \
-                        or m.bound.get(name, 0) > 1:
-                    m.table[name] = "own"
-                elif source.table[n][0] == "module":
-                    m.table[name] = source.table[n]
+        for m in self.order:
+            m.set_elsewhere.update(n for n in m.set_while_running
+                                   if m.bound.get(n, 0) > 1)
+        settled = False
+        while not settled:              # a name of a name of a module
+            settled = True
+            for m in self.order:
+                for name, what in list(m.table.items()):
+                    if what == "own" or what[0] != "name":
+                        continue
+                    _kind, source, n = what
+                    if n in source.set_elsewhere or name in m.set_elsewhere \
+                            or m.bound.get(name, 0) > 1:
+                        m.table[name] = "own"
+                    elif source.table[n][0] == "module":
+                        m.table[name] = source.table[n]
+                    else:
+                        continue
+                    settled = False
 
     def _spell(self):
         for m in self.order:
@@ -558,9 +597,9 @@ class _Speller(ast.NodeTransformer):
     def visit_Attribute(self, node):
         of = self._module(node.value)
         if of is None:
-            if node.attr in ("__name__", "__qualname__") \
-                    and self.program.renamed:
-                raise _Declined
+            if node.attr == "__module__" or self.program.renamed \
+                    and node.attr in ("__name__", "__qualname__"):
+                self.program.tells_names = True
             node.value = self.visit(node.value)
             return node
         new = self.program.spelled(of, node.attr)
@@ -743,13 +782,15 @@ _ASKED = frozenset(("__bool__", "__len__", "__eq__", "__ne__", "__lt__",
 def _goes_first(program) -> bool:
     """Whether the build of module by module answers wrongly in silence: a
     library compiled alone cannot know the class of an object that it keeps in
-    a variable or hands to another library, and `from m import *` brings no
-    declarations with it."""
+    a variable or hands to another library, `from m import *` brings no
+    declarations with it, every `__name__` is `__main__`, and what a function
+    given to a library answers is a number there."""
     asks = any(isinstance(s, ast.ClassDef) and any(
         isinstance(f, _FUNCTIONS) and f.name in _ASKED for f in s.body)
         for m in program.order for s in m.body)
     if any(isinstance(s, ast.ImportFrom) and s.names[0].name == "*"
-           for m in program.order for s in m.body):
+           for m in program.order for s in m.body) or any(
+               m.asks_its_name for m in program.order):
         return True
     for m in program.order:
         hands_on = not m.main and any(
@@ -761,6 +802,11 @@ def _goes_first(program) -> bool:
                   if isinstance(n, _FUNCTIONS)):
             shared = set(_globals_set(f.body))
             given = set(_parameters(f.args))
+            if not m.main and any(
+                    isinstance(c, ast.Call)
+                    and getattr(c.func, "id", None) in given
+                    for c in ast.walk(f)):
+                return True
             if asks and any(
                     isinstance(a, ast.Assign) and any(
                         isinstance(t, ast.Name) and t.id in shared
@@ -772,26 +818,48 @@ def _goes_first(program) -> bool:
     return False
 
 
-def as_one(path) -> tuple:
-    """`(the program at path as one file, whether to build that first)`; None
-    for the text where it has none, or is one file."""
-    try:
-        program = _Program(path)
-        first = _goes_first(program)
-        if _shows_a_class(program):
-            return None, first
-        text = program.text()
-        return text, first or text is not None \
-            and python_objects._goes_first(text)
-    except (_Declined, RecursionError):
-        return None, False
+def _raises_its_own(program) -> bool:
+    """Whether a library has a class of errors. One that nobody handles ends
+    the program with its name and module, which only object words write."""
+    known = set(python_objects.R.EXCEPTIONS)
+    for m in program.order:
+        for s in m.body:
+            if isinstance(s, ast.ClassDef) and any(
+                    getattr(b, "id", getattr(b, "attr", None)) in known
+                    for b in s.bases):
+                if not m.main:
+                    return True
+                known.add(s.name)
+    return False
+
+
+class _OneFile:
+    """What there is to build besides the modules: `text`, None if the program
+    is one file already or cannot be; whether to build it `first`; and the
+    builds it is for, `in_words` first or `only`."""
+
+    def __init__(self, path):
+        self.text, self.first = None, False
+        self.in_words = self.only = False
+        try:
+            program = _Program(path)
+            self.first = _goes_first(program)
+            self.only = _shows_a_class(program)
+            self.in_words = self.only or _raises_its_own(program)
+            self.text = program.text()
+        except (_Declined, RecursionError):
+            return
+        if self.text is not None:
+            self.only |= program.tells_names
+            self.in_words |= self.only
+            self.first |= self.in_words or python_objects._goes_first(
+                self.text)
 
 
 def retrying_as_one(build):
-    """`build`, repeated on the program as one file, and on that with the
-    methods Python asks called by name (`formal/special_methods.py`) and in
-    object words. The first that is not refused is the program; where the build
-    of module by module would answer wrongly, it is the last one asked."""
+    """`build`, repeated on the program as one file if it was refused, or done
+    so to begin with where the build of module by module answers wrongly. A
+    program of one file is `formal/python_objects.py`'s to repeat."""
     @functools.wraps(build)
     def run(source_path, output=None, *args, **kwargs):
         from formal.arm64_codegen import CodegenError       # lazy — cycle
@@ -801,8 +869,9 @@ def retrying_as_one(build):
                 "link_dylibs", "check_contracts", "loop_invariants")) \
                 or not str(source_path).endswith(".py"):
             return build(source_path, output, *args, **kwargs)
-        text, first = as_one(source_path)
-        plain = _plainly(source_path, text)
+        one = _OneFile(source_path)
+        if one.text is None:
+            return build(source_path, output, **kwargs)
 
         def as_it_is():
             return build(source_path, output, **kwargs)
@@ -821,18 +890,15 @@ def retrying_as_one(build):
                 return result
 
         def in_object_words():
-            source = python_objects.lowered(plain)
+            source = python_objects.lowered(one.text)
             if source is None:
                 raise CodegenError("not a program in object words")
             return of(source)
 
-        ways = [as_it_is]
-        if text is not None:
-            ways.append(lambda: of(text))
-        if plain is not None:
-            ways.append(in_object_words)
-        if first:
-            ways.reverse()
+        ways = [in_object_words] * one.in_words
+        if not one.only:
+            ways.append(lambda: of(one.text))
+        ways.insert(len(ways) if one.first else 0, as_it_is)
         again, refusal = [], None
         for i, way in enumerate(ways):
             try:
@@ -853,15 +919,3 @@ def retrying_as_one(build):
                     refusal = e
         raise refusal
     return run
-
-
-def _plainly(path, text):
-    if text is None:
-        try:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-        except (OSError, ValueError):
-            return None
-    if text.count("\n") > _MOST_LINES:
-        return None
-    return special_methods.plainly(text)
