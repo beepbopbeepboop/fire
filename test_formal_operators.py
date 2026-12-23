@@ -417,6 +417,19 @@ VARIABLES = (
      "import lib_seen\n\n\n{R}def maybe(n):\n    if n > 2:\n        return R(n)\n"
      "    return None\n\n\nprint(lib_seen.ask(maybe(9)), lib_seen.ask(maybe(1)),"
      "\n      lib_seen.ask(maybe(3)), lib_seen.ask(x=maybe(90)))\n"),
+    # What the method names is in its own file, and no library changes it.
+    ("method_with_a_helper", "D = {\"a\": 1}\n\n\ndef ask(x):\n"
+     "    return D[\"a\"] if x else 0\n",
+     "from lib_seen import ask\n\nLIMIT = 3\n\n\ndef big(n):\n"
+     "    return n > LIMIT\n\n\nclass R:\n    def __init__(self, n):\n"
+     "        self.n = n\n\n    def __bool__(self):\n        return big(self.n)\n"
+     "\n\nprint(ask(R(9)), ask(R(1)))\nLIMIT = 20\nprint(ask(R(9)), ask(R(22)))\n"),
+    ("struct_changed_by_the_next_argument", "D = {\"a\": 1}\n\n\n"
+     "def ask(x, k):\n    return D[\"a\"] * 10 + k if x else k\n",
+     "from lib_seen import ask\n\n\nclass R:\n    def __init__(self, n):\n"
+     "        self.n = n\n        self.m = 0\n\n    def more(self):\n"
+     "        self.n = self.n + 5\n        return 3\n\n    def __bool__(self):\n"
+     "        return self.n > 3\n\n\nr = R(1)\nprint(ask(r, r.more()), ask(r, 2))\n"),
     # The method does more than answer, so it is asked where the test is: the
     # body is compiled here and reaches the variable by calls.
     ("reached_from_a_copy", "SEEN = 0\n\n\ndef ask(x):\n    global SEEN\n"
@@ -536,7 +549,8 @@ def cases():
         "p.py", runs, "0 1 1 0")
     for name, library, text in VARIABLES:
         # `return R(n) or None` with two fields is refused wherever it is.
-        for fields in (1, 2) if "return None" not in text else (1,):
+        for fields in (1, 2) if "return None" not in text \
+                and "{R}" in text else (1,):
             files = {"lib_seen.py": library, "p.py": text.replace(
                 "{R}", GIVEN.replace("{pad}", "" if fields == 1
                                      else "        self.b = 7\n"))}

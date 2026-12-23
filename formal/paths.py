@@ -169,11 +169,12 @@ class _Look:
                 if own and all(self.settled(fn, index, held)
                                for _fn, index, _name, _arg, held in given):
                     continue
-                if not own and self.carried.names_variables(fn, node) \
-                        and self.tell(node, given):
+                early = not own and self.carried.names_variables(fn, node) \
+                    and not self.acts(node, given)
+                if early and self.tell(node, given):
                     told = True          # and what is left, the next round
                     continue
-                if not own and self.carried.names_variables(fn, node) and (
+                if early and (
                         self.carried.answer(node, fn, given, scope)
                         or self.give_fields(node, fn, given)):
                     told = True
@@ -187,7 +188,9 @@ class _Look:
                                                 scope)
                     if made[key][1] is not None:
                         new.append(made[key][1])
-                if made[key][1] is None and not own and self.tell(node, given):
+                if made[key][1] is None and not own \
+                        and not self.acts(node, given) \
+                        and self.tell(node, given):
                     told = True
                     continue
                 if made[key][1] is not None:
@@ -199,6 +202,16 @@ class _Look:
         if copied and not unit.library:
             self.drop_uncalled(copied)
         return told or bool(copied)
+
+    @staticmethod
+    def acts(call, given) -> bool:
+        """Whether an argument beside the struct could change what its truth is
+        found from: `ask(r, r.more())`."""
+        structs = [arg for *_ignored, arg, _held in given]
+        others = [a for a in [*call.args, *(v for _k, v in call.kwargs or ())]
+                  if not any(a is s for s in structs)]
+        return not all(map(OPS._simple, others)) or len(structs) > 1 \
+            and not all(map(OPS._simple, structs))
 
     def tell(self, call, given) -> bool:
         """Give an imported function `1 if x else 0` for each struct `x` it
@@ -251,9 +264,15 @@ class _Look:
                 key[1] == id(fn) for key in self.known if key != "module"):
             return None
         out = M.copy_nodes([fn])[0]
-        if not own and not self.carried.asks(out, fn, call, given, scope) \
-                and not self.carried.bring(out, fn, call):
-            return None
+        if not own:
+            acts = self.acts(call, given)
+            if not (acts and self.carried.names_variables(fn, call)
+                    and self.carried.passes(out, fn, call, given)) \
+                    and not self.carried.asks(out, fn, call, given, scope) \
+                    and not self.carried.bring(out, fn, call) \
+                    and not (acts and self.carried.passes(
+                        out, fn, call, given)):
+                return None
         out.name = self.fresh(fn.name + "_for_" + "_".join(
             st.name for *_ignored, held in given for st in held.structs))
         out.made_for = fn.name
@@ -1217,14 +1236,11 @@ class Carried:
             + [call.args[i] for i, _n in rest if i < len(call.args)]
         return True
 
-    def asks(self, out, fn, call, given, scope) -> bool:
-        """Make `out`, a copy of `fn`, find the answers and give them."""
-        found = self.told(fn, call, given, scope)
-        if not found:
-            return False
-        alias, module, path, stmts, params, tests = found
+    def signature(self, out, fn, given, module, path, stmts) -> bool:
+        """Give `out` the parameters of `fn`, for a body that names nothing
+        else of its module."""
         said = M.copy_nodes([fn])[0]
-        said.body = [F.PassStmt()]       # what the signature alone names
+        said.body = [F.PassStmt()]
         if not self.bring_names(module, path, stmts, said):
             return False
         # A frame's fields are read through a name that declares its struct.
@@ -1233,6 +1249,33 @@ class Carried:
         out.params = [(n, declared.get(n, ann)) for n, ann in said.params]
         out.param_defaults = said.param_defaults
         out.return_type = said.return_type
+        return True
+
+    def passes(self, out, fn, call, given) -> bool:
+        """Make `out` hand its parameters on to `fn`, so that every argument is
+        evaluated before anything is asked of one."""
+        found = self.called(call)
+        found = found and self.home(*found)
+        shape = M.function_param_shape(fn)
+        if not found or not any(s is fn for s in found[2]) or shape.vararg \
+                or shape.kwarg or fn.kwonly:
+            return False
+        module, path, stmts, name = found
+        if not self.signature(out, fn, given, module, path, stmts):
+            return False
+        self.bring_told((_alias(module, name), module))
+        out.body = [F.ReturnStmt(F.CallExpr(F.IdentExpr(_alias(module, name)), [
+            F.IdentExpr(n) for n, _ann in shape.fixed]))]
+        return True
+
+    def asks(self, out, fn, call, given, scope) -> bool:
+        """Make `out`, a copy of `fn`, find the answers and give them."""
+        found = self.told(fn, call, given, scope)
+        if not found:
+            return False
+        alias, module, path, stmts, params, tests = found
+        if not self.signature(out, fn, given, module, path, stmts):
+            return False
         self.bring_told(found)
         out.body = [F.ReturnStmt(F.CallExpr(F.IdentExpr(alias), [
             *(F.TernaryExpr(t, _number(1), _number(0))

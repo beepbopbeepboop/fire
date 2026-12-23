@@ -194,15 +194,48 @@ def stays(structs, by_name, caller, library, compared=False) -> bool:
         for name in M.struct_derived_names(by_name.values(), st.name):
             every[name] = by_name[name]
     seen: set = set()
+    beside = _Beside(caller, library)
     for st in every.values():
-        if not _answers_quietly(st, by_name, compared, seen):
+        if not _answers_quietly(st, by_name, compared, seen, beside):
             return False
     # Only a module that knows the struct can change a field of one.
     return all(any(s is st for s in caller) for st in every.values()) \
         or not _stores_a_field(library)
 
 
-def _answers_quietly(st, by_name, compared, seen) -> bool:
+class _Beside:
+    """What a method can name in the file that defines its struct."""
+
+    def __init__(self, caller, library):
+        self.caller, self.library = caller, library
+
+    def file(self, st):
+        if any(s is st for s in self.caller):
+            return self.caller
+        return self.library if any(
+            isinstance(s, F.StructDef) and s.name == st.name
+            for s in self.library) else ()
+
+    def holds(self, st, name) -> bool:
+        """Whether nothing the library runs can bind `name` again. It has no
+        way to a name of the file that calls it."""
+        from formal import paths                     # lazy — cycle
+        stmts = self.file(st)
+        if stmts is self.library or not stmts:
+            return isinstance(paths.Carried.bindings(stmts).get(name),
+                              F.AssignStmt)
+        return any(isinstance(s, F.AssignStmt) and paths._names(s.target, name)
+                   for s in stmts)
+
+    def function(self, st, name):
+        """The one function of that file called `name`."""
+        found = [s for s in self.file(st)
+                 if getattr(s, "name", None) == name]
+        return found[0] if len(found) == 1 and isinstance(
+            found[0], F.FunctionDef) and not found[0].is_generator else None
+
+
+def _answers_quietly(st, by_name, compared, seen, beside) -> bool:
     if (st.name, compared) in seen:
         return True
     seen.add((st.name, compared))
@@ -212,7 +245,7 @@ def _answers_quietly(st, by_name, compared, seen) -> bool:
                   for owner, _last in [M.dunder_owner(st, name, by_name)
                                        or (None, None)] if owner
                   for method in M.dunder_methods(owner, name)]
-    return all(_only_reads(*found, by_name, seen)
+    return all(_only_reads(*found, by_name, seen, beside)
                for found in asked if found is not None)
 
 
@@ -220,12 +253,14 @@ _COMPARED = tuple(dict.fromkeys(
     name for pair in M.COMPARE_DUNDERS.values() for name in pair))
 
 
-def _only_reads(owner, method, by_name, seen, depth=0) -> bool:
+def _only_reads(owner, method, by_name, seen, beside, depth=0) -> bool:
     if method.decorators:
         return False
     known = {n for n in M.function_param_shape(method).names if n}
-    me = M.function_param_shape(method).names[0]
     methods = {m.name for m in M.struct_methods(owner)}
+    # `self` for a method; a helper's own first parameter is any value.
+    me = M.function_param_shape(method).names[0] if any(
+        m is method for m in M.struct_methods(owner)) else None
 
     def reads(node) -> bool:
         if isinstance(node, (list, tuple)):
@@ -237,13 +272,16 @@ def _only_reads(owner, method, by_name, seen, depth=0) -> bool:
         if isinstance(node, F.StringLiteral):
             return not node.is_interpolated
         if isinstance(node, F.IdentExpr):
-            return node.name in known or node.name == "NotImplemented"
+            return node.name in known or node.name in (
+                "NotImplemented", "True", "False", "None") \
+                or beside.holds(owner, node.name)
         if isinstance(node, F.MemberExpr):
             if node.member in methods or not reads(node.obj):
                 return False
             held = by_name.get(M.struct_field_type(
                 owner, node.member, by_name)[0])
-            return held is None or _answers_quietly(held, by_name, True, seen)
+            return held is None or _answers_quietly(
+                held, by_name, True, seen, beside)
         if isinstance(node, F.BinaryOp):
             return node.op in _SAFE and reads(
                 [node.left, node.right]) or node.op in ("//", "%") \
@@ -264,9 +302,13 @@ def _only_reads(owner, method, by_name, seen, depth=0) -> bool:
                     node.func.obj, F.IdentExpr) and node.func.obj.name == me:
                 found = M.dunder_owner(owner, node.func.member, by_name)
                 return found is not None and depth < 8 and _only_reads(
-                    *found, by_name, seen, depth + 1)
+                    *found, by_name, seen, beside, depth + 1)
             if not isinstance(node.func, F.IdentExpr):
                 return False
+            helper = beside.function(owner, node.func.name)
+            if helper is not None:
+                return depth < 8 and _only_reads(
+                    owner, helper, by_name, seen, beside, depth + 1)
             return node.func.name in ("len", "bool", "isinstance")
         if isinstance(node, (F.ReturnStmt, F.ExprStmt)):
             return reads(node.value)
