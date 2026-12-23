@@ -8453,7 +8453,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_movz_xd_imm(4, 0))             # q, dot index (0: none)
         a.emit(encode_movz_xd_imm(5, 0))             # p, first sig index
         a.emit(encode_movz_xd_imm(6, 0))             # sign_e
-        a.emit(encode_movz_xd_imm(18, 0))            # n_dot_before
+        # x2, free once the `snprintf` calls are over, and never x18: macOS
+        # clears x18 when it switches threads, so a counter kept there made
+        # `1.0` print as `0.1` once in a while on a busy machine.
+        a.emit(encode_movz_xd_imm(2, 0))             # n_dot_before
         a.emit(encode_movz_xd_imm(7, 10))            # x7 = 10
         a.label("fr_parse")
         a.emit(encode_ldr_xt_xn_imm(8, 10, 0))   # c = *cursor
@@ -8481,7 +8484,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("fr_sig_test", -4)
         a.label("fr_inc_dot")
-        a.emit(encode_add_xd_xn_imm(18, 18, 1))
+        a.emit(encode_add_xd_xn_imm(2, 2, 1))
         a.label("fr_sig_test")
         a.emit(encode_cmp_xn_imm(8, 0x30))
         a.emit(encode_b_cond("ne", 0))
@@ -8564,7 +8567,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b_cond("hs", 0))
         a.emit_label_rel("L_fix_frac", -4)
         a.label("L_no_dot")
-        a.emit(encode_sub_xd_xn_imm(15, 18, 1))      # E = n_dot_before - 1
+        a.emit(encode_sub_xd_xn_imm(15, 2, 1))      # E = n_dot_before - 1
         a.emit(encode_b(0))
         a.emit_label_rel("L_sci_test", -4)
         a.label("L_fix_frac")
@@ -8636,16 +8639,16 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_cmp_xn_imm(15, 100))
         a.emit(encode_b_cond("lt", 0))
         a.emit_label_rel("L_exp2", -4)
-        a.emit(encode_movz_xd_imm(18, 100))
-        a.emit(encode_udiv_xd_xn_xm(10, 15, 18))     # q = ae/100
-        a.emit(encode_mul_xd_xn_xm(11, 10, 18))
+        a.emit(encode_movz_xd_imm(2, 100))
+        a.emit(encode_udiv_xd_xn_xm(10, 15, 2))     # q = ae/100
+        a.emit(encode_mul_xd_xn_xm(11, 10, 2))
         a.emit(encode_sub_xd_xn_xm(11, 15, 11))      # r = ae%100
         a.emit(encode_add_xd_xn_imm(10, 10, 0x30))
         a.emit(encode_strb_wd_wn(10, 16, 0))
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
-        a.emit(encode_movz_xd_imm(18, 10))
-        a.emit(encode_udiv_xd_xn_xm(10, 11, 18))     # q2 = r/10
-        a.emit(encode_mul_xd_xn_xm(9, 10, 18))
+        a.emit(encode_movz_xd_imm(2, 10))
+        a.emit(encode_udiv_xd_xn_xm(10, 11, 2))     # q2 = r/10
+        a.emit(encode_mul_xd_xn_xm(9, 10, 2))
         a.emit(encode_sub_xd_xn_xm(9, 11, 9))        # r2 = r%10
         a.emit(encode_add_xd_xn_imm(10, 10, 0x30))
         a.emit(encode_strb_wd_wn(10, 16, 0))
@@ -8656,9 +8659,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("L_tail", -4)
         a.label("L_exp2")
-        a.emit(encode_movz_xd_imm(18, 10))
-        a.emit(encode_udiv_xd_xn_xm(10, 15, 18))
-        a.emit(encode_mul_xd_xn_xm(9, 10, 18))
+        a.emit(encode_movz_xd_imm(2, 10))
+        a.emit(encode_udiv_xd_xn_xm(10, 15, 2))
+        a.emit(encode_mul_xd_xn_xm(9, 10, 2))
         a.emit(encode_sub_xd_xn_xm(9, 15, 9))
         a.emit(encode_add_xd_xn_imm(10, 10, 0x30))
         a.emit(encode_strb_wd_wn(10, 16, 0))
@@ -8711,13 +8714,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("L_fd1", -4)
         a.label("L_fix_pos")
-        a.emit(encode_add_xd_xn_imm(18, 15, 1))      # m = E+1
-        a.emit(encode_cmp_xn_xm(3, 18))              # n <= m?
+        a.emit(encode_add_xd_xn_imm(2, 15, 1))      # m = E+1
+        a.emit(encode_cmp_xn_xm(3, 2))              # n <= m?
         a.emit(encode_b_cond("le", 0))
         a.emit_label_rel("L_fix_zeros", -4)
         a.emit(encode_movz_xd_imm(10, 0))
         a.label("L_c1")
-        a.emit(encode_cmp_xn_xm(10, 18))
+        a.emit(encode_cmp_xn_xm(10, 2))
         a.emit(encode_b_cond("ge", 0))
         a.emit_label_rel("L_dot", -4)
         a.emit(encode_ldr_xt_xn_xm(11, 17, 10))
@@ -8731,7 +8734,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_movz_xd_imm(8, 0x2e))
         a.emit(encode_strb_wd_wn(8, 16, 0))
         a.emit(encode_add_xd_xn_imm(16, 16, 1))
-        a.emit(encode_mov_zr_xn(10, 18))
+        a.emit(encode_mov_zr_xn(10, 2))
         a.label("L_c2")
         a.emit(encode_cmp_xn_xm(10, 3))
         a.emit(encode_b_cond("ge", 0))
@@ -8757,7 +8760,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b(0))
         a.emit_label_rel("L_d", -4)
         a.label("L_z")
-        a.emit(encode_mov_zr_xn(11, 18))
+        a.emit(encode_mov_zr_xn(11, 2))
         a.emit(encode_sub_xd_xn_xm(11, 11, 3))       # zeros = m - n
         a.label("L_zz")
         a.emit(encode_cbz_xn(0, 11))
@@ -10553,7 +10556,7 @@ ctor_field_value=self._ctor_field_value_for(name),
     # three, and every list anyone writes is below it.
     #
     # X15 is the offset register: locals live in X19..X28 and the temps this
-    # emitter uses are X0..X14 and X16..X18, so X15 is dead here. It is written
+    # emitter uses are X0..X14, X16 and X17, so X15 is dead here. It is written
     # AFTER the value is in place and read by the very next instruction, so it
     # does not have to survive the element's own emission either.
     _BLOB_IMM_MAX = 0x1000 * 8 - 8      # last byte the scaled imm12 names
