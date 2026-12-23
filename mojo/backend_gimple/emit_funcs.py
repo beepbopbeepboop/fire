@@ -6615,7 +6615,9 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _used_as_element = False
             if local in src and 'LinkedList' in src and re.search(r'\b' + re.escape(local) + r'\b', src):
                 _used_as_element = True
-            if local in _py_classes:
+            if local in _py_classes and not gen.link_imports:
+                # (A link-mode unit already holds every class of the closure, under the name the
+                # collision pass gave it: a second, bare `K` would replace another module's.)
                 try:
                     gen._materialize_imported_struct(st.module, nm, local)
                 except Exception:
