@@ -36,7 +36,7 @@ test next to `test_gir_spread_static_literal_args.py` compiling and running
 
 ## Not the same bug as
 
-* `bugs/CODEGEN_print_runtime_list_spread.md` — the statement form with a
-  runtime-sized spread; that one is `_gen_print`'s missing runtime loop.
+* The statement form with a runtime-sized spread (`print(*xs)`): fixed
+  2026-12-22 by `_gen_print`'s `_emit_runtime_spread`; not this bug.
 * `bugs/GIR_selfhost_worklist-part2-part2.md` — the statically sized literal
   spread, fixed 2026-12-11.

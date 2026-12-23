@@ -14957,31 +14957,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
         gen._note_fresh_result(_sv)
         return _sv, True
 
-    # A SOLE run-time-sized `*` spread (`print(*xs)`, `print(*xs, sep="-")`).
-    # Its elements are the printed values, but the static argument lowering
-    # below has one part per argument, and a spread of unknown length has no
-    # static part list: the container went through as ONE value and printed
-    # its repr (`[1, 2, 3]`). The elements are spelled at run time instead
-    # (`mojo_str_spread_list`, each by its own kind) and printed as one text,
-    # which then takes the same `end=` and `file=` handling as any print.
-    # Static spreads were already spliced into their elements above. A spread
-    # mixed with other arguments still takes the static path (its separator
-    # count is not known until run time): bugs/CODEGEN_print_runtime_list_spread.md.
-    if (len(args) == 1 and isinstance(args[0], gimple_ctypes.UnaryOp)
-            and _as_str(args[0].op) == '*'):
-        _sp_t, _sp_v = gen.lower_expr(args[0].operand)
-        _sp_lst = gen._materialize_as_list(_sp_t, _sp_v)
-        _sp_sep, _sp_own = _resolve_sep_var()
-        if _sp_sep is None:
-            _sp_sep = gen._new_val('char *', gen._intern_string(' '))
-        _sp_txt = gen._call_expr('char *', 'mojo_str_spread_list',
-                                 [('MojoList *', _sp_lst), ('const char *', _sp_sep)])
-        gen._rt_void(print_fn, [f"{_sp_txt}"])
-        gen._rt_void('free', [f"{_sp_txt}"])
-        if _sp_own:
-            gen._rt_void('free', [f"{_sp_sep}"])
-        _emit_end(print_fn)
-        return
+    # A run-time-sized `*` spread (`print(*xs)`, `print(a, *xs, b)`) is
+    # printed element by element in the argument loop below (`_rt_spread_idx`).
     # Through the module object `ggc` (imported at the top of this file), not a
     # function-local `from ... import`: the self-hosted C compiler saw the local
     # alias as an undeclared function (implicit declaration, then a conflicting
@@ -14990,8 +14967,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # a literal/tuple-slot spread is already one pair per element there
     # (`print(*[1, 2])` printed the LIST `[1, 2]` when each source arg was
     # lowered on its own), while an unknown-arity container stays one
-    # 'star' pair (printed as the list — the runtime-loop shape is a
-    # separate emission this static parts list cannot express).
+    # 'star' pair; its elements are printed at run time by
+    # `_emit_runtime_spread` (see `_rt_spread_idx`), not by the arms below.
     # `part_nodes` stays index-aligned with `parts` for the static-type
     # and node-shape checks below: the element node for a literal
     # element, the spread node itself for a tuple-slot element.
@@ -15066,6 +15043,13 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # a restored docstring value printed its address, and any Token built
     # from it carried that same wrong value into `.value`.
     resolved_parts = []
+    # A `*` spread that survived static splicing has a run-time length: its
+    # elements are printed by `_emit_runtime_spread` in the argument loop, not
+    # by the per-argument arms. Index-aligned with `parts` (one entry per
+    # part node), so the same index names the spread in both loops.
+    _rt_spread_idx = [
+        _i for _i, _n in enumerate(part_nodes)
+        if isinstance(_n, gimple_ctypes.UnaryOp) and _as_str(_n.op) == '*']
     # `(word, boxed text)` pairs whose release is owed once the WHOLE print
     # has been emitted, because the argument loop below no longer prints the
     # discriminator's answer as it goes (see the `_is_may_hold_str_param`
@@ -15089,6 +15073,9 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # returns a fresh buffer. Release only when the word is not a boxed str.
     _owned_boxed_reprs: list = []
     for _pi, (atype, aval) in enumerate(parts):
+        if _pi in _rt_spread_idx:
+            resolved_parts.append((atype, aval))
+            continue
         # A PEP 750 Template / Interpolation value: `print(t)` is its
         # `Template(strings=..., interpolations=...)` repr and
         # `print(i)` an `Interpolation(...)` one. Neither type is a word
@@ -15422,7 +15409,65 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # (the loop prints it between every pair of arguments). The default
     # (no sep given) keeps printing the ' ' literal it always did.
     sep_var, _sep_owned = _resolve_sep_var()
+    # Run-time spreads (see `_rt_spread_idx`). `_rt_printed` is a run-time int:
+    # nonzero once any element or argument has been printed. A separator goes
+    # before an item only when something was printed before it, so an empty
+    # spread leaves no separator behind, and `print(*xs, a)` with an empty `xs`
+    # prints just `a`.
+    _rt_printed = None
+    if _rt_spread_idx:
+        _rt_printed = gen._new_temp('int64_t')
+        gen._copy(_rt_printed, '0')
+
+    def _print_sep():
+        if sep_var is not None:
+            gen._rt_void(print_fn, [sep_var])
+        else:
+            _emit_literal_print(' ', print_fn)
+
+    def _sep_if_printed():
+        _sc = gen._new_temp('_Bool')
+        gen._binop_into(_sc, _rt_printed, '!=', '0')
+        _sc_y = gen._new_bb()
+        _sc_n = gen._new_bb()
+        gen._cond_goto(_sc, _sc_y, _sc_n)
+        gen._emit_label(_sc_y)
+        _print_sep()
+        gen._emit_label(_sc_n)
+
+    def _emit_runtime_spread(i: int, atype: str, aval: str):
+        # `print(*xs)`: the list's length is only known now. Nothing is printed
+        # for an empty list; otherwise the separator owed before this item, the
+        # elements (spelled one by one by `mojo_str_spread_list`, joined by the
+        # sep), and the flag set for whatever follows.
+        _sp_lst = gen._materialize_as_list(atype, aval)
+        _sp_n = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _sp_lst)])
+        _sp_nz = gen._new_temp('_Bool')
+        gen._binop_into(_sp_nz, _sp_n, '>', '0')
+        _sp_go = gen._new_bb()
+        _sp_skip = gen._new_bb()
+        gen._cond_goto(_sp_nz, _sp_go, _sp_skip)
+        gen._emit_label(_sp_go)
+        if i > 0:
+            _sep_if_printed()
+        _sp_sep = sep_var
+        if _sp_sep is None:
+            _sp_sep = gen._new_val('char *', gen._intern_string(' '))
+        _sp_txt = gen._call_expr('char *', 'mojo_str_spread_list',
+                                 [('MojoList *', _sp_lst), ('const char *', _sp_sep)])
+        gen._rt_void(print_fn, [f"{_sp_txt}"])
+        gen._rt_void('free', [f"{_sp_txt}"])
+        gen._copy(_rt_printed, '1')
+        gen._emit_label(_sp_skip)
+
     for i, (atype, aval) in enumerate(parts):
+        if i in _rt_spread_idx:
+            _emit_runtime_spread(i, atype, aval)
+            continue
+        if _rt_spread_idx:
+            if i > 0:
+                _sep_if_printed()
+            gen._copy(_rt_printed, '1')
         _stat = arg_static[i] if i < len(arg_static) else ''
         # A name recorded as holding a bool (`b = True`): its own static type
         # is the `int` that BoolLiteral lowers to, so the check above cannot
@@ -15608,11 +15653,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 gen._rt_void('sprintf', [t, fmt_t, f"{aval}"])
                 gen._rt_void(print_fn, [t])
                 gen._rt_void('free', [t])
-        if i < len(parts) - 1:
-            if sep_var is not None:
-                gen._rt_void(print_fn, [sep_var])
-            else:
-                _emit_literal_print(' ', print_fn)
+        if not _rt_spread_idx and i < len(parts) - 1:
+            _print_sep()
     # `_repr_boxed_container` borrows a boxed str but allocates every other
     # repr; free only the allocated arms (the runtime discriminator is the
     # same one the helper used).

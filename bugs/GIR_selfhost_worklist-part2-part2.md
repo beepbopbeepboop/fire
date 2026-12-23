@@ -118,7 +118,7 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 `CODEGEN_classmethod_on_instance_binds_cls_to_first_arg.md`,
 `CODEGEN_classmethod_through_class_param_evidence.md`, `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
-`CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
+`CODEGEN_method_ctor_arity_typeerror.md`,
 `CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
 Check each against master before working it.
 
@@ -634,8 +634,8 @@ Still open:
 - The Done-when test's self-hosted half (`SELFHOST_OUT` + probe) has NOT been
   run; the ~15-minute binary build is the integrator's. Record the per-shape
   verdict here when it exists.
-- `print(*xs)` for a runtime-sized `xs` still prints the list repr:
-  `bugs/CODEGEN_print_runtime_list_spread.md`.
+- `print(*xs)` for a runtime-sized `xs` printed the list repr; fixed 2026-12-22
+  (`_gen_print`'s `_emit_runtime_spread`, mixed arguments included).
 - `print` in VALUE position (`r = print(1, 2, 3)`) prints one argument and
   yields 0: `bugs/CODEGEN_print_value_position_loses_arguments.md`.
 - Unknown-arity `*xs` float/bool binding is still wrong (`xs = [1.5, 2.5];

@@ -8,12 +8,15 @@ the static argument lowering used to hand it over as ONE value and print the
 container's repr: `xs = [1, 2, 3]; print(*xs)` printed `[1, 2, 3]` where CPython
 prints `1 2 3`.
 
-The fix (`mojo/backend_gimple/emit_infra._gen_print`, the sole-spread branch)
-spells the elements at run time through `mojo_str_spread_list`, one element at a
-time by its own kind, and prints that text through the same `file=`/`end=`
-handling as any print. The programs here are compiled with the reference GIMPLE
-backend, run, and compared with CPython on the same text: stdout and exit code
-must match. Each one differed before the fix.
+The fix (`mojo/backend_gimple/emit_infra._gen_print`, `_emit_runtime_spread`)
+prints each run-time spread element by element: `mojo_str_spread_list` spells
+them by their own kinds, and a run-time flag decides which separators are owed,
+so a spread mixed with other arguments (`print(a, *xs, b)`, including an empty
+`xs`) prints exactly CPython's separators. Ordinary arguments keep their
+per-argument arms; `file=`/`end=` are handled as for any print. The programs
+here are compiled with the reference GIMPLE backend, run, and compared with
+CPython on the same text: stdout and exit code must match. Each one differed
+before the fix.
 
 Run under `python3 tools/memslot.py --gb 8 --label x --`.
 """
@@ -51,6 +54,17 @@ PROGRAMS = {
     'sep_none_spread': 'def g():\n    xs = [4, 5]\n    print(*xs, sep=None)\ng()\n',
     'sep_none_static_args': 'def g():\n    a = 4\n    b = 5\n    print(a, b, sep=None)\ng()\n',
     'end_none_spread': 'def g():\n    xs = [4, 5]\n    print(*xs, end=None)\n    print("after")\ng()\n',
+    # A run-time spread mixed with other arguments: the separator before each
+    # element (and before the argument after the spread) is printed only once
+    # something has been printed, so an empty spread leaves exactly one
+    # separator between its neighbours.
+    'mixed_spread': 'def g():\n    a = 1\n    xs = [2, 3]\n    b = 4\n    print(a, *xs, b)\ng()\n',
+    'mixed_spread_empty': 'def g():\n    a = 1\n    xs = []\n    b = 4\n    print(a, *xs, b)\ng()\n',
+    'mixed_spread_sep_end': 'def g():\n    a = "x"\n    xs = ["y", "z"]\n    b = "w"\n'
+                            '    print(a, *xs, b, sep="/", end="!")\n    print("n")\ng()\n',
+    'leading_empty_spread': 'def g():\n    xs = []\n    a = 7\n    print(*xs, a)\ng()\n',
+    'two_spreads_empty_first': 'def g():\n    xs = []\n    ys = [5, 6]\n    print(*xs, *ys, 9)\ng()\n',
+    'two_spreads_both_empty': 'def g():\n    xs = []\n    ys = []\n    print(*xs, 8, *ys)\ng()\n',
     # A dict spreads its keys, a set its members (materialized as a list).
     'dict_keys': 'def g():\n    d = {"k": 1, "j": 2}\n    print(*d)\ng()\n',
     # A spread used inside a loop prints the current list each time.
