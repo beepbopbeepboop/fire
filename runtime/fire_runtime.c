@@ -26224,6 +26224,32 @@ char *mojo_word_str_or_none(int64_t v)
     return mojo_str_word_fresh(v);
 }
 
+/* The text `print(*xs, sep=SEP)` writes for a `*` spread whose length is a
+ * run-time fact: each element's str() spelling, joined by SEP. Every slot is
+ * spelled through its own kind (`mojo_list_get_boxed` hands back the box for
+ * every non-int slot, and `mojo_str_word_fresh` is the str() spelling of a
+ * word), so a mixed list is right slot by slot, and a str slot prints its
+ * text rather than the quoted repr a list print shows. An empty list gives
+ * "", which prints nothing, as CPython does. Returns a fresh heap string the
+ * caller owns. A NULL list is not iterable: CPython raises TypeError. */
+char *mojo_str_spread_list(MojoList *xs, const char *sep)
+{
+    if (!xs) {
+        mojo_raise_type_error((char *)"argument after * must be an iterable, not NoneType");
+        return strdup("");
+    }
+    if (!sep) sep = " ";
+    int64_t n = mojo_list_len(xs);
+    char *buf = strdup("");
+    for (int64_t i = 0; i < n; i++) {
+        if (i > 0) buf = mojo_str_cat_free(buf, (char *)sep);
+        char *e = mojo_str_word_fresh(mojo_list_get_boxed(xs, i));
+        buf = mojo_str_cat_free(buf, e);
+        free(e);
+    }
+    return buf;
+}
+
 /* The dict-STORE twin of `mojo_cstr_or_int_release`: the SAME ownership
  * protocol — a borrowed boxed string is left alone, a content key is freed
  * outright, a pool block goes back to the pool it came from — plus the one
