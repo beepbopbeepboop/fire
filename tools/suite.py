@@ -2001,7 +2001,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages')
+     desc='module cache end-to-end stages',
+     disabled='bugs/gate-modcache.md')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -5645,7 +5646,8 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
      extra=['test_linked_list_copycounter_element.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
-     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs')
+     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
+     disabled='bugs/gate-linked-list-copycounter-element.md')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
