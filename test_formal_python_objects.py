@@ -554,6 +554,7 @@ if __name__ == "__main__":
 FIELDS = r'''def main():
     x = 1
     print(x + int(f"{(x := 5)}"), x, f"{[y for y in range(3)]} {(lambda v: v + x)(1)} {'a':>{x}}|")
+    print(f"{x!=5} {x != 1!r:>6} {x!=4=} {'a!=b'!r}")
     k = 2
     print([f"{i}{k}" for i in range(2)], [(i, f"{(lambda: i)()}") for i in range(2)])
     fs = [lambda n=n: f"{n}/{k}" for n in range(2)]

@@ -13,7 +13,7 @@ running program by name. Largest first, with the programs of
 | `try`, `raise` of a class of the program, `with` | 11 |
 | methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
 | generators (`yield`) | 6 |
-| text outside ASCII | 4 |
+| text outside ASCII | 5 |
 | a power of a float that is not exact (stops) | 2 |
 
 ## Where each would go
