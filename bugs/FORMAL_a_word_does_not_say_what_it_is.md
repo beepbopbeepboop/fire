@@ -16,6 +16,8 @@ print something else than CPython (Python source, both architectures):
   variable of its module that is no number, has an inner function, a `try`, a
   decorator, or is a method) still reads the word as a number:
   `WORDS = ["a"]; def use(s): return s + WORDS[0]` adds two addresses.
+* `from m import *` brings no declarations in (`imports.imported_function_defs`
+  reads the names an import spells), so nothing above is found for its functions.
 * `def f(x, g=lambda k: k + 1)` of a library: a call that leaves `g` out calls
   address 0 and dies.
 * `a == b` of two parameters that are lists in one call and numbers in another:
