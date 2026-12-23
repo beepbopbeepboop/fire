@@ -150,6 +150,10 @@ def _words(types) -> str:
     return " and ".join(out) or "nothing this unit ever stores"
 
 
+#: What `spelled_out` and `list_methods` add to a unit, for its own calls.
+_CALLED_HERE = ("_fire_found_", "_fire_list_")
+
+
 def is_helper(name) -> bool:
     return name in NW.NAMES
 
@@ -453,6 +457,8 @@ class _Unit:
 
     def _open(self, fid, fn):
         """Callers this unit cannot see: the annotation is what there is."""
+        if str(getattr(fn, "name", "")).startswith(_CALLED_HERE):
+            return
         self.called.add(fid)
         self.opened.add(fid)
         method = self.scopes[fid].owner is not None and isinstance(
@@ -2198,6 +2204,11 @@ class Whole:
         if self._found is None:
             self._found = self._make()
         return self._found
+
+    def again(self):
+        """The same for statements that have been changed since."""
+        self._found = None
+        return self
 
 
 def lower(stmts, source_path=None, library=False, imported=None, modules=(),

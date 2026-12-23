@@ -397,6 +397,33 @@ def note_dict(node) -> None:
     node._is_pairs = True
 
 
+def note_length(node, kind) -> None:
+    """`len(node)` is of a string or, for a container's kind, of its block."""
+    node._length_of = kind
+
+
+def length_kind(node):
+    return getattr(node, "_length_of", None)
+
+
+def note_items(node, kind) -> None:
+    """A loop over `node` binds a value of this kind."""
+    node._item_kind = kind
+
+
+def item_kind(node):
+    return getattr(node, "_item_kind", None)
+
+
+def note_apart(node) -> None:
+    """No loop around the store (or `del`) `node` walks the dict it changes."""
+    node._is_apart = True
+
+
+def is_apart(node) -> bool:
+    return getattr(node, "_is_apart", False)
+
+
 def note_value(node, kind) -> None:
     """The subscript `node` reads a value of this kind out of a dict."""
     node._value_kind = kind

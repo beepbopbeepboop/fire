@@ -373,6 +373,35 @@ def note_room(stmts) -> None:
             + _COMPUTED_ROOM * sum(_text(s.index) is None for s in stores)
         for node in [*displays, *(s.obj for s in stores)]:
             M.note_dict_room(node, room)
+    for fn in _functions(stmts):
+        _note_local_room(fn)
+
+
+def _note_local_room(fn) -> None:
+    """The same for a function's own dicts that a loop stores computed keys in,
+    which share the room of one: their blocks are in its frame. Without a loop
+    each store runs once, and the emitters count those."""
+    loops = {id(n) for s in M.iter_nodes(fn.body)
+             if isinstance(s, (F.ForStmt, F.WhileStmt))
+             for n in M.iter_nodes(s.body)}
+    stores, shared, found = {}, globals_of([fn]), []
+    for n in M.iter_nodes(fn.body):
+        if isinstance(n, F.AssignStmt) and isinstance(n.target, F.SubscriptExpr) \
+                and isinstance(n.target.obj, F.IdentExpr):
+            stores.setdefault(n.target.obj.name, []).append(n)
+    for name, sites in stores.items():
+        if name not in shared and any(
+                id(n) in loops and _text(n.target.index) is None
+                for n in sites):
+            displays = _bound_displays(fn.body, name)
+            if displays:
+                found.append((displays, sites))
+    many = sum(len(displays) for displays, _sites in found)
+    for displays, sites in found:
+        room = max(len(d.pairs) for d in displays) + max(
+            len(sites), _COMPUTED_ROOM // many)
+        for node in [*displays, *(n.target.obj for n in sites)]:
+            M.note_dict_room(node, room)
 
 
 def _module_level(stmts) -> list:
@@ -385,27 +414,46 @@ def _functions(stmts) -> list:
         if isinstance(s, F.StructDef) else ())]
 
 
-def _displays(stmts, name, whole=True) -> list:
-    """The dict displays the module variable `name` is bound to, and with
+def _displays(stmts, name, whole=True, kind=F.DictExpr) -> list:
+    """The dict (or list) displays the module variable `name` is bound to, and with
     `whole` none if it is bound to anything else."""
     out = []
     for part in [_module_level(stmts), *(
             [f] for f in _functions(stmts) if name in globals_of([f]))]:
-        for node in M.iter_nodes(part):
-            if name not in _bound_by(node) and name != getattr(
-                    node, "alias", None):
-                continue
-            value = getattr(node, "value", None)
-            if isinstance(node, (F.AssignStmt, F.VarDecl)) \
-                    and isinstance(value, F.DictExpr) \
-                    and not isinstance(getattr(node, "target", None), (
-                        F.TupleExpr, F.ListExpr)) \
-                    and all(v is not None and not isinstance(k, F.UnaryOp)
-                            for k, v in value.pairs):
-                out.append(value)
-            elif whole:
-                return []
+        found = _bound_displays(part, name, whole, kind)
+        if found is None:
+            return []
+        out += found
     return out
+
+
+def _bound_displays(part, name, whole=True, kind=F.DictExpr):
+    """The dict displays the statements `part` bind `name` to, or None if
+    `whole` and they bind it to anything else."""
+    out = []
+    for node in M.iter_nodes(part):
+        if name not in _bound_by(node) and name != getattr(
+                node, "alias", None):
+            continue
+        value = getattr(node, "value", None)
+        if isinstance(node, (F.AssignStmt, F.VarDecl)) \
+                and isinstance(value, kind) \
+                and not isinstance(getattr(node, "target", None), (
+                    F.TupleExpr, F.ListExpr)) \
+                and _spells_its_length(value):
+            out.append(value)
+        elif whole:
+            return None
+    return out
+
+
+def _spells_its_length(display) -> bool:
+    """Whether no part of it is a `*` or `**` of something."""
+    if isinstance(display, F.DictExpr):
+        return all(v is not None and not isinstance(k, F.UnaryOp)
+                   for k, v in display.pairs)
+    return not any(isinstance(e, F.UnaryOp) and e.op in ("*", "**")
+                   for e in display.elements)
 
 
 def _store_sites(stmts, name, functions=None):

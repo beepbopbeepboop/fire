@@ -322,7 +322,7 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         name = _module_binding_name(stmt)
         if name is None:
             return False
-        return _is_static_container(getattr(stmt, "value", None))
+        return is_image_container(getattr(stmt, "value", None))
 
     def _is_real_store(stmt) -> bool:
         return not (_is_folded_constant(stmt) or _is_image_initialized(stmt))
@@ -339,6 +339,11 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         if kind in _MODULE_BODY_BINDINGS and not _is_real_store(stmt):
             continue
         out.append(stmt)
+    if all(_computes_an_element(getattr(s, "value", None)) for s in out) \
+            and any(getattr(s, "name", None) == "main" for s in stmts or []):
+        # `main` is the entry of a file with no statement but this, which a
+        # function that reads it is refused for.
+        return []
     # A store the image already holds that the body REBINDS is not redundant,
     # and exempting it is how a correct program gets a wrong answer.
     #
@@ -4379,7 +4384,7 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
         value = getattr(stmt, "value", None)
         is_frame = name in frame_slots
         filled_by_body = (name in body_written and not is_frame
-                          and not _is_static_container(value))
+                          and not is_image_container(value))
         if name not in written and not filled_by_body \
                 and not is_frame and not _is_static_container(value):
             continue
@@ -4558,6 +4563,18 @@ def _is_static_container(value) -> bool:
     repetition local is bound by a `BinaryOp` that `kind_of` already answers, so
     widening it there would change a local's classification for no reason."""
     return _is_container_literal(value) or _repeated_container(value) is not None
+
+
+def _computes_an_element(value) -> bool:
+    """Whether a container has an element whose word only the running program
+    knows (`[f(1), n]`): its module's body makes it then, and stores it."""
+    return _is_static_container(value) \
+        and _static_container_words(value) is None
+
+
+def is_image_container(value) -> bool:
+    """Whether the linker can place this container: every element has a word."""
+    return _is_static_container(value) and not _computes_an_element(value)
 
 
 # The names a `None` VALUE is spelled with, read as a bare name because that is
@@ -4933,6 +4950,7 @@ def _static_container_words(value):
                 missing.append(el)
             return None
         words.append(word)
+    words += [0] * (dict_room(value) - len(elements))    # for `append`
     return words
 
 

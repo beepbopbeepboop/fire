@@ -10751,7 +10751,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # BLOB-walk depth is read here while emitting.  Only reached when
             # the emitter is inside a `for … in <container>`, so a program that
             # does not do this pays one branch on an arm it never takes.
-            if self._for_blob_depth > 0:
+            if self._for_blob_depth > 0 and not M.is_apart(e):
                 self._emit_stop_diagnostic(M.dict_walk_mutation_message(
                     "`d[k] = v`",
                     "INSERTS a pair that was not there"))
@@ -13051,7 +13051,7 @@ preference.
                 walk = M.del_during_walk_refusal(
                     M.spelled(target.obj),
                     self._is_dict_subscript(target.obj),
-                    self._for_blob_depth)
+                    0 if M.is_apart(target) else self._for_blob_depth)
                 if walk is not None:
                     raise CodegenError(walk)
             why = M.del_refusal(
@@ -14838,6 +14838,9 @@ ctor_field_value=self._ctor_field_value_for(name),
                 prev = by_node.get(id(literal))
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if isinstance(node, F.ListExpr) and M.dict_room(node):
+                by_node[id(node)] = M.dict_room(node)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:

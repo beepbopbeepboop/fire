@@ -1722,6 +1722,8 @@ class ValueKinds:
         nothing), so `for row in rows: row[0]` over an unannotated parameter
         keeps working.
         """
+        if item_kind(iterable) is not None:
+            return item_kind(iterable)
         if isinstance(iterable, (F.ListExpr, F.TupleExpr, F.SetExpr)):
             return _kind_of_nested_elements(iterable.elements)
         if isinstance(iterable, F.Comprehension):

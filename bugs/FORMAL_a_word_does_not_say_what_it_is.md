@@ -17,6 +17,8 @@ print something else than CPython (Python source, both architectures):
   library that answers `None` or an int prints `0` for `None`. One word holds
   both. In one file the second stops with a message. A stop in the first would
   lose the programs that print a right number.
+* `v = d[k] if k in d else None` and then `if v is None`: None is the word 0, so
+  a stored 0 is None too.
 * `-> str` on a function that returns `s[i]`: the declaration says an address
   and the word is a byte.
 * A unit that names `bytes` anywhere keeps a character as an integer, because
