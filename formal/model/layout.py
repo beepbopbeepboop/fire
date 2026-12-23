@@ -466,6 +466,22 @@ def pairs_once(node):
             KEYS_WORDS: PAIRS_ONCE_WORD}.get(keys)
 
 
+#: The function of the image that copies a finished block to one that outlives
+#: the frame it was made in: `formal/kept_blocks.py`.
+KEEP_BLOCK = "_fire_keep_block"
+
+
+def note_kept(node, stride) -> None:
+    """The container `node` makes outlives the call that makes it. `stride` is
+    the bytes of one element, or of one pair."""
+    node._is_kept = stride // ELEM_STRIDE
+
+
+def kept_words(node):
+    """The words of one element of a container to keep, or None."""
+    return getattr(node, "_is_kept", None)
+
+
 def set_literal_word_key(e):
     """The 64-bit WORD a set-literal element is known to have at compile time,
     as a hashable key, or None when this path cannot know it.

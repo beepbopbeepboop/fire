@@ -5006,6 +5006,15 @@ test('formal-key-text', [PY, 'test_formal_key_text.py'],
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='string keys and elements compare by text')
 
+# A container's block is in the frame of the call that makes it, and a module
+# variable or a library's caller holds it for longer.
+test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_kept_blocks.py', 'test_formal_operators.py',
+            'formal/kept_blocks.py', 'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='a container outlives the call that makes it where it is kept')
+
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
 # and `formal/build.py`'s `apply_optional_none_representation`, which is where
@@ -6457,6 +6466,7 @@ BUCKETS = {
                 'formal-method-param-field', 'formal-receiver-position',
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
+                'formal-kept-blocks',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet',
                  'formal-x86-dylib',

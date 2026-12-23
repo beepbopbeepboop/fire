@@ -10930,7 +10930,26 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
     # ── expressions (result in RAX) ──────────────────────────────────
 
+    def _emit_kept(self, expr, stride: int) -> None:
+        """The container `expr` makes, copied out of this frame: RAX. arm64's
+        twin says what goes with it."""
+        expr._is_kept = None
+        try:
+            self._emit_expr(expr)
+        finally:
+            expr._is_kept = stride
+        self._materialised.pop(id(expr), None)
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_mov_imm(Reg.RSI, stride)
+        self._emit_mov_imm(Reg.RDX, max(self._list_caps.get(id(expr), 0),
+                                        self._dict_caps.get(id(expr), 0)))
+        self.asm.emit(encode_call_rel32(0))
+        self.asm.emit_label_rel32(M.KEEP_BLOCK, here_offset=-4)
+
     def _emit_expr(self, expr) -> None:
+        if M.kept_words(expr):
+            self._emit_kept(expr, M.kept_words(expr))
+            return
         # An MLIR attribute/type template is refused HERE, at the top of the
         # walk, and for the same reason arm64's twin is: the construct's dotted
         # spelling is a plain member read, so it reaches no subscript and no

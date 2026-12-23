@@ -51,6 +51,7 @@ from formal import operators as OPS
 from formal import paths as PATHS
 from formal import optional_cells as OC
 from formal import uncompiled as UC
+from formal import kept_blocks as KB
 from formal import key_text as KT
 from formal import true_division as TD
 from formal.named_results import lower_named_results
@@ -20408,6 +20409,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
               extra_functions, extra_module_functions,
               _compared_by_field(stmts, extra_structs), as_dylib)
     KT.note(stmts, source_path, as_dylib, extra_functions,
+            _import_module_bindings(stmts), extra_module_functions,
+            extra_structs)
+    KB.note(stmts, source_path, as_dylib, extra_functions,
             _import_module_bindings(stmts), extra_module_functions,
             extra_structs)
     TD.lower(stmts, source_path, as_dylib, extra_functions,

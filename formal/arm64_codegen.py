@@ -4777,7 +4777,28 @@ dylib_exports: list = None, globals_base: int = None,
 
     # ── Expressions (result in X0) ─────────────────────────────────
 
+    def _emit_kept(self, expr, stride: int) -> None:
+        """The container `expr` makes, copied out of this frame: X0.
+
+        Its reservation goes with it, for the appends and the stores that were
+        counted for it. What `_materialised` says of the block is of the one in
+        the frame, which nothing refers to any more."""
+        expr._is_kept = None
+        try:
+            self._emit_expr(expr)
+        finally:
+            expr._is_kept = stride
+        self._materialised.pop(id(expr), None)
+        self._emit_mov_imm("X1", stride)
+        self._emit_mov_imm("X2", max(self._list_caps.get(id(expr), 0),
+                                     self._dict_caps.get(id(expr), 0)))
+        self.asm.emit(encode_bl(0))
+        self.asm.emit_label_rel(M.KEEP_BLOCK, here_offset=-4)
+
     def _emit_expr(self, expr) -> None:
+        if M.kept_words(expr):
+            self._emit_kept(expr, M.kept_words(expr))
+            return
         # An MLIR attribute/type template is refused HERE, at the top of the
         # walk, rather than at the subscript address computation below. The
         # address path is only reached for a `SubscriptExpr`, and the construct
