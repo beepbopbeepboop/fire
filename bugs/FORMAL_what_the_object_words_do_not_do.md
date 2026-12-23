@@ -10,7 +10,7 @@ running program by name. Largest first, with the programs of
 |---|---|
 | integers past 64 bits (stop when they are made) | 9 |
 | `try`, `raise` of a class of the program, `with` | 11 |
-| methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
+| `__call__`, `__iter__`, `__hash__`, `__enter__` and other methods `formal/special_methods.py` does not know | 1 |
 | generators (`yield`) | 6 |
 | text outside ASCII | 5 |
 | bytes, `**` to a builtin, keywords after a `**` argument, `import sys` | 4 |
@@ -22,8 +22,9 @@ place, which the first build misreads, and they are compiled with object words
 first. If this file's gaps refuse such a program, or it uses `chr` or an `is`
 between two values, the first build still compiles it and can print a wrong
 answer, because the same shape is sometimes right there and may not be refused.
-The same holds for a build with proofs, a `.mojo` file and a program with
-imports. Closing a gap above closes this for the programs that need it.
+The same holds for a build with proofs and a `.mojo` file. A program with imports
+of its own is made one file first (`formal/one_source.py`); one that imports a
+module of the standard library is declined here, so it has only the typed build. Closing a gap above closes this for the programs that need it.
 
 ## Where each would go
 
@@ -35,10 +36,12 @@ imports. Closing a gap above closes this for the programs that need it.
   choice to make first: `_setjmp` from generated code, which needs every
   variable of a function with a handler kept in a cell because the registers
   come back old, or a pending exception tested after each call.
-- **Operators of a class.** `_OWN_SLOTS` gives `__repr__`, `__str__` and
-  `__init__` fixed places in a class; the others need the same, and the
-  runtime's `P_no_operator`, `P_equal`, `P_less`, `P_len`, `P_at`, `P_truth` and
-  `P_iter` then ask an instance's class.
+- **Other methods of a class.** Those that are operators are called by name
+  before (`formal/special_methods.py`). `__hash__` needs the runtime to ask, and
+  `__iter__` and `__call__` a rewriting of every loop and call.
+- **`import math` and the like.** The typed build links the module's functions,
+  which take plain words; a call here has to unwrap its arguments and wrap the
+  answer.
 - **Generators.** A function that keeps its place: its variables in a block,
   its body a switch on where it stopped. `P_generator` is the iterator that
   would call it. The same block holds the state of a `try`.

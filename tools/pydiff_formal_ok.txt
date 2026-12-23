@@ -20,6 +20,8 @@ arm64 classes/18_inheritance_mixed_list.py
 arm64 classes/19_super_init.py
 arm64 classes/20_override_return_str.py
 arm64 classes/21_str_and_repr.py
+arm64 classes/22_eq_comparison.py
+arm64 classes/23_len_method.py
 arm64 classes/24_contains_method.py
 arm64 classes/26_isinstance_hierarchy.py
 arm64 classes/27_vector_add_new_object.py
@@ -28,6 +30,9 @@ arm64 classes/29_no_shared_state.py
 arm64 classes/30_sum_field_over_list.py
 arm64 classes/31_setter_methods_validation.py
 arm64 classes/32_builder_chaining.py
+arm64 classes/33_bool_truthiness.py
+arm64 classes/34_lt_sorting_objects.py
+arm64 classes/35_add_sub_operators.py
 arm64 classes/36_class_level_counter.py
 arm64 classes/37_identity_vs_equality.py
 arm64 classes/38_method_returns_none_and_list.py
@@ -146,6 +151,7 @@ arm64 funcs/43_kwargs_statement_default_view.py
 arm64 min/big_int.py
 arm64 min/bool_call_values.py
 arm64 min/bool_print.py
+arm64 min/class_dunder.py
 arm64 min/float_arith.py
 arm64 min/fs_align.py
 arm64 min/fs_divmod.py
@@ -279,6 +285,8 @@ x86_64 classes/18_inheritance_mixed_list.py
 x86_64 classes/19_super_init.py
 x86_64 classes/20_override_return_str.py
 x86_64 classes/21_str_and_repr.py
+x86_64 classes/22_eq_comparison.py
+x86_64 classes/23_len_method.py
 x86_64 classes/24_contains_method.py
 x86_64 classes/26_isinstance_hierarchy.py
 x86_64 classes/27_vector_add_new_object.py
@@ -287,6 +295,9 @@ x86_64 classes/29_no_shared_state.py
 x86_64 classes/30_sum_field_over_list.py
 x86_64 classes/31_setter_methods_validation.py
 x86_64 classes/32_builder_chaining.py
+x86_64 classes/33_bool_truthiness.py
+x86_64 classes/34_lt_sorting_objects.py
+x86_64 classes/35_add_sub_operators.py
 x86_64 classes/36_class_level_counter.py
 x86_64 classes/37_identity_vs_equality.py
 x86_64 classes/38_method_returns_none_and_list.py
@@ -405,6 +416,7 @@ x86_64 funcs/43_kwargs_statement_default_view.py
 x86_64 min/big_int.py
 x86_64 min/bool_call_values.py
 x86_64 min/bool_print.py
+x86_64 min/class_dunder.py
 x86_64 min/float_arith.py
 x86_64 min/fs_align.py
 x86_64 min/fs_divmod.py
