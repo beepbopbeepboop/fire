@@ -6610,6 +6610,20 @@ def _register_imported_structs(gen, stmts: list) -> None:
             if _ret_struct:
                 _locally_constructed.setdefault(_ret_struct, set()).add(_target_name)
 
+    # Imported class names used as receivers for method calls (e.g. M.f(...) where M is imported).
+    # Static/class method calls on imported classes need the class to be materialized so the
+    # call can be lowered to the definer's symbol (helper_M_f, helper_M_g).
+    _called_as_receiver: set = set()
+    for _node in gimple_exprtypes._walk_ast(stmts):
+        if (isinstance(_node, gimple_ctypes.CallExpr)
+                and isinstance(_node.func, gimple_ctypes.MemberExpr)
+                and isinstance(_node.func.obj, gimple_ctypes.IdentExpr)):
+            _recv_name = _as_str(_node.func.obj.name)
+            if (_recv_name in _imported_name_to_module
+                    and _recv_name[:1].isupper()
+                    and (gen._parsed_import(_imported_name_to_module[_recv_name])[0] or '').endswith('.py')):
+                _called_as_receiver.add(_recv_name)
+
     # A `from X import C` inside a function body names a class just as a top-level one does.
     for st in gimple_exprtypes._walk_ast(stmts):
         if not (isinstance(st, gimple_ctypes.FromImportStmt) and not getattr(st, 'wildcard', False)):
@@ -6634,7 +6648,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
                 except Exception:
                     pass
                 continue
-            if local not in param_type_names and nm not in _locally_constructed and not _used_as_element:
+            if local not in param_type_names and nm not in _locally_constructed and nm not in _called_as_receiver and not _used_as_element:
                 continue
             sdef = gen._find_imported_struct(st.module, nm)
             if sdef is None:
@@ -6651,11 +6665,12 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _uncommon = [m.name for m in sdef.methods
                          if m.name not in gimple_ctypes._COMMON_METHOD_NAMES]
             _called_uncommon = any(f".{mn}(" in src for mn in _uncommon)
+            _is_static_classmethod_receiver = nm in _called_as_receiver
             if _used_as_element and not _field_accessed and not _called_uncommon:
                 pass  # allow registration
-            elif not fields and not _called_uncommon:
+            elif not fields and not _called_uncommon and not _is_static_classmethod_receiver:
                 continue
-            elif not _field_accessed and not _called_uncommon:
+            elif not _field_accessed and not _called_uncommon and not _is_static_classmethod_receiver:
                 continue  # struct is merely passed through, untouched
             try:
                 gen._materialize_imported_struct(st.module, nm, local)
