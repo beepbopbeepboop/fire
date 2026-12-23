@@ -125,13 +125,15 @@ class _Reasons:
 
     def __init__(self, stmts):
         self.stmts, self.unit = stmts, _Kinds(stmts)
-        self.boxes = {k: b.elem | b.key for k, b in dict.items(
+        #: What each container holds: its elements, and the keys of a dict.
+        self.boxes = {k: (b.elem, b.key) for k, b in dict.items(
             self.unit.boxes)}
         #: The module variables that a function binds.
         self.rebound = {name for n in M.iter_nodes(stmts)
                         if isinstance(n, F.GlobalStmt) for name in n.names}
         #: The containers that are elements of another.
-        self.inner = {a[1] for held in self.boxes.values() for a in held
+        self.inner = {a[1] for sides in self.boxes.values()
+                      for held in sides for a in held
                       if isinstance(a, tuple) and a[0] == "box"}
 
     def loses_kind(self, key) -> bool:
@@ -154,8 +156,8 @@ class _Reasons:
             or any(self.loses_kind(key)
                    and _kinds(self.unit, types) - {TD.INT, "fn"}
                    for key, types in dict.items(self.unit.vars)) \
-            or any(not _kinds(self.unit, self.boxes[k]) <= {TD.INT}
-                   for k in self.unit.grown) \
+            or any(not _kinds(self.unit, held) <= {TD.INT}
+                   for k in self.unit.grown for held in self.boxes[k]) \
             or any(self.is_written(e) for e in self.unit.written) \
             or any(self.reads_wrong(n) for n in TD._everything(self.stmts))
 
@@ -172,10 +174,12 @@ class _Reasons:
         is itself an element, whose kind is lost."""
         for a in self.unit.of(node):
             if isinstance(a, tuple) and a[0] == "box":
-                held = _kinds(self.unit, self.boxes[a[1]])
-                if a[1] in self.inner or len(held) > 1 \
-                        or held - _NUMBERS - {TD.STR}:
+                if a[1] in self.inner:
                     return True
+                for side in self.boxes[a[1]]:
+                    held = _kinds(self.unit, side)
+                    if len(held) > 1 or held - _NUMBERS - {TD.STR}:
+                        return True
         return False
 
     def is_tested(self, node) -> bool:
