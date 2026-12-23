@@ -2024,6 +2024,8 @@ def dataclass_defaults(sdef) -> list:
 
       * 'value': an expression of constants, the same whenever it is evaluated;
       * 'list' / 'dict' / 'set': `field(default_factory=...)`, a new container each time;
+      * 'make': any other `default_factory`; the value is the name of the method that stores
+        what it returns (`ast_rewriter.add_factory_methods`);
       * 'class': anything else. It was evaluated once, by the class statement, and only the
         class attribute of the defining unit holds the result.
 
@@ -2048,7 +2050,7 @@ def dataclass_defaults(sdef) -> list:
         _res = ast_rewriter._field_call_default(_value)
         if _res is not None:
             _kind = _as_str(_res[0])
-            _value = _res[1]
+            _value = ast_rewriter.factory_method_name(_name) if _kind == 'make' else _res[1]
         elif _value is None and isinstance(_f, AssignStmt):
             # A desugared `default_factory` (`ast_rewriter.desugar_field_defaults`).
             for _c in ('list', 'dict', 'set'):
@@ -2065,6 +2067,50 @@ def dataclass_defaults(sdef) -> list:
             names.append(_name)
             rows.append((_name, _kind, _value, _res is None))
     return [_r for _r in rows if _r[1] != '']
+
+
+def class_method_def(gen, struct_name: str, method: str):
+    """The FunctionDef of `method` in the class this unit knows as `struct_name`, or in the
+    nearest base that has one, or None."""
+    seen: list = []
+    todo: list = [struct_name]
+    while todo:
+        name: str = _as_str(todo.pop(0))
+        if name in seen:
+            continue
+        seen.append(name)
+        if name in gen._imported_dataclass_defs:
+            sdef = gen._imported_dataclass_defs[name]
+        else:
+            sdef = (gen._struct_name_owner or {}).get(name)
+        if sdef is not None:
+            for m in sdef.methods:
+                if _as_str(m.name) == method:
+                    return m
+        if name in gen._struct_bases:
+            for b in gen._struct_bases[name]:
+                todo.append(_as_str(b))
+    return None
+
+
+def in_library_dylib(path) -> bool:
+    """Does the Python file at `path` ship in a library dylib, as an object of its own?
+    Such a module keeps the code it has always had: no method that
+    `ast_rewriter.add_factory_methods` writes, and no `__post_init__` call."""
+    if not path or not _as_str(path).endswith('.py'):
+        return False
+    import build_stdlib_dylib
+    return build_stdlib_dylib._is_library_member(_as_str(path))
+
+
+def has_post_init(gen, struct_name: str) -> bool:
+    """Has the dataclass `struct_name` a `__post_init__(self)`? One that takes `InitVar`s is
+    not modelled."""
+    m = class_method_def(gen, struct_name, '__post_init__')
+    if m is None or in_library_dylib(gen._current_filename):
+        return False
+    fn: FunctionDef = _as_funcdef_node(m)
+    return len(fn.params) == 1
 
 
 def returns_number(fn) -> bool:
@@ -3980,6 +4026,8 @@ def _parsed_import(gen, module: str):
                 # A pointer-typed `out` result is a pointer return (see middle/out_result).
                 from mojo.middle.out_result import lower_pointer_out_results
                 lower_pointer_out_results(_pst)
+                if in_library_dylib(path):
+                    ast_rewriter.drop_factory_methods(_pst)
                 _cross_module.type_module(_pst, path)
                 gen._type_closure_module(_pst, path)
             cache[module] = (path, src, _pst)

@@ -102,6 +102,58 @@ class D:
     y: int = field(default=7, init=False)
     z: int = 3
 ''', 'd = D(1, 2)\nprint(d.x, d.y, d.z)'),
+    'post_init': ('''@dataclass
+class R:
+    w: int
+    h: int = 2
+    area: int = 0
+    def __post_init__(self):
+        if self.w < 0:
+            raise ValueError("neg")
+        self.area = self.w * self.h
+
+@dataclass
+class S(R):
+    n: str = "s"
+
+@dataclass
+class T(S):
+    twice: int = 0
+    def __post_init__(self):
+        super().__post_init__()
+        self.twice = self.area * 2
+''', '''print(R(3).area, R(3, 4).area, R(w=5, h=6).area)
+print(S(2, 3).area, S(2).n, T(2, 5).twice, T(1).area)
+try:
+    R(-1)
+except ValueError as e:
+    print("err", e)'''),
+    # The factory is looked up where the class is written, and called only for an omitted field.
+    'factories': ('''made = []
+def mk():
+    made.append(1)
+    return [len(made)]
+
+def txt():
+    return "ab"
+
+class C:
+    def __init__(self):
+        self.z = 5
+
+@dataclass
+class D:
+    x: int
+    l: list = field(default_factory=mk)
+    s: str = field(default_factory=txt)
+    c: C = field(default_factory=C)
+    k: list = field(default_factory=lambda: [0] * 3)
+    m: dict = field(default_factory=lambda: {"a": 1})
+''', '''mk = 3
+d = D(mk)
+print(d.x, d.l, d.s, d.c.z, d.k, d.m)
+d.l.append(9)
+print(d.l, D(2, [8]).l, D(2, s="q").s, D(2).l)'''),
     'inherited': ('''@dataclass
 class B:
     x: int
@@ -132,7 +184,7 @@ class D:
 ''', 'd = D(1)\ne = D(d.y)\nprint(e.x is None)'),
 }
 
-WHOLE = ('scalars', 'float_or_none')
+WHOLE = ('scalars', 'float_or_none', 'post_init', 'factories')
 
 
 def cpython(td: str, src: str) -> str:

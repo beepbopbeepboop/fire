@@ -21119,6 +21119,10 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
         value = row[2]
         if name in given or name not in fields or kind == 'class':
             continue
+        if kind == 'make':
+            if _gfs.class_method_def(gen, struct_name, _as_str(value)) is not None:
+                _call_own_method(gen, struct_name, obj, _as_str(value))
+            continue
         ftype = _as_str(fields[name])
         if not imported and row[3] and class_attr_seeds_default(gen, struct_name, name, kind, value, ftype):
             continue
@@ -21133,6 +21137,13 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
             continue        # `_init_<S>` stores it (`module_gen._dataclass_default_seeds`)
         at, av = gen.lower_expr(value)
         gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
+
+
+def _call_own_method(gen, struct_name: str, obj: str, method: str) -> None:
+    """`obj.method()` for the object `obj` a constructor is building."""
+    func = gimple_ctypes.MemberExpr(obj=gimple_ctypes.IdentExpr(name=obj), member=method)
+    gen._lower_struct_method_call(obj, struct_name + ' *', method,
+                                  gimple_ctypes.CallExpr(func=func, args=[], kwargs=[]))
 
 
 def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
@@ -21493,6 +21504,8 @@ def _lower_struct_constructor(gen, struct_name: str,
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
     if not _did_init_call:
         _store_dataclass_defaults(gen, struct_name, t, _given)
+        if _gfs.dataclass_def(gen, struct_name) is not None and _gfs.has_post_init(gen, struct_name):
+            _call_own_method(gen, struct_name, t, '__post_init__')
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types
