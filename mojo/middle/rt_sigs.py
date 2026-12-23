@@ -565,6 +565,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_fnptr_retkind_of': ['char', 'void *'],
     'mojo_fnptr_retkind_set': ['void', 'void *', 'char'],
     'mojo_fnptr_unbox_arg': ['int64_t', 'int64_t'],
+    'mojo_fnval_word_params_register': ['void', 'void *'],
     'mojo_format_words_extend': ['void', 'MojoList *', 'MojoList *'],
     'mojo_fp_is_dc_tag': ['int', 'void *'],
     'mojo_fp_is_tag_construct': ['int', 'void *'],
