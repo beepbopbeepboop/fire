@@ -112,6 +112,19 @@ PROGRAMS = {
     'ctor_varargs_str_elements': prog(W, ['W("a", "b")']),
     'ctor_varargs_bool_literal': prog(W, ['W(True)']),
     'ctor_varargs_mixed_elements': prog(W, ['W("a", 1, None, True, 2.5)']),
+    # A bool VARIABLE packed into `*args` (not a literal): the appender only
+    # consulted the AST node, so `b` went in as a bare int word and printed
+    # `(1,)`. Both packing paths share `_append_vararg_element`.
+    'free_varargs_bool_var': prog(
+        'def f(*args):\n    print(args)\n\n',
+        ['b = True', 'f(b)']),
+    'ctor_varargs_bool_var': prog(W, ['b = True', 'W(b)']),
+    'free_varargs_bool_var_false': prog(
+        'def f(*args):\n    print(args)\n\n',
+        ['b = False', 'f(b)']),
+    'free_varargs_bool_var_read_back': prog(
+        'def f(*args):\n    print(args[0], args[0] + 1)\n\n',
+        ['b = True', 'f(b)']),
 }
 
 
