@@ -379,29 +379,50 @@ def note_room(stmts) -> None:
 
 def _note_local_room(fn) -> None:
     """The same for a function's own dicts that a loop stores computed keys in,
-    which share the room of one: their blocks are in its frame. Without a loop
-    each store runs once, and the emitters count those."""
+    and its lists that a loop appends to, which share the room of one: their
+    blocks are in its frame. Without a loop each store runs once, and the
+    emitters count those."""
     loops = {id(n) for s in M.iter_nodes(fn.body)
              if isinstance(s, (F.ForStmt, F.WhileStmt))
              for n in M.iter_nodes(s.body)}
-    stores, shared, found = {}, globals_of([fn]), []
+    shared = globals_of([fn])
+    for kind, sites in ((F.DictExpr, _stores_in(fn)),
+                        (F.ListExpr, _appends_in(fn))):
+        found = []
+        for name, holders in sites.items():
+            displays = None if name in shared or not any(
+                id(n) in loops for n, _h in holders) \
+                else _bound_displays(fn.body, name, kind=kind)
+            if displays:
+                found.append((displays, holders))
+        many = sum(len(displays) for displays, _holders in found)
+        for displays, holders in found:
+            room = max(M.display_length(d) for d in displays) + max(
+                len(holders), _COMPUTED_ROOM // many)
+            for node in [*displays, *(h for _n, h in holders)]:
+                M.note_dict_room(node, room)
+
+
+def _stores_in(fn) -> dict:
+    """{name: [(the store `name[k] = v`, its `name`)]}, the computed keys
+    alone deciding whether there is a loop to make room for."""
+    out = {}
     for n in M.iter_nodes(fn.body):
         if isinstance(n, F.AssignStmt) and isinstance(n.target, F.SubscriptExpr) \
                 and isinstance(n.target.obj, F.IdentExpr):
-            stores.setdefault(n.target.obj.name, []).append(n)
-    for name, sites in stores.items():
-        if name not in shared and any(
-                id(n) in loops and _text(n.target.index) is None
-                for n in sites):
-            displays = _bound_displays(fn.body, name)
-            if displays:
-                found.append((displays, sites))
-    many = sum(len(displays) for displays, _sites in found)
-    for displays, sites in found:
-        room = max(len(d.pairs) for d in displays) + max(
-            len(sites), _COMPUTED_ROOM // many)
-        for node in [*displays, *(n.target.obj for n in sites)]:
-            M.note_dict_room(node, room)
+            out.setdefault(n.target.obj.name, []).append((n, n.target.obj))
+    return {name: sites for name, sites in out.items() if any(
+        _text(n.target.index) is None for n, _h in sites)}
+
+
+def _appends_in(fn) -> dict:
+    out = {}
+    for n in M.iter_nodes(fn.body):
+        if isinstance(n, F.CallExpr) and isinstance(n.func, F.MemberExpr) \
+                and n.func.member == "append" \
+                and isinstance(n.func.obj, F.IdentExpr):
+            out.setdefault(n.func.obj.name, []).append((n, n.func.obj))
+    return out
 
 
 def _module_level(stmts) -> list:

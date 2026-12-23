@@ -5007,7 +5007,7 @@ def _field_expression(text: str):
     return None
 
 
-def _interpolated_print_pieces(node):
+def interpolated_print_pieces(node):
     """The `print` arguments whose texts, side by side, are `node`'s value, or
     None when a field cannot be read.
 
@@ -5064,7 +5064,7 @@ def _splice_interpolated_print(call) -> bool:
         if n:
             args.append(sep or F.StringLiteral(" "))
         if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
-            pieces = _interpolated_print_pieces(arg)
+            pieces = interpolated_print_pieces(arg)
             if pieces is None:
                 return False
             args.extend(pieces)
@@ -5104,7 +5104,7 @@ def lower_interpolated_literals(stmts) -> int:
                 if not is_interpolated_literal(arg) \
                         or fold_interpolated_literal(arg):
                     continue
-                pieces = _interpolated_print_pieces(arg)
+                pieces = interpolated_print_pieces(arg)
                 if pieces is not None and not any(
                         isinstance(c, F.CallExpr) and not (
                             isinstance(c.func, F.IdentExpr)

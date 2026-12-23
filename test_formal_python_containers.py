@@ -190,6 +190,102 @@ print(XS.pop(1), XS[1], len(XS))
 for name in NAMES:
     print(name, len(name), name == "c")
 ''',
+    "any_and_all": '''print(any([0, 0]), all([1, 2]), any(x > 2 for x in [1, 5]), max([-5, -3]))
+''',
+    "zip_and_reversed": '''for a, b in zip([1, 2, 3], ["x", "y"]):
+    print(a, b)
+for x in reversed([1, 2, 3]):
+    print(x)
+''',
+    "max_and_min_of_a_parameter": '''def f(xs):
+    m = max(xs)
+    return m, min(xs)
+a, b = f([3, 9, 4])
+print(a, b)
+''',
+    "sum_of_two": '''def f(xs):
+    return 1, sum(xs), sum(xs, 10)
+a, b, c = f([3, 9, 4])
+print(a, b, c)
+''',
+    "folds_of_views": '''d = {"k": 2, "j": 7}
+print(max(d.values()), sum(d.values()), max([v for k, v in d.items()]))
+for k in d.keys():
+    print(k)
+print(",".join(d), ",".join(d.keys()))
+''',
+    "comprehensions_over_views": '''def f(d, xs, s):
+    a = [k + 1 for k in d.keys()]
+    b = [v * 2 for v in d.values() if v > 1]
+    c = [i * x for i, x in enumerate(xs) if i]
+    e = [x + y for x, y in zip(xs, a)]
+    g = [x for x in reversed(xs)]
+    h = [c.upper() for c in s if c != "a"]
+    print(a[0], b[0], c[1], e[1])
+    print(len(e), g[0], h[1], sum(b))
+    print("".join([c for c in s if c > "a"]), "".join(c + "." for c in s))
+f({1: 2, 3: 1}, [5, 6, 7], "banana")
+x = {k: v for k, v in {"a": 1}.items()} if 0 else 3
+print(x)
+''',
+    "comprehensions_over_zip": '''names = ["ab", "c"]
+ages = [3, 4]
+d = {n: a for n, a in zip(names, ages)}
+print(d["c"], len(d))
+inv = {v: k for k, v in d.items()}
+print(inv[3], [n for n in names][0], [n + "!" for n in names][1])
+''',
+    "equal_lists": '''a = [3, 1, 2]
+print(a == [3, 1, 2], a != [3, 1], a == [3, 1, 4], [1] == [1], (1, 2) == (1, 2))
+if a == [3, 1, 2]:
+    print("y")
+b = ["x", "yy"]
+b2 = ["x", "y" + "y"]
+print(b == b2, b != b2, b == ["x", "z"])
+''',
+    "equal_dicts": '''def f(a, b):
+    return a == b
+print(f([1, 2], [1, 2]), f([1], [2]))
+d = {"a": 1, "b": 2}
+e = {"b": 2, "a": 1}
+print(d == e, d != e, d == {"a": 1})
+assert [1, 2] == [1, 2]
+print([i * 2 for i in range(3)] == [0, 2, 4])
+''',
+    "a_range_to_a_choice": '''xs = [5, 6, 7]
+a = [1, 2]
+n = (len(xs) if len(xs) < len(a) else len(a))
+print(n)
+m = 2
+e = [7 for i in range(m if m < 3 else 3)]
+print(len(e))
+e = [7 for i in range(5 if m < 3 else 3)]
+print(len(e))
+e = [7 for i in range(len(xs))]
+print(len(e))
+''',
+    "ranges_with_steps": '''m = 3
+s = -1
+print(len([i for i in range(m, 0, s)]), [i for i in range(m, 0, s)][1], len([i for i in range(m, 9, 0 - s * 2)]), len([i for i in range(m, 1)]))
+''',
+    "join_of_numbers": '''print(", ".join([str(i) for i in range(4)]))
+''',
+    "own_sum": '''def sum(xs):
+    return 5
+
+
+print(sum([1, 2]))
+''',
+    "a_list_a_loop_fills": '''def f(n):
+    xs = []
+    for i in range(n):
+        if i % 2:
+            xs.append(i)
+    print(len(xs), xs[3])
+
+
+f(20)
+''',
 }
 
 LIBRARY = {
@@ -248,6 +344,7 @@ STOPS = {
 d = {1: 2}
 f(d, d)
 ''',
+    "max_of_nothing": "def f(xs):\n    return max(xs)\n\n\nprint(f([]))\n",
     "pop_of_nothing": "xs = [1]\nxs.pop()\nxs.pop()\n",
 }
 

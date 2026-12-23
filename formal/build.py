@@ -58,6 +58,7 @@ from formal import dict_walks as DW
 from formal import list_methods as LM
 from formal import spelled_out as SO
 from formal import text_items as TI
+from formal import text_values as TV
 from formal import module_variables as MV
 from formal import true_division as TD
 from formal.named_results import lower_named_results
@@ -20495,6 +20496,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
+    if str(source_path or "").endswith(".py"):
+        TV.compose(stmts)
     M.refuse_interpolated_literals(stmts)
     # A default EXPRESSION lives in a FunctionDef's `param_defaults` DICT, and
     # `iter_nodes` does not descend a dict's values (it recurses through
@@ -20529,8 +20532,12 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     whole = TD.Whole(stmts, source_path, as_dylib, extra_functions,
                      _import_module_bindings(stmts), extra_module_functions,
                      extra_structs)
-    if SO.write(stmts, whole):
-        whole = whole.again()
+    for _ in range(8):               # each may give the other something to do
+        spelled = SO.write(stmts, whole)
+        if spelled:
+            whole.again()
+        if not TV.write(stmts, whole) and not spelled:
+            break
     KB.note(stmts, whole)
     KT.note(stmts, whole)
     PK.note(stmts, whole)

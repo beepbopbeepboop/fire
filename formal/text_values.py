@@ -1,0 +1,335 @@
+"""Strings a Python program composes: `str(n)`, an f-string's value, and one
+character of a string where it is more than a byte.
+
+The emitters add two strings and hold one character as its byte
+(`formal/text_items.py`). `str` of an integer is added up from its digits here,
+an f-string from its pieces, and a character that goes where a string is wanted
+(into a container, beside a `+`, to another unit's function) becomes one.
+"""
+
+import copy
+
+import fire_compiler as F
+
+from formal import model as M
+
+_INT, _DIGIT, _CHAR = "_fire_say_int", "_fire_say_digit", "_fire_say_char"
+_TIMES, _ORDER = "_fire_say_times", "_fire_say_order"
+
+_SOURCES = {
+    _INT: f'''\
+def {_INT}(n: Int) -> String:
+    if n < 0:
+        r: Int = n % 10
+        if r > 0:
+            r = 10 - r
+        q: Int = (n + r) // 10
+        if q == 0:
+            return "-" + {_DIGIT}(r)
+        return "-" + {_INT}(0 - q) + {_DIGIT}(r)
+    if n < 10:
+        return {_DIGIT}(n)
+    return {_INT}(n // 10) + {_DIGIT}(n % 10)
+
+def {_DIGIT}(d: Int) -> String:
+''' + "".join(f'    if d == {d}:\n        return "{d}"\n' for d in range(9))
+    + '    return "9"\n',
+    _TIMES: f'''\
+def {_TIMES}(s: String, n: Int) -> String:
+    text: String = ""
+    i: Int = 0
+    while i < n:
+        text = text + s
+        i = i + 1
+    return text
+''',
+    _ORDER: f'''\
+def {_ORDER}(a: String, b: String) -> Int:
+    n: Int = len(a)
+    m: Int = len(b)
+    i: Int = 0
+    while i < n and i < m:
+        x: Int = ord(a[i])
+        y: Int = ord(b[i])
+        if x != y:
+            return x - y
+        i = i + 1
+    return n - m
+''',
+    _CHAR: f'''\
+def _fire_say_word(w: String) -> String:
+    return w
+
+def {_CHAR}(c: Int) -> String:
+    var cell: UnsafePointer[Int64] = malloc(8)
+    if cell == 0:
+        external_call["abort", Int]()
+    cell[0] = c
+    return _fire_say_word(cell)
+''',
+}
+
+#: The methods and functions `formal/text_items.py` asks of the byte itself.
+_OF_A_BYTE = frozenset({"ord", "int", "print", "format", M.FORMAT_FIELD_CALL,
+                        "isinstance", "type"})
+
+
+def compose(stmts) -> None:
+    """Write each f-string that is a value as `"a" + str(x) + "b"`. One with a
+    conversion or a spec is left to the refusal."""
+    nodes = list(M.iter_nodes(stmts))
+    if any(getattr(n, "name", None) in ("str", "__format__") for n in nodes
+           if isinstance(n, (F.FunctionDef, F.StructDef))):
+        return
+    for n in nodes:
+        if not M.is_interpolated_literal(n) or n.is_bytes:
+            continue
+        pieces = M.interpolated_print_pieces(n)
+        if not pieces or any(
+                isinstance(p, F.CallExpr)
+                and getattr(p.func, "name", None) == M.FORMAT_FIELD_CALL
+                for p in pieces):
+            continue
+        at = {"line": n.line, "col": n.col}
+        parts = [p if isinstance(p, F.StringLiteral) else F.CallExpr(
+            F.IdentExpr("str", **at), [p], [], **at) for p in pieces]
+        if not isinstance(parts[0], F.StringLiteral) and len(parts) > 1:
+            parts.insert(0, F.StringLiteral("", **at))
+        made = parts[0]
+        for part in parts[1:]:
+            made = F.BinaryOp("+", made, part, **at)
+        _become(n, made)
+
+
+def _become(node, other) -> None:
+    node.__class__ = other.__class__
+    node.__dict__ = dict(other.__dict__)
+
+
+class Texts:
+    """One round over a unit: what is a character, and where."""
+
+    def __init__(self, unit, nodes, TD):
+        self.unit, self.nodes, self.TD = unit, nodes, TD
+        self.used, self.done = set(), set()
+
+    def of(self, node):
+        return self.unit.types.get(id(node), self.TD._T) \
+            if node is not None else self.TD._T
+
+    def _wrap(self, node, name) -> None:
+        """Make `node`, where it stands, a call of `name` with what it was."""
+        if id(node) in self.done:
+            return
+        inner = copy.copy(node)
+        _become(node, F.CallExpr(
+            F.IdentExpr(name, line=node.line, col=node.col), [inner], [],
+            line=node.line, col=node.col))
+        self.done.add(id(node))
+        self.used.add(name)
+
+    def text(self, *nodes) -> None:
+        """Each of these that is a character becomes a string."""
+        for node in nodes:
+            if node is not None and not isinstance(node, F.StringLiteral) \
+                    and self.of(node) == self.TD._C:
+                self._wrap(node, _CHAR)
+
+    def _says(self, node) -> None:
+        """`str(x)`."""
+        x, TD = node.args[0], self.TD
+        held = self.of(x)
+        if held == TD._I:
+            node.func = F.IdentExpr(_INT, line=node.line, col=node.col)
+            self.used.add(_INT)
+        elif held == TD._C:
+            node.func = F.IdentExpr(_CHAR, line=node.line, col=node.col)
+            self.used.add(_CHAR)
+        elif held == TD._B:
+            _become(node, F.TernaryExpr(
+                condition=x, then_val=F.StringLiteral("True"),
+                else_val=F.StringLiteral("False"), line=node.line,
+                col=node.col))
+        else:
+            return
+        self.done.add(id(node))
+
+    def _was_text(self, n) -> bool:
+        """Take back a `_CHAR` whose operand is a string by now: what an
+        earlier round put into a container is one when it is read."""
+        if getattr(n.func, "name", None) != _CHAR \
+                or self.of(n.args[0]) != self.TD._S:
+            return False
+        _become(n, n.args[0])
+        self.done.add(id(n))
+        return True
+
+    def _call(self, n) -> None:
+        name, TD = getattr(n.func, "name", None), self.TD
+        if name == "str" and len(n.args) == 1 and not n.kwargs \
+                and "str" not in self.own:
+            if id(n) in self.shown:
+                _become(n, n.args[0])
+                self.done.add(id(n))
+            else:
+                self._says(n)
+            return
+        if isinstance(n.func, F.MemberExpr):
+            if n.func.member not in M.CHARACTER_QUESTIONS:
+                self.text(n.func.obj)
+            self.text(*n.args, *[v for _k, v in n.kwargs])
+            return
+        if name in _OF_A_BYTE or str(name).startswith("_fire_"):
+            return
+        fns = [a[1] for a in self.of(n.func)
+               if isinstance(a, tuple) and a[0] == "fn"]
+        if not fns or len(fns) != len(self.of(n.func)) or n.kwargs:
+            self.text(*n.args, *[v for _k, v in n.kwargs])
+            return
+        for fid in fns:
+            params = [p for p, _a in self.unit._params(self.unit.defs[fid])]
+            for param, arg in zip(params, n.args):
+                if TD.STR in self.unit.vars.get((fid, param), TD._EMPTY):
+                    self.text(arg)
+
+    def _made(self, node, name, *args):
+        self.used.add(name)
+        self.done.add(id(node))
+        return F.CallExpr(F.IdentExpr(name, line=node.line, col=node.col),
+                          list(args), [], line=node.line, col=node.col)
+
+    def _operation(self, n) -> None:
+        """`s * 3`, and `s < t` by their bytes, which is the order of the
+        characters in UTF-8 too."""
+        TD, kinds = self.TD, (self.of(n.left), self.of(n.right))
+        if n.op == "*" and kinds in ((TD._S, TD._I), (TD._I, TD._S)):
+            text, many = (n.left, n.right) if kinds[0] == TD._S \
+                else (n.right, n.left)
+            _become(n, self._made(n, _TIMES, text, many))
+        elif n.op in ("<", "<=", ">", ">=") and kinds == (TD._S, TD._S) \
+                and self.unit.character == TD._C:
+            n.left, n.right = self._made(n, _ORDER, n.left, n.right), \
+                F.IntLiteral(0, line=n.line, col=n.col)
+
+    def _chain(self, n) -> None:
+        """`"a" <= s <= "z"` as `"a" <= s and s <= "z"`."""
+        from formal.text_items import _again
+        if set(n.ops) <= {"<", "<=", ">", ">=", "==", "!="} and all(
+                self.of(o) == self.TD._S for o in n.operands) \
+                and all(map(_again, n.operands[1:-1])):
+            at = {"line": n.line, "col": n.col}
+            tests = [F.BinaryOp(op, copy.copy(a), copy.copy(b), **at)
+                     for op, a, b in zip(n.ops, n.operands, n.operands[1:])]
+            made = tests[0]
+            for test in tests[1:]:
+                made = F.BinaryOp("and", made, test, **at)
+            _become(n, made)
+            self.done.add(id(n))
+
+    def _added(self, n) -> None:
+        """`s += t` as `s = s + t`."""
+        if (n.op.rstrip("=") or n.op) == "+" and isinstance(
+                n.target, F.IdentExpr) and self.of(n.target) == self.TD._S:
+            _become(n, F.AssignStmt(
+                target=n.target, line=n.line, col=n.col, value=F.BinaryOp(
+                    "+", F.IdentExpr(n.target.name, line=n.line, col=n.col),
+                    n.value, line=n.line, col=n.col)))
+            self.done.add(id(n))
+
+    def round(self) -> bool:
+        TD = self.TD
+        self.own = {n.name for n in self.nodes if isinstance(
+            n, (F.FunctionDef, F.StructDef))}
+        #: `print(str(x))` writes what `print(x)` does.
+        self.shown = {id(a) for n in self.nodes if isinstance(n, F.CallExpr)
+                      and getattr(n.func, "name", None) == "print"
+                      for a in n.args}
+        owner = {}
+        for fid, fn in self.unit.defs.items():
+            if isinstance(fn, F.FunctionDef):
+                own = isinstance(fn, F.FunctionDef) and list(
+                    M.iter_nodes(fn.body))
+                for r in own:
+                    if isinstance(r, (F.ReturnStmt, F.AssignStmt)) and (
+                            id(r) not in owner or len(own) < owner[id(r)][1]):
+                        owner[id(r)] = fid, len(own)      # the innermost
+        ours = {id(n) for fn in self.unit.defs.values() if str(getattr(
+            fn, "name", "")).startswith("_fire_say_")
+            for n in TD._everything(fn.body)}
+        for n in self.nodes:
+            if id(n) in ours:
+                continue
+            if isinstance(n, F.CallExpr):
+                if not self._was_text(n):
+                    self._call(n)
+            elif isinstance(n, F.BinaryOp) and n.op in ("+", "*", "%"):
+                self.text(n.left, n.right)
+                self._operation(n)
+            elif isinstance(n, F.BinaryOp) and n.op in (
+                    "==", "!=", "<", "<=", ">", ">=", "in", "not in"):
+                self._beside([n.left, n.right], n.op)
+                self._operation(n)
+            elif isinstance(n, F.CompareChain):
+                self._beside(n.operands, None)
+                self._chain(n)
+            elif isinstance(n, F.AugAssignStmt):
+                self.text(n.value)
+                self._added(n)
+            elif isinstance(n, (F.ListExpr, F.TupleExpr, F.SetExpr)):
+                self.text(*n.elements)
+            elif isinstance(n, F.DictExpr):
+                self.text(*[x for pair in n.pairs for x in pair])
+            elif isinstance(n, F.Comprehension):
+                self.text(n.element, n.value)
+            elif isinstance(n, F.SubscriptExpr):
+                self.text(n.index)
+            elif isinstance(n, F.TernaryExpr) and TD.STR in self.of(n):
+                self.text(n.then_val, n.else_val)
+            elif isinstance(n, F.AssignStmt):
+                name = getattr(n.target, "name", None)
+                fid = owner.get(id(n), ("module", 0))[0]
+                if not isinstance(n.target, F.IdentExpr) \
+                        or TD.STR in self.unit.vars.get(
+                            (fid, name), self.unit.vars.get(
+                                ("module", name), TD._EMPTY)):
+                    self.text(n.value)
+            elif isinstance(n, F.ReturnStmt) and n.value is not None:
+                fid = owner.get(id(n), (None, 0))[0]
+                if fid in self.unit.opened or TD.STR in self.unit.vars.get(
+                        (fid, "return"), TD._EMPTY):
+                    self.text(n.value)
+        return bool(self.done)
+
+    def _beside(self, operands, op) -> None:
+        """A character compared with what is no character: with another string,
+        or looked for in one."""
+        from formal.text_items import _byte
+        if op in ("in", "not in"):
+            if not isinstance(operands[1], F.StringLiteral):
+                self.text(operands[0])
+            return
+        if not all(_byte(o) is not None or self.of(o) == self.TD._C
+                   for o in operands):
+            self.text(*operands)
+
+
+def write(stmts, whole) -> bool:
+    """Rewrite `stmts` in place until no character is out of its place."""
+    from formal import true_division as TD                     # lazy — cycle
+    if not whole.python:
+        return False
+    changed, used = False, set()
+    for _ in range(20):
+        nodes = list(TD._everything(stmts))
+        if not any(isinstance(n, F.StringLiteral) or isinstance(n, F.CallExpr)
+                   and getattr(n.func, "name", None) == "str" for n in nodes):
+            break
+        texts = Texts(whole.unit(), nodes, TD)
+        if not texts.round():
+            break
+        changed = True
+        have = {getattr(s, "name", None) for s in stmts}
+        for name in sorted(texts.used - have):
+            stmts += F.Parser(F.py_tokenize(_SOURCES[name])).parse_module()
+        whole.again()
+    return changed

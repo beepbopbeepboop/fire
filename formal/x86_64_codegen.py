@@ -5992,6 +5992,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if M.key_is_text(expr):
+            return M.STR_KIND
         if isinstance(expr, F.CallExpr) \
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
@@ -7199,6 +7201,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if M.key_is_text(obj):
+            return True
         if self._template_field_kind(obj) is not None:
             # arm64's twin arm: a Template field read is a `char *` value
             # the emitter loads, so a method on it is a value method as on
@@ -8699,11 +8703,17 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         cap = exact if exact is not None else 64
         offset = self._reserve_blob(8 + 8 * cap, "a range() literal")
 
-        # R10 = start, R11 = step; count goes in R9.
+        # R10 = start, R11 = step, RAX = stop; count goes in R9. The first two
+        # wait on the stack: evaluating the next one can use any scratch
+        # register, as the comparison in `range(a if a < b else b)` does.
         self._emit_expr(start_e)
-        self.asm.emit(encode_mov_r64_r64(Reg.R10, Reg.RAX))
+        self._push_slot(Reg.RAX)
+        self._emit_expr(stop_e)
+        self._push_slot(Reg.RAX)
         self._emit_expr(step_e)
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
+        self._pop_slot(Reg.RAX)
+        self._pop_slot(Reg.R10)
         # Unique per emission: a second range() in the same function would
         # otherwise reuse these names, and the label table keeps only the LAST
         # definition — so the first fill loop's backward branch would resolve
@@ -8719,7 +8729,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         spanok_label = f"{self.func_name}_rspanok{rid}"
         self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
         self._emit_jcc_bool(Reg.R11, COND_E, zero_label)
-        self._emit_expr(stop_e)
         # Directional span: stop-start for a positive step, start-stop for a
         # negative one. It used to be negated only when the step was a literal
         # negative, so a descending range whose step came from a name computed
@@ -14839,8 +14848,13 @@ ctor_field_value=self._ctor_field_value_for(name),
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            if isinstance(node, F.ListExpr) and M.dict_room(node):
-                by_node[id(node)] = M.dict_room(node)
+            room = M.dict_room(node)
+            if room and isinstance(node, F.ListExpr):
+                by_node[id(node)] = max(room, by_node.get(id(node), 0))
+            elif room and isinstance(node, F.IdentExpr) \
+                    and node.name in by_name:
+                base, count = by_name[node.name]
+                by_name[node.name] = base, max(count, room - base)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:

@@ -5049,6 +5049,15 @@ test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='lists and dicts of Python programs: enumerate, items, get, append')
 
+test('formal-text-values', [PY, 'test_formal_text_values.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_text_values.py', 'test_formal_operators.py',
+            'formal/text_values.py', 'formal/text_items.py',
+            'formal/spelled_out.py', 'formal/dict_walks.py',
+            'formal/true_division.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='strings Python programs compose: str(n), f-string values, characters')
+
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
 # and `formal/build.py`'s `apply_optional_none_representation`, which is where
@@ -6503,7 +6512,7 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers',
+                'formal-python-containers', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet',

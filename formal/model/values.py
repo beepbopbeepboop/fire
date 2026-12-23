@@ -689,6 +689,10 @@ def note_dict_room(node, pairs: int) -> None:
     node._room_pairs = pairs
 
 
+def display_length(node) -> int:
+    return len(node.pairs if isinstance(node, F.DictExpr) else node.elements)
+
+
 def dict_room(node) -> int:
     return getattr(node, "_room_pairs", 0)
 

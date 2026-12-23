@@ -150,8 +150,9 @@ def _words(types) -> str:
     return " and ".join(out) or "nothing this unit ever stores"
 
 
-#: What `spelled_out` and `list_methods` add to a unit, for its own calls.
-_CALLED_HERE = ("_fire_found_", "_fire_list_")
+#: What `spelled_out`, `text_values` and `list_methods` add to a unit, for its
+#: own calls.
+_CALLED_HERE = ("_fire_found_", "_fire_list_", "_fire_say_")
 
 
 def is_helper(name) -> bool:
@@ -1240,6 +1241,7 @@ class _Unit:
             return _B
         if a in number and b in number:
             return _FL if FLOAT in (a, b) or op == "/" else _I
+        a, b = (STR if x == CHARACTER else x for x in (a, b))
         if a == STR and (op == "%" or op == "+" and b == STR
                          or op == "*" and b in (INT, BOOL)) \
                 or a in (INT, BOOL) and b == STR and op == "*":

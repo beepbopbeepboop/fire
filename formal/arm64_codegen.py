@@ -6045,8 +6045,13 @@ ctor_field_value=self._ctor_field_value_for(name),
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
         for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            if isinstance(node, F.ListExpr) and M.dict_room(node):
-                by_node[id(node)] = M.dict_room(node)
+            room = M.dict_room(node)
+            if room and isinstance(node, F.ListExpr):
+                by_node[id(node)] = max(room, by_node.get(id(node), 0))
+            elif room and isinstance(node, F.IdentExpr) \
+                    and node.name in by_name:
+                base, count = by_name[node.name]
+                by_name[node.name] = base, max(count, room - base)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:
@@ -7862,6 +7867,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        if M.key_is_text(expr):
+            return M.STR_KIND
         if isinstance(expr, F.CallExpr) \
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
@@ -9001,6 +9008,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
+        if M.key_is_text(obj):
+            return True
         if self._template_field_kind(obj) is not None:
             # A Template field read (`t.strings[0]`,
             # `t.interpolations[0].conversion`) is a `char *` VALUE the
@@ -14885,7 +14894,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 elif len(it.args) >= 2:
                     a0, a1 = _lit(it.args[0]), _lit(it.args[1])
                     if a0 is not None and a1 is not None:
-                        m = max(0, a1 - a0)
+                        m = abs(a1 - a0)          # a step may count down
                     else:
                         m = 64
                 else:

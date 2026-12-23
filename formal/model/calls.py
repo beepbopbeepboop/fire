@@ -2205,13 +2205,15 @@ class ValueKinds:
         PYTHON source, where nothing else can be added to a string: adding the
         two words printed garbage for `"[" + p + "]"`. In a `.mojo` module it
         is an offset, `dst + n` or `UPPER + k`, which is how the host modules
-        step through a buffer and a literal table. `kind_of` is the emitter's
+        step through a buffer and a literal table. `key_is_text` is what the
+        inference over the unit found, and `kind_of` the emitter's
         flow-sensitive reader where there is one."""
         if not isinstance(e, F.BinaryOp) or e.op != "+":
             return False
         kind_of = kind_of or self.kind_of
         operands = [(o, kind_of(o)) for o in (e.left, e.right)]
-        text = [is_non_pointer_string(k) for _o, k in operands]
+        text = [is_non_pointer_string(k) or key_is_text(o)
+                for o, k in operands]
         return all(text) or (self._python_source and any(text) and all(
             known or self._is_unsaid_word(o, k)
             for (o, k), known in zip(operands, text)))
@@ -2331,6 +2333,8 @@ class ValueKinds:
         `comprehension_generator_scopes` for why the scopes exist rather than
         being a `_bind` into `locals`.
         """
+        if key_is_text(e):
+            return STR_KIND
         if scopes and isinstance(e, F.IdentExpr):
             found, scoped = scope_lookup(scopes, e.name)
             if found:

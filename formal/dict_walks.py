@@ -123,7 +123,8 @@ class _Walks:
 
 
 def _note_kinds(nodes, whole, TD) -> None:
-    """What `len` is asked of, and which loops bind a string."""
+    """What `len` is asked of, which loops bind a string, and which operators
+    and methods are a string's."""
     reads = (F.IdentExpr, F.MemberExpr, F.SubscriptExpr, F.CallExpr)
     words = any(isinstance(n, F.StringLiteral) for n in nodes)
     for n in nodes:
@@ -135,6 +136,17 @@ def _note_kinds(nodes, whole, TD) -> None:
                 M.note_length(n.args[0], M.STR_KIND)
             elif _all_boxes(held):
                 M.note_length(n.args[0], M.LIST_PREFIX)
+        elif words and isinstance(n, F.CallExpr) \
+                and isinstance(n.func, F.MemberExpr) \
+                and M.is_string_method(n.func.member):
+            for text in (n.func.obj, *n.args):
+                if isinstance(text, reads) and whole.unit().of(text) == TD._S:
+                    M.note_text(text)
+        elif words and isinstance(n, F.BinaryOp) and n.op in (
+                "+", "==", "!="):
+            for side in (n.left, n.right, *([n] if n.op == "+" else ())):
+                if isinstance(side, (*reads, F.BinaryOp)) and whole.unit().of(side) == TD._S:
+                    M.note_text(side)
         elif words and isinstance(n, (F.ForStmt, F.Generator)) \
                 and isinstance(n.iterable, reads):
             held = whole.unit().of(n.iterable)

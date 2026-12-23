@@ -1,7 +1,8 @@
 """Loops and lookups of Python code written as what the emitters lower.
 
 `for i, x in enumerate(xs)` counts beside a loop over `xs`, `for k, v in
-d.items()` reads each value by its key, and `d.get(k, other)` is a call of
+d.items()` reads each value by its key, `for c in s` over a string reads one
+character after another, `sum(xs)` and `sep.join(xs)` call a loop, and `d.get(k, other)` is a call of
 
     def get(d, k, other):
         return d[k] if k in d else other
@@ -12,11 +13,80 @@ value: `None` is the word 0, so it may stand beside a string or a container and
 not beside a number.
 """
 
+import re
+
 import fire_compiler as F
 
 from formal import model as M
 
 _COUNT, _KEY, _GET = "_fire_count_", "_fire_key_of_", "_fire_found_"
+_TEXT, _PLACE = "_fire_text_walked_", "_fire_place_"
+
+
+#: Functions of one container, as the function each stands for: its body and
+#: the kinds of element it is written for.
+_FOLDS = {
+    "sum": """(xs, n):
+    for x in xs:
+        n = n + x
+    return n
+""",
+    "max": """(xs):
+    n = 0
+    best = 0
+    for x in xs:
+        if n == 0 or x > best:
+            best = x
+        n = 1
+    if n == 0:
+        nothing_to_choose_from = [0]
+        return nothing_to_choose_from[n + 1]
+    return best
+""",
+    "any": """(xs):
+    for x in xs:
+        if x:
+            return True
+    return False
+""",
+    "all": """(xs):
+    for x in xs:
+        if not x:
+            return False
+    return True
+""",
+    "join": """(sep, xs):
+    text = ""
+    n = 0
+    for x in xs:
+        if n:
+            text = text + sep
+        text = text + x
+        n = 1
+    return text
+"""}
+_FOLDS["min"] = _FOLDS["max"].replace("x > best", "x < best")
+#: And `a == b` of two containers, by what they are.
+_SAME = {
+    "": """(a, b):
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+""",
+    "dict": """(a, b):
+    if len(a) != len(b):
+        return False
+    for k in a:
+        if k not in b:
+            return False
+        if a[k] != b[k]:
+            return False
+    return True
+"""}
+_NAMES = frozenset({"enumerate", "zip", "reversed", *_FOLDS})
 
 
 def _parsed(source) -> list:
@@ -41,18 +111,31 @@ def _targets(target) -> list:
         else []
 
 
+def _may_be_text(node) -> bool:
+    return isinstance(node, (F.IdentExpr, F.StringLiteral, F.SubscriptExpr,
+                             F.MemberExpr, F.BinaryOp)) \
+        or isinstance(node, F.CallExpr) \
+        and getattr(node.func, "name", None) != "range"
+
+
 def _binds(nodes) -> set:
     from formal.module_variables import _bound_by              # lazy — cycle
     return {name for n in nodes for name in _bound_by(n)}
 
 
 class _Writer:
-    def __init__(self, whole, nodes):
+    def __init__(self, whole, nodes, stmts):
         from formal import true_division as TD                 # lazy — cycle
         from formal.dict_walks import _Walks
         self.whole, self.TD, self.nodes = whole, TD, nodes
         self._walks_class, self._known = _Walks, None
-        self.changed, self.added, self.many = False, [], 0
+        self.changed, self.added = False, []
+        # What an earlier round has made keeps its names.
+        self.many = max([0, *(int(m[1]) for n in nodes for name in (
+            getattr(n, "name", None), getattr(n, "target", None))
+            if isinstance(name, str)
+            for m in [re.fullmatch(r"_fire_\w*_(\d+)", name)] if m)])
+        self.wide = bool(M.non_ascii_strings_in(stmts))
         self.own = _binds(nodes) | {n.name for n in nodes if isinstance(
             n, (F.FunctionDef, F.StructDef))}
 
@@ -93,7 +176,7 @@ class _Writer:
         """What goes before the loop `s`, which is changed in place."""
         call = s.iterable
         if s.is_async or not isinstance(call, F.CallExpr) or call.kwargs:
-            return []
+            return self._loop_over(s)
         parts, func = _targets(s.target), call.func
         if getattr(func, "name", None) == "enumerate" \
                 and "enumerate" not in self.own and len(parts) == 2 \
@@ -103,9 +186,42 @@ class _Writer:
             count = self.name(_COUNT)
             first = call.args[1].value if len(call.args) == 2 else 0
             s.target, s.iterable = parts[1], call.args[0]
+            before = self._characters(s) or []
             s.body[0:0] = self._at(s, f"{count} = {count} + 1\n"
                                       f"{parts[0]} = {count}\n")
-            return self._at(s, f"{count} = {first - 1}\n")
+            return before + self._at(s, f"{count} = {first - 1}\n")
+        return self._loop_over(s)
+
+    def _characters(self, s):
+        """What goes before the loop `s` over a string, now one over its
+        places; None when it is not one."""
+        unit = self.walks.unit
+        if not s.target.isidentifier() or self.wide \
+                or self.walks.of(s.iterable) != self.TD._S \
+                or unit.character != self.TD._C:
+            return None
+        text, at = self.name(_TEXT), self.name(_PLACE)
+        before = self._at(s, f"{text} = 0\nfor {at} in range(len({text})):\n"
+                             f"    {s.target} = {text}[{at}]\n")
+        before[0].value = s.iterable
+        s.target, s.iterable = at, before[1].iterable
+        s.body[0:0] = before[1].body
+        return before[:1]
+
+    def _loop_over(self, s) -> list:
+        call = s.iterable
+        if not s.is_async and isinstance(s.target, str) \
+                and (not isinstance(call, F.CallExpr)
+                     or getattr(call.func, "name", None) != "range"):
+            before = self._characters(s)
+            if before is not None:
+                return before
+        if not isinstance(call, F.CallExpr):
+            return []
+        parts, func = _targets(s.target), call.func
+        before = self._side_by_side(s, call, parts)
+        if before:
+            return before
         if isinstance(func, F.MemberExpr) and not call.args \
                 and func.member in ("keys", "values", "items") \
                 and isinstance(func.obj, F.IdentExpr) \
@@ -131,6 +247,116 @@ class _Writer:
             s.iterable = held
         return []
 
+    def _side_by_side(self, s, call, parts) -> list:
+        """`for a, b in zip(xs, ys)` and `for x in reversed(xs)` over lists and
+        tuples, by their places."""
+        name = getattr(call.func, "name", None)
+        if name not in ("zip", "reversed") or name in self.own or call.kwargs \
+                or s.is_async or not call.args \
+                or not all(self._has_places(a) for a in call.args):
+            return []
+        if name == "reversed":
+            parts = [s.target] if len(call.args) == 1 else []
+        if len(parts) != len(call.args) or not all(
+                p.isidentifier() for p in parts):
+            return []
+        held = [self.name(_TEXT) for _a in call.args]
+        at = self.name(_PLACE)
+        before = self._at(s, "".join(f"{h} = 0\n" for h in held))
+        for b, a in zip(before, call.args):
+            b.value = a
+        if name == "reversed":
+            loop = self._at(s, f"for {at} in range(len({held[0]})):\n    "
+                f"{parts[0]} = {held[0]}[len({held[0]}) - 1 - {at}]\n")[0]
+        else:
+            many = self.name(_COUNT)
+            before += self._at(s, f"{many} = len({held[0]})\n" + "".join(
+                f"if len({h}) < {many}:\n    {many} = len({h})\n"
+                for h in held[1:]))
+            loop = self._at(s, f"for {at} in range({many}):\n" + "".join(
+                f"    {p} = {h}[{at}]\n" for p, h in zip(parts, held)))[0]
+        s.target, s.iterable = at, loop.iterable
+        s.body[0:0] = loop.body
+        return before
+
+    def _has_places(self, node) -> bool:
+        held = self.walks.of(node)
+        return bool(held) and all(
+            isinstance(a, tuple) and a[0] == "box" and a[1][1] == ""
+            and self.walks.unit.shapes.get(a[1]) in ("list", "tuple")
+            for a in held)
+
+    # ── comprehensions ──
+
+    def comprehensions(self) -> None:
+        """The same loops in a comprehension, where nothing can go before one:
+        each name is written as what it stands for."""
+        for n in self.nodes:
+            if isinstance(n, F.Comprehension):
+                for g in n.generators:
+                    self._generator(n, g)
+
+    def _generator(self, made, g) -> None:
+        call, parts = g.iterable, _targets(g.target)
+        func, unit = getattr(call, "func", None), self.walks.unit
+        if not all(p.isidentifier() for p in parts):
+            return
+        key, name = self._KEYS, getattr(func, "name", None)
+        named = isinstance(call, F.CallExpr) and not call.kwargs
+        args = call.args if named and name not in self.own else []
+        if isinstance(call, F.IdentExpr) and len(parts) == 1 \
+                and not self.wide and self.walks.of(call) == self.TD._S \
+                and unit.character == self.TD._C:
+            stands, over = [f"{call.name}[{key}]"], f"range(len({call.name}))"
+        elif named and not call.args and isinstance(func, F.MemberExpr) \
+                and isinstance(func.obj, F.IdentExpr) \
+                and self.walks.is_dict(func.obj):
+            d = over = func.obj.name
+            stands = {"items": [key, f"{d}[{key}]"], "keys": [key],
+                      "values": [f"{d}[{key}]"]}.get(func.member, [])
+        elif name == "enumerate" and len(args) == 1 \
+                and self._is_listed(args[0]):
+            xs = args[0].name
+            stands, over = [key, f"{xs}[{key}]"], f"range(len({xs}))"
+        elif name == "reversed" and len(args) == 1 \
+                and self._is_listed(args[0]):
+            xs = args[0].name
+            stands = [f"{xs}[len({xs}) - 1 - {key}]"]
+            over = f"range(len({xs}))"
+        elif name == "zip" and args and all(map(self._is_listed, args)):
+            stands = [f"{a.name}[{key}]" for a in args]
+            many = f"len({args[0].name})"
+            for a in args[1:]:
+                many = f"({many} if {many} < len({a.name}) else len({a.name}))"
+            over = f"range({many})"
+        else:
+            return
+        where = [x for x in (made.element, made.value, *(
+            y for o in made.generators for y in (
+                *o.conditions, *([o.iterable] if o is not g else []))))
+            if x is not None]
+        inside = list(M.iter_nodes(where))
+        if len(stands) != len(parts) or len(set(parts)) != len(parts) \
+                or set(parts) & (_binds(inside) | {
+                    p for o in M.iter_nodes(made.generators + where)
+                    if isinstance(o, F.Generator) and o is not g
+                    for p in _targets(o.target)}) \
+                or any(isinstance(x, F.LambdaExpr) for x in inside):
+            return
+        at = self.name(_PLACE)
+        for part, text in zip(parts, stands):
+            for x in inside:
+                if isinstance(x, F.IdentExpr) and x.name == part:
+                    new = self._at(x, text.replace(key, at))[0].value
+                    x.__class__, x.__dict__ = new.__class__, new.__dict__
+        g.iterable = self._at(made, over)[0].value
+        g.target = at
+
+    _KEYS = "@"
+
+    def _is_listed(self, node) -> bool:
+        return isinstance(node, F.IdentExpr) and self._has_places(node)
+
     def _at(self, node, source) -> list:
         """The statements of `source`, at the line of `node`."""
         made = _parsed(source)
@@ -152,6 +378,107 @@ class _Writer:
             return True
         return both in (TD._I, TD._B, TD._FL)
 
+    def _asked(self, n, name, source, *args) -> None:
+        """Make `n` a call of a function of its own, `source`."""
+        name = self.name(name)
+        self.added += self._at(n, f"def {name}{source}")
+        n.func = F.IdentExpr(name, line=n.line, col=n.col)
+        n.args = list(args)
+
+    def folds(self) -> None:
+        """`sum(xs)`, `max(xs)`, `any(xs)`, `sep.join(xs)` and their like."""
+        TD = self.TD
+        for n in self.nodes:
+            if not isinstance(n, F.CallExpr) or n.kwargs or not n.args:
+                continue
+            joins = isinstance(n.func, F.MemberExpr) \
+                and n.func.member == "join" \
+                and self.walks.of(n.func.obj) == TD._S
+            name = "join" if joins else getattr(n.func, "name", None)
+            if name not in _FOLDS or name in self.own or len(n.args) > (
+                    2 if name == "sum" else 1):
+                continue
+            xs = n.args[0] = self._viewed(n.args[0])
+            each = self.walks.unit._elements(self.walks.of(xs))
+            if not self._is_walked(xs, name) or not each <= (
+                    TD._S if joins else TD._I | TD._B):
+                continue
+            if isinstance(xs, F.Comprehension):
+                xs.kind = "list"
+            if name == "sum":
+                start = n.args[1] if len(n.args) == 2 else F.IntLiteral(0)
+                if len(n.args) == 2 and self.walks.of(start) != TD._I:
+                    continue
+                self._asked(n, _GET, _FOLDS[name], xs, start)
+            elif joins:
+                self._asked(n, _GET, _FOLDS[name], n.func.obj, xs)
+            else:
+                self._asked(n, _GET, _FOLDS[name], xs)
+
+    def equals(self) -> None:
+        """`a == b` and `a != b` of two lists, tuples or dicts."""
+        TD, unit = self.TD, self.walks.unit
+        for n in self.nodes:
+            if not isinstance(n, F.BinaryOp) or n.op not in ("==", "!="):
+                continue
+            sides = [self.walks.of(x) for x in (n.left, n.right)]
+            shape = [self._shape(held) for held in sides]
+            if shape[0] is None or shape[0] != shape[1]:
+                continue
+            each = [unit._elements(held) for held in sides]
+            words = [each] if shape[0] != "dict" else [each, [
+                frozenset().union(*(unit.boxes[a[1]].elem for a in held))
+                for held in sides]]
+            if not all(a <= kind and b <= kind for a, b in words
+                       for kind in [TD._S if a <= TD._S else TD._I | TD._B]):
+                continue
+            call = F.CallExpr(None, [], [], line=n.line, col=n.col)
+            self._asked(call, _GET, _SAME[
+                "dict" if shape[0] == "dict" else ""], n.left, n.right)
+            other = call if n.op == "==" else F.UnaryOp(
+                "not", call, line=n.line, col=n.col)
+            n.__class__, n.__dict__ = other.__class__, dict(other.__dict__)
+
+    def _shape(self, held):
+        """"list", "tuple" or "dict", where `held` is only those."""
+        unit = self.walks.unit
+        shapes = {None if not isinstance(a, tuple) or a[0] != "box"
+                  else "dict" if a[1][1] == "dict"
+                  else unit.shapes.get(a[1]) if a[1][1] == "" else None
+                  for a in held}
+        shape = shapes.pop() if len(shapes) == 1 else None
+        return shape if shape in ("list", "tuple", "dict") else None
+
+    def _viewed(self, xs):
+        """`d.values()` as a list of them, and `d.keys()` as `d`."""
+        func = getattr(xs, "func", None)
+        if not isinstance(xs, F.CallExpr) or xs.args or xs.kwargs \
+                or not isinstance(func, F.MemberExpr) \
+                or not isinstance(func.obj, F.IdentExpr) \
+                or func.member not in ("keys", "values") \
+                or not self.walks.is_dict(func.obj):
+            return xs
+        self.changed = True
+        if func.member == "keys":
+            return func.obj
+        name, key = func.obj.name, self.name(_KEY)
+        return self._at(xs, f"[{name}[{key}] for {key} in {name}]")[0].value
+
+    def _is_walked(self, xs, name) -> bool:
+        """Whether `xs` is a container a function can be given, or a generator
+        that can be one: `any` and `all` may leave the rest of it unasked."""
+        if isinstance(xs, F.Comprehension):
+            return xs.kind in ("list", "set") or xs.kind == "generator" and (
+                name not in ("any", "all") or not any(
+                    isinstance(c, (F.CallExpr, F.SubscriptExpr, F.WalrusExpr))
+                    or isinstance(c, F.BinaryOp) and c.op in ("/", "//", "%")
+                    for c in M.iter_nodes([xs.element, *[
+                        c for g in xs.generators for c in g.conditions]])))
+        held = self.walks.of(xs)
+        return bool(held) and all(
+            isinstance(a, tuple) and a[0] == "box" and a[1][1] in ("", "dict")
+            and a[1][0] not in self.walks.lazy for a in held)
+
     def gets(self) -> None:
         for n in self.nodes:
             if not isinstance(n, F.CallExpr) or n.kwargs \
@@ -169,30 +496,33 @@ class _Writer:
                 else self.TD._N
             if not self._one_kind(held, other):
                 continue
-            name = self.name(_GET)
-            self.added += self._at(
-                n, f"def {name}(d, k, other):\n"
-                   f"    return d[k] if k in d else other\n")
-            n.args = [n.func.obj, n.args[0],
-                      n.args[1] if len(n.args) == 2
-                      else self._at(n, "None")[0].value]
-            n.func = F.IdentExpr(name, line=n.line, col=n.col)
+            other = n.args[1] if len(n.args) == 2 \
+                else self._at(n, "None")[0].value
+            self._asked(n, _GET, """(d, k, other):
+    return d[k] if k in d else other
+""", n.func.obj, n.args[0], other)
 
 
 def write(stmts, whole) -> bool:
     """Rewrite `stmts` in place; whether anything changed."""
     from formal import true_division as TD                     # lazy — cycle
-    if not whole.python or any(str(getattr(s, "name", "")).startswith(_GET)
-                               for s in stmts):
+    if not whole.python:
         return False
     nodes = list(TD._everything(stmts))
     if not any(isinstance(n, F.CallExpr) and (
-            getattr(n.func, "name", None) == "enumerate"
+            getattr(n.func, "name", None) in _NAMES
             or getattr(n.func, "member", None) in (
-                "get", "keys", "values", "items")) for n in nodes):
+                "get", "keys", "values", "items", "join"))
+            or isinstance(n, F.BinaryOp) and n.op in ("==", "!=")
+            or isinstance(n, (F.ForStmt, F.Generator))
+            and _may_be_text(n.iterable)
+            for n in nodes):
         return False
-    writer = _Writer(whole, nodes)
+    writer = _Writer(whole, nodes, stmts)
     writer.gets()
+    writer.folds()
+    writer.equals()
+    writer.comprehensions()
     writer.loops(stmts)
     stmts += writer.added
     return writer.changed

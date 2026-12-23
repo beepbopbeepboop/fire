@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Strings that Python programs compose, as CPython has them
+(`formal/text_values.py`): `str(n)`, f-strings as values, and the characters
+of a string as keys, elements and operands.
+
+The expected output is what CPython prints for the same program.
+
+    python3 test_formal_text_values.py [case ...]
+"""
+
+import sys
+
+import test_formal_operators as O
+
+PROGRAMS = {
+    "str_of_a_number": '''def ask(n):
+    s = str(n)
+    return s
+print(ask(3), ask(-4) + "x", len(str(100)))
+d = {str(1): 2}
+print("1" in d, d["1"])
+''',
+    "f_string_values": '''def ask(n):
+    s = f"{n}"
+    return s
+print(ask(3), ask(-4) + "x", len(f"{100}"))
+print(ask(5) == "5")
+''',
+    "f_string_values_in_a_function": '''n = 5
+s = ""
+for i in range(3):
+    s = s + f"{i}" + ","
+print(s)
+''',
+    "text_of_a_recursion": '''def say(n: Int) -> String:
+    if n < 10:
+        return "7"
+    return say(n // 10) + "8"
+print(len(say(100)))
+x = say(100)
+print(len(x), x)
+''',
+    "text_of_a_recursion_beside_two": '''def say(n):
+    if n == 1:
+        return "7"
+    return "ab" + "8" + say(1)
+print(len(say(100)))
+''',
+    "characters_in_containers": '''def f(s):
+    d = {}
+    out = ""
+    xs = []
+    for c in s:
+        d[c] = d.get(c, 0) + 1
+        out = c + out
+        xs.append(c)
+    print(d["a"], d["b"], out, len(xs), xs[0], "n" in d, "z" in d)
+    return xs
+r = f("banana")
+print("".join(r), "-".join(r), r[1] == "a", r[1].upper())
+''',
+    "characters_returned": '''def first(s):
+    return s[0]
+def pick(s, k):
+    if k:
+        return s[0]
+    return "none"
+print(first("hey"), first("hey") == "h", pick("abc", 1), pick("abc", 0), pick("x", 1) + "y")
+w = "word"
+c = w[1]
+print(c + c, len(c), c * 3, c in w, c in "xyz")
+''',
+    "words_of_a_line": '''s = "hello world foo"
+word = ""
+words = []
+for ch in s + " ":
+    if ch == " ":
+        words.append(word)
+        word = ""
+    else:
+        word += ch
+print(len(words), words[0], words[1], words[2])
+for i, ch in enumerate("ab"):
+    print(i, ch, ch.upper(), str(ch) + "!", ord(ch), f"<{ch}>")
+x = f"{s[0]}{1 + 2}{True}"
+print(x)
+''',
+    "characters_in_order": '''c = "ab"[0]
+print(c)
+c = "long"
+print(c)
+m = ""
+for k in "ba":
+    if m == "" or k < m:
+        m = k
+print(m)
+def low(c):
+    return "a" <= c <= "z"
+print(low("a"), low("B"), [1 for c in ["q"] if low(c)][0])
+''',
+    "a_character_read_back": '''xs = []
+for c in "ab":
+    xs.append(c)
+ys = [xs[0], xs[1]]
+zs = [ys[0], "long"]
+x = ys[1]
+print(x + x, zs[0], zs[1], len(ys[0]), {xs[0]: 5}["a"], "".join(ys))
+''',
+    "case_of_an_element": '''xs = ["ab", "c"]
+print(xs[0].upper())
+print("z")
+xs = ["ab", "c"]
+xs.append("q")
+print(xs[0].upper())
+s = xs[1].upper()
+print(s)
+''',
+}
+
+LIBRARY = {
+    "lib_text.py": '''def is_vowel(c):
+    return c in "aeiou"
+def name(n: int) -> str:
+    return f"n{1+1}"
+def lab() -> str:
+    return str(41 + 1)
+''',
+    "p.py": '''from lib_text import name, lab, is_vowel
+print(is_vowel("b"), name(3), lab(), lab() + "x")
+''',
+}
+
+EDGES = """def f(n):
+    return str(n)
+
+
+for n in (0, 7, 10, -1, -10, 100, 9223372036854775807, -9223372036854775807):
+    print(f(n) + ".", len(str(n)))
+print(f(-9223372036854775807 - 1) + "!")
+s = "ab"
+print(s * 0 + "|", s * -1 + "|", 2 * s, "" < "a", "b" > "abc", "ab" <= "ab")
+for c in "":
+    print(c)
+for c in s:
+    s = s + c
+print(s)
+"""
+
+
+FIELDS = {
+    "lib_fields.py": '''XS=[1]
+def ask(n):
+    s = f"{XS[0]}"
+    return s
+''',
+    "p.py": '''from lib_fields import ask
+print(ask(3), ask(-4) + "x")
+''',
+}
+
+
+def cases():
+    for name, text in {**PROGRAMS, "edges": EDGES}.items():
+        files = {"p.py": text}
+        yield name, files, "p.py", O.runs, O.by_cpython(files, "p.py")
+    yield "a_library", LIBRARY, "p.py", O.runs, O.by_cpython(LIBRARY, "p.py")
+    yield ("a_library_of_f_strings", FIELDS, "p.py", O.runs,
+           O.by_cpython(FIELDS, "p.py"))
+
+
+if __name__ == "__main__":
+    sys.exit(O.main(cases(), "formal text values"))
