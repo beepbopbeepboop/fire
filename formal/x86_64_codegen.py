@@ -15932,7 +15932,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         `model.printf_argument_classes`, which reads the SAME parse as
         `printf_text_conversion_refusal` (the `%s` check) does, so the two
         cannot enumerate a format's conversions differently; the caller is
-        `model.PRINTF_TEXT_CONVERSIONS_CALLEES`, the same set that one consults.
+        any with a format argument (`model.printf_format_arg_index`): `snprintf`
+        takes a double in XMM0 as `printf` does.
 
         Four reasons the identity is the answer for everything else, rather than
         a classification applied everywhere:
@@ -15943,8 +15944,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         * an extern call whose format cannot be parsed (`printf_conversion_
           specifiers` returns None) keeps the previous behaviour, which is the
           permissive direction `printf_text_conversion_refusal` also takes;
-        * the format string is argument 0 and is a POINTER, so it is INTEGER and
-          takes RDI whatever the conversions say;
+        * the format string and everything before it are pointers and integers, so
+          they take the first GPRs whatever the conversions say;
         * `*width` is an `int` argument, so `printf("%*f", w, d)` puts `w` in
           RDI and `d` in XMM0 — which the classification already says, and is
           the row that would fail if a `*` were counted as a conversion.
@@ -15964,9 +15965,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             else:
                 out.append(("stack", nstack))
                 nstack += 1
-        if name not in M.PRINTF_TEXT_CONVERSIONS_CALLEES or not args:
+        at = M.printf_format_arg_index(name)
+        if at is None or len(args) <= at:
             return out
-        fmt = args[0]
+        fmt = args[at]
         if not isinstance(fmt, F.StringLiteral):
             return out
         classes = M.printf_argument_classes(fmt.value)
@@ -15976,17 +15978,18 @@ ctor_field_value=self._ctor_field_value_for(name),
         # for keeps the identity: that is the caller's own bug, the extra
         # conversion reads a register nobody wrote on both backends, and the
         # alternative would be a refusal on a shape C allows a program to write
-        # deliberately (`printf("%s")`). `classes[:len(args) - 1]` is the
+        # deliberately (`printf("%s")`). `classes[:len(args) - at - 1]` is the
         # matching slice below and the reason the two agree about which operand
         # is which.
         n_float = sum(1 for c in classes if c == M.SSE_CLASS)
         if n_float > M.PRINTF_SSE_REGISTERS:
             raise CodegenError(M.printf_float_conversion_refusal(name, n_float))
-        out = [("gpr", 0)]              # the format string, a pointer
-        ngpr = 1
+        # The format, and what is named before it: a buffer, a size, a stream.
+        out = [("gpr", j) for j in range(at + 1)]
+        ngpr = at + 1
         nxmm = 0
         nstack = 0
-        for c in classes[:len(args) - 1]:
+        for c in classes[:len(args) - at - 1]:
             if c == M.SSE_CLASS and nxmm < M.PRINTF_SSE_REGISTERS:
                 out.append(("xmm", nxmm))
                 nxmm += 1

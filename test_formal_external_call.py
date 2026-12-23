@@ -677,6 +677,28 @@ def main():
         print(2)
 """
 
+# A double goes in a vector register, behind a buffer and a size as well.
+PRINTF_FAMILY_DOUBLES = """\
+def show(x: Float64):
+    var b: UnsafePointer[UInt8] = malloc(64)
+    snprintf(b, 64, "%.17g|%d|%.3f", x, 5, x)
+    printf("%s\\n", b)
+    external_call["sprintf", Int32](b, "%.*g %s", 4, x, "after")
+    printf("%s\\n", b)
+
+def main():
+    show(0.1)
+    show(-2.5)
+"""
+
+# The addresses `sscanf` stores through are its unnamed arguments.
+SSCANF = """\
+def main():
+    var p: UnsafePointer[Int] = external_call["malloc", UnsafePointer[Int]](16)
+    var n: Int = external_call["sscanf", Int32]("12 -7", "%lld %lld", p, p + 1)
+    printf("%d %d %d\\n", n, p[0], p[1])
+"""
+
 # (name, source, arguments, stdout) -- built and RUN on both architectures.
 BOTH_ARCH_CASES = [
     ("compiler_rt_get_argv", GET_ARGV, ["one", "two words", "", "\u00e9"],
@@ -685,6 +707,9 @@ BOTH_ARCH_CASES = [
     ("dialect_aligned_alloc_is_aligned", ALIGNED_ALLOC, [], "0\n"),
     ("gpu_target_branches_are_not_compiled", GPU_BRANCHES, [], "4\n"),
     ("a_files_own_is_gpu_is_its_own", OWN_GPU_PREDICATE, [], "1\n"),
+    ("printf_family_doubles", PRINTF_FAMILY_DOUBLES, [],
+     "0.10000000000000001|5|0.100\n0.1 after\n-2.5|5|-2.500\n-2.5 after\n"),
+    ("sscanf_stores_through_its_arguments", SSCANF, [], "2 12 -7\n"),
 ]
 
 
