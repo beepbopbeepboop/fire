@@ -16,7 +16,7 @@ import regex_compile
 import mlir
 import ownership_destruct
 from ownership_check import _block_terminates
-from mojo.middle.calls_shared import expand_static_star_call_args
+from mojo.middle.spread_shared import expand_static_star_call_args
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.types import _struct_value_codes  # underscore name: `import *` won't carry it
 from mojo.middle.types import _FOREIGN_CALLABLES  # underscore name: `import *` won't carry it
