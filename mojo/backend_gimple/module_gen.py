@@ -13966,6 +13966,7 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             'func': 'int64_t',
             'args': 'MojoList *',
             'kwargs': 'MojoList *',
+            'comptime_args': 'int64_t',
         'line': 'int64_t',
         'col': 'int64_t',
         }
