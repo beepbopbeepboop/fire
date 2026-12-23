@@ -33,4 +33,7 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-22 17:51:07: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 7 commit(s) ahead of master, 126 behind it; task started 2026-12-22 16:12:35)
   Branch: work/bug-mid-gir-selfhost-worklist-part2-part
-  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md, mojo/backend_gimple/emit_calls.py
+  Conflicting files: the static-spread worklist doc (since deleted), mojo/backend_gimple/emit_calls.py
+
+**Note 2026-12-22:** the bug this branch claimed is closed on master: every case of
+`test_gir_spread_static_literal_args.py` passes. Assess whether DROP is the right call.

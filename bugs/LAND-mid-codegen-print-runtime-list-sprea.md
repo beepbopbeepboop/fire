@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-22 16:52:01: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 117 behind it; task started 2026-12-22 16:24:48)
   Branch: work/bug-mid-codegen-print-runtime-list-sprea
-  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md
+  Conflicting files: the static-spread worklist doc (since deleted)
