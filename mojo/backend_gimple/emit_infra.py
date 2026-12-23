@@ -15524,7 +15524,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
         gen._copy(_rt_printed, '0')
 
     def _print_sep():
-        if sep_var is not None:
+        if _sep_given != 0:
             gen._rt_void(print_fn, [sep_var])
         else:
             _emit_literal_print(' ', print_fn)
@@ -15555,7 +15555,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
         if i > 0:
             _sep_if_printed()
         _sp_sep = sep_var
-        if _sp_sep is None:
+        if _sep_given == 0:
             _sp_sep = gen._new_val('char *', gen._intern_string(' '))
         _sp_txt = gen._call_expr('char *', 'mojo_str_spread_list',
                                  [('MojoList *', _sp_lst), ('const char *', _sp_sep)])

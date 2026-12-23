@@ -25,7 +25,7 @@ import os
 from fire_compiler import (
     AssignStmt, AugAssignStmt, CallExpr, ExprStmt, ForStmt, FunctionDef,
     IdentExpr, IfStmt, LambdaExpr, MatchStmt, MemberExpr, NonlocalStmt,
-    ReturnStmt, StructDef, TryStmt, VarDecl, WalrusExpr,
+    ReturnStmt, StructDef, TryStmt, VarDecl, WalrusExpr, ListExpr, TupleExpr, UnaryOp,
     WhileStmt, WithStmt,     _as_funcdef_node, _as_str, _as_list, _as_dict,
     for_target_names, _ann_absent,
 )
@@ -363,6 +363,29 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                         t = 'int64_t'
                     enriched_scope[name] = t
                     _var_put(ctx, name, t)
+            elif (isinstance(bstmt, AssignStmt)
+                  and isinstance(bstmt.target, (TupleExpr, ListExpr))):
+                # `a, b = f()` binds `a` and `b` here too. Without this arm a
+                # nested `def` read them as globals and got a constant 0
+                # (`/* ct param or undeclared */`).
+                _elts: list = bstmt.target.elements
+                _vals: list = []
+                if (isinstance(bstmt.value, (TupleExpr, ListExpr))
+                        and len(bstmt.value.elements) == len(_elts)):
+                    _vals = bstmt.value.elements
+                for _i, _el in enumerate(_elts):
+                    # `*rest` parses as `UnaryOp('*', rest)` and binds a list.
+                    _star = isinstance(_el, UnaryOp)
+                    for _tgt in loop_target_names(_el.operand if _star else _el):
+                        if _tgt in enriched_scope:
+                            continue
+                        t = 'MojoList *' if _star else 'int64_t'
+                        if _vals and isinstance(_el, IdentExpr):
+                            t = ctx._quick_type(_vals[_i])
+                        if TypeLattice.is_void(t):
+                            t = 'int64_t'
+                        enriched_scope[_tgt] = t
+                        _var_put(ctx, _tgt, t)
             elif isinstance(bstmt, VarDecl):
                 if bstmt.name not in enriched_scope:
                     t = ctx._quick_type(bstmt.value) if bstmt.value else 'int64_t'
@@ -529,6 +552,13 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 if isinstance(bstmt, AssignStmt) and isinstance(bstmt.target, IdentExpr):
                     if bstmt.target.name not in _inner_nonlocals:
                         inner_assign_targets.add(bstmt.target.name)
+                elif (isinstance(bstmt, AssignStmt)
+                      and isinstance(bstmt.target, (TupleExpr, ListExpr))):
+                    for _el in bstmt.target.elements:
+                        _star = isinstance(_el, UnaryOp)
+                        for _ttgt in loop_target_names(_el.operand if _star else _el):
+                            if _ttgt not in _inner_nonlocals:
+                                inner_assign_targets.add(_ttgt)
                 elif isinstance(bstmt, ForStmt):
                     for _ftgt in loop_target_names(bstmt.target):
                         if _ftgt not in _inner_nonlocals:

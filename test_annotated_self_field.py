@@ -91,6 +91,52 @@ class ListOrBoolGetattr(unittest.TestCase):
             self.assertEqual((ran.returncode, ran.stdout), (0, 'no\nyes\n'), ran.stderr[-2000:])
 
 
+UNPACK_CAPTURE = '''\
+def pair():
+    return 4, "four"
+
+
+def main():
+    n, s = 7, "seven"
+    head, *rest = [10, 11, 12]
+    i, w = pair()
+
+    def show():
+        print(n, s, head, rest, i + 1, len(w))
+
+    def shadow():
+        s, n = "inner", 1
+        print(s, n)
+
+    show()
+    shadow()
+    print(n, s)
+
+
+main()
+'''
+
+
+class TupleUnpackCapture(unittest.TestCase):
+    """A nested def reading a name the enclosing function bound with
+    `a, b = …` got a constant 0 (`/* ct param or undeclared */`); the
+    self-built compiler's `print(..., sep=)` dropped the separator that way."""
+
+    def test_unpacked_names_are_captured(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'm.py'), 'w') as f:
+                f.write(UNPACK_CAPTURE)
+            exe = os.path.join(d, 'm.exe')
+            built = subprocess.run(
+                [sys.executable, os.path.join(ROOT, 'fire.py'), 'build', 'm.py', '-o', exe],
+                cwd=d, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr[-2000:])
+            ran = subprocess.run([exe], cwd=d, capture_output=True, text=True, timeout=60)
+            self.assertEqual(
+                (ran.returncode, ran.stdout),
+                (0, '7 seven 10 [11, 12] 5 4\ninner 1\n7 seven\n'), ran.stderr[-2000:])
+
+
 class AnnotatedSelfField(unittest.TestCase):
     def test_annotated_containers_from_an_imported_object(self):
         with tempfile.TemporaryDirectory() as d:
