@@ -5442,6 +5442,52 @@ run(gb, [1, 2, 3])
 run2([ga, gb], [1, 2])
 """, "1 None\n2 None\n2 big\n3 big\n1 None\n2 None\n2 big\n")
 
+    # A module name bound once by a constant decides a top-level `if` at build
+    # time; one bound again in a loop, a branch, a `try` or a function does not.
+    test_gimple_stdout("toplevel_if_on_a_rebound_name", """\
+n = 0
+while n < 2:
+    n += 1
+if n:
+    print("while", n)
+if not n:
+    print("wrong: while")
+f = 0
+for i in range(3):
+    f = i
+if f:
+    print("for", f)
+b = False
+if n > 1:
+    b = True
+if b:
+    print("branch")
+else:
+    print("wrong: branch")
+t = 0
+try:
+    t = 4
+finally:
+    pass
+if t:
+    print("try", t)
+g = 0
+def up():
+    global g
+    g = 3
+up()
+if g:
+    print("global", g)
+a = n
+if a:
+    print("alias", a)
+once = 0
+if once:
+    print("wrong: once")
+else:
+    print("once")
+""", "while 2\nfor 2\nbranch\ntry 4\nglobal 3\nalias 2\nonce\n")
+
     # The `else` clause of a loop (runs when the loop ends without a `break`) used to be dropped by
     # every loop lowering. Desugared to a flag + loop + `if flag:`; a `break` in a nested loop's own
     # `else` belongs to the OUTER loop, and `else: continue` / `break` pairs (itertools-style
