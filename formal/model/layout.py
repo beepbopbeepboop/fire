@@ -586,6 +586,10 @@ def other_build():
         _OTHER_BUILD["there"] = held["there"]
 
 
+def other_is_there() -> bool:
+    return _OTHER_BUILD["there"]
+
+
 def give_way() -> None:
     """What was just lowered has bounds: a list that a loop fills has room for
     256 elements. `formal/python_objects.py` has none, and compiles a program of

@@ -6,28 +6,23 @@ what is bound to `x`. Where nothing follows the value, the word's own operation
 is kept, as it was before: `if x:` asks whether the word is 0. Nothing refuses
 these, because a program whose values are all true is right.
 
-* A library that gives its own struct to a function it imports:
+A `.py` program built without proofs is not concerned where object words can
+take it: `formal/unasked.py` ends the typed build when such an operation is
+left, and the program is compiled as one file (`formal/one_source.py`) with its
+methods called by name (`formal/special_methods.py`). What is left is a build
+with proofs, a library built by itself, and a program that build declines (a
+class with a decorator, `__call__`, `__iter__`, `__hash__`; `try`; a module used
+as a value). There these are still answered from the word:
 
-      # lib.py                      # two.py
-      def ask(x):                   from lib import ask
-          return 1 if x else 0      class T:
-                                        def __init__(self, n): self.n = n
-                                        def __bool__(self): return self.n > 3
-                                    def tell(): return ask(T(1))
-
-  `two.tell()` answers 1 in a program that imports `two`; CPython answers 0.
-  The same source built as the program is right. `_formal_module_functions`
-  (`formal/build.py`) calls `PATHS.settle` without the imported functions that
-  `compile_formal` passes. Passing them is not enough: what a copy imports has
-  to be on the library's link line, which is resolved before; what cannot be
-  copied would be refused, in libraries that are right by luck today; and a
-  library's place in the cache has to depend on the text it copied from.
+* A library that gives its own struct to a function it imports, whose class has
+  `__bool__`. `_formal_module_functions` (`formal/build.py`) calls
+  `PATHS.settle` without the imported functions that `compile_formal` passes.
 * A name bound by unpacking anything but a display of the same length written
   beside it: `x, y = pair()`, `(a, b), c = ...`, `x, *rest = ...`.
 * An object a library keeps: `keep(Q(1))` where `keep` stores its undeclared
-  parameter in a module variable `LAST`, and `kept()` asks `if LAST`. The
-  library is compiled without knowing any class of its callers.
-* A name that holds a one-field struct in one place and a number in another.
+  parameter in a module variable `LAST`, and `kept()` asks `if LAST`.
+* A name, or a field, that holds a one-field struct in one place and a number in
+  another.
 * A list changed with `+=`, or through a second name for it.
 
 ## What is refused
@@ -66,5 +61,5 @@ one image, where it does not:
   method with an undeclared key.
 * A key of a kind nothing states, and a container that holds one.
 * `.pop`, `.setdefault`, `.update` and `.remove`, `.discard`, `<=` and a merge
-  with `|` of two dicts are refused by name in a program with imports, whatever
-  the keys are.
+  with `|` of two dicts are refused by name in a library, whatever the keys are.
+  A program with imports is then compiled as one file.

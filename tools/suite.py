@@ -4227,7 +4227,9 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # What a `.py` program is compiled with when its kinds
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
-                          'formal/object_runtime.py', 'formal/first_build.py'])
+                          'formal/object_runtime.py', 'formal/first_build.py',
+                          'formal/one_source.py', 'formal/outgrows.py',
+                          'formal/special_methods.py', 'formal/unasked.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -5062,6 +5064,12 @@ test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
             'formal/true_division.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
+
+test('formal-one-source', [PY, 'test_formal_one_source.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_one_source.py', 'test_formal_operators.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs with imports or operator methods, compiled as one file')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
@@ -6524,7 +6532,7 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers', 'formal-text-values',
+                'formal-python-containers', 'formal-one-source', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',

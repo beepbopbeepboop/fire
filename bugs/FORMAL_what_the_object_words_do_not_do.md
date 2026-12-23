@@ -19,8 +19,9 @@ place, which the first build misreads, and they are compiled with object words
 first. If this file's gaps refuse such a program, or it uses `chr` or an `is`
 between two values, the first build still compiles it and can print a wrong
 answer, because the same shape is sometimes right there and may not be refused.
-The same holds for a build with proofs, a `.mojo` file and a program with
-imports. Closing a gap above closes this for the programs that need it.
+The same holds for a build with proofs and a `.mojo` file. A program with imports
+of its own is made one file first (`formal/one_source.py`); one that imports a
+module of the standard library is declined here, so it has only the typed build. Closing a gap above closes this for the programs that need it.
 
 ## Where each would go
 
@@ -37,6 +38,9 @@ imports. Closing a gap above closes this for the programs that need it.
   reference goes; nothing here counts references, so such a program stops at
   its end and says so (`P_finish`). A `yield` after an operand it may change is
   refused (`_Lift`), and so is a generator expression with two `for`s.
+- **`import math` and the like.** The typed build links the module's functions,
+  which take plain words; a call here has to unwrap its arguments and wrap the
+  answer.
 - **Text outside ASCII.** A string is a C string of bytes. `len`, an index, a
   slice, `ord`, padding and `upper` have to count characters.
 
