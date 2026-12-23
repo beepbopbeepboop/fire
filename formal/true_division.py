@@ -1322,8 +1322,19 @@ class _Unit:
     def _foreign(self, fn, args, kwargs, node):
         """The answer of another unit's function, from that unit's own source."""
         self.reached[id(node)] = fn
-        self._escape(args + [v for _k, v in kwargs])
         abi = _abi_of(fn)
+        values = args + [v for _k, v in kwargs]
+        if MV.is_accessor(getattr(fn, "name", None)) and abi.known(fn):
+            # What the variable holds there may be put in this container.
+            there = self.bring(abi.result(fn, self.every)[0],
+                               (abi.path, fn._home_name))
+            for a in (a for v in values for a in v if self._boxes_of(there)
+                      and isinstance(a, tuple) and a[0] == "box"):
+                for box in self._boxes_of(there):
+                    self._fill(a[1], box.elem, box.key)
+            values = [v for v in values if not self._boxes_of(v)
+                      or not self._boxes_of(there)]
+        self._escape(values)
         if not abi.known(fn):
             return self._stated(
                 self._annotation(getattr(fn, "return_type", None)) or _T)
