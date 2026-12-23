@@ -88,6 +88,14 @@ def P_qualname_of(v: Int) -> Int:
         P_wrong(_fire_num_word("'"), v, _fire_num_word("' object has no attribute '__qualname__'"), UNBOUND, _fire_num_word(""))
     return P_name_of(v)
 
+def P_said_type(v: Int) -> Int:
+    # A type of a C module has the module in its name where an error says it.
+    n: Int = P_type_name(v)
+    if P_module_slot() != 0 and P_kind(v) == 7:
+        if P_same_text(P_module_of(v), _fire_num_word("collections")) and not P_same_text(n, _fire_num_word("Counter")):
+            return P_dotted_name(P_get(v, 1))
+    return n
+
 def P_dotted_name(c: Int) -> Int:
     return P_cat(P_cat(P_module_of(c), _fire_num_word(".")), P_get(c, 1))
 

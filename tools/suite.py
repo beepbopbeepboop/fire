@@ -4231,6 +4231,8 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                           'formal/one_source.py', 'formal/outgrows.py',
                           'formal/object_modules.py', 'formal/shadowed_functions.py',
                           'formal/python_collections.py',
+                          'formal/python_modules.py', 'formal/python_numbers.py',
+                          'formal/python_source.py',
                           'formal/unasked.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
@@ -5072,6 +5074,12 @@ test('formal-one-source', [PY, 'test_formal_one_source.py'],
      extra=['test_formal_one_source.py', 'test_formal_operators.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='Python programs with imports or operator methods, compiled as one file')
+
+test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_object_libraries.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs that import collections, math, random or itertools')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
@@ -6534,7 +6542,8 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers', 'formal-one-source', 'formal-text-values',
+                'formal-python-containers', 'formal-one-source',
+                'formal-object-libraries', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',

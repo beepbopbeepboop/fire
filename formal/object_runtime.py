@@ -67,6 +67,7 @@ from formal import model as M
 from formal import number_words as NW
 from formal import object_modules
 from formal import python_modules as PM
+from formal import python_numbers
 
 PREFIX = M.OBJECT_PREFIX
 
@@ -342,10 +343,10 @@ def P_wrongly(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
 def P_wrong_text(head: Int, a: Int, middle: Int, b: Int, tail: Int) -> Int:
     t: Int = P_builder()
     P_puts(t, head)
-    P_puts(t, P_type_name(a))
+    P_puts(t, P_said_type(a))
     P_puts(t, middle)
     if b != UNBOUND:
-        P_puts(t, P_type_name(b))
+        P_puts(t, P_said_type(b))
     P_puts(t, tail)
     return P_built(t)
 
@@ -1486,6 +1487,17 @@ def P_float_text(x: Float64) -> Int:
     while digits < 17 and P_parse_double(t) != x:
         digits = digits + 1
         t = P_scientific(x, digits)
+    if digits == 17:
+        # Below a power of two the numbers are closer together than above it:
+        # the text of 16 digits that is x again can be the one after x.
+        near: Int = P_scientific(x, 16)
+        i: Int = P_length(near)
+        while P_byte(near, i) != 101:
+            i = i - 1
+        if P_byte(near, i - 1) != 57:
+            P_set_byte(near, i - 1, P_byte(near, i - 1) + 1)
+            if P_parse_double(near) == x:
+                return P_lay_out(near, 16)
     return P_lay_out(t, 16)
 
 def P_lay_out(t: Int, most: Int) -> Int:
@@ -6235,6 +6247,7 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES)
                        + object_modules.RUNTIME + _NUMBERS
                        + _FORMAT + _TEXT + _LIST + _MODULES
+                       + python_numbers.RUNTIME
                        + "".join(map(_of_the_c_library, PM.LIBM))),
           **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}

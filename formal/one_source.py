@@ -851,6 +851,7 @@ class _OneFile:
             return
         if self.text is not None:
             self.only |= program.tells_names
+            self.in_words |= self.only
             self.first |= self.in_words or python_objects._goes_first(
                 self.text)
 
