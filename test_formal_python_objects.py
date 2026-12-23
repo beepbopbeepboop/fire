@@ -2252,9 +2252,59 @@ names = "a b".split()
 print(names, fact(5))
 """
 
+# What an operator method answers wrongly, whose message it is when nobody has
+# one, and where CPython asks an object for its length.
+OPERATOR_ANSWERS = r'''
+def show(f):
+    try:
+        print(f())
+    except Exception as e:
+        print(type(e).__name__, e)
+class Bad:
+    def __int__(self): return 1.5
+    def __float__(self): return 4
+    def __bool__(self): return 1
+    def __len__(self): return -1
+    def __str__(self): return 1
+    def __repr__(self): return 2
+    def __format__(self, s): return 3
+    def __iter__(self): return [1]
+    def __add__(self, o): return NotImplemented
+    def __radd__(self, o): return NotImplemented
+    def __rmul__(self, o): return NotImplemented
+    def __ne__(self, o): return NotImplemented
+b = Bad()
+show(lambda: int(b)); show(lambda: float(b)); show(lambda: bool(b)); show(lambda: len(b))
+show(lambda: str(b)); show(lambda: repr(b)); show(lambda: f"{b}"); show(lambda: "%s" % b)
+show(lambda: iter(b)); show(lambda: 1 in b); show(lambda: list(b)); show(lambda: sum(b))
+show(lambda: "s" + b); show(lambda: [1] + b); show(lambda: b + "s"); show(lambda: 1 + b)
+show(lambda: "s" * b); show(lambda: b * "s"); show(lambda: [1] * b); show(lambda: b * 2)
+print(b != b, b != 1)
+def aug(k, x, y):
+    if k == 0: x += y
+    elif k == 1: x *= y
+    else: x %= y
+    return x
+for k in range(3):
+    show(lambda: aug(k, "s", b)); show(lambda: aug(k, b, "s")); show(lambda: aug(k, [1], b)); show(lambda: aug(k, 1, b))
+class Loud:
+    def __len__(self): print("len", end=" "); return 2
+    def __iter__(self): print("iter", end=" "); return iter([1, 2])
+k = Loud()
+show(lambda: list(k)); show(lambda: tuple(k)); show(lambda: sorted(k)); show(lambda: set(k)); show(lambda: [x for x in k])
+class Mapped:
+    def __getitem__(self, i): return [7, 8][i]
+    def __contains__(self, x): return "yes"
+    def __mod__(self, o): return "mod"
+    def __rmod__(self, o): return "rmod"
+m = Mapped()
+show(lambda: "s" % m); show(lambda: m % 1); show(lambda: 1 % m); show(lambda: 9 in m); show(lambda: list(m))
+'''
+
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
-            ("operators_inherited", OPERATORS_INHERITED), ("hashed", HASHED),
+            ("operators_inherited", OPERATORS_INHERITED),
+            ("operator_answers", OPERATOR_ANSWERS), ("hashed", HASHED),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]

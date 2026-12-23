@@ -1140,7 +1140,7 @@ class _Program:
             self._method(name, scope)
             return _call("own_attribute", obj, self._slot(name, scope),
                          _quoted(name), missing, self._method_id(name), having)
-        if name in _UNSUPPORTED_METHODS or missing != _const(R.UNBOUND):
+        if name in _UNSUPPORTED_METHODS:
             return _call("own_attribute", obj, self._slot(name, scope),
                          _quoted(name), missing, 0, 0)
         return _call("attribute", obj, self._slot(name, scope),
@@ -2891,7 +2891,10 @@ def _make(kind, empty):
     def make(args, kwargs):
         if kwargs or len(args) > 1:
             return None
-        return _call("seq_of", kind, args[0]) if args else empty
+        if not args:
+            return empty
+        return _call("new_list", args[0]) if kind == R.LIST \
+            else _call("seq_of", kind, args[0])
     return make
 
 
@@ -3017,7 +3020,8 @@ _BUILTINS = {
 }
 _UNSUPPORTED_METHODS = frozenset(
     n for t in (str, int, float, list, tuple, dict, set, bytes)
-    for n in dir(t) if not n.startswith("__")) - set(_METHODS)
+    for n in dir(t) if not n.startswith("__")) - set(_METHODS) | {
+        "mapping"}
 
 #: Nodes with nothing to declare of their own.
 _KNOWN = {getattr(F, n) for n in (
