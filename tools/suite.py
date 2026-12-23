@@ -503,8 +503,8 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('tools/suite.py linked-list-check-bounds, 1 test, 2026-12-22, '
-                'master 3eaf61f6d')
+MEASURED_RUN = ('tools/suite.py gimple-async-runner, 2 tests, 2026-12-23, master '
+                'e5da3eab3')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -713,7 +713,7 @@ MEASURED_PEAK_GB = {
     'coro-paramflow-cycle':    (0.03, 'measured'),
     'regression-param-callee-unpack-spread': (0.03, 'measured'),   # 0.0 GB, pure-Python fake-generator pin
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
-    'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
+    'gimple-async-runner':     (0.2, 'measured'),   # 93.8 s, 41 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
     # the wider census; that doc is deleted with its fix.
     # All three measured GREEN before being given a bucket, which is the only
@@ -3101,8 +3101,7 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
-     disabled='bugs/gate-gimple-async-runner.md')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
