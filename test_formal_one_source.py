@@ -749,6 +749,165 @@ print(A()(), [1].index(A()), A()._bool())
 #: one file run by CPython would say something else, so only the image is run;
 #: the last line of its error text has to be CPython's too.
 IDENTITIES = {
+    "classes_that_python_writes_for_a_library": {
+        "lib.py": r'''from dataclasses import dataclass, field
+from enum import Enum
+import math
+
+
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+
+
+@dataclass
+class Pt:
+    x: int
+    tags: list = field(default_factory=list)
+
+
+class Base:
+    def __init__(self, n):
+        self.__n = n
+
+    def get(self):
+        return self.__n
+
+
+class Kid(Base):
+    def __init__(self, n):
+        super().__init__(n + 1)
+
+
+def area(r, *, k=2):
+    return math.pi * r ** k
+
+
+def bad(a, b):
+    return a + b
+''',
+        "p.py": r'''import lib
+from lib import Pt as Point, Color, area, bad
+
+
+class Kid:
+    pass
+
+
+class Base:
+    def get(self):
+        return "main"
+
+
+def bad2(a):
+    return a
+
+
+print(Point(1), Point(1) == Point(1), Point(1).tags, Point.__name__, Point.__module__)
+print(Color.RED, Color.RED.value, lib.Color.BLUE.name)
+print(lib.Kid(4).get(), Base().get(), [lib.Kid], Kid, lib.Kid.__name__)
+print(area(2), area(2, k=3))
+for f in (lambda: bad(1), lambda: bad(1, "a"), lambda: area(), lambda: lib.Kid(), lambda: Kid(3), lambda: Kid() + 1, lambda: lib.Kid(1) + 1, lambda: lib.Kid(1).nope, lambda: lib.Base.nope):
+    try:
+        print(f())
+    except Exception as e:
+        print(e)
+bad(1, None)
+''',
+    },
+    "two_enumerations_of_one_name": {
+        "lib.py": r'''from enum import Enum
+
+
+class C(Enum):
+    A = 1
+    B = 2
+''',
+        "p.py": r'''import lib
+from enum import Enum
+
+
+class C(Enum):
+    A = 5
+
+
+print(lib.C.A, C.A, repr(lib.C.B), [C.A], list(lib.C))
+try:
+    lib.C(9)
+except ValueError as e:
+    print(e)
+''',
+    },
+    "an_error_of_a_library_with_a_text": {
+        "shapes.py": r'''class ShapeError(ValueError):
+    def __init__(self, what, n):
+        super().__init__(f"{what}: {n}")
+        self.n = n
+
+
+class Shape:
+    kinds = []
+
+    def area(self):
+        raise NotImplementedError(self.__class__.__name__)
+
+
+def check(n):
+    if n < 0:
+        raise ShapeError("negative", n)
+    return n
+''',
+        "p.py": r'''from shapes import Shape, ShapeError, check
+
+
+class Sq(Shape):
+    def __init__(self, n):
+        self.n = check(n)
+
+    def area(self):
+        return self.n ** 2
+
+
+class Odd(Shape):
+    pass
+
+
+print([Sq(3).area(), isinstance(Sq(1), Shape), issubclass(ShapeError, ValueError)])
+try:
+    Odd().area()
+except NotImplementedError as e:
+    print("missing", e)
+try:
+    Sq(-1)
+except ValueError as e:
+    print(repr(e), e.n, type(e))
+Sq(-2)
+''',
+    },
+    "a_library_that_ends_the_program": {
+        "lib.py": r'''import sys
+
+
+class Quit(SystemExit):
+    pass
+
+
+def out(s):
+    sys.stdout.write(s + "\n")
+
+
+def leave(n):
+    raise Quit(n)
+''',
+        "p.py": r'''import lib
+lib.out("a")
+try:
+    lib.leave(1)
+except lib.Quit as e:
+    print(e.code, type(e))
+lib.leave(4)
+''',
+    },
     "names_of_classes_and_functions": {
         "pack/__init__.py": "from .inner import Same, f\n\n\n"
                             "class Bad(ValueError):\n    pass\n",

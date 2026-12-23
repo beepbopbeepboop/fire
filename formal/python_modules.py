@@ -641,7 +641,7 @@ def _renamed(node, aliases):
         if name is not None:
             node.name = f"{module}.{name}"
         return node
-    if isinstance(node, F.StructDef):
+    if isinstance(node, F.StructDef) and node.bases:
         node.bases = [_base_renamed(str(b), aliases) for b in
                       (node.base_qualifiers or node.bases)]
     if isinstance(node, F.MemberExpr) and isinstance(node.obj, F.IdentExpr) \
