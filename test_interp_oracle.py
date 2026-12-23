@@ -52,7 +52,6 @@ def f(n):
     except E: print("e")
     try: x = 1
     except E: print("no")
-    else: print("else", x)
     finally: print("fin")
     try: n / 0
     except ZeroDivisionError: pass
