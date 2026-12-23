@@ -455,8 +455,9 @@ STRING_KEYS = [
     ("a_dict_of_strings_and_a_method_that_loops", '{"ab": 4, "cd": 5}',
      "        t = 0\n        for i in range(3):\n            t += self.n\n"
      "        return t > 9"),
-    # Nothing in the other image says which keys have a text to compare.
-    ("refused_a_dict_of_strings_and_numbers", '{"ab": 4, "cd": 5, 3: 6}',
+    ("a_dict_of_strings_and_numbers", '{"ab": 4, "cd": 5, 3: 6}', _PRINTS),
+    # A key that is neither has no such comparison in another image.
+    ("refused_a_dict_of_strings_and_tuples", '{"ab": 4, "cd": 5, (1, 2): 6}',
      _PRINTS),
 ]
 

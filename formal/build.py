@@ -24281,8 +24281,8 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
         requested = MM.is_published_instantiation(src_path)
         entries = reflect.collect_exports_src(text, prefix,
                                               requested=requested)
-        if not requested and (M.MODULE_VARIABLE_GET in text
-                              or M.MODULE_TOLD in text):
+        if not requested and any(name in text for name in (
+                M.MODULE_VARIABLE_GET, M.MODULE_TOLD, M.MODULE_KEY)):
             # Private by name, and there for an importer's copies to call.
             entries += [e for e in reflect.collect_exports_src(
                 text, prefix, requested=True) if MV.is_added(e["name"])]

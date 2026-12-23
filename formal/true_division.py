@@ -232,6 +232,8 @@ class _Unit:
         self.either: set = set()
         #: …and the fields of the other unit's classes that were given a float.
         self.either_fields: set = set()
+        #: `{id(call): the function of another unit it reaches}`.
+        self.reached: dict = {}
         self.foreign: dict = {}
         self.foreign_floats: set = set()        # fields and methods, by name
         for st in foreign_structs or ():
@@ -1296,6 +1298,7 @@ class _Unit:
 
     def _foreign(self, fn, args, kwargs, node):
         """The answer of another unit's function, from that unit's own source."""
+        self.reached[id(node)] = fn
         self._escape(args + [v for _k, v in kwargs])
         abi = _abi_of(fn)
         if not abi.known(fn):

@@ -30,7 +30,7 @@ def pick(n):
 
 '''
 LIB = '''KEYS = {"ab": 1, "cd": 2}
-TWO = {1: "one", 2: "two"}
+EITHER = {"ab": 5, 3: 6, "it's\\n": 7}
 
 
 def made(a: str, b: str) -> str:
@@ -47,10 +47,31 @@ def table(k: str):
     return 0
 
 
+def unstated(k):
+    if k in KEYS:
+        return KEYS[k]
+    return 0
+
+
+def handed_on(k):
+    return unstated(k)
+
+
+def either(k):
+    return 1 if k in EITHER else 0
+
+
+def given(d, k):
+    return 1 if k in d else 0
+
+
 class Box:
     def __init__(self):
         self.d = {"ab": 8, "cd": 9}
         self.n = 1
+
+    def has(self, k):
+        return 1 if k in self.d else 0
 '''
 
 #: Strings with the text of "ab" and of "zq".
@@ -143,6 +164,36 @@ print(len(d), d[5])"""),
 ]
 
 PROGRAMS = {
+    # The library does not say that `k` is a string.
+    "an_unstated_parameter": """import lib_key
+from lib_key import unstated, handed_on, either, given, Box
+
+
+def mk(a, b):
+    return a + b
+
+
+print(unstated("ab"), unstated(mk("a", "b")), unstated(mk("z", "q")), unstated(5))
+print(unstated(k=mk("c", "d")), handed_on(mk("a", "b")), lib_key.unstated("cd"))
+print(either("ab"), either(mk("a", "b")), either(3), either(4), either("zq"))
+print(either(mk("it's", "\\n")), given({"ab": 1}, "ab"), given({"ab": 1}, "zq"))
+print(given({5: 1, 6: 2}, 5))
+b = Box()
+print(b.has("ab"), b.has("zq"))
+""",
+    "an_escape": """D = {"it's\\n": 2, 'q"r': 3, "b\\\\n": 4}
+
+
+def get(k: str):
+    return D[k]
+
+
+def mk(a, b):
+    return a + b
+
+
+print(get("it's\\n"), get(mk('q"', "r")), D["b\\\\n"], get(mk("it's", "\\n")))
+""",
     # One function that is given both kinds of dict, and both kinds of key.
     "a_parameter": MADE + """def has(d, k):
     return k in d

@@ -19,6 +19,7 @@ string of that text it was given.
 import fire_compiler as F
 
 from formal import model as M
+from formal import module_variables as MV
 
 WORD = M.KEY_WORD
 _SEEN = "_fire_key_seen"
@@ -88,6 +89,12 @@ def _parsed(source) -> list:
 
 def _operator(node) -> str:
     return node.op.rstrip("=") or node.op
+
+
+def _call(name, key):
+    from formal import true_division as TD                     # lazy — cycle
+    return TD._at(key, F.CallExpr, func=TD._at(key, F.IdentExpr, name=name),
+                  args=[key], kwargs=[])
 
 
 class _Keys:
@@ -246,6 +253,40 @@ class _Keys:
                         for held in params.get((fid, name), ())]
         return out
 
+    def for_other_units(self, imported) -> None:
+        """Send each string through `M.MODULE_KEY` of the unit that will look
+        it up there by its word, or whose dict it is looked up in here."""
+        from formal import imports                         # lazy — cycle
+        TD = self.TD
+        here = {fn._home_path: name for name, fn in imported.items()
+                if getattr(fn, "_home_name", None) == M.MODULE_KEY}
+        for call in self.calls:
+            fn = self.unit.reached.get(id(call))
+            own = here.get(getattr(fn, "_home_path", None))
+            if own is None:
+                continue
+            asked = MV.unstated_keys(imports.module_statements(
+                fn._home_path), fn)
+            names = [p[0] for p in fn.params][TD._abi_of(fn).is_method(fn):]
+            for i, value in enumerate(call.args[:len(names)]):
+                if names[i] in asked and self.of(value) == TD._S:
+                    call.args[i] = _call(own, value)
+            for i, (name, value) in enumerate(call.kwargs):
+                if name in asked and self.of(value) == TD._S:
+                    call.kwargs[i] = (name, _call(own, value))
+        for held, key, at in self.sites:
+            fn = imported.get(getattr(getattr(held, "func", None), "name", None))
+            if not MV.is_accessor(getattr(fn, "_home_name", None)) \
+                    or not self.of(key) & TD._S or self.holds_text(held):
+                continue
+            own = here.get(fn._home_path)
+            if own is None or at is None or self.of(key) != TD._S:
+                raise M.CodegenError(
+                    f"`{M.spelled(key)}` is looked up in a dict of another "
+                    f"library whose keys are strings and other things, and "
+                    f"nothing here says which it is")
+            setattr(*at, _call(own, key))
+
     def shared_words(self):
         """The keys to send through `WORD`, which are the strings that meet a
         container that also holds what is not a string, and those containers."""
@@ -276,8 +317,9 @@ class _Keys:
 
 def _worth_asking(nodes, imported) -> bool:
     """Whether the unit has a string and somewhere to look one up, or uses a
-    dict another unit answers."""
-    if any(str(fn.return_type).lower().startswith("dict[") for fn in imported):
+    dict another unit answers or a function there that looks a string up."""
+    if any(getattr(fn, "_home_name", None) == M.MODULE_KEY
+           or str(fn.return_type).lower().startswith("dict[") for fn in imported):
         return True
     return any(isinstance(n, F.StringLiteral) for n in nodes) and any(
         isinstance(n, (F.DictExpr, F.SetExpr, F.Comprehension))
@@ -340,6 +382,7 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
                 keys.boxes(held)) else M.KEYS_TEXT)
             keys.note_shape(held)
     keys.note_values(nodes)
+    keys.for_other_units(imported or {})
     shared, words = keys.shared_words()
     if any(not isinstance(key, F.StringLiteral) for key, _at in shared):
         texts = {}
@@ -354,8 +397,7 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
             if id(key) in sent:
                 continue
             sent.add(id(key))
-            call = TD._at(key, F.CallExpr, func=TD._at(
-                key, F.IdentExpr, name=WORD), args=[key], kwargs=[])
+            call = _call(WORD, key)
             if isinstance(field, str):
                 setattr(holder, field, call)
             elif isinstance(holder[field], tuple) and holder[field][0] is key:

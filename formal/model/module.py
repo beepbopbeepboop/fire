@@ -4584,7 +4584,7 @@ def _static_initializer(value):
     if blob is not None:
         return ("blob", _container_shape(value), blob)
     if isinstance(value, F.StringLiteral) and not getattr(value, "is_bytes", 0):
-        return ("str", value.value)
+        return ("str", F.decoded_literal(value))
     if isinstance(value, F.BoolLiteral):
         return ("int", 1 if value.value else 0)
     if isinstance(value, F.IntLiteral):
@@ -5044,7 +5044,7 @@ def _static_word(node):
         refusal: the fold is the build's, not a guess.
     """
     if isinstance(node, F.StringLiteral) and not getattr(node, "is_bytes", 0):
-        return node.value
+        return F.decoded_literal(node)
     if isinstance(node, F.BoolLiteral):
         return 1 if node.value else 0
     if isinstance(node, F.IntLiteral):
