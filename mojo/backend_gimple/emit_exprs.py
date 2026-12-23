@@ -13574,11 +13574,9 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
-    _boxes_beside = _number_boxes_beside_numbers(gen, lowered)
+    _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for el, et, ev in lowered:
-        if _boxes_beside and (gimple_ctypes.TypeLattice.is_float(et) or gimple_ctypes.TypeLattice.is_double(et)):
-            gen._emit_call('void', '', 'mojo_list_append_double_kinded',
-                           [('MojoList *', t), ('double', gen._ensure_local('double', ev)), ('char', "'i'")])
+        if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
             ginf.mark_runtime_kinded_container(gen, t)
             continue
         # Spread element (*seq): extend the list instead of appending
@@ -14444,20 +14442,49 @@ def _emit_star_spread(gen, dest: str, et: str, ev: str) -> None:
 _LITERAL_SLOT_KIND_LONG = {'i': 'int', 'd': 'double', 's': 'bytes', 'p': 'str'}
 
 
-def _number_boxes_beside_numbers(gen, lowered) -> bool:
-    """Does a list/tuple literal hold nothing but numbers, one of them a C `double` and one a
-    tagged word? The word's slot kind is known at run time only, so no static kinds row
-    describes the literal."""
+def _number_boxes_beside_others(gen, lowered) -> bool:
+    """Does a list/tuple literal hold a number word (an int or a float's box) beside a value
+    whose kind is known and is not int: a float, a bool, None or a string? No static kinds
+    row describes such a literal, so each slot is appended with its own kind."""
+    if not gen._number_words:
+        return False
     has_box = False
-    has_double = False
+    has_other = False
     for el, et, ev in lowered:
-        if gimple_ctypes.TypeLattice.is_float(et) or gimple_ctypes.TypeLattice.is_double(et):
-            has_double = True
-        elif not gimple_ctypes.TypeLattice.is_int_word(et) or _is_star_spread(el):
+        if _is_star_spread(el):
+            return False
+        kind = _list_literal_slot_kind(gen, el, et)
+        if kind == 'd' or kind == 'b' or kind == 'n' or (kind == 'p' and gimple_ctypes.TypeLattice.is_cstr(et)):
+            has_other = True
+        elif kind != 'i' or not gimple_ctypes.TypeLattice.is_int_word(et):
             return False
         elif gen._word_is_tagged(_as_str(ev)):
             has_box = True
-    return has_box and has_double
+    return has_box and has_other
+
+
+def _append_kinded_slot(gen, t: str, el, et: str, ev: str) -> bool:
+    """Append `ev` to the literal `t` under its kind; False for an int or a number word, which
+    the ordinary appends handle."""
+    kind = _list_literal_slot_kind(gen, el, et)
+    lst = ('MojoList *', t)
+    if kind == 'd':
+        gen._emit_call('void', '', 'mojo_list_append_double_kinded',
+                       [lst, ('double', gen._ensure_local('double', ev)), ('char', "'i'")])
+    elif kind == 'b':
+        gen._emit_call('void', '', 'mojo_list_append_kinded_bool',
+                       [lst, ('int64_t', gen._to_int64(et, ev))])
+    elif kind == 'n':
+        gen._emit_call('void', '', 'mojo_list_append_kinded_none', [lst])
+    elif kind == 'p':
+        gen._emit_call('void', '', 'mojo_list_append_str_kinded',
+                       [lst, ('const char *', gen._ensure_local('char *', ev))])
+    elif not gen._word_is_tagged(_as_str(ev)):
+        gen._emit_call('void', '', 'mojo_list_append_kinded_int',
+                       [lst, ('int64_t', gen._to_int64(et, ev))])
+    else:
+        return False
+    return True
 
 
 def _literal_slot_kinds(gen, lowered) -> str:
@@ -14941,7 +14968,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         gen._emit_call('void', '', 'mojo_list_set_kinds',
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_tkinds))])
-    _boxes_beside = _number_boxes_beside_numbers(gen, lowered)
+    _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for _lwi in range(len(lowered)):
         _el = lowered[_lwi][0]
         et = _as_str(lowered[_lwi][1])
@@ -14957,9 +14984,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         if _is_star_spread(_el):
             _emit_star_spread(gen, t, et, ev)
             continue
-        if _boxes_beside and (gimple_ctypes.TypeLattice.is_float(et) or gimple_ctypes.TypeLattice.is_double(et)):
-            gen._emit_call('void', '', 'mojo_list_append_double_kinded',
-                           [('MojoList *', t), ('double', gen._ensure_local('double', ev)), ('char', "'i'")])
+        if _boxes_beside and _append_kinded_slot(gen, t, _el, et, _as_str(ev)):
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)

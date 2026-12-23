@@ -6364,11 +6364,24 @@ class GimpleGen:
         """Write the closure's number slots of the file at `path` into its statements."""
         key = os.path.abspath(_as_str(path)) if path else ''
         if key in self._closure_number_slots:
-            from mojo.middle.cross_module import number_locals_of, type_stmts
+            from mojo.middle.cross_module import type_stmts
             row = self._closure_number_slots[key]
             type_stmts(stmts, row)
-            for pair in number_locals_of(stmts, row):
-                self._number_locals[key + ':' + str(pair[0].line)] = pair[1]
+            self._note_number_locals(stmts, row, key)
+    def _note_number_locals(self, stmts, row, key: str) -> None:
+        """Remember which locals of the file `key`, whose slots are `row`, hold both kinds."""
+        from mojo.middle.cross_module import number_locals_of
+        for pair in number_locals_of(stmts, row):
+            self._number_locals[key + ':' + str(pair[0].line)] = pair[1]
+    def _use_number_slots(self, slots: dict, row, stmts, path) -> None:
+        """Compile the file at `path` with the number slots `slots`, its own being `row`."""
+        from mojo.middle.cross_module import slots_have_numbers
+        self._closure_number_slots = slots
+        self._number_words = slots_have_numbers(slots)
+        if row:
+            self._note_number_locals(stmts, row, os.path.abspath(_as_str(path)))
+            for name in row['globals']:
+                self._number_globals.append(_as_str(name))
     def _parsed_import(self, module: str):
         return gfn._parsed_import(self, module)
     def _module_attr_module(self, module: str, attr: str):
@@ -8224,14 +8237,11 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
         gen._tsolve_on = True
-        gen._closure_number_slots = _closure_number_slots(gen, filename, stmts)
-        from mojo.middle.cross_module import slots_have_numbers
-        gen._number_words = slots_have_numbers(gen._closure_number_slots)
-        gen._type_closure_module(stmts, filename)
+        _slots: dict = _closure_number_slots(gen, filename, stmts)
         _root_key = os.path.abspath(filename) if filename else ''
-        if _root_key in gen._closure_number_slots:
-            for _ng in gen._closure_number_slots[_root_key]['globals']:
-                gen._number_globals.append(_as_str(_ng))
+        gen._use_number_slots(_slots, _slots[_root_key] if _root_key in _slots else {},
+                              stmts, filename)
+        gen._type_closure_module(stmts, filename)
         _selfhost_adopt_seeded_gimplegen_fields(gen)
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)

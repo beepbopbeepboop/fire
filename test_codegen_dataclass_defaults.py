@@ -4,7 +4,7 @@
 `D(1).y` for `y: float = 2.5` printed 0.0, and with the class in another file and each module
 its own object every default was 0 whatever its type. Each program below is compared with
 CPython in three builds: one file, two files compiled one at a time (in either order), and,
-for the first row, the whole program at once.
+for the rows of `WHOLE`, the whole program at once.
 
 Run: python3 test_codegen_dataclass_defaults.py
 """
@@ -24,7 +24,7 @@ from test_codegen_imported_method_none_return import (
     RUNTIME_C, RUNTIME_DIR, run_per_file)
 from test_gir_spread_static_literal_args import compile_two_files
 
-HEAD = 'from dataclasses import dataclass, field\n\n'
+HEAD = 'from dataclasses import dataclass, field\nfrom typing import Optional\n\n'
 
 # name -> (class definitions, body of main())
 ROWS = {
@@ -68,6 +68,21 @@ d.i = 4
 print(d.i is None, d.i)
 f = D(d.i)
 print(f.x)'''),
+    'float_or_none': ('''@dataclass
+class D:
+    x: int
+    f: float | None = None
+    g: Optional[float] = 2.5
+    n: int | float = 1
+''', '''d = D(1)
+print(d.f, d.f is None, d.g, d.n, "T" if d.f else "F")
+e = D(1, 2.5, None, 3.5)
+print(e.f, e.f is None, e.g, e.g is None, e.n, e.f + 1)
+e.f = None
+e.n = 4
+print(e.f, e.f is None, e.n, e.n / 2)
+e.f = 7.25
+print(e.f, e.f * 2, "%s" % e.f)'''),
     'field_call': ('''@dataclass
 class D:
     x: int
@@ -116,6 +131,8 @@ class D:
     y: int | None = None
 ''', 'd = D(1)\ne = D(d.y)\nprint(e.x is None)'),
 }
+
+WHOLE = ('scalars', 'float_or_none')
 
 
 def cpython(td: str, src: str) -> str:
@@ -183,8 +200,9 @@ def main() -> int:
             order_dir = os.path.join(td, 'order_' + name)
             os.makedirs(order_dir)
             report(same_c_in_either_order(order_dir, files), name + ': same C in either order')
-        want = cpython(td, one_file('scalars'))
-        report(compile_two_files('', one_file('scalars')) == want, 'scalars: whole program')
+        for name in WHOLE:
+            want = cpython(td, one_file(name))
+            report(compile_two_files('', one_file(name)) == want, name + ': whole program')
     print(f'{failed} failed')
     return 1 if failed else 0
 

@@ -1812,6 +1812,17 @@ def register_imported_symbol(gen, name: str, info: dict,
                 gen, _fn_node, _sk)
         except Exception:
             _int_tested = set()
+        # A parameter that holds ints and floats receives a float as its box, as in the
+        # definer's own calls; an int stays the plain word, so it is not a kind test's.
+        _numbers: set = number_params(_fn_node)
+        if _numbers:
+            gen._number_words = True
+            _nbt = getattr(gen, '_param_box_names', None)
+            _nbd = getattr(gen, '_param_box_defaults', None)
+            if _nbt is not None and _nbd is not None:
+                _as_dict(_nbt).setdefault(_sk, set()).update(_numbers)
+                _as_dict(_nbd).setdefault(_sk, {}).update(
+                    _ginf.param_tagged_defaults(_fn_node, _numbers))
         if _int_tested:
             for _tbl_name in ('_param_box_names', '_param_kind_names'):
                 _tbl = getattr(gen, _tbl_name, None)
@@ -2064,6 +2075,17 @@ def returns_number(fn) -> bool:
             and not f.is_async)
 
 
+def number_params(fn) -> set:
+    """The parameters of `fn` that take an int in one call and a float in another."""
+    out: set = set()
+    if fn.is_generator or fn.is_async:
+        return out
+    for p in fn.params or []:
+        if len(p) > 1 and gimple_ctypes.is_number_union(p[1]):
+            out.add(_as_str(p[0]))
+    return out
+
+
 def number_field(gen, struct_name: str, field: str) -> bool:
     """Does `struct_name.field` hold an int, or None, at one time and a float at another?
 
@@ -2094,13 +2116,15 @@ def number_field(gen, struct_name: str, field: str) -> bool:
 def number_member_everywhere(gen, member: str) -> bool:
     """Is `member` a field that holds ints and floats in every class that has one of that
     name? Then a read of it from a value of unknown class is a tagged word."""
+    if not gen._number_words:
+        return False
     found = False
     for sn in gen.struct_field_types:
         if member in gen.struct_field_types[sn]:
             if not number_field(gen, _as_str(sn), member):
                 return False
             found = True
-    return found
+    return found or _cross_module.number_member(gen._closure_number_slots, member)
 
 
 def _class_field_name(d) -> str:

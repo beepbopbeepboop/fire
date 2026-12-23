@@ -250,6 +250,26 @@ def other(x):
         y = 0.5
     return y
 ''', 'print(twice(1.5), twice(3), half(3, 2), half(3, 0), other(1), other(3))\n'),
+    'methods_loops_annotations': ('''\
+class O:
+    def __init__(self, w: int | float):
+        self.w = w
+    def m(self, a, b):
+        return a + b
+def h(x):
+    return x
+def ann(x: int | float) -> int | float:
+    return x
+''', '''\
+o = O(2.5)
+print(o.w, O(1).w, o.m(1.5, 2.5), o.m(3, 4), h(1.5), ann(3), ann(3.5))
+for i in range(2):
+    print(h(i))
+'''),
+    'number_beside_other_kinds': (SHAPE, '''\
+for s in [Shape(1), Shape(2.5)]:
+    print([True, s.w, 0.5], [None, s.w], (s.w, "a"), ["b", s.w, 2], (s.w, False))
+'''),
 }
 
 
@@ -277,6 +297,29 @@ def test_number_slots_whole_program(td: str) -> int:
     return failed
 
 
+def test_number_slots_per_file(td: str) -> int:
+    runtime_obj = _runtime_object(td)
+    failed = 0
+    for name, (defs, main) in NUMBER_ROWS.items():
+        for how, files in (('one file', {'main': defs + main}),
+                           ('two files', two_files_of(defs, main))):
+            case_dir = os.path.join(td, f'{name}_{how}'.replace(' ', '_'))
+            os.mkdir(case_dir)
+            path = os.path.join(case_dir, 'want.py')
+            with open(path, 'w') as f:
+                f.write(defs + main)
+            want = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                                  check=True).stdout
+            try:
+                run_per_file(name, files, want, case_dir, runtime_obj)
+            except AssertionError as e:
+                failed += 1
+                print(f'FAIL {name}: per file, {how}: {str(e)[:600]}')
+            else:
+                print(f'PASS {name}: per file, {how}')
+    return failed
+
+
 def _runtime_object(td: str) -> str:
     obj = os.path.join(td, 'fire_runtime.o')
     subprocess.run([find_gcc(), f'-I{RUNTIME_DIR}', '-c', RUNTIME_C, '-o', obj], check=True)
@@ -301,7 +344,10 @@ def test_programs_match_cpython(td: str) -> int:
 
 def test_evidence_and_c_do_not_depend_on_order(td: str) -> int:
     failed = 0
-    for name, (files, _want) in CASES.items():
+    programs = {name: files for name, (files, _want) in CASES.items()}
+    for name, (defs, main) in NUMBER_ROWS.items():
+        programs[name] = two_files_of(defs, main)
+    for name, files in programs.items():
         sources = [(os.path.join(td, name, module + '.py'), src)
                    for module, src in files.items()]
         texts, evidence = [], []
@@ -342,6 +388,7 @@ def main() -> int:
         failed += test_evidence_and_c_do_not_depend_on_order(td)
         failed += test_importer_evidence_is_in_the_definers_key(td)
         failed += test_number_slots_whole_program(td)
+        failed += test_number_slots_per_file(td)
     print(f'{failed} failed')
     return 1 if failed else 0
 
