@@ -47,6 +47,7 @@ from formal import model as M
 from formal import number_words as NW
 from formal import object_modules
 from formal import object_runtime as R
+from formal import python_classes
 from formal import python_collections as PC
 from formal import python_modules as PM
 from formal import python_source as S
@@ -2629,16 +2630,29 @@ class _Program:
             own.names[name] = None
             self.fn.add(_call("set", c, self._slot(name, own),
                               self.expr(f.value, scope)))
+        properties = {}
         for m in s.methods:
             if getattr(m, "_synthesized", False):
+                continue
+            part = object_modules.property_part(m, properties)
+            if part is not None:
+                self.fn.add(_call("set", *part, self._make_function(
+                    m, self.module, m.name)))
                 continue
             if m.name in own.names or self._reads(
                     list(m.param_defaults.values()), own.names):
                 raise _Declined("a method that uses a class variable")
             own.names[m.name] = None
             code = self._make_function(m, self.module, m.name)
-            for d in m.decorators:
-                kind = {"property": R.PROPERTY, "staticmethod": R.STATIC,
+            if object_modules.is_cached(m):
+                code = _call("set", _call("property", code), 4,
+                             self._slot(m.name, own))
+            elif [str(d) for d in m.decorators] == ["property"]:
+                code = properties[m.name] = self.fn.temp(
+                    _call("property", code))
+            for d in m.decorators if m.name not in properties \
+                    and not object_modules.is_cached(m) else ():
+                kind = {"staticmethod": R.STATIC,
                         "classmethod": R.CLASSMETHOD}.get(str(d))
                 if kind is None or len(m.decorators) > 1:
                     raise _Declined("a method decorator")
@@ -3344,7 +3358,7 @@ def declined(source: str):
 
 
 def _lowered(source, first):
-    source = PC.expanded(source)
+    source = python_classes.expanded(PC.expanded(source))
     if not _reads_as_python(source):
         raise _Declined("a statement the parser reads otherwise than Python")
     stmts, renamed = S.completed(source)

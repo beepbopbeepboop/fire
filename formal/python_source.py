@@ -21,7 +21,7 @@ POST_INIT = "__post_init__"
 _DATACLASS_KEYWORDS = {"order"}
 #: Modules whose names only say something to a reader or a type checker, as
 #: long as they are not used as values.
-_SAID_ONLY = ("typing", "__future__")
+_SAID_ONLY = ("typing", "__future__", "collections.abc")
 
 
 class Declined(Exception):

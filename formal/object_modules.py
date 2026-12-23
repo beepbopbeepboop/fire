@@ -19,6 +19,7 @@ An instance of a class that holds a dict or a tuple in place of being one
 import re
 
 from formal import model as M
+from formal.python_classes import ABSTRACT, CACHED
 from formal.python_collections import BASE, HELD
 
 _LINE = re.compile(r"^#: (\w+) is (\w+) of ([\w.]+)$", re.M)
@@ -105,12 +106,50 @@ def P_shown_name(o: Int) -> Int:
         return P_get(c, 1)
     return P_dotted_name(c)
 
-def P_keeps_out(o: Int, slot: Int, name: Int, verb: Int) -> Bool:
+def P_property(f: Int) -> Int:
+    # Its getter, setter and deleter, and where an instance keeps the value of
+    # a `cached_property`, 0 for any other.
+    p: Int = P_new(15, 4)
+    P_set(p, 1, f)
+    P_set(p, 2, UNBOUND)
+    P_set(p, 3, UNBOUND)
+    return P_set(p, 4, 0)
+
+def P_property_of(p: Int, o: Int) -> Int:
+    slot: Int = P_get(p, 4)
+    if slot == 0:
+        return P_call_one(P_get(p, 1), o)
+    if P_get(o, slot) == UNBOUND:
+        P_set(o, slot, P_call_one(P_get(p, 1), o))
+    return P_get(o, slot)
+
+def P_not_abstract(c: Int) -> Int:
+    if P_abstract_slot() == 0:
+        return 0
+    names: Int = P_find_in_class(c, P_abstract_slot())
+    if names == UNBOUND:
+        return 0
+    if P_kind(names) == 0:
+        return 0
+    return P_raise(_fire_num_word("TypeError"), P_cat(P_cat(P_cat(_fire_num_word("Can't instantiate abstract class "), P_get(c, 1)), _fire_num_word(" without an implementation for abstract method")), P_text(names)))
+
+def P_keeps_out(o: Int, slot: Int, name: Int, verb: Int, v: Int) -> Bool:
     # A property without a setter, and a named tuple, which has no `__dict__`.
     c: Int = P_get(o, 1)
     held: Int = P_find_in_class(c, slot)
     if held != UNBOUND:
         if P_kind(held) == 15:
+            if P_get(held, 4) != 0:
+                return False
+            args: Int = P_block(2)
+            P_store(args, 0, o)
+            P_store(args, 1, v)
+            if v != UNBOUND and P_get(held, 2) != UNBOUND:
+                P_call(P_get(held, 2), 2, args, 0)
+                return True
+            if v == UNBOUND and P_get(held, 3) != UNBOUND:
+                P_call(P_get(held, 3), 1, args, 0)
+                return True
             if P_is_field(c, name):
                 P_raise(_fire_num_word("AttributeError"), P_cat(P_cat(_fire_num_word("can't "), verb), _fire_num_word(" attribute")))
                 return True
@@ -140,6 +179,20 @@ def P_is_field(c: Int, name: Int) -> Bool:
 '''
 
 
+def property_part(method, properties):
+    """What `method` is a part of: `(property, 2 or 3)` for the setter or the
+    deleter of a property of its class above it, None for another method."""
+    for i, part in ((2, "setter"), (3, "deleter")):
+        if [str(d) for d in method.decorators] == [f"{method.name}.{part}"] \
+                and method.name in properties:
+            return properties[method.name], i
+    return None
+
+
+def is_cached(method) -> bool:
+    return [str(d) for d in method.decorators] == [CACHED]
+
+
 def tables(functions, slots) -> list:
     """What the program says: where a class keeps its module and the rest, by
     the `slots` of its names, and of each function `{id: (module or None, qualified name)}`."""
@@ -150,7 +203,7 @@ def tables(functions, slots) -> list:
     return [*(f"def {M.OBJECT_PREFIX}{name}_slot() -> Int:\n"
               f"    return {slots.get(key, 0)}\n" for name, key in (
                   ("module", "__module__"), ("base", BASE), ("held", HELD),
-                  ("fields", "_fields"))),
+                  ("fields", "_fields"), ("abstract", ABSTRACT))),
             text("function_module", [(i, m) for i, (m, _q) in
                                      functions.items()]),
             text("function_qualname", [(i, q) for i, (_m, q) in

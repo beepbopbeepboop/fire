@@ -1851,7 +1851,7 @@ def P_bind(v: Int, me: Int, c: Int) -> Int:
     if k == 9 and me != 0:
         return P_method(v, me)
     if k == 15 and me != 0:
-        return P_call_one(P_get(v, 1), me)
+        return P_property_of(v, me)
     if k == 16:
         return P_get(v, 1)
     if k == 17:
@@ -1898,7 +1898,7 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
         c = P_get(o, 1)
         v = P_find_in_class(c, slot)
         if v != UNBOUND and P_kind(v) == 15:
-            return P_call_one(P_get(v, 1), o)
+            return P_property_of(v, o)
         if P_get(o, slot) != UNBOUND:
             return P_get(o, slot)
         if v != UNBOUND:
@@ -1954,7 +1954,7 @@ def P_has_method(o: Int, slot: Int) -> Bool:
 def P_set_attribute(o: Int, slot: Int, v: Int, name: String) -> Int:
     k: Int = P_kind(o)
     if k == 7:
-        if P_keeps_out(o, slot, _fire_num_word(name), _fire_num_word("set")):
+        if P_keeps_out(o, slot, _fire_num_word(name), _fire_num_word("set"), v):
             return NONE
         P_set(o, slot, v)
         return NONE
@@ -1966,7 +1966,7 @@ def P_set_attribute(o: Int, slot: Int, v: Int, name: String) -> Int:
 def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
     k: Int = P_kind(o)
     if k == 7:
-        if P_keeps_out(o, slot, _fire_num_word(name), _fire_num_word("delete")):
+        if P_keeps_out(o, slot, _fire_num_word(name), _fire_num_word("delete"), UNBOUND):
             return NONE
     if k != 7 and k != 8:
         return P_inexact("AttributeError", _fire_num_word(name))
@@ -2209,6 +2209,8 @@ def P_call(f: Int, n: Int, args: Int, names: Int) -> Int:
     o: Int = P_instance(f)
     P_store(more, 0, o)
     init: Int = P_find_in_class(f, 5)
+    if init != UNBOUND or m == 0:
+        P_not_abstract(f)
     made: Bool = P_begin_error(o, n, more + 8, names, init)
     if init != UNBOUND:
         r: Int = P_call(init, n + 1, more, names)
