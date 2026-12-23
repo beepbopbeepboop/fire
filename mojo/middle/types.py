@@ -3130,6 +3130,12 @@ def _safe_name(name: str) -> str:
         import re as _re
         name = _re.sub('[^a-zA-Z0-9_]', '_', name)
     if name in _C_KEYWORDS or name in _C_RESERVED_FUNCS:
+        # The runtime owns `mojo_read` and these others, so a user `def read()`
+        # renamed that way failed to build with "conflicting types". A plain
+        # `==` chain: a module-level set is unreliable self-hosted.
+        if (name == 'read' or name == 'write' or name == 'open'
+                or name == 'close' or name == 'strlen'):
+            return f'mojo_fn_{name}'
         return f'mojo_{name}'
     return name
 
