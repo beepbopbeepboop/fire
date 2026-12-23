@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import run_captured                        # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, run_captured                        # noqa: E402
 
 ARCHES = ("arm64", "x86_64")
 
@@ -975,7 +975,7 @@ def build(src, out, arch, *more):
     done = subprocess.run([sys.executable, os.path.join(HERE, "fire.py"),
                            "build", "--formal", f"--backend={arch}", *more,
                            "-o", out, src],
-                          capture_output=True, text=True, timeout=600)
+                          capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     return done.returncode, done.stdout + done.stderr
 
 
