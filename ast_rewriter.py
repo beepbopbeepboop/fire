@@ -1084,14 +1084,9 @@ def factory_method_name(field: str) -> str:
     return '_dataclass_make_' + field
 
 
-def _forget_walk(node) -> None:
-    """`node` was changed in place: drop what `_walk_ast` remembers of it."""
-    from gimple_codegen import _walk_ast_invalidate
-    _walk_ast_invalidate(node)
-
-
 def drop_factory_methods(stmts: list) -> None:
     """Take the methods of `add_factory_methods` out again."""
+    from gimple_codegen import _walk_ast_invalidate
     for st in stmts:
         if isinstance(st, StructDef):
             kept: list = []
@@ -1100,7 +1095,7 @@ def drop_factory_methods(stmts: list) -> None:
                     kept.append(m)
             if len(kept) != len(st.methods):
                 st.methods = kept
-                _forget_walk(st)
+                _walk_ast_invalidate(st)
 
 
 def add_factory_methods(stmts: list) -> None:
@@ -1110,6 +1105,7 @@ def add_factory_methods(stmts: list) -> None:
     The constructor calls it when the field is not given. As a method, the factory's name is
     looked up where the class is written, whichever file constructs the object. Asked twice,
     it adds nothing the second time."""
+    from gimple_codegen import _walk_ast_invalidate
     for st in stmts:
         if isinstance(st, FunctionDef):
             add_factory_methods(st.body)
@@ -1137,7 +1133,7 @@ def add_factory_methods(stmts: list) -> None:
                 name=mname, params=[('self', None)], return_type=None,
                 body=[AssignStmt(target=target, value=made, line=fd.line, col=fd.col)],
                 line=fd.line, col=fd.col))
-            _forget_walk(st)
+            _walk_ast_invalidate(st)
 
 
 _CONTAINER_ANN_PREFIXES = {'list': ('list', 'List'), 'dict': ('dict', 'Dict'), 'set': ('set', 'Set')}
