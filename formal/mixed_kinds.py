@@ -183,8 +183,9 @@ class _Reasons:
         return False
 
     def is_tested(self, node) -> bool:
-        """A truth test asks a container for its length, by its kind; where one
-        of several containers may be there, the first build does not know it."""
+        """A truth test asks a container for its length and `==` for its
+        elements, by its kind; where one of several containers may be there,
+        the first build does not know it."""
         return self.holds_several(node) or sum(
             isinstance(a, tuple) and a[0] == "box"
             for a in self.unit.of(node)) > 1
@@ -205,7 +206,9 @@ class _Reasons:
             for a, b in ((n.left, n.right), (n.right, n.left)):
                 if M.is_none_expr(a) and self.kinds(b) & {*_NUMBERS, BOOL}:
                     return True
-        if isinstance(n, F.BinaryOp) and n.op in ("and", "or"):
+        if isinstance(n, F.TernaryExpr) and self.kinds(n) >= _NUMBERS:
+            return True              # its arms are not made number words
+        if isinstance(n, F.BinaryOp) and n.op in ("and", "or", "==", "!="):
             return self.is_tested(n.left) or self.is_tested(n.right)
         if isinstance(n, F.BinaryOp) and n.op in TD._COMPARE:
             return self.holds_several(n.left) or self.holds_several(n.right)

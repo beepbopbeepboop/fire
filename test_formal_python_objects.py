@@ -842,6 +842,18 @@ def f(d):
         print(e, -d[e])
 f({1: 2.5, 2: 1.5})
 """),
+    ("arms", """\
+def m(n):
+    x = 3 if n else 2.5
+    print(x, x * 2)
+    if n:
+        y = [1, 2]
+    else:
+        y = []
+    print(y == [], y != [1, 2])
+m(0)
+m(1)
+"""),
     ("lost_kind", """\
 f = lambda x: x
 y = f("3")
