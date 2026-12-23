@@ -471,11 +471,14 @@ def by_cpython(files, name) -> str:
                               capture_output=True, text=True).stdout
 
 
-def build(arch, folder, name):
-    out = os.path.join(folder, "p." + arch)
+def build(arch, folder, name, first=False):
+    """`first`: the build that reads the kinds from the source, alone."""
+    out, source = os.path.join(folder, "p." + arch), os.path.join(folder, name)
     r = subprocess.run(
+        [sys.executable, "-m", "formal.first_build", arch, out, source]
+        if first else
         [sys.executable, FIRE, "build", "--formal", "--no-prove",
-         "--backend=" + arch, "-o", out, os.path.join(folder, name)],
+         "--backend=" + arch, "-o", out, source],
         capture_output=True, text=True, cwd=HERE, timeout=BUILD_TIMEOUT)
     return out, r
 
@@ -493,6 +496,16 @@ def runs(arch, folder, name, want):
 
 def refused(arch, folder, name, want):
     out, r = build(arch, folder, name)
+    if not r.returncode and name.endswith(".py"):
+        # Built with values that carry their kind: then it stops as CPython
+        # does, and the refusal is the first build's.
+        ran = run_captured([out])
+        by = run_captured([sys.executable, os.path.join(folder, name)])
+        if (ran.returncode, ran.stdout) != (by.returncode, by.stdout) \
+                or ran.stderr.splitlines()[-1:] != by.stderr.splitlines()[-1:]:
+            return (f"built, and exits {ran.returncode} with {ran.stderr!r}; "
+                    f"want a refusal or {by.stderr[-200:]!r}")
+        out, r = build(arch, folder, name, first=True)
     if not r.returncode:
         return "built; want a refusal"
     text = r.stderr + r.stdout

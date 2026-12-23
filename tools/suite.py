@@ -4223,7 +4223,11 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # modules a `fire.py build --formal` run really loads are
                        # fire_compiler, formal/*, module_loader, reflect and
                        # the whole gimple tier.
-                       + GIMPLE_SOURCES)
+                       + GIMPLE_SOURCES
+                       # What a `.py` program is compiled with when its kinds
+                       # cannot be read from the source.
+                       + ['formal/python_objects.py', 'formal/mixed_kinds.py',
+                          'formal/object_runtime.py', 'formal/first_build.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
