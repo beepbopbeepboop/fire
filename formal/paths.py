@@ -1392,17 +1392,19 @@ class Carried:
         if _writes_out(out, set(theirs) - inside):
             return False
         if variables:
-            put, get = ({name: _alias(module, prefix + name)
-                         for name in variables if prefix + name in theirs}
-                        for prefix in (M.MODULE_VARIABLE_SET,
-                                       M.MODULE_VARIABLE_GET))
+            put, get, add = (
+                {name: _alias(module, prefix + name)
+                 for name in variables if prefix + name in theirs}
+                for prefix in (M.MODULE_VARIABLE_SET, M.MODULE_VARIABLE_GET,
+                               M.MODULE_VARIABLE_PUT))
             try:
-                MV.replace(out, variables, get, put)
+                MV.replace(out, variables, get, put, add, stmts)
             except MV.CannotReach:
                 return False
             wanted += [_from_import(module, prefix + name, bound[name])
                        for prefix, bound in ((M.MODULE_VARIABLE_SET, put),
-                                             (M.MODULE_VARIABLE_GET, get))
+                                             (M.MODULE_VARIABLE_GET, get),
+                                             (M.MODULE_VARIABLE_PUT, add))
                        for name in bound if bound[name] not in mine]
         _swap(out, swaps)
         self.place(wanted)

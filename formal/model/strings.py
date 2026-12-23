@@ -3096,6 +3096,8 @@ FLOAT_WORD_CALL = "_fire_float_word"
 #: The functions `formal/module_variables.py` gives a library for each module
 #: variable an importer's copy of a function reads and sets.
 MODULE_VARIABLE_GET, MODULE_VARIABLE_SET = "_fire_get_", "_fire_set_"
+#: …and stores one pair in the dict it holds.
+MODULE_VARIABLE_PUT = "_fire_put_"
 MODULE_TOLD = "_fire_told_"
 #: The function a Python module gets that answers its own literal of a text.
 MODULE_KEY = "_fire_here_key"

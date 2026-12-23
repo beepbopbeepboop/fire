@@ -44,6 +44,14 @@ can find early: it loops, divides by something other than a literal, indexes, or
 prints. Before the operators were methods such a program built, and was right
 when the word's own truth happened to be the method's.
 
+It cannot add a key to a dict that a copied function may also have replaced
+either (`global D; D = {...}` and then `D["new"] = 1`): the block may be the
+copy's own, which has no room for it. That is refused by name too.
+
+A dict of a module variable has room for each new key the source spells and for
+256 pairs for each `D[k] = v` with a computed one; the store after that stops
+the program with a message.
+
 ## Keys whose text is not compared
 
 `formal/key_text.py` compares a key by its text where the inference knows it is

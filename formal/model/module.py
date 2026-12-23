@@ -4915,6 +4915,8 @@ def _static_container_words(value):
                         missing.append(cell)
                     return None
                 words.append(word)
+        # …and the room `d[k] = v` in a function has for new ones.
+        words += [0] * 2 * (dict_room(value) - len(pairs))
         return words
     if not isinstance(value, (F.ListExpr, F.TupleExpr, F.SetExpr)):
         return None

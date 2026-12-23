@@ -633,6 +633,11 @@ class _Unit:
             # The word that variable holds, whoever hands it over.
             self._join((fid, fn.params[0][0]), self.vars.get(
                 ("module", fn.name[len(MV.SET):]), _EMPTY))
+        elif scope.parent is self.module and fn.name.startswith(MV.PUT):
+            for a in self.vars.get(("module", fn.name[len(MV.PUT):]), _EMPTY):
+                if isinstance(a, tuple) and a[0] == "box":
+                    self._join((fid, "v"), self.boxes[a[1]].elem)
+                    self._join((fid, "k"), self.boxes[a[1]].key)
         for name, value in (fn.param_defaults or {}).items():
             if _is_node(value):
                 self._join((fid, name.lstrip("*")),

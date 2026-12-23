@@ -5029,6 +5029,12 @@ test('formal-key-text', [PY, 'test_formal_key_text.py'],
 
 # A container's block is in the frame of the call that makes it, and a module
 # variable or a library's caller holds it for longer.
+test('formal-reserved-register', [PY, 'test_formal_reserved_register.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_reserved_register.py', 'formal/arm64_codegen.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='no arm64 instruction names x18, which macOS clears')
+
 test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_kept_blocks.py', 'test_formal_operators.py',
@@ -6489,6 +6495,7 @@ BUCKETS = {
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
+                'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',
                  'formal-x86-dylib',

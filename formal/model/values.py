@@ -689,7 +689,25 @@ def dict_store_capacity(fn, sites) -> tuple:
             prev = by_node.get(id(literal))
             by_node[id(literal)] = want if prev is None else min(prev, want)
         by_name[name] = want
+    # A dict of a module variable has the room every function may fill
+    # (`module_variables.note_room`), wherever its block is made.
+    for node in iter_nodes(getattr(fn, "body", None) or []):
+        if isinstance(node, F.DictExpr) and dict_room(node):
+            by_node[id(node)] = dict_room(node)
+        elif isinstance(node, F.AssignStmt) \
+                and isinstance(node.target, F.SubscriptExpr) \
+                and dict_room(node.target.obj):
+            by_name[node.target.obj.name] = dict_room(node.target.obj)
     return by_node, by_name
+
+
+def note_dict_room(node, pairs: int) -> None:
+    """The block of the dict display or name `node` has room for `pairs`."""
+    node._room_pairs = pairs
+
+
+def dict_room(node) -> int:
+    return getattr(node, "_room_pairs", 0)
 
 
 def diagnostic_length(text: str) -> int:
@@ -744,7 +762,8 @@ def dict_store_overflow_message(name: str, capacity: int) -> str:
     """
     return (f"formal: a dict store into {name!r} overflowed its pair blob: its "
             f"capacity is {capacity} pairs — the number the literal wrote plus "
-            f"one for each `d[k] = v` SITE in the function that built it — and "
+            f"one for each `d[k] = v` SITE in the function that built it, or for "
+            f"a module's dict 256 for each site with a computed key — and "
             f"every EXECUTION of a site counts against it, so a dict built in a "
             f"loop outgrows the room the frame reserved for it. There is no heap "
             f"on this path, so the blob cannot grow. Build the dict with the "

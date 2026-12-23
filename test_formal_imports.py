@@ -1120,18 +1120,25 @@ def test_a_function_local_import_is_a_dependency(tmpdir, _shared):
           f"module the code cannot run without is on the link line whether the "
           f"import is written at column 0 or in a body")
 
-    rc, text = _build_one(os.path.join(HERE, "test_runtime_header_scan.py"),
-                           os.path.join(tmpdir, "trhs.aout"),
-                           expect_ok=False)
+    # A program of its own, with nothing else wrong in it: the file this was found
+    # on has refusals in its own text too, and those are reported first.
+    with open(os.path.join(tmpdir, "reach.py"), "w") as f:
+        f.write("import importlib\n\n\ndef exports(h):\n"
+                "    return importlib.import_module(h)\n")
+    src = os.path.join(tmpdir, "local_import.py")
+    with open(src, "w") as f:
+        f.write("def exports(h):\n    import reach\n"
+                "    return reach.exports(h)\n\n\nprint(exports('sys'))\n")
+    rc, text = _build_one(src, os.path.join(tmpdir, "local_import.aout"),
+                          expect_ok=False)
     check(rc != 0,
-          "test_runtime_header_scan.py is still refused — its `reflect` chain "
-          "reaches `importlib`, which is a host module, so this is not a case "
-          "of the refusal being removed: it BUILT")
-    check("imports 'reflect'" in text,
+          "the program is refused: `reach` reaches `importlib`, which is a host "
+          "module: it BUILT")
+    check("reach" in text and "import" in text,
           "the refusal names the import, which is the whole diagnosis; the "
           f"message does not mention the import: {text.strip()[-400:]}")
     check("has no home" not in text,
-          "the refusal no longer claims `reflect` has no home — it is a "
+          "the refusal does not claim `reach` has no home — it is a "
           "module-level name of another module, and that sentence sent the "
           "reader to the register allocator for a fact about the import "
           f"graph; it is still there: {text.strip()[-400:]}")
