@@ -1141,7 +1141,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
 
                 # Compile the module to get both code and type info
                 stmts = parse_module_source(source, path)
-                gen._type_closure_module(stmts, path)
                 gen._imported_module_stmts[module_name] = stmts  # the root's decorator check reads the def an imported decorator names
 
                 # Create a temporary codegen to extract types
@@ -1557,9 +1556,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # caller's real char */double instead of int64_t defaults.
                 if getattr(gen, '_xmod_gen_param_hints', None):
                     temp_gen._xmod_gen_param_hints = gen._xmod_gen_param_hints
-                temp_gen._closure_number_slots = gen._closure_number_slots
-                temp_gen._number_locals = gen._number_locals
-                temp_gen._number_words = gen._number_words
+                temp_gen._xmod_float_params = gen._xmod_float_params
                 # Companion list-ELEMENT hints (see _xmod_gen_elem_hints's
                 # docstring) — shared identically; the temp_gen merges the
                 # entries matching its own module_name into
@@ -3207,14 +3204,6 @@ def _is_int_literal_for_word(ctype: str, val: str) -> bool:
     return gimple_ctypes.TypeLattice.is_word(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype)
 
 
-def _is_number_word(gen, val: str) -> bool:
-    """Is `val` a tagged word that may be a float's box, whose C conversion to `double` would
-    convert the box's address?"""
-    if gen._word_is_tagged(val):
-        return True
-    return gen._number_words and gen._word_may_be_box(val) and gen._word_is_dyn(val)
-
-
 def _cast(gen, ctype: str, val: str) -> str:
     """`t = (ctype) val;` in a new temp of type `ctype`; returns the temp.
 
@@ -3226,8 +3215,6 @@ def _cast(gen, ctype: str, val: str) -> str:
     ctype = gimple_ctypes._elem_name(ctype)
     val = _ptr_cast_widen(gen, ctype, val)
     _vs: str = _as_str(val)
-    if gimple_ctypes.TypeLattice.is_double(ctype) and _is_number_word(gen, _vs):
-        return gen._call_expr('double', 'mojo_box_double', [('int64_t', _vs)])
     if _vs.startswith('-') and _is_int_literal_for_word(ctype, _vs):
         return gen._new_val(ctype, _vs)
     return gen._new_val(ctype, '(' + ctype + ')' + _vs)
@@ -3238,9 +3225,6 @@ def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     `ctype`."""
     _ct = gimple_ctypes._elem_name(ctype)
     val = _ptr_cast_widen(gen, _ct, val)
-    if gimple_ctypes.TypeLattice.is_double(_ct) and _is_number_word(gen, _as_str(val)):
-        gen._rt_into(_as_str(dst), 'mojo_box_double', [_as_str(val)])
-        return
     if _as_str(val).startswith('-') and _is_int_literal_for_word(_ct, _as_str(val)):
         build.assign(gen, _as_str(dst), gen._new_val(_ct, _as_str(val)))
         return
@@ -4349,10 +4333,7 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         ginf.note_fresh_result(gen, buf)
         return buf
     if conv in 'fFeEgG':
-        if gex._word_may_be_float(gen, et, _as_str(ev)):
-            dv = gen._call_expr('double', 'mojo_box_double', [('int64_t', _as_str(ev))])
-        else:
-            dv = ev if gimple_ctypes.TypeLattice.is_double(et) else gen._cast('double', ev)
+        dv = ev if gimple_ctypes.TypeLattice.is_double(et) else gen._cast('double', ev)
         args = list(width_ints)
         args.append(dv)
         buf = gen._sprintf_n(full_spec, args)

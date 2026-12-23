@@ -6248,8 +6248,6 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
                 and not gimple_ctypes.type_map_has(_fann)):
             gen._materialize_imported_struct(module, _fann, _fann)
         fields[f.name] = gen._imported_field_ctype(f.type_ann)
-        if gimple_ctypes.is_boxed_number_ann(f.type_ann):
-            fields[f.name] = 'int64_t'      # the tagged word, as in the definer's layout
     # Carry the struct's real methods along so the signature-registration
     # pass (all_structs_for_methods) resolves their return/param C types
     # and mangled names exactly as it would for an in-file struct (see

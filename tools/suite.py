@@ -1997,12 +1997,22 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
 # build's entry point. Here the closures are two- and three-file toy projects,
 # so the class is not about this test's size — it is the statement that the
 # class was chosen from a measurement rather than inherited.
+#
+# Re-enabled 2026-12-22 (the e6fe6d42 gate red; first non-working
+# da6d18b85d): 987f71590's `_local_struct_cnames` was built from the
+# POST-materialization `all_struct_defs` population, so the structs
+# `_elab_intu.run` materializes in-TU were claimed as this module's
+# own and their method symbols took the module qualifier instead of
+# staying BARE — breaking the agreement with the CAS object's
+# `module_name=''` build (the modcache job's own
+# `test_in_tu_instantiation` intu#5 was the canary). The fix excludes
+# the materialized structs from the owned-struct set; the job's test
+# now also pins the bare spelling directly (intu#6).
 test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages',
-     disabled='bugs/gate-modcache.md')
+     desc='module cache end-to-end stages')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently

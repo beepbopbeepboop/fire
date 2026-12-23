@@ -1812,17 +1812,6 @@ def register_imported_symbol(gen, name: str, info: dict,
                 gen, _fn_node, _sk)
         except Exception:
             _int_tested = set()
-        # A parameter that holds ints and floats receives a float as its box, as in the
-        # definer's own calls; an int stays the plain word, so it is not a kind test's.
-        _numbers: set = number_params(_fn_node)
-        if _numbers:
-            gen._number_words = True
-            _nbt = getattr(gen, '_param_box_names', None)
-            _nbd = getattr(gen, '_param_box_defaults', None)
-            if _nbt is not None and _nbd is not None:
-                _as_dict(_nbt).setdefault(_sk, set()).update(_numbers)
-                _as_dict(_nbd).setdefault(_sk, {}).update(
-                    _ginf.param_tagged_defaults(_fn_node, _numbers))
         if _int_tested:
             for _tbl_name in ('_param_box_names', '_param_kind_names'):
                 _tbl = getattr(gen, _tbl_name, None)
@@ -2024,8 +2013,6 @@ def dataclass_defaults(sdef) -> list:
 
       * 'value': an expression of constants, the same whenever it is evaluated;
       * 'list' / 'dict' / 'set': `field(default_factory=...)`, a new container each time;
-      * 'make': any other `default_factory`; the value is the name of the method that stores
-        what it returns (`ast_rewriter.add_factory_methods`);
       * 'class': anything else. It was evaluated once, by the class statement, and only the
         class attribute of the defining unit holds the result.
 
@@ -2050,7 +2037,7 @@ def dataclass_defaults(sdef) -> list:
         _res = ast_rewriter._field_call_default(_value)
         if _res is not None:
             _kind = _as_str(_res[0])
-            _value = ast_rewriter.factory_method_name(_name) if _kind == 'make' else _res[1]
+            _value = _res[1]
         elif _value is None and isinstance(_f, AssignStmt):
             # A desugared `default_factory` (`ast_rewriter.desugar_field_defaults`).
             for _c in ('list', 'dict', 'set'):
@@ -2067,145 +2054,6 @@ def dataclass_defaults(sdef) -> list:
             names.append(_name)
             rows.append((_name, _kind, _value, _res is None))
     return [_r for _r in rows if _r[1] != '']
-
-
-def class_method_def(gen, struct_name: str, method: str):
-    """The FunctionDef of `method` in the class this unit knows as `struct_name`, or in the
-    nearest base that has one, or None."""
-    seen: list = []
-    todo: list = [struct_name]
-    while todo:
-        name: str = _as_str(todo.pop(0))
-        if name in seen:
-            continue
-        seen.append(name)
-        if name in gen._imported_dataclass_defs:
-            sdef = gen._imported_dataclass_defs[name]
-        else:
-            sdef = (gen._struct_name_owner or {}).get(name)
-        if sdef is not None:
-            for m in sdef.methods:
-                if _as_str(m.name) == method:
-                    return m
-        if name in gen._struct_bases:
-            for b in gen._struct_bases[name]:
-                todo.append(_as_str(b))
-    return None
-
-
-def in_library_dylib(path) -> bool:
-    """Does the Python file at `path` ship in a library dylib, as an object of its own?
-    Such a module keeps the code it has always had: no method that
-    `ast_rewriter.add_factory_methods` writes, and no `__post_init__` call."""
-    if not path or not _as_str(path).endswith('.py'):
-        return False
-    import build_stdlib_dylib
-    return build_stdlib_dylib._is_library_member(_as_str(path))
-
-
-def has_post_init(gen, struct_name: str) -> bool:
-    """Has the dataclass `struct_name` a `__post_init__(self)`? One that takes `InitVar`s is
-    not modelled."""
-    m = class_method_def(gen, struct_name, '__post_init__')
-    if m is None or in_library_dylib(gen._current_filename):
-        return False
-    fn: FunctionDef = _as_funcdef_node(m)
-    return len(fn.params) == 1
-
-
-def returns_number(fn) -> bool:
-    """Is `fn` declared to return an int at one time and a float at another? A generator's
-    result is its handle, whatever the annotation says."""
-    f: FunctionDef = _as_funcdef_node(fn)
-    return (gimple_ctypes.is_number_union(f.return_type) and not f.is_generator
-            and not f.is_async)
-
-
-def number_params(fn) -> set:
-    """The parameters of `fn` that take an int in one call and a float in another."""
-    out: set = set()
-    if fn.is_generator or fn.is_async:
-        return out
-    for p in fn.params or []:
-        if len(p) > 1 and gimple_ctypes.is_number_union(p[1]):
-            out.add(_as_str(p[0]))
-    return out
-
-
-def number_field(gen, struct_name: str, field: str) -> bool:
-    """Does `struct_name.field` hold an int, or None, at one time and a float at another?
-
-    Decided by the class source (`self.<field>: int | float = ...`, written there by
-    `cross_module.type_module` or by the programmer) and, for a field no method of the class
-    stores, by the number slots themselves; so the definer, an importer and a subclass
-    answer the same. A field declared in the class body (a dataclass's) is one by its
-    declaration (`x: float | None`)."""
-    if gen._closure_number_slots and _cross_module.field_slot_kind(
-            gen._closure_number_slots, gen._struct_bases, struct_name, field) == 'num':
-        return True
-    seen: list = []
-    todo: list = [struct_name]
-    while todo:
-        name: str = _as_str(todo.pop())
-        if name in seen:
-            continue
-        seen.append(name)
-        if (name + '\x1f' + field) in _number_fields_of(gen, name):
-            gen._number_words = True
-            return True
-        if name in gen._struct_bases:
-            for b in gen._struct_bases[name]:
-                todo.append(_as_str(b))
-    return False
-
-
-def number_member_everywhere(gen, member: str) -> bool:
-    """Is `member` a field that holds ints and floats in every class that has one of that
-    name? Then a read of it from a value of unknown class is a tagged word."""
-    if not gen._number_words:
-        return False
-    found = False
-    for sn in gen.struct_field_types:
-        if member in gen.struct_field_types[sn]:
-            if not number_field(gen, _as_str(sn), member):
-                return False
-            found = True
-    return found or _cross_module.number_member(gen._closure_number_slots, member)
-
-
-def _class_field_name(d) -> str:
-    """The name a class-body declaration (`x: T` or `x: T = v`) declares, or ''."""
-    if isinstance(d, VarDecl):
-        return _as_str(d.name)
-    if isinstance(d, AssignStmt) and isinstance(d.target, IdentExpr):
-        return _as_str(d.target.name)
-    return ''
-
-
-def _number_fields_of(gen, name: str) -> dict:
-    """{class SEP field: 1} of the number fields the body of class `name` declares, for every
-    class asked about so far."""
-    cache: dict = gen._number_field_cache
-    if name in cache:
-        return cache
-    if name in gen._imported_dataclass_defs:
-        sdef = gen._imported_dataclass_defs[name]
-    else:
-        sdef = (gen._struct_name_owner or {}).get(name)
-    if sdef is None:
-        return cache            # not registered yet: ask again
-    cache[name] = 1
-    for d in sdef.fields:
-        if isinstance(d, (VarDecl, AssignStmt)) and gimple_ctypes.is_boxed_number_ann(d.type_ann):
-            cache[name + '\x1f' + _class_field_name(d)] = 1
-    for m in sdef.methods:
-        fn: FunctionDef = _as_funcdef_node(m)
-        for n in gimple_exprtypes._walk_ast(fn.body):
-            if (isinstance(n, AssignStmt) and isinstance(n.target, MemberExpr)
-                    and isinstance(n.target.obj, IdentExpr) and _as_str(n.target.obj.name) == 'self'
-                    and gimple_ctypes.is_number_union(n.type_ann)):
-                cache[name + '\x1f' + _as_str(n.target.member)] = 1
-    return cache
 
 
 def dataclass_def(gen, struct_name: str):
@@ -2273,8 +2121,6 @@ def dataclass_default_text(gen, struct_name: str, field: str, value) -> str:
         _txt = str(value.value) + 'LL'
     elif isinstance(value, FloatLiteral) and gimple_ctypes.TypeLattice.is_double(_ct):
         _txt = _float_c_literal(value.value)
-    elif isinstance(value, FloatLiteral) and number_field(gen, struct_name, field):
-        return 'mojo_box_from_double (' + ('-' if _neg else '') + _float_c_literal(value.value) + ')'
     else:
         return ''
     return '(' + _ct + ')' + ('-' if _neg else '') + _txt
@@ -4026,10 +3872,7 @@ def _parsed_import(gen, module: str):
                 # A pointer-typed `out` result is a pointer return (see middle/out_result).
                 from mojo.middle.out_result import lower_pointer_out_results
                 lower_pointer_out_results(_pst)
-                if in_library_dylib(path):
-                    ast_rewriter.drop_factory_methods(_pst)
                 _cross_module.type_module(_pst, path)
-                gen._type_closure_module(_pst, path)
             cache[module] = (path, src, _pst)
         except Exception:
             gimple_ctypes._debug_note('cannot resolve/parse module', module)
@@ -4214,11 +4057,17 @@ def _struct_is_local(gen, struct_name: str) -> bool:
     """Whether `struct_name` identifies a struct THIS gen owns.
 
     Once module_gen's collision pass has run it leaves `_local_struct_cnames`
-    (the cnames — C identities — of this module's own StructDefs), and the
-    test must key on that identity: a local class whose bare name lost a
-    cross-module collision was renamed (`_local_cname_map`), so its bare
-    source name now names the imported winner, not this module's struct.
-    Before that pass, or on a gen that never runs it (synthetic gens in the
+    (the cnames — C identities — of this module's SOURCE-DECLARED StructDefs),
+    and the test must key on that identity: a local class whose bare name
+    lost a cross-module collision was renamed (`_local_cname_map`), so its
+    bare source name now names the imported winner, not this module's struct.
+    The cname set deliberately does NOT include the generic instantiations
+    `elab_intu` materialized in this TU: those are not this module's classes,
+    and their method symbols stay BARE on purpose — that is the spelling the
+    CAS object's own `module_name=''` elaboration build emits for the same
+    instantiation, and qualifying them here would break that agreement (see
+    the position comment above `_elab_intu.run` in module_gen). Before the
+    collision pass, or on a gen that never runs it (synthetic gens in the
     self-host method-symbol tests), fall back to the source-name set."""
     _local_cnames = getattr(gen, '_local_struct_cnames', None)
     if _local_cnames is None:

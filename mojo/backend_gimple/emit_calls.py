@@ -52,7 +52,6 @@ import mojo.middle.loops_shared as _gls
 import mojo.middle.iter_factory as iter_factory
 import gimple_codegen
 import mojo.backend_gimple.emit_exprs as gex
-import mojo.middle.cross_module as _cross_module
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.backend_gimple.emit_calls as ggc
@@ -8865,13 +8864,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'pow' and len(node.args) == 2
             and _pow_exp_ok and _pow_exp_const >= 0):
         _pb, _pv = gen.lower_expr(node.args[0])
-        if gex._word_may_be_float(gen, _pb, _pv):
-            _pe = gen.lower_expr(node.args[1])
-            _pw = gen._call_expr('int64_t', 'mojo_pow_word',
-                                 [('int64_t', _pv), ('int64_t', gen._to_int64(_pe[0], _pe[1]))])
-            gen._word_mark_boxed(_pw)
-            gen._word_mark_tagged(_pw)
-            return 'int64_t', _pw
         if gimple_ctypes.TypeLattice.is_int_word(_pb):
             _pe = gen.lower_expr(node.args[1])
             return 'int64_t', gen._call_expr(
@@ -11189,13 +11181,6 @@ def _lower_predicate_filter(gen, node: gimple_ctypes.CallExpr, keep: str,
     return 'MojoList *', res
 
 
-def _is_number_member_key(gen, key_expr) -> bool:
-    """Is `key_expr` a lambda that returns a number field of some class of this compile?"""
-    if not isinstance(key_expr, gimple_ctypes.LambdaExpr) or not isinstance(key_expr.body, gimple_ctypes.MemberExpr):
-        return False
-    return _cross_module.number_member(gen._closure_number_slots, key_expr.body.member)
-
-
 def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     """The key LIST for a `key=` ordering, shared by `sorted(x, key=f)`
     and `l.sort(key=f)`.
@@ -11369,12 +11354,8 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         gen._void_call('mojo_list_append_list_key', [('MojoList *', keys), ('MojoList *', _kcont)])
         _key_kind = "'l'"
     else:
-        if _is_number_member_key(gen, key_expr):
-            # `key=lambda i: i.k` over a field that holds ints and floats: each key's own kind
-            gen._void_call('mojo_list_append_word', [('MojoList *', keys), ('int64_t', kret_v)])
-        else:
-            kret = gen._to_int64(kret_t, kret_v)
-            gen._void_call('mojo_list_append_int', [('MojoList *', keys), ('int64_t', kret)])
+        kret = gen._to_int64(kret_t, kret_v)
+        gen._void_call('mojo_list_append_int', [('MojoList *', keys), ('int64_t', kret)])
     gen._loop_tail(kidx, bb_cond, '', bb_after, False)
     if _key_kind:
         gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
@@ -18771,11 +18752,6 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
     at, av = arg_pairs[0]
-    if gex._word_may_be_float(gen, at, av):
-        _aw = gen._call_expr('int64_t', 'mojo_abs_word', [('int64_t', av)])
-        gen._word_mark_boxed(_aw)
-        gen._word_mark_tagged(_aw)
-        return 'int64_t', _aw
     # EVERY integer ctype, not just int64_t/long long. A narrower one
     # ('int' from a bool-typed comparison, 'int32_t' from an explicit
     # annotation) used to fall through to the real libc `abs`, whose
@@ -20704,10 +20680,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # `round()` would give 3 and -3.
     if fname_raw == 'round' and len(node.args) == 1:
         (xt, xv), = arg_pairs
-        if gex._word_may_be_float(gen, xt, xv):
-            _rw = gen._call_expr('int64_t', 'mojo_round_word', [('int64_t', xv)])
-            gen._word_mark_boxed(_rw)
-            return 'int64_t', _rw
         xd = xv if gimple_ctypes.TypeLattice.is_double(xt) else gen._cast('double', f"{xv}")
         _r = gen._rt_call('double', 'rint', [f"{xd}"])
         return 'int64_t', gen._cast('int64_t', _r)
@@ -20715,12 +20687,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # round(x, ndigits): the runtime rounds the exact binary value (2.675 -> 2.67)
     if fname_raw == 'round' and len(node.args) == 2:
         (xt, xv), (nt, nv) = arg_pairs
-        if gex._word_may_be_float(gen, xt, xv):
-            _rw = gen._call_expr('int64_t', 'mojo_round_ndigits_word',
-                                 [('int64_t', xv), ('int64_t', gen._to_int64(nt, nv))])
-            gen._word_mark_boxed(_rw)
-            gen._word_mark_tagged(_rw)
-            return 'int64_t', _rw
         xd = xv if gimple_ctypes.TypeLattice.is_double(xt) else gen._cast('double', f"{xv}")
         nd = gen._to_int64(nt, nv)
         return 'double', gen._rt_call('double', 'mojo_round_ndigits', [f"{xd}", f"{nd}"])
@@ -21306,10 +21272,6 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
         value = row[2]
         if name in given or name not in fields or kind == 'class':
             continue
-        if kind == 'make':
-            if _gfs.class_method_def(gen, struct_name, _as_str(value)) is not None:
-                _call_own_method(gen, struct_name, obj, _as_str(value))
-            continue
         ftype = _as_str(fields[name])
         if not imported and row[3] and class_attr_seeds_default(gen, struct_name, name, kind, value, ftype):
             continue
@@ -21324,13 +21286,6 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
             continue        # `_init_<S>` stores it (`module_gen._dataclass_default_seeds`)
         at, av = gen.lower_expr(value)
         gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
-
-
-def _call_own_method(gen, struct_name: str, obj: str, method: str) -> None:
-    """`obj.method()` for the object `obj` a constructor is building."""
-    func = gimple_ctypes.MemberExpr(obj=gimple_ctypes.IdentExpr(name=obj), member=method)
-    gen._lower_struct_method_call(obj, struct_name + ' *', method,
-                                  gimple_ctypes.CallExpr(func=func, args=[], kwargs=[]))
 
 
 def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
@@ -21689,7 +21644,6 @@ def _lower_struct_constructor(gen, struct_name: str,
                 _given.append(_fnm)
                 _ft = _sft[_fnm]
                 at, av = gen.lower_expr(arg)
-                at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
                 gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
                 # BUG CODEGEN_fw_provenance_struct_fields: the constructor
                 # field-store hook — the exact field this argument lands in,
@@ -21703,13 +21657,10 @@ def _lower_struct_constructor(gen, struct_name: str,
                 _given.append(_kn)
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
-                at, av = ginf.number_field_store(gen, struct_name, _kn, at, av, kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
     if not _did_init_call:
         _store_dataclass_defaults(gen, struct_name, t, _given)
-        if _gfs.dataclass_def(gen, struct_name) is not None and _gfs.has_post_init(gen, struct_name):
-            _call_own_method(gen, struct_name, t, '__post_init__')
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types

@@ -134,18 +134,6 @@ def _cpython_stdout(td: str, entry: str) -> str:
     return r.stdout
 
 
-def link_mode_output(files: dict, case_dir: str) -> str:
-    """What the program prints when the ordinary `fire.py build` makes it, or the build's log."""
-    for stem, text in files.items():
-        with open(os.path.join(case_dir, stem + '.py'), 'w') as f:
-            f.write(text)
-    build = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', 'prog',
-                            'main.py'], cwd=case_dir, capture_output=True, text=True)
-    if build.returncode != 0:
-        return build.stdout + build.stderr
-    return subprocess.run([os.path.join(case_dir, 'prog')], capture_output=True, text=True).stdout
-
-
 def run_per_file(name: str, files: dict, want: str, td: str, runtime_obj: str = '',
                  inspect=None) -> None:
     """Build `files` ({module: source}, `main` last) one file at a time and compare the run
