@@ -14338,8 +14338,13 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                   or f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names)
     if (not is_class_ref and not _is_cls_receiver and not _mb_static
             and _method_candidates is not None and len(_method_candidates) == 1):
+        # The comptime bracket arguments threaded on as trailing runtime
+        # parameters are not the user's positionals: CPython's count is over
+        # what the user wrote (`c.m[f]()` on `def m(self)` is zero arguments).
+        _mb_all = list(getattr(node, 'args', None) or [])
+        _mb_user = _mb_all[:len(_mb_all) - _cnode.comptime_args]
         _mb_msg = ggc._method_binding_message(
-            gen, struct_name, method, list(getattr(node, 'args', None) or []),
+            gen, struct_name, method, _mb_user,
             list(getattr(node, 'kwargs', None) or []), _method_dflt_map)
         if _mb_msg:
             ggc._emit_binding_type_error(gen, _mb_msg)

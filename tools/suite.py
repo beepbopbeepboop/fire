@@ -3100,8 +3100,7 @@ test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
 test('async-void-return', [PY, 'test_async_void_return.py'], mem='tiny',
      deps=['preflight'],
 desc='void-returning async functions and the device_context-shaped '
-          'repro, on both coroutine backends',
-     disabled='bugs/gate-async-void-return.md')
+          'repro, on both coroutine backends')
 test('taskgroup', [PY, 'test_taskgroup.py'], mem='tiny',
      deps=['preflight'],
      desc='TaskGroup')

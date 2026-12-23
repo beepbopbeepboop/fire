@@ -446,6 +446,12 @@ class CallExpr:
     kwargs: list = field(default_factory=list)  # list of (str, Expr) tuples
     line: int = 0
     col: int = 0
+    # How many TRAILING entries of `args` were appended by the lowering, not
+    # written by the user: the comptime bracket arguments a method call
+    # threads through as runtime parameters (emit_calls' bracket threading).
+    # Zero for every node the parser builds. Arity judgements (CPython's
+    # "takes N positional arguments") must count only `args[:len - comptime_args]`.
+    comptime_args: int = 0
 
 @dataclass
 class DecoratorArgs:
