@@ -2301,22 +2301,77 @@ m = Mapped()
 show(lambda: "s" % m); show(lambda: m % 1); show(lambda: 1 % m); show(lambda: 9 in m); show(lambda: list(m))
 '''
 
-# The first build lowers this one.
-OPERATOR_METHOD = '''\
-class A:
-    def __add__(self, o):
-        return 'sum'
-print(A() + A(), sorted([2, 1]))
+# Text outside ASCII and U+0000: counted, cut and asked about by character.
+UNICODE = r'''
+s = "héllo wörld ß 日本 😀 é"
+print(s, len(s), s[1], s[-1], s[1:4], s[::-1], s[::2], [c for c in s[:3]], repr(s), ascii(s), [s])
+print(s.upper(), s.lower(), s.title(), s.capitalize(), s.swapcase(), s.casefold())
+print(s.find("ö"), s.rfind("é"), s.index("日"), s.count("é"), s.count(""), s.split(), s.split("ö"), s.rsplit(" ", 2))
+print(s.replace("é", "e"), s.replace("", "-"), s.startswith("hé"), s.endswith("é"), "é" in s, "x" in s, s.partition("ß"), s.strip("hé"))
+print("é".center(7, "·") + "|", "é".ljust(4) + "|", "é".rjust(4, "→"), "é".zfill(4), f"{'é':>5}|{'日':·^5}|{'日本語':.2}|", "%5s|%-5s|%.1s|%c%c" % ("é", "ü", "日本", "é", 233))
+print(ord("é"), ord("😀"), chr(233), chr(128512), chr(0) == "\0", [chr(0), "\x7f", "\x80", "\xa0", "\u200b", "\ud800", "\U0010ffff"], len("\0a"), "a\0b")
+print(sorted("éaZz日"), max("éa"), "é" < "z", "é" > "z", "\0" < "a", {"é": 1}["é"], hash("é") == hash("é"))
+print("é".isalpha(), "٣".isdigit(), "²".isdigit(), "²".isdecimal(), "½".isnumeric(), "é1".isalnum(), "\u2003".isspace(), "Ǆ".istitle(), "ǅ".istitle(), "é".isidentifier(), "1é".isidentifier(), "Éa".istitle(), "\u200b".isprintable(), "é".isascii(), "".isascii(), "É".isupper(), "é".islower())
+print(int("٣٤"), float("٣.٥"), int("\u2003 12 "), "ΑΣ ΣΑΣ Σ ΑΣ.".lower(), "ŉ".upper(), "ﬁ".title(), "İ".lower() == "i̇", "ǆ".title())
+print("a\u2028b\x85c\r\nd".splitlines(), "\u2003 a \u3000b".split(), "a\u3000".strip() == "a", "é\tb".expandtabs(4), list(reversed("aé")), "é" * 3, "é" + "è", "-é-".join(["日", "本"]))
+print(f"{s!a} {s!r:.6} {'é'!a:>8}|", "{!a} {:é>4} {:c}".format("é", 1, 233), "%a" % "é", f"{0x65e5:c}")
+for i, c in enumerate("aé日"): print(i, c, end=" ")
+a, b = "é日"
+print(a, b, "\N{GREEK SMALL LETTER ALPHA}", 'é"\'')
+for bad in ("日本", "é"):
+    try: int(bad)
+    except ValueError as e: print(e)
+try: ord("éé")
+except TypeError as e: print(e)
+try: {}["é"]
+except KeyError as e: print(e)
+s = "x\ud800\\ud800\udfffy\U0000d900"
+print(len(s), ascii(s), repr(s), [ord(c) for c in s], f"{s!r}\udc80".isascii())
+print(len(r"\ud800"), "é\\", "\\\xe9", '\x00\x01'.isprintable(), "a\0b\0".split("\0"), "a\0b" == "a", {"a\0": 1})
+xs = ["é", "e", "\0", "", "\x01", "ÿ", "Ā", "\uffff", "\U00010000", "\ue000"]
+print(sorted(xs), min(xs), "\0\0" < "\0\x01", "a" * 3 + "\0")
+print(set("éé"), {"é": [1, "日"]}, ("é",), {"日"} | {"日"}, "ß" in {"ß"}, "éa"[0] is not None)
+class Name:
+    def __init__(self, n):
+        self.n = n
+    def __repr__(self):
+        return f"Näme({self.n!r})"
+    def __str__(self):
+        return "ü" + self.n
+    def __format__(self, s):
+        return s + "→" + self.n
+def g(s):
+    for c in s:
+        yield c * 2
+n = Name("é日")
+print(n, [n], f"{n} {n:é} {n!r:>12}|", "%s %r" % (n, n), list(g("éa")), "".join(g("日")))
+def fun(x="dé", *, k="ké"):
+    "docé"
+    return x + k
+print(fun(), fun("a", k="日"), len("naïve café"), "naïve café".title(), "straße".upper(), "ÀÉ".swapcase(), "ﬀ".capitalize())
+text = "the quick brown fox — über alles “quoted” … €5"
+print(text.split(), {w: len(w) for w in text.split()}, max(text), text.encode if False else 1)
+print(text.count("—"), text.find("€", 5, -1), text.find("€", 5), text.rfind("e", 0, 30), text[10:20], text[-6:-1], text[30:2:-3], text.replace("—", "-", 1))
+for w in ("ǅabc", "ᾳ", "ΐ", "ŉa", "ß", "ﬃ", "Σ", "ΑΣ", "AΣ'", "Σ'Σ", "a\u0301Σ", "İI", "ı", "ſ", "K", "Å", "ⓐ", "Ⅷ", "ↀ", "Ꭰ", "ა", "Ა", "𐐀", "𞤢"):
+    print(ascii(w), ascii(w.upper()), ascii(w.lower()), ascii(w.title()), ascii(w.capitalize()), ascii(w.swapcase()), ascii(w.casefold()), w.isupper(), w.islower(), w.istitle(), w.isalpha(), w.isidentifier(), w.isprintable(), w.isalnum(), w.isnumeric())
+for c in ("\xa0", "\u1680", "\u200b", "\ufeff", "\x85", "\x1c", "\u2029", "\xad", "\u0378", "\ue000", "٠", "①", "五", "๑", "𝟘", "_", "·", "゛", "℮", "ª"):
+    print(ascii(c), repr(c), c.isspace(), c.isprintable(), c.isdigit(), c.isdecimal(), c.isnumeric(), c.isalpha(), c.isidentifier(), ("a" + c).isidentifier(), c.isalnum(), len(c.split()), len(("a" + c + "b").splitlines()))
+for t in ("๑๒", "𝟘𝟙", "①", "1_٢", "-٣", "٣e٢", "\u2003-5\xa0", "五", "é"):
+    for f in (int, float):
+        try: print(f(t))
+        except ValueError as e: print(type(e).__name__, e)
+print("e\tü\tx\n\té".expandtabs(), "é日".encode if False else 2, "%c" % 0x1F600, "%5.2s|" % "日本語", f"{'日本語':*<6.2}", f"{'x':é^5}", format("é", ">3"), format("é", ""))
+for s in ("  a b  ", "a  b c ", "", "  ", "abc", " x"):
+    for n in (-1, 0, 1, 2, 5): print(s.split(None, n), s.rsplit(None, n), s.split(maxsplit=n))
 '''
 
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
-            ("operator_answers", OPERATOR_ANSWERS), ("hashed", HASHED),
+            ("operator_answers", OPERATOR_ANSWERS), ("unicode", UNICODE), ("hashed", HASHED),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
-            ("deep_recursion", DEEP), ("module_level", NO_PRINT),
-            ("operator_method", OPERATOR_METHOD)]
+            ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
 
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.
@@ -2407,7 +2462,6 @@ REFUSED = [
      "        return 'sum'\nprint(A().b, sorted([2, 1]))\n"),
     ("yield_order", "def g(xs):\n    print(xs.pop() + (yield 1), [2])\n"
      "print(list(g([1, 'a'])))\n"),
-    ("not_ascii", "print(sorted(['\u00e9', 'a']))\n"),
     ("big_literal", "print([1, 99999999999999999999])\n"),
 ]
 

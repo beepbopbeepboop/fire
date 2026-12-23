@@ -23,7 +23,7 @@ Whatever this module does not compile (`_Declined`) leaves the first refusal as
 the answer; with proofs asked for, that refusal stands as well.
 
 Not compiled here, and so still refused: a class that extends anything but a
-class of the file or an exception, imports, text outside ASCII.
+class of the file or an exception, imports, names outside ASCII.
 
 The output is source text in the dialect both backends compile. A Python
 function becomes a function of words; a variable an inner function also uses
@@ -59,6 +59,7 @@ _ORDER = {"<": 0, "<=": 1, ">": 2, ">=": 3}
 _INLINE = {"+": "{a} + {n}", "-": "{a} - {n}",
            **{op: f"({{m}} {op} {{n}}) + {R.ZERO}"
               for op in ("*", "//", "%", "&", "|", "^")}}
+_CONVERSIONS = {"r": "repr", "s": "str", "a": "ascii"}
 _COMPARE = ("==", "!=", "is", "is not", "in", "not in", *_ORDER)
 _KIND_OF_TYPE = {name: k for k, name in sorted(R.TYPE_NAMES.items(),
                                                reverse=True)
@@ -82,7 +83,9 @@ _METHODS = {
     **{n: [(_STR, "str_" + n, [])] for n in (
         "upper", "lower", "swapcase", "title", "capitalize", "isdigit",
         "isalpha", "isalnum", "isspace", "isidentifier", "isupper",
-        "islower")},
+        "islower", "istitle", "isdecimal", "isnumeric", "isprintable",
+        "isascii", "casefold")},
+    "expandtabs": [(_STR, "str_expandtabs", [("tabsize", f"{P}int(8)")])],
     **{n: [(_STR, "str_" + n, [("", _NONE)])]
        for n in ("strip", "lstrip", "rstrip")},
     **{n: [(_STR, "str_" + n, _SPAN)]
@@ -154,9 +157,33 @@ def _const(n) -> str:
     return f"({n})" if n < 0 else str(n)
 
 
+def _is_plain(text: str) -> bool:
+    return text.isascii() and "\0" not in text
+
+
+_ESCAPE = re.compile(r"\\(?:u(d[89a-f][0-9a-f]{2})|U0000(d[89a-f][0-9a-f]{2})"
+                     r"|.)", re.I | re.S)
+
+
+def _decoded(literal) -> str:
+    """The text of `literal`. The reader of this tree keeps the escape of a lone
+    surrogate as it is written, which has no UTF-8 encoding; Python makes it
+    the one character."""
+    if literal.is_raw:
+        return F.decoded_literal(literal)
+    out, at = [], 0
+    for m in _ESCAPE.finditer(literal.value):
+        code = m.group(1) or m.group(2)
+        if code:
+            out += [F.decode_c_escapes(literal.value[at:m.start()]),
+                    chr(int(code, 16))]
+            at = m.end()
+    return "".join(out) + F.decode_c_escapes(literal.value[at:])
+
+
 def _quoted(text: str) -> str:
-    if not text.isascii() or "\0" in text:
-        raise _Declined("text outside ASCII")
+    if not _is_plain(text):
+        raise _Declined("a name outside ASCII")
     out = []
     for c in text:
         if c in '\\"':
@@ -275,6 +302,7 @@ class _Program:
         self.slots = {n: _FIRST_SLOT + i for i, n in enumerate(_OWN_SLOTS)}
         self.methods: dict = {}             # method name -> function name
         self.builtins: dict = {}            # builtin used as a value -> id
+        self.literals: dict = {}            # text outside ASCII -> its place
         self.types: set = set()             # types used as values
         self.enter: list = []
         self.blocks: list = []              # what enters each guarded block
@@ -736,15 +764,27 @@ class _Program:
         if node.is_bytes or getattr(node, "is_tstring", False):
             raise _Declined("bytes")
         if not M.is_interpolated_literal(node):
-            return _call("say", _quoted(F.decoded_literal(node)))
+            return self._literal(_decoded(node))
         return self._composed(self._pieces(node), scope)
+
+    def _literal(self, text) -> str:
+        return _call("say", _quoted(text)) if _is_plain(text) \
+            else _call("lit", self._written(text))
+
+    def _written(self, text) -> str:
+        """The address of `text`. One with characters outside ASCII is kept
+        with the others in a block, made from hex digits at the first use."""
+        if _is_plain(text):
+            return f"{NW.PREFIX}word({_quoted(text)})"
+        return _call("literal", self.literals.setdefault(
+            text, len(self.literals)))
 
     def _composed(self, pieces, scope) -> str:
         words = self.operands([p for p in pieces if not isinstance(p, str)],
                               scope, self._field)
         code = f"{P}builder()"
         for p in pieces:
-            code = _call("puts", code, f"{NW.PREFIX}word({_quoted(p)})"
+            code = _call("puts", code, self._written(p)
                          if isinstance(p, str) else words.pop(0))
         return _call("lit", _call("built", code))
 
@@ -754,12 +794,13 @@ class _Program:
         if not spec:
             word = self.expr(node, scope)
             return _call("show", word, 0) if conv == "r" \
-                else self._unformatted(word, conv)
+                else self._unformatted(_call("ascii", word), conv) \
+                if conv == "a" else self._unformatted(word, conv)
         word, given = self.operands(
             [node, spec], scope, lambda x, s: self._composed(x, s)
             if isinstance(x, list) else self.expr(x, s))
         if conv:
-            word = _call("repr" if conv == "r" else "str", word)
+            word = _call(_CONVERSIONS[conv], word)
         return _call("formatted", word, _call("text", given))
 
     def _unformatted(self, word, conv=None) -> str:
@@ -797,13 +838,11 @@ class _Program:
             raise _Declined(str(e))
         for kind, text, *rest in segments:
             if kind == "lit":
-                out.append(F.decoded_literal(F.StringLiteral(
+                out.append(_decoded(F.StringLiteral(
                     value=text, is_raw=raw)))
                 continue
             spec, conv = rest
-            # Text here is ASCII, whose `ascii()` is its `repr()`.
-            conv = "r" if conv == "a" else conv
-            if conv not in ("", "r", "s"):
+            if conv and conv not in _CONVERSIONS:
                 raise _Declined("a conversion")
             if text.endswith("=") and text.rstrip("=").strip() and text[-2:-1] not in ("=", "!", "<", ">"):
                 said, at = self._as_written(rest_of, text[:-1])
@@ -1544,14 +1583,14 @@ class _Program:
             for lit, field, spec, conv in parts:
                 if lit:
                     code = _call("puts", code,
-                                 f"{NW.PREFIX}word({_quoted(lit)})")
+                                 self._written(lit))
                 if field is None:
                     continue
-                if depth > 1 or conv not in (None, "r", "s"):
+                if depth > 1 or conv and conv not in _CONVERSIONS:
                     raise _Declined("a format field")
                 w = word(field)
                 if conv:
-                    w = _call("repr" if conv == "r" else "str", w)
+                    w = _call(_CONVERSIONS[conv], w)
                 code = _call("puts", code, _call("formatted", w, compose(
                     spec, depth + 1)) if spec else self._unformatted(w, conv))
             return _call("built", code)
@@ -2434,6 +2473,17 @@ class _Program:
                 f"def {P}enter_block(id: Int, cells: Int) -> Int:\n"
                 + "".join(b + "\n" for b in self.blocks)
                 + f"    return {_const(R.UNBOUND)}\n"]
+        if self.literals:
+            held = "".join(R.encoded(t).hex() + " " for t in self.literals)
+            self.functions += [
+                f"{P}literals_held = 0\n",
+                f"def {P}literal(i: Int) -> Int:\n"
+                f"    global {P}literals_held\n"
+                f"    if {P}literals_held == 0:\n"
+                f"        {P}literals_held = "
+                + _call("literals", f'{NW.PREFIX}word("{held}")',
+                        len(self.literals))
+                + f"\n    return {_call('load', P + 'literals_held', 'i')}\n"]
         hashed = any(_MAKES_HASHED.search(f) for f in self.functions)
         out = [f"{P}held = 0\n",
                f"def {P}globals() -> Int:\n    return {P}held\n",
@@ -2982,7 +3032,7 @@ _ZERO = _const(NW.small_word(0))
 _BUILTINS = {
     "slice": _slice, "hash": _fixed("hash_word", 1),
     "len": _fixed("len", 1), "abs": _fixed("abs", 1),
-    "repr": _fixed("repr", 1), "chr": _fixed("chr", 1),
+    "repr": _fixed("repr", 1), "ascii": _fixed("ascii", 1), "chr": _fixed("chr", 1),
     "ord": _fixed("ord", 1), "type": _fixed("type", 1),
     "iter": _fixed("iter", 1), "divmod": _fixed("divmod", 2),
     "any": _fixed("any", 1), "all": _fixed("all", 1),
@@ -3101,30 +3151,7 @@ def _goes_first(source: str) -> bool:
                 or isinstance(n, F.CallExpr) \
                 and getattr(n.func, "name", None) == "chr":
             return False
-    return _outgrows_or_is_early(stmts) or mixed_kinds.in_one_place(stmts)
-
-
-def _outgrows_or_is_early(stmts) -> bool:
-    """Whether a function that makes containers calls itself: each frame of the
-    first build has the room for all of them, and sixty fill the stack. Or a
-    default names a function that is defined further down, a NameError the
-    first build does not see."""
-    early = {s.name: i for i, s in enumerate(stmts)
-             if isinstance(s, F.FunctionDef)}
-    for i, fn in enumerate(stmts):
-        if not isinstance(fn, F.FunctionDef):
-            continue
-        nodes = list(M.iter_nodes(fn.body))
-        if any(isinstance(n, F.CallExpr) and getattr(n.func, "name", None)
-               == fn.name for n in nodes) and any(isinstance(n, (
-                   F.ListExpr, F.DictExpr, F.SetExpr, F.Comprehension,
-                   F.SliceExpr))
-                   for n in nodes):
-            return True
-        if any(isinstance(n, F.IdentExpr) and early.get(n.name, -1) >= i
-               for n in M.iter_nodes(list((fn.param_defaults or {}).values()))):
-            return True
-    return False
+    return mixed_kinds.in_one_place(stmts)
 
 
 def retrying_with_objects(build):
@@ -3172,17 +3199,14 @@ def retrying_with_objects(build):
                 return with_objects()
             except refusals:
                 pass
-        if tried:
-            return build(source_path, output, **kwargs)
         try:
-            with M.other_build() as other:
-                return build(source_path, output, **kwargs)
+            return build(source_path, output, **kwargs)
         except refusals:
+            if tried:
+                raise
             try:
                 return with_objects()
             except refusals:
                 pass
-            if other["asked"]:
-                return build(source_path, output, **kwargs)
             raise
     return run

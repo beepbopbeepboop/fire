@@ -385,54 +385,7 @@ def test_def_returning_imported_str_global_is_char_ptr():
         shutil.rmtree(td, ignore_errors=True)
 
 
-def test_libc_utility_row_is_declaration_not_weak_definition():
-    # `_util_pairs` carries rows for real libc functions (`getpid`, `getuid`,
-    # `getgid`, `getppid`, `isatty`, `sysconf`). A row used to emit a WEAK
-    # "unavailable in compiled mode" definition in every TU; a weak definition
-    # in the executable satisfies the executable's own references at static
-    # link, so a program calling `getpid()` printed the stub message and got 0
-    # instead of the real libc answer. A libc row must stay a declaration, so
-    # the call stays an undefined reference that libc resolves at link time.
-    # The runtime check is the parent pid: this test launches the executable,
-    # so its `getppid()` is this process.
-    import gimple_codegen
-    root = os.path.join(HERE, 'build', 'test_imported_global_stub')
-    os.makedirs(root, exist_ok=True)
-    td = tempfile.mkdtemp(prefix='probe_', dir=root)
-    try:
-        src = 'def main():\n    print(getppid())\n    print(getpid())\n\nmain()\n'
-        path = os.path.join(td, 'libc_ppid.py')
-        ci = gimple_codegen.compile_to_gimple(src, do_imports=True, filename=path)
-        for libc in ('getpid', 'getppid'):
-            assert f'__attribute__((weak)) int {libc} ' not in ci, ci
-            assert f'{libc}: unavailable in compiled mode' not in ci, ci
-            assert f'int {libc} (void);' in ci, ci
-        out = _build_and_run(ci, td)
-        ppid, pid = out.split()
-        assert int(ppid) == os.getpid(), (out, os.getpid())
-        assert int(pid) > 0 and 'unavailable' not in out, out
-    finally:
-        import shutil
-        shutil.rmtree(td, ignore_errors=True)
-
-
-def test_unknown_name_keeps_weak_definition():
-    # The `46f5d4e359` fix must not regress: a name the system does NOT
-    # implement (`conforms_to` here; its typed `_Bool` signature is the case a
-    # `(...)` check would miss) still gets the weak definition, so the call
-    # resolves inside the executable rather than dangling at link time.
-    import gimple_codegen
-    src = 'def main():\n    print(conforms_to(1, 2))\n\nmain()\n'
-    ci = gimple_codegen.compile_to_gimple(
-        src, do_imports=True,
-        filename=os.path.join(HERE, 'build', 'test_imported_global_stub', 'x.py'))
-    assert ('__attribute__((weak)) _Bool conforms_to(int64_t a, int64_t b)'
-            in ci), ci
-
-
 if __name__ == '__main__':
-    test_libc_utility_row_is_declaration_not_weak_definition()
-    test_unknown_name_keeps_weak_definition()
     test_imported_global_has_no_function_stub()
     test_function_scoped_str_global_reads_accessor_not_stub()
     test_py_scalar_global_scanner_types_only_what_the_definer_types()

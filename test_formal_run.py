@@ -3335,9 +3335,12 @@ CASES = [
      "    return 0\n", 0, "[N=]"),
     # `print(t)` renders through the runtime repr walk
     # (`mojo_template_repr`, the helper the compiled path prints a
-    # Template with): the spelling below is CPython's, and what the
-    # interpreter and the compiled binary print for the same source
-    # (`test_tstring_gimple.py`). The value is 10 because the harness calls `main(10)`.
+    # Template with): the spelling below is this runtime's, trailing
+    # `self_documenting=False` included, byte-for-byte what the
+    # interpreter and the compiled binary both print for the same
+    # source (`test_tstring_gimple.py` pins that agreement; CPython's
+    # repr omits the trailing field, the runtime's documented
+    # divergence). The value is 10 because the harness calls `main(10)`.
     # All five rows ride `both_arch_names`.
     ("tstring_print_template_builds_and_evaluates",
      "def main(n):\n"
@@ -3345,15 +3348,15 @@ CASES = [
      "    print(t)\n"
      "    return 0\n", 0,
      "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
-     "None, ''),))"),
+     "None, '', self_documenting=False),))"),
     ("tstring_print_template_char_and_spec_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"a={n!r} b={n:04d}\"\n"
      "    print(t)\n"
      "    return 0\n", 0,
      "Template(strings=('a=', ' b=', ''), interpolations=(Interpolation(10, "
-     "'n', 'r', ''), Interpolation(10, 'n', None, "
-     "'04d')))"),
+     "'n', 'r', '', self_documenting=False), Interpolation(10, 'n', None, "
+     "'04d', self_documenting=False)))"),
     ("tstring_print_template_no_field_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"hello\"\n"
@@ -3365,7 +3368,7 @@ CASES = [
      "    print(t\"n={n}\")\n"
      "    return 0\n", 0,
      "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
-     "None, ''),))"),
+     "None, '', self_documenting=False),))"),
     # Mixed operands: the Template operand composes in the operand list
     # (its spill, its position) the way a float operand does — a repr
     # computed by a call in the argument machinery, between a text
@@ -3376,7 +3379,7 @@ CASES = [
      "    print(\"x\", t, \"y\", sep=\"|\", end=\"!\\n\")\n"
      "    return 0\n", 0,
      "x|Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, ''),))|y!"),
+     "'n', None, '', self_documenting=False),))|y!"),
     # `str(t)` / `repr(t)` / `String(t)`: CPython answers all three with
     # the repr text (`str(t) == repr(t)`), and the interpreter's `String`
     # too, so all three lower through `mojo_template_repr` — the
@@ -3393,34 +3396,34 @@ CASES = [
      "    printf(\"[%s]\", str(t))\n"
      "    return 0\n", 0,
      "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, ''),))]"),
+     "'n', None, '', self_documenting=False),))]"),
     ("tstring_repr_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"[%s]\", repr(t))\n"
      "    return 0\n", 0,
      "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, ''),))]"),
+     "'n', None, '', self_documenting=False),))]"),
     ("tstring_string_ctor_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"[%s]\", String(t))\n"
      "    return 0\n", 0,
      "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, ''),))]"),
+     "'n', None, '', self_documenting=False),))]"),
     ("tstring_print_str_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    print(str(t))\n"
      "    return 0\n", 0,
      "Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, ''),))"),
+     "'n', None, '', self_documenting=False),))"),
     ("tstring_str_bound_is_text_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    s = str(t)\n"
      "    printf(\"%d\", len(s))\n"
-     "    return 0\n", 0, "80"),
+     "    return 0\n", 0, "104"),
     ("tstring_str_equals_repr_builds_and_evaluates",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
@@ -16959,11 +16962,11 @@ def build_formal(src, out, backend=None, tmpdir=None, env=None):
 #: truncated the same), and every needle the rows carried was early in the
 #: text, so the model's own sentence is what pins the ending.
 _APPEND_OVERFLOW_TEXT = __import__(
-    "formal.model", fromlist=["model"]).list_append_overflow_message("xs", 256)
+    "formal.model", fromlist=["model"]).list_append_overflow_message("xs", 1)
 
 STDERR_CASES = [
     # `xs.append` in a loop, past the capacity the append-site scan reserved.
-    # One site, two thousand executions, room for 256 — which is the whole
+    # One site, three executions, and the capacity is ONE — which is the whole
     # bargain `formal/model.py`'s `BUILTIN_VALUE_METHODS` entry for `append`
     # states, so the case is not a pathological program but the shape every
     # loop that accumulates a list has.
@@ -17019,7 +17022,7 @@ STDERR_CASES = [
      "def main(n):\n"
      "    xs = []\n"
      "    var i = 0\n"
-     "    while i < 300:\n"
+     "    while i < 3:\n"
      "        xs.append(7)\n"
      "        i = i + 1\n"
      "    printf(\"n=%d\", len(xs))\n"
@@ -17043,12 +17046,12 @@ STDERR_CASES = [
      "def main(n):\n"
      "    d = {\"a\": 1}\n"
      "    var i = 0\n"
-     "    while i < 300:\n"
+     "    while i < 3:\n"
      "        d[i] = i\n"
      "        i = i + 1\n"
      "    printf(\"n=%d\", len(d))\n"
      "    return 0\n",
-     1, ["dict store into 'd' overflowed", "its capacity is 257 pairs",
+     1, ["dict store into 'd' overflowed", "its capacity is 2 pairs",
          "SITE"]),
     # The OTHER half of the two sentences, and it is a different problem with a
     # different repair: this blob's pairs were written by ANOTHER function, so

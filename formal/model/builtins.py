@@ -2500,7 +2500,7 @@ COMPILER_RT_PREFIX = "KGEN_CompilerRT_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1264 entry
+# a list that rots, and the shape answers the same question for all 1261 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2682,7 +2682,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1264 entry points for that reason looks
+    scalar — and a rule that refuses all 1261 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -4152,12 +4152,9 @@ class GuardedPrintOperand:
     others are not. The emitters evaluate `expr` once; one of the `stops` words
     ends the program with `message` instead of printing a guess. With
     `none_text` the word 0 can only be None, because the other values are
-    addresses, and the operand becomes the text `None`. With `always_none` a
-    call is made for what it does, and the operand is that text."""
+    addresses, and the operand becomes the text `None`."""
 
-    def __init__(self, expr, stops=(), message="", none_text=False,
-                 always_none=False):
-        self.always_none = always_none
+    def __init__(self, expr, stops=(), message="", none_text=False):
         self.expr = expr
         self.stops = tuple(stops)
         self.message = message
@@ -4185,8 +4182,14 @@ class TemplatePrintOperand:
     helper's job on the compiled path too, and both sides of this
     backend pair call the same symbol for the same bytes.
 
-    The spelling is CPython's, from the one helper the compiled path
-    calls too.
+    The spelling is this runtime's, deliberately: it keeps the
+    trailing `self_documenting=False` CPython's `repr` omits, so
+    compiled output and `fire.py run` agree byte-for-byte
+    (`test_tstring_gimple.py` pins exactly that). A formal image links
+    `fire_runtime`, so its `print(t)` writing the runtime's spelling
+    is the image agreeing with the program the compiled path built
+    from the same source — the divergence from CPython is the
+    runtime's documented one, not a new one invented here.
     """
 
     def __init__(self, expr):
@@ -5097,12 +5100,7 @@ def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
             raise refuse(f"CPython rejects it ({e})") from None
 
     kind = kind_of(value) if kind_of else None
-    shown = shown_as(value)
-    if shown == SHOWN_CHARACTER or shown == SHOWN_TEXT and kind in (
-            None, INT_KIND):
-        kind = STR_KIND
-    boolean = shown == SHOWN_BOOL or bool(
-        is_bool and (bool_valued_shape(value) or is_bool(value)))
+    boolean = bool(is_bool and (bool_valued_shape(value) or is_bool(value)))
     if is_none and is_none(value):
         raise refuse("the value is None, which takes no format spec")
     text = string_operand_is_string(kind) and not boolean
@@ -5137,10 +5135,6 @@ def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
             raise refuse("printf counts bytes and CPython counts characters, "
                          "and this program holds text where the two differ")
         flags = "" if g["align"] == ">" or not width else "-"
-        if shown == SHOWN_CHARACTER:
-            if prec:
-                raise refuse("printf has no precision for one character")
-            return ("value", f"%{flags}{width}c", value)
         return ("value", f"%{flags}{width}{prec}s", value)
 
     flags = ("-" if g["align"] == "<" else "") + sign + ("0" if g["zero"] else "")
@@ -5236,18 +5230,8 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         # value with a decided TEXT — refusing it now would refuse something
         # this path can render exactly.
         const = print_constant_text(a)
-        shown = shown_as(a)
-        # What the inference followed to this very place comes before what the
-        # function's source says of the name everywhere.
-        settled = shown is not None and isinstance(a, F.IdentExpr)
-        if const is None and (shown == SHOWN_NONE or not settled
-                              and is_none is not None and is_none(a)):
+        if const is None and is_none is not None and is_none(a):
             const = NONE_TEXT
-        if const == NONE_TEXT and isinstance(a, F.CallExpr):
-            parts.append(("value", "%s", GuardedPrintOperand(
-                a, always_none=True)))
-            n_values += 1
-            continue
         if const is not None:
             parts.append(("text", print_literal_text(const)))
             continue
@@ -5267,19 +5251,8 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         # the same True. The hook is asked for EVERY other operand rather than
         # for names only, because a CALL and a FIELD READ are both bools this
         # build can decide and both are decided in the emitter's tables.
-        if is_bool is not None and (bool_valued_shape(a) or shown == SHOWN_BOOL
-                                    or not settled and is_bool(a)):
+        if is_bool is not None and (bool_valued_shape(a) or is_bool(a)):
             parts.append(("value", "%s", bool_print_operand(a)))
-            n_values += 1
-            continue
-        if shown == SHOWN_BOOL_OR_NONE:
-            # True is the one of the three that has a word of its own.
-            parts.append(("value", "%s", bool_print_operand(
-                GuardedPrintOperand(a, (0,), (
-                    f"print({spelled(a)}): the value is None or False, and "
-                    f"this formal image holds both as the same word. CPython "
-                    f"prints them differently, so it stops here. Test it with "
-                    f"`is None` first.\n")))))
             n_values += 1
             continue
         # A `bytes`, which is `STR_KIND` and would print its bare text through
@@ -5296,20 +5269,8 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
             parts.append(("text", print_literal_text(
                 "b" + bytes_repr_body(lit.value))))
             continue
-        if shown == SHOWN_CHARACTER:
-            parts.append(("value", "%c", a))
-            n_values += 1
-            continue
         kind = kind_of(a) if kind_of else None
-        if shown in (SHOWN_TEXT, SHOWN_TEXT_OR_NONE) and kind in (
-                None, INT_KIND):
-            kind = STR_KIND
-        if shown == SHOWN_NUMBER and kind in (None, STR_KIND):
-            kind = INT_KIND
-        if shown == SHOWN_TEXT_OR_NONE and string_operand_is_string(kind):
-            a = GuardedPrintOperand(a, none_text=True)
-        else:
-            a = _guarded_print_operand(a, kind, is_bool, maybe_none)
+        a = _guarded_print_operand(a, kind, is_bool, maybe_none)
         if kind == TEMPLATE_KIND:
             # Asked before the string arm and it is not a string: a
             # Template's word is its struct pointer, so neither the

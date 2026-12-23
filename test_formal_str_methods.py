@@ -551,12 +551,12 @@ REFUSAL_SUBSTRINGS = {
     # is the subject of the sentence rather than the whole of it.
     "capitalize": "same buffer as upper()", "casefold": "same buffer as upper()",
     "center": "runtime buffer exists", "expandtabs": "RESULT",
-    "index": "find", "ljust": "runtime buffer exists",
+    "index": "find", "join": "string blob", "ljust": "runtime buffer exists",
     "partition": "SEQUENCE", "removeprefix": "different pointer",
     "removesuffix": "different pointer", "replace": "two-pass walk",
     "rfind": "backwards", "rindex": "find", "rjust": "runtime buffer exists",
     "rpartition": "SEQUENCE", "rsplit": "SEQUENCE",
-    "splitlines": "SEQUENCE",
+    "split": "SEQUENCE", "splitlines": "SEQUENCE",
     "swapcase": "same buffer as upper()", "title": "same buffer as upper()",
     "zfill": "runtime buffer exists",
     # `maketrans` is a CLASS method and not a method on an instance, so there
@@ -619,6 +619,7 @@ REFUSAL_CALLS = {
     "isspace": '" ".isspace()',
     "istitle": '"Ab Cd".istitle()',
     "isupper": '"AB".isupper()',
+    "join": '"-".join(["a", "b"])',
     "ljust": '"ab".ljust(8, "-")',
     "lower": '"aBc".lower()',
     "maketrans": 'str.maketrans("a", "b")',
@@ -632,6 +633,7 @@ REFUSAL_CALLS = {
     "rpartition": '"a,b".rpartition(",")',
     "rsplit": '"a,b,c".rsplit(",", 1)',
     "rstrip": '"  hi  ".rstrip()',
+    "split": '"a,b,c".split(",")',
     "splitlines": '"a\\nb".splitlines()',
     "strip": '"  hi  ".strip()',
     "swapcase": '"aBc".swapcase()',
@@ -739,17 +741,11 @@ def guard_rows():
             for name, stmt, needle in GUARD_CASES]
 
 
-#: Lowered in Python source as a loop (`formal/spelled_out.py`), with rows in
-#: `test_formal_python_containers.py`.
-WRITTEN_OUT = {"join", "split"}
-
-
 def refusal_rows():
     """One row per `str` method this path neither lowers nor folds."""
     cases = []
     for name in str_method_names():
-        if name in ARGUMENT_METHODS or name in M.STRING_FOLDED_METHODS \
-                or name in WRITTEN_OUT:
+        if name in ARGUMENT_METHODS or name in M.STRING_FOLDED_METHODS:
             continue
         cases.append(Case("refusal_%s" % name,
                           REFUSAL_CALLS.get(name, '"abc".%s()' % name),
@@ -928,7 +924,7 @@ def coverage_checks():
           "every folded method has an argument corpus",
           "%s has no entry in FOLD_ARGS, so its rows would all be the "
           "no-argument form" % (sorted(folded - set(FOLD_ARGS)),))
-    answered = lowered | folded | WRITTEN_OUT
+    answered = lowered | folded
     missing = sorted(n for n in str_method_names()
                      if n not in answered and n not in REFUSAL_SUBSTRINGS)
     check(not missing,

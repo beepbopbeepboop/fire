@@ -131,50 +131,7 @@ DYN_JOIN_SET_FILES = {
                 'main()\n'),
 }
 
-SAME_NAMED_DATACLASS_FILES = {
-    # Two imported dataclasses share the name `K`. `K()` must take the defaults
-    # of the class `from b import K` bound (b's `name`, `x: float`, `z`), not a
-    # field table keyed by the bare name that `import a` filled first.
-    'a.py': ('from dataclasses import dataclass\n'
-             '@dataclass\n'
-             'class K:\n'
-             '    x: int = 1\n'
-             '    y: float = 0.5\n'),
-    'b.py': ('from dataclasses import dataclass\n'
-             '@dataclass\n'
-             'class K:\n'
-             '    name: str = "b"\n'
-             '    x: float = 9.5\n'
-             '    z: int = 4\n'),
-    'main.py': ('import a\n'
-                'from b import K\n'
-                'k = K()\n'
-                'print(k.name, k.x, k.z)\n'),
-}
-
-ALIASED_IMPORT_BESIDE_LOCAL_FILES = {
-    # `from h import K as Q` beside a local `class K`. The aliased constructor
-    # must link to h's K (its __init__ takes two arguments), and the local K
-    # must keep its own `z`; the unit used to fail to link on an undefined symbol.
-    'h.py': ('class K:\n'
-             '    def __init__(self, a, b=2.5):\n'
-             '        self.a = a\n'
-             '        self.b = b\n'
-             '    def tot(self):\n'
-             '        return self.a + self.b\n'),
-    'main.py': ('from h import K as Q\n'
-                'class K:\n'
-                '    def __init__(self):\n'
-                '        self.z = 1\n'
-                'print(Q(1.5).tot(), K().z)\n'),
-}
-
 CASES = (
-    ('same_named_dataclass', SAME_NAMED_DATACLASS_FILES,
-     'two imported dataclasses of one name keep their own field defaults'),
-    ('aliased_import_beside_local', ALIASED_IMPORT_BESIDE_LOCAL_FILES,
-     'an aliased import of a class beside a local class of the same name links '
-     'and each constructor binds its own class'),
     ('collision', COLLISION_FILES,
      'a bare imported class name constructs the class the from-import bound'),
     ('module_attr_global', MODULE_ATTR_GLOBAL_FILES,

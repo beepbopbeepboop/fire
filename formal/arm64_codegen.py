@@ -2273,14 +2273,8 @@ dylib_exports: list = None, globals_base: int = None,
         # fall-through epilogue so a body that falls off its end still reaches
         # its own return.
         if self._lb_flags:
-            falls = None if _always_returns(f.body) \
-                else self._lb_unbound_label + "_not"
-            if falls:
-                self._emit_b_to(falls)
             self.asm.label(self._lb_unbound_label)
             self._emit_exit(1)
-            if falls:
-                self.asm.label(falls)
 
         if not _always_returns(f.body):
             if self._recv_ref_receiver is not None:
@@ -5851,14 +5845,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         if self._returns_none is None:
             self._returns_none = M.function_returns_none_resolver(
                 self._functions)
-        return self._returns_none(name) or self._imported_answers(name)[1]
-
-    def _imported_answers(self, name) -> tuple:
-        """`model.imported_callee_answers` of a function of another unit."""
-        if name in self._functions:
-            return False, False, False
-        return M.imported_callee_answers(self._callee_decl(name),
-                                         BOOL_TYPE_NAMES)
+        return self._returns_none(name)
 
     def _callee_returned_parameter(self, name):
         """The positional index of a parameter `name` hands straight back.
@@ -5979,9 +5966,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         than recurse.
         """
         fn = self._functions.get(name)
-        if fn is None:
-            return self._imported_answers(name)[0] or None
-        if name in stack or len(stack) >= 3:
+        if fn is None or name in stack or len(stack) >= 3:
             return None
         ann = getattr(fn, "return_type", None)
         if ann:
@@ -6052,14 +6037,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                 prev = by_node.get(id(literal))
                 by_node[id(literal)] = want if prev is None else min(prev, want)
             by_name[name] = (base, count)
-        for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            room = M.dict_room(node)
-            if room and isinstance(node, F.ListExpr):
-                by_node[id(node)] = max(room, by_node.get(id(node), 0))
-            elif room and isinstance(node, F.IdentExpr) \
-                    and node.name in by_name:
-                base, count = by_name[node.name]
-                by_name[node.name] = base, max(count, room - base)
         return by_node, by_name
 
     def _note_global_kinds(self, fn) -> None:
@@ -6335,7 +6312,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         -8070450326089498624, where 65 is the answer. See
         “`s[i]` on a `String`-annotated PARAMETER reads the blob's count field”.
         """
-        if isinstance(obj, F.StringLiteral) or M.key_is_text(obj):
+        if isinstance(obj, F.StringLiteral):
             return True
         return M.string_operand_is_string(self._expr_str_kind(obj))
 
@@ -6973,7 +6950,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             # walk depth is read here while emitting.  Only reached when the
             # emitter is inside a `for … in <blob>` walk, so a program that
             # does not do this pays one branch on an arm it never takes.
-            if self._for_list_depth > 0 and not M.is_apart(e):
+            if self._for_list_depth > 0:
                 self._emit_stop_diagnostic(M.dict_walk_mutation_message(
                     "`d[k] = v`",
                     "INSERTS a pair that was not there"))
@@ -7875,8 +7852,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
-        if M.key_is_text(expr):
-            return M.STR_KIND
         if isinstance(expr, F.CallExpr) \
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
@@ -7989,13 +7964,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             backend="arm64")
 
     def _print_operand_may_be_none(self, e) -> bool:
-        """Whether `e` calls a function that may return None, where the print
-        can tell: another unit's only if it answers text otherwise."""
-        name = (M._flat_callee(e) or "") if isinstance(e, F.CallExpr) else ""
-        fn = self._functions.get(name)
-        if fn is None:
-            return bool(name) and self._imported_answers(name)[2]
-        return M.function_may_return_none(fn)
+        """Whether `e` calls a function of this module that may return None."""
+        fn = (self._functions.get(M._flat_callee(e) or "")
+              if isinstance(e, F.CallExpr) else None)
+        return fn is not None and M.function_may_return_none(fn)
 
     def _print_operand_is_bool(self, e) -> bool:
         """Whether `print` must render `e` as `True`/`False`.
@@ -8851,9 +8823,6 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in X0, or a stop."""
         self._emit_expr(guarded.expr)
-        if guarded.always_none:
-            self._emit_expr(F.StringLiteral(M.NONE_TEXT))
-            return
         for word in ((0,) if guarded.none_text else guarded.stops):
             self._if_counter += 1
             fine = f"{self.func_name}_gp{self._if_counter}"
@@ -9016,8 +8985,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             return True
         if isinstance(obj, F.IdentExpr):
             return obj.name in self._var_regs or obj.name in self._var_spills
-        if M.key_is_text(obj):
-            return True
         if self._template_field_kind(obj) is not None:
             # A Template field read (`t.strings[0]`,
             # `t.interpolations[0].conversion`) is a `char *` VALUE the
@@ -11344,7 +11311,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         # List/set concat under container context (for-iterable, membership
         # RHS) or when either side is a container literal / producer.
-        if op in ("+", "|") and not M.is_scalar(e) and (
+        if op in ("+", "|") and (
                 self._container_ctx > 0
                 or self._is_container_expr(e.left)
                 or self._is_container_expr(e.right)):
@@ -14913,7 +14880,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 elif len(it.args) >= 2:
                     a0, a1 = _lit(it.args[0]), _lit(it.args[1])
                     if a0 is not None and a1 is not None:
-                        m = abs(a1 - a0)          # a step may count down
+                        m = max(0, a1 - a0)
                     else:
                         m = 64
                 else:
@@ -17108,8 +17075,6 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _is_container_expr(self, e) -> bool:
         """True when `e` is known to lower to a list/set/tuple blob."""
-        if M.is_noted_container(e):
-            return True
         if isinstance(e, (F.ListExpr, F.TupleExpr, F.SetExpr,
                           F.Comprehension, F.SliceExpr)):
             return True
@@ -17970,15 +17935,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit_adrp_add(reg, label)
 
     def _emit_range_list(self, rargs: list) -> None:
-        """`_emit_range_blob` out of the container context: the `+` in
-        `[i for i in range(n + 1)]` adds two numbers."""
-        saved, self._container_ctx = self._container_ctx, 0
-        try:
-            self._emit_range_blob(rargs)
-        finally:
-            self._container_ctx = saved
-
-    def _emit_range_blob(self, rargs: list) -> None:
         """Materialize range(...) as a list blob [count][i0…] in X0.
 
         Static when start/stop/step are all int literals; otherwise a
@@ -18187,7 +18143,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 walk = M.del_during_walk_refusal(
                     M.spelled(target.obj),
                     self._is_dict_subscript(target.obj),
-                    0 if M.is_apart(target) else self._for_list_depth)
+                    self._for_list_depth)
                 if walk is not None:
                     raise CodegenError(walk)
             why = M.del_refusal(

@@ -43,13 +43,6 @@ construction simulated by constructing its reversed iterator
 directly); compiled stdout must equal both the pinned text and the
 twin's.
 
-Gate history: the registry job `linked-list-bracketed-iter` went red at
-288caa85c6 together with nine other link-mode linked-list jobs, because
-46f5d4e359's stdlib dylib unit list named CUDA/ncurses/zlib runtime units,
-so every link-mode binary died at a missing cuda.h; 304d2788b/6a7703f4a
-fixed that. The job was disabled while red and is re-enabled now: this
-test passes on the current tree (exit 0, peak 1.1 GB under memslot --gb 8).
-
 FAILS before the fix (link: undefined `___get_litref_as_mvalue`) and
 passes after it. Run: `python3 test_linked_list_bracketed_iter.py`
 """

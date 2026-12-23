@@ -242,16 +242,6 @@ BRANCH = """def either(c, v):
 """
 # (name, functions beside the program, the program)
 CHOSEN = [
-    ("bound_through_global", "G = None\n\n\ndef put(c, n):\n    global G\n"
-     "    if c:\n        G = Q(n)\n    else:\n        G = R(n)\n"
-     "    return 0\n\n\ndef asked():\n    if G:\n        return 1\n"
-     "    return 0\n\n\n",
-     "print(asked())\nfor c, n in ((1, 3), (1, 0), (0, 9), (0, 1)):\n"
-     "    put(c, n)\n    print(asked(), 1 if G else 0)\n"),
-    ("bound_by_unpacking", "def turned(c):\n    x, y = Q(0), R(9)\n"
-     "    if c > 0:\n        x, y = y, x\n    if x:\n        return x + 2\n"
-     "    return 1 if y else 0\n\n\n",
-     "print(turned(1), turned(0))\n"),
     ("given_to_a_function", PICK,
      "print(pick(R(9), 7), pick(R(1), 7), pick(Q(3), 7), pick(Q(0), 7))\n"
      "print(pick(4, 7), pick(0, 7), plain(T(0)), pick(d=7, x=R(1)))\n"
@@ -493,14 +483,8 @@ def build(arch, folder, name, first=False):
     return out, r
 
 
-def runs_first(arch, folder, name, want):
-    """`runs`, of the build that reads the kinds from the source: a program with
-    imports, one with proofs and a `.mojo` file have no other."""
-    return runs(arch, folder, name, want, first=True)
-
-
-def runs(arch, folder, name, want, first=False):
-    out, r = build(arch, folder, name, first)
+def runs(arch, folder, name, want):
+    out, r = build(arch, folder, name)
     if r.returncode:
         return "did not build: " + (r.stderr or r.stdout).strip()[-400:]
     ran = run_captured([out])

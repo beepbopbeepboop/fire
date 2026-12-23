@@ -873,7 +873,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                 _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
                 gen._closure_call_stmts = [_stmts]
                 _gc.gimple_gen_coro.register_abi_externs(gen)
-                _gc.gimple_gen_coro.register_async_shims(gen)
                 if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
                     _gc.gimple_gen_coro.register(gen, _coro_meta)
                     _gc.grsl.publish_a3_generators(gen, _coro_meta)
@@ -3159,7 +3158,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1143
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1140
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

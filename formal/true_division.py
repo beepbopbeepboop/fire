@@ -53,12 +53,7 @@ INTRODUCED = NW.NAMES | {"Float64"}
 EITHER = "_fire_num_of_either"
 
 INT, FLOAT, STR, NONE, TOP = "int", "float", "str", "none", "top"
-#: Told from an integer only by a `_Unit` made with `every`: its word is one.
-BOOL = "bool"
-#: One character of a string, whose word is the byte it is.
-CHARACTER = "character"
-_I, _FL, _S, _N, _T, _B, _C = (frozenset({a}) for a in (
-    INT, FLOAT, STR, NONE, TOP, BOOL, CHARACTER))
+_I, _FL, _S, _N, _T = (frozenset({a}) for a in (INT, FLOAT, STR, NONE, TOP))
 _EMPTY = frozenset()
 
 _INT_ANN = frozenset(
@@ -66,9 +61,6 @@ _INT_ANN = frozenset(
     if signed is not None and n not in ("Float64", "Float32")
 ) | {"int", "Int", "bool", "Bool"}
 _ARITH = ("+", "-", "*", "/")
-_BYTES_NAMES = frozenset({"bytes", "bytearray", "memoryview", "encode",
-                          "read", "readline", "recv", "to_bytes"})
-_BOOL_ANN = frozenset({"bool", "Bool"})
 _COMPARE = ("==", "!=", "<", "<=", ">", ">=", "is", "is not", "in", "not in")
 #: The comparison that says the same with its operands exchanged.
 _MIRROR = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
@@ -82,9 +74,6 @@ _DUNDER = {"+": "add", "-": "sub", "*": "mul", "/": "truediv",
 _INT_BUILTINS = frozenset({"int", "len", "ord", "hash", "id", "bool",
                            "isinstance", "issubclass", "callable", "any",
                            "all", "hasattr"})
-#: …and those of them that answer a bool.
-_BOOL_BUILTINS = frozenset({"bool", "isinstance", "issubclass", "callable",
-                            "any", "all", "hasattr"})
 _STR_BUILTINS = frozenset({"str", "repr", "chr", "hex", "bin", "oct", "input",
                            "ascii", "format", "String", M.FORMAT_FIELD_CALL})
 _BOXES = frozenset({"list", "tuple", "set", "frozenset", "sorted", "reversed",
@@ -96,7 +85,6 @@ _STR_TO_INT = frozenset({"find", "rfind", "index", "rindex", "count",
                          "startswith", "endswith", "isdigit", "isalpha",
                          "isalnum", "isspace", "isupper", "islower",
                          "isidentifier", "isnumeric", "isdecimal"})
-_STR_TO_NUMBER = frozenset({"find", "rfind", "index", "rindex", "count"})
 _STR_TO_BOX = frozenset({"split", "rsplit", "splitlines", "partition",
                          "rpartition"})
 _SCOPES = (F.FunctionDef, F.LambdaExpr, F.Comprehension)
@@ -148,11 +136,6 @@ def _words(types) -> str:
     if TOP in types:
         out.append("something the source does not state")
     return " and ".join(out) or "nothing this unit ever stores"
-
-
-#: What `spelled_out`, `text_values` and `list_methods` add to a unit, for its
-#: own calls.
-_CALLED_HERE = ("_fire_found_", "_fire_list_", "_fire_say_")
 
 
 def is_helper(name) -> bool:
@@ -213,24 +196,6 @@ class _Watched(dict):
         return super().__getitem__(key)
 
 
-def _has_bytes(*parts) -> bool:
-    """Whether any of this code names or writes a `bytes`."""
-    for part in parts:
-        for n in _everything(list(part)):
-            if isinstance(n, F.StringLiteral) and n.is_bytes:
-                return True
-            named = getattr(n, "member", None) if isinstance(
-                n, F.MemberExpr) else getattr(n, "name", None) if isinstance(
-                n, F.IdentExpr) else None
-            if named in _BYTES_NAMES:
-                return True
-            if isinstance(n, F.FunctionDef) and any(
-                    "bytes" in str(t) or "bytearray" in str(t)
-                    for t in [n.return_type, *(p[1] for p in n.params)]):
-                return True
-    return False
-
-
 class _Unit:
     """The inference. A type is a set of atoms: the scalars above,
     `("box", id)`, `("obj", class)`, `("cls", class)` and `("fn", id)`.
@@ -240,15 +205,9 @@ class _Unit:
                  foreign_structs=(), probe=False, python=True, every=False):
         self.stmts, self.library = stmts, library
         #: Ask another unit about each container, and not only those with a
-        #: float in them, and tell a bool and a character of a string from the
-        #: integers their words are. Where the unit has `bytes` too, a string
-        #: may be one, whose elements are integers.
+        #: float in them, and say that a character of a string is an integer,
+        #: which its word is (`formal/key_text.py`).
         self.every = every
-        self.truth = _B if every else _I
-        self.character = _S if not every else _I if _has_bytes(
-            stmts, (imported or {}).values(), *(
-                held.values() for held in (module_functions or {}).values())) \
-            else _C
         #: False for a `.mojo` unit, whose own `/` divides integers as integers.
         self.python = python
         #: Each opened parameter also carries an atom of its own, so that what
@@ -458,8 +417,6 @@ class _Unit:
 
     def _open(self, fid, fn):
         """Callers this unit cannot see: the annotation is what there is."""
-        if str(getattr(fn, "name", "")).startswith(_CALLED_HERE):
-            return
         self.called.add(fid)
         self.opened.add(fid)
         method = self.scopes[fid].owner is not None and isinstance(
@@ -468,7 +425,7 @@ class _Unit:
             if method and i == 0 or MV.is_accessor(getattr(fn, "name", None)):
                 continue                       # `_define` says what a setter is given
             known = self._annotation(ann)
-            if known & (_I | _B | _N) or not known:
+            if known & (_I | _N) or not known:
                 known |= _T                 # nothing holds a caller to `: int`
                 if self.probe:
                     known |= {("par", fid, name)}
@@ -525,13 +482,11 @@ class _Unit:
         out = _EMPTY
         for a in types:
             if a == STR:
-                out |= self.character
+                out |= _I if self.every else _S
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 self._whole(a[1])
-                # A dict whose keys are not known yet has nothing to say: its
-                # values are not what is walked, and a kind only ever gains.
-                out |= box.key if a[1][1] == "dict" else box.key or box.elem
+                out |= box.key or box.elem
             elif isinstance(a, tuple) and a[0] == "par":
                 out |= _T | {a}
             elif a != NONE:
@@ -566,7 +521,7 @@ class _Unit:
             parts = [self._annotation(p) for p in text.split("|")]
             return frozenset().union(*parts) if all(parts) else _EMPTY
         if text in _INT_ANN:
-            return self.truth if text in _BOOL_ANN else _I
+            return _I
         if text == "Float64":
             return _FL
         if text == "float":
@@ -684,9 +639,7 @@ class _Unit:
                     self._join((fid, "v"), self.boxes[a[1]].elem)
                     self._join((fid, "k"), self.boxes[a[1]].key)
         for name, value in (fn.param_defaults or {}).items():
-            if _is_node(value) and not (
-                    self.python and fid in self.opened
-                    and is_number_literal(value)):  # `spell_defaults`
+            if _is_node(value):
                 self._join((fid, name.lstrip("*")),
                            self.eval(value, scope.parent))
         params = self._params(fn)
@@ -938,10 +891,8 @@ class _Unit:
     def _eval(self, node, scope):
         if node is None:
             return _EMPTY
-        if isinstance(node, F.IntLiteral):
+        if isinstance(node, (F.IntLiteral, F.BoolLiteral)):
             return _I
-        if isinstance(node, F.BoolLiteral):
-            return self.truth
         if isinstance(node, F.FloatLiteral):
             return _FL
         if isinstance(node, F.StringLiteral):
@@ -959,14 +910,15 @@ class _Unit:
         if isinstance(node, F.UnaryOp):
             inner = self.eval(node.operand, scope)
             if node.op == "not":
-                return self.truth
+                return _I
             if node.op in ("-", "+", "~"):
-                return self._number(inner - _N)
+                return frozenset(a if a in (INT, FLOAT) else TOP
+                                 for a in inner if a != NONE)
             return inner if node.op == "^" else _T
         if isinstance(node, F.CompareChain):
             for o in node.operands:
                 self.eval(o, scope)
-            return self.truth
+            return _I
         if isinstance(node, F.TernaryExpr):
             self.eval(node.condition, scope)
             return self.eval(node.then_val, scope) \
@@ -1021,12 +973,6 @@ class _Unit:
             return self._call(node, scope)
         self._children(node, scope)
         return _T
-
-    @staticmethod
-    def _number(types):
-        """What arithmetic on one value of `types` makes of it."""
-        return frozenset(INT if a == BOOL else a if a in (INT, FLOAT) else TOP
-                         for a in types)
 
     def _copy(self, node, types):
         out = frozenset(a for a in types if a in (STR, TOP))
@@ -1115,8 +1061,8 @@ class _Unit:
         at = node.index.value if isinstance(node.index, F.IntLiteral) else None
         for a in held:
             if a == STR:
-                out |= _S if isinstance(node.index, F.SliceExpr) \
-                    else self.character
+                out |= _I if self.every and not isinstance(
+                    node.index, F.SliceExpr) else _S
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 if isinstance(node.index, F.SliceExpr):
@@ -1177,8 +1123,8 @@ class _Unit:
     def _binary(self, op, left, right, node):
         self.at = id(node)
         if op in _COMPARE:
-            own = self._dunder(op, left, right, reflected=False)
-            return own if self.every and own is not None else self.truth
+            self._dunder(op, left, right, reflected=False)
+            return _I
         left, right = left - _N, right - _N
         if not left or not right:
             return _EMPTY
@@ -1186,7 +1132,7 @@ class _Unit:
                          if isinstance(a, tuple) and a[0] == "par")
         out = _EMPTY
         if op == "/" and not self.python and FLOAT not in left | right:
-            return _I if left | right <= _I | _B else _T
+            return _I if left | right == _I else _T
         if op == "/":
             # A word nothing states the kind of is an integer on this path.
             left, right = ((side - _T | _I if TOP in side else side)
@@ -1240,15 +1186,12 @@ class _Unit:
 
     @staticmethod
     def _pair(op, a, b):
-        number = (INT, FLOAT, BOOL)
-        if a == b == BOOL and op in ("&", "|", "^"):
-            return _B
+        number = (INT, FLOAT)
         if a in number and b in number:
             return _FL if FLOAT in (a, b) or op == "/" else _I
-        a, b = (STR if x == CHARACTER else x for x in (a, b))
         if a == STR and (op == "%" or op == "+" and b == STR
-                         or op == "*" and b in (INT, BOOL)) \
-                or a in (INT, BOOL) and b == STR and op == "*":
+                         or op == "*" and b == INT) \
+                or a == INT and b == STR and op == "*":
             return _S
         return _T
 
@@ -1361,29 +1304,14 @@ class _Unit:
     def _foreign(self, fn, args, kwargs, node):
         """The answer of another unit's function, from that unit's own source."""
         self.reached[id(node)] = fn
+        self._escape(args + [v for _k, v in kwargs])
         abi = _abi_of(fn)
-        values = args + [v for _k, v in kwargs]
-        if MV.is_accessor(getattr(fn, "name", None)) and abi.known(fn):
-            # What the variable holds there may be put in this container.
-            there = self.bring(abi.result(fn, self.every)[0],
-                               (abi.path, fn._home_name))
-            for a in (a for v in values for a in v if self._boxes_of(there)
-                      and isinstance(a, tuple) and a[0] == "box"):
-                for box in self._boxes_of(there):
-                    self._fill(a[1], box.elem, box.key)
-            values = [v for v in values if not self._boxes_of(v)
-                      or not self._boxes_of(there)]
-        self._escape(values)
         if not abi.known(fn):
             return self._stated(
                 self._annotation(getattr(fn, "return_type", None)) or _T)
         held, pars = abi.result(fn, self.every)
         types = self.bring(held, (abi.path, fn._home_name))
         names = [p[0].lstrip("*") for p in fn.params]
-        if self.every and TOP in held and pars:
-            given = self._handed_back(fn, dict(
-                [*zip(names[abi.is_method(fn):], args), *kwargs]))
-            types = types if given is None else given
         if any(("attr", n) in pars for n in self.either_fields) \
                 or any(FLOAT in v or self.holds_floats(v) for n, v in
                [*zip(names[abi.is_method(fn):], args), *kwargs] if n in pars):
@@ -1391,38 +1319,6 @@ class _Unit:
             self.either.add(id(node))
             types |= _FL
         return self._stated(types)
-
-    def _handed_back(self, fn, given):
-        """What `fn` answers when all it returns are parameters as they came in
-        and literals, for the arguments `given`; None when it is not so."""
-        nodes = list(M.iter_nodes(fn.body))
-        bound = set()
-        for n in nodes:
-            bound.update(self._target_names(getattr(n, "target", None)))
-        out, todo = _EMPTY, [n.value for n in nodes
-                             if isinstance(n, F.ReturnStmt)]
-        if not M.returns_on_every_path(fn.body) or any(
-                isinstance(n, (F.FunctionDef, F.MultiAssignStmt))
-                for n in nodes):
-            return None
-        while todo:
-            n = todo.pop()
-            if isinstance(n, F.TernaryExpr):
-                todo += [n.then_val, n.else_val]
-            elif isinstance(n, F.IdentExpr) and n.name in given \
-                    and n.name not in bound:
-                out |= given[n.name]
-            elif isinstance(n, F.BoolLiteral):
-                out |= _B
-            elif isinstance(n, F.IntLiteral):
-                out |= _I
-            elif isinstance(n, F.StringLiteral):
-                out |= _S
-            elif n is None or M.is_none_expr(n):
-                out |= _N
-            else:
-                return None
-        return out
 
     def _foreign_object(self, name, args, kwargs):
         self._escape(args + [v for _k, v in kwargs])
@@ -1490,11 +1386,10 @@ class _Unit:
                 out |= self._box_method(node, a, name, args)
             elif a == STR:
                 self._escape([v for v in values if v & _T])
-                out |= (_I if name in _STR_TO_NUMBER else self.truth
-                        if name in _STR_TO_INT else self._made(
+                out |= (_I if name in _STR_TO_INT else self._made(
                     node, _S) if name in _STR_TO_BOX else _S)
             elif a == FLOAT and name == "is_integer":
-                out |= self.truth
+                out |= _I
             elif kind == "ext":
                 fn = next((m for m in M.struct_methods(self.foreign[a[1]])
                            if m.name == name), None)
@@ -1589,7 +1484,7 @@ class _Unit:
             self.shown.update(a[1:] for t in args for a in t
                               if isinstance(a, tuple) and a[0] == "par")
         if name in _INT_BUILTINS or name in _INT_ANN:
-            return self.truth if name in _BOOL_BUILTINS | _BOOL_ANN else _I
+            return _I
         if name in ("float", "Float64"):
             return _FL
         if name in _STR_BUILTINS:
@@ -1614,10 +1509,9 @@ class _Unit:
             self._place((id(node), "pair"), items)
             return self._made(node, pair)
         if name == "abs" and args:
-            return self._number(args[0])
+            return frozenset(a if a in (INT, FLOAT) else TOP for a in args[0])
         if name == "round" and args:
-            return _I if len(args) < 2 else args[0] if BOOL not in args[0] \
-                else args[0] - _B | _I
+            return args[0] if len(args) > 1 else _I
         if name in ("min", "max") and args:
             if len(args) == 1:
                 return self._elements(args[0])
@@ -1625,7 +1519,6 @@ class _Unit:
         if name == "sum" and args:
             # `sum([])` is the integer it starts from, whatever the elements.
             held = self._elements(args[0])
-            held = held - _B | _I if BOOL in held else held
             return held | (args[1] if len(args) > 1 else _I)
         self._escape(args + [v for _k, v in kwargs])
         return _T
@@ -1687,9 +1580,6 @@ def _converts(unit, stmts) -> bool:
     if unit.foreign_float:
         return True
     for n in _everything(stmts):
-        if unit.python and isinstance(n, (F.IdentExpr, F.CallExpr)) \
-                and {INT, FLOAT} <= unit.of(n):
-            return True      # an int here and a float there: its word says which
         if isinstance(n, F.BinaryOp):
             op, left, right = n.op, unit.of(n.left), unit.of(n.right)
         elif isinstance(n, F.AugAssignStmt):
@@ -1850,10 +1740,6 @@ _COPIED_STMTS = (F.AssignStmt, F.AugAssignStmt, F.IfStmt, F.WhileStmt, F.ForStmt
                  F.ContinueStmt, F.AssertStmt)
 _COPIED_CALLS = frozenset({"print", "int", "float", "len", "range", "min", "max",
                            "abs", "bool"})
-#: And of what may be copied before the passes over containers and strings run.
-_COPIED_EARLY = _COPIED_CALLS | {"str", "ord", "chr", "sum", "any", "all",
-                                 "sorted", "list", "enumerate", "zip",
-                                 "reversed"}
 
 
 class _Source:
@@ -1885,13 +1771,13 @@ class _Source:
                 self.imported[bound] = fn._home_path, fn.name
 
 
-def _copy_name(path, name, told=""):
+def _copy_name(path, name):
     stem = "".join(c if c.isalnum() else "_"
                    for c in path.rsplit("/", 1)[-1][:-3])
-    return f"_fire_from_{stem}_{name}{told}"
+    return f"_fire_from_{stem}_{name}"
 
 
-def _copied(path, name, told=""):
+def _copied(path, name):
     """`name` of the Python library at `path`, function or class, and what it
     calls, as declarations this unit may hold. None if it reads anything else
     of that unit."""
@@ -1902,8 +1788,7 @@ def _copied(path, name, told=""):
             continue
         source = files.get(at) or files.setdefault(at, _Source(at))
         s = source.there.get(n)
-        needs = None if s is None else _needs(
-            s, source, _COPIED_EARLY if told else _COPIED_CALLS)
+        needs = None if s is None else _needs(s, source)
         if needs is None:
             return None
         out[at, n] = s
@@ -1918,7 +1803,7 @@ def _copied(path, name, told=""):
                 return copy.deepcopy(source.constants[x.name])
             home = source.imported.get(x.name, (at, x.name))
             if home in out:
-                x.name = _copy_name(*home, told)
+                x.name = _copy_name(*home)
             return x
         for n in _everything(s):
             for f in M._node_field_names(n):
@@ -1927,21 +1812,15 @@ def _copied(path, name, told=""):
                     held[:] = [new(x) for x in held]
                 elif isinstance(held, F.IdentExpr):
                     setattr(n, f, new(held))
-        s.name = _copy_name(at, s.name, told)
+        s.name = _copy_name(at, s.name)
         texts = list(s.body) if isinstance(s, F.FunctionDef) else [
             m.body for m in M.struct_methods(s)]
         M.fold_constant_interpolated_literals(texts)
         M.lower_interpolated_literals(texts)
-        if told:
-            from formal import text_values as TV             # lazy — cycle
-            TV.compose(texts)
-            TV.order_sets(texts)
-            if any(M.is_interpolated_literal(n) for n in _everything(texts)):
-                return None                  # a name of its own to refuse
     return list(out.values())
 
 
-def _needs(s, source, calls=_COPIED_CALLS):
+def _needs(s, source):
     """The functions and classes the declaration `s` names, or None where it is
     not one `_copied` can place."""
     methods, needs = [s], []
@@ -1978,49 +1857,15 @@ def _needs(s, source, calls=_COPIED_CALLS):
                 continue
             if n.name in source.there or n.name in source.imported:
                 needs.append(n.name)
-            elif n.name not in source.constants and n.name not in calls:
+            elif n.name not in source.constants and n.name not in _COPIED_CALLS:
                 return None
     return needs
 
 
-def _strings_given(unit, call, scope) -> str:
-    """Which parameters `call` hands a string to, as the end of a name, where
-    the function is another Python unit's, declares none of them and reads one.
-    "" for any other call."""
-    fn = unit.callee(call, scope)
-    if not isinstance(fn, F.FunctionDef) or fn.name == "__init__" \
-            or getattr(fn, "_home_path", None) is None or any(
-                isinstance(a, F.UnaryOp) and a.op in ("*", "**")
-                for a in call.args):
-        return ""
-    shape = M.function_param_shape(fn)
-    given = [*zip(shape.fixed, call.args),
-             *((p, v) for k, v in call.kwargs for p in shape.fixed
-               if p[0] == k)]
-    names = {name for (name, ann), v in given if ann is None
-             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C}
-    if not any(isinstance(n, F.IdentExpr) and n.name in names
-               for n in _everything(fn.body)):
-        return ""
-    return "_text_" + "".join(str(int(name in names))
-                              for name, _ann in shape.fixed)
-
-
-def bring_texts_in(whole) -> None:
-    """A library's `def f(a, b): return a + b` adds two words. A call that hands
-    it strings is made to a copy of it here, where they are known to be some."""
-    tried = {}
-    while whole.python and whole.foreign():
-        if not _bring_in(whole.unit(), tried, early=True):
-            return
-        whole.again()
-
-
-def _bring_in(unit, tried, early=False) -> bool:
+def _bring_in(unit, tried) -> bool:
     """A library takes integers, so a call that hands one of its functions a
     float is made to a copy of that function here, where it is read as any other
-    of this unit. The same for a class one is constructed with. `early`: a
-    string, and functions alone."""
+    of this unit. The same for a class one is constructed with."""
     wanted = []
     for scope in [unit.module, *unit.scopes.values()]:
         if isinstance(scope.node, F.LambdaExpr):
@@ -2028,15 +1873,6 @@ def _bring_in(unit, tried, early=False) -> bool:
         body = unit.stmts if scope.node is None else _scope_body(scope)
         for n in unit._own(body):
             holder = None
-            if early:
-                told = isinstance(n, F.CallExpr) \
-                    and _strings_given(unit, n, scope)
-                if told:
-                    fn = unit.callee(n, scope)
-                    if not MV.is_accessor(fn.name) \
-                            and not _abi_of(fn).is_method(fn):
-                        wanted.append((n, fn, fn._home_path, False, told))
-                continue
             if isinstance(n, (F.AssignStmt, F.AugAssignStmt)) and isinstance(
                     n.target, F.MemberExpr) and (
                         FLOAT in unit.of(n.value)
@@ -2051,7 +1887,7 @@ def _bring_in(unit, tried, early=False) -> bool:
                 if isinstance(a, tuple) and a[0] == "ext":
                     st = unit.foreign[a[1]]
                     if getattr(st, "_home_path", None):
-                        wanted.append((n, st, st._home_path, True, ""))
+                        wanted.append((n, st, st._home_path, True))
             if not isinstance(n, F.CallExpr) or not any(
                     FLOAT in unit.of(v) or unit.holds_floats(unit.of(v))
                     for v in [*n.args, *(v for _k, v in n.kwargs)]):
@@ -2066,21 +1902,20 @@ def _bring_in(unit, tried, early=False) -> bool:
             if path is None or st is None and (
                     MV.is_accessor(fn.name) or _abi_of(fn).is_method(fn)):
                 continue
-            wanted.append((n, fn, path, st is not None, ""))
+            wanted.append((n, fn, path, st is not None))
     changed, placed = False, set()
-    for call, fn, path, is_class, told in wanted:
+    for call, fn, path, is_class in wanted:
         name = fn.name
-        key = (path, name, told)
+        key = (path, name)
         if key not in tried:
-            held = _copied(path, name, told)
+            held = _copied(path, name)
             have = {s.name for s in unit.stmts
                     if isinstance(s, (F.FunctionDef, F.StructDef))}
             if held is not None and is_class and _leaves(unit, name):
                 held = None
             if held is not None:
                 unit.stmts += [s for s in held if s.name not in have]
-            tried[key] = None if held is None else _copy_name(
-                path, name, told)
+            tried[key] = None if held is None else _copy_name(path, name)
         new = tried[key]
         if new is None or is_class and key in placed:
             continue
@@ -2124,53 +1959,6 @@ def _leaves(unit, name) -> bool:
                 for p in n.params):
             return True
     return False
-
-
-def is_number_literal(node) -> bool:
-    if isinstance(node, F.UnaryOp) and node.op == "-":
-        node = node.operand
-    return isinstance(node, (F.IntLiteral, F.FloatLiteral))
-
-
-def spell_defaults(whole) -> None:
-    """`f(3)` of a library's `def f(x, r=0.5)` is `f(3, r=0.5)`.
-
-    What a caller outside passes says by its word which number it is. So does a
-    default that is passed like one; the word the callee would be given for it
-    otherwise is an int's or a float's, and says nothing."""
-    if not whole.python or not whole.library and not whole.foreign() \
-            and not whole.foreign_structs:
-        return
-    unit, changed = whole.unit(), False
-    held = [(s, _scope_body(s)) for s in unit.scopes.values()]
-    for scope, body in [*held, (unit.module, unit.stmts)]:
-        for call in list(unit._own(body)):
-            if not isinstance(call, F.CallExpr) \
-                    or any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
-                           for a in call.args):
-                continue
-            called = {fid: bound for fid, bound
-                      in unit.sites.get(id(call), {}).items()
-                      if fid in unit.opened}
-            fn = unit.callee(call, scope)
-            bound = fn is not None and (fn.name == "__init__"
-                                        or _abi_of(fn).is_method(fn))
-            if fn is None and len(called) == 1:
-                (fid, bound), = called.items()
-                fn = unit.defs[fid]
-            if not isinstance(fn, F.FunctionDef) or not fn.param_defaults:
-                continue
-            names = [name for name, _ann in M.function_param_shape(fn).fixed]
-            if bound and not any(
-                    "staticmethod" in str(d) for d in fn.decorators):
-                names = names[1:]
-            given = {*names[:len(call.args)], *(k for k, _v in call.kwargs)}
-            for name, value in fn.param_defaults.items():
-                if name not in given and is_number_literal(value):
-                    call.kwargs.append((name, copy.deepcopy(value)))
-                    changed = True
-    if changed:
-        whole.again()
 
 
 def _open_doors(unit) -> bool:
@@ -2297,13 +2085,11 @@ class Whole:
     def __init__(self, stmts, source_path=None, library=False, imported=None,
                  modules=(), module_functions=None, foreign_structs=()):
         self.library, self.imported = library, imported or {}
-        self.python = str(source_path or "").endswith(".py")
         self._module_functions = module_functions or {}
-        self.foreign_structs = foreign_structs
         self._found = None
         self._make = lambda: _Unit(
             stmts, library, imported, modules, module_functions,
-            foreign_structs, python=self.python,
+            foreign_structs, python=str(source_path or "").endswith(".py"),
             every=True)
 
     def foreign(self) -> list:
@@ -2316,11 +2102,6 @@ class Whole:
         if self._found is None:
             self._found = self._make()
         return self._found
-
-    def again(self):
-        """The same for statements that have been changed since."""
-        self._found = None
-        return self
 
 
 def lower(stmts, source_path=None, library=False, imported=None, modules=(),
@@ -2402,8 +2183,9 @@ class _Abi:
         self.unit = None
         self.fields: dict = {}
         self.shown: set = set()
-        self._results, self._every = {}, None
-        self._names: dict = {}
+        #: Every field, and each result with every container in it.
+        self.held: dict = {}
+        self._results, self._every = {}, {}
         self._methods: set = set()
         self._stored: dict = {}
         if stmts is None:
@@ -2412,10 +2194,7 @@ class _Abi:
         unit, self.strict = _analysed(
             stmts, True, imports.imported_function_defs(path, stmts), (),
             imports.imported_module_function_defs(path, stmts), (), probe=True)
-        self._again = lambda: _Unit(
-            unit.stmts, True, unit.imported, (), unit.module_functions,
-            probe=True, every=True)
-        names = self._names = {}
+        names = {}
         for s in unit.stmts:
             if isinstance(s, F.FunctionDef):
                 names[id(s)] = s.name
@@ -2423,13 +2202,21 @@ class _Abi:
                 for m in M.struct_methods(s):
                     names[id(m)] = f"{s.name}.{m.name}"
                     self._methods.add(names[id(m)])
-        self._results = self._answered(unit)
+        for fid, name in names.items():
+            held = unit.vars.get((fid, "return"), _EMPTY)
+            pars = {a[2] if a[1] == fid else a[1:] for a in held
+                    if isinstance(a, tuple) and a[0] == "par"
+                    and a[1] in (fid, "attr")}
+            self._results[name] = (self._described(unit, held), pars)
+            self._every[name] = (self._described(unit, held, every=True), pars)
         self.shown = {(names[f].split(".")[-1] if f != "attr" else f, n)
                       for f, n in unit.shown if f == "attr" or f in names}
         self.fields = {k[1]: self._described(unit, held)
                        for k, held in unit.vars.items()
                        if k[0] == "attr" and (FLOAT in held
                                               or unit.holds_floats(held))}
+        self.held = {k[1]: self._described(unit, held, every=True)
+                     for k, held in unit.vars.items() if k[0] == "attr"}
         for s in unit.stmts:
             maker = _Unit._maker(s) if isinstance(s, F.StructDef) else None
             for k, held in unit.vars.items() if maker is not None else ():
@@ -2441,41 +2228,11 @@ class _Abi:
         self.unit = unit if self.strict and self.fields else None
         self.floats = bool(self.fields) or "'float'" in repr(self._results)
 
-    def _answered(self, unit, every=False) -> dict:
-        out = {}
-        for fid, name in self._names.items():
-            held = unit.vars.get((fid, "return"), _EMPTY)
-            pars = {a[2] if a[1] == fid else a[1:] for a in held
-                    if isinstance(a, tuple) and a[0] == "par"
-                    and a[1] in (fid, "attr")}
-            out[name] = (self._described(unit, held, every=every), pars)
-        return out
-
-    def _ask_everything(self) -> None:
-        """The second inference, which tells more and is made when asked for.
-        Libraries that import each other learn nothing of the later one."""
-        if self._every is None:
-            self._every, self._held = {}, {}
-            if self._names:
-                unit = self._again()
-                self._every = self._answered(unit, True)
-                self._held = {k[1]: self._described(unit, held, every=True)
-                              for k, held in unit.vars.items()
-                              if k[0] == "attr"}
-
-    @property
-    def held(self) -> dict:
-        """Every field of its classes, with every container in it."""
-        self._ask_everything()
-        return self._held
-
     def known(self, fn):
         return getattr(fn, "_home_name", None) in self._results
 
     def result(self, fn, every=False):
         """`(types, the parameters whose own words it is made of)`."""
-        if every:
-            self._ask_everything()
         return (self._every if every else self._results).get(
             getattr(fn, "_home_name", None), (_T, set()))
 
@@ -2552,29 +2309,6 @@ class _Abi:
 
     def is_method(self, fn):
         return getattr(fn, "_home_name", None) in self._methods
-
-
-def answer(fn):
-    """What a call of another Python unit's `fn` answers, where every call
-    answers one kind of value and `fn` declares none: `STR` (or None, which is
-    the word 0), `BOOL`, `NONE`, or `("box", whether it is a dict, what a loop
-    over it binds, whether each place is known by itself)`."""
-    if fn is None or getattr(fn, "return_type", None) \
-            or not getattr(fn, "_home_name", None) \
-            or getattr(fn, "is_generator", False) \
-            or getattr(fn, "is_async", False) or fn.decorators:
-        return None
-    held = _abi_of(fn).result(fn, every=True)[0]
-    if STR in held and held <= _S | _N:
-        return STR
-    boxes = [a for a in held if isinstance(a, tuple) and a[0] == "box"]
-    if boxes and len(boxes) == len(held) \
-            and len({b[1] == "dict" for b in boxes}) == 1:
-        pairs = boxes[0][1] == "dict"
-        return ("box", pairs, frozenset().union(
-            *[b[3 if pairs else 2] for b in boxes]),
-            all(b[4] is not None for b in boxes))
-    return next((a for a in (BOOL, NONE) if held == {a}), None)
 
 
 _NO_ABI = _Abi()

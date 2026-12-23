@@ -21,10 +21,6 @@ A block handed to another unit's function that stores it is the caller's to keep
 a copy made by the function would not be the list the caller still has.
 
 The module's own statements run in a frame that lasts as long as the program.
-
-An expression has one block for all the times it is evaluated, so a container
-that a loop makes and puts in another (`rows.append([i])`) is kept too, and so
-is one that a function makes and puts in what it was given.
 """
 
 import fire_compiler as F
@@ -93,29 +89,6 @@ def _handed_to_a_store(TD, unit, calls):
                     yield unit.of(value)
 
 
-_DISPLAYS = (F.ListExpr, F.TupleExpr, F.SetExpr, F.DictExpr, F.Comprehension)
-
-
-def _put_away(TD, unit, stmts, made) -> list:
-    """The containers in others that are made more than once: in a loop, or in a
-    function and not as a part of the display around them."""
-    looped, parts = set(), set()
-    for n in TD._everything(stmts):
-        if isinstance(n, (F.ForStmt, F.WhileStmt)):
-            looped |= {id(x) for x in TD._everything(n.body)}
-        elif isinstance(n, _DISPLAYS):
-            parts |= {id(x) for x in M.iter_nodes([n]) if x is not n}
-    held = frozenset().union(*(b.elem | b.key for b in unit.boxes.values()))
-    out = []
-    for atom in held:
-        node = made.get(atom[1][0]) if isinstance(atom, tuple) \
-            and atom[0] == "box" else None
-        if node is not None and (id(node) in looped
-                                 or id(node) not in parts):
-            out.append(atom)
-    return out
-
-
 def note(stmts, whole) -> None:
     """Say on the nodes of `stmts` which blocks are kept."""
     from formal import true_division as TD                     # lazy — cycle
@@ -123,23 +96,16 @@ def note(stmts, whole) -> None:
                                                     F.StructDef))]
     if any(getattr(s, "name", None) == M.KEEP_BLOCK for s in functions):
         return
-    loops = [n for n in M.iter_nodes(
-        [s for s in stmts if s not in functions])
-        if isinstance(n, (F.ForStmt, F.WhileStmt))] if whole.python else []
-    made = {id(n): n for n in TD._everything([*functions, *loops])
-            if _makes_a_block(n)}
-    if not made or not (whole.python or whole.library or whole.imported or any(
+    made = {id(n): n for n in TD._everything(functions) if _makes_a_block(n)}
+    if not made or not (whole.library or whole.imported or any(
             isinstance(s, (F.AssignStmt, F.VarDecl)) for s in stmts)):
         return
     unit = whole.unit()
     held = [types for (home, name), types in unit.vars.items()
-            if home == "module" or name == "return" and (
-                whole.python or whole.library and home in unit.opened)]
+            if home == "module" or whole.library and name == "return"
+            and home in unit.opened]
     held += _handed_to_a_store(TD, unit, [
         n for n in TD._everything(functions) if isinstance(n, F.CallExpr)])
-    if whole.python:
-        held.append(_put_away(TD, unit, stmts, made))
-    unit_functions = {("fn", fid) for fid in unit.defs}
     seen, todo, any_kept = set(), [a for types in held for a in types], False
     while todo:
         atom = todo.pop()
@@ -156,11 +122,5 @@ def note(stmts, whole) -> None:
         M.note_kept(node, M.PAIR_STRIDE if atom[1][1] == "dict"
                     or unit.shapes.get(atom[1]) == "dict" else M.ELEM_STRIDE)
         any_kept = True
-    for call in TD._everything(stmts) if whole.python else ():
-        blocks = unit.of(call) - TD._N if isinstance(call, F.CallExpr) \
-            and unit.of(call.func) <= unit_functions else ()
-        if blocks and all(isinstance(a, tuple) and a[0] == "box"
-                          and M.kept_words(made.get(a[1][0])) for a in blocks):
-            M.note_answers_a_kept(call)
     if any_kept:
         stmts += F.Parser(F.py_tokenize(_SOURCE)).parse_module()

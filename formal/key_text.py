@@ -220,7 +220,7 @@ class _Keys:
                     and all(self.is_pairs(b) for b in self.boxes(n.obj)
                             or (("", ""),)):
                 held = self.of(n)
-                if held == TD._S or held and held <= TD._I | TD._B:
+                if held in (TD._S, TD._I):
                     M.note_value(n, M.STR_KIND if held == TD._S
                                  else M.INT_KIND)
 

@@ -1,5 +1,4 @@
 from . import *
-import contextlib
 import threading
 
 # ── Aggregate layout ──────────────────────────────────────────────────────
@@ -398,112 +397,14 @@ def note_dict(node) -> None:
     node._is_pairs = True
 
 
-def note_set(node) -> None:
-    """The container `node` is a set, whatever this function's own source says
-    of it."""
-    node._is_set_value = True
-
-
-def note_made(node, kind) -> None:
-    """The operator `node` makes a container, of `kind`, of two."""
-    node._made_kind = kind
-    for one in (node, node.left, node.right):
-        note_container(one)
-
-
-def note_scalar(node) -> None:
-    """The operator `node` is between two words that are no containers."""
-    node._is_scalar = True
-
-
-def is_scalar(node) -> bool:
-    """Whether `node` is a number or a string by its own shape, or noted as
-    one. `for x in f(n + 1)` has it where a container is looked for."""
-    if isinstance(node, (F.IntLiteral, F.FloatLiteral, F.StringLiteral)) \
-            or getattr(node, "_is_scalar", False):
-        return True
-    if isinstance(node, F.BinaryOp):
-        return node.op in ("//", "%", "<<", ">>", "**") or node.op in (
-            "+", "-", "|", "&", "^", "/") and (
-                is_scalar(node.left) or is_scalar(node.right))
-    return isinstance(node, F.CallExpr) and getattr(
-        node.func, "name", None) in ("len", "ord", "int")
-
-
-def note_container(node) -> None:
-    """`node` is the block of a container for the operator it stands beside."""
-    node._is_container = True
-
-
-def is_noted_container(node) -> bool:
-    return getattr(node, "_is_container", False)
-
-
-def made_kind(node):
-    return getattr(node, "_made_kind", None)
-
-
-def note_length(node, kind) -> None:
-    """`len(node)` is of a string or, for a container's kind, of its block."""
-    node._length_of = kind
-
-
-def length_kind(node):
-    return getattr(node, "_length_of", None)
-
-
-def note_items(node, kind) -> None:
-    """A loop over `node` binds a value of this kind."""
-    node._item_kind = kind
-
-
-def item_kind(node):
-    return getattr(node, "_item_kind", None)
-
-
-def note_apart(node) -> None:
-    """No loop around the store (or `del`) `node` walks the dict it changes."""
-    node._is_apart = True
-
-
-def is_apart(node) -> bool:
-    return getattr(node, "_is_apart", False)
-
-
 def note_value(node, kind) -> None:
     """The subscript `node` reads a value of this kind out of a dict."""
     node._value_kind = kind
 
 
-#: What `print` writes for an operand: a bool's `True` or `False`, or text.
-SHOWN_BOOL, SHOWN_TEXT = "bool", "text"
-SHOWN_NUMBER, SHOWN_NONE = "number", "None"
-#: One character of a string, which is held as the byte it is.
-SHOWN_CHARACTER = "character"
-#: What `formal/text_items.py` can ask of that byte.
-CHARACTER_QUESTIONS = frozenset({"isdigit", "isalpha", "isalnum", "isupper",
-                                 "islower", "isspace"})
-SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
-
-
-def note_holds(stmt, kind) -> None:
-    """The variable this module-level statement binds holds this kind of value,
-    whoever writes it."""
-    stmt._holds = kind
-
-
-def note_shown(node, what) -> None:
-    """How `print` writes `node`, found by the whole unit's inference."""
-    node._shown_as = what
-
-
-def shown_as(node):
-    return getattr(node, "_shown_as", None)
-
-
 def carry_notes(old, new):
     """`new`, which stands for the same value as `old`, with what is noted."""
-    for note in ("_is_text", "_keys_are", "_is_pairs", "_shown_as"):
+    for note in ("_is_text", "_keys_are", "_is_pairs"):
         if hasattr(old, note):
             setattr(new, note, getattr(old, note))
     return new
@@ -568,41 +469,6 @@ def pairs_once(node):
 #: The function of the image that copies a finished block to one that outlives
 #: the frame it was made in: `formal/kept_blocks.py`.
 KEEP_BLOCK = "_fire_keep_block"
-
-
-#: Whether another build of this program is there to be asked first, and whether
-#: this one gave way to it.
-_OTHER_BUILD = {"there": False, "asked": False}
-
-
-@contextlib.contextmanager
-def other_build():
-    """While this runs, `give_way` ends the build. Yields what says it did."""
-    held = dict(_OTHER_BUILD)
-    _OTHER_BUILD.update(there=True, asked=False)
-    try:
-        yield _OTHER_BUILD
-    finally:
-        _OTHER_BUILD["there"] = held["there"]
-
-
-def give_way() -> None:
-    """What was just lowered has bounds: a list that a loop fills has room for
-    256 elements. `formal/python_objects.py` has none, and compiles a program of
-    one file first where this says so."""
-    if _OTHER_BUILD["there"]:
-        _OTHER_BUILD["asked"] = True
-        raise CodegenError("this program is left to its build with object words")
-
-
-def note_answers_a_kept(call) -> None:
-    """The container that `call` answers is a block of its own, not one of the
-    callee's frame."""
-    call._answers_a_kept = True
-
-
-def answers_a_kept(call) -> bool:
-    return getattr(call, "_answers_a_kept", False)
 
 
 def note_kept(node, stride) -> None:

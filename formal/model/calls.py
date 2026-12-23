@@ -1029,11 +1029,8 @@ class ValueKinds:
         direction, and neither is "not this" — claiming a name is not a bool
         because a statement did not annotate it would refuse to print the bool
         of a name that plainly is one.
-
-        A name whose KINDS disagree is still heard here: `z = None` and then
-        `z = "w"` is that name, and left out it stayed None and printed `None`.
         """
-        if answer is None:
+        if name in self._conflicts or answer is None:
             return
         if name in conflicts:
             return
@@ -1544,8 +1541,6 @@ class ValueKinds:
             elem = self._iterable_dict_key_kind(value)
             if elem is None and is_list_kind(kind or ""):
                 elem = list_elem_kind(kind)
-        if elem is None and is_list_kind(kind or ""):
-            return None, None           # an element of no known kind
         if elem is None or elem == kind:
             return kind, own
         return elem, elem
@@ -1724,8 +1719,6 @@ class ValueKinds:
         nothing), so `for row in rows: row[0]` over an unannotated parameter
         keeps working.
         """
-        if item_kind(iterable) is not None:
-            return item_kind(iterable)
         if isinstance(iterable, (F.ListExpr, F.TupleExpr, F.SetExpr)):
             return _kind_of_nested_elements(iterable.elements)
         if isinstance(iterable, F.Comprehension):
@@ -2207,15 +2200,13 @@ class ValueKinds:
         PYTHON source, where nothing else can be added to a string: adding the
         two words printed garbage for `"[" + p + "]"`. In a `.mojo` module it
         is an offset, `dst + n` or `UPPER + k`, which is how the host modules
-        step through a buffer and a literal table. `key_is_text` is what the
-        inference over the unit found, and `kind_of` the emitter's
+        step through a buffer and a literal table. `kind_of` is the emitter's
         flow-sensitive reader where there is one."""
         if not isinstance(e, F.BinaryOp) or e.op != "+":
             return False
         kind_of = kind_of or self.kind_of
         operands = [(o, kind_of(o)) for o in (e.left, e.right)]
-        text = [is_non_pointer_string(k) or key_is_text(o)
-                for o, k in operands]
+        text = [is_non_pointer_string(k) for _o, k in operands]
         return all(text) or (self._python_source and any(text) and all(
             known or self._is_unsaid_word(o, k)
             for (o, k), known in zip(operands, text)))
@@ -2335,10 +2326,6 @@ class ValueKinds:
         `comprehension_generator_scopes` for why the scopes exist rather than
         being a `_bind` into `locals`.
         """
-        if key_is_text(e):
-            return STR_KIND
-        if made_kind(e) is not None:
-            return made_kind(e)
         if scopes and isinstance(e, F.IdentExpr):
             found, scoped = scope_lookup(scopes, e.name)
             if found:
@@ -4211,9 +4198,7 @@ def imported_callee_is_dict(declaration, dict_names):
     if getattr(declaration, "_home_path", None) and declared_type_is_dict(
             getattr(declaration, "return_type", None), dict_names):
         return True
-    from formal import true_division as TD                     # lazy — cycle
-    found = TD.answer(declaration)
-    return found[1] if isinstance(found, tuple) else None
+    return None
 
 
 def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
@@ -4284,33 +4269,7 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
             # ask for; a container element (`List[List[Int]]`) is not one this
             # path can carry, and the bare prefix is the honest thing to leave.
             return list_kind(elem) if elem and not is_list_kind(elem) else kind
-    from formal import true_division as TD                     # lazy — cycle
-    found = TD.answer(declaration)
-    if found == TD.STR:
-        return STR_KIND
-    if isinstance(found, tuple):
-        held = found[2]
-        return list_kind(
-            STR_KIND if held == TD._S else FLOAT_KIND if held == TD._FL
-            # A word of no known type is a number, as an undeclared result is.
-            # One from its own place in a tuple the inference knows by itself
-            # (`formal/printed_kinds.py`).
-            else INT_KIND if held and all(isinstance(a, str) for a in held)
-            and (TD.STR not in held or found[3]) else None)
     return dylib_export_return_kind(entry)
-
-
-def imported_callee_answers(declaration, bool_names) -> tuple:
-    """`(always a bool, always None, text or None)` for a function of another
-    unit: its declaration decides, or what the inference finds."""
-    from formal import true_division as TD                     # lazy — cycle
-    if declaration is None:
-        return False, False, False
-    ann = getattr(declaration, "return_type", None)
-    if ann:
-        return annotation_is_bool(ann, bool_names), False, False
-    found = TD.answer(declaration)
-    return found == TD.BOOL, found == TD.NONE, found == TD.STR
 
 
 def imported_receiver_count(fdef) -> int:

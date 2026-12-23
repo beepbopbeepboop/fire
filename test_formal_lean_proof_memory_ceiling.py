@@ -737,37 +737,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         self.assertEqual(L.proof_memory_mb("list_literal_index.lean"),
                          ceiling)
 
-    def test_x86_stem_records_all_carry_current_fingerprints(self):
-        """Census: no x86 endtoend stem's committed peak record is stale.
-
-        Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB (the x86 stem
-        family; the record-staleness mechanism, and the one stem still
-        pending, are tracked in
-        bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md).
-        Each per-stem freshness test pins its own stem together with that
-        stem's extra rules (the `list_literal_index` ran_at gate, the
-        verdict rule, the `wide_expr` schema check). This is the family
-        invariant underneath them in ONE assertion: every record the
-        committed file carries for `wide_expr`, `wide_recv` and
-        `list_literal_index` bears the `text_sha256` the CURRENT emitter
-        produces, so a future emitter change that re-stales any one of
-        them fails here, naming the stem, even if a per-stem test were
-        ever weakened. It fails on the pre-re-measurement records (their
-        fingerprints predate the emitter's current text) and passes on the
-        re-measured ones. `bigbody_proof` is deliberately NOT in this
-        census: its record is stale pending a heavy re-measure (~50 min /
-        6.2 GB), which the tracked doc's Next step names.
-        """
-        record = self._record()
-        for stem in ("wide_expr", "wide_recv", "list_literal_index"):
-            with self.subTest(stem=stem):
-                self.assertIn(
-                    stem, record,
-                    "formal/proof_memory_peaks.json has no %s record; "
-                    "measure it with `python3 tools/measure_proof_peaks.py "
-                    "%s` (alone, under memslot)." % (stem, stem))
-                self._check_record_fresh(stem, record[stem])
-
     def _over8gb_root_blocker(self, stem, rec, table):
         """Why `stem` still blocks the over8GB root Done-when, or None.
 

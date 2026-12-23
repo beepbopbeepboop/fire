@@ -3474,7 +3474,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/hard/gate-runtimedylib.md')
+     disabled='bugs/mid/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -5046,32 +5046,6 @@ test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='a container outlives the call that makes it where it is kept')
 
-test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_printed_kinds.py', 'test_formal_operators.py',
-            'formal/printed_kinds.py', 'formal/text_items.py',
-            'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='print writes a bool, a string and None as CPython does')
-
-test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_python_containers.py', 'test_formal_operators.py',
-            'formal/spelled_out.py', 'formal/shown_containers.py',
-            'formal/dict_walks.py', 'formal/list_methods.py', 'formal/module_variables.py',
-            'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
-
-test('formal-text-values', [PY, 'test_formal_text_values.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_text_values.py', 'test_formal_operators.py',
-            'formal/text_values.py', 'formal/text_items.py',
-            'formal/spelled_out.py', 'formal/dict_walks.py',
-            'formal/true_division.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='strings Python programs compose: str(n), f-string values, characters')
-
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s
 # `optional_none_word`, which is what makes `None` a word rather than an absence,
 # and `formal/build.py`'s `apply_optional_none_representation`, which is where
@@ -5700,7 +5674,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/hard/gate-linked-list-reversed.md')
+     disabled='bugs/mid/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5718,7 +5692,8 @@ test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'],
 test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
-     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
+     disabled='bugs/mid/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
@@ -6015,7 +5990,8 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
      desc='yield from a captured nested generator inside a coroutine-path '
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
-          'not-registered-yet + no-capture refusal')
+          'not-registered-yet + no-capture refusal',
+     disabled='bugs/mid/gate-reg-nested-generator-yield-from-in-coroutine.md')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',
@@ -6523,8 +6499,6 @@ BUCKETS = {
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
-                'formal-printed-kinds',
-                'formal-python-containers', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',

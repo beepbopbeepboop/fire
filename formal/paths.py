@@ -372,37 +372,17 @@ class _Look:
 
     def name_writes(self, scope, name, writes):
         kept = _KIND + name
-        places = [scope]
-        for how in scope._bound[name]:
-            if isinstance(how, tuple) and how[0] == "soft" \
-                    and all(p is not how[1] for p in places):
-                places.append(how[1])
-        if len(places) > 1 and all(
-                isinstance(how, tuple) and how[1] is not scope
-                for how in scope._bound[name]):
-            raise _Unknown               # nothing binds it in the module
+
+        def follow(stmt, value):
+            number = self.value_kind(scope, stmt, value)
+            writes.append(lambda: self.after(
+                scope.body, stmt, F.AssignStmt(F.IdentExpr(kept), number)))
 
         if isinstance(scope.name(name), OPS.Items):
             self.check_list(scope, name)
         bound = 0
         if name in scope.params:
             bound += self.parameter_writes(scope, name, writes)
-        for place in places:
-            bound += self.place_writes(place, name, kept, writes)
-            if place is not scope:       # a function that says `global`
-                writes.append(lambda body=place.body: body.insert(
-                    0, F.GlobalStmt([kept])))
-        if bound != len(scope._bound[name]):
-            raise _Unknown               # something else binds it too
-
-    def place_writes(self, scope, name, kept, writes) -> int:
-        """The writes for the statements of `scope` that bind `name`."""
-        def follow(stmt, value):
-            number = self.value_kind(scope, stmt, value)
-            writes.append(lambda: self.after(
-                scope.body, stmt, F.AssignStmt(F.IdentExpr(kept), number)))
-
-        bound = 0
         for node in scope.own_nodes():
             if isinstance(node, F.VarDecl) and node.name == name:
                 if node.value is None:
@@ -413,11 +393,6 @@ class _Look:
             elif isinstance(node, F.AssignStmt) and _names(node.target, name):
                 bound += 1
                 follow(node, node.value)
-            elif isinstance(node, F.AssignStmt) \
-                    and OPS.unpacks(node.target, node.value) \
-                    and any(_names(t, name) for t in node.target.elements):
-                bound += sum(_names(t, name) for t in node.target.elements)
-                self.postpone(node, node)
             elif isinstance(node, F.MultiAssignStmt):
                 hits = sum(_names(t, name) for t in node.targets)
                 if hits:
@@ -440,7 +415,8 @@ class _Look:
                 stored, value = OPS.stored_item(node)
                 if stored == name:
                     self.stored_writes(scope, node, kept, value, writes)
-        return bound
+        if bound != len(scope._bound[name]):
+            raise _Unknown               # something else binds it too
 
     def loop_writes(self, scope, loop, kept, writes):
         """`for x in xs:` reads the numbers of `xs` in step."""
@@ -659,15 +635,6 @@ class _Look:
                     node_list[at:at + 1] = self.by_index(stmt, asked)
                     continue
                 value = stmt.value
-                if OPS.unpacks(getattr(stmt, "target", None), value):
-                    # Every value is found before a name is bound.
-                    held = [self.fresh("held") for _ in value.elements]
-                    node_list[at:at + 1] = [
-                        F.AssignStmt(F.IdentExpr(h), v)
-                        for h, v in zip(held, value.elements)] + [
-                        F.AssignStmt(t, F.IdentExpr(h))
-                        for h, t in zip(held, stmt.target.elements)]
-                    continue
                 if isinstance(stmt, F.MultiAssignStmt):
                     node_list[at:at + 1] = [
                         F.AssignStmt(t, value if i == 0 else copy.copy(

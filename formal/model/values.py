@@ -689,8 +689,8 @@ def dict_store_capacity(fn, sites) -> tuple:
             prev = by_node.get(id(literal))
             by_node[id(literal)] = want if prev is None else min(prev, want)
         by_name[name] = want
-    # A dict of a module variable has the room every function may fill, and one
-    # a loop fills has more than its sites (`module_variables.note_room`).
+    # A dict of a module variable has the room every function may fill
+    # (`module_variables.note_room`), wherever its block is made.
     for node in iter_nodes(getattr(fn, "body", None) or []):
         if isinstance(node, F.DictExpr) and dict_room(node):
             by_node[id(node)] = dict_room(node)
@@ -702,13 +702,8 @@ def dict_store_capacity(fn, sites) -> tuple:
 
 
 def note_dict_room(node, pairs: int) -> None:
-    """The block of the dict display or name `node` has room for `pairs`, that
-    of a list display for as many elements."""
+    """The block of the dict display or name `node` has room for `pairs`."""
     node._room_pairs = pairs
-
-
-def display_length(node) -> int:
-    return len(node.pairs if isinstance(node, F.DictExpr) else node.elements)
 
 
 def dict_room(node) -> int:
@@ -768,8 +763,7 @@ def dict_store_overflow_message(name: str, capacity: int) -> str:
     return (f"formal: a dict store into {name!r} overflowed its pair blob: its "
             f"capacity is {capacity} pairs — the number the literal wrote plus "
             f"one for each `d[k] = v` SITE in the function that built it, or for "
-            f"a module's dict 256 for each site with a computed key, which the "
-            f"dicts a function fills in loops share — and "
+            f"a module's dict 256 for each site with a computed key — and "
             f"every EXECUTION of a site counts against it, so a dict built in a "
             f"loop outgrows the room the frame reserved for it. There is no heap "
             f"on this path, so the blob cannot grow. Build the dict with the "
@@ -1407,7 +1401,7 @@ def is_set_expr(e) -> bool:
     split `is_dict_expr`'s docstring describes, for the same reason.
     """
     import fire_compiler as F
-    if isinstance(e, F.SetExpr) or getattr(e, "_is_set_value", False):
+    if isinstance(e, F.SetExpr):
         return True
     return (isinstance(e, F.Comprehension)
             and getattr(e, "kind", "list") == "set")
@@ -1619,7 +1613,6 @@ def container_escape_sites(fn, returns_container=None, copied=None) -> list:
                 and isinstance(getattr(stmt, "value", None), F.CallExpr):
             callee = call_callee_name(stmt.value.func)
             if callee and returns_container.get(callee) \
-                    and not _is_kept_for_us(stmt.value) \
                     and id(stmt.value) not in copied:
                 # A `VarDecl` records no line of its own, so the CALL's is what
                 # the message quotes: same statement, and the one a reader can
@@ -1651,13 +1644,6 @@ def container_escape_sites(fn, returns_container=None, copied=None) -> list:
                     f", after the call on line "
                     f"{_stmt_line(body, first)} has run"))
     return out
-
-
-def _is_kept_for_us(call) -> bool:
-    if answers_a_kept(call):
-        give_way()
-        return True
-    return False
 
 
 def _container_reads(stmt) -> set:
@@ -2130,7 +2116,7 @@ def container_returned_blob_sites(fn, sizes) -> dict:
         # `struct_returned_frame_sites` gives: a comptime specialization
         # `lit[T]()` names the same function and emits the same call.
         callee = call_callee_name(node.func)
-        if callee is None or answers_a_kept(node):
+        if callee is None:
             continue
         nbytes = sizes.get(callee)
         if not nbytes:
@@ -2287,15 +2273,15 @@ def list_append_overflow_message(name: str, capacity: int) -> str:
     """
     return (f"formal: list.append overflowed {name!r}: its capacity is "
             f"{capacity}, the number of append SITES in the function that "
-            f"built it, or 256 elements that the lists it fills in loops "
-            f"share, and every EXECUTION of a site counts against it — so a "
+            f"built it, and every EXECUTION of a site counts against it — so a "
             f"list built in a loop outgrows the room the frame reserved for it. "
             f"There is no heap on this path, so the blob cannot grow. Two "
             f"spellings compute the same list and fit: build it with its "
             f"elements at construction time (three `append` SITES outside any "
-            f"loop is capacity 3, however many a loop would run), or accumulate it in a "
+            f"loop is capacity 3, where one site in a loop is capacity 1 "
+            f"however many times it runs), or accumulate it in a "
             f"`for … in range(n)` loop whose count is a compile-time constant, "
-            f"which is counted rather than capped. Moving the appends "
+            f"which is counted rather than capped at one. Moving the appends "
             f"into a function of their own does NOT help: the capacity is "
             f"counted per function, so the overflow follows the appends.")
 

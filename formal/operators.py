@@ -45,17 +45,12 @@ _is_none = M.is_none_expression
 
 
 class Obj:
-    """A value of one of `structs`; `none` when it can also be None.
+    """A value of one of `structs`; `none` when it can also be None."""
 
-    `soft` when it came through a `global` or an unpacking: an operation no
-    method can be found for is left to the word there, as it is where nothing
-    says what a value is, because a program that is right that way is right."""
+    __slots__ = ("structs", "none", "exact")
 
-    __slots__ = ("structs", "none", "exact", "soft")
-
-    def __init__(self, structs, none=False, exact=False, soft=False):
+    def __init__(self, structs, none=False, exact=False):
         self.structs, self.none, self.exact = tuple(structs), none, exact
-        self.soft = soft
 
 
 class Items:
@@ -77,11 +72,11 @@ def _join(a, b):
     if a is NONE or b is NONE:
         other = b if a is NONE else a
         if isinstance(other, Obj):
-            return Obj(other.structs, True, other.exact, other.soft)
+            return Obj(other.structs, True, other.exact)
         return NONE if other is NONE else None
     if isinstance(a, Obj) and isinstance(b, Obj):
         return Obj({s.name: s for s in (*a.structs, *b.structs)}.values(),
-                   a.none or b.none, a.exact and b.exact, a.soft or b.soft)
+                   a.none or b.none, a.exact and b.exact)
     if isinstance(a, Items) and isinstance(b, Items):
         return Items(_join(a.item, b.item))
     return a if a is b else None
@@ -258,9 +253,6 @@ class Unit:
             held = None if arg is None else scope.of(arg)
             if ann is not None:
                 held = self.like_none(fn, ann, held)
-            if isinstance(held, Obj) and held.soft \
-                    and self.functions.get(fn.name) is not fn:
-                continue
             if isinstance(held, Obj) and self.answers(fn, name, held, through):
                 yield fn, index, name, arg, held
 
@@ -330,11 +322,6 @@ class Scope:
         self._bound: dict = {}
         self._types: dict = {}
         self._reading: set = set()
-        #: The names that are the module's here.
-        self.globals = {name for node in self.own_nodes()
-                        if isinstance(node, F.GlobalStmt)
-                        for name in node.names} \
-            if parent is not None and unit.python else set()
         if fn is not None:
             self._bind_params()
         self._bind_body()
@@ -343,9 +330,6 @@ class Scope:
         return _own_nodes(self.body)
 
     def _add(self, name, how):
-        if name in self.globals:
-            self.module()._add(name, ("soft", self, how))
-            return
         self._bound.setdefault(name, []).append(how)
 
     def _bind_params(self):
@@ -377,18 +361,9 @@ class Scope:
             if name:
                 self._add(name, None)
 
-    def module(self):
-        scope = self
-        while scope.parent is not None:
-            scope = scope.parent
-        return scope
-
     def _bind_target(self, target, value):
         if isinstance(target, F.IdentExpr):
             self._add(target.name, value)
-        elif self.unit.python and unpacks(target, value):
-            for elem, item in zip(target.elements, value.elements):
-                self._add(elem.name, ("soft", self, item))
         elif isinstance(target, str):
             self._add(target, value)
         elif isinstance(target, (*_TUPLES, *_LISTS)):
@@ -424,8 +399,6 @@ class Scope:
                 self._bind_target(node.name, None)
             elif isinstance(node, (F.GlobalStmt, F.NonlocalStmt)):
                 for name in node.names:
-                    if name in self.globals:
-                        continue
                     self._add(name, None)
                     if self.parent is not None:
                         self.parent._add(name, None)
@@ -439,7 +412,7 @@ class Scope:
 
     def home(self, name):
         """The scope whose name `name` is here, or None."""
-        scope = self.module() if name in self.globals else self
+        scope = self
         while scope is not None and name not in scope._bound:
             scope = scope.parent
         return scope
@@ -454,8 +427,6 @@ class Scope:
         return any(how is not None for how in scope._bound.get(name, ()))
 
     def name(self, name):
-        if name in self.globals:
-            return self.module().name(name)
         if name not in self._bound:
             return self.parent.name(name) if self.parent is not None else None
         if name in self._types:
@@ -483,10 +454,6 @@ class Scope:
         if isinstance(how, tuple):
             if how[0] == "handed":
                 return self.unit.handed(*how[1:])
-            if how[0] == "soft":
-                held = how[1]._held(how[2])
-                return Obj(held.structs, held.none, held.exact, True) \
-                    if isinstance(held, Obj) else held
             held = self.of(as_list(how[1]))
             return held.item if isinstance(held, Items) else (
                 BOTTOM if held is BOTTOM else None)
@@ -592,10 +559,9 @@ class Scope:
         inner = unit.structs.get(base) if base else None
         if inner is None and base is None:
             inner = M.init_stores_a_parameter_struct(st, name, unit.structs)
-        out = unit.obj(inner) if inner is not None \
-            else unit.declared(base) if base else None
-        return Obj(out.structs, out.none, out.exact, True) \
-            if held.soft and isinstance(out, Obj) else out
+        if inner is not None:
+            return unit.obj(inner)
+        return unit.declared(base) if base else None
 
 
 class Held(Scope):
@@ -633,15 +599,6 @@ class Held(Scope):
                    isinstance(known, Obj) and known.exact)
 
 
-def unpacks(target, value) -> bool:
-    """Whether `a, b = x, y` binds each name to the expression beside it."""
-    return isinstance(target, _TUPLES) and isinstance(value, _TUPLES) \
-        and len(target.elements) == len(value.elements) \
-        and all(isinstance(t, F.IdentExpr) for t in target.elements) \
-        and not any(isinstance(v, F.UnaryOp) and v.op == "*"
-                    for v in value.elements)
-
-
 def as_list(node):
     """What a loop goes over, a tuple written there as the list it reads as."""
     return F.ListExpr(node.elements) if isinstance(node, _TUPLES) else node
@@ -674,7 +631,7 @@ def _is_zero(how) -> bool:
 
 def _each(held) -> list:
     """The types `held` is one of."""
-    return [Obj((st,), False, held.exact, held.soft) for st in held.structs] \
+    return [Obj((st,), False, held.exact) for st in held.structs] \
         if isinstance(held, Obj) else [held]
 
 
@@ -787,8 +744,6 @@ class Rewriter:
         return bool(taking) and all(same(m) for m in taking)
 
     def refused(self, node, held, wanted, *operands, why=None):
-        if any(isinstance(h, Obj) and h.soft for h in held):
-            raise _Wait()
         names = [st.name for h in held if isinstance(h, Obj)
                  for st in h.structs]
         why = f"`{M.expr_spelling(node)}`: {why}" if why else \
