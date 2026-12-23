@@ -15090,6 +15090,27 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     gen._lambda_parts.append(body_code)
     gen._lambda_parts.append('')
 
+    # A word-parameter lambda's VALUE is the bare `_funcptr_<lifted>` static
+    # (the `not _env_struct` arm below), and a call site whose callee is a
+    # PARAMETER cannot know its parameter classes at compile time — so the
+    # record travels with the VALUE: this constructor registers the address
+    # with the runtime (`mojo_fnval_word_params_register`), and `mojo_dyn_call`
+    # boxes a packed double for a registered callee instead of refusing it —
+    # the same convention a call site that CAN name the lambda applies via
+    # `_lam_word_params` / `mojo_args_box_double_slots`. Raw C beside the
+    # lifted body (the same shape as module_gen's `_mojo_reg_alloc_<sn>`):
+    # `_elaborated_externs` — which carries this function's forward
+    # declaration — is emitted ahead of every func_part, so the name is
+    # declared here. A capturing lambda's value is a bound method whose
+    # signature leads with the env, not this address, so it gets no record
+    # (and a variadic lambda's value is a MojoVarargFn, and its `MojoList *`
+    # parameter already made `_word_params` False).
+    if _word_params and not _env_struct:
+        gen._lambda_parts.append(f"__attribute__((constructor)) static void {lifted_name}_wordparams_reg (void) {{")
+        gen._lambda_parts.append(f"    mojo_fnval_word_params_register((void *)(intptr_t){lifted_name});")
+        gen._lambda_parts.append("}")
+        gen._lambda_parts.append('')
+
     # Forward declaration so the preamble's static pointer initialiser can
     # reference the function before its definition appears in the output.
     # Param names must have their `*`/`**` prefix stripped here too (bare
