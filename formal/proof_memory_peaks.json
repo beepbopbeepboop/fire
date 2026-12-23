@@ -12,14 +12,14 @@
   },
   "list_literal_index": {
     "error": null,
-    "lean_version": "Lean (version 4.32.2, x86_64-unknown-linux-gnu, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+    "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 2970,
-    "ran_at": "2026-12-22T03:56:45+00:00",
+    "peak_rss_mb": 2458,
+    "ran_at": "2026-12-23T04:59:37+00:00",
     "returncode": 0,
     "stem": "list_literal_index",
-    "text_sha256": "0ce71c93eb67ec552b89a155ba3ee23415ea225acb5ea3eafe4f5df4e4004886",
-    "wall_s": 329.41
+    "text_sha256": "722eefc028574f8a1d0f18b5bc48024e08e84be8805b368b305b894dacc6fe86",
+    "wall_s": 401.64
   },
   "wide_expr": {
     "error": null,
@@ -34,13 +34,13 @@
   },
   "wide_recv": {
     "error": null,
-    "lean_version": "Lean (version 4.32.2, x86_64-unknown-linux-gnu, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+    "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 3277,
-    "ran_at": "2026-12-22T03:51:14+00:00",
+    "peak_rss_mb": 2970,
+    "ran_at": "2026-12-23T04:52:52+00:00",
     "returncode": 0,
     "stem": "wide_recv",
-    "text_sha256": "74e3ffba675d79d9633241925c3b299a64043f310ca73528886764bddd419e90",
-    "wall_s": 46.0
+    "text_sha256": "610f91f0e1569946ab37c544d8e6c9e9fa5bc3bcbae74aaee8b13fe0b97fa2cd",
+    "wall_s": 52.17
   }
 }
