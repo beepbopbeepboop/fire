@@ -5680,6 +5680,7 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
     if gimple_ctypes.TypeLattice.is_word(ctype) and (
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
             or val in gen._cur_untyped_params
+            or val in gen._capture_word_reads
             or val in ginf.boxed_param_names(gen)):
         # A word of unknown kind: Python truthiness depends on WHAT it is (an
         # empty container or string is false, None is false, 0 is false), and

@@ -4156,6 +4156,10 @@ class GimpleGen:
         # an annotated assignment in another module is a dynamic getattr in the compiled
         # compiler, and `name in gen._dyn_word_locals` answered False for every parameter.
         self._dyn_word_locals: set = set()
+        # Temps holding a READ of a captured word. The parent's knowledge that
+        # it is boxed (a `bool` passed to an unannotated parameter) does not
+        # reach the closure, so their truth value is asked of the runtime.
+        self._capture_word_reads: set = set()
         self._dict_get_boxed_temps: set = set()
         self._cur_default_none_params: set = set()
         # ANNOTATED parameters declared `= None` whose slot is the plain word
