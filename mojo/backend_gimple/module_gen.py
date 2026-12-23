@@ -24808,6 +24808,26 @@ def gen_module_impl(self, stmts: list):
     for _ie in range(len(_intu_extra)):
         _stmts_all.append(_intu_extra[_ie])
     stmts = _stmts_all
+    # The structs this call MATERIALIZED in this TU, by node identity. They
+    # joined `stmts` AFTER `_local_struct_names` was captured (above) and
+    # BEFORE `_own_struct_stmts`/`all_struct_defs` are computed (further
+    # down), so every owned-struct set derived from the LATER population
+    # would claim them — and a claimed struct's method symbols take this
+    # module's qualifier. They must NOT be claimed: the position comment
+    # above `_elab_intu.run` is explicit that a materialized struct's method
+    # symbols stay BARE, which is what every call site composes for a struct
+    # with no module identity and what the CAS object's own `module_name=''`
+    # elaboration TU emits for the same instantiation. Qualifying them here
+    # is consistent within the TU but breaks that agreement — measured as
+    # the modcache gate's intu#5 red, where `next(it)` over an in-TU
+    # `_Once[Int64]` instance composed `test_iter_test_once__Once_1_T_5_
+    # Int64___next__` instead of the bare `_Once_1_T_5_Int64___next__`
+    # (commit 987f71590's `_local_struct_cnames` built the owned set from
+    # the post-materialization population and regressed exactly this).
+    _materialized_struct_ids: set = set()
+    for _ms_s in _intu_extra:
+        if isinstance(_ms_s, StructDef):
+            _materialized_struct_ids.add(id(_as_structdef_node(_ms_s)))
 
     for _s in stmts:
         if isinstance(_s, ComptimeVarStmt) and isinstance(_s.value, ListExpr):
@@ -25550,9 +25570,20 @@ def gen_module_impl(self, stmts: list):
     # through its own `_local_cname_map` / from-import homes (the struct's own
     # binding); an imported struct keeps its source spelling, already its
     # defining module's identity.
+    #
+    # "Own" means SOURCE-DECLARED by this module: the structs this call
+    # MATERIALIZED in-TU (`_materialized_struct_ids`, recorded at
+    # `_elab_intu.run`) are excluded — they are not this module's classes,
+    # their method symbols must stay BARE to agree with the CAS object's
+    # `module_name=''` build (see the position comment above
+    # `_elab_intu.run`), and a base name they carry came from the template's
+    # module, not from this module's bindings, so it must not ride the local
+    # `_local_cname_map` / from-import-home rewrite either.
     _own_struct_ids: set = set()
     for _own_s in _own_struct_stmts:
-        if isinstance(_own_s, StructDef):
+        if (isinstance(_own_s, StructDef)
+                and id(_as_structdef_node(_own_s))
+                not in _materialized_struct_ids):
             _own_struct_ids.add(id(_as_structdef_node(_own_s)))
     self._local_struct_cnames = set()
     for _lcn_s in all_struct_defs:
