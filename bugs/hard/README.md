@@ -29,3 +29,4 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part2-part4-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | see doc | workers |
 | `gate-linked-list-reversed.md` | see doc | workers |
+| `CODEGEN_module_alias_attr_chain_null_deref.md` | see doc | workers |
