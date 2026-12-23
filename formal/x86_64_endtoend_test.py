@@ -1071,7 +1071,7 @@ def _shift_count(raw):
 
 
 def _resolve(form, raw, addr, prev, k, cases=(), hs_in=None,
-             length=1, rip=None, code_name="rc", fs_path=(), cont="  "):
+             length=1, rip=None, code_name="rc", fs_path=()):
     """`(call, succ)` for one instruction: the step lemma applied at `addr`, and
     the successor expression its conclusion has.
 
@@ -1178,7 +1178,7 @@ def _resolve(form, raw, addr, prev, k, cases=(), hs_in=None,
     # This is what let `imul` mask an unrelated gap in the `rsp + disp8` load:
     # 8 examples read "no tree" instead of "tree, one step unproved".
     def sc_(tactic):
-        return "(by\n%stry (%s)\n%sall_goals sorry)" % (cont, tactic, cont)
+        return "(by\n  try (%s)\n  all_goals sorry)" % tactic
 
     sc = []
     for c in conds:
@@ -3870,6 +3870,7 @@ def _concrete_read(hs_path, rex=(), keep_facts=(), hmem_path=(), mem_path=()):
 #: the generated step types were inferred, and `list_literal_index` exhausted it
 #: at step 89 of 98 when the whole chain shared it: a step costs about 225,000
 #: user units on that measurement, so 16 steps cost ~3.6M of the 20M.
+#: See `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`.
 _HEARTBEAT_LIMIT = 20000000
 
 #: Steps one `_HEARTBEAT_LIMIT` of budget is priced against.  `maxHeartbeats` is
@@ -4265,224 +4266,6 @@ CHAIN_BLOCK = {"wide_expr": 16}
 SIMP_HOIST = frozenset({"wide_expr"})
 
 
-#: One line group the sequential emitter records before the clear pass runs.
-#: `text` already carries its indentation (and may contain embedded newlines
-#: from a step application); `extra_uses` names local hypotheses the tactic
-#: consumes without spelling, such as the state the goal still carries after a
-#: rewrite.
-_IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
-
-
-def _event_defs(text, scope_ind):
-    """Local names a proof-body event introduces, in declaration order.
-
-    Only a line at its scope's own indentation is a declaration: the closing
-    `hrip` proof has a nested `have key` at deeper indentation, and treating
-    that proof-local fact as a theorem-level hypothesis would make the clear
-    pass try to clear a name that is out of scope at the rewrite.
-    """
-    if len(text) - len(text.lstrip(" ")) != 2 * scope_ind:
-        return []
-    first = text.lstrip().split("\n", 1)[0]
-    m = re.match(r"(?:have|let)\s+([A-Za-z_][A-Za-z0-9_]*)", first)
-    if m:
-        return [m.group(1)]
-    m = re.match(
-        r"obtain\s+⟨\s*([A-Za-z_][A-Za-z0-9_]*)\s*,"
-        r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*⟩", first)
-    if m:
-        return [m.group(1), m.group(2)]
-    m = re.match(r"by_cases\s+([A-Za-z_][A-Za-z0-9_]*)\s*:", first)
-    if m:
-        return [m.group(1)]
-    return []
-
-
-def _event_type_deps(text, defs, all_names, ctx=None):
-    """Names each defined hypothesis's TYPE mentions, for `clear` ordering.
-
-    Lean refuses `clear d` while a live hypothesis's type still depends on
-    `d`.  The distinction between a use in the proof and a use in the type is
-    what lets a proof-only fact (an `hstep` or `hval`) be released while its
-    inputs stay for later steps.  `hs{k}` and `hstep{k}` are emitted with
-    inferred types, so their type shape is read off the emitted statement:
-    `hstep{k}` names its predecessor state in the step-lemma application, and
-    `hs{k}` is about successor `s{k}` and the predecessor state its `h{k-1}`
-    came from.  The latter cannot be inferred from `k` because on a branch the
-    state index and node index differ (`hstep26` in a branch starts from `s22`).
-    """
-    if not defs:
-        return {}
-    if ctx is None:
-        ctx = {}
-    first = text.lstrip().split("\n", 1)[0]
-    if first.startswith("obtain"):
-        m = re.search(r"⟩\s*:\s*(.*?)\s*:=", text, re.S)
-        type_text = m.group(1) if m else text
-        refs = ({t for t in _IDENT.findall(type_text) if t in all_names}
-                - set(defs))
-        if len(defs) >= 2:
-            # The witness `s{k}` has type `X86State`; the equation `h{k-1}`
-            # mentions both the witness and its predecessor state.
-            ms = re.search(r"x86_step\s+([A-Za-z_][A-Za-z0-9_]*)", type_text)
-            if ms:
-                ctx.setdefault("obtain_pred", {})[defs[1]] = ms.group(1)
-            return {defs[0]: set(), defs[1]: refs | {defs[0]}}
-        return {defs[0]: refs}
-    if first.startswith("by_cases"):
-        type_text = first.split(":", 1)[1] if ":" in first else ""
-        return {defs[0]: ({t for t in _IDENT.findall(type_text)
-                           if t in all_names} - set(defs))}
-    name = defs[0]
-    t = text.lstrip()
-    kw = "let" if t.startswith("let ") else "have"
-    rest = t[len(kw):].lstrip()[len(name):]
-    head, _sep, rhs = rest.partition(":=")
-    if ":" in head:
-        type_text = head.split(":", 1)[1]
-        return {name: ({tok for tok in _IDENT.findall(type_text)
-                        if tok in all_names} - {name})}
-    m = re.match(r"hs(\d+)$", name)
-    if m:
-        k = int(m.group(1))
-        mh = re.search(r"\bh(\d+)\b", text)
-        pred = None
-        if mh:
-            pred = ctx.get("obtain_pred", {}).get("h" + mh.group(1))
-        if pred is None:
-            pred = "s%d" % (k - 1) if k > 1 else "i0"
-        return {name: ({"s%d" % k, pred} & all_names)}
-    m = re.match(r"hstep(\d+)$", name)
-    if m:
-        ms = re.search(r"x86_step_\w+\s+([A-Za-z_][A-Za-z0-9_]*)", text)
-        pred = ms.group(1) if ms else "s%d" % int(m.group(1))
-        return {name: ({pred} & all_names)}
-    if re.match(r"hsimp\d+$", name):
-        return {name: ({tok for tok in _IDENT.findall(rhs)
-                        if tok in all_names} - {name})}
-    return {name: ({tok for tok in _IDENT.findall(rest)
-                    if tok in all_names} - {name})}
-
-
-def _optimize_sequential_body(events):
-    """Release dead hypotheses at the sequential rewrite points.
-
-    Every step's `x86_exec_go_exit_step` is emitted as its own `rw` immediately
-    after the step's facts.  Without clearing, the local context grows by a
-    state, two step equations, a memory fact, a value fact and the proof's own
-    intermediate terms at every instruction: by step 130 Lean is type-checking
-    later `exact`s against a hundred-plus hypotheses, and the cost of each one
-    grows with the history.  The fix is ordinary liveness: at each rewrite,
-    clear every hypothesis whose last textual use (including the state the goal
-    still carries) is at or before that point and whose type no live hypothesis
-    still mentions.  `hb` and `i0` are theorem-level constants and stay.
-
-    The pass is conservative across branches in its last-use table: a name
-    used on either arm of a fork is not cleared in the other arm before that
-    use.  `clear` itself is branch-local, though, and must be: the two arms of
-    a `by_cases` start from the same context, so a fact cleared on the first
-    arm is still present on the second and has to be tracked there again (and
-    cleared before any state it mentions is cleared).  Each `·` separator
-    restores the live context the fork opened with, then pending is recomputed
-    from global last uses so hypotheses whose last use was on the finished arm
-    are released on the sibling instead of leaking past it.
-    """
-    defs_per = [_event_defs(text, scope_ind)
-                for text, _extra, scope_ind in events]
-    all_names = set()
-    for defs in defs_per:
-        all_names.update(defs)
-    uses_per = []
-    type_deps = {}
-    ctx = {}
-    for (text, extra, _scope_ind), defs in zip(events, defs_per):
-        toks = {tok for tok in _IDENT.findall(text) if tok in all_names}
-        uses_per.append((toks - set(defs)) | set(extra))
-        type_deps.update(_event_type_deps(text, defs, all_names, ctx))
-    last = {}
-    for i, (_event, defs) in enumerate(zip(events, defs_per)):
-        for d in defs:
-            last.setdefault(d, i)
-    for i, uses in enumerate(uses_per):
-        for u in uses:
-            if u in all_names:
-                last[u] = i
-    buckets = {}
-    for name, pos in last.items():
-        buckets.setdefault(pos, []).append(name)
-    pending = set()
-    live = set()
-    #: One frame per active `by_cases`: its logical scope (the indentation of
-    #: the `by_cases` and its `·` separators), the context both arms start
-    #: with, and which separator has been seen (0 before the first, 1 after
-    #: it, 2 after the second).
-    forks = []
-    out = []
-    for i, (text, _extra, scope_ind) in enumerate(events):
-        stripped = text.lstrip()
-        indent = len(text) - len(stripped)
-        if stripped == "·":
-            # Close inner forks before handling this separator.
-            while forks and forks[-1]["scope"] > scope_ind:
-                forks.pop()
-            if forks and forks[-1]["scope"] == scope_ind:
-                frame = forks[-1]
-                if frame["arm"] == 0:
-                    frame["arm"] = 1
-                elif frame["arm"] == 1:
-                    frame["arm"] = 2
-                    live = set(frame["context"])
-                    pending = {n for n in live
-                               if last.get(n, 1 << 60) < i
-                               and n not in ("hb", "i0")}
-            out.append(text)
-            continue
-        # A completed fork's final arm is out of scope at the enclosing scope.
-        while forks and forks[-1]["scope"] >= scope_ind \
-                and forks[-1]["arm"] == 2:
-            forks.pop()
-        live.update(defs_per[i])
-        out.extend(text.split("\n"))
-        for name in buckets.get(i, ()):
-            if name not in ("hb", "i0") and name in live:
-                pending.add(name)
-        if stripped.startswith("by_cases"):
-            forks.append({"scope": scope_ind, "arm": 0,
-                          "context": set(live)})
-        # Only a rewrite at the theorem/branch scope is a release point.  The
-        # `rw [hsK]` lines inside an `hmem` proof are at deeper indentation;
-        # a `clear` there would either run with no goal or remove the name
-        # only from the inner proof's context, not the outer one the later
-        # steps still see.
-        if indent != 2 * scope_ind or not (
-                stripped.startswith("rw [")
-                or stripped.startswith("rw [←")
-                or stripped.startswith("simp +decide only [")):
-            continue
-        emitted = []
-        progress = True
-        while progress:
-            progress = False
-            for name in sorted(pending):
-                if name not in live:
-                    pending.discard(name)
-                    continue
-                blocked = any(
-                    name in type_deps.get(other, ())
-                    for other in live if other != name)
-                if blocked:
-                    continue
-                emitted.append(name)
-                live.discard(name)
-                pending.discard(name)
-                progress = True
-        if emitted:
-            for j in range(0, len(emitted), 8):
-                out.append(" " * indent + "clear "
-                           + " ".join(emitted[j:j + 8]))
-    return out
-
-
 def emit_terminates(path, chain_block=None, simp_hoist=None,
                     heartbeat_chunk=None, heartbeat_limit=None):
     """For EVERY input, the model runs this image to the exit pc.
@@ -4510,11 +4293,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
     small enough that the flat form provably fails.
     """
     stem = os.path.splitext(os.path.basename(path))[0]
-    # The sequential path is the default.  An explicit `chain_block` or
-    # `simp_hoist=True` keeps the older closing-rewrite shape (the split-chain
-    # tests and the Decision A/B comparison knobs); `simp_hoist=False` is the
-    # default's own no-hoist spelling.
-    sequential = chain_block is None and simp_hoist is not True
     if chain_block is None:
         chain_block = CHAIN_BLOCK.get(stem)
     if simp_hoist is None:
@@ -4593,17 +4371,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
         return ("(x86_exec_go_exit (X86State.init n %d) rc %d 100000).isSome"
                 " = true" % (entry, addr))
 
-    # A sequential `rw` instantiates the step lemma's `exit`/`fuel`
-    # metavariables from the first matching disjunct, so on a theorem whose
-    # disjuncts name DIFFERENT halt addresses it advances only the first arm's
-    # disjunct and leaves the rest at the initial state.  `lockstep` is the
-    # same per-step reduction done with a `simp` rule, which re-instantiates
-    # the rule for each disjunct and advances them together; the goal still
-    # selects its leaf's disjunct with `left`/`right` at the leaf, exactly as
-    # the single-disjunct sequential path does.
-    lockstep = (sequential
-                and len({_disjunct(i) for i in range(n_disjuncts)}) > 1)
-
     # NOT "No `sorry`", which this claimed until `admitted_facts` existed to
     # contradict it: the path tree IS walked once per branch outcome, so the
     # chain is walked, and `wide_recv` then emits four admitted `hpop`s and an
@@ -4673,13 +4440,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
     # emitted `rw`s cite.
     peel_names = {}
 
-    # Sequential emission records proof-body events here instead of appending
-    # them straight to `out`; `_optimize_sequential_body` then inserts the
-    # dead-hypothesis `clear`s at the rewrite points before they are joined
-    # onto the header.  `out` still owns the theorem header and the peel facts
-    # are spliced into the event stream after the walk, as before.
-    body_events = []
-
     def walk(node, state, ind, cases, rules, hs_in=None, hs_path=(),
              fs_path=(), hmem_path=(), mem_path=(), hval_base=None):
         """Emit one node and, for a branch, both of its children.
@@ -4728,12 +4488,8 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
         # condition gets, and it is bounded on purpose; see
         # `_state_wrapper_names` for what widening it costs.
 
-        def emit(line, uses=()):
-            text = pad + line if line else ""
-            if sequential:
-                body_events.append((text, tuple(uses), ind))
-            else:
-                out.append(text)
+        def emit(line):
+            out.append(pad + line if line else "")
 
         def emit_value_facts(node, name, new_hval_idx, forms, hval_base,
                              hmem_fact=None):
@@ -4845,30 +4601,16 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
             emit("have hhalt%d : %s.rip = %d := by" % (k, state, node.addr))
             emit("  simp only [%s]" % ("i0, X86State.init" if hs_in is None
                                        else hs_in))
-            tail = "x86_exec_go_exit_at (by decide) hhalt%d" % k
-            if sequential:
-                emit("rw [%s]" % tail, uses=(state,))
-                emit("simp", uses=(state,))
-            else:
-                _emit_leaf_rw(emit, rules, [tail], node.addr, chain_block,
-                              hoist=simp_hoist, hoist_counter=hsimp_counter)
-                emit("simp")
+            _emit_leaf_rw(emit, rules,
+                          ["x86_exec_go_exit_at (by decide) hhalt%d" % k],
+                          node.addr, chain_block, hoist=simp_hoist,
+                          hoist_counter=hsimp_counter)
+            emit("simp")
             return
 
-        # The continuation lines of each side condition's `(by ...)` need
-        # to sit deeper than this branch's own tactic indentation.  Lean's
-        # layout parser ends the enclosing branch scope when the `(` that
-        # opens the NEXT `(by ...)` argument lands at or left of the branch's
-        # column; branch 150 of `wide_expr` is at indent 20 and the old
-        # two-space continuation put that `(` at column 19, so the file
-        # parsed only up to that argument and then saw it as a command.
-        # `max(2, len(pad) - 16)` is the least indentation that keeps the
-        # opening `(` to the right of `pad` (17 chars of `all_goals sorry) `
-        # plus the indentation), and leaves shallow emissions byte-identical.
-        cont = " " * max(2, len(pad) - 16)
         call, succ = _resolve(node.form, node.raw, node.addr, state, k,
                               cases, hs_in, node.insn.length,
-                              rip=ret_to, fs_path=fs_path, cont=cont)
+                              rip=ret_to, fs_path=fs_path)
 
         if ret_to is not None:
             # The chain has crossed a FRAME boundary, which is what the closing
@@ -4952,24 +4694,11 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
             emit("  " + _BYTES)
         # The RHS is inferred from `hstep{k}` so it is the lemma's successor,
         # not our `succ` string — for the same reason `hstep`'s type is.
-        #
-        # Derive the equation by transitivity, NOT by `rw [h{k}] at hstep{k}`:
-        # `rw ... at` on a hypothesis leaves an inaccessible dead copy of the
-        # old hypothesis (`hstep{k}✝`) in the local context, once per step, and
-        # by step 29 the `Option.some.inj` elaborator is already paying
-        # milliseconds per copy and seconds by step 130.  `h{k}.symm.trans
-        # hstep{k}` proves `some s{k+1} = some <succ>` directly and leaves the
-        # context exactly the size it was.  A shift step still rewrites its
-        # image count into `hstep{k}` first (the `hcnt{k}` fact), then uses the
-        # same transitivity; only three shift steps in the corpus carry that
-        # rewrite.
+        emit("have hs%d := by" % (k + 1))
+        emit("  rw [h%d] at hstep%d" % (k, k))
         if cnt is not None:
-            emit("have hs%d := by" % (k + 1))
             emit("  rw [hcnt%d] at hstep%d" % (k, k))
-            emit("  exact Option.some.inj (h%d.symm.trans hstep%d)" % (k, k))
-        else:
-            emit("have hs%d := Option.some.inj (h%d.symm.trans hstep%d)"
-                 % (k + 1, k, k))
+        emit("  exact Option.some.inj hstep%d" % k)
         # If this FORM writes only registers -- read off `_STORE_FORMS`, not off
         # the walk's write list, which a store at an unknown address CLEARS --
         # record that memory is unchanged so we can skip reconstructing it.
@@ -5036,45 +4765,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
                 simp_hs=(hs_in if hs_in else "hs%d" % k),
                 simp_cases=tuple(cases),
                 simp_defs=_path_simp_defs(fs_path), k=k)
-
-        if sequential:
-            # Apply this step's reduction NOW, while the state it reads and the
-            # equation it cites are the newest things in context.  The old
-            # emission replayed every rule in one closing `rw [r0, r1, …]` at
-            # the leaf: that holds all 138 step proofs in one term and keeps
-            # every hypothesis of the path alive to the end (the two measured
-            # reasons `wide_recv` peaked at 8 GB after 6 h 40 m).  One rewrite
-            # per step releases the term before the next step is elaborated,
-            # and is what lets `_optimize_sequential_body` clear the dead
-            # hypotheses at the same boundary.  The `nxt` use keeps the state
-            # the goal now carries from being cleared until the following
-            # rewrite replaces it (or the leaf's `simp` consumes it).
-            if lockstep:
-                # `state.rip = node.addr` is the fact that lets each disjunct's
-                # `state.rip ≠ exit` side condition be decided by `+decide`
-                # after the literal exit address is substituted.  It is the
-                # same projection the legacy step rule proves inside
-                # `x86_exec_go_exit_step`'s `by simp [...]` argument, stated
-                # once as a named fact and cleared after this one rewrite.
-                emit("have hrip%d : %s.rip = %d := by"
-                     % (k, state, node.addr))
-                if k == 0:
-                    emit("  simp only [i0, X86State.init]")
-                else:
-                    emit("  simp [%s]" % _path_simp(
-                        fs_path, (hs_in or ("hs%d" % k),), extra=cases))
-                rule = ("(fun (exit : Nat) (fuel : Nat) (hf : 0 < fuel) "
-                        "(hne : %s.rip ≠ exit) => "
-                        "x86_exec_go_exit_step (exit := exit) "
-                        "(fuel := fuel) hf hne h%d)" % (state, k))
-                # `i0` is a `let` for the initial state while the theorem's
-                # disjuncts carry `X86State.init n <entry>` directly; `simp`
-                # (unlike `rw`) does not unfold the let to match the rule.
-                extra = ", i0" if k == 0 else ""
-                emit("simp +decide only [%s, hrip%d%s]" % (rule, k, extra),
-                     uses=(nxt,))
-            else:
-                emit("rw [%s]" % step_rule, uses=(nxt,))
 
         if node.kind == "jcc":
             # The condition is over the state the branch READS -- the one this
@@ -5240,16 +4930,11 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
                 emit("      try (simp only [mem_read_bytes, ite_true]) <;>")
                 emit("      first | decide | omega")
             emit("  all_goals sorry")
-            if sequential:
-                emit("rw [x86_exec_go_exit_at (by decide) hrip]",
-                     uses=(nxt,))
-                emit("simp", uses=(nxt,))
-            else:
-                _emit_leaf_rw(emit, rules + [step_rule],
-                              ["x86_exec_go_exit_at (by decide) hrip"], 0,
-                              chain_block, hoist=simp_hoist,
-                              hoist_counter=hsimp_counter)
-                emit("simp")
+            _emit_leaf_rw(emit, rules + [step_rule],
+                          ["x86_exec_go_exit_at (by decide) hrip"], 0,
+                          chain_block, hoist=simp_hoist,
+                          hoist_counter=hsimp_counter)
+            emit("simp")
             return
 
         hmem_this_local = hmem_path
@@ -5272,19 +4957,9 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
         conj = ["i0.%s = %d" % (_REG_FIELDS[r], v)
                 for r in regs if (v := _INIT_FACTS.get(r)) is not None]
         conj += ["mem_read_bytes i0.mem %d 8 = 0" % c for c in cells]
-        if sequential:
-            body_events.append(
-                ("  have hval0 : %s := by"
-                 % " ∧\n      ".join(conj), (), 1))
-            body_events.append(
-                ("    simp [i0, X86State.init, x86_get_reg, mem_read_bytes]",
-                 (), 1))
-            body_events.append(("    <;> decide", (), 1))
-        else:
-            out.append("  have hval0 : %s := by" % " ∧\n      ".join(conj))
-            out.append("    simp [i0, X86State.init, x86_get_reg, "
-                       "mem_read_bytes]")
-            out.append("    <;> decide")
+        out.append("  have hval0 : %s := by" % " ∧\n      ".join(conj))
+        out.append("    simp [i0, X86State.init, x86_get_reg, mem_read_bytes]")
+        out.append("    <;> decide")
 
     # The peel facts are named by the walk as it runs (`peel_names`, above),
     # so they can only be written once it has: splice them in at the point
@@ -5292,20 +4967,11 @@ def emit_terminates(path, chain_block=None, simp_hoist=None,
     # the theorem's top-level `have`s live and every citing step, on either
     # arm of a fork, is in their scope.  Dict order is first-use order, which
     # is the order `_abs_peel` assigned the names in.
-    if sequential:
-        peel_at = len(body_events)
-        walk(root, "i0", 1, [], [], None, (), (), (), (), 0)
-        if peel_names:
-            body_events[peel_at:peel_at] = [
-                ("  " + _peel_fact_line(name, triple), (), 1)
-                for triple, name in peel_names.items()]
-        out.extend(_optimize_sequential_body(body_events))
-    else:
-        peel_at = len(out)
-        walk(root, "i0", 1, [], [], None, (), (), (), (), 0)
-        if peel_names:
-            out[peel_at:peel_at] = ["  " + _peel_fact_line(name, triple)
-                                   for triple, name in peel_names.items()]
+    peel_at = len(out)
+    walk(root, "i0", 1, [], [], None, (), (), (), (), 0)
+    if peel_names:
+        out[peel_at:peel_at] = ["  " + _peel_fact_line(name, triple)
+                               for triple, name in peel_names.items()]
     return "\n".join(out) + "\n"
 
 
