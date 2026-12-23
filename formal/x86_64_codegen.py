@@ -8814,7 +8814,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         CHARACTERS of the string. See
         “`s[i]` on a `String`-annotated PARAMETER reads the blob's count field”.
         """
-        if isinstance(obj, F.StringLiteral):
+        if isinstance(obj, F.StringLiteral) or M.key_is_text(obj):
             return True
         return M.string_operand_is_string(self._expr_str_kind(obj))
 

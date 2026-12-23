@@ -22,8 +22,11 @@ these, because a program whose values are all true is right.
   to be on the library's link line, which is resolved before; what cannot be
   copied would be refused, in libraries that are right by luck today; and a
   library's place in the cache has to depend on the text it copied from.
-* A module name rebound through `global`, and a name bound by unpacking
-  (`x, y = Q(0), R(9)`).
+* A name bound by unpacking anything but a display of the same length written
+  beside it: `x, y = pair()`, `(a, b), c = ...`, `x, *rest = ...`.
+* An object a library keeps: `keep(Q(1))` where `keep` stores its undeclared
+  parameter in a module variable `LAST`, and `kept()` asks `if LAST`. The
+  library is compiled without knowing any class of its callers.
 * A name that holds a one-field struct in one place and a number in another.
 * A list changed with `+=`, or through a second name for it.
 

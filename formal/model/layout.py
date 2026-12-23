@@ -405,6 +405,8 @@ def note_value(node, kind) -> None:
 #: What `print` writes for an operand: a bool's `True` or `False`, or text.
 SHOWN_BOOL, SHOWN_TEXT = "bool", "text"
 SHOWN_NUMBER, SHOWN_NONE = "number", "None"
+#: One character of a string, which is held as the byte it is.
+SHOWN_CHARACTER = "character"
 SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
 
 

@@ -224,6 +224,57 @@ FLOATS_USE = '''print(ask(9), ask(70), rate())
 print(turn(3), rate(), ask(1) + 1.0)
 '''
 
+# A character of a string is held as its byte (`formal/text_items.py`).
+TEXTS = '''WORDS = ["ab", "cd"]
+
+
+def digit(c):
+    return c >= "0" and c <= "9"
+
+
+def total(s):
+    n = 0
+    i = 0
+    while i < len(s):
+        if digit(s[i]):
+            n = n * 10 + int(s[i])
+        i += 1
+    return n
+
+
+def last(s):
+    return s[-1]
+
+
+def kinds(s):
+    for i in range(len(s)):
+        c = s[i]
+        if c.isdigit():
+            print("digit", c)
+        elif c.isalpha():
+            print("letter", c, c.isupper(), ord(c) - ord("A"))
+        elif c.isspace():
+            print("space")
+        if "a" <= c <= "z" or c in "B9":
+            print(f"[{c}|{c:>3}|{s[i]:<2}]")
+'''
+TEXTS_USE = '''print(total("a12b3"), last("hey"), last("ab") == "b")
+kinds("a B9 ")
+print(WORDS[0][1], "hey"[0], WORDS[1][-2])
+'''
+PAST = '''def at(s, i):
+    return s[i]
+
+
+print(at("hey", {}))
+'''
+
+
+def stops(arch, folder, file, _want):
+    """The program ends with an error before it prints anything."""
+    out = O.runs(arch, folder, file, "nothing")
+    return None if out and "exit 1" in out else out or "it printed nothing"
+
 
 def cases():
     files = {"lib_kinds.py": LIB, "p.py": NAMES + HERE}
@@ -240,6 +291,22 @@ def cases():
     own = {"p.py": FLOATS + "\n\nR += 1.0\nprint(R * 2.0, K, LOW, XS[0])\n"
            + FLOATS_USE + "print(R, K, LOW)\n"}
     yield "own_float_variable", own, "p.py", O.runs, O.by_cpython(own, "p.py")
+    text = {"p.py": TEXTS + "\n\n" + TEXTS_USE}
+    yield "characters", text, "p.py", O.runs, O.by_cpython(text, "p.py")
+    back = {"lib_back.py": "def same(s):\n    return s\n\n\n"
+            "def one(a, b):\n    return b if a is None else a\n",
+            "p.py": "from lib_back import one, same\n\nprint(same(\"hey\"), "
+            "same(3), same(True), same(None))\nx = same(\"ab\")\n"
+            "print(x, one(None, \"c\"), f\"{same('q')}\")\n"}
+    yield "an_argument_handed_back", back, "p.py", O.runs, O.by_cpython(
+        back, "p.py")
+    byte = {"p.py": "def f(b, s):\n    print(b[1], s[2] == s[0])\n\n\n"
+            "f(b\"hey\", \"aba\")\n"}
+    yield "an_element_of_bytes", byte, "p.py", O.runs, O.by_cpython(
+        byte, "p.py")
+    for i in (3, -4):
+        yield (f"past_the_end_{'after' if i > 0 else 'before'}",
+               {"p.py": PAST.format(i)}, "p.py", stops, None)
     yield ("refused_a_container_with_no_known_brackets", {
         "lib_kinds.py": LIB,
         "p.py": "from lib_kinds import names\nprint(names())\n"},

@@ -6319,7 +6319,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         -8070450326089498624, where 65 is the answer. See
         “`s[i]` on a `String`-annotated PARAMETER reads the blob's count field”.
         """
-        if isinstance(obj, F.StringLiteral):
+        if isinstance(obj, F.StringLiteral) or M.key_is_text(obj):
             return True
         return M.string_operand_is_string(self._expr_str_kind(obj))
 

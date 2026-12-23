@@ -230,9 +230,11 @@ def note(stmts, whole) -> None:
         held = last.found.get(id(node), unit.of(node))
         if held == TD._B:
             M.note_shown(node, M.SHOWN_BOOL)
+        elif held == TD._C:
+            M.note_shown(node, M.SHOWN_CHARACTER)
         elif held == TD._I:
             M.note_shown(node, M.SHOWN_NUMBER)
-        elif held == TD._N and isinstance(node, F.IdentExpr):
+        elif held == TD._N and isinstance(node, (F.IdentExpr, F.CallExpr)):
             M.note_shown(node, M.SHOWN_NONE)
         elif held == TD._B | TD._N:
             M.note_shown(node, M.SHOWN_BOOL_OR_NONE)

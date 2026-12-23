@@ -57,6 +57,8 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word whose kind depends on the call |
+| `bugs/TSTRING_what_differs_from_the_languages.md` | **unclaimed** | t-strings in Mojo source, and the names of `string.templatelib` |
 | `bugs/FORMAL_none_is_a_one_field_structs_zero.md` | **unclaimed** | None and a one-field struct holding 0 are the same word |
 
 ### `formal/overloads` — 1 document, 0 claimed

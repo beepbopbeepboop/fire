@@ -5035,7 +5035,8 @@ test('formal-kept-blocks', [PY, 'test_formal_kept_blocks.py'],
 test('formal-printed-kinds', [PY, 'test_formal_printed_kinds.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_printed_kinds.py', 'test_formal_operators.py',
-            'formal/printed_kinds.py', 'formal/true_division.py',
+            'formal/printed_kinds.py', 'formal/text_items.py',
+            'formal/true_division.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='print writes a bool, a string and None as CPython does')
 

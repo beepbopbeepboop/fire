@@ -54,6 +54,7 @@ from formal import uncompiled as UC
 from formal import kept_blocks as KB
 from formal import key_text as KT
 from formal import printed_kinds as PK
+from formal import text_items as TI
 from formal import module_variables as MV
 from formal import true_division as TD
 from formal.named_results import lower_named_results
@@ -20529,6 +20530,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     KT.note(stmts, whole)
     PK.note(stmts, whole)
     PK.note_variables(stmts, whole)
+    TI.note(stmts, whole)
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)

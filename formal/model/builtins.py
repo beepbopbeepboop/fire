@@ -4182,14 +4182,8 @@ class TemplatePrintOperand:
     helper's job on the compiled path too, and both sides of this
     backend pair call the same symbol for the same bytes.
 
-    The spelling is this runtime's, deliberately: it keeps the
-    trailing `self_documenting=False` CPython's `repr` omits, so
-    compiled output and `fire.py run` agree byte-for-byte
-    (`test_tstring_gimple.py` pins exactly that). A formal image links
-    `fire_runtime`, so its `print(t)` writing the runtime's spelling
-    is the image agreeing with the program the compiled path built
-    from the same source — the divergence from CPython is the
-    runtime's documented one, not a new one invented here.
+    The spelling is CPython's, from the one helper the compiled path
+    calls too.
     """
 
     def __init__(self, expr):
@@ -5101,7 +5095,8 @@ def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
 
     kind = kind_of(value) if kind_of else None
     shown = shown_as(value)
-    if shown == SHOWN_TEXT and kind in (None, INT_KIND):
+    if shown == SHOWN_CHARACTER or shown == SHOWN_TEXT and kind in (
+            None, INT_KIND):
         kind = STR_KIND
     boolean = shown == SHOWN_BOOL or bool(
         is_bool and (bool_valued_shape(value) or is_bool(value)))
@@ -5139,6 +5134,10 @@ def format_field_part(call, *, kind_of, is_signed, is_bool, is_none):
             raise refuse("printf counts bytes and CPython counts characters, "
                          "and this program holds text where the two differ")
         flags = "" if g["align"] == ">" or not width else "-"
+        if shown == SHOWN_CHARACTER:
+            if prec:
+                raise refuse("printf has no precision for one character")
+            return ("value", f"%{flags}{width}c", value)
         return ("value", f"%{flags}{width}{prec}s", value)
 
     flags = ("-" if g["align"] == "<" else "") + sign + ("0" if g["zero"] else "")
@@ -5293,6 +5292,10 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                 raise CodegenError(bytes_name_print_refusal(backend, a))
             parts.append(("text", print_literal_text(
                 "b" + bytes_repr_body(lit.value))))
+            continue
+        if shown == SHOWN_CHARACTER:
+            parts.append(("value", "%c", a))
+            n_values += 1
             continue
         kind = kind_of(a) if kind_of else None
         if shown in (SHOWN_TEXT, SHOWN_TEXT_OR_NONE) and kind in (

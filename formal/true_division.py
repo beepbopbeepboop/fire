@@ -55,8 +55,10 @@ EITHER = "_fire_num_of_either"
 INT, FLOAT, STR, NONE, TOP = "int", "float", "str", "none", "top"
 #: Told from an integer only by a `_Unit` made with `every`: its word is one.
 BOOL = "bool"
-_I, _FL, _S, _N, _T, _B = (frozenset({a}) for a in (
-    INT, FLOAT, STR, NONE, TOP, BOOL))
+#: One character of a string, whose word is the byte it is.
+CHARACTER = "character"
+_I, _FL, _S, _N, _T, _B, _C = (frozenset({a}) for a in (
+    INT, FLOAT, STR, NONE, TOP, BOOL, CHARACTER))
 _EMPTY = frozenset()
 
 _INT_ANN = frozenset(
@@ -64,6 +66,8 @@ _INT_ANN = frozenset(
     if signed is not None and n not in ("Float64", "Float32")
 ) | {"int", "Int", "bool", "Bool"}
 _ARITH = ("+", "-", "*", "/")
+_BYTES_NAMES = frozenset({"bytes", "bytearray", "memoryview", "encode",
+                          "read", "readline", "recv", "to_bytes"})
 _BOOL_ANN = frozenset({"bool", "Bool"})
 _COMPARE = ("==", "!=", "<", "<=", ">", ">=", "is", "is not", "in", "not in")
 #: The comparison that says the same with its operands exchanged.
@@ -204,6 +208,24 @@ class _Watched(dict):
         return super().__getitem__(key)
 
 
+def _has_bytes(*parts) -> bool:
+    """Whether any of this code names or writes a `bytes`."""
+    for part in parts:
+        for n in _everything(list(part)):
+            if isinstance(n, F.StringLiteral) and n.is_bytes:
+                return True
+            named = getattr(n, "member", None) if isinstance(
+                n, F.MemberExpr) else getattr(n, "name", None) if isinstance(
+                n, F.IdentExpr) else None
+            if named in _BYTES_NAMES:
+                return True
+            if isinstance(n, F.FunctionDef) and any(
+                    "bytes" in str(t) or "bytearray" in str(t)
+                    for t in [n.return_type, *(p[1] for p in n.params)]):
+                return True
+    return False
+
+
 class _Unit:
     """The inference. A type is a set of atoms: the scalars above,
     `("box", id)`, `("obj", class)`, `("cls", class)` and `("fn", id)`.
@@ -213,10 +235,15 @@ class _Unit:
                  foreign_structs=(), probe=False, python=True, every=False):
         self.stmts, self.library = stmts, library
         #: Ask another unit about each container, and not only those with a
-        #: float in them, say that a character of a string is an integer,
-        #: which its word is (`formal/key_text.py`), and tell a bool from one.
+        #: float in them, and tell a bool and a character of a string from the
+        #: integers their words are. Where the unit has `bytes` too, a string
+        #: may be one, whose elements are integers.
         self.every = every
         self.truth = _B if every else _I
+        self.character = _S if not every else _I if _has_bytes(
+            stmts, (imported or {}).values(), *(
+                held.values() for held in (module_functions or {}).values())) \
+            else _C
         #: False for a `.mojo` unit, whose own `/` divides integers as integers.
         self.python = python
         #: Each opened parameter also carries an atom of its own, so that what
@@ -491,7 +518,7 @@ class _Unit:
         out = _EMPTY
         for a in types:
             if a == STR:
-                out |= _I if self.every else _S
+                out |= self.character
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 self._whole(a[1])
@@ -1077,8 +1104,8 @@ class _Unit:
         at = node.index.value if isinstance(node.index, F.IntLiteral) else None
         for a in held:
             if a == STR:
-                out |= _I if self.every and not isinstance(
-                    node.index, F.SliceExpr) else _S
+                out |= _S if isinstance(node.index, F.SliceExpr) \
+                    else self.character
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 if isinstance(node.index, F.SliceExpr):
@@ -1341,6 +1368,10 @@ class _Unit:
         held, pars = abi.result(fn, self.every)
         types = self.bring(held, (abi.path, fn._home_name))
         names = [p[0].lstrip("*") for p in fn.params]
+        if self.every and TOP in held and pars:
+            given = self._handed_back(fn, dict(
+                [*zip(names[abi.is_method(fn):], args), *kwargs]))
+            types = types if given is None else given
         if any(("attr", n) in pars for n in self.either_fields) \
                 or any(FLOAT in v or self.holds_floats(v) for n, v in
                [*zip(names[abi.is_method(fn):], args), *kwargs] if n in pars):
@@ -1348,6 +1379,38 @@ class _Unit:
             self.either.add(id(node))
             types |= _FL
         return self._stated(types)
+
+    def _handed_back(self, fn, given):
+        """What `fn` answers when all it returns are parameters as they came in
+        and literals, for the arguments `given`; None when it is not so."""
+        nodes = list(M.iter_nodes(fn.body))
+        bound = set()
+        for n in nodes:
+            bound.update(self._target_names(getattr(n, "target", None)))
+        out, todo = _EMPTY, [n.value for n in nodes
+                             if isinstance(n, F.ReturnStmt)]
+        if not M.returns_on_every_path(fn.body) or any(
+                isinstance(n, (F.FunctionDef, F.MultiAssignStmt))
+                for n in nodes):
+            return None
+        while todo:
+            n = todo.pop()
+            if isinstance(n, F.TernaryExpr):
+                todo += [n.then_val, n.else_val]
+            elif isinstance(n, F.IdentExpr) and n.name in given \
+                    and n.name not in bound:
+                out |= given[n.name]
+            elif isinstance(n, F.BoolLiteral):
+                out |= _B
+            elif isinstance(n, F.IntLiteral):
+                out |= _I
+            elif isinstance(n, F.StringLiteral):
+                out |= _S
+            elif n is None or M.is_none_expr(n):
+                out |= _N
+            else:
+                return None
+        return out
 
     def _foreign_object(self, name, args, kwargs):
         self._escape(args + [v for _k, v in kwargs])
