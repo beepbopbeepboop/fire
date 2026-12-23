@@ -10657,6 +10657,9 @@ class Parser:
                     break
                 self._pos = end + 1
                 self._parse_stmt_into(stmts)
+            # The line end belongs to the body, as DEDENT does below: left
+            # there after `try: raise E` it hid the `except` that follows.
+            self._skip_newlines()
             return stmts
         self._expect("NEWLINE")
         self._skip_newlines()
