@@ -3885,7 +3885,8 @@ def class_constant_candidates(struct_def) -> set:
     out = set()
     for field in struct_fields(struct_def):
         name = struct_field_name(field)
-        if isinstance(name, str):
+        # `var n: Int` has no class-level value to be a constant.
+        if isinstance(name, str) and getattr(field, "value", None) is not None:
             out.add(name)
     for name in struct_comptime_aliases(struct_def):
         if isinstance(name, str):

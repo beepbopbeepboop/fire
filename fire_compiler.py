@@ -5657,6 +5657,13 @@ class Parser:
         self._tok = tokens
         self._pos = 0
         self._filename = ""
+        # Whether a function here can be a generator: `yield` is a token of its
+        # own, or in the text of an f-string's.
+        self._yields = False
+        for _t in tokens:
+            if "yield" in _t.value:
+                self._yields = True
+                break
         self._pending_decs = []  # decorators awaiting next struct/trait
         # Enclosing scopes an explicit `lazy import` may not appear in, as
         # PEP 810 spells them: "function", "class", "try". Empty at module
@@ -6119,7 +6126,9 @@ class Parser:
             self._try_finally_stack = _saved_try_finally
             self._loop_depth = _saved_loop_depth
             self._lazy_import_blockers.pop()
-        is_generator, yield_bearing_node_ids = _detect_generator(body)
+        is_generator, yield_bearing_node_ids = False, None
+        if self._yields:
+            is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
                            body=body, decorators=decorators,
                            param_convs=param_convs,
@@ -12028,6 +12037,27 @@ def emit(node, indent: int = 0) -> str:
         return "\n".join(out)
     # Transfer sigil ^ is stripped by the tokenizer (XFER ignored)
     raise TypeError(f"Cannot emit {type(node).__name__}")
+
+#: What `parsed_source` holds: the questions asked about a module's text
+#: (exports, templates, conformances) each used to parse the whole text again.
+_PARSED_SOURCES = {}
+_PARSED_SOURCES_ORDER = []
+_PARSED_SOURCES_MAX = 128
+
+
+def parsed_source(src: str) -> list:
+    """`src`'s top-level statements, READ-ONLY for every caller. A source that
+    does not parse raises, and is not stored."""
+    cached = _PARSED_SOURCES.get(src)
+    if cached is not None:
+        return cached
+    out = Parser(py_tokenize(src)).parse_module()
+    if len(_PARSED_SOURCES_ORDER) >= _PARSED_SOURCES_MAX:
+        _PARSED_SOURCES.pop(_PARSED_SOURCES_ORDER.pop(0))
+    _PARSED_SOURCES[src] = out
+    _PARSED_SOURCES_ORDER.append(src)
+    return out
+
 
 # ── Driver ──────────────────────────────────────────────────────────
 def compile(src: str, filename: str = "") -> str:

@@ -2541,11 +2541,12 @@ def main() -> Int:
 def test_an_uncalled_overloaded_name_asks_for_no_library(tmpdir, _):
     """`from std.os import abort`, and no call that means the concrete `abort()`.
 
-    The library here cannot be built at all, so a program that builds is one
+    The library's own module body is what does not compile (a function that
+    does not is only left out of it), so there is no library to link and a program that builds is one
     that did not ask for it. `beside` calls the concrete overload and must."""
     lib = ("def f() -> Int:\n    return 1\n\n"
            "def f[T: Copyable](x: T) -> Int:\n    return 2\n\n"
-           "def broken() -> Int:\n    return nowhere(3)\n")
+           "var broken: Int = nowhere(3)\n")
     prog = "from lib import f\n\ndef main() -> Int:\n    return {}\n"
     root = os.path.join(tmpdir, "uncalled")
     fresh_cas()

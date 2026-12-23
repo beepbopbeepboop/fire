@@ -4043,26 +4043,40 @@ def test_a_forwarded_name_nothing_defines_is_still_refused(tmpdir, _shared):
     """The guard on the guard: following an edge must not forgive a real gap.
 
     `Ghost` is declared nowhere, so it stays absent, so it is still demanded as a
-    symbol and still refused BY NAME. A change that resolved kinds more
-    liberally — or that swallowed an unresolvable one as `"type"` — would let a
-    package publish a name nothing defines, and the consumer's call would reach
-    dyld unbound, which is the outcome `formal/build.py`'s message exists to
-    prevent.
+    symbol and a use of it is refused BY NAME. A change that resolved kinds more
+    liberally — or that swallowed an unresolvable one as `"type"` — would let the
+    consumer's call reach dyld unbound, which is the outcome `formal/build.py`'s
+    message exists to prevent.
+
+    The package's other names do not wait for it (2026-12-22): std imports names
+    of its prelude from modules that have none by them, and
+    `std/sys/_metal_print.mojo`'s `MutUntrackedOrigin` refused `std.sys`.
     """
     root = os.path.join(tmpdir, "fwdghost")
     os.makedirs(root)
     write_tree(root, {"pkg/sub.mojo": "def keep() -> Int:\n  return 1\n",
                       "pkg/__init__.mojo": "from .sub import keep, Ghost\n",
                       "prog.mojo": "from pkg import keep\n\n"
-                                   "def main():\n  return keep()\n"})
+                                   "def main():\n  return keep()\n",
+                      "called.mojo": "from pkg import Ghost\n\n"
+                                     "def main():\n  return Ghost(3)\n",
+                      "typed.mojo": "from pkg import Ghost\n\n"
+                                    "def f(x: Ghost) -> Int:\n  return 1\n\n"
+                                    "def main():\n  return f(3)\n"})
     fresh_cas()
-    result, _out = build(root, "prog.aout", expect_ok=False)
-    check(result.returncode != 0,
-          "`Ghost` is declared nowhere and the package published it anyway; "
-          "the missing-symbol check has been widened past its evidence")
-    text = result.stderr or result.stdout
-    check("Ghost" in text,
-          f"the refusal does not name the gap: {text.strip()[-300:]}")
+    _result, out = build(root, "prog.aout")
+    got = subprocess.run([out]).returncode
+    check(got == 1, f"`keep()` returned {got} through the package, not 1")
+    for name in ("called.mojo", "typed.mojo"):
+        result, _out = build(root, name.replace(".mojo", ".aout"),
+                             expect_ok=False)
+        check(result.returncode != 0,
+              f"{name}: `Ghost` is declared nowhere and a use of it built")
+        text = result.stderr or result.stdout
+        check("`Ghost` is used here" in text
+              and "re-exports Ghost from " in text,
+              f"{name}: the refusal does not name the gap: "
+              f"{text.strip()[-300:]}")
 
 
 
@@ -4925,6 +4939,47 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
     check(seen["arm64"] == seen["x86_64"],
           f"the two architectures disagree about a value read across a dylib "
           f"boundary: arm64 {seen['arm64']}, x86_64 {seen['x86_64']}")
+
+
+def test_a_manifest_is_published_complete(tmpdir, _shared):
+    """Another build reads a library's manifest with no lock.
+
+    It used to be written with the exports and then updated with what the
+    library forwards, depends on and was built without, so a build beside it
+    could read a package as "manifest lists no exports", or a definition that
+    was left out as one that is there."""
+    from formal import build as FB
+    from formal import imports as FI
+    write_tree(tmpdir, {
+        "wholelib/__init__.mojo": "from .leaf import seven\n",
+        "wholelib/leaf.mojo": ("def seven() -> Int:\n    return 7\n\n\n"
+                               "def lost(x: Int) -> Int:\n"
+                               "    return nothing_declares_this(x)\n")})
+    written = []
+    publish = FB._write_json_atomic
+
+    def recording(path, payload):
+        written.append((os.path.basename(path), dict(payload)))
+        publish(path, payload)
+
+    FB._write_json_atomic = recording
+    try:
+        FI.build_module_dylib(
+            "wholelib", os.path.join(tmpdir, "wholelib", "__init__.mojo"),
+            os.path.join(tmpdir, "out"), "arm64", project_root=tmpdir)
+    finally:
+        FB._write_json_atomic = publish
+    names = [name for name, _payload in written]
+    check(len(names) == 2 and len(set(names)) == 2,
+          f"two libraries wrote {names}")
+    for name, payload in written:
+        check("depends_on" in payload and "uncompiled" in payload,
+              f"{name} was published without what it depends on or lacks: "
+              f"{sorted(payload)}")
+    check(any(p.get("kind") == "namespace" for _n, p in written),
+          "the package is not marked as a namespace")
+    check(any("lost" in p["uncompiled"] for _n, p in written),
+          "no library says that `lost` is left out")
 
 
 def test_an_import_with_nothing_to_bind_needs_no_library(tmpdir, _shared):
@@ -6300,6 +6355,8 @@ TESTS = [
      test_a_constants_only_module_is_not_told_nothing_could_be_added),
     ("a constants-only module is imported, and its values reach the program",
      test_a_constants_only_module_is_importable),
+    ("a manifest is published complete",
+     test_a_manifest_is_published_complete),
     ("an import with nothing to bind needs no library",
      test_an_import_with_nothing_to_bind_needs_no_library),
     ("a C-library-named definition is not blamed on privacy",

@@ -33,7 +33,6 @@ parameters, a `*rest`, a `Some[…]` parameter — is not named here at all: eac
 instantiation is its symbol, and `formal/monomorph.py` publishes those.
 """
 
-import copy
 import os
 import re
 
@@ -97,6 +96,7 @@ def _key(fn):
 def rows_for(path: str) -> _Rows:
     """`_Rows` for the module at `path`, once per (path, content)."""
     from formal import imports as I               # lazy — cycle
+    from formal import model as M
     stmts = I.module_statements(path)
     key = (os.path.abspath(path), I.module_statements_digest(path))
     hit = _ROWS.get(key)
@@ -124,6 +124,7 @@ def canonical_statements(path: str) -> list:
     The same list when no overload is involved. Otherwise a copy, since the
     memoised parse is shared with every reader in the process."""
     from formal import imports as I               # lazy — cycle
+    from formal import model as M
     stmts = I.module_statements(path)
     key = (os.path.abspath(path), I.module_statements_digest(path))
     hit = _CANONICAL.get(key)
@@ -132,7 +133,7 @@ def canonical_statements(path: str) -> list:
         resolver = _Resolver(path, own=rows)
         hit = stmts
         if rows.names or resolver.imported:
-            hit = copy.deepcopy(stmts)
+            hit = M.copy_nodes(stmts)
             _rename_definitions(hit, rows)
             resolver.rewrite(hit, hit)
         _CANONICAL[key] = hit
@@ -158,20 +159,25 @@ def _rename_definitions(stmts, rows) -> None:
 # ── the two rewrites ───────────────────────────────────────────────────────
 
 
-def select_in_module(stmts, path, module_path, refuse=False) -> None:
+def select_in_module(stmts, path, module_path, refuse=False,
+                     leave_out=False, resolver=None) -> None:
     """Name overloads apart in one source of the library for `module_path`, in
     place: `path` itself, or a template body published beside it. Idempotent,
-    because a renamed definition and a rewritten call match no overload."""
+    because a renamed definition and a rewritten call match no overload.
+
+    With `leave_out` a function whose call selects none is marked as one the
+    library is built without (`formal/uncompiled.py`) instead of raising."""
     rows = rows_for(module_path)
-    resolver = _Resolver(module_path, own=rows)
+    resolver = resolver or _Resolver(module_path, own=rows)
     if rows.groups or resolver.imported:
         if path == module_path:
             _rename_definitions(stmts, rows)
-        resolver.rewrite(stmts, stmts, refuse=refuse)
+        resolver.rewrite(stmts, stmts, refuse=refuse, leave_out=leave_out)
 
 
 
-def canonicalize_library(source_paths, statements, prefixes, parse) -> dict:
+def canonicalize_library(source_paths, statements, prefixes, parse,
+                         leave_out=False) -> dict:
     """`{source: statements}` for a library build, with overloads named apart.
 
     Every concrete overload a source declares is renamed to its own name and
@@ -190,16 +196,19 @@ def canonicalize_library(source_paths, statements, prefixes, parse) -> dict:
     home: dict = {}
     for path in source_paths:
         home.setdefault((prefixes or {}).get(path, path), path)
+    # One per module, not per source: `std.simd` has 300 instantiated bodies.
+    resolvers = {main: _Resolver(main, own=rows_for(main))
+                 for main in home.values()}
     for path in source_paths:
         main = home[(prefixes or {}).get(path, path)]
-        rows = rows_for(main)
-        resolver = _Resolver(main, own=rows)
+        rows, resolver = rows_for(main), resolvers[main]
         if not rows.groups and not resolver.imported:
             continue
         stmts = statements.get(path)
         if stmts is None:
             stmts = parse(I.module_source_text(path), filename=path)
-        select_in_module(stmts, path, main, refuse=True)
+        select_in_module(stmts, path, main, refuse=True, leave_out=leave_out,
+                         resolver=resolver)
         statements[path] = stmts
     return statements
 
@@ -596,11 +605,13 @@ class _Resolver:
 
     # ── the walk ──
 
-    def rewrite(self, stmts, sink, refuse=False):
+    def rewrite(self, stmts, sink, refuse=False, leave_out=False):
         """Rewrite every call in `stmts`; imports the rewrite needs are added
         to `sink` (the same list, or a throwaway)."""
         self._added: dict = {}
         self._refuse = refuse
+        self._leave_out = leave_out
+        self._body = None               # the outermost function being visited
         self._generic = 0
         self._visit(stmts, _Scope(self, stmts, None, module=True), None)
         if self._added:
@@ -631,9 +642,11 @@ class _Resolver:
             # instantiated body comes through here again with its types known.
             generic = not is_concrete(node)
             self._generic += generic
+            outer, self._body = self._body, self._body or node
             self._visit(node.body, _Scope(self, node.body, scope,
                                           params=node.params), node)
             self._generic -= generic
+            self._body = outer
             return
         if isinstance(node, F.StructDef):
             inner = _Scope(self, [], scope, params=[("self", node.name)])
@@ -721,8 +734,7 @@ class _Resolver:
                 fits.append(d)
         if any(d is first for d in fits):
             return
-        from formal.arm64_codegen import CodegenError
-        raise CodegenError(
+        self._refused(
             (f"{fn.name}: " if fn is not None else "")
             + f"`{first.name}` is an overloaded template ("
             + "; ".join(_signature(d) for d in templates[:4])
@@ -737,11 +749,17 @@ class _Resolver:
         """A call this module makes to its own overloads, unresolved. Every
         overload is renamed, so there is no body under the bare name to reach
         and leaving the call would bind whatever library publishes it."""
-        from formal.arm64_codegen import CodegenError
         who = f"{fn.name}: " if fn is not None else ""
-        raise CodegenError(
+        self._refused(
             f"{who}`{base}` is overloaded in this module and this call does "
             f"not select one of its overloads: {why}")
+
+    def _refused(self, why):
+        from formal import model as M            # lazy — cycle
+        if not self._leave_out or self._body is None:
+            raise M.CodegenError(why)
+        if not M.is_left_out(self._body):
+            M.leave_out(self._body, why)
 
     def _import(self, name, path, spelled) -> str:
         """The local name `name` of the module at `path` is imported under."""

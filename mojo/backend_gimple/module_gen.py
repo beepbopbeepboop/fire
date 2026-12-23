@@ -550,30 +550,9 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
     exactly as it was. Same narrow rules as the free-function pass: equal
     arity, unanimous literal `char *`/`double` evidence only.
 
-    And one rule the free-function pass does NOT need, because a nested def
-    has no other type source: an int/bool/None LITERAL call CONTRADICTS the
-    grounding. The free-function pass's `char *` answer only ever settles a
-    str-vs-container ambiguity over a parameter its body already typed, so
-    a declined scalar beside it is not counter-evidence; here a unanimous
-    `char *`/`double` over the unambiguous literals IS the declaration, and
-    one str literal grounding `char *` while an int/bool call also reaches
-    the slot passes that call's raw word into the pointer (`g("s"); g(True)`
-    printed `s` / `1`). A contradicted parameter is left at the `int64_t`
-    word, and the mechanisms that own such a slot take it from there: the
-    TAGGED pass boxes a bool/None call's argument (and a double beside it,
-    by kind), `param_kind_test_names` boxes an isinstance-tested slot's
-    arguments, and a pure float+int conflict registers the lifted name's
-    `_int64_may_hold_float` row where this pass finds it (the free-function
-    twin's Pass 1.3d records the same row for the same conflict).
-
     Result: `gen._closure_call_site_types[<lifted name>][<param>] = ctype`,
     read by `discover_closures` into `ClosureInfo.call_site_param_types`."""
     gen._closure_call_site_types = {}
-    # The bool/None literal recognition the contradiction rule shares with
-    # the TAGGED pass (`_tag_literal_call_args`), so the two cannot drift
-    # about what a call's argument IS (function-level import, the same
-    # spelling `_gmi_closure_callsite_tagged_params` uses).
-    import mojo.middle.infra_infer as _ginf_cs
     # The only names that can carry a closure out of its factory.
     for fn in stmts:
         if not isinstance(fn, gimple_ctypes.FunctionDef):
@@ -626,28 +605,6 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
             escapes = iname in returned
             seen: dict = {}
             keys: list = []
-            # WHAT CONTRADICTS A GROUNDING. An int/bool/None literal is no
-            # unambiguous ctype answer -- `_gmi_closure_literal_ctype` stays
-            # silent for it -- but its silence is NOT agreement: a nested def
-            # has no other type source, so grounding one str literal to
-            # `char *` while an int/bool call also reaches the slot declares
-            # the pointer type and passes the other kind's raw word into it
-            # (`g("s"); g(True)` printed `s` / `1`: the bool's word 1 went
-            # into the `char *` slot and `mojo_cstr_or_int_str` rendered it
-            # `1`). CPython prints BOTH kinds, so the slot has to be the
-            # word/box, never the grounded scalar type. The free-function
-            # collector settled the same asymmetry the same way (its
-            # `_scalar_obs` records an int/bool/None literal as `int64_t`
-            # beside the `char *`/`double` it disagrees with, so the slot is
-            # left at the `int64_t` default); this pass had no equivalent
-            # and the subset of calls it believed was exactly the bug.
-            # `scalar_conflict` disqualifies the grounding; the two kind
-            # splits below decide WHICH mechanism owns the declined slot
-            # (see the registration loop). Same flat-dict discipline as
-            # `seen` (no tuple keys, `_as_str` on every name read).
-            scalar_conflict: dict = {}
-            int_conflict: dict = {}
-            tagged_conflict: dict = {}
             for call in calls:
                 f = call.func
                 hit = False
@@ -671,18 +628,6 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 for pname, arg in zip(params, args):
                     ctype = _gmi_closure_literal_ctype(arg)
                     if ctype is None:
-                        # The recognition mirrors the TAGGED pass exactly
-                        # (`_tag_literal_call_args` -> `_is_bool_or_none_
-                        # literal`), so `tagged_conflict` predicts what that
-                        # pass will tag for the same argument -- the two must
-                        # not drift, the registration loop below reads one
-                        # off the other.
-                        if isinstance(arg, gimple_ctypes.IntLiteral):
-                            scalar_conflict[pname] = True
-                            int_conflict[pname] = True
-                        elif _ginf_cs._is_bool_or_none_literal(arg):
-                            scalar_conflict[pname] = True
-                            tagged_conflict[pname] = True
                         continue
                     if pname not in seen:
                         seen[pname] = ''
@@ -695,41 +640,11 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                             seen[pname] = _as_str(ctype)
             for pname in keys:
                 cts = _as_str(seen[pname]).split('\x1f')
-                if pname in ann:
-                    continue
-                lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
-                # The may-hold-float row for a slot whose call sites passed a
-                # `double` AND an integer: the grounding below declines (the
-                # int literal contradicts the `double`), the slot stays the
-                # plain `int64_t` word, and the float argument needs the
-                # per-callsite boxing `_box_float_call_args` does for a free
-                # function's such slot (Pass 1.3d records the same row for
-                # the free-function twin where it finds the same conflict).
-                # Registered HERE -- where the conflicting evidence is found
-                # -- under the LIFTED name, the key the closure call paths
-                # and the body's own reads use (`current_func_name` IS the
-                # lifted name inside a lifted body). Narrow on purpose, to
-                # the one conflict no other mechanism owns: the TAGGED
-                # mechanism takes the slot when a bool/None literal also
-                # reaches it, and its `box_word_value` boxes a double
-                # argument by kind itself -- a may-hold-float row beside it
-                # would make `_box_float_call_args` box the double first and
-                # `_box_param_call_args` de-box it again (`mojo_box_int` of
-                # a 'd' box answers the truncated integer, the top-level
-                # float+bool gap). A `char *`/container ctype beside the
-                # double is likewise another row's slot (the str row, the
-                # container default), so only the pure `double` + int
-                # conflict registers.
-                if (len(cts) == 1 and _as_str(cts[0]) == 'double'
-                        and pname in int_conflict
-                        and pname not in tagged_conflict):
-                    gen._int64_may_hold_float.setdefault(lifted, set()).add(pname)
-                # The contradiction rule: a scalar-kind call disqualifies the
-                # grounding, whatever the grounded kind would have been.
-                if len(cts) != 1 or pname in scalar_conflict:
+                if len(cts) != 1 or pname in ann:
                     continue
                 if not (gimple_ctypes.TypeLattice.is_cstr(_as_str(cts[0])) or gimple_ctypes.TypeLattice.is_double(_as_str(cts[0]))):
                     continue
+                lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
 
 
@@ -14054,7 +13969,6 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             'func': 'int64_t',
             'args': 'MojoList *',
             'kwargs': 'MojoList *',
-            'comptime_args': 'int64_t',
         'line': 'int64_t',
         'col': 'int64_t',
         }
@@ -24318,10 +24232,6 @@ def gen_module_impl(self, stmts: list):
     # `Parser___init__` emitted as `fire_compiler_Parser___init__` natively).
     # `_as_str` the name too — a boxed `s.name` would key the set by pointer.
     self._local_struct_names = set()
-    # Rebuilt by the post-collision pass below once cnames are assigned;
-    # None until then so `_struct_method_qualifier` keeps its source-name
-    # fallback for a gen that never runs that pass.
-    self._local_struct_cnames = None
     for _lsn_s in stmts:
         if isinstance(_lsn_s, StructDef):
             self._local_struct_names.add(_as_str(_lsn_s.name))
@@ -25537,51 +25447,6 @@ def gen_module_impl(self, stmts: list):
     # is what keeps the self-hosting closure's struct set unchanged.
     _gmp_publish_body_class_imports(self, stmts, imported_stmts)
     _gmp_assign_struct_cnames(self, all_struct_defs)
-    # The struct-method qualifier and the base table key on C identity once
-    # the collision pass has assigned cnames. Before it, a local class that
-    # lost its bare name to an imported same-named class and the imported
-    # winner shared that bare name: a name-keyed base table dropped the
-    # renamed local struct (leaving it unregistered, its class-table method
-    # row pointing at a nonexistent bare symbol) and the local-name test in
-    # `_struct_method_qualifier` misclassified the imported winner as local
-    # (composing the same bare symbol for it). Rebuild both cname-keyed here,
-    # before `_gmp_register_struct_fields` rewrites `s.name` and every later
-    # pass reads them by cname. Base names of THIS module's structs resolve
-    # through its own `_local_cname_map` / from-import homes (the struct's own
-    # binding); an imported struct keeps its source spelling, already its
-    # defining module's identity.
-    _own_struct_ids: set = set()
-    for _own_s in _own_struct_stmts:
-        if isinstance(_own_s, StructDef):
-            _own_struct_ids.add(id(_as_structdef_node(_own_s)))
-    self._local_struct_cnames = set()
-    for _lcn_s in all_struct_defs:
-        if not isinstance(_lcn_s, StructDef):
-            continue
-        _lcn_s = _as_structdef_node(_lcn_s)
-        if id(_lcn_s) in _own_struct_ids:
-            self._local_struct_cnames.add(_as_str(
-                self._struct_cname_by_id.get(id(_lcn_s), _lcn_s.name)))
-    self._struct_bases = {}
-    for _sbs_s in all_struct_defs:
-        if not isinstance(_sbs_s, StructDef):
-            continue
-        _sbs_s = _as_structdef_node(_sbs_s)
-        _sbs_c = _as_str(self._struct_cname_by_id.get(id(_sbs_s), _sbs_s.name))
-        _sbs_bases: list = []
-        for _sbs_b in (getattr(_sbs_s, 'bases', None) or []):
-            _sbs_bn = _as_str(_sbs_b)
-            if id(_sbs_s) in _own_struct_ids:
-                _sbs_bh = (getattr(self, '_own_imported_struct_home', None)
-                           or {}).get(_sbs_bn)
-                if _sbs_bh:
-                    _sbs_bn = _as_str(_resolve_struct_cname(
-                        self, _sbs_bn, _as_str(_sbs_bh)))
-                else:
-                    _sbs_bn = _as_str(
-                        self._local_cname_map.get(_sbs_bn, _sbs_bn))
-            _sbs_bases.append(_sbs_bn)
-        self._struct_bases[_sbs_c] = _sbs_bases
     for s in all_struct_defs:
         s = _as_structdef_node(s)
         if isinstance(s, StructDef):

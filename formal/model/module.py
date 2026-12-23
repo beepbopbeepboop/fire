@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 # -*- coding: utf-8 -*-
 from contextvars import ContextVar
+import contextlib
 import keyword
 from . import *
 try:
@@ -920,10 +921,11 @@ def exception_type_spelling(handler) -> str:
     return f"{head} as {alias}" if alias else head
 
 
-def refuse_dropped_handler_arm(fn, found) -> str:
+def refuse_dropped_handler_arm(fn, found, where: str = None) -> str:
     """Why this `try`'s handler arm is not in the image, in the reader's terms.
 
-    `found` is `unemitted_handler_arm`'s `(handler, statement, try_stmt)`.
+    `found` is `unemitted_handler_arm`'s `(handler, statement, try_stmt)`, and
+    `where` says where the statement is when its own line number does not.
 
     The refusal exists because the alternative was SILENCE, and this file has
     been shown what that costs: a handler body can store, call and print, and
@@ -953,7 +955,8 @@ def refuse_dropped_handler_arm(fn, found) -> str:
     """
     handler, stmt, _try = found
     line = getattr(stmt, "line", 0) or 0
-    where = f"line {line}: " if line else ""
+    if where is None:
+        where = f"line {line}: " if line else ""
     return (
         f"{where}{exception_type_spelling(handler)} is a handler arm with a body "
         f"this path cannot put in the image, so it is refused rather than "
@@ -1968,14 +1971,30 @@ def comptime_fold_refusal(name: str) -> str:
         f"`var` and read it at run time")
 
 
+def uncompiled_use_refusal(user, name: str, module, why: str) -> str:
+    """The refusal of a use of a definition its library was built without
+    (`formal/uncompiled.py`). `user` is the function that uses it, `module` the
+    library's, None for the library being built."""
+    return (f"{user}: " if user else "") + (
+        f"`{name}` is used here, and {f'`{module}`' if module else 'its module'}"
+        f" is compiled without it, because this path cannot compile it: {why}")
+
+
 def withheld_original_refusal(name: str, fn_name: str, link_line,
                               module: str = None):
-    """The refusal of a call to a template's original that its library was built
-    without (`formal/imports.py::build_module_dylib`), or None if no library of
-    `link_line` left out `name`. `module` limits the question to one library."""
+    """The refusal of a call to something its library was built without, or None
+    if no library of `link_line` left out `name`: a definition that does not
+    compile (`formal/uncompiled.py`), or a template's original
+    (`formal/imports.py::build_module_dylib`). `module` limits the question to
+    one library."""
     for lib in link_line or ():
+        if module and module != lib.get("module"):
+            continue
+        why = (lib.get("uncompiled") or {}).get(name)
+        if why is not None:
+            return uncompiled_use_refusal(fn_name, name, lib.get("module"), why)
         why = (lib.get("withheld") or {}).get(name)
-        if why is None or (module and module != lib.get("module")):
+        if why is None:
             continue
         who = f"{fn_name}: " if fn_name else ""
         return (f"{who}`{name}` is a template of `{lib.get('module')}`, and "
@@ -2041,7 +2060,7 @@ def export_rule_for(name: str, module: str, link_line=None,
         return None, None
     import reflect                                   # lazy -- pulls the backend
     try:
-        parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
+        parsed = F.parsed_source(text)
         excluded = reflect.export_exclusions(text, parsed)
     except Exception:                                # noqa: BLE001
         return None, None
@@ -2140,9 +2159,10 @@ def imported_callee_refusal(name: str, sym, fn_name: str,
                                     declared=declared)
     if alias_of and alias_of != name:
         mod = getattr(sym, "module", None) or "the module"
-        text = (f"`{name}` is this file's own alias for `{alias_of}` "
-                f"(`from {mod} import {alias_of} as {name}`); the call binds "
-                f"`{alias_of}`, so that is the name below. ") + text
+        # After the refusal, whose first word is the function it is about.
+        text += (f" (`{name}` is this file's own alias for `{alias_of}`, by "
+                 f"`from {mod} import {alias_of} as {name}`; the call binds "
+                 f"`{alias_of}`, so that is the name here.)")
     if overload_why:
         text += f" It does not: {overload_why}."
     if existential_args:
@@ -2156,6 +2176,38 @@ def imported_callee_refusal(name: str, sym, fn_name: str,
                  "an instantiation the callee never sees). Declare the "
                  "argument with a concrete type, or monomorphise the caller.")
     return text
+
+
+#: The imports of the library being compiled that are being built themselves.
+_UNBUILT_IMPORTS: frozenset = frozenset()
+
+
+@contextlib.contextmanager
+def unbuilt_imports(modules):
+    """While compiling a library whose imports `modules`, as it spells them, are
+    further up the build: an import cycle, so no library binds the edge."""
+    global _UNBUILT_IMPORTS
+    outer, _UNBUILT_IMPORTS = _UNBUILT_IMPORTS, frozenset(modules)
+    try:
+        yield
+    finally:
+        _UNBUILT_IMPORTS = outer
+
+
+def import_cycle_note(module: str) -> str:
+    return (f"`{module}` imports this module in its turn, and a library is "
+            f"linked to the ones built before it, so nothing it defines can be "
+            f"bound from here")
+
+
+def unbuilt_import_names() -> frozenset:
+    return _UNBUILT_IMPORTS
+
+
+def import_cycle_refusal(fn_name: str, name: str, module: str) -> str:
+    return ((f"{fn_name}: " if fn_name else "")
+            + f"`{name}` is called, and it is imported from `{module}`. "
+            + import_cycle_note(module))
 
 
 def _imported_callee_refusal(name: str, sym, fn_name: str,
@@ -2203,6 +2255,9 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     at all (`runtime/stdlib_wrapper.mojo`'s `from time import now`) gets
     `declared=False` and the sentence that says so.
 
+    A name the rule does export, of a module this one is in an import cycle
+    with, is refused for the cycle.
+
     **The generic clause is no longer a claim that this path cannot do the
     thing** -- it can, and it did so the moment it was asked, so saying so here
     would be false in the direction this document opens with.  What is left is
@@ -2241,6 +2296,8 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     """
     who = f"{fn_name}: " if fn_name else ""
     mod = getattr(sym, "module", None)
+    if rule is None and declared is not False and mod in _UNBUILT_IMPORTS:
+        return import_cycle_refusal(fn_name, name, mod)
     # The rule that ACTUALLY applied, when the defining module's source was read
     # (`export_rule_for`) -- one sentence instead of four candidates, so a reader
     # is not sent to look for an underscore, a bracket, a second definition and

@@ -745,6 +745,9 @@ dylib_exports: list = None, globals_base: int = None,
         self._globals_base = globals_base
         self.asm = Assembler()
         self._functions = {}
+        # Functions a try at the ones after them leaves out
+        # (`build._emission_error`).
+        self.already_emitted: frozenset = frozenset()
         # Lazily filled by `_callee_returns_value` from `self._functions`: the
         # names whose calls produce no value, transitively over `return <call>`
         # chains (`model.returnless_function_names`). None means "not computed".
@@ -1260,8 +1263,12 @@ dylib_exports: list = None, globals_base: int = None,
             self._internal_labels.add(M.LIBRARY_FLOOR_INIT_LABEL)
             self._emit_library_floor_init()
 
-        for f, label in zip(functions, self._def_labels):
+        for f, label in zip(M.each_function(functions), self._def_labels):
+            if f.name in self.already_emitted:
+                continue
             self._emit_function(f, label)
+        if self.already_emitted:
+            raise M.EmissionTried
 
         # The float-repr helper, once per image, after every body, and only
         # when a float is printed (`_float_repr_used`): a `print` of a float
@@ -5905,7 +5912,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         must be a word here too.
         """
         fn = self._functions.get(name)
-        if fn is None or name in stack or len(stack) >= 3:
+        if fn is None:
+            return M.imported_callee_is_dict(M.callee_declaration(
+                {}, self._dylib_by_name, self._dylib_by_module,
+                self._dylib_forwarded, self._import_aliases,
+                self._extern_decls, name), DICT_TYPE_NAMES)
+        if name in stack or len(stack) >= 3:
             return None
         if M.declared_type_is_dict(getattr(fn, "return_type", None),
                                    DICT_TYPE_NAMES):

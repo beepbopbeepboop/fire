@@ -1,0 +1,360 @@
+"""A Python module's variables, reached from another image.
+
+A library publishes functions. A variable is one slot in its library, so a copy
+of a library's function made in the unit that calls it (`formal/paths.py`) has
+no slot for `SEEN` in
+
+    SEEN = 0
+    def ask(x):
+        global SEEN
+        SEEN += 1
+        return SEEN if x else 0
+
+The library therefore also has
+
+    def _fire_get_SEEN(): return SEEN
+    def _fire_set_SEEN(v):
+        global SEEN
+        SEEN = v
+        return v
+
+and the copy calls them, so there is one `SEEN` whoever counts. They are part of
+the module's text as every reader in `formal/imports.py` gets it (`extended`),
+and they follow from the file alone: which program builds the library first
+changes nothing in it.
+
+A getter is made for each variable that a function which could be copied names,
+and a setter for each one such a function sets. Neither adds a fact to the
+library's own analysis: only a name that is set already gets a setter, and what
+it is given is what that name holds (`formal/true_division.py`).
+"""
+
+import copy
+import re
+
+import fire_compiler as F
+
+from formal import model as M
+from formal import told_tests
+
+GET, SET = M.MODULE_VARIABLE_GET, M.MODULE_VARIABLE_SET
+
+#: What a parameter is declared when no struct is ever handed to it.
+_PLAIN = frozenset({"int", "str", "bool", "float", "bytes", "Int", "String",
+                    "Bool", "Float64"})
+
+
+_STATEMENTS = tuple(
+    cls for name, cls in vars(F).items() if isinstance(cls, type)
+    and (name.endswith("Stmt") or name in ("VarDecl", "FunctionDef",
+                                           "StructDef")))
+
+
+class CannotReach(Exception):
+    """The body binds a variable in a way nothing here can write as a call."""
+
+
+def is_accessor(name) -> bool:
+    return isinstance(name, str) and name.startswith((GET, SET))
+
+
+def is_added(name) -> bool:
+    """Whether `extended` wrote the function called `name`."""
+    return is_accessor(name) or isinstance(name, str) \
+        and name.startswith(M.MODULE_TOLD)
+
+
+def extended(path, raw: bytes) -> bytes:
+    """The text of the module at `path`, with the functions its importers need."""
+    if not path.endswith(".py") or b"def " not in raw:
+        return raw
+    text = raw.decode("utf-8", "replace")
+    try:
+        stmts = F.Parser(F.py_tokenize(text)).with_filename(path).parse_module()
+        made = _accessors(stmts, text)
+    except Exception:
+        return raw                       # whoever compiles it says why
+    return raw + made.encode() if made else raw
+
+
+def _accessors(stmts, text) -> str:
+    from formal import paths as P                    # lazy — cycle
+    held = P.Carried.bindings(stmts)
+    read, written, users = {}, set(), set()
+    for fn in stmts:
+        if not isinstance(fn, F.FunctionDef) or fn.decorators \
+                or is_added(fn.name) or not _may_be_given_a_struct(fn):
+            continue
+        inside = P._bound_inside(fn)
+        said = globals_of(fn)
+        for name in [*P._named_by(fn), *said]:
+            if name in held and name not in inside \
+                    and not P.is_carried(stmts, held[name], name):
+                read[name] = None
+                users.add(fn.name)
+        written.update(n for n in said if n in read and _binds(fn, n))
+    out = []
+    for name in read:
+        try:
+            note = _annotation(stmts, name)
+        except CannotReach:
+            continue
+        out.append(f"\n\ndef {GET}{name}()"
+                   f"{f' -> {note}' if note else ''}:\n    return {name}\n")
+        if name in written:
+            given, back = (f": {note}", f" -> {note}") if note else ("", "")
+            out.append(f"\n\ndef {SET}{name}(v{given}){back}:\n"
+                       f"    global {name}\n    {name} = v\n    return v\n")
+    out.append(told_tests.written(text, users))
+    return "\n" + "".join(out) if any(out) else ""
+
+
+def _may_be_given_a_struct(fn) -> bool:
+    return any(ann is None or str(ann) not in _PLAIN
+               for _name, ann in M.function_param_shape(fn).fixed)
+
+
+def globals_of(nodes) -> list:
+    """The names a `global` statement among `nodes` declares, in order."""
+    return list(dict.fromkeys(
+        n for node in M.iter_nodes(nodes)
+        if isinstance(node, F.GlobalStmt) for n in node.names))
+
+
+def _annotation(stmts, name):
+    """What the module's own binding of `name` says it holds, for a kind a word
+    does not show. A number needs none.
+
+    Raises `CannotReach` for a dict with other keys than integers: a string key
+    is found by its address, and each image has strings of its own."""
+    from formal import paths as P                    # lazy — cycle
+    value = None
+    for s in stmts:
+        if isinstance(s, F.AssignStmt) and P._names(s.target, name):
+            value = s.value
+    if isinstance(value, F.StringLiteral):
+        return "str"
+    kinds = {_kind(node.value, name) for node in M.iter_nodes(stmts)
+             if isinstance(node, (F.AssignStmt, F.WalrusExpr))
+             and name in _bound_by(node)} - {"itself"}
+    if any(k and k.startswith("dict") and not k.startswith("dict[int")
+           for k in kinds):
+        raise CannotReach
+    if len(kinds) > 1 and all(k and k.startswith("list") for k in kinds):
+        return "list"
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def _kind(value, name):
+    """The annotation for `value`, "itself" for `name + ...`, or None."""
+    if isinstance(value, F.BoolLiteral) or isinstance(
+            value, F.UnaryOp) and value.op == "not":
+        return "bool"
+    if isinstance(value, F.ListExpr):
+        return f"list[{_each(value.elements)}]" if _each(
+            value.elements) else "list"
+    if isinstance(value, F.DictExpr):
+        keys, held = (_each([p[i] for p in value.pairs]) for i in (0, 1))
+        return f"dict[{keys}, {held}]" if keys and held else "dict"
+    if isinstance(value, F.BinaryOp) and isinstance(value.left, F.IdentExpr) \
+            and value.left.name == name:
+        return "itself"
+    return None
+
+
+def _each(nodes):
+    """"int" or "str" when every one of `nodes` is such a literal."""
+    for literal, kind in ((F.StringLiteral, "str"), (F.IntLiteral, "int")):
+        if nodes and all(isinstance(e, literal) for e in nodes):
+            return kind
+    if nodes and any(isinstance(e, F.FloatLiteral) for e in nodes):
+        return "float"
+    return None
+
+
+def _bound_by(node) -> list:
+    """The names the statement or expression `node` binds itself."""
+    from formal import paths as P                    # lazy — cycle
+    if isinstance(node, (F.VarDecl, F.WalrusExpr)):
+        return [node.name]
+    if isinstance(node, F.Generator):
+        return []                        # a scope of its own
+    out = []
+    for field in ("target", "targets"):
+        target = getattr(node, field, None)
+        if isinstance(target, str):
+            out += re.findall(r"\w+", target)
+        elif target is not None:
+            out += [n.name for n in P._targets(target)]
+    return out
+
+
+def _binds(fn, name) -> bool:
+    return any(name in _bound_by(node) for node in M.iter_nodes([fn]))
+
+
+def replace(fn, names, get, put) -> None:
+    """Write each use of the module variables `names` in `fn` as a call.
+    `get[name]` and `put[name]` are what the two functions are called here."""
+    _one_scope(fn, names)
+    _Calls(names, get, put).function(fn)
+
+
+def _one_scope(fn, names) -> None:
+    """Refuse a body where a nested function has a local of the same name, or
+    a statement binds a variable to what no call can hand over."""
+    from formal import operators as OPS              # lazy — cycle
+    from formal import paths as P
+    for node in M.iter_nodes([fn]):
+        if isinstance(node, F.LambdaExpr):
+            mine = {str(p[0] if isinstance(p, (tuple, list)) else p)
+                    for p in node.params}
+        elif isinstance(node, F.FunctionDef):
+            own = list(OPS._own_nodes(node.body))
+            said = {n for g in own if isinstance(g, F.GlobalStmt)
+                    for n in g.names}
+            mine = {n for o in own for n in _bound_by(o)} - said \
+                | {n for n in M.function_param_shape(node).names if n}
+        elif isinstance(node, F.Generator):
+            mine = set(node.target.replace("(", " ").replace(")", " ")
+                       .replace(",", " ").split()) \
+                if isinstance(node.target, str) else set()
+        else:
+            continue
+        if mine & set(names):
+            raise CannotReach
+    for node in M.iter_nodes([fn]):
+        held = node.name if isinstance(node, F.ExceptHandler) else \
+            node.alias if isinstance(node, F.WithItem) else \
+            node.targets if isinstance(node, F.DelStmt) else None
+        if isinstance(held, str) and held in names or any(
+                n.name in names for n in P._targets(held)):
+            raise CannotReach
+
+
+def _calls(node) -> bool:
+    return any(isinstance(n, F.CallExpr) for n in M.iter_nodes([node]))
+
+
+class _Calls:
+    def __init__(self, names, get, put):
+        self.names, self.get, self.put = set(names), get, put
+        self.count = 0
+
+    def fresh(self, name) -> F.IdentExpr:
+        self.count += 1
+        return F.IdentExpr(f"_fire_var_{name}_{self.count}")
+
+    def reading(self, name):
+        if name not in self.get:
+            raise CannotReach
+        return F.CallExpr(F.IdentExpr(self.get[name]), [])
+
+    def setting(self, name, value):
+        if name not in self.put:
+            raise CannotReach
+        return F.CallExpr(F.IdentExpr(self.put[name]), [value])
+
+    def function(self, fn):
+        fn.body = self.block(fn.body)
+        fn.param_defaults = self.expr(fn.param_defaults)
+
+    def expr(self, node):
+        if isinstance(node, list):
+            if any(isinstance(n, _STATEMENTS) for n in node):
+                return self.block(node)
+            return [self.expr(n) for n in node]
+        if isinstance(node, tuple):
+            return tuple(self.expr(n) for n in node)
+        if isinstance(node, dict):
+            return {k: self.expr(v) for k, v in node.items()}
+        if not hasattr(node, "__dataclass_fields__"):
+            return node
+        if isinstance(node, F.IdentExpr):
+            return self.reading(node.name) if node.name in self.names else node
+        if isinstance(node, F.FunctionDef):
+            self.function(node)
+            return node
+        for name in M._node_subtree_fields(node):
+            value = getattr(node, name)
+            if isinstance(value, (list, tuple, dict)) or hasattr(
+                    value, "__dataclass_fields__"):
+                setattr(node, name, self.expr(value))
+        if isinstance(node, F.WalrusExpr) and node.name in self.names:
+            return self.setting(node.name, node.value)
+        return node
+
+    def block(self, body) -> list:
+        out = []
+        for s in body:
+            out += self.statement(s)
+        return out or [F.PassStmt()]
+
+    def statement(self, s) -> list:
+        if isinstance(s, F.GlobalStmt):
+            s.names = [n for n in s.names if n not in self.names]
+            return [s] if s.names else []
+        if isinstance(s, F.AssignStmt):
+            value, first = self.expr(s.value), []
+            if isinstance(s.target, F.IdentExpr) \
+                    and s.target.name in self.names:
+                return [F.ExprStmt(self.setting(s.target.name, value))]
+            if _calls(value) and not isinstance(s.target, F.IdentExpr) and any(
+                    isinstance(n, F.IdentExpr) and n.name in self.names
+                    for n in M.iter_nodes([s.target])):
+                # `XS[SEEN] = bump()` reads SEEN last.
+                held = self.fresh("value")
+                first, value = [F.AssignStmt(held, value)], \
+                    copy.deepcopy(held)
+            s.target, after = self.target(s.target)
+            s.value = value
+            return [*first, s, *after]
+        if isinstance(s, F.MultiAssignStmt):
+            held = self.fresh("all")
+            out = [F.AssignStmt(held, self.expr(s.value))]
+            for target in s.targets:
+                target, after = self.target(target)
+                out += [F.AssignStmt(target, copy.deepcopy(held)), *after]
+            return out
+        if isinstance(s, F.AugAssignStmt):
+            if isinstance(s.target, F.IdentExpr) \
+                    and s.target.name in self.names:
+                name = s.target.name
+                return [F.ExprStmt(self.setting(name, F.BinaryOp(
+                    s.op[:-1] if s.op.endswith("=") else s.op,
+                    self.reading(name), self.expr(s.value))))]
+            s.target = self.expr(s.target)
+            s.value = self.expr(s.value)
+            return [s]
+        if isinstance(s, F.ForStmt):
+            s.iterable = self.expr(s.iterable)
+            s.target, after = self.target(s.target)
+            s.body = after + self.block(s.body)
+            if s.else_body:
+                s.else_body = self.block(s.else_body)
+            return [s]
+        return [self.expr(s)]
+
+    def target(self, target) -> tuple:
+        """`target` with a local for each variable it names, and the statements
+        that hand the locals over."""
+        after = []
+
+        def walk(t):
+            if isinstance(t, str):
+                return walk(F.IdentExpr(t)).name if t in self.names else t
+            if isinstance(t, F.IdentExpr) and t.name in self.names:
+                held = self.fresh(t.name)
+                after.append(F.ExprStmt(self.setting(
+                    t.name, copy.deepcopy(held))))
+                return held
+            if isinstance(t, (F.TupleExpr, F.ListExpr)):
+                t.elements = [walk(e) for e in t.elements]
+                return t
+            if isinstance(t, (list, tuple)):
+                return type(t)(walk(e) for e in t)
+            if isinstance(t, F.UnaryOp):
+                t.operand = walk(t.operand)
+                return t
+            return self.expr(t)
+        return walk(target), after

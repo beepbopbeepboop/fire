@@ -66,7 +66,7 @@ from mojo.middle.funcs_shared import (
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
     _home_signature_ctypes, _param_ctype, _solver_param_adoption, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
     _parser_node_class_names, _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
-    _struct_is_local, _struct_method_overload_ids, _struct_method_qualifier
+    _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
 from mojo.middle.stmts_shared import _note_dict_rebind
@@ -7085,7 +7085,7 @@ def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: st
     lookup still keyed by the historical bare mangled string keeps
     resolving — no call site needs a simultaneous flag-day rename."""
     qualifier = gen._struct_method_qualifier(struct_name)
-    if qualifier and not _struct_is_local(gen, struct_name):
+    if qualifier and struct_name not in getattr(gen, '_local_struct_names', ()):
         # A QUALIFIED symbol means the struct belongs to another module, so
         # this section needs a prototype for it (see
         # `_ensure_struct_typedef_for_home`).

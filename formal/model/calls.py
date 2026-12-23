@@ -4191,6 +4191,15 @@ def foreign_bytes_export_kind(entry) -> str | None:
         (entry.get("module") or "", entry.get("name") or ""))
 
 
+def imported_callee_is_dict(declaration, dict_names):
+    """Whether a Python library's function declares that it answers a dict, or
+    None when nothing here says. A `.mojo` one answers the `Dict` struct."""
+    if getattr(declaration, "_home_path", None) and declared_type_is_dict(
+            getattr(declaration, "return_type", None), dict_names):
+        return True
+    return None
+
+
 def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
                          decls=None) -> str | None:
     """What a call ACROSS a dylib boundary produces, or None for "not known".

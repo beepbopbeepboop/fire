@@ -2558,6 +2558,8 @@ def refuse_module_level_mlir_templates(stmts) -> None:
         value = getattr(st, "value", None)
         if value is None or not isinstance(st, F.ComptimeVarStmt):
             continue
+        if is_left_out(st):
+            continue
         if getattr(st, "comptime_params", None):
             # A parametric binding (`AnyOrigin[*, mut: Bool]`, step-22 row 37):
             # a template, exempted for the reasons in the docstring above.
@@ -2577,13 +2579,17 @@ def refuse_module_level_mlir_templates(stmts) -> None:
                     # the declaration; its reads refuse below for want
                     # of a folded word, never a fabricated one.
                     continue
-                raise CodegenError(
+                refusal = CodegenError(
                     f"the module-level comptime binding "
                     f"{getattr(st, 'target', '?')!r} is initialized from an MLIR "
                     f"{kind} template: {why} Module-level `comptime` "
                     f"bindings are not part of the function-body expression "
                     f"walk on this path, so nothing used to refuse this and the "
                     f"binding read as an undefined name at every use site.")
+                # A library can do without the name (`formal/uncompiled.py`):
+                # each read or annotation of it is refused.
+                refusal.definition = getattr(st, "target", None)
+                raise refusal
     return None
 
 
