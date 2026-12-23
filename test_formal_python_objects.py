@@ -734,6 +734,51 @@ def tables():
 tables()
 '''
 
+# What is done in place with small integers, and where that ends.
+SMALL = r'''
+def same(x):
+    return x
+def ops(a, b):
+    r = [a + b, a - b, a * b, a & b, a | b, a ^ b, a < b, a <= b, a > b, a >= b, a == b, a != b]
+    if b != 0:
+        r += [a // b, a % b]
+    return r
+def aug(a, b):
+    x = a
+    x += b
+    x *= 3
+    x -= b
+    x //= 7
+    x %= 5
+    return x
+H = 1 << 48
+V = [0, 1, -1, 7, -7, 255, H - 1, H, H + 1, 2 * H - 1, 2 * H, 1 - 2 * H, -2 * H, (1 << 31) - 1, 1 << 31, -(1 << 31), 3037000499, 1 << 40]
+for a in V:
+    for b in V:
+        if abs(a) < 1 << 30 or abs(b) < 1 << 29:
+            print(a, b, ops(a, b), aug(a, b))
+for a in [1, 2.5, True, -3, 0.0, 1 << 50]:
+    for b in [2, 0.5, False, -1.5]:
+        print(a + b, a - b, a * b, a < b, a == b, a >= b)
+for i in range(5, 0, -2):
+    print(i)
+for i in range(2 * H - 2, 2 * H + 2):
+    print(i, i + 1, -i - 1)
+for i in range(0):
+    print(i)
+else:
+    print("else")
+print([i * j for i in range(4) for j in range(i, 9, 3) if i != j])
+xs = [1, 2, 3]
+for x in xs:
+    if x < 4 and len(xs) < 9:
+        xs.append(x * 10)
+print(xs, xs[-1], xs[True], same("a"))
+xs[0] = xs[2]
+xs[-2] = 5
+print(xs)
+'''
+
 # One place, values of several kinds: the first build has one word for them,
 # and took `"a" + "b"` for a sum of numbers.
 MIXED = [
@@ -854,7 +899,7 @@ def pick(n):
     if n > 2:
         return 1.5
     return 2
-print(same(1), same(2.5), total(1), total(2.5), pick(1), pick(3))
+print((lambda a, b: a * b)(1.5, 2), same(1), same(2.5), total(1), total(2.5), pick(1), pick(3))
 """),
     ("arms", """\
 def m(n):
@@ -904,7 +949,8 @@ m()
 # Right in the first build, whose word is enough for them.
 ONE_KIND = [
     "def g(a, b):\n    return a + b\nprint(g(1, 2), g(3, 4))\n",
-    "def g(a, b):\n    return a * b\nprint(g(1, 2), g(1.5, 2))\n",
+    # A program that mixes the two has a word for either.
+    "t = 0\nfor i in range(3):\n    t = t + i * 0.5\nprint(t)\n",
     "xs = [1, 2, 3]\nfor x in xs:\n    print(x)\nprint(len(xs))\n",
     "s = 'ab'\nn = 0\nwhile n < 3:\n    n += 1\nprint(s, n, n == 3)\n",
 ]
@@ -922,7 +968,7 @@ names = "a b".split()
 print(names, fact(5))
 """
 
-PROGRAMS = [("powers", POWERS), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
+PROGRAMS = [("powers", POWERS), ("small_integers", SMALL), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
 

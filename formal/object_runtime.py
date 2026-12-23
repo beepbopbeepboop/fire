@@ -59,6 +59,9 @@ UNBOUND, STOP, SKIP = NONE + 4, NONE + 5, NONE + 6
 TEXT = -1829587348619264
 OBJECT = -1688849860263936
 _OBJECT_END = -1548112371908608
+#: The words of the integers held in the word itself: `ZERO` + n, between these.
+ZERO, SMALLEST, LARGEST = (NW.small_word(0) + n for n in (
+    0, 1 - (1 << 49), (1 << 49) - 1))
 
 LIST, TUPLE, INSTANCE, CLASS, FUNCTION, METHOD, BUILTIN, TYPE, RANGE, ITER, \
     PROPERTY, STATIC, CLASSMETHOD, SUPER = range(5, 19)
@@ -66,7 +69,10 @@ DICT, SET, FROZENSET, KEYS, VALUES, ITEMS = 30, 31, 34, 36, 37, 38
 _WORDS = {
     "NONE": NONE, "FALSE": FALSE, "TRUE": TRUE, "UNBOUND": UNBOUND,
     "STOP": STOP, "SKIP": SKIP, "TEXT": TEXT, "OBJECT": OBJECT,
-    "OBJECT_END": _OBJECT_END}
+    "OBJECT_END": _OBJECT_END, "ZERO": ZERO, "SMALLEST": SMALLEST,
+    "LARGEST": LARGEST,
+    # In 64-bit words, for `P_get`: the object at p is `OBJECT` + p.
+    "OBJECT_WORDS": -OBJECT // 8}
 
 #: The kinds of value, as `P_kind` answers them, and the name of each type.
 TYPE_NAMES = {0: "NoneType", 1: "bool", 2: "int", 3: "float", 4: "str",
@@ -193,6 +199,8 @@ def P_built(b: Int) -> Int:
     return P_load(b, 0)
 
 def P_int(n: Int) -> Int:
+    if n > -562949953421312 and n < 562949953421312:
+        return ZERO + n
     return _fire_num_word(_fire_num_of_int(n))
 
 def P_bool(b: Bool) -> Int:
@@ -206,6 +214,8 @@ def P_float(x: Float64) -> Int:
     return _fire_num_word(x)
 
 def P_num(w: Int) -> Int:
+    if w >= SMALLEST and w <= LARGEST:
+        return w - ZERO
     return _fire_num_int(w)
 
 def P_is_object(w: Int) -> Bool:
@@ -216,18 +226,20 @@ def P_new(kind: Int, n: Int) -> Int:
     P_store(p, 0, kind)
     return OBJECT + p
 
-def P_get(w: Int, i: Int) -> Int:
-    return P_load(w - OBJECT, i)
+def P_get(w: UnsafePointer[Int64], i: Int) -> Int:
+    return w[i + OBJECT_WORDS]
 
-def P_set(w: Int, i: Int, v: Int) -> Int:
-    P_store(w - OBJECT, i, v)
+def P_set(w: UnsafePointer[Int64], i: Int, v: Int) -> Int:
+    w[i + OBJECT_WORDS] = v
     return w
 
 def P_kind(w: Int) -> Int:
-    if _fire_num_is_float(w):
+    if w >= 0 or w < NONE:
         return 3
-    if w >= OBJECT and w < OBJECT_END:
-        return P_load(w - OBJECT, 0)
+    if w >= OBJECT_END:
+        return 2
+    if w >= OBJECT:
+        return P_get(w, 0)
     if w >= TEXT and w < OBJECT:
         return 4
     if w == NONE:
@@ -243,6 +255,9 @@ def P_is_whole(k: Int) -> Bool:
 
 def P_is_number(k: Int) -> Bool:
     return k >= 1 and k <= 3
+
+def P_are_floats(a: Int, b: Int) -> Bool:
+    return (a >= 0 or a < NONE) and (b >= 0 or b < NONE)
 
 def P_double(w: Int) -> Float64:
     return _fire_num_to_float(w)
@@ -371,14 +386,17 @@ def P_iter(v: Int) -> Int:
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not iterable"), UNBOUND, _fire_num_word(""))
 
 def P_next(it: Int) -> Int:
-    which: Int = P_get(it, 1)
-    a: Int = P_get(it, 2)
-    b: Int = P_get(it, 3)
+    return P_next_at(it - OBJECT, it)
+
+def P_next_at(p: UnsafePointer[Int64], it: Int) -> Int:
+    which: Int = p[1]
+    a: Int = p[2]
+    b: Int = p[3]
     if which == 0:
         if b < 0 or b >= P_get(a, 1):
-            P_set(it, 3, -1)
+            p[3] = -1
             return STOP
-        P_set(it, 3, b + 1)
+        p[3] = b + 1
         return P_item(a, b)
     if which == 1:
         if P_byte(a, b) == 0:
@@ -601,6 +619,8 @@ def P_extend_by(out: Int, v: Int, n: Int) -> Int:
     return out
 
 def P_add(a: Int, b: Int) -> Int:
+    if P_are_floats(a, b):
+        return P_float(_fire_float_word(a) + _fire_float_word(b))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
@@ -624,6 +644,8 @@ def P_add_to(a: Int, b: Int) -> Int:
     return P_add(a, b)
 
 def P_sub(a: Int, b: Int) -> Int:
+    if P_are_floats(a, b):
+        return P_float(_fire_float_word(a) - _fire_float_word(b))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
@@ -635,6 +657,8 @@ def P_sub(a: Int, b: Int) -> Int:
     return P_no_operator(_fire_num_word("-"), a, b)
 
 def P_mul(a: Int, b: Int) -> Int:
+    if P_are_floats(a, b):
+        return P_float(_fire_float_word(a) * _fire_float_word(b))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
@@ -987,6 +1011,8 @@ def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
 
 def P_at(v: Int, at: Int) -> Int:
     k: Int = P_kind(v)
+    if k == 5 and at >= ZERO and at - ZERO < P_get(v, 1):
+        return P_item(v, at - ZERO)
     i: Int = 0
     if k == 5 or k == 6:
         return P_item(v, P_place(v, at, P_get(v, 1), _fire_num_word(" index out of range")))
@@ -1001,6 +1027,9 @@ def P_at(v: Int, at: Int) -> Int:
     return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
 
 def P_set_at(v: Int, at: Int, e: Int) -> Int:
+    if P_kind(v) == 5 and at >= ZERO and at - ZERO < P_get(v, 1):
+        P_store(P_get(v, 3), at - ZERO, e)
+        return NONE
     if P_kind(v) >= 30:
         return P_hashed_set_at(v, at, e)
     if P_kind(v) != 5:

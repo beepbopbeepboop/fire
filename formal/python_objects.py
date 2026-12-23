@@ -51,6 +51,12 @@ _BINARY = {"+": "add", "-": "sub", "*": "mul", "/": "truediv",
            ">>": "rshift"}
 _BITS = {"&": 0, "|": 1, "^": 2}
 _ORDER = {"<": 0, "<=": 1, ">": 2, ">=": 3}
+#: What the code around an operation does itself with two small integers, whose
+#: words are `R.ZERO` + n: `+ - *` leave a word outside the small ones for the
+#: runtime to do over, and the others cannot.
+_INLINE = {"+": "{a} + {n}", "-": "{a} - {n}",
+           **{op: f"({{m}} {op} {{n}}) + {R.ZERO}"
+              for op in ("*", "//", "%", "&", "|", "^")}}
 _COMPARE = ("==", "!=", "is", "is not", "in", "not in", *_ORDER)
 _KIND_OF_TYPE = {name: k for k, name in sorted(R.TYPE_NAMES.items(),
                                                reverse=True)
@@ -644,7 +650,47 @@ class _Program:
         a, b = self.operands([node.left, node.right], scope)
         return self._operate(node.op, a, b)
 
+    def _small(self, op, a, b) -> str:
+        """The condition for doing `op` on the words in `a` and `b` in place,
+        or "" if it would never hold or the code runs once."""
+        if self.fn.depth < 2 and self.fn.scope is self.module:
+            return ""
+        out = []
+        for i, w in enumerate((a, b)):
+            low, high = R.SMALLEST, R.LARGEST
+            if op == "*":
+                low, high = R.ZERO - (1 << 31), R.ZERO + (1 << 31)
+            if op in ("//", "%") and i:
+                low = R.ZERO + 1
+            if re.fullmatch(r"\(-\d+\)|\d+", w):
+                if not low <= int(w.strip("()")) <= high:
+                    return ""
+            else:
+                out.append(f"{w} >= {low} and {w} <= {high}")
+        return " and ".join(out)
+
+    @staticmethod
+    def _counted(w) -> str:
+        """The integer in the small word `w`."""
+        return f"({w} - {R.ZERO})" if w[:1].isalpha() \
+            else _const(int(w.strip("()")) - R.ZERO)
+
     def _operate(self, op, a, b, onto=False) -> str:
+        fn = self.fn
+        if op in _INLINE:
+            a, b = self._kept([a, b])
+            small = self._small(op, a, b)
+            if small:
+                t = fn.temp(0)
+                fn.add(f"if {small}:")
+                fn.add(f"    {t} = " + _INLINE[op].format(
+                    a=a, m=self._counted(a), n=self._counted(b)))
+                fn.add(f"if {t} < {R.SMALLEST} or {t} > {R.LARGEST}:")
+                fn.add(f"    {t} = {self._called(op, a, b, onto)}")
+                return t
+        return self._called(op, a, b, onto)
+
+    def _called(self, op, a, b, onto=False) -> str:
         if op in _BITS:
             return _call("bits_to" if onto else "bits", _BITS[op], a, b)
         if op not in _BINARY:
@@ -665,6 +711,20 @@ class _Program:
 
     def _compare(self, op, a, b) -> str:
         """A comparison as a condition."""
+        if op in _ORDER or op in ("==", "!="):
+            a, b = self._kept([a, b])
+            small = self._small(op, a, b)
+            if small:
+                t, fn = self.fn.temp("False").split(":")[0], self.fn
+                fn.lines[-1] = fn.lines[-1].replace(": Int", ": Bool")
+                fn.add(f"if {small}:")
+                fn.add(f"    {t} = {a} {op} {b}")
+                fn.add("else:")
+                fn.add(f"    {t} = {self._asked(op, a, b)}")
+                return t
+        return self._asked(op, a, b)
+
+    def _asked(self, op, a, b) -> str:
         if op in _ORDER:
             return _call("truth", _call("less", a, b, _ORDER[op]))
         name = {"==": "equal", "!=": "equal", "is": "same", "is not": "same",
@@ -907,6 +967,24 @@ class _Program:
     def _begin_loop(self, source, before=None):
         """Emit the head of a loop over `source`; its element is `_element`."""
         fn = self.fn
+        if source.startswith(f"{P}range("):
+            # Nothing else sees this range or its iterator.
+            r = fn.temp(source)
+            at = fn.temp(_call("get", r, 1))
+            left, by = fn.temp(_call("range_len", r)), fn.temp(
+                _call("get", r, 3))
+            fn.add("while True:")
+            fn.depth += 1
+            fn.add(f"if {left} <= 0:")
+            with self._indented():
+                if before:
+                    fn.add(before)
+                fn.add("break")
+            self._element = fn.temp(_call("int", at))
+            fn.add(f"{left} = {left} - 1")
+            fn.add(f"if {left} > 0:")
+            fn.add(f"    {at} = {at} + {by}")
+            return
         it = fn.temp(_call("iter", source))
         fn.add("while True:")
         fn.depth += 1
