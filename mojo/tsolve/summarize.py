@@ -1556,7 +1556,10 @@ class _Summarizer:
         if op == '/':
             return const_term(sty.FLOAT)
         if op == '**' and self.prog.exact:
-            # A float base or exponent gives a float; two ints give either (`2 ** -1`).
+            # A float base or exponent gives a float; two ints give either (`2 ** -1`), but
+            # an int raised to a literal is an int.
+            if isinstance(e.right, N.IntLiteral):
+                return op_term('join', 'arith', [left, right])
             return op_term('pow', '', [left, right])
         if op in _COMPARE_OPS:
             return const_term(sty.BOOL)

@@ -858,9 +858,12 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # What the build's pre-pass proved of this file, as its importers read it too.
             import mojo.middle.cross_module as _xm_types
             _xm_types.type_module(_stmts, path)
+            gen._use_number_slots(_xm_types.NUMBER_SLOTS, _xm_types.slots_of(path), _stmts, path)
             if path.endswith('.py'):
                 import ast_rewriter as _ast_rewriter
                 _ast_rewriter._record_dataclass_noninit(_stmts)
+                if not _is_library_member(path):    # see `in_library_dylib`
+                    _ast_rewriter.add_factory_methods(_stmts)
                 # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
                 # stack-switch lowering turns each eligible generator into plain C in THIS
                 # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
@@ -870,6 +873,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                 _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
                 gen._closure_call_stmts = [_stmts]
                 _gc.gimple_gen_coro.register_abi_externs(gen)
+                _gc.gimple_gen_coro.register_async_shims(gen)
                 if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
                     _gc.gimple_gen_coro.register(gen, _coro_meta)
                     _gc.grsl.publish_a3_generators(gen, _coro_meta)

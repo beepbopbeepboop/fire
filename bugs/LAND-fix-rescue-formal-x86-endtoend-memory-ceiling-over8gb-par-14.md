@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-print-runtime-list-sprea land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-14 land?
 
-**Branch:** `work/bug-mid-codegen-print-runtime-list-sprea` (task `bug-mid-codegen-print-runtime-list-sprea`; its tip is also saved as `refs/archive/work/bug-mid-codegen-print-runtime-list-sprea`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 117 behind it; task started 2026-12-22 16:24:48
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-print-runtime-list-spread, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/CODE
-**Original claims:** bug:CODEGEN_print_runtime_list_spread
+**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-14` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-14`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-14`, so dropping it loses nothing).
+**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 30 behind it; task started 2026-12-23 02:28:40
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-3 carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/
+**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 16:52:01: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 117 behind it; task started 2026-12-22 16:24:48)
-  Branch: work/bug-mid-codegen-print-runtime-list-sprea
-  Conflicting files: the static-spread worklist doc (since deleted)
+- 2026-12-23 02:30:01: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 30 behind it; task started 2026-12-23 02:28:40)
+  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-14

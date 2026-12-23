@@ -115,6 +115,61 @@ CASES = {
         'main()\n',
         'None\nTrue\nx\nTrue\nTrue\nNone\n',
     ),
+    # Static method on imported class (bug: CODEGEN_perfile_imported_staticmethod).
+    # The class is only NAMED (M.f(...)), never constructed. _register_imported_structs
+    # must materialize it so the call lowers to the definer's symbol (helper_M_f).
+    'static_method': (
+        'class M:\n'
+        '    @staticmethod\n'
+        '    def f(x):\n'
+        '        return x * 2\n',
+        'from helper import M\n'
+        'print(M.f(3))\n',
+        '6\n',
+    ),
+    # Class method on imported class (same bug).
+    'classmethod': (
+        'class M:\n'
+        '    @classmethod\n'
+        '    def g(cls, x):\n'
+        '        return x + 5\n',
+        'from helper import M\n'
+        'print(M.g(3))\n',
+        '8\n',
+    ),
+    # Both static and class methods on same imported class.
+    'both_static_classmethod': (
+        'class M:\n'
+        '    @staticmethod\n'
+        '    def f(x):\n'
+        '        return x * 2\n'
+        '    @classmethod\n'
+        '    def g(cls, x):\n'
+        '        return x + 5\n',
+        'from helper import M\n'
+        'print(M.f(3), M.g(3))\n',
+        '6 8\n',
+    ),
+    # Static method with float args/return.
+    'static_method_float': (
+        'class M:\n'
+        '    @staticmethod\n'
+        '    def f(x: float) -> float:\n'
+        '        return x * 2.5\n',
+        'from helper import M\n'
+        'print(M.f(3.0))\n',
+        '7.5\n',
+    ),
+    # Class method with float args/return.
+    'classmethod_float': (
+        'class M:\n'
+        '    @classmethod\n'
+        '    def g(cls, x: float) -> float:\n'
+        '        return x + 5.5\n',
+        'from helper import M\n'
+        'print(M.g(3.0))\n',
+        '8.5\n',
+    ),
 }
 
 
@@ -132,6 +187,18 @@ def _cpython_stdout(td: str, entry: str) -> str:
     r = run_captured([sys.executable, entry], cwd=td, env=env)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     return r.stdout
+
+
+def link_mode_output(files: dict, case_dir: str) -> str:
+    """What the program prints when the ordinary `fire.py build` makes it, or the build's log."""
+    for stem, text in files.items():
+        with open(os.path.join(case_dir, stem + '.py'), 'w') as f:
+            f.write(text)
+    build = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', 'prog',
+                            'main.py'], cwd=case_dir, capture_output=True, text=True)
+    if build.returncode != 0:
+        return build.stdout + build.stderr
+    return subprocess.run([os.path.join(case_dir, 'prog')], capture_output=True, text=True).stdout
 
 
 def run_per_file(name: str, files: dict, want: str, td: str, runtime_obj: str = '',

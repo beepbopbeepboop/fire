@@ -66,7 +66,7 @@ from mojo.middle.funcs_shared import (
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
     _home_signature_ctypes, _param_ctype, _solver_param_adoption, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
     _parser_node_class_names, _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
-    _struct_method_overload_ids, _struct_method_qualifier
+    _struct_is_local, _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
 from mojo.middle.stmts_shared import _note_dict_rebind
@@ -6248,6 +6248,8 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
                 and not gimple_ctypes.type_map_has(_fann)):
             gen._materialize_imported_struct(module, _fann, _fann)
         fields[f.name] = gen._imported_field_ctype(f.type_ann)
+        if gimple_ctypes.is_boxed_number_ann(f.type_ann):
+            fields[f.name] = 'int64_t'      # the tagged word, as in the definer's layout
     # Carry the struct's real methods along so the signature-registration
     # pass (all_structs_for_methods) resolves their return/param C types
     # and mangled names exactly as it would for an in-file struct (see
@@ -6608,6 +6610,20 @@ def _register_imported_structs(gen, stmts: list) -> None:
             if _ret_struct:
                 _locally_constructed.setdefault(_ret_struct, set()).add(_target_name)
 
+    # Imported class names used as receivers for method calls (e.g. M.f(...) where M is imported).
+    # Static/class method calls on imported classes need the class to be materialized so the
+    # call can be lowered to the definer's symbol (helper_M_f, helper_M_g).
+    _called_as_receiver: set = set()
+    for _node in gimple_exprtypes._walk_ast(stmts):
+        if (isinstance(_node, gimple_ctypes.CallExpr)
+                and isinstance(_node.func, gimple_ctypes.MemberExpr)
+                and isinstance(_node.func.obj, gimple_ctypes.IdentExpr)):
+            _recv_name = _as_str(_node.func.obj.name)
+            if (_recv_name in _imported_name_to_module
+                    and _recv_name[:1].isupper()
+                    and (gen._parsed_import(_imported_name_to_module[_recv_name])[0] or '').endswith('.py')):
+                _called_as_receiver.add(_recv_name)
+
     # A `from X import C` inside a function body names a class just as a top-level one does.
     for st in gimple_exprtypes._walk_ast(stmts):
         if not (isinstance(st, gimple_ctypes.FromImportStmt) and not getattr(st, 'wildcard', False)):
@@ -6632,7 +6648,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
                 except Exception:
                     pass
                 continue
-            if local not in param_type_names and nm not in _locally_constructed and not _used_as_element:
+            if local not in param_type_names and nm not in _locally_constructed and nm not in _called_as_receiver and not _used_as_element:
                 continue
             sdef = gen._find_imported_struct(st.module, nm)
             if sdef is None:
@@ -6649,11 +6665,12 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _uncommon = [m.name for m in sdef.methods
                          if m.name not in gimple_ctypes._COMMON_METHOD_NAMES]
             _called_uncommon = any(f".{mn}(" in src for mn in _uncommon)
+            _is_static_classmethod_receiver = nm in _called_as_receiver
             if _used_as_element and not _field_accessed and not _called_uncommon:
                 pass  # allow registration
-            elif not fields and not _called_uncommon:
+            elif not fields and not _called_uncommon and not _is_static_classmethod_receiver:
                 continue
-            elif not _field_accessed and not _called_uncommon:
+            elif not _field_accessed and not _called_uncommon and not _is_static_classmethod_receiver:
                 continue  # struct is merely passed through, untouched
             try:
                 gen._materialize_imported_struct(st.module, nm, local)
@@ -7083,7 +7100,7 @@ def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: st
     lookup still keyed by the historical bare mangled string keeps
     resolving — no call site needs a simultaneous flag-day rename."""
     qualifier = gen._struct_method_qualifier(struct_name)
-    if qualifier and struct_name not in getattr(gen, '_local_struct_names', ()):
+    if qualifier and not _struct_is_local(gen, struct_name):
         # A QUALIFIED symbol means the struct belongs to another module, so
         # this section needs a prototype for it (see
         # `_ensure_struct_typedef_for_home`).

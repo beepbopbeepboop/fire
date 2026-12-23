@@ -130,7 +130,8 @@ with tempfile.TemporaryDirectory() as td:
             'ret_classes': {'isodefiner': {'OwnedHandle.borrow': 'refs'}},
             'number_slots': {os.path.realpath(paths['isodefiner']): {
                 'name': 'isodefiner', 'fields': {'OwnedHandle': {'raw': 'float'}},
-                'fns': {'OwnedHandle.borrow': {'params': {}, 'ret': 'float'}}}}}
+                'fns': {'OwnedHandle.borrow': {'params': {}, 'ret': 'float', 'locals': []}},
+                'globals': []}}}
     cross_module.install(held)
     seeded, err = job(paths['isoimporter'], td)
     check('a job ignores evidence it was not handed', seeded == alone,

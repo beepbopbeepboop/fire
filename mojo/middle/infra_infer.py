@@ -2607,6 +2607,13 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     # the comprehension, the `.get(_key) or ()` and `_pn in _calls` on the boxed
     # None were `mojo_list_contains_str` on a non-list in the compiled compiler.
     _ann_has: dict = {}      # parameter name -> True when it carries an annotation
+    _coro_fn = bool(getattr(func, 'is_generator', False)
+                    or getattr(func, 'is_async', False))
+    from mojo.middle.funcs_shared import number_params
+    _numbers: set = number_params(func)     # a float argument is a box
+    if _numbers:
+        gen._number_words = True
+        out |= _numbers
     _plist: list = _as_list(getattr(func, 'params', None) or [])
     for _pi in range(len(_plist)):
         _p: list = _as_list(_plist[_pi])
@@ -2614,8 +2621,6 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
         # tagged word exactly as an unannotated parameter does (decision rule 2).
         _ann_has[_as_str(_p[0])] = (len(_p) > 1 and not _ann_absent(_p[1])
                                     and _as_str(_p[1]).strip() != 'object')
-    _coro_fn = bool(getattr(func, 'is_generator', False)
-                    or getattr(func, 'is_async', False))
     _cst: dict = _as_dict(getattr(gen, '_callsite_tagged_params', None) or {})
     _calls: set = set()
     if _key in _cst:
@@ -3179,6 +3184,86 @@ def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
                 and _as_str(_n.name) in out and id(_n) not in _ok):
             _bad.add(_as_str(_n.name))
     return out - _bad
+
+
+def call_has_name_argument(call) -> bool:
+    """Does `call` pass a whole name (an `IdentExpr`) as any argument? Only such
+    an argument can forward a tagged word (`forwarded_tagged_dest_names`), so a
+    call without one needs no caller-side evaluation at all."""
+    for _a in (getattr(call, 'args', None) or []):
+        if isinstance(_a, IdentExpr):
+            return True
+    for _kw in (getattr(call, 'kwargs', None) or []):
+        if len(_kw) > 1 and isinstance(_kw[1], IdentExpr):
+            return True
+    return False
+
+
+def forwarded_tagged_dest_names(src_boxed: set, call, callee_fd) -> set:
+    """The parameters of `callee_fd` that `call` FORWARDS a tagged word into.
+
+    The destination half of the hop `forwarded_param_names` covers from the
+    other end. There, a parameter that is forwarded to a tagged callee parameter
+    is flagged so its own box survives. Here the SOURCE is already tagged (its
+    own call sites pass a bool/None literal, or it is itself a forwarding
+    destination), and the callee parameter the box lands in is not: `g(x, False)`
+    inside `h(x)` with `h(True)` boxed `x`, and `def g(a, b)` never sees a
+    literal for `a`. Without this rule the hop unboxes `x` to the bare word and
+    `g` prints `1` where CPython prints `True`.
+
+    `src_boxed` is the caller's tagged parameter set (`param_boxed_names` plus
+    any propagated names). A whole-name argument (an `IdentExpr` naming one of
+    them) forwards its box into the callee parameter it binds: positional
+    slots are aligned up to the first `*` parameter (a `*` argument ends the
+    alignment), a keyword argument by name. Only UNANNOTATED parameters take
+    the tag (the same `object`-is-unannotated reading `param_default_none_names`
+    uses), and a generator or async callee keeps its coroutine ABI, so neither
+    is a destination. A destination that the body does typed arithmetic on is
+    deliberately NOT excluded: a tagged parameter already does arithmetic and
+    truthiness through the runtime's box helpers (`gimple_tagged_param_arithmetic_and_truth`),
+    so a box in that slot reads as CPython's value where the bare word did not.
+
+    Returns the destination names; the caller records them as call-site
+    evidence (`gen._callsite_tagged_params`), which `param_default_none_names`
+    then gates by the same rules every other tagged parameter passes."""
+    out: set = set()
+    if not src_boxed:
+        return out
+    if (bool(getattr(callee_fd, 'is_generator', False))
+            or bool(getattr(callee_fd, 'is_async', False))):
+        return out
+    _pos: list = []        # names aligned with positional arguments
+    _untyped: set = set()  # every parameter name a tag may land in
+    _star_seen = False
+    for _p in (getattr(callee_fd, 'params', None) or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            _star_seen = True
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        _has_ann = (not _ann_absent(_ann)
+                    and _as_str(_ann).strip() != 'object')
+        if not _has_ann:
+            _untyped.add(_pn)
+        if not _star_seen:
+            _pos.append(_pn)
+    for _i, _a in enumerate(getattr(call, 'args', None) or []):
+        if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            break
+        if _i >= len(_pos):
+            break
+        if (isinstance(_a, IdentExpr) and _as_str(_a.name) in src_boxed
+                and _pos[_i] in _untyped):
+            out.add(_pos[_i])
+    for _kw in (getattr(call, 'kwargs', None) or []):
+        if len(_kw) < 2:
+            continue
+        _kn = _as_str(_kw[0])
+        _kv = _kw[1]
+        if (_kn in _untyped and isinstance(_kv, IdentExpr)
+                and _as_str(_kv.name) in src_boxed):
+            out.add(_kn)
+    return out
 
 
 def kwonly_param_names(fd) -> set:

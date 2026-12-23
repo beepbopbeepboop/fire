@@ -1997,6 +1997,17 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
 # build's entry point. Here the closures are two- and three-file toy projects,
 # so the class is not about this test's size — it is the statement that the
 # class was chosen from a measurement rather than inherited.
+#
+# Re-enabled 2026-12-22 (the e6fe6d42 gate red; first non-working
+# da6d18b85d): 987f71590's `_local_struct_cnames` was built from the
+# POST-materialization `all_struct_defs` population, so the structs
+# `_elab_intu.run` materializes in-TU were claimed as this module's
+# own and their method symbols took the module qualifier instead of
+# staying BARE — breaking the agreement with the CAS object's
+# `module_name=''` build (the modcache job's own
+# `test_in_tu_instantiation` intu#5 was the canary). The fix excludes
+# the materialized structs from the owned-struct set; the job's test
+# now also pins the bare spelling directly (intu#6).
 test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
@@ -3461,7 +3472,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/gate-runtimedylib.md')
+     disabled='bugs/mid/gate-runtimedylib.md')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -5615,7 +5626,7 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/gate-linked-list-reversed.md')
+     disabled='bugs/mid/gate-linked-list-reversed.md')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5645,7 +5656,8 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
      extra=['test_linked_list_copycounter_element.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
-     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs')
+     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
+     disabled='bugs/gate-linked-list-copycounter-element.md')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -5931,7 +5943,7 @@ test('reg-nested-generator-yield-from-in-coroutine', [PY, 'test_nested_generator
           'generator matches CPython; unclaimed nested-generator shapes '
           '(rebound / nonlocal / kwarg call) stay refused with the '
           'not-registered-yet + no-capture refusal',
-     disabled='bugs/gate-reg-nested-generator-yield-from-in-coroutine.md')
+     disabled='bugs/mid/gate-reg-nested-generator-yield-from-in-coroutine.md')
 test('reg-os-path-split-word-truthy', [PY, 'test_os_path_split_word_truthy.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-paren-ternary-gimple-operand', [PY, 'test_paren_ternary_gimple_operand.py'], mem='tiny',

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-gir-selfhost-worklist-part2-part land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12 land?
 
-**Branch:** `work/bug-mid-gir-selfhost-worklist-part2-part` (task `bug-mid-gir-selfhost-worklist-part2-part`; its tip is also saved as `refs/archive/work/bug-mid-gir-selfhost-worklist-part2-part`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 7 commit(s) ahead of master, 126 behind it; task started 2026-12-22 16:12:35
-**Original work:** An earlier attempt left 5 commit(s) on branch work/bug-mid-gir-selfhost-worklist-part2-part-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:GIR_selfhost_worklist-part2-part2
+**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12`, so dropping it loses nothing).
+**Age:** last commit 2026-12-23, first unlanded commit 2026-12-23; 1 commit(s) ahead of master, 0 behind it; task started 2026-12-23 01:31:18
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4 carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/c
+**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,9 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 17:51:07: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 7 commit(s) ahead of master, 126 behind it; task started 2026-12-22 16:12:35)
-  Branch: work/bug-mid-gir-selfhost-worklist-part2-part
-  Conflicting files: the static-spread worklist doc (since deleted), mojo/backend_gimple/emit_calls.py
-
-**Note 2026-12-22:** the bug this branch claimed is closed on master: every case of
-`test_gir_spread_static_literal_args.py` passes. Assess whether DROP is the right call.
+- 2026-12-23 01:33:21: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-23, first unlanded commit 2026-12-23; 1 commit(s) ahead of master, 0 behind it; task started 2026-12-23 01:31:18)
+  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12
