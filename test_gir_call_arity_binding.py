@@ -85,6 +85,13 @@ PROGRAMS = {
     'ctor_kwonly_given': prog(D, ['D(1, k=3)']),
     'ctor_kwargs_accepts_any_keyword': prog(K, ['K(1, z=2, y=3)']),
     'method_default_used': prog(A, ['o = A()', 'o.n(1)']),
+    # Method keyword the signature does not accept (CPython: TypeError). The
+    # keyword used to be dropped and the call ran, printing `1 2`.
+    'method_unexpected_keyword': prog(A, ['o = A()', 'o.m(1, 2, z=3)']),
+    'method_unexpected_keyword_defaulted': prog(A, ['o = A()', 'o.n(1, c=3)']),
+    # Valid keyword spellings of a method must still bind by name.
+    'method_keyword_binds': prog(A, ['o = A()', 'o.m(b=2, a=1)']),
+    'method_keyword_with_default': prog(A, ['o = A()', 'o.n(1, b=5)']),
 }
 
 

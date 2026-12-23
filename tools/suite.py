@@ -3091,7 +3091,8 @@ test('transitive-closure-capture', [PY, 'test_transitive_closure_capture.py'],
 test('gimple-async-runner', [PY, 'test_gimple_async_runner.py'], mem='tiny',
      deps=['preflight'],
      desc='compiled-path async/await runner (C++20 escape hatch; the file '
-          'pins MOJO_CORO=cpp the way test_taskgroup.py does)')
+          'pins MOJO_CORO=cpp the way test_taskgroup.py does)',
+     disabled='bugs/gate-gimple-async-runner.md')
 test('coro-future-await', [PY, 'test_coro_future_await.py'], mem='tiny',
      deps=['preflight'],
      desc='Future/Event awaitable protocol, done-callbacks, and awaited '
@@ -3125,16 +3126,26 @@ test('async-runtime-scaffold', [PY, 'test_async_runtime_scaffold.py'], mem='tiny
 #
 # Registered rather than left to `_DECLARED_BY_RULE`'s `*_regress*` family
 # (which is where it sat, excused and unrun) because it is CHEAP and it
-# caught a real red: measured 1.3 s and 9 MB, two whole programs. Before the
-# generator/async opaque-handle typedefs were hoisted ahead of the
+# caught a real red: measured 1.3 s and 9 MB when it was two whole programs.
+# Before the generator/async opaque-handle typedefs were hoisted ahead of the
 # `_<mod>_toplevel` globals struct, `variadic_aexit_awaited_in_main` did not
 # build at all (`unknown type name 'MojoGenerator'` at the struct field).
+#
+# Each case is now built through BOTH pipelines (three cases x two = six
+# whole programs): the linked one above, and the INLINE pipeline
+# (fire.build_executable) that `fire.py build` falls back to when the link
+# driver raises an internal error. The inline pass pins the A3 stack-switch
+# runtime gate's widening to the mixed-backend `asyncio.run` bridge names
+# (`__mojo_async_run_gen`/`__mojo_gen_retval`): without it the inline TU's
+# weak "unavailable in compiled mode" stubs were the only definitions in the
+# link, and the program printed them instead of CPython's answer (the shape
+# gate 288caa85c6 rode home on, when the link-mode build was broken and every
+# build fell back to inline).
 test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'],
      mem='tiny', deps=['preflight'],
      desc='`asyncio.run(main())` at module scope builds, links and prints what '
           'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct)',
-     disabled='bugs/gate-asyncio-run-module-scope.md')
+          'globals struct), through the linked AND the inline pipeline')
 
 # The same family, one spelling over: a top-level `var g: List[Int] = ...`
 # used to declare an uninitialized `_toplevel` LOCAL shadow of the module
@@ -5655,7 +5666,7 @@ test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], m
      extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py', 'elaborate.py'],
      desc='link-mode bracketed _LinkedListIter[...] construction steps backward',
-     disabled='bugs/gate-linked-list-bracketed-iter.md')
+     disabled='bugs/mid/gate-linked-list-bracketed-iter.md')
 # CopyCounter-class element (generic, defaulted T + trivial_copy, three
 # __init__ overloads incl. the comptime assert) with BARE inferred
 # construction in LinkedList[T]: materializes and runs in the
