@@ -6764,8 +6764,9 @@ BUCKETS['check'].append('infer-param-presence')
 test('dict-get-no-args',
      [PY, 'test_dict_get_no_args.py'], mem='tiny',
      desc="_infer_param_types does not count a zero-argument .get()/."
-          "setdefault()/.pop() call as dict evidence (dict.get() requires "
-          "an argument, so param.get() names a struct method, not a dict)")
+          "setdefault() call as dict evidence (dict.get() requires an "
+          "argument, so param.get() names a struct method, not a dict); "
+          "a Box.get() program builds per file and matches CPython")
 BUCKETS['check'].append('dict-get-no-args')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',

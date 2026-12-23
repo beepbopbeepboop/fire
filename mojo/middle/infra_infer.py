@@ -568,7 +568,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
     # param.get()) is a Python TypeError on a real dict, so it is evidence
     # the receiver is NOT a dict (the zero-arg call names a struct
     # method, or the program is broken).
-    _DICT_ONLY_METHODS_REQUIRING_ARG = {'setdefault', 'get', 'pop'}
+    _DICT_ONLY_METHODS_REQUIRING_ARG = {'setdefault', 'get'}
 
     # Builtins that ITERATE their arguments. A param handed to one of these
     # is a container, and that is as much evidence as `for x in param:` or
