@@ -14325,6 +14325,24 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                         _arg_kinds_m, full_param_list,
                         (not is_class_ref) or _is_cls_receiver, _cand_o,
                         _method_dflt_map)
+    # CPython's binding TypeError for an ordinary instance-method call: the
+    # unexpected keyword, the surplus, and the missing required parameters,
+    # judged by the one shared helper (`_method_binding_message`) that the
+    # free-function and constructor binders use. Judged only for a plain
+    # instance method whose name is not overloaded: the recorded
+    # `_full_param_names` row is then the signature the call resolves to. The
+    # raise runs AFTER the arguments are lowered, because Python evaluates them
+    # before binding. Without it a misspelled keyword was dropped and the call
+    # ran (`o.m(1, 2, z=3)` printed `1 2` where CPython raises).
+    _mb_static = (f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._static_methods
+                  or f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names)
+    if (not is_class_ref and not _is_cls_receiver and not _mb_static
+            and _method_candidates is not None and len(_method_candidates) == 1):
+        _mb_msg = ggc._method_binding_message(
+            gen, struct_name, method, list(getattr(node, 'args', None) or []),
+            list(getattr(node, 'kwargs', None) or []), _method_dflt_map)
+        if _mb_msg:
+            ggc._emit_binding_type_error(gen, _mb_msg)
     # Static surplus judgment: a literal/elem-expanded spread (or a plain
     # over-arity call) has a compile-time argument count, and a fixed
     # method has nowhere for the surplus to go — CPython's TypeError,

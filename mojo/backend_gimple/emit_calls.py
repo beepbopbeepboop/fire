@@ -19814,6 +19814,50 @@ def _ctor_binding_message(gen, struct_name, args: list, kwargs: list) -> str:
         _dflt, True, args, kwargs, 1)
 
 
+def _method_binding_message(gen, struct_name, method, args: list, kwargs: list,
+                           dflt_map: dict) -> str:
+    """The TypeError text CPython would raise for an ORDINARY instance-method
+    call `obj.m(...)` (no splat receiver override), or ''.
+
+    The same judgement `_ctor_binding_message` makes for a constructor, reached
+    through the method's own recorded facts: `_full_param_names[mkey]` (every
+    parameter, `self` first, `*`/`**` spellings intact), `_func_kwonly[mkey]`
+    and the declared defaults `dflt_map` the caller read from the candidate.
+    CPython counts `self` in "takes N positional arguments" for a bound method
+    (`A.m() takes 3 positional arguments but 4 were given`), so `self_slots=1`.
+
+    The caller is responsible for the cases this does not describe: a class
+    reference, a `cls` receiver, a static or classmethod, and an overloaded
+    name (whose resolved signature is not the one recorded under `mkey`).
+    """
+    mkey = f"{_as_str(struct_name)}_{_as_str(method)}"
+    if mkey not in gen._full_param_names:
+        return ''
+    _full: list = _as_list(gen._full_param_names[mkey])
+    _names: list = []
+    _has_star = False
+    _has_kwargs = False
+    _first = True
+    for _pn in _full:
+        _ps = _ggc_as_str(_pn)
+        if _first:
+            _first = False
+            if _ps == 'self' or _ps == 'cls':
+                continue
+        if _ps.startswith('**'):
+            _has_kwargs = True
+        elif _ps.startswith('*'):
+            _has_star = True
+        else:
+            _names.append(_ps)
+    _kwonly_list: list = []
+    if mkey in gen._func_kwonly:
+        _kwonly_list = list(gen._func_kwonly[mkey])
+    return _cpython_call_binding_message(
+        gen, '%s.%s' % (_as_str(struct_name), _as_str(method)), _names,
+        _kwonly_list, _has_star, _has_kwargs, dflt_map, True, args, kwargs, 1)
+
+
 def _binding_defaults(gen, fname_raw: str, fd) -> dict:
     """The names of a callee's parameters that carry a declared default, as a
     `{name: True}` dict. Read from the parser's `param_has_default` on the
