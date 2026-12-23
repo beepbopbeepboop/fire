@@ -316,7 +316,8 @@ class _Program:
         #: `{name: (its module, its name there)}` of a library's variables.
         self.identities = {
             **object_modules.identities(source),
-            **{s.name: (s.name.rpartition(".")[0], s.name.rpartition(".")[2])
+            **{s.name: (PM.HOMES.get(s.name) or s.name.rpartition(".")[0],
+                        s.name.rpartition(".")[2])
                for s in stmts if "." in (getattr(s, "name", None) or "")}}
         #: `{number of a function: (its module, its qualified name)}`.
         self.functions_of: dict = {}
@@ -1201,7 +1202,7 @@ class _Program:
                 and not name.endswith("__"):
             name = f"_{self._own_name(s.owner.name).lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
-                and name not in (*_OWN_SLOTS, S.POST_INIT) \
+                and name not in (*_OWN_SLOTS, S.POST_INIT, "__missing__") \
                 and name not in self.special:
             raise _Declined(f"the attribute {name}")
         return self.slots.setdefault(name, _FIRST_SLOT + len(self.slots))
@@ -2600,13 +2601,21 @@ class _Program:
         for m in st.methods:
             if m.name.startswith("__") and m.name.endswith("__") \
                     and m.name not in (*_OWN_SLOTS, *R.SPECIAL,
-                                       S.POST_INIT):
+                                       S.POST_INIT) \
+                    and not (m.name == "__missing__"
+                             and self._comes_from(st, "collections.ChainMap")):
                 raise _Declined(f"the method {m.name}")
         for f in st.fields:
             name = f.name if isinstance(f, F.VarDecl) else getattr(
                 getattr(f, "target", None), "name", "")
             if name.startswith("__") and name.endswith("__"):
                 raise _Declined(f"the class variable {name}")
+
+    def _comes_from(self, st, name) -> bool:
+        """Whether the class `st` is `name` or made from it."""
+        while st is not None and st.name != name:
+            st = next((self.classes.get(str(b)) for b in st.bases), None)
+        return st is not None
 
     def _StructDef(self, s, scope):
         bases = [str(b) for b in s.bases if str(b) != "object"]
@@ -3016,7 +3025,8 @@ def _caught(handler) -> list:
     """The names of the classes a handler is for."""
     held = handler.exc_type
     names = [held] if isinstance(held, str) else list(held or [])
-    if not all(isinstance(n, str) and n.isidentifier() for n in names):
+    if not all(isinstance(n, str) and n.replace(".", "_").isidentifier()
+               for n in names):
         raise _Declined("a handler of this shape")
     return names
 
@@ -3351,7 +3361,7 @@ def declined(source: str):
     try:
         _lowered(source, False)
     except PC.Unknown:
-        return "a named tuple whose fields are not written out"
+        return "a named tuple whose fields only a run of the program says"
     except (_Declined, SyntaxError) as e:
         return str(e)
     return None

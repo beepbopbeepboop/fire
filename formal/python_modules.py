@@ -16,7 +16,8 @@ import string
 import fire_compiler as F
 
 from formal import model as M
-from formal import python_collections, python_numbers
+from formal import (python_collections, python_json, python_library,
+                    python_numbers)
 from formal.python_source import Declined, parsed
 
 SOURCES = {
@@ -426,6 +427,10 @@ def groupby(iterable, key=None):
 """,
     "collections": python_collections.SOURCE,
     "copy": "",
+    "heapq": python_library.HEAPQ,
+    "bisect": python_library.BISECT,
+    "time": python_library.TIME,
+    "json": python_json.SOURCE,
     "string": "".join(f"{name} = {getattr(string, name)!r}\n" for name in (
         "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits",
         "hexdigits", "octdigits", "punctuation", "printable", "whitespace"))
@@ -448,9 +453,15 @@ NATIVE = {
              "_double": ("real_double", 1), "_index": ("whole_number", 1),
              **python_numbers.NATIVE_MATH},
     "random": python_numbers.NATIVE_RANDOM,
+    "time": python_library.NATIVE_TIME,
+    "json": {"_stop": ("stopped", 1)},
     "functools": {"_named": ("named_as", 2)},
     "copy": {"copy": ("copied", 1), "deepcopy": ("deep_copied", 1)},
 }
+#: What CPython has in another module than the one it is imported from.
+HOMES = {"json.JSONDecodeError": "json.decoder",
+         **{f"collections.{n}": "collections.abc"
+            for n in ("KeysView", "ValuesView", "ItemsView")}}
 #: What this module's functions do not have and CPython's do.
 _LACKING = {"functools": {"cache_info", "cache_clear", "cache_parameters",
                           "__wrapped__", "func", "keywords", "typed",
@@ -551,7 +562,9 @@ def _names(node):
     made from too."""
     for n in M.iter_nodes([node]):
         names = [n.name] if isinstance(n, F.IdentExpr) else map(
-            str, n.bases) if isinstance(n, F.StructDef) else ()
+            str, n.bases) if isinstance(n, F.StructDef) else (
+                [n.exc_type] if isinstance(n.exc_type, str)
+                else n.exc_type or ()) if isinstance(n, F.ExceptHandler) else ()
         yield from (x for x in names if "." in x)
 
 
@@ -628,6 +641,15 @@ def _base_renamed(base, aliases) -> str:
     return name
 
 
+def _class_renamed(name, aliases) -> str:
+    """The class an `except` names, spelled `module.name` if it is one of
+    `aliases`."""
+    renamed = _base_renamed(name, aliases)
+    if "." in name and "." not in renamed:
+        raise Declined("a handler of an attribute that is no module's")
+    return renamed
+
+
 def _renamed(node, aliases):
     """`node` with the names of `aliases` spelled `module.name`."""
     if isinstance(node, (list, tuple)):
@@ -641,6 +663,10 @@ def _renamed(node, aliases):
         if name is not None:
             node.name = f"{module}.{name}"
         return node
+    if isinstance(node, F.ExceptHandler) and node.exc_type:
+        of = node.exc_type
+        node.exc_type = _class_renamed(of, aliases) if isinstance(of, str) \
+            else [_class_renamed(t, aliases) for t in of]
     if isinstance(node, F.StructDef) and node.bases:
         node.bases = [_base_renamed(str(b), aliases) for b in
                       (node.base_qualifiers or node.bases)]

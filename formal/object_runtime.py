@@ -67,7 +67,7 @@ from formal import model as M
 from formal import number_words as NW
 from formal import object_modules
 from formal import python_modules as PM
-from formal import python_numbers
+from formal import python_library, python_numbers
 
 PREFIX = M.OBJECT_PREFIX
 
@@ -4474,7 +4474,7 @@ def P_dict_copy(d: Int) -> Int:
     return P_dict_take_in(P_dict(), d)
 
 def P_dict_take_in(d: Int, v: Int) -> Int:
-    v = P_held(v)
+    v = P_mapping(P_held(v))
     i: Int = 0
     if P_kind(v) == 30:
         while i < P_get(v, 2):
@@ -4498,7 +4498,7 @@ def P_dict_take_in(d: Int, v: Int) -> Int:
     return d
 
 def P_dict_splat(d: Int, v: Int) -> Int:
-    v = P_held(v)
+    v = P_mapping(P_held(v))
     if P_kind(v) != 30:
         P_wrongly(_fire_num_word("'"), v, _fire_num_word("' object is not a mapping"), UNBOUND, _fire_num_word(""))
     return P_dict_take_in(d, v)
@@ -4592,7 +4592,7 @@ def P_keyword(d: Int, key: Int, v: Int) -> Int:
     return P_dict_put(d, key, v)
 
 def P_keywords_of(d: Int, v: Int) -> Int:
-    v = P_held(v)
+    v = P_mapping(P_held(v))
     if P_kind(v) != 30:
         P_wrong(_fire_num_word("Value after ** must be a mapping, not "), v, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     it: Int = P_iter(v)
@@ -6257,7 +6257,7 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES)
                        + object_modules.RUNTIME + _NUMBERS
                        + _FORMAT + _TEXT + _LIST + _MODULES
-                       + python_numbers.RUNTIME
+                       + python_numbers.RUNTIME + python_library.RUNTIME
                        + "".join(map(_of_the_c_library, PM.LIBM))),
           **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}

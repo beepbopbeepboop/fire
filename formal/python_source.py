@@ -50,7 +50,8 @@ def kept_whole(tree) -> bool:
             return False
         # A handler's class is left out if it is no name.
         if isinstance(node, ast.ExceptHandler) and not all(
-                isinstance(t, ast.Name) for t in (
+                isinstance(t, ast.Name) or isinstance(t, ast.Attribute)
+                and isinstance(t.value, ast.Name) for t in (
                     node.type.elts if isinstance(node.type, ast.Tuple)
                     else [node.type] if node.type else [])):
             return False

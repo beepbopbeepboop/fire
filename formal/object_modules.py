@@ -65,6 +65,20 @@ def P_held(v: Int) -> Int:
         return v
     return P_get(v, P_held_slot())
 
+def P_mapping(v: Int) -> Int:
+    # An object that has `keys` is one: what it has for each of them, in a dict.
+    if P_keys_slot() == 0 or P_kind(v) != 7:
+        return v
+    if P_find_in_class(P_get(v, 1), P_keys_slot()) == UNBOUND:
+        return v
+    d: Int = P_dict()
+    it: Int = P_iter(P_call_attribute(v, P_keys_slot(), "keys", 0, P_block(1), 0))
+    e: Int = P_next(it)
+    while e != STOP:
+        P_dict_put(d, e, P_at(v, e))
+        e = P_next(it)
+    return d
+
 def P_builtin_base(c: Int) -> Int:
     if P_base_slot() == 0:
         return -1
@@ -203,7 +217,8 @@ def tables(functions, slots) -> list:
     return [*(f"def {M.OBJECT_PREFIX}{name}_slot() -> Int:\n"
               f"    return {slots.get(key, 0)}\n" for name, key in (
                   ("module", "__module__"), ("base", BASE), ("held", HELD),
-                  ("fields", "_fields"), ("abstract", ABSTRACT))),
+                  ("fields", "_fields"), ("abstract", ABSTRACT),
+                  ("keys", "keys"))),
             text("function_module", [(i, m) for i, (m, _q) in
                                      functions.items()]),
             text("function_qualname", [(i, q) for i, (_m, q) in
