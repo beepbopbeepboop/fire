@@ -240,6 +240,15 @@ XMOD_PROGRAMS = {
         '    c = C(*[True, None])\n    print(c.a, c.b)\nmain()\n'),
 }
 
+XMOD_COLLISION_DEFN = (
+    'class A:\n    def m(self, a, b):\n        return a + b\n\n'
+    'class B:\n    @classmethod\n    def cm(cls, a, b):\n        return a + b\n')
+XMOD_COLLISION_USE = (
+    'class A:\n    def m(self, a, b):\n        return a + b\n\n'
+    'from xdefn import B\n\n'
+    'def main():\n    o = A()\n    print(o.m(1.5, 2.5))\n'
+    '    b = B()\n    print(b.cm(0.5, 0.5))\nmain()\n')
+
 # Call-site parameter evidence has to see the ELEMENTS of a static spread too,
 # in an imported callee: `g(*[True, None])` must reach an unannotated
 # parameter as the tagged word (otherwise `str()` prints 1/0), and
@@ -402,6 +411,29 @@ class StaticStarSpreadIsPositional(unittest.TestCase):
                 out = compile_two_files(XMOD_EVIDENCE_DEFN, use_src)
                 self.assertEqual(ref_rc, 0, '%s: CPython oracle failed' % name)
                 self.assertEqual(out, ref_out, '%s: stdout' % name)
+
+    def test_local_class_import_collision_matches_cpython_in_a_fresh_process(self):
+        # A local class whose bare name collides with a class an imported
+        # module defines is renamed by the collision pass (`xdefn_use_A`);
+        # the imported winner keeps `A`. Process-state sensitive: a prior
+        # compile of the same module in this process changes the shared
+        # registered-struct state and hides the failure, so compile the
+        # single case in a fresh interpreter.
+        ref_rc, ref_out = cpython_two_files(
+            XMOD_COLLISION_DEFN, XMOD_COLLISION_USE)
+        self.assertEqual(ref_rc, 0, 'CPython oracle failed')
+        script = (
+            'import sys\n'
+            'sys.path.insert(0, %r)\n'
+            'import test_gir_spread_static_literal_args as t\n'
+            'sys.stdout.write(t.compile_two_files(t.XMOD_COLLISION_DEFN, '
+            't.XMOD_COLLISION_USE))\n' % ROOT)
+        r = subprocess.run([sys.executable, '-c', script],
+                           capture_output=True, text=True, timeout=600)
+        self.assertEqual(r.returncode, 0,
+                         'fresh-process compile failed: %s' % r.stderr[-2000:])
+        self.assertEqual(r.stdout, ref_out,
+                         'local class/import collision stdout')
 
     def test_imported_callee_gets_float_literal_evidence(self):
         for name, use_src in XMOD_FLOAT_PROGRAMS.items():
