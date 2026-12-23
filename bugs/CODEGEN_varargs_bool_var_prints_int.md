@@ -28,10 +28,10 @@ The boolness IS tracked outside packs, so this is a packer-side gap, not a
 language-wide loss: `b = True; print(b)` prints `True`, `xs = [True];
 print(xs)` prints `[True]`, and a bool returned from a function prints `True`.
 
-Related but distinct: bugs/CODEGEN_forwarded_tagged_box_lost_at_hop.md is
-about a tagged box being UNBOXED at a parameter-forwarding hop. No hop is
-involved here — `b` is a local packed directly — and the word is not a box at
-all; the bool fact simply never reaches the appender.
+Related but distinct: a tagged box being UNBOXED at a parameter-forwarding
+hop is a different bug. No hop is involved here — `b` is a local packed
+directly — and the word is not a box at all; the bool fact simply never
+reaches the appender.
 
 ## Next step
 
