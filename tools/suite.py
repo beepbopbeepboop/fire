@@ -6905,6 +6905,10 @@ BUCKETS['check'].append('weak-stub-drop')
 test('annotated-self-field', [PY, 'test_annotated_self_field.py'], mem='small',
      desc='`self.x: dict = other.attr` keeps the annotated container type')
 BUCKETS['check'].append('annotated-self-field')
+test('ratchet-cases', [PY, 'tools/ratchet.py', 'cases'], mem='small',
+     desc='small compiled-vs-CPython programs reduced from self-host defects; known '
+          'failures are listed in tools/ratchet_cases/KNOWN_FAILING and only shrink')
+BUCKETS['check'].append('ratchet-cases')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it

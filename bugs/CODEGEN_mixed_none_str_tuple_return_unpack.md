@@ -2,25 +2,7 @@
 
 Found 2026-12-23. No closure capture of the unpacked names is involved.
 
-```python
-def outer(flag):
-    def resolve():
-        if not flag:
-            return None, False
-        return "-", True
-
-    sep, owned = resolve()
-    if sep is not None:
-        print(sep, owned)
-    else:
-        print("nosep", owned)
-
-def main():
-    outer(True)
-    outer(False)
-
-main()
-```
+Reproducer: `tools/ratchet_cases/mixed_none_str_tuple_unpack.py` (`make ratchet`).
 
 CPython prints `- True` then `nosep False`. A `fire.py build` binary prints `- 1` twice.
 The same shape with `resolve` as a module-level function answers `s is None` correctly
