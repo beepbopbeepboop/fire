@@ -118,7 +118,7 @@ those were 3 ERROR + 5 FAIL). Not yet covered, in four groups:
 `CODEGEN_classmethod_through_class_param_evidence.md`, `CODEGEN_closure_float_param_evidence.md`,
 `CODEGEN_fnptr_spread_double_slot_crash.md`, `CODEGEN_imported_float_param_evidence.md`,
 `CODEGEN_method_ctor_arity_typeerror.md`, `CODEGEN_print_runtime_list_spread.md`,
-`CODEGEN_print_value_position_loses_arguments.md`, `SUITE_gen_module_impl_over_line_ratchet.md`.
+`CODEGEN_print_value_position_loses_arguments.md`.
 Check each against master before working it.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the

@@ -159,7 +159,28 @@ ROUND_2026_12_23 = [
      '_emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23]
+# 2026-12-23 (round 4): six nested defs lifted to module level — the four
+# `_phase17_*` global-scan helpers (each closed over parent accumulators, now
+# passed in) and the `_collect_method_scalar_obs`/`_apply_method_scalar_obs`
+# pair.  Lifting the four `_phase17_*` defs unblocked the Phase 1.7
+# module-global scan loop (the `for _scan_stmt in _phase17_stmts:` statement,
+# 155 lines, previously refused because it called three of those nested defs),
+# moved whole with `--phase` to `_gmp_phase17_scan_globals`.  Its annotations
+# are the parent's own declarations (`set`/`list` for the accumulators, `str`
+# for `_phase17_mod`, matching `_gmp_declare_module_globals`); the lifted
+# helpers are NOT `_gmp_*` passes (they are called from several sites, and two
+# from inside the new pass), so they are not pinned here — only the one pass
+# `gen_module_impl` calls once is.
+ROUND_2026_12_23B = [
+    ('_gmp_phase17_scan_globals',
+     'self, _module_struct_names: set, _none_init_globals: set, '
+     '_phase17_deferred_globals: list, _phase17_deferred_names: set, '
+     '_phase17_dict_read_binds: list, _phase17_dict_read_names: set, '
+     '_phase17_mod: str, _phase17_own_ids: set, _phase17_stmts: list, '
+     '_pre_declared_globals: set'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23, ROUND_2026_12_23B]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured

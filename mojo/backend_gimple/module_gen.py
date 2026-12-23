@@ -24094,6 +24094,642 @@ def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str],
             continue
 
 
+def _phase17_infer_global_type(self, _none_init_globals: set, _phase17_deferred_globals: list, _phase17_deferred_names: set, _phase17_dict_read_binds: list, _phase17_dict_read_names: set, _phase17_stmts: list, _gname, _value, _own: bool = True):
+    """Infer & record a global's C type (self._global_var_types,
+    plus element type for list/tuple literals) from its assigned
+    RHS value. Factored out of the AssignStmt branch below so
+    MultiAssignStmt (`a = b = expr`) can share the identical
+    inference logic for every one of its targets — real Python
+    chained-assignment semantics: all targets receive the SAME
+    value, so they must all receive the SAME inferred type. Before
+    this, MultiAssignStmt was entirely invisible to this pre-scan,
+    so every chained-assignment global target fell through to
+    whatever default 'not seen at all' implies (int64_t, via the
+    unconditional "Globals are stored at C level as int64_t"
+    fallback), even for an obviously-pointer-typed RHS. See
+    CODEGEN_multi_assign_local_var_type_not_inferred
+    (that doc covers the LOCAL-variable analogue of this same
+    gap; this is the GLOBAL/module-scope sibling)."""
+    if _own and self._is_none_literal(_value):
+        _none_init_globals.add(_as_str(_gname))
+    if _phase17_dict_read_pending(self, _value, _phase17_deferred_names):
+        _phase17_deferred_globals.append((_as_str(_gname), _value, _own))
+        _phase17_deferred_names.add(_as_str(_gname))
+        return
+    # ...and the bind whose dict value type IS already recorded but can
+    # still be JOINED to 'mixed' by a subscript store collected below: it
+    # is typed here as the literal's kind (a `char *` when the literal's
+    # one value is a string) and re-resolved after that join, so the
+    # global's field agrees with the boxed accessor its own read emits.
+    if _phase17_dict_read_follows_join(self, _value, _phase17_dict_read_names):
+        _phase17_dict_read_binds.append((_as_str(_gname), _value, _own))
+        _phase17_dict_read_names.add(_as_str(_gname))
+    _gmh_phase17_set_gtype(self, _gname, _gmh_phase17_value_type(self, _value), _own)
+    if _own and isinstance(_value, CallExpr):
+        _phase17_note_factory_struct_global(self, _gname, _value)
+    if isinstance(_value, (ListExpr, TupleExpr)) and _value.elements:
+        _elt = self._quick_type(_value.elements[0])
+        for _e in _value.elements[1:]:
+            _elt = TypeLattice.join(_elt, self._quick_type(_e))
+        _elem_put(self, _gname, _elt)
+        self._global_elem_types[_gname] = _elt
+    elif isinstance(_value, DictExpr) and _value.pairs:
+        _vt = self._quick_type(_value.pairs[0][1])
+        for _k, _v in _value.pairs[1:]:
+            _vt = TypeLattice.join(_vt, self._quick_type(_v))
+        # A literal whose values are of disagreeing KNOWN kinds is 'mixed' (exprtypes.dict_kind_join); the lattice
+        # join above would promote an int beside a float to double and read the int slot as a double.
+        _kind = None
+        for _k, _v in _value.pairs:
+            _kind = gimple_exprtypes.dict_kind_join(_kind, gimple_exprtypes.dict_value_kind(self, _v))
+        if _kind == 'mixed':
+            _vt = 'mixed'
+        self._global_dict_val_types[_gname] = _vt
+        # A dict literal of LAMBDAS: what a later `d['k'](...)` call site
+        # needs is the callee's return type, and the dict's own value
+        # type (`void *`) does not carry it. Recorded with the same
+        # unanimity-or-nothing rule `note_container_callable_ret` applies at a
+        # runtime store (a dict has one value slot, so the answer is only
+        # usable when every callable in it agrees).
+        self._global_container_callable_ret[_gname] = \
+            _lambda_pairs_ret_type(self, _value.pairs)
+    elif isinstance(_value, CallExpr) and isinstance(_value.func, IdentExpr):
+        # Package-scope global whose RHS is a call: the callee's return
+        # type is already final at Phase 1.7 for module-level defs, so
+        # use it directly for the C declaration (fixes container-returning
+        # calls kept at the int64_t default; see doc: the missing
+        # declaration in the middle is the struct field type).
+        # Only the registered answer: the fallback this used to carry,
+        # `self._infer_return_type(<callee NAME>)`, passed a STRING where
+        # that function takes a statement list. CPython walked the name's
+        # characters and found nothing; the compiled compiler read the
+        # string as a list header and segfaulted on any module whose
+        # global is assigned a call (`_C_KEYWORDS = frozenset({...})`).
+        _ret = self.func_return_types.get(_value.func.name)
+        if isinstance(_ret, str) and gimple_ctypes.TypeLattice.ends_in_star(_ret):
+            _gmh_phase17_set_gtype(self, _gname, _ret, _own)
+            if (gimple_ctypes.TypeLattice.is_generator(_ret) or gimple_ctypes.TypeLattice.is_set(_ret) or gimple_ctypes.TypeLattice.is_dict(_ret) or gimple_ctypes.TypeLattice.is_list(_ret)):
+                # A container return is the SAME global as a dict/list/set
+                # LITERAL one (the branches above): the C FIELD is the
+                # int64_t box, the pointer stays the SEMANTIC type. The
+                # store path resolves its destination through
+                # `_global_c_decl_types` FIRST (falling back to
+                # `_global_var_types`), and this branch ran before it
+                # without a cdecl entry — so the store saw the semantic
+                # pointer and emitted an uncast assignment into the boxed
+                # `int64_t` field (`_root_globals.f = _t2` with `_t2` a
+                # `MojoDict *`; measured 2026-10-27 on the
+                # gimple_module_scope_global_bound_to_container_returning_
+                # call regression: `f = mk()` over `mk() -> {"a": 1}`,
+                # the gcc `-Wint-conversion` pair in `_toplevel`).
+                # Non-container pointers (a `char *` return) keep the
+                # pointer field the 12278/12292 rule gives every other
+                # kind, so they are deliberately left unset here.
+                self._global_c_decl_types[_gname] = 'int64_t'
+        _phase17_note_factory_callable_global(
+            self, _gname, _value, _phase17_stmts)
+    elif isinstance(_value, LambdaExpr):
+        # `e = lambda: False` at module scope. The lambda's own C return
+        # type is `join_all([_quick_type(body)])` -- exactly what
+        # `_infer_return_type` computes for the synthetic
+        # `return <body>` body `_lower_LambdaExpr` builds -- so this
+        # records the lifted definition's declared return type without
+        # lifting anything. It has to be here, in the pre-scan, because
+        # a function that CALLS `e` is emitted before `_toplevel`
+        # lowers the lambda at all.
+        self._global_callable_ret_types[_gname] = _lambda_ret_type(self, _value)
+    elif (isinstance(_value, MemberExpr) and isinstance(_value.obj, IdentExpr)):
+        # `rr = inst.method` at module scope, `inst` a module global bound
+        # to a struct instance: a bound method VALUE. A function that
+        # calls `rr(...)` is emitted before `_toplevel` lowers this store,
+        # so the call site's only source for the methods return type is
+        # this pre-scan; without it the call answered `int64_t` and a
+        # `-> str` method printed its pointer's decimal.
+        _bm_ct = self._global_var_types.get(_as_str(_value.obj.name))
+        if isinstance(_bm_ct, str) and gimple_ctypes.TypeLattice.ends_in_star(_bm_ct):
+            _bm_sn = _bm_ct[:-2]
+            if _bm_sn in self.struct_field_types:
+                _bm_rt = self.func_return_types.get(
+                    f"{_bm_sn}_{gimple_ctypes._safe_name(_as_str(_value.member))}")
+                if isinstance(_bm_rt, str) and not (gimple_ctypes.TypeLattice.is_word(_bm_rt) or gimple_ctypes.TypeLattice.is_no_type(_bm_rt) or gimple_ctypes.TypeLattice.is_void(_bm_rt)):
+                    self._global_callable_ret_types[_gname] = _bm_rt
+
+def _phase17_scan_try_branches(self, _try_stmt):
+    """Collect {name: C type} for every AssignStmt/MultiAssignStmt
+    target living inside a top-level TryStmt's try/except/else/
+    finally bodies, TypeLattice.join-ing the type across every
+    branch that assigns the same name.
+
+    Unlike an IfStmt (where _flatten_resolved_conditionals already
+    picks the ONE platform-correct branch, mirroring how real
+    CPython only ever executes one side of an `if sys.platform ==
+    ...`), every branch of a try/except genuinely CAN execute at
+    runtime -- the `try` body if nothing raises, one `except`
+    handler if a matching exception is raised, or the `else` body
+    if the try body succeeds -- so a correct global type must be
+    the LUB across every branch that assigns the name, not just
+    the first one found textually the way the flat top-level scan
+    (which only ever sees a linear sequence of unconditionally-
+    executed statements) is content to do.
+
+    Deliberately NOT self-recursive (does not call itself for a
+    nested TryStmt) -- mirrors _flatten_resolved_conditionals's
+    own documented reason: a nested function calling itself here
+    doesn't survive this file's own self-host build. A TryStmt
+    nested inside another TryStmt's branch is left unscanned by
+    this pass (out of scope for this fix -- no observed real-world
+    instance needs it; see bugs/hard/CODEGEN_global_prescan_
+    blind_to_trystmt_and_bare_annotation.md)."""
+    _branch_lists = [_try_stmt.body or []]
+    for _h in (_try_stmt.handlers or []):
+        _branch_lists.append(getattr(_h, 'body', None) or [])
+    if isinstance(_try_stmt.else_body, list):
+        _branch_lists.append(_try_stmt.else_body)
+    if isinstance(getattr(_try_stmt, 'finally_body', None), list):
+        _branch_lists.append(_try_stmt.finally_body)
+    _joined = {}
+    for _blist in _branch_lists:
+        for _bstmt in _flatten_resolved_conditionals(self, _blist):
+            _pairs = []
+            if isinstance(_bstmt, AssignStmt) and isinstance(_bstmt.target, IdentExpr):
+                _pairs.append((_as_str(_bstmt.target.name), _bstmt.value))
+            elif isinstance(_bstmt, MultiAssignStmt):
+                for _tgt in _bstmt.targets:
+                    if isinstance(_tgt, IdentExpr):
+                        _pairs.append((_as_str(_tgt.name), _bstmt.value))
+            # Indexed iteration + `_as_str`, NOT `for _gname, _gvalue in
+            # _pairs:` — a 2-tuple unpack over a boxed list miscompiles
+            # self-hosted (both slots box to int64_t), so `_joined` got a
+            # DECIMAL pointer key and the global was registered into
+            # `_global_var_types` under that key instead of its name; the
+            # field-freeze loop's `gname in _global_var_types` then missed
+            # and the struct field never appeared.
+            for _pi in range(len(_pairs)):
+                _gname = _as_str(_pairs[_pi][0])
+                _gvalue = _pairs[_pi][1]
+                _t = _gmh_phase17_value_type(self, _gvalue)
+                _joined[_gname] = (TypeLattice.join(_joined[_gname], _t)
+                                   if _gname in _joined else _t)
+    return _joined
+
+def _phase17_scan_if_branches(self, _if_stmt):
+    """The IfStmt sibling of `_phase17_scan_try_branches`, for a
+    top-level `if`/`elif`/`else` whose condition
+    `_flatten_resolved_conditionals` could NOT fold to a
+    compile-time constant (e.g. `if os.name == "nt": ENCODING =
+    "utf-8" else: ENCODING = sys.getfilesystemencoding()` —
+    `os.name` isn't one of the handful of comptime-foldable
+    expressions `_eval_const_bool_state` recognizes, unlike
+    `sys.platform`). An unresolved IfStmt is left as a single
+    nested node in `_phase17_stmts` (never flattened into its
+    branches the way a resolved one is), so the flat top-level
+    scan loop never saw any of its branches' assignments at all —
+    a global ONLY ever assigned inside such an if/else fell
+    through to the unconditional 'globals are int64_t' default,
+    same failure shape as the already-fixed TryStmt gap this
+    mirrors. Concretely: `ENCODING`'s struct field was correctly
+    inferred `char *` from OTHER evidence (the `"utf-8"` literal
+    branch happened to be visible via a different path), but
+    because THIS assignment-statement-type join never ran, this
+    branch's own `sys.getfilesystemencoding()` RHS kept
+    defaulting through the generic int64_t/`int` fallback,
+    producing an invalid `char *`-field-assigned-from-`int`
+    mismatch at both branches. See
+    “CODEGEN_generator_function: Lib/tarfile.py”.
+
+    Deliberately NOT self-recursive for the same reason
+    `_phase17_scan_try_branches` isn't (a nested function calling
+    itself here doesn't survive this file's own self-host build)
+    — a nested if/elif/else inside one of THIS if's own branches
+    is left unscanned (out of scope; no observed real-world
+    instance needs it)."""
+    _branch_lists = [_if_stmt.then_body or []]
+    # Indexed, NOT `for _cond2, _elif_body2 in ...` (2-tuple unpack over a
+    # boxed list miscompiles self-hosted).
+    _elif_list = getattr(_if_stmt, 'elifs', None) or []
+    for _eci in range(len(_elif_list)):
+        _branch_lists.append(_elif_list[_eci][1] or [])
+    if isinstance(_if_stmt.else_body, list):
+        _branch_lists.append(_if_stmt.else_body)
+    _joined = {}
+    for _blist in _branch_lists:
+        for _bstmt in _flatten_resolved_conditionals(self, _blist):
+            _pairs = []
+            if isinstance(_bstmt, AssignStmt) and isinstance(_bstmt.target, IdentExpr):
+                _pairs.append((_as_str(_bstmt.target.name), _bstmt.value))
+            elif isinstance(_bstmt, MultiAssignStmt):
+                for _tgt in _bstmt.targets:
+                    if isinstance(_tgt, IdentExpr):
+                        _pairs.append((_as_str(_tgt.name), _bstmt.value))
+            # Indexed iteration + `_as_str` for the same reason as the
+            # TryStmt sibling: the 2-tuple unpack boxed the name into a
+            # decimal key, so the global landed in `_global_var_types`
+            # under that key and the field-freeze loop missed the field
+            # entirely — a top-level `if cond(): y = "a"` got no
+            # `char * y` struct field self-hosted (the shim did).
+            for _pi in range(len(_pairs)):
+                _gname = _as_str(_pairs[_pi][0])
+                _gvalue = _pairs[_pi][1]
+                _t = _gmh_phase17_value_type(self, _gvalue)
+                _joined[_gname] = (TypeLattice.join(_joined[_gname], _t)
+                                   if _gname in _joined else _t)
+    return _joined
+
+def _phase17_scan_global_reassignments(self, _phase17_stmts: list) -> dict[str, list[str]]:
+    """`{name: [pointer-shaped C type, ...]}` (distinct, first-seen order)
+    for every assignment any
+    FUNCTION BODY in this compile makes to a name it declared `global`.
+
+    The one thing the flat module-level scans above structurally cannot
+    see. Under real Python scoping
+
+        FW_VERSION_PREFIX = "--undefined--"        # module level
+        def parseOptions():
+            global FW_VERSION_PREFIX
+            FW_VERSION_PREFIX = FW_PREFIX[:] + ["Versions", getVersion()]
+
+    is two assignments to ONE binding, so the two types must be JOINED —
+    but every Phase 1.7 pass walks module-level statements only
+    (`_phase17_own_stmts`), so the name was frozen at `char *` from its
+    first line forever. That is not a cosmetic mismatch: the field
+    emitter, the assignment-site coercion and the read path all route
+    through one conclusion, so the reassignment was coerced to `char *`
+    (a silent re-typing of a `MojoList *`) and the NEXT line — which
+    slices the same global as the list it has just become — sliced a
+    `char *` and then emitted `char * + MojoList *`, a g++ error naming
+    two types the source never mixed.
+
+    Deliberately NOT `ginf._each_binding`, which is the one walker for the
+    three LOCAL overlays and which deliberately stops at a nested
+    `FunctionDef` because a nested def's names are its own locals. Here
+    the relationship is exactly inverted: a `global N` inside a nested
+    `def` still names the MODULE binding, at any nesting depth, so this
+    walker descends. Same traversal order as `_each_binding` (pre-order,
+    every branch that can bind), so the two cannot disagree about which
+    statements bind what.
+
+    Types come from `self._quick_type`, the SAME estimator every other
+    global scan consults, and only a pointer-shaped answer counts as
+    evidence. That is deliberate in both directions: an `int64_t`
+    (unknown) answer contributes nothing rather than being read as a
+    third kind, and no new RHS-type table is introduced for a question
+    the shared estimator already answers. `_quick_type` already resolves
+    `FW_PREFIX[:] + ["Versions", ...]` to `MojoList *` — its BinaryOp
+    row unions the operand kinds with `int64_t` neutral — so this needs
+    no Phase 1.7 table change of its own, and therefore cannot change
+    what any OTHER caller of `_phase17_value_type` sees.
+
+    The kinds are a LIST with explicit de-duplication, not a set per name:
+    the compiled compiler has no element type for a set stored as a bare
+    dict's value, and its `set.pop()` on one answered an empty string, so
+    `_VERSION_CACHE = None` + `global _VERSION_CACHE; _VERSION_CACHE = ...`
+    declared a field with NO C type in the stage2 closure dump."""
+    out: dict[str, list[str]] = {}
+
+    for _fn_stmt in _phase17_stmts:
+        if not isinstance(_fn_stmt, FunctionDef):
+            continue
+        # Two rounds over one collected list rather than threading the
+        # declared set through the walk: Python scoping makes `global N`
+        # cover the WHOLE function regardless of where the statement
+        # sits relative to the assignments, so the answer cannot depend
+        # on traversal order and does not need to.
+        _seq = _phase17_collect_body_stmts(_fn_stmt.body)
+        _declared: set = set()
+        for _s in _seq:
+            if isinstance(_s, GlobalStmt):
+                for _nm in (_s.names or []):
+                    _declared.add(_as_str(_nm))
+        if not _declared:
+            continue
+        for _s in _seq:
+            if isinstance(_s, AssignStmt):
+                _targets = [_s.target]
+            elif isinstance(_s, MultiAssignStmt):
+                _targets = list(_s.targets or [])
+            else:
+                continue
+            for _tgt in _targets:
+                if not isinstance(_tgt, IdentExpr):
+                    continue
+                _tn = _as_str(_tgt.name)
+                if _tn not in _declared:
+                    continue
+                _qt = _as_str(self._quick_type(_s.value))
+                if _qt and gimple_ctypes.TypeLattice.ends_with_star(_qt):
+                    if _tn not in out:
+                        out[_tn] = []
+                    _known = out[_tn]
+                    if _qt not in _known:
+                        _known.append(_qt)
+    return out
+
+def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar_ann: dict, _msobs: dict, _msobs_groups: list, _msobs_params: dict):
+    _msobs.clear()
+    _msobs_groups.clear()
+    _msobs_params.clear()
+    for caller_name, caller_struct, cbody in _method_caller_bodies:
+        calls = []
+        self._calls_in_stmts(cbody, calls)
+        for call in calls:
+            if not isinstance(call.func, MemberExpr):
+                continue
+            recv = call.func.obj
+            rstruct = None
+            if isinstance(recv, IdentExpr):
+                if recv.name == 'self':
+                    rstruct = caller_struct
+                else:
+                    t = self._inferred_var_types.get(caller_name, {}).get(recv.name)
+                    if isinstance(t, str) and gimple_ctypes.TypeLattice.ends_in_star(t):
+                        rstruct = t[:-2]
+            meth = (_method_scalar_ann.get(rstruct, {}) if rstruct else {}) \
+                .get(call.func.member)
+            if meth is None:
+                continue
+            # A @classmethods FIRST param (`cls`) is bound by the
+            # receiver, exactly like an instance methods `self` —
+            # call arguments map onto the params AFTER it. Not
+            # excluding it here made an instance-called classmethod
+            # (`self._sanitize_windows_name(arcname, os.path.sep)`,
+            # zipfile) observe its first ARG's type as cls's type AND
+            # shift every later observation one slot up: cls got
+            # typed 'char *' from arcname's string evidence, and the
+            # method bodies `cls.<attr> = ...` write then emitted a
+            # raw `cls->_attr` field store on a non-struct ("request
+            # for member ... in something not a structure or union").
+            _meth_is_cls = 'classmethod' in (getattr(meth, 'decorators', None) or [])
+            # `[pn for pn, _ in (meth.params or [])...]` doesn't
+            # compile self-hosted (comprehension target unpack), but
+            # the fix is a plain for-loop unpack, NOT indexed access
+            # (`meth.params[_pi][0]`) — that double-subscript form is
+            # itself broken (working `==` but broken `len()`/dict-key
+            # hashing; see `ann`'s identical fix above). `pnames[i]`
+            # ends up used as an `obs` DICT KEY below, and later
+            # matched by `.get(pname)` against `ann` (now a properly-
+            # hashed dict), so a corrupted-hash key here would break
+            # that match even though `ann` itself is fixed.
+            pnames = []
+            for _pn, _pt in (meth.params or []):
+                if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
+                        and not _pn.startswith('*')):
+                    pnames.append(_pn)
+            for i, a in enumerate(call.args):
+                if i >= len(pnames):
+                    break
+                st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
+                                      prefer_refined_param=True)
+                if st:
+                    _msg = _as_str(rstruct) + '\x1f' + _as_str(call.func.member)
+                    if _msg not in _msobs_params:
+                        _msobs_groups.append(_msg)
+                        _msobs_params[_msg] = ''
+                    _msk = _msg + '\x1f' + _as_str(pnames[i])
+                    if _msk not in _msobs:
+                        _msobs[_msk] = 0
+                        _msobs_params[_msg] = _as_str(_msobs_params[_msg]) + '\x1f' + _as_str(pnames[i])
+                    _msbit = 4
+                    if gimple_ctypes.TypeLattice.is_double(st):
+                        _msbit = 1
+                    elif gimple_ctypes.TypeLattice.is_cstr(st):
+                        _msbit = 2
+                    _msobs[_msk] = int(_msobs[_msk]) | _msbit
+
+def _apply_method_scalar_obs(self, _method_scalar_ann: dict, _msobs: dict, _msobs_groups: list, _msobs_params: dict):
+    changed = False
+    for _msg in _msobs_groups:
+        _msg_parts = _as_str(_msg).split('\x1f')
+        rstruct = _as_str(_msg_parts[0])
+        mname = _as_str(_msg_parts[1])
+        meth = _method_scalar_ann.get(rstruct, {}).get(mname)
+        if meth is None:
+            continue
+        key = f"{rstruct}_{mname}"
+        # `{pn: pt for pn, pt in (meth.params or [])}` doesn't even
+        # COMPILE self-hosted (a comprehension's target unpack over a
+        # `list[tuple[str, str]]` boxes both slots to int64_t, which
+        # GCC then rejects as undeclared C identifiers) — but the fix
+        # is a plain multi-line for-loop unpack, NOT indexed access
+        # (`meth.params[_ai][0]`): that double-subscript form is
+        # itself broken (confirmed via unescape_c.py's `s` parameter —
+        # a working `==`/`.startswith()` but a broken `len()` and
+        # broken dict-key hashing), and `ann` here is looked up by
+        # `.get(pname)` below using a properly-typed string, which
+        # would miss every entry inserted under a corrupted-hash key.
+        ann = {}
+        for _ap, _at in (meth.params or []):
+            # `_ann_absent`, not `_at is not None`: compiled, an absent
+            # annotation is the word 0 and `0 is not None` is TRUE, so every
+            # unannotated parameter read as annotated and the "respect
+            # explicit annotation" skip below dropped every method-call-site
+            # `char *`/`double` observation (`def render(self, text)` called
+            # as `p.render("hi")` stayed `int64_t`). Same rule as
+            # `_gmp_scalar_params_from_observations`.
+            if not _ann_absent(_at):
+                ann[_ap] = True
+        defaults = getattr(meth, 'param_defaults', {}) or {}
+        _msps = _as_str(_msobs_params[_msg]).split('\x1f')
+        for _mspi in range(1, len(_msps)):
+            pname = _as_str(_msps[_mspi])
+            _msbits = int(_msobs[_msg + '\x1f' + pname])
+            # Unanimous double (1) or unanimous char * (2); a cell that also
+            # saw anything else (bit 4) or both scalars (3) is not.
+            if _msbits != 1 and _msbits != 2:
+                continue                 # not unanimous double / char *
+            types_is_double = (_msbits == 1)
+            if pname in ann:
+                continue                 # respect explicit annotation
+            if pname in defaults:
+                continue                 # respect default-value inference
+            cur = _ipt_get(self, key, pname)
+            # A usage-heuristic 'MojoList *' is a GUESS on the str/list
+            # ambiguity axis, not resolved knowledge: _infer_param_types
+            # (gimple_gen_infra.py) types any subscripted/sliced-but-
+            # otherwise-unsignaled param 'MojoList *' — its own docstrings
+            # record several prior misfires of exactly this guess. When
+            # every OBSERVABLE call site passes an expression that is
+            # PROVABLY a string (a string literal, f-string, or provably-
+            # str join/concat — the only sources of a {'char *'} entry),
+            # that observation outranks the guess: real Python could not
+            # even run with a genuine list there. Narrow on purpose — only
+            # {'char *'} flips 'MojoList *' (never double, never any other
+            # resolved type), so annotation/default/other-scalar respect
+            # above is untouched. Found via Tools/gdb/libpython.py's
+            # TruncatedStringIO.write(self, data): `data[0:n]` slicing was
+            # its only body signal → inferred MojoList* → the body lowered
+            # len()/slice as list ops while self._val stayed char*, so
+            # `self._val += data[...]` emitted raw `char * + MojoList *`
+            # pointer addition and gcc -fgimple died with "internal
+            # compiler error: in build2, at tree.cc".
+            if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
+                    or (gimple_ctypes.TypeLattice.is_list(cur) and not types_is_double):
+                self._inferred_param_types.setdefault(key, {})[pname] = (
+                    'double' if types_is_double else 'char *')
+                changed = True
+    return changed
+
+
+def _gmp_phase17_scan_globals(self, _module_struct_names: set, _none_init_globals: set, _phase17_deferred_globals: list, _phase17_deferred_names: set, _phase17_dict_read_binds: list, _phase17_dict_read_names: set, _phase17_mod: str, _phase17_own_ids: set, _phase17_stmts: list, _pre_declared_globals: set) -> None:
+    """Phase 1.7 module-global type scan over _phase17_stmts: each global's C type, the own/imported boundary, the deferred dict-read re-resolves, and the try/if branch joins.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    for _scan_stmt in _phase17_stmts:
+        # "_phase17_stmts" deliberately spans this modules OWN top-level
+        # statements AND every inline-compiled imported modules (the SHARED
+        # `_global_var_types` has to be a superset so cross-module `mod.attr`
+        # reads resolve at all). `_phase17_own_ids` is the boundary, and it
+        # gates BOTH things an "is this name MINE" question feeds: the
+        # `_global_to_module` claim (each branch below) and, since this
+        # commit, the `_own_global_var_types` overlay `_phase17_set_gtype`
+        # writes. Named once so the two can never drift apart again.
+        _scan_own = id(_scan_stmt) in _phase17_own_ids
+        if isinstance(_scan_stmt, AssignStmt) and isinstance(_scan_stmt.target, IdentExpr):
+            _gname = _scan_stmt.target.name
+            if (isinstance(_scan_stmt.value, CallExpr)
+                    and isinstance(_scan_stmt.value.func, MemberExpr)
+                    and isinstance(_scan_stmt.value.func.obj, IdentExpr)
+                    and _scan_stmt.value.func.obj.name in _COMPILE_TIME_CALL_MODULES
+                    and _scan_stmt.value.func.member == 'compile'
+                    and len(_scan_stmt.value.args) == 1
+                    and not _scan_stmt.value.kwargs
+                    and isinstance(_scan_stmt.value.args[0], StringLiteral)):
+                # ONE argument and no keyword: a flagged `re.compile(p,
+                # re.MULTILINE)` is a different pattern than `p`, the
+                # engine has no flag input, and recording only the string
+                # lowered `for m in P.findall(s)` to a scan that silently
+                # matched nothing (the compiled `_dep_sources_texts` found no
+                # dependencies). Unrecorded, the loop is refused loudly.
+                self._regex_patterns[_gname] = _scan_stmt.value.args[0].value
+            if _gname in _pre_declared_globals:
+                continue
+            _pre_declared_globals.add(_gname)
+            if _gname not in self._global_to_module and _scan_own:
+                self._global_to_module[_gname] = _phase17_mod
+            # `BOX: Box = Box(1)`: the annotation names a struct this module defines, so the
+            # global IS a `Box *`, whether or not the call's inference can see the struct yet
+            # (its registration may come later in this pass). Without this the global has no
+            # type here, the module-attribute read `mod.BOX` falls back to a dynamic getattr,
+            # and that fails at run time (the module-global attribute-read bug).
+            _ann_name = _scan_stmt.type_ann
+            if _ann_name and _ann_name in _module_struct_names:
+                _gmh_phase17_set_gtype(self, _gname, _ann_name + ' *', _scan_own)
+            else:
+                _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _gname, _scan_stmt.value, _scan_own)
+        elif isinstance(_scan_stmt, MultiAssignStmt):
+            for _tgt in _scan_stmt.targets:
+                if not isinstance(_tgt, IdentExpr):
+                    continue
+                _gname = _tgt.name
+                if _gname in _pre_declared_globals:
+                    continue
+                _pre_declared_globals.add(_gname)
+                if _gname not in self._global_to_module and _scan_own:
+                    self._global_to_module[_gname] = _phase17_mod
+                _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _gname, _scan_stmt.value, _scan_own)
+        elif isinstance(_scan_stmt, AssignStmt):
+            # An unpacking target (`A, B = ...`): one global per bound name,
+            # typed from its own element when the RHS is a same-shaped
+            # literal and as the int64_t box otherwise. See
+            # `_gmi_tuple_target_globals`.
+            for _ttg in _gmi_tuple_target_globals(_scan_stmt):
+                _gname = _as_str(_ttg[0])
+                _ttv = _ttg[1]
+                if _gname in _pre_declared_globals:
+                    continue
+                _pre_declared_globals.add(_gname)
+                if _gname not in self._global_to_module and _scan_own:
+                    self._global_to_module[_gname] = _phase17_mod
+                if _ttv is not None:
+                    _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _gname, _ttv, _scan_own)
+                else:
+                    _gmh_phase17_set_gtype(self, _gname, 'int64_t', _scan_own)
+        elif isinstance(_scan_stmt, VarDecl) and _scan_stmt.name not in _pre_declared_globals:
+            _pre_declared_globals.add(_scan_stmt.name)
+            if _scan_stmt.name not in self._global_to_module:
+                self._global_to_module[_scan_stmt.name] = _phase17_mod
+            if _scan_stmt.type_ann:
+                _resolved = self._resolve_type(_scan_stmt.type_ann)
+                _gmh_phase17_set_gtype(self, _scan_stmt.name, _resolved, _scan_own)
+                if (gimple_ctypes.TypeLattice.is_set(_resolved) or gimple_ctypes.TypeLattice.is_dict(_resolved) or gimple_ctypes.TypeLattice.is_list(_resolved)):
+                    self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
+            else:
+                if hasattr(_scan_stmt, 'value') and _scan_stmt.value:
+                    if isinstance(_scan_stmt.value, DictExpr):
+                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoDict *', _scan_own)
+                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
+                    elif isinstance(_scan_stmt.value, (ListExpr, TupleExpr)):
+                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoList *', _scan_own)
+                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
+                    elif isinstance(_scan_stmt.value, SetExpr):
+                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoSet *', _scan_own)
+                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
+                    elif isinstance(_scan_stmt.value, StringLiteral):
+                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'char *', _scan_own)
+                    elif (isinstance(_scan_stmt.value, CallExpr)
+                            and isinstance(_scan_stmt.value.func, IdentExpr)
+                            and _scan_stmt.value.func.name in ('dict', 'Dict', 'list', 'List', 'set', 'Set', 'frozenset')):
+                        _gmh_phase17_set_gtype(self, _scan_stmt.name, {
+                            'dict': 'MojoDict *', 'Dict': 'MojoDict *',
+                            'list': 'MojoList *', 'List': 'MojoList *',
+                            'set': 'MojoSet *', 'Set': 'MojoSet *',
+                            'frozenset': 'MojoSet *',
+                        }[_scan_stmt.value.func.name], _scan_own)
+                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
+                    elif isinstance(_scan_stmt.value, CallExpr):
+                        if isinstance(_scan_stmt.value.func, IdentExpr):
+                            ret = self.func_return_types.get(_scan_stmt.value.func.name, '')
+                            if ret and gimple_ctypes.TypeLattice.ends_in_star(ret):
+                                _gmh_phase17_set_gtype(self, _scan_stmt.name, ret, _scan_own)
+                            elif gimple_ctypes.TypeLattice.is_cstr(ret):
+                                _gmh_phase17_set_gtype(self, _scan_stmt.name, 'char *', _scan_own)
+                            elif gimple_ctypes.TypeLattice.is_double(ret):
+                                _gmh_phase17_set_gtype(self, _scan_stmt.name, 'double', _scan_own)
+                            else:
+                                _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
+                        elif (isinstance(_scan_stmt.value.func, MemberExpr)
+                                and _scan_stmt.value.func.member in ('read', 'readline')
+                                and not _scan_stmt.value.args):
+                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'char *', _scan_own)
+                        elif (isinstance(_scan_stmt.value.func, MemberExpr)
+                                and _scan_stmt.value.func.member == 'readlines'):
+                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoList *', _scan_own)
+                        elif gimple_ctypes.TypeLattice.is_double(self._quick_type(_scan_stmt.value)):
+                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'double', _scan_own)
+                        else:
+                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
+                    else:
+                        qt = self._quick_type(_scan_stmt.value) or 'int64_t'
+                        _gmh_phase17_set_gtype(self, _scan_stmt.name, qt if (gimple_ctypes.TypeLattice.ends_in_star(qt) or (gimple_ctypes.TypeLattice.is_bool(qt) or gimple_ctypes.TypeLattice.is_double(qt))) else 'int64_t', _scan_own)
+                else:
+                    _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
+            _vd_val = getattr(_scan_stmt, 'value', None)
+            if _scan_own and isinstance(_vd_val, CallExpr):
+                _phase17_note_factory_struct_global(self, _scan_stmt.name, _vd_val)
+        elif isinstance(_scan_stmt, TryStmt):
+            for _gname, _gtype in _phase17_scan_try_branches(self, _scan_stmt).items():
+                if _gname in _pre_declared_globals:
+                    continue
+                _pre_declared_globals.add(_gname)
+                if _gname not in self._global_to_module and _scan_own:
+                    self._global_to_module[_gname] = _phase17_mod
+                _gmh_phase17_set_gtype(self, _gname, _gtype, _scan_own)
+        elif isinstance(_scan_stmt, IfStmt):
+            for _gname, _gtype in _phase17_scan_if_branches(self, _scan_stmt).items():
+                if _gname in _pre_declared_globals:
+                    continue
+                _pre_declared_globals.add(_gname)
+                if _gname not in self._global_to_module and _scan_own:
+                    self._global_to_module[_gname] = _phase17_mod
+                _gmh_phase17_set_gtype(self, _gname, _gtype, _scan_own)
+        elif (isinstance(_scan_stmt, ComptimeVarStmt)
+                and isinstance(_scan_stmt.value, (ListExpr, TupleExpr))
+                and _scan_stmt.target not in _pre_declared_globals):
+            _pre_declared_globals.add(_scan_stmt.target)
+            if _scan_stmt.target not in self._global_to_module and _scan_own:
+                self._global_to_module[_scan_stmt.target] = _phase17_mod
+            _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _scan_stmt.target, _scan_stmt.value, _scan_own)
+
+
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -26766,153 +27402,11 @@ def gen_module_impl(self, stmts: list):
     _msobs_groups: list = []   # "<struct>\x1f<method>", first-seen order
     _msobs_params: dict = {}   # group -> "\x1f<param>\x1f<param>...", first-seen order
 
-    def _collect_method_scalar_obs():
-        _msobs.clear()
-        _msobs_groups.clear()
-        _msobs_params.clear()
-        for caller_name, caller_struct, cbody in _method_caller_bodies:
-            calls = []
-            self._calls_in_stmts(cbody, calls)
-            for call in calls:
-                if not isinstance(call.func, MemberExpr):
-                    continue
-                recv = call.func.obj
-                rstruct = None
-                if isinstance(recv, IdentExpr):
-                    if recv.name == 'self':
-                        rstruct = caller_struct
-                    else:
-                        t = self._inferred_var_types.get(caller_name, {}).get(recv.name)
-                        if isinstance(t, str) and gimple_ctypes.TypeLattice.ends_in_star(t):
-                            rstruct = t[:-2]
-                meth = (_method_scalar_ann.get(rstruct, {}) if rstruct else {}) \
-                    .get(call.func.member)
-                if meth is None:
-                    continue
-                # A @classmethods FIRST param (`cls`) is bound by the
-                # receiver, exactly like an instance methods `self` —
-                # call arguments map onto the params AFTER it. Not
-                # excluding it here made an instance-called classmethod
-                # (`self._sanitize_windows_name(arcname, os.path.sep)`,
-                # zipfile) observe its first ARG's type as cls's type AND
-                # shift every later observation one slot up: cls got
-                # typed 'char *' from arcname's string evidence, and the
-                # method bodies `cls.<attr> = ...` write then emitted a
-                # raw `cls->_attr` field store on a non-struct ("request
-                # for member ... in something not a structure or union").
-                _meth_is_cls = 'classmethod' in (getattr(meth, 'decorators', None) or [])
-                # `[pn for pn, _ in (meth.params or [])...]` doesn't
-                # compile self-hosted (comprehension target unpack), but
-                # the fix is a plain for-loop unpack, NOT indexed access
-                # (`meth.params[_pi][0]`) — that double-subscript form is
-                # itself broken (working `==` but broken `len()`/dict-key
-                # hashing; see `ann`'s identical fix above). `pnames[i]`
-                # ends up used as an `obs` DICT KEY below, and later
-                # matched by `.get(pname)` against `ann` (now a properly-
-                # hashed dict), so a corrupted-hash key here would break
-                # that match even though `ann` itself is fixed.
-                pnames = []
-                for _pn, _pt in (meth.params or []):
-                    if (_pn != 'self' and not (_meth_is_cls and _pn == 'cls')
-                            and not _pn.startswith('*')):
-                        pnames.append(_pn)
-                for i, a in enumerate(call.args):
-                    if i >= len(pnames):
-                        break
-                    st = _gmh_arg_scalar_type(self, caller_name, a, deep_str=True,
-                                          prefer_refined_param=True)
-                    if st:
-                        _msg = _as_str(rstruct) + '\x1f' + _as_str(call.func.member)
-                        if _msg not in _msobs_params:
-                            _msobs_groups.append(_msg)
-                            _msobs_params[_msg] = ''
-                        _msk = _msg + '\x1f' + _as_str(pnames[i])
-                        if _msk not in _msobs:
-                            _msobs[_msk] = 0
-                            _msobs_params[_msg] = _as_str(_msobs_params[_msg]) + '\x1f' + _as_str(pnames[i])
-                        _msbit = 4
-                        if gimple_ctypes.TypeLattice.is_double(st):
-                            _msbit = 1
-                        elif gimple_ctypes.TypeLattice.is_cstr(st):
-                            _msbit = 2
-                        _msobs[_msk] = int(_msobs[_msk]) | _msbit
 
-    def _apply_method_scalar_obs():
-        changed = False
-        for _msg in _msobs_groups:
-            _msg_parts = _as_str(_msg).split('\x1f')
-            rstruct = _as_str(_msg_parts[0])
-            mname = _as_str(_msg_parts[1])
-            meth = _method_scalar_ann.get(rstruct, {}).get(mname)
-            if meth is None:
-                continue
-            key = f"{rstruct}_{mname}"
-            # `{pn: pt for pn, pt in (meth.params or [])}` doesn't even
-            # COMPILE self-hosted (a comprehension's target unpack over a
-            # `list[tuple[str, str]]` boxes both slots to int64_t, which
-            # GCC then rejects as undeclared C identifiers) — but the fix
-            # is a plain multi-line for-loop unpack, NOT indexed access
-            # (`meth.params[_ai][0]`): that double-subscript form is
-            # itself broken (confirmed via unescape_c.py's `s` parameter —
-            # a working `==`/`.startswith()` but a broken `len()` and
-            # broken dict-key hashing), and `ann` here is looked up by
-            # `.get(pname)` below using a properly-typed string, which
-            # would miss every entry inserted under a corrupted-hash key.
-            ann = {}
-            for _ap, _at in (meth.params or []):
-                # `_ann_absent`, not `_at is not None`: compiled, an absent
-                # annotation is the word 0 and `0 is not None` is TRUE, so every
-                # unannotated parameter read as annotated and the "respect
-                # explicit annotation" skip below dropped every method-call-site
-                # `char *`/`double` observation (`def render(self, text)` called
-                # as `p.render("hi")` stayed `int64_t`). Same rule as
-                # `_gmp_scalar_params_from_observations`.
-                if not _ann_absent(_at):
-                    ann[_ap] = True
-            defaults = getattr(meth, 'param_defaults', {}) or {}
-            _msps = _as_str(_msobs_params[_msg]).split('\x1f')
-            for _mspi in range(1, len(_msps)):
-                pname = _as_str(_msps[_mspi])
-                _msbits = int(_msobs[_msg + '\x1f' + pname])
-                # Unanimous double (1) or unanimous char * (2); a cell that also
-                # saw anything else (bit 4) or both scalars (3) is not.
-                if _msbits != 1 and _msbits != 2:
-                    continue                 # not unanimous double / char *
-                types_is_double = (_msbits == 1)
-                if pname in ann:
-                    continue                 # respect explicit annotation
-                if pname in defaults:
-                    continue                 # respect default-value inference
-                cur = _ipt_get(self, key, pname)
-                # A usage-heuristic 'MojoList *' is a GUESS on the str/list
-                # ambiguity axis, not resolved knowledge: _infer_param_types
-                # (gimple_gen_infra.py) types any subscripted/sliced-but-
-                # otherwise-unsignaled param 'MojoList *' — its own docstrings
-                # record several prior misfires of exactly this guess. When
-                # every OBSERVABLE call site passes an expression that is
-                # PROVABLY a string (a string literal, f-string, or provably-
-                # str join/concat — the only sources of a {'char *'} entry),
-                # that observation outranks the guess: real Python could not
-                # even run with a genuine list there. Narrow on purpose — only
-                # {'char *'} flips 'MojoList *' (never double, never any other
-                # resolved type), so annotation/default/other-scalar respect
-                # above is untouched. Found via Tools/gdb/libpython.py's
-                # TruncatedStringIO.write(self, data): `data[0:n]` slicing was
-                # its only body signal → inferred MojoList* → the body lowered
-                # len()/slice as list ops while self._val stayed char*, so
-                # `self._val += data[...]` emitted raw `char * + MojoList *`
-                # pointer addition and gcc -fgimple died with "internal
-                # compiler error: in build2, at tree.cc".
-                if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
-                        or (gimple_ctypes.TypeLattice.is_list(cur) and not types_is_double):
-                    self._inferred_param_types.setdefault(key, {})[pname] = (
-                        'double' if types_is_double else 'char *')
-                    changed = True
-        return changed
 
     for _mse_round in range(4):
-        _collect_method_scalar_obs()
-        if not _apply_method_scalar_obs():
+        _collect_method_scalar_obs(self, _method_caller_bodies, _method_scalar_ann, _msobs, _msobs_groups, _msobs_params)
+        if not _apply_method_scalar_obs(self, _method_scalar_ann, _msobs, _msobs_groups, _msobs_params):
             break
 
     # A methods RETURN type was inferred (the pass-2b loop above) while its
@@ -30457,335 +30951,9 @@ def gen_module_impl(self, stmts: list):
 
 
 
-    def _phase17_infer_global_type(_gname, _value, _own: bool = True):
-        """Infer & record a global's C type (self._global_var_types,
-        plus element type for list/tuple literals) from its assigned
-        RHS value. Factored out of the AssignStmt branch below so
-        MultiAssignStmt (`a = b = expr`) can share the identical
-        inference logic for every one of its targets — real Python
-        chained-assignment semantics: all targets receive the SAME
-        value, so they must all receive the SAME inferred type. Before
-        this, MultiAssignStmt was entirely invisible to this pre-scan,
-        so every chained-assignment global target fell through to
-        whatever default 'not seen at all' implies (int64_t, via the
-        unconditional "Globals are stored at C level as int64_t"
-        fallback), even for an obviously-pointer-typed RHS. See
-        CODEGEN_multi_assign_local_var_type_not_inferred
-        (that doc covers the LOCAL-variable analogue of this same
-        gap; this is the GLOBAL/module-scope sibling)."""
-        if _own and self._is_none_literal(_value):
-            _none_init_globals.add(_as_str(_gname))
-        if _phase17_dict_read_pending(self, _value, _phase17_deferred_names):
-            _phase17_deferred_globals.append((_as_str(_gname), _value, _own))
-            _phase17_deferred_names.add(_as_str(_gname))
-            return
-        # ...and the bind whose dict value type IS already recorded but can
-        # still be JOINED to 'mixed' by a subscript store collected below: it
-        # is typed here as the literal's kind (a `char *` when the literal's
-        # one value is a string) and re-resolved after that join, so the
-        # global's field agrees with the boxed accessor its own read emits.
-        if _phase17_dict_read_follows_join(self, _value, _phase17_dict_read_names):
-            _phase17_dict_read_binds.append((_as_str(_gname), _value, _own))
-            _phase17_dict_read_names.add(_as_str(_gname))
-        _gmh_phase17_set_gtype(self, _gname, _gmh_phase17_value_type(self, _value), _own)
-        if _own and isinstance(_value, CallExpr):
-            _phase17_note_factory_struct_global(self, _gname, _value)
-        if isinstance(_value, (ListExpr, TupleExpr)) and _value.elements:
-            _elt = self._quick_type(_value.elements[0])
-            for _e in _value.elements[1:]:
-                _elt = TypeLattice.join(_elt, self._quick_type(_e))
-            _elem_put(self, _gname, _elt)
-            self._global_elem_types[_gname] = _elt
-        elif isinstance(_value, DictExpr) and _value.pairs:
-            _vt = self._quick_type(_value.pairs[0][1])
-            for _k, _v in _value.pairs[1:]:
-                _vt = TypeLattice.join(_vt, self._quick_type(_v))
-            # A literal whose values are of disagreeing KNOWN kinds is 'mixed' (exprtypes.dict_kind_join); the lattice
-            # join above would promote an int beside a float to double and read the int slot as a double.
-            _kind = None
-            for _k, _v in _value.pairs:
-                _kind = gimple_exprtypes.dict_kind_join(_kind, gimple_exprtypes.dict_value_kind(self, _v))
-            if _kind == 'mixed':
-                _vt = 'mixed'
-            self._global_dict_val_types[_gname] = _vt
-            # A dict literal of LAMBDAS: what a later `d['k'](...)` call site
-            # needs is the callee's return type, and the dict's own value
-            # type (`void *`) does not carry it. Recorded with the same
-            # unanimity-or-nothing rule `note_container_callable_ret` applies at a
-            # runtime store (a dict has one value slot, so the answer is only
-            # usable when every callable in it agrees).
-            self._global_container_callable_ret[_gname] = \
-                _lambda_pairs_ret_type(self, _value.pairs)
-        elif isinstance(_value, CallExpr) and isinstance(_value.func, IdentExpr):
-            # Package-scope global whose RHS is a call: the callee's return
-            # type is already final at Phase 1.7 for module-level defs, so
-            # use it directly for the C declaration (fixes container-returning
-            # calls kept at the int64_t default; see doc: the missing
-            # declaration in the middle is the struct field type).
-            # Only the registered answer: the fallback this used to carry,
-            # `self._infer_return_type(<callee NAME>)`, passed a STRING where
-            # that function takes a statement list. CPython walked the name's
-            # characters and found nothing; the compiled compiler read the
-            # string as a list header and segfaulted on any module whose
-            # global is assigned a call (`_C_KEYWORDS = frozenset({...})`).
-            _ret = self.func_return_types.get(_value.func.name)
-            if isinstance(_ret, str) and gimple_ctypes.TypeLattice.ends_in_star(_ret):
-                _gmh_phase17_set_gtype(self, _gname, _ret, _own)
-                if (gimple_ctypes.TypeLattice.is_generator(_ret) or gimple_ctypes.TypeLattice.is_set(_ret) or gimple_ctypes.TypeLattice.is_dict(_ret) or gimple_ctypes.TypeLattice.is_list(_ret)):
-                    # A container return is the SAME global as a dict/list/set
-                    # LITERAL one (the branches above): the C FIELD is the
-                    # int64_t box, the pointer stays the SEMANTIC type. The
-                    # store path resolves its destination through
-                    # `_global_c_decl_types` FIRST (falling back to
-                    # `_global_var_types`), and this branch ran before it
-                    # without a cdecl entry — so the store saw the semantic
-                    # pointer and emitted an uncast assignment into the boxed
-                    # `int64_t` field (`_root_globals.f = _t2` with `_t2` a
-                    # `MojoDict *`; measured 2026-10-27 on the
-                    # gimple_module_scope_global_bound_to_container_returning_
-                    # call regression: `f = mk()` over `mk() -> {"a": 1}`,
-                    # the gcc `-Wint-conversion` pair in `_toplevel`).
-                    # Non-container pointers (a `char *` return) keep the
-                    # pointer field the 12278/12292 rule gives every other
-                    # kind, so they are deliberately left unset here.
-                    self._global_c_decl_types[_gname] = 'int64_t'
-            _phase17_note_factory_callable_global(
-                self, _gname, _value, _phase17_stmts)
-        elif isinstance(_value, LambdaExpr):
-            # `e = lambda: False` at module scope. The lambda's own C return
-            # type is `join_all([_quick_type(body)])` -- exactly what
-            # `_infer_return_type` computes for the synthetic
-            # `return <body>` body `_lower_LambdaExpr` builds -- so this
-            # records the lifted definition's declared return type without
-            # lifting anything. It has to be here, in the pre-scan, because
-            # a function that CALLS `e` is emitted before `_toplevel`
-            # lowers the lambda at all.
-            self._global_callable_ret_types[_gname] = _lambda_ret_type(self, _value)
-        elif (isinstance(_value, MemberExpr) and isinstance(_value.obj, IdentExpr)):
-            # `rr = inst.method` at module scope, `inst` a module global bound
-            # to a struct instance: a bound method VALUE. A function that
-            # calls `rr(...)` is emitted before `_toplevel` lowers this store,
-            # so the call site's only source for the methods return type is
-            # this pre-scan; without it the call answered `int64_t` and a
-            # `-> str` method printed its pointer's decimal.
-            _bm_ct = self._global_var_types.get(_as_str(_value.obj.name))
-            if isinstance(_bm_ct, str) and gimple_ctypes.TypeLattice.ends_in_star(_bm_ct):
-                _bm_sn = _bm_ct[:-2]
-                if _bm_sn in self.struct_field_types:
-                    _bm_rt = self.func_return_types.get(
-                        f"{_bm_sn}_{gimple_ctypes._safe_name(_as_str(_value.member))}")
-                    if isinstance(_bm_rt, str) and not (gimple_ctypes.TypeLattice.is_word(_bm_rt) or gimple_ctypes.TypeLattice.is_no_type(_bm_rt) or gimple_ctypes.TypeLattice.is_void(_bm_rt)):
-                        self._global_callable_ret_types[_gname] = _bm_rt
 
-    def _phase17_scan_try_branches(_try_stmt):
-        """Collect {name: C type} for every AssignStmt/MultiAssignStmt
-        target living inside a top-level TryStmt's try/except/else/
-        finally bodies, TypeLattice.join-ing the type across every
-        branch that assigns the same name.
 
-        Unlike an IfStmt (where _flatten_resolved_conditionals already
-        picks the ONE platform-correct branch, mirroring how real
-        CPython only ever executes one side of an `if sys.platform ==
-        ...`), every branch of a try/except genuinely CAN execute at
-        runtime -- the `try` body if nothing raises, one `except`
-        handler if a matching exception is raised, or the `else` body
-        if the try body succeeds -- so a correct global type must be
-        the LUB across every branch that assigns the name, not just
-        the first one found textually the way the flat top-level scan
-        (which only ever sees a linear sequence of unconditionally-
-        executed statements) is content to do.
 
-        Deliberately NOT self-recursive (does not call itself for a
-        nested TryStmt) -- mirrors _flatten_resolved_conditionals's
-        own documented reason: a nested function calling itself here
-        doesn't survive this file's own self-host build. A TryStmt
-        nested inside another TryStmt's branch is left unscanned by
-        this pass (out of scope for this fix -- no observed real-world
-        instance needs it; see bugs/hard/CODEGEN_global_prescan_
-        blind_to_trystmt_and_bare_annotation.md)."""
-        _branch_lists = [_try_stmt.body or []]
-        for _h in (_try_stmt.handlers or []):
-            _branch_lists.append(getattr(_h, 'body', None) or [])
-        if isinstance(_try_stmt.else_body, list):
-            _branch_lists.append(_try_stmt.else_body)
-        if isinstance(getattr(_try_stmt, 'finally_body', None), list):
-            _branch_lists.append(_try_stmt.finally_body)
-        _joined = {}
-        for _blist in _branch_lists:
-            for _bstmt in _flatten_resolved_conditionals(self, _blist):
-                _pairs = []
-                if isinstance(_bstmt, AssignStmt) and isinstance(_bstmt.target, IdentExpr):
-                    _pairs.append((_as_str(_bstmt.target.name), _bstmt.value))
-                elif isinstance(_bstmt, MultiAssignStmt):
-                    for _tgt in _bstmt.targets:
-                        if isinstance(_tgt, IdentExpr):
-                            _pairs.append((_as_str(_tgt.name), _bstmt.value))
-                # Indexed iteration + `_as_str`, NOT `for _gname, _gvalue in
-                # _pairs:` — a 2-tuple unpack over a boxed list miscompiles
-                # self-hosted (both slots box to int64_t), so `_joined` got a
-                # DECIMAL pointer key and the global was registered into
-                # `_global_var_types` under that key instead of its name; the
-                # field-freeze loop's `gname in _global_var_types` then missed
-                # and the struct field never appeared.
-                for _pi in range(len(_pairs)):
-                    _gname = _as_str(_pairs[_pi][0])
-                    _gvalue = _pairs[_pi][1]
-                    _t = _gmh_phase17_value_type(self, _gvalue)
-                    _joined[_gname] = (TypeLattice.join(_joined[_gname], _t)
-                                       if _gname in _joined else _t)
-        return _joined
-
-    def _phase17_scan_if_branches(_if_stmt):
-        """The IfStmt sibling of `_phase17_scan_try_branches`, for a
-        top-level `if`/`elif`/`else` whose condition
-        `_flatten_resolved_conditionals` could NOT fold to a
-        compile-time constant (e.g. `if os.name == "nt": ENCODING =
-        "utf-8" else: ENCODING = sys.getfilesystemencoding()` —
-        `os.name` isn't one of the handful of comptime-foldable
-        expressions `_eval_const_bool_state` recognizes, unlike
-        `sys.platform`). An unresolved IfStmt is left as a single
-        nested node in `_phase17_stmts` (never flattened into its
-        branches the way a resolved one is), so the flat top-level
-        scan loop never saw any of its branches' assignments at all —
-        a global ONLY ever assigned inside such an if/else fell
-        through to the unconditional 'globals are int64_t' default,
-        same failure shape as the already-fixed TryStmt gap this
-        mirrors. Concretely: `ENCODING`'s struct field was correctly
-        inferred `char *` from OTHER evidence (the `"utf-8"` literal
-        branch happened to be visible via a different path), but
-        because THIS assignment-statement-type join never ran, this
-        branch's own `sys.getfilesystemencoding()` RHS kept
-        defaulting through the generic int64_t/`int` fallback,
-        producing an invalid `char *`-field-assigned-from-`int`
-        mismatch at both branches. See
-        “CODEGEN_generator_function: Lib/tarfile.py”.
-
-        Deliberately NOT self-recursive for the same reason
-        `_phase17_scan_try_branches` isn't (a nested function calling
-        itself here doesn't survive this file's own self-host build)
-        — a nested if/elif/else inside one of THIS if's own branches
-        is left unscanned (out of scope; no observed real-world
-        instance needs it)."""
-        _branch_lists = [_if_stmt.then_body or []]
-        # Indexed, NOT `for _cond2, _elif_body2 in ...` (2-tuple unpack over a
-        # boxed list miscompiles self-hosted).
-        _elif_list = getattr(_if_stmt, 'elifs', None) or []
-        for _eci in range(len(_elif_list)):
-            _branch_lists.append(_elif_list[_eci][1] or [])
-        if isinstance(_if_stmt.else_body, list):
-            _branch_lists.append(_if_stmt.else_body)
-        _joined = {}
-        for _blist in _branch_lists:
-            for _bstmt in _flatten_resolved_conditionals(self, _blist):
-                _pairs = []
-                if isinstance(_bstmt, AssignStmt) and isinstance(_bstmt.target, IdentExpr):
-                    _pairs.append((_as_str(_bstmt.target.name), _bstmt.value))
-                elif isinstance(_bstmt, MultiAssignStmt):
-                    for _tgt in _bstmt.targets:
-                        if isinstance(_tgt, IdentExpr):
-                            _pairs.append((_as_str(_tgt.name), _bstmt.value))
-                # Indexed iteration + `_as_str` for the same reason as the
-                # TryStmt sibling: the 2-tuple unpack boxed the name into a
-                # decimal key, so the global landed in `_global_var_types`
-                # under that key and the field-freeze loop missed the field
-                # entirely — a top-level `if cond(): y = "a"` got no
-                # `char * y` struct field self-hosted (the shim did).
-                for _pi in range(len(_pairs)):
-                    _gname = _as_str(_pairs[_pi][0])
-                    _gvalue = _pairs[_pi][1]
-                    _t = _gmh_phase17_value_type(self, _gvalue)
-                    _joined[_gname] = (TypeLattice.join(_joined[_gname], _t)
-                                       if _gname in _joined else _t)
-        return _joined
-
-    def _phase17_scan_global_reassignments() -> dict[str, list[str]]:
-        """`{name: [pointer-shaped C type, ...]}` (distinct, first-seen order)
-        for every assignment any
-        FUNCTION BODY in this compile makes to a name it declared `global`.
-
-        The one thing the flat module-level scans above structurally cannot
-        see. Under real Python scoping
-
-            FW_VERSION_PREFIX = "--undefined--"        # module level
-            def parseOptions():
-                global FW_VERSION_PREFIX
-                FW_VERSION_PREFIX = FW_PREFIX[:] + ["Versions", getVersion()]
-
-        is two assignments to ONE binding, so the two types must be JOINED —
-        but every Phase 1.7 pass walks module-level statements only
-        (`_phase17_own_stmts`), so the name was frozen at `char *` from its
-        first line forever. That is not a cosmetic mismatch: the field
-        emitter, the assignment-site coercion and the read path all route
-        through one conclusion, so the reassignment was coerced to `char *`
-        (a silent re-typing of a `MojoList *`) and the NEXT line — which
-        slices the same global as the list it has just become — sliced a
-        `char *` and then emitted `char * + MojoList *`, a g++ error naming
-        two types the source never mixed.
-
-        Deliberately NOT `ginf._each_binding`, which is the one walker for the
-        three LOCAL overlays and which deliberately stops at a nested
-        `FunctionDef` because a nested def's names are its own locals. Here
-        the relationship is exactly inverted: a `global N` inside a nested
-        `def` still names the MODULE binding, at any nesting depth, so this
-        walker descends. Same traversal order as `_each_binding` (pre-order,
-        every branch that can bind), so the two cannot disagree about which
-        statements bind what.
-
-        Types come from `self._quick_type`, the SAME estimator every other
-        global scan consults, and only a pointer-shaped answer counts as
-        evidence. That is deliberate in both directions: an `int64_t`
-        (unknown) answer contributes nothing rather than being read as a
-        third kind, and no new RHS-type table is introduced for a question
-        the shared estimator already answers. `_quick_type` already resolves
-        `FW_PREFIX[:] + ["Versions", ...]` to `MojoList *` — its BinaryOp
-        row unions the operand kinds with `int64_t` neutral — so this needs
-        no Phase 1.7 table change of its own, and therefore cannot change
-        what any OTHER caller of `_phase17_value_type` sees.
-
-        The kinds are a LIST with explicit de-duplication, not a set per name:
-        the compiled compiler has no element type for a set stored as a bare
-        dict's value, and its `set.pop()` on one answered an empty string, so
-        `_VERSION_CACHE = None` + `global _VERSION_CACHE; _VERSION_CACHE = ...`
-        declared a field with NO C type in the stage2 closure dump."""
-        out: dict[str, list[str]] = {}
-
-        for _fn_stmt in _phase17_stmts:
-            if not isinstance(_fn_stmt, FunctionDef):
-                continue
-            # Two rounds over one collected list rather than threading the
-            # declared set through the walk: Python scoping makes `global N`
-            # cover the WHOLE function regardless of where the statement
-            # sits relative to the assignments, so the answer cannot depend
-            # on traversal order and does not need to.
-            _seq = _phase17_collect_body_stmts(_fn_stmt.body)
-            _declared: set = set()
-            for _s in _seq:
-                if isinstance(_s, GlobalStmt):
-                    for _nm in (_s.names or []):
-                        _declared.add(_as_str(_nm))
-            if not _declared:
-                continue
-            for _s in _seq:
-                if isinstance(_s, AssignStmt):
-                    _targets = [_s.target]
-                elif isinstance(_s, MultiAssignStmt):
-                    _targets = list(_s.targets or [])
-                else:
-                    continue
-                for _tgt in _targets:
-                    if not isinstance(_tgt, IdentExpr):
-                        continue
-                    _tn = _as_str(_tgt.name)
-                    if _tn not in _declared:
-                        continue
-                    _qt = _as_str(self._quick_type(_s.value))
-                    if _qt and gimple_ctypes.TypeLattice.ends_with_star(_qt):
-                        if _tn not in out:
-                            out[_tn] = []
-                        _known = out[_tn]
-                        if _qt not in _known:
-                            _known.append(_qt)
-        return out
 
     # The struct names this module defines at top level: an annotation naming one is a
     # struct-pointer type for the global it annotates (see the bare-name branch below).
@@ -30793,161 +30961,7 @@ def gen_module_impl(self, stmts: list):
     for _sn_stmt in _phase17_stmts:
         if isinstance(_sn_stmt, StructDef):
             _module_struct_names.add(_as_str(_sn_stmt.name))
-    for _scan_stmt in _phase17_stmts:
-        # "_phase17_stmts" deliberately spans this modules OWN top-level
-        # statements AND every inline-compiled imported modules (the SHARED
-        # `_global_var_types` has to be a superset so cross-module `mod.attr`
-        # reads resolve at all). `_phase17_own_ids` is the boundary, and it
-        # gates BOTH things an "is this name MINE" question feeds: the
-        # `_global_to_module` claim (each branch below) and, since this
-        # commit, the `_own_global_var_types` overlay `_phase17_set_gtype`
-        # writes. Named once so the two can never drift apart again.
-        _scan_own = id(_scan_stmt) in _phase17_own_ids
-        if isinstance(_scan_stmt, AssignStmt) and isinstance(_scan_stmt.target, IdentExpr):
-            _gname = _scan_stmt.target.name
-            if (isinstance(_scan_stmt.value, CallExpr)
-                    and isinstance(_scan_stmt.value.func, MemberExpr)
-                    and isinstance(_scan_stmt.value.func.obj, IdentExpr)
-                    and _scan_stmt.value.func.obj.name in _COMPILE_TIME_CALL_MODULES
-                    and _scan_stmt.value.func.member == 'compile'
-                    and len(_scan_stmt.value.args) == 1
-                    and not _scan_stmt.value.kwargs
-                    and isinstance(_scan_stmt.value.args[0], StringLiteral)):
-                # ONE argument and no keyword: a flagged `re.compile(p,
-                # re.MULTILINE)` is a different pattern than `p`, the
-                # engine has no flag input, and recording only the string
-                # lowered `for m in P.findall(s)` to a scan that silently
-                # matched nothing (the compiled `_dep_sources_texts` found no
-                # dependencies). Unrecorded, the loop is refused loudly.
-                self._regex_patterns[_gname] = _scan_stmt.value.args[0].value
-            if _gname in _pre_declared_globals:
-                continue
-            _pre_declared_globals.add(_gname)
-            if _gname not in self._global_to_module and _scan_own:
-                self._global_to_module[_gname] = _phase17_mod
-            # `BOX: Box = Box(1)`: the annotation names a struct this module defines, so the
-            # global IS a `Box *`, whether or not the call's inference can see the struct yet
-            # (its registration may come later in this pass). Without this the global has no
-            # type here, the module-attribute read `mod.BOX` falls back to a dynamic getattr,
-            # and that fails at run time (the module-global attribute-read bug).
-            _ann_name = _scan_stmt.type_ann
-            if _ann_name and _ann_name in _module_struct_names:
-                _gmh_phase17_set_gtype(self, _gname, _ann_name + ' *', _scan_own)
-            else:
-                _phase17_infer_global_type(_gname, _scan_stmt.value, _scan_own)
-        elif isinstance(_scan_stmt, MultiAssignStmt):
-            for _tgt in _scan_stmt.targets:
-                if not isinstance(_tgt, IdentExpr):
-                    continue
-                _gname = _tgt.name
-                if _gname in _pre_declared_globals:
-                    continue
-                _pre_declared_globals.add(_gname)
-                if _gname not in self._global_to_module and _scan_own:
-                    self._global_to_module[_gname] = _phase17_mod
-                _phase17_infer_global_type(_gname, _scan_stmt.value, _scan_own)
-        elif isinstance(_scan_stmt, AssignStmt):
-            # An unpacking target (`A, B = ...`): one global per bound name,
-            # typed from its own element when the RHS is a same-shaped
-            # literal and as the int64_t box otherwise. See
-            # `_gmi_tuple_target_globals`.
-            for _ttg in _gmi_tuple_target_globals(_scan_stmt):
-                _gname = _as_str(_ttg[0])
-                _ttv = _ttg[1]
-                if _gname in _pre_declared_globals:
-                    continue
-                _pre_declared_globals.add(_gname)
-                if _gname not in self._global_to_module and _scan_own:
-                    self._global_to_module[_gname] = _phase17_mod
-                if _ttv is not None:
-                    _phase17_infer_global_type(_gname, _ttv, _scan_own)
-                else:
-                    _gmh_phase17_set_gtype(self, _gname, 'int64_t', _scan_own)
-        elif isinstance(_scan_stmt, VarDecl) and _scan_stmt.name not in _pre_declared_globals:
-            _pre_declared_globals.add(_scan_stmt.name)
-            if _scan_stmt.name not in self._global_to_module:
-                self._global_to_module[_scan_stmt.name] = _phase17_mod
-            if _scan_stmt.type_ann:
-                _resolved = self._resolve_type(_scan_stmt.type_ann)
-                _gmh_phase17_set_gtype(self, _scan_stmt.name, _resolved, _scan_own)
-                if (gimple_ctypes.TypeLattice.is_set(_resolved) or gimple_ctypes.TypeLattice.is_dict(_resolved) or gimple_ctypes.TypeLattice.is_list(_resolved)):
-                    self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
-            else:
-                if hasattr(_scan_stmt, 'value') and _scan_stmt.value:
-                    if isinstance(_scan_stmt.value, DictExpr):
-                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoDict *', _scan_own)
-                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
-                    elif isinstance(_scan_stmt.value, (ListExpr, TupleExpr)):
-                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoList *', _scan_own)
-                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
-                    elif isinstance(_scan_stmt.value, SetExpr):
-                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoSet *', _scan_own)
-                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
-                    elif isinstance(_scan_stmt.value, StringLiteral):
-                        _gmh_phase17_set_gtype(self, _scan_stmt.name, 'char *', _scan_own)
-                    elif (isinstance(_scan_stmt.value, CallExpr)
-                            and isinstance(_scan_stmt.value.func, IdentExpr)
-                            and _scan_stmt.value.func.name in ('dict', 'Dict', 'list', 'List', 'set', 'Set', 'frozenset')):
-                        _gmh_phase17_set_gtype(self, _scan_stmt.name, {
-                            'dict': 'MojoDict *', 'Dict': 'MojoDict *',
-                            'list': 'MojoList *', 'List': 'MojoList *',
-                            'set': 'MojoSet *', 'Set': 'MojoSet *',
-                            'frozenset': 'MojoSet *',
-                        }[_scan_stmt.value.func.name], _scan_own)
-                        self._global_c_decl_types[_scan_stmt.name] = 'int64_t'
-                    elif isinstance(_scan_stmt.value, CallExpr):
-                        if isinstance(_scan_stmt.value.func, IdentExpr):
-                            ret = self.func_return_types.get(_scan_stmt.value.func.name, '')
-                            if ret and gimple_ctypes.TypeLattice.ends_in_star(ret):
-                                _gmh_phase17_set_gtype(self, _scan_stmt.name, ret, _scan_own)
-                            elif gimple_ctypes.TypeLattice.is_cstr(ret):
-                                _gmh_phase17_set_gtype(self, _scan_stmt.name, 'char *', _scan_own)
-                            elif gimple_ctypes.TypeLattice.is_double(ret):
-                                _gmh_phase17_set_gtype(self, _scan_stmt.name, 'double', _scan_own)
-                            else:
-                                _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
-                        elif (isinstance(_scan_stmt.value.func, MemberExpr)
-                                and _scan_stmt.value.func.member in ('read', 'readline')
-                                and not _scan_stmt.value.args):
-                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'char *', _scan_own)
-                        elif (isinstance(_scan_stmt.value.func, MemberExpr)
-                                and _scan_stmt.value.func.member == 'readlines'):
-                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'MojoList *', _scan_own)
-                        elif gimple_ctypes.TypeLattice.is_double(self._quick_type(_scan_stmt.value)):
-                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'double', _scan_own)
-                        else:
-                            _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
-                    else:
-                        qt = self._quick_type(_scan_stmt.value) or 'int64_t'
-                        _gmh_phase17_set_gtype(self, _scan_stmt.name, qt if (gimple_ctypes.TypeLattice.ends_in_star(qt) or (gimple_ctypes.TypeLattice.is_bool(qt) or gimple_ctypes.TypeLattice.is_double(qt))) else 'int64_t', _scan_own)
-                else:
-                    _gmh_phase17_set_gtype(self, _scan_stmt.name, 'int64_t', _scan_own)
-            _vd_val = getattr(_scan_stmt, 'value', None)
-            if _scan_own and isinstance(_vd_val, CallExpr):
-                _phase17_note_factory_struct_global(self, _scan_stmt.name, _vd_val)
-        elif isinstance(_scan_stmt, TryStmt):
-            for _gname, _gtype in _phase17_scan_try_branches(_scan_stmt).items():
-                if _gname in _pre_declared_globals:
-                    continue
-                _pre_declared_globals.add(_gname)
-                if _gname not in self._global_to_module and _scan_own:
-                    self._global_to_module[_gname] = _phase17_mod
-                _gmh_phase17_set_gtype(self, _gname, _gtype, _scan_own)
-        elif isinstance(_scan_stmt, IfStmt):
-            for _gname, _gtype in _phase17_scan_if_branches(_scan_stmt).items():
-                if _gname in _pre_declared_globals:
-                    continue
-                _pre_declared_globals.add(_gname)
-                if _gname not in self._global_to_module and _scan_own:
-                    self._global_to_module[_gname] = _phase17_mod
-                _gmh_phase17_set_gtype(self, _gname, _gtype, _scan_own)
-        elif (isinstance(_scan_stmt, ComptimeVarStmt)
-                and isinstance(_scan_stmt.value, (ListExpr, TupleExpr))
-                and _scan_stmt.target not in _pre_declared_globals):
-            _pre_declared_globals.add(_scan_stmt.target)
-            if _scan_stmt.target not in self._global_to_module and _scan_own:
-                self._global_to_module[_scan_stmt.target] = _phase17_mod
-            _phase17_infer_global_type(_scan_stmt.target, _scan_stmt.value, _scan_own)
+    _gmp_phase17_scan_globals(self, _module_struct_names, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_mod, _phase17_own_ids, _phase17_stmts, _pre_declared_globals)
 
     # Module-global generator handles, recorded BEFORE any function body is
     # lowered: a function reading `it = g()` (a global) must find the api
@@ -31007,14 +31021,14 @@ def gen_module_impl(self, stmts: list):
     _phase17_dict_read_binds.clear()
     for _ri in range(len(_phase17_recheck_reads)):
         _rb = _phase17_recheck_reads[_ri]
-        _phase17_infer_global_type(_rb[0], _rb[1], _rb[2])
+        _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _rb[0], _rb[1], _rb[2])
 
     # Now that every dict global's value type is known, settle the global
     # binds that were waiting on one (`xA = d["x"]`); source order lets an
     # alias (`yA = xA`) see the earlier resolved type.
     for _di in range(len(_phase17_deferred_globals)):
         _dg = _phase17_deferred_globals[_di]
-        _phase17_infer_global_type(_dg[0], _dg[1], _dg[2])
+        _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _dg[0], _dg[1], _dg[2])
 
     _gmi_scan_try_imports(
         self, _phase17_mod,
@@ -31075,7 +31089,7 @@ def gen_module_impl(self, stmts: list):
     # no `N =` at module scope names no binding this codegen materializes, so
     # there is nothing to reconcile.
     _mgk: set = set()
-    _rgscan = _phase17_scan_global_reassignments()
+    _rgscan = _phase17_scan_global_reassignments(self, _phase17_stmts)
     _gmp_reconcile_reassigned_globals(self, _mgk, _none_init_globals, _rgscan)
     self._multi_kind_globals = _mgk
 
