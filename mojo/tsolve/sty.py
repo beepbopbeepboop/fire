@@ -16,7 +16,7 @@ yet") and the identity of `join`.
 # No `from __future__ import annotations`: it turns every annotation into a string, and the compiled
 # compiler then does not see `STy` as a struct type in this module (`a: STy` became int64_t).
 
-KINDS = ('bot', 'none', 'bool', 'int', 'float', 'str', 'list', 'tuple', 'dict',
+KINDS = ('bot', 'none', 'bool', 'int', 'float', 'num', 'str', 'list', 'tuple', 'dict',
          'set', 'struct', 'func', 'dyn')
 
 # Container nesting limit (doc/TYPE_SOLVER.md, 2.1 `cap`). A container
@@ -27,6 +27,7 @@ MAX_DEPTH = 3
 # Kinds that are a nullable pointer in the C representation: `None` joined with
 # one of these is that type (`None` is NULL), the rule in `join` below.
 _POINTER_KINDS = ('str', 'list', 'tuple', 'dict', 'set', 'struct')
+_NUMBER_KINDS = ('bool', 'int', 'float', 'num')
 
 
 class STy:
@@ -111,6 +112,12 @@ FLOAT: STy = _sty_intern('float', '', [])
 STR: STy = _sty_intern('str', '', [])
 FUNC: STy = _sty_intern('func', '', [])
 DYN: STy = _sty_intern('dyn', '', [])
+# "An int at one time and a float at another." Only an EXACT solve makes it (see `join`).
+NUM: STy = _sty_intern('num', '', [])
+
+# Whether `join` keeps an int beside a float apart (`num`) or promotes the pair to
+# `float`. One cell, set only by `solve_closure(exact=True)` for the length of one solve.
+_EXACT_NUMBERS: list = [False]
 
 
 def list_of(elem: STy) -> STy:
@@ -191,8 +198,14 @@ def join(a: STy, b: STy) -> STy:
     # the backend emits `double` for both shapes the S2 shadow report measured
     # (doc/TYPE_SOLVER.md, Status 2026-12-08): without this rule those
     # returns lowered to the boxed word from `dyn`.
+    #
+    # An EXACT solve answers `num` instead: its reader turns `float` into the C type of a
+    # slot in every file that uses it, and a slot that also receives an int would then
+    # spell that int `3.0` where CPython prints `3`.
     if (ka == 'int' and kb == 'float') or (ka == 'float' and kb == 'int'):
-        return FLOAT
+        return NUM if _EXACT_NUMBERS[0] else FLOAT
+    if (ka == 'num' and (kb == 'int' or kb == 'float')) or (kb == 'num' and (ka == 'int' or ka == 'float')):
+        return NUM
     # 3. Same container kind joins elementwise.
     if ka == 'list' and kb == 'list':
         return cap(list_of(join(a.args[0], b.args[0])))
@@ -214,6 +227,19 @@ def join(a: STy, b: STy) -> STy:
     # 4. Everything else (bool with int, bool with float, str with list, a
     # struct with another struct, ...) is `dyn`.
     return DYN
+
+
+def arith(a: STy, b: STy) -> STy:
+    """The type of `a op b` for an arithmetic operator: a float operand makes a float.
+
+    `join` answers the same except in an exact solve, where `join(int, float)` is the
+    union of the two rather than the promoted result."""
+    if _EXACT_NUMBERS[0]:
+        if (a.kind == 'float' and b.kind in _NUMBER_KINDS) or (b.kind == 'float' and a.kind in _NUMBER_KINDS):
+            return FLOAT
+        if (a.kind == 'num' and b.kind in _NUMBER_KINDS) or (b.kind == 'num' and a.kind in _NUMBER_KINDS):
+            return NUM
+    return join(a, b)
 
 
 def _join_all(types: list) -> STy:

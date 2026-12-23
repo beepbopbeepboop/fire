@@ -120,9 +120,9 @@ the method/constructor arity TypeError (ordinary constructor calls, fixed by `te
 `SUITE_gen_module_impl_over_line_ratchet.md` (the value-position `print` bug was fixed on
 `work/bug-codegen-print-value-position-loses-a-2`; see `test_gir_print_value_position.py`).
 Check each against master before working it. (An imported-float-param-
-evidence doc was on this list too; it is FIXED — 2026-12-22, both the
-free-function and the imported-method float spellings — and was deleted
-with the fix.)
+evidence doc was on this list too; it is FIXED — 2026-12-22, free functions
+and imported methods, whole-program and per-file — and was deleted with the
+fix.)
 `CODEGEN_closure_float_param_evidence` was carried here too; it is FIXED as of 2026-12-22 and its doc is deleted.
 
 **Not run this round:** `compile_stdlib.py` / `build_stdlib_dylib.py` (owed by the integrator: the

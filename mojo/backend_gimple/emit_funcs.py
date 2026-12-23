@@ -6124,6 +6124,13 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     _imp_path0, _imp_src0, _imp_mod0 = gen._parsed_import(module)
     if _imp_src0 and gimple_ctypes.source_declares(_imp_src0, ['struct'], nm, '['):
         return False
+    _py_home = (_imp_path0 or '').endswith('.py')
+    if _py_home and getattr(sdef, 'bases', None):
+        # A subclass of a class of the same file: its definer copies the base's methods into
+        # it (`helper_Sub_get`, `helper_Sub___init__`) and calls those. Without the same merge
+        # here `Sub(1.5)` ran no `__init__` at all.
+        gimple_codegen._merge_struct_inheritance(
+            [_hs for _hs in (_imp_mod0 or []) if isinstance(_hs, gimple_ctypes.StructDef)])
     # Fixed-size-array fields (`var x: [ElemType; N]`, BUG-2026-008's own
     # shape) need the SAME "ElemCtype[N]" marker string the own-module
     # struct-field-registration path produces (see gen_module's
@@ -6165,6 +6172,23 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # is stated that way the layout is complete here; otherwise it stays as it was, no
         # fields, and the class's layout is the definer's alone (see `py_class_init_fields`).
         _decl_fields = py_class_init_fields(sdef) or []
+    if _py_home and ast_rewriter._struct_is_dataclass(sdef):
+        gen._imported_dataclass_defs[local] = sdef
+        for _dd in dataclass_defaults(sdef):
+            if _dd[1] == 'class':
+                # Its definer's allocator copies the value from the class attribute.
+                gen._opaque_imported_classes.add(local)
+        # `y: float = 2.5` in the class body is a field of the definer's struct as well.
+        _decl_fields = []
+        for _f0 in sdef.fields:
+            if isinstance(_f0, gimple_ctypes.VarDecl):
+                _decl_fields.append(_f0)
+            elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann
+                    and isinstance(_f0.target, gimple_ctypes.IdentExpr)):
+                _decl_fields.append(VarDecl(name=_as_str(_f0.target.name), type_ann=_f0.type_ann,
+                                            value=_f0.value))
+    if _py_home and not py_layout_is_stated(sdef, [_as_str(_df.name) for _df in _decl_fields]):
+        gen._opaque_imported_classes.add(local)
     for f in _decl_fields:
         # NOT `isinstance(f.type_ann, str)`: VarDecl.type_ann is hardcoded
         # ambiguous `int64_t` in struct_field_types (struct_boxed_fields
@@ -6547,6 +6571,10 @@ def _register_imported_structs(gen, stmts: list) -> None:
         return None
 
     _locally_constructed: dict = {}
+    # The classes of a Python module this file constructs or derives from. Their layout and
+    # methods are needed whatever is done with them: `Box(1.5)` with only `b.w` read after it
+    # lowered to its bare argument, and a subclass's `__init__` is the imported one.
+    _py_classes: set = set()
     for _node in gimple_exprtypes._walk_ast(stmts):
         _ctor_name = None
         _target_name = None
@@ -6558,6 +6586,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
                 and _as_str(_node.func.name)[:1].isupper()
                 and (gen._parsed_import(_imported_name_to_module[_as_str(_node.func.name)])[0] or '').endswith('.py')):
             _locally_constructed.setdefault(_as_str(_node.func.name), set())
+            _py_classes.add(_as_str(_node.func.name))
         if isinstance(_node, gimple_ctypes.AssignStmt) and isinstance(_node.target, gimple_ctypes.IdentExpr):
             _target_name = _node.target.name
             _val = _node.value
@@ -6595,6 +6624,14 @@ def _register_imported_structs(gen, stmts: list) -> None:
             _used_as_element = False
             if local in src and 'LinkedList' in src and re.search(r'\b' + re.escape(local) + r'\b', src):
                 _used_as_element = True
+            if local in _py_classes and not gen.link_imports:
+                # (A link-mode unit already holds every class of the closure, under the name the
+                # collision pass gave it: a second, bare `K` would replace another module's.)
+                try:
+                    gen._materialize_imported_struct(st.module, nm, local)
+                except Exception:
+                    pass
+                continue
             if local not in param_type_names and nm not in _locally_constructed and not _used_as_element:
                 continue
             sdef = gen._find_imported_struct(st.module, nm)

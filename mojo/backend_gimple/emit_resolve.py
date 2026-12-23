@@ -1556,6 +1556,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # caller's real char */double instead of int64_t defaults.
                 if getattr(gen, '_xmod_gen_param_hints', None):
                     temp_gen._xmod_gen_param_hints = gen._xmod_gen_param_hints
+                temp_gen._xmod_float_params = gen._xmod_float_params
                 # Companion list-ELEMENT hints (see _xmod_gen_elem_hints's
                 # docstring) — shared identically; the temp_gen merges the
                 # entries matching its own module_name into
