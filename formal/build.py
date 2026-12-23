@@ -20408,12 +20408,11 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
               extra_functions, extra_module_functions,
               _compared_by_field(stmts, extra_structs), as_dylib)
-    KT.note(stmts, source_path, as_dylib, extra_functions,
-            _import_module_bindings(stmts), extra_module_functions,
-            extra_structs)
-    KB.note(stmts, source_path, as_dylib, extra_functions,
-            _import_module_bindings(stmts), extra_module_functions,
-            extra_structs)
+    whole = TD.Whole(stmts, source_path, as_dylib, extra_functions,
+                     _import_module_bindings(stmts), extra_module_functions,
+                     extra_structs)
+    KB.note(stmts, whole)
+    KT.note(stmts, whole)
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)

@@ -2073,6 +2073,32 @@ def _newly_floats(foreign, structs) -> bool:
         for st in structs or ())
 
 
+class Whole:
+    """What every name and container of a unit holds, found once, and only if
+    `formal/kept_blocks.py` or `formal/key_text.py` has a use for it."""
+
+    def __init__(self, stmts, source_path=None, library=False, imported=None,
+                 modules=(), module_functions=None, foreign_structs=()):
+        self.library, self.imported = library, imported or {}
+        self._module_functions = module_functions or {}
+        self._found = None
+        self._make = lambda: _Unit(
+            stmts, library, imported, modules, module_functions,
+            foreign_structs, python=str(source_path or "").endswith(".py"),
+            every=True)
+
+    def foreign(self) -> list:
+        """The functions of other units this one can call."""
+        return [*self.imported.values(), *(
+            fn for held in self._module_functions.values()
+            for fn in held.values())]
+
+    def unit(self):
+        if self._found is None:
+            self._found = self._make()
+        return self._found
+
+
 def lower(stmts, source_path=None, library=False, imported=None, modules=(),
           module_functions=None, foreign_structs=()) -> None:
     """Rewrite `stmts` in place. A unit that is not Python is left alone unless

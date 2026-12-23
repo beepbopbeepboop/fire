@@ -191,6 +191,12 @@ class _Keys:
                 out.add(key)
         for group in self.unit.groups:
             out.update(a[1] for a in group if a[0] == "box")
+        # What a setter is given was made in another unit, literals and all.
+        for fn in self.unit.stmts:
+            if isinstance(fn, F.FunctionDef) and fn.name.startswith(MV.SET):
+                out.update(a[1] for a in self.unit.vars.get(
+                    ("module", fn.name[len(MV.SET):]), ())
+                    if isinstance(a, tuple) and a[0] == "box")
         for held, key, at in self.sites:
             if TD.STR in self.of(key) and not isinstance(key, F.StringLiteral):
                 if at is not None and isinstance(at[0], F.BinaryOp):
@@ -348,8 +354,7 @@ def _drop_repeats(n) -> None:
     n.pairs[:] = kept
 
 
-def note(stmts, source_path=None, library=False, imported=None, modules=(),
-         module_functions=None, foreign_structs=()) -> None:
+def note(stmts, whole) -> None:
     """Say on the nodes of `stmts` which keys are text, and add what the
     comparisons call."""
     from formal import true_division as TD                     # lazy — cycle
@@ -363,13 +368,9 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
         elif isinstance(n, F.SetExpr):
             n.elements = M.set_literal_distinct_elements(
                 n.elements)[0] or n.elements
-    if not _worth_asking(nodes, [*(imported or {}).values(), *(
-            fn for held in (module_functions or {}).values()
-            for fn in held.values())]):
+    if not _worth_asking(nodes, whole.foreign()):
         return
-    unit = TD._Unit(stmts, library, imported, modules, module_functions,
-                    foreign_structs,
-                    python=str(source_path or "").endswith(".py"), every=True)
+    unit = whole.unit()
     keys = _Keys(unit, nodes)
     computed = keys.computed()
     for held, key, _at in keys.sites:
@@ -382,7 +383,7 @@ def note(stmts, source_path=None, library=False, imported=None, modules=(),
                 keys.boxes(held)) else M.KEYS_TEXT)
             keys.note_shape(held)
     keys.note_values(nodes)
-    keys.for_other_units(imported or {})
+    keys.for_other_units(whole.imported)
     shared, words = keys.shared_words()
     if any(not isinstance(key, F.StringLiteral) for key, _at in shared):
         texts = {}

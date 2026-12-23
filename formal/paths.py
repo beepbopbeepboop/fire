@@ -1204,7 +1204,10 @@ class Carried:
             for module in [s.module, *(m for m, _alias in getattr(
                     s, "extra", None) or ())] if isinstance(
                         s, (F.ImportStmt, F.FromImportStmt)) else ():
-                found = module and self.home(module, M.MODULE_KEY)
+                # Only a Python module has one: do not read the others for it.
+                if not str(module and self.path(module)).endswith(".py"):
+                    continue
+                found = self.home(module, M.MODULE_KEY)
                 if found and any(isinstance(d, F.FunctionDef)
                                  and d.name == M.MODULE_KEY for d in found[2]):
                     wanted[module] = _from_import(

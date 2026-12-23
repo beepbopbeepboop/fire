@@ -31,6 +31,32 @@ def tup():
 
 def comp(n):
     return [i for i in range(n)]
+
+
+D = {"a": 1, "b": 4}
+KEPT = [0]
+
+
+def rebind(x):
+    global D
+    D = {"a": 8, "b": 9}
+    if x:
+        return D["a"]
+    return 0
+
+
+def both():
+    return D["a"] * 10 + D["b"]
+
+
+def put(xs):
+    global KEPT
+    KEPT = xs
+    return 0
+
+
+def kept(i: int) -> int:
+    return KEPT[i]
 '''
 
 PROGRAMS = {
@@ -136,6 +162,52 @@ show(y[1][0])
 show(t[1])
 show(z[3])
 show(z[1])
+''',
+    # `rebind` is copied here, where the method of `R` is known.
+    "a_store_in_another_library": '''import lib_kept
+from lib_kept import rebind, both, put, kept
+
+
+class R:
+    def __init__(self, n):
+        self.n = n
+
+    def __bool__(self):
+        print("asked")
+        return self.n > 3
+
+
+def clob(n):
+    a = [90, 91, 92, 93, 94, 95, 96, 97]
+    if n > 0:
+        return clob(n - 1) + a[n % 8]
+    return a[0]
+
+
+def deep(n):
+    if n > 0:
+        return deep(n - 1)
+    xs = [4, 5, 6]
+    put(xs)
+    xs[1] = 7
+    return 0
+
+
+def by_name(n):
+    if n > 0:
+        return by_name(n - 1)
+    return lib_kept.put(xs=[1, 2, 3])
+
+
+print(rebind(R(9)), both())
+clob(30)
+print(both())
+deep(3)
+clob(30)
+print(kept(0), kept(1), kept(2))
+by_name(3)
+clob(30)
+print(kept(0), kept(1), kept(2))
 ''',
     # The next block is made from the one it replaces.
     "one_after_another": '''G = [0, 1]
