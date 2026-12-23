@@ -117,6 +117,62 @@ PROGRAMS = {
                 "print(len(joined(xs, xs)), len(rest(xs)), len(deep(500)))\n"},
 }
 
+#: What a library compiled alone reads as another kind's word.
+PROGRAMS.update({name: {"glib.py": lib, "p.py": text}
+                 for name, (lib, text) in {
+    "a_string_or_a_number": ('''def pick(a, b):
+    return a if b else 4
+''', '''from glib import pick
+print(pick('x', 1), pick('x', 0))
+'''),
+    "a_string_with_a_module_variable": ('''WORDS = ['a']
+def use(s):
+    return s + WORDS[0]
+''', '''from glib import use
+print(use('b'))
+'''),
+    "a_star_and_kinds": ('''def f(a):
+    return a
+def g(a):
+    return a / 2
+''', '''from glib import *
+print(f('b'), g(3))
+'''),
+    "lists_or_numbers_compared": ('''def f(a, b):
+    return a == b
+''', '''from glib import f
+print(f([1], [1]), f(1, 1), f('a' + 'b', 'ab'))
+'''),
+    "a_truth_or_a_number": ('''def f(a):
+    return a > 3 or a
+''', '''from glib import f
+print(f(5), f(2))
+'''),
+    "none_or_a_number": ('''def f(a):
+    if a > 3:
+        return a
+    return None
+''', '''from glib import f
+print(f(5), f(2))
+'''),
+    "a_stored_zero_is_not_none": ('''D = {1: 0}
+def f(k):
+    v = D[k] if k in D else None
+    if v is None:
+        return 'no'
+    return 'yes'
+''', '''from glib import f
+print(f(1), f(2))
+'''),
+    "values_of_every_kind": ('''def show(x):
+    return str(x)
+def same(x):
+    return x
+''', '''from glib import show, same
+print(show(1), show('a'), show(1.5), same(True), same([1, 'a']), same(None))
+'''),
+}.items()})
+
 #: What one file would not be the same program as.
 DECLINED = {
     "a_module_as_a_value": {
@@ -235,6 +291,77 @@ print(total([Money(i) for i in range(300)]), find(Money(7)), find(Money(-1)), le
 print(Money(1) == Money(1), "a" + "b")
 '''},
 }
+
+#: Objects the first build loses sight of, whose method it would not ask.
+_ASKED = '''class R:
+    def __init__(self, n):
+        self.b = 7
+        self.n = n
+    def __bool__(self):
+        return self.n > 3
+    def __lt__(self, o):
+        return self.n < o
+
+
+'''
+METHODS.update({name: {"p.py": _ASKED + text} for name, text in {
+    "objects_out_of_a_tuple": '''def pair():
+    return R(1), R(9)
+x, y = pair()
+print(1 if x else 0, 1 if y else 0, x < 5)
+''',
+    "objects_out_of_nested_tuples": '''def three():
+    return (R(1), R(9)), R(2)
+(a, b), c = three()
+if a:
+    print('a')
+if b:
+    print('b')
+print(not c, b < 5)
+''',
+    "objects_out_of_a_star": '''def many():
+    return [R(1), R(9), R(2)]
+x, *rest = many()
+print(bool(x), [1 if r else 0 for r in rest])
+''',
+    "an_object_or_a_number": '''def f(k):
+    if k:
+        v = R(1)
+    else:
+        v = 5
+    return 1 if v else 0
+print(f(True), f(False))
+''',
+    "objects_added_to_a_list": '''xs = [1]
+xs += [R(1)]
+ys = xs
+ys.append(R(9))
+print([1 if x else 0 for x in xs])
+''',
+    "an_object_in_a_module_variable": '''LAST = None
+def put(x):
+    global LAST
+    LAST = x
+put(R(1))
+if LAST:
+    print('yes')
+else:
+    print('no')
+''',
+    "an_object_in_a_field": '''class H:
+    def __init__(self, r):
+        self.r = r
+h = H(R(1))
+print(1 if h.r else 0)
+h.r = 7
+print(1 if h.r else 0)
+''',
+    "an_object_in_a_dict": '''d = {'a': R(1), 'b': 5}
+for k in d:
+    if d[k]:
+        print(k)
+''',
+}.items()})
 
 #: Where a built-in would ask a method and find none.
 UNASKED = {

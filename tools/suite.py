@@ -4229,7 +4229,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
                           'formal/object_runtime.py', 'formal/first_build.py',
                           'formal/one_source.py', 'formal/outgrows.py',
-                          'formal/special_methods.py'])
+                          'formal/special_methods.py', 'formal/unasked.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13

@@ -2038,6 +2038,8 @@ def _bring_in(unit, tried, early=False) -> bool:
                     if not MV.is_accessor(fn.name) \
                             and not _abi_of(fn).is_method(fn):
                         wanted.append((n, fn, fn._home_path, False, told))
+                    else:
+                        M.give_way()    # it takes the address for a number
                 continue
             if isinstance(n, (F.AssignStmt, F.AugAssignStmt)) and isinstance(
                     n.target, F.MemberExpr) and (
@@ -2084,6 +2086,8 @@ def _bring_in(unit, tried, early=False) -> bool:
             tried[key] = None if held is None else _copy_name(
                 path, name, told)
         new = tried[key]
+        if new is None and early:
+            M.give_way()
         if new is None or is_class and key in placed:
             continue
         changed = True

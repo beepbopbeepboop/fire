@@ -743,10 +743,14 @@ _ASKED = frozenset(("__bool__", "__len__", "__eq__", "__ne__", "__lt__",
 def _goes_first(program) -> bool:
     """Whether the build of module by module answers wrongly in silence: a
     library compiled alone cannot know the class of an object that it keeps in
-    a variable or hands to another library."""
+    a variable or hands to another library, and `from m import *` brings no
+    declarations with it."""
     asks = any(isinstance(s, ast.ClassDef) and any(
         isinstance(f, _FUNCTIONS) and f.name in _ASKED for f in s.body)
         for m in program.order for s in m.body)
+    if any(isinstance(s, ast.ImportFrom) and s.names[0].name == "*"
+           for m in program.order for s in m.body):
+        return True
     for m in program.order:
         hands_on = not m.main and any(
             isinstance(w, tuple) and w[0] in ("name", "module")
@@ -776,7 +780,9 @@ def as_one(path) -> tuple:
         first = _goes_first(program)
         if _shows_a_class(program):
             return None, first
-        return program.text(), first
+        text = program.text()
+        return text, first or text is not None \
+            and python_objects._goes_first(text)
     except (_Declined, RecursionError):
         return None, False
 
