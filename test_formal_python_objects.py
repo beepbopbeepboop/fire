@@ -613,6 +613,115 @@ main()
 '''
 
 # Too deep for frames of the size the typed path reserves.
+# One place, values of several kinds: the first build has one word for them,
+# and took `"a" + "b"` for a sum of numbers.
+MIXED = [
+    ("argument", """\
+def g(a, b):
+    return a + b
+print(g(1, 2))
+print(g("a", "b"))
+print(g([1], [2]), g(1.5, 2))
+"""),
+    ("result", """\
+def g(n):
+    if n == 0:
+        return ""
+    if n == 1:
+        return 0
+    if n == 2:
+        return False
+for i in range(4):
+    r = g(i)
+    print(r, not r, r is None)
+"""),
+    ("rebound", """\
+def m():
+    x = [1, 2]
+    print(x != [1, 2], x)
+    x = "3"
+    print(x * 2)
+    x = 0
+    print(x != [1, 2], x)
+m()
+"""),
+    ("elements", """\
+def m():
+    xs = ["3", True, 2.5, [1, 2], None, []]
+    for x in xs:
+        print(x, "yes" if x else "no", x is None)
+m()
+"""),
+    ("appended", """\
+def m():
+    xs = []
+    xs.append([1, 2])
+    xs.append("3")
+    for x in xs:
+        for e in x:
+            print(e)
+m()
+"""),
+    ("defaults", """\
+def f(n, x=None):
+    print(f"<{x}>", x is None, not x)
+f(1)
+f(2, x=0)
+f(3, False)
+f(4, "")
+f(5, x=2.5)
+"""),
+    ("attribute", """\
+class A:
+    def __init__(self):
+        self.v = None
+a = A()
+print(a.v)
+a.v = True
+print(a.v)
+a.v = "text"
+print(a.v + "!")
+"""),
+    ("captured", """\
+def o():
+    x = (1, 2)
+    def i():
+        print(x * 2)
+    i()
+    x = "3"
+    i()
+o()
+"""),
+    ("module_name", """\
+G = ""
+def s():
+    global G
+    G = (1, 2)
+def m():
+    print(len(G))
+m()
+s()
+m()
+"""),
+    ("truth_value", """\
+def m():
+    xs = [False, True]
+    print(f"<{xs[0]}>", str(xs[1]), xs[0] is None)
+    y = 7
+    print(f"{y}")
+    y = 7.0
+    print(f"{y}")
+m()
+"""),
+]
+# Right in the first build, whose word is enough for them.
+ONE_KIND = [
+    "def g(a, b):\n    return a + b\nprint(g(1, 2), g(3, 4))\n",
+    "def g(a, b):\n    return a * b\nprint(g(1, 2), g(1.5, 2))\n",
+    "xs = [1, 2, 3]\nfor x in xs:\n    print(x)\nprint(len(xs))\n",
+    "s = 'ab'\nn = 0\nwhile n < 3:\n    n += 1\nprint(s, n, n == 3)\n",
+]
+
 DEEP = """\
 def down(n):
     return [n] if n == 0 else down(n - 1)
@@ -749,6 +858,33 @@ def proofs_are_not_claimed(d):
     return ""
 
 
+def mixed_kinds_go_first(_d):
+    """The programs of `MIXED` are not tried in the words that got them wrong,
+    unless there are proofs or nothing else compiles them."""
+    from formal import build as B
+    from formal import python_objects as PO
+    for name, source in MIXED:
+        if not PO._goes_first(source):
+            return f"{name} is one kind"
+    for source in ONE_KIND:
+        if PO._goes_first(source):
+            return f"several kinds: {source}"
+    src, seen = os.path.join(_d, "goes_first.py"), []
+    with open(src, "w") as f:
+        f.write(MIXED[0][1])
+
+    def once(path, output=None, **kw):
+        seen.append(path == src)
+        if path != src and kw.get("fail"):
+            raise B.FormalBuildError("not in these words")
+        return {"path": output}
+    run = PO.retrying_with_objects(once)
+    run(src, "x", prove=False)
+    run(src, "x", prove=True)
+    run(src, "x", prove=False, fail=True)
+    return "" if seen == [False, True, False, True] else f"{seen}"
+
+
 def only_a_second_try(_d):
     """A build that succeeds is never repeated, and neither is one that has to
     prove; a refusal the lowering cannot answer is raised as it was."""
@@ -782,7 +918,7 @@ def main():
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
     cases = [(n, lambda d, n=n, s=s: against_cpython(n, s, d))
-             for n, s in PROGRAMS]
+             for n, s in PROGRAMS + MIXED]
     for i, e in enumerate(STOPS):
         cases.append((f"stop_{i}", lambda d, i=i, e=e: against_cpython(
             f"stop_{i}", STOP % e, d, stops=True)))
@@ -795,6 +931,7 @@ def main():
     cases += [("refused_" + n, lambda d, n=n, s=s: refused(n, s, d))
               for n, s in REFUSED]
     cases += [(f.__name__, f) for f in (proofs_are_not_claimed,
+                                        mixed_kinds_go_first,
                                         only_a_second_try)]
     if args.cases:
         cases = [c for c in cases if c[0] in args.cases]

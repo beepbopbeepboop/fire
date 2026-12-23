@@ -6,17 +6,21 @@ Python: `print(f(x))` where `f` answers a string or a number, a list that is
 sorted, printed or outlives the function that made it, a string built at run
 time, a function kept in a variable. Each of those is refused by name.
 
-A program refused that way is compiled again, once, by this module: every value
-is a word that carries its kind, and every operation is a call of a function in
+Such a program is compiled by this module instead: every value is a word that
+carries its kind, and every operation is a call of a function in
 `formal/object_runtime.py` that looks at it. So nothing here guesses a kind, and
 an operation CPython raises for stops the program with that exception's name.
 
-**It is a second try and never the first** (`retrying_with_objects`), so a
-program that builds without it is the same image it always was. It is made only
-for a whole program: a `.py` file built as an executable without proofs, that
-imports nothing and does something at its top level. Whatever this module does
-not compile (`_Declined`) leaves the first refusal as the answer; with proofs
-asked for, that refusal stands as well.
+**It is a second try** (`retrying_with_objects`), so a program that builds
+without it is the same image it always was, and as fast. One exception goes
+here first: a program that keeps values of different kinds in one place
+(`formal/mixed_kinds.py`), which the first build takes for one kind. If it is
+not compiled here either, the first build answers as before.
+
+Either way this is only for a whole program: a `.py` file built as an executable
+without proofs, that imports nothing and does something at its top level.
+Whatever this module does not compile (`_Declined`) leaves the first refusal as
+the answer; with proofs asked for, that refusal stands as well.
 
 Not compiled here, and so still refused: dicts and sets, a class with operator,
 truth or container methods, a class that extends anything but a class of the
@@ -1811,12 +1815,16 @@ def _reads_as_python(source: str) -> bool:
                for s in tree.body)
 
 
+def _parsed(source):
+    return F.Parser(F.py_tokenize(source)).parse_module()
+
+
 def lowered(source: str):
     """The program `source` as the text of one in the words above, or None."""
     if not _reads_as_python(source):
         return None
     try:
-        text = _Program(F.Parser(F.py_tokenize(source)).parse_module()).text()
+        text = _Program(_parsed(source)).text()
     except (_Declined, SyntaxError):
         return None
     runtime, numbers = R.source_of(text)
@@ -1824,8 +1832,25 @@ def lowered(source: str):
            f"{P}program()\n"
 
 
+def _goes_first(source: str) -> bool:
+    """Whether a build with the kinds read from the source would take one word
+    for another (`formal/mixed_kinds.py`). Not said of a program with an
+    operation the runtime can stop at although CPython does not."""
+    from formal import mixed_kinds                   # lazy — cycle
+    stmts = _parsed(source)
+    for n in M.iter_nodes(stmts):
+        if isinstance(n, F.BinaryOp) and n.op in ("is", "is not") and not any(
+                M.is_none_expr(x) or isinstance(x, F.BoolLiteral)
+                for x in (n.left, n.right)) \
+                or isinstance(n, F.CallExpr) \
+                and getattr(n.func, "name", None) == "chr":
+            return False
+    return mixed_kinds.in_one_place(stmts)
+
+
 def retrying_with_objects(build):
-    """`build`, repeated on the program in these words if it was refused.
+    """`build`, repeated on the program in these words if it was refused, or
+    done so to begin with if a word would be read as another kind's.
 
     The second build reads a file of its own: what else the pipeline asks of a
     source file (its templates, its line numbers) it has to ask of the text
@@ -1834,33 +1859,48 @@ def retrying_with_objects(build):
     def run(source_path, output=None, *args, **kwargs):
         from formal.arm64_codegen import CodegenError       # lazy — cycle
         from formal.build import FormalBuildError
-        try:
-            return build(source_path, output, *args, **kwargs)
-        except (CodegenError, FormalBuildError) as e:
-            refused = e
-        text = None
+        refusals = (CodegenError, FormalBuildError)
+        source = None
         if not args and not kwargs.get("prove", True) \
                 and not any(kwargs.get(k) for k in (
                     "link_dylibs", "check_contracts", "loop_invariants")) \
                 and str(source_path).endswith(".py"):
             try:
                 with open(source_path, encoding="utf-8") as f:
-                    text = lowered(f.read())
+                    source = f.read()
             except (OSError, ValueError):
                 pass
+        text = lowered(source) if source is not None else None
         if text is None:
-            raise refused
-        with tempfile.TemporaryDirectory(prefix="fire_objects_") as d:
-            path = os.path.join(d, os.path.basename(source_path))
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
-            try:
+            return build(source_path, output, *args, **kwargs)
+
+        def with_objects():
+            with tempfile.TemporaryDirectory(prefix="fire_objects_") as d:
+                path = os.path.join(d, os.path.basename(source_path))
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
                 result = build(path, output, **kwargs)
-            except (CodegenError, FormalBuildError):
-                raise refused from None
-            if output is None:
-                result["path"] = shutil.move(result["path"], os.path.join(
-                    os.path.dirname(os.path.abspath(source_path)),
-                    os.path.basename(result["path"])))
-            return result
+                if output is None:
+                    result["path"] = shutil.move(
+                        result["path"], os.path.join(
+                            os.path.dirname(os.path.abspath(source_path)),
+                            os.path.basename(result["path"])))
+                return result
+
+        tried = _goes_first(source)
+        if tried:
+            try:
+                return with_objects()
+            except refusals:
+                pass
+        try:
+            return build(source_path, output, **kwargs)
+        except refusals:
+            if tried:
+                raise
+            try:
+                return with_objects()
+            except refusals:
+                pass
+            raise
     return run
