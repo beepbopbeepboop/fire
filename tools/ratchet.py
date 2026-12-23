@@ -16,7 +16,7 @@ fails when something NOT on the list breaks, or something on it starts passing
 
     python3 tools/ratchet.py files SHDIR [FILE...]  # make ratchet-files SH=...
         Runs an ALREADY BUILT <SHDIR>/mojo_selfhost over single .py files (default:
-        the compiler's own modules) and compares each `.ci` with the reference's.
+        every small program under tools/) and compares each `.ci` with the reference's.
         Collects every failure in one pass; no rebuild.
 
 The working loop: collect failures with `files` and `markers`, reduce each to a
@@ -140,10 +140,13 @@ def markers(args):
 
 
 def default_files():
+    """Every small program in the tree. NOT the compiler's own modules: each one
+    imports most of the compiler, so a single reference dump of
+    mojo/middle/calls_shared.py was still running after 9 CPU minutes."""
     out = []
-    for pat in ('mojo/middle/*.py', 'mojo/backend_gimple/*.py', 'mojo/tsolve/*.py', '*.py'):
-        out += [p for p in sorted(glob.glob(os.path.join(ROOT, pat)))
-                if not os.path.basename(p).startswith('test_')]
+    for pat in ('tools/selfhost_programs/*.mojo', 'tools/pydiff_corpus/**/*.py',
+                'tools/ratchet_cases/*.py'):
+        out += sorted(glob.glob(os.path.join(ROOT, pat), recursive=True))
     return out
 
 
