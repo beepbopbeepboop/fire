@@ -942,6 +942,7 @@ g()
 STATEMENTS = [
     "d = {1: 2}\nfor k in d: d[k + 1] = 3",
     "s = {1, 2}\nfor k in s: s.add(k + 7)", "del {}[1]", "{1}[0] = 2",
+    "print('a', 'b', sep=len('c'))", "print('a', end=len('c'))",
     "a, b = [1, 2, 3]", "a, b, c = [1, 2]", "a, b = 5", "(1, 2)[0] = 3",
     "raise ValueError('why ' + str(3))", "raise KeyError", "assert 1 == 2",
     "assert [], 'text'", "del [1][4]", "for i in 5: pass",

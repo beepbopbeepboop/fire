@@ -1654,19 +1654,23 @@ def P_show_instance(o: Int, plain: Int) -> Int:
         return t
     return P_text_result(P_call_one(f, o), _fire_num_word("__repr__"))
 
+def P_print_text(w: Int, usual: Int, what: Int) -> Int:
+    if w == NONE:
+        return usual
+    if P_kind(w) != 4:
+        P_wrong(P_cat(what, _fire_num_word(" must be None or a string, not ")), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+    return P_text(w)
+
 def P_print(vs: Int, sep: Int, end: Int) -> Int:
     i: Int = 0
+    between: Int = P_print_text(sep, _fire_num_word(" "), _fire_num_word("sep"))
+    after: Int = P_print_text(end, _fire_num_word("\n"), _fire_num_word("end"))
     while i < P_get(vs, 1):
         if i > 0:
-            if sep == NONE:
-                P_write(" ")
-            else:
-                P_write(P_need_text(sep))
+            P_write(between)
         P_write(P_plain(P_item(vs, i)))
         i = i + 1
-    if end == NONE:
-        return P_write("\n")
-    return P_write(P_need_text(end))
+    return P_write(after)
 
 def P_print_one(v: Int) -> Int:
     P_write(P_plain(v))
