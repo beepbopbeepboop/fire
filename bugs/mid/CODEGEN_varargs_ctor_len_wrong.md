@@ -1,6 +1,7 @@
 # CODEGEN: a `*args` constructor receives only the first positional argument
 
-Found 2026-12-22 while closing the ctor arity TypeError bug (fixed in a20d8c630).
+Found 2026-12-22 while closing the constructor-arity TypeError bug (fixed in
+a20d8c630; that doc was deleted with the fix).
 
 ## Measured (HEAD, reference GIMPLE backend, CPython is the oracle)
 
