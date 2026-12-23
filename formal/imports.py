@@ -37,6 +37,7 @@ import cas
 import fire_compiler as F
 
 from formal import model as _model
+from formal import module_variables
 from formal import true_division
 from formal.named_results import lower_named_results
 from formal.build import ImportBuildError  # noqa: E402  (cycle-free: build
@@ -2193,7 +2194,8 @@ _CONTENTS: dict = {}
 
 
 def _module_contents(path: str) -> tuple:
-    """`(digest, bytes)` of the file at `path`; raises OSError.
+    """`(digest, bytes)` of the module at `path`: the file, and the functions
+    `formal/module_variables.py` adds to it. Raises OSError.
 
     Read again only when its stat changed, in any of the fields a rewrite moves
     (the change time is the kernel's, so a restored mtime does not hide one),
@@ -2207,7 +2209,7 @@ def _module_contents(path: str) -> tuple:
     hit = _CONTENTS.get(path)
     if hit is None or hit[0] != stamp:
         with open(path, "rb") as f:
-            raw = f.read()
+            raw = module_variables.extended(path, f.read())
         hit = _CONTENTS[path] = (stamp, cas.hash_parts(raw), raw)
     if _RESOLVED is not None:
         _RESOLVED["contents", path] = hit[1:]
@@ -2226,10 +2228,8 @@ def _real_path(path: str) -> str:
 
 def fresh_statements(path: str) -> list:
     """`module_statements` without what it marks, for a reader that rewrites."""
-    with open(path, "rb") as f:
-        raw = f.read()
     return lower_named_results(
-        F.Parser(F.py_tokenize(raw.decode("utf-8", "replace")))
+        F.Parser(F.py_tokenize(module_source_text(path)))
         .with_filename(path).parse_module())
 
 

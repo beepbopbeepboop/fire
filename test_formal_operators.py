@@ -326,6 +326,120 @@ LEFT_OUT = MOJO_TWO + """    def __bool__(self) -> Bool:
 """
 
 
+#: A struct whose truth is not its field's, given to a library's function.
+GIVEN = '''class R:
+    def __init__(self, n):
+{pad}        self.n = n
+
+    def __bool__(self):
+        return self.n > 3
+
+    def __lt__(self, o):
+        return self.n < o
+
+
+'''
+COUNTS = '''SEEN = 0
+
+
+def ask(x):
+    global SEEN
+    SEEN += 1
+    return SEEN if x else 0
+
+
+def more():
+    global SEEN
+    SEEN += 10
+    return SEEN
+
+
+def seen():
+    return SEEN
+'''
+#: A second module that counts in the first one.
+SECOND = '''from lib_seen import ask, more, seen
+
+
+def again(n):
+    more()
+    return ask(n)
+
+
+def seen_there():
+    return seen()
+'''
+ASKED = ("from lib_seen import ask, put\n\n\n{R}for n in (9, 1, 5):\n"
+         "    print(ask(R(n)), put())\n")
+#: `(name, lib_seen.py, p.py)`: a function of a library that uses its module's
+#: variables, given a struct. There is one variable, whoever asks.
+VARIABLES = (
+    ("counts", COUNTS, "from lib_seen import ask, more, seen\n\n\n{R}"
+     "print(ask(R(9)), ask(R(1)), ask(R(9)))\nprint(more(), ask(R(5)), seen())\n"
+     "r = R(2)\nprint(ask(r), ask(4), ask(0), seen())\n"),
+    ("counts_for_two_modules", COUNTS,
+     "from lib_seen import ask, more, seen\nfrom lib_two import again, seen_there"
+     "\n\n\n{R}print(ask(R(9)), again(1), ask(R(1)), again(0), ask(R(9)))\n"
+     "print(seen(), seen_there(), more(), seen_there())\n"),
+    ("counts_in_a_function", COUNTS,
+     "from lib_seen import ask, seen\n\n\n{R}def total(n):\n    t = 0\n"
+     "    for i in range(n):\n        t = t * 10 + ask(R(i))\n    return t\n\n\n"
+     "print(total(7), seen())\n"),
+    ("struct_in_the_library", COUNTS + "\n\n" + GIVEN.replace("{pad}", ""),
+     "from lib_seen import R, ask, seen\n\n\n"
+     "print(ask(R(9)), ask(R(1)), seen())\n"),
+    ("string", "NAME = \"a\"\n\n\ndef ask(x) -> str:\n    global NAME\n"
+     "    if x:\n        NAME = \"long\"\n    else:\n        NAME = \"b\"\n"
+     "    return NAME\n\n\ndef put():\n    global NAME\n    n = len(NAME)\n"
+     "    NAME = \"other\"\n    return n\n", ASKED),
+    ("list", "XS = [1, 2]\n\n\ndef ask(x):\n    global XS\n    if x:\n"
+     "        XS = [7, 8, 9]\n    return XS[1] + len(XS)\n\n\ndef put():\n"
+     "    XS[1] = XS[1] + 20\n    return XS[1]\n", ASKED),
+    ("dict", "D = {\"a\": 1}\n\n\ndef ask(x):\n    return D[\"a\"] if x else 0\n"
+     "\n\ndef put():\n    D[\"a\"] = D[\"a\"] + 5\n    return D[\"a\"]\n", ASKED),
+    ("float", "T = 1.5\n\n\ndef ask(x):\n    global T\n    if x:\n"
+     "        T = 3.5\n    return 1 if T > 2.0 else 0\n\n\ndef put():\n"
+     "    global T\n    n = 1 if T > 3.0 else 0\n    T = 0.5\n    return n\n", ASKED),
+    # The answer to a comparison is found by the caller.
+    ("compared", "D = {\"a\": 1}\n\n\ndef ask(x):\n    if x < 4 or not x:\n"
+     "        return D[\"a\"]\n    return 0\n\n\ndef put():\n"
+     "    D[\"a\"] = D[\"a\"] + 5\n    return D[\"a\"]\n", ASKED),
+    # What it is compared with is the function's own.
+    ("compared_with_a_local", "D = {\"a\": 1}\n\n\ndef ask(x):\n    lim = 4\n"
+     "    return D[\"a\"] if x < lim else 0\n\n\ndef put():\n"
+     "    D[\"a\"] = D[\"a\"] + 5\n    return D[\"a\"]\n", ASKED),
+    ("compared_both_ways", "D = {\"a\": 1}\n\n\ndef ask(x, n=5):\n"
+     "    lim = n * 10\n    if x is None:\n        return 7\n"
+     "    return D[\"a\"] if x < lim and x else 0\n\n\ndef put():\n"
+     "    D[\"a\"] = D[\"a\"] + 5\n    return D[\"a\"]\n", ASKED),
+    ("compared_or_none", "D = {\"a\": 1}\n\n\ndef ask(x):\n"
+     "    return D[\"a\"] if x and x < 50 else 0\n",
+     "import lib_seen\n\n\n{R}def maybe(n):\n    if n > 2:\n        return R(n)\n"
+     "    return None\n\n\nprint(lib_seen.ask(maybe(9)), lib_seen.ask(maybe(1)),"
+     "\n      lib_seen.ask(maybe(3)), lib_seen.ask(x=maybe(90)))\n"),
+    # The method does more than answer, so it is asked where the test is: the
+    # body is compiled here and reaches the variable by calls.
+    ("reached_from_a_copy", "SEEN = 0\n\n\ndef ask(x):\n    global SEEN\n"
+     "    lim = SEEN + 5\n    SEEN += 1\n    return SEEN if x < lim and x else 0"
+     "\n\n\ndef put():\n    global SEEN\n    SEEN += 10\n    return SEEN\n",
+     ASKED),
+    ("method_that_prints", COUNTS,
+     "from lib_seen import ask, seen\n\n\n{R}class P:\n"
+     "    def __init__(self, n):\n        self.n = n\n\n"
+     "    def __bool__(self):\n        print(\"asked\")\n"
+     "        return self.n > 3\n\n\nprint(ask(P(9)), ask(P(1)), seen())\n"),
+)
+
+
+def by_cpython(files, name) -> str:
+    with tempfile.TemporaryDirectory() as folder:
+        for file, text in files.items():
+            with open(os.path.join(folder, file), "w") as f:
+                f.write(text)
+        return subprocess.run([sys.executable, name], cwd=folder, check=True,
+                              capture_output=True, text=True).stdout
+
+
 def build(arch, folder, name):
     out = os.path.join(folder, "p." + arch)
     r = subprocess.run(
@@ -420,11 +534,23 @@ def cases():
         "p.py": "from lib_ops import S, ask\n\n\n"
         "print(ask(None), ask(S(0)), ask(S(2)), ask())\n"},
         "p.py", runs, "0 1 1 0")
-    yield ("refused_given_to_a_function_with_a_variable",
-           {"lib_ops.py": "SEEN = 0\n\n\ndef ask(x):\n    global SEEN\n"
-            "    SEEN += 1\n    return SEEN if x else 0\n",
-            "p.py": "from lib_ops import ask\n\n"
-            + TWO + BOOL + "def main():\n    print(ask(S(0)))\nmain()\n"},
+    for name, library, text in VARIABLES:
+        # `return R(n) or None` with two fields is refused wherever it is.
+        for fields in (1, 2) if "return None" not in text else (1,):
+            files = {"lib_seen.py": library, "p.py": text.replace(
+                "{R}", GIVEN.replace("{pad}", "" if fields == 1
+                                     else "        self.b = 7\n"))}
+            if "lib_two" in text:
+                files["lib_two.py"] = SECOND
+            yield (f"variable_{name}_{fields}", files, "p.py", runs,
+                   by_cpython(files, "p.py"))
+    yield ("refused_a_dict_of_strings_and_a_method_that_prints",
+           {"lib_seen.py": "D = {\"a\": 1}\n\n\ndef ask(x):\n"
+            "    return D[\"a\"] if x else 0\n",
+            "p.py": "from lib_seen import ask\n\n\n" + GIVEN.replace(
+                "{pad}", "").replace("        return self.n > 3", "        "
+                                     "print(\"asked\")\n        return self.n > 3")
+            + "print(ask(R(9)))\n"},
            "p.py", refused, "without knowing the type of its parameter `x`")
     yield ("a_word_given_to_an_undeclared_parameter",
            {"lib_ops.py": LIB_UNTYPED, "p.py": "from lib_ops import ask\n\n"

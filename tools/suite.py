@@ -5014,7 +5014,8 @@ test('formal-monomorph', [PY, 'test_formal_monomorph.py'],
 test('formal-operators', [PY, 'test_formal_operators.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_operators.py', 'formal/operators.py', 'formal/paths.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+            'formal/module_variables.py', 'formal/told_tests.py',
+            'formal/truth_only.py', 'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc="an operator on a struct calls the struct's method or is refused")
 
 # `Optional[T]`'s NICHE representation — `formal/model.py`'s

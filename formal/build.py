@@ -3655,11 +3655,10 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     returns, because the module qualifier it derives for a method's export is a
     property of the file that declared the struct — see its own note there.
     """
-    try:
-        with open(source_path) as f:
-            source = f.read()
-    except OSError as e:
-        raise FormalBuildError(f"cannot read {source_path}: {e}")
+    if not os.path.isfile(source_path):
+        raise FormalBuildError(f"cannot read {source_path}")
+    from formal.imports import module_source_text     # lazy — cycle
+    source = module_source_text(source_path)
     if stmts is None:
         try:
             stmts = parse_module(source, filename=source_path)
@@ -24268,15 +24267,21 @@ def _export_entries(source_paths: list, prefixes: dict = None) -> dict:
     import reflect          # lazy — see _abi_symbol
     from formal import monomorph as MM            # lazy — cycle
     from formal import overloads
-    from formal.imports import module_statements
+    from formal import module_variables as MV
+    from formal.imports import module_source_text, module_statements
     exported: dict = {}
     for src_path in source_paths:
         prefix = (prefixes or {}).get(src_path) or _module_prefix(src_path)
-        with open(src_path) as f:
-            text = f.read()
-        for entry in reflect.collect_exports_src(
-                text, prefix,
-                requested=MM.is_published_instantiation(src_path)):
+        text = module_source_text(src_path)
+        requested = MM.is_published_instantiation(src_path)
+        entries = reflect.collect_exports_src(text, prefix,
+                                              requested=requested)
+        if not requested and (M.MODULE_VARIABLE_GET in text
+                              or M.MODULE_TOLD in text):
+            # Private by name, and there for an importer's copies to call.
+            entries += [e for e in reflect.collect_exports_src(
+                text, prefix, requested=True) if MV.is_added(e["name"])]
+        for entry in entries:
             symbol = _abi_symbol(entry)
             if symbol:
                 exported.setdefault(entry["name"], (prefix, entry, symbol))
@@ -25758,7 +25763,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # and not a fourth parse. `setdefault` because two files of one library
     # binding the same local name is the collision the module-global check above
     # refuses for constants, and the alias case is the same fact at the callee.
-    from formal.imports import module_statements as _module_statements
+    from formal.imports import (module_source_text,
+                                module_statements as _module_statements)
     from formal.overloads import canonicalize_library
     # Before the overloads are named apart: `is_amd_gpu` has two, and a renamed
     # call is no longer the predicate's name.
@@ -25776,9 +25782,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     if left_out:
         for source_path in source_paths:
             if statements.get(source_path) is None:
-                with open(source_path) as f:
-                    statements[source_path] = parse_module(
-                        f.read(), filename=source_path)
+                statements[source_path] = parse_module(
+                    module_source_text(source_path), filename=source_path)
         UC.mark({p: statements[p] for p in source_paths}, left_out)
     library_aliases: dict = {}
     for source_path in source_paths:

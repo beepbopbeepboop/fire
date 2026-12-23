@@ -18,6 +18,7 @@ import math
 import fire_compiler as F
 
 from formal import model as M
+from formal import module_variables as MV
 from formal import number_words as NW
 from formal.true_division import (
     DOUBLE, FLOAT, NONE, RAW, STR, TAGGED, _ARITH, _BOX_TAKERS, _COMPARE,
@@ -1566,6 +1567,10 @@ class Rewrite:
         def one(arg, name):
             new, held = self.expr(arg, scope)
             inside = u.holds_floats(held)
+            if MV.is_accessor(getattr(fn, "name", None)) and not inside:
+                kept = rep(abi.result(fn)[0])      # the variable's own word
+                if kept != RAW:
+                    return self.to(new, held, kept)
             if rep(held) == RAW and not inside:
                 return new
             if stated.get(name) == "Float64":

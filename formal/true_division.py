@@ -45,6 +45,7 @@ import copy
 import fire_compiler as F
 
 from formal import model as M
+from formal import module_variables as MV
 from formal import number_words as NW
 
 #: The callees this rewrite introduces: names of the image, never a capture.
@@ -415,8 +416,8 @@ class _Unit:
         method = self.scopes[fid].owner is not None and isinstance(
             fn, F.FunctionDef)
         for i, (name, ann) in enumerate(self._params(fn)):
-            if method and i == 0:
-                continue
+            if method and i == 0 or MV.is_accessor(getattr(fn, "name", None)):
+                continue                       # `_define` says what a setter is given
             known = self._annotation(ann)
             if known & (_I | _N) or not known:
                 known |= _T                 # nothing holds a caller to `: int`
@@ -622,6 +623,10 @@ class _Unit:
                 body = body.value
             self._join((fid, "return"), self.eval(body, scope))
             return
+        if scope.parent is self.module and fn.name.startswith(MV.SET):
+            # The word that variable holds, whoever hands it over.
+            self._join((fid, fn.params[0][0]), self.vars.get(
+                ("module", fn.name[len(MV.SET):]), _EMPTY))
         for name, value in (fn.param_defaults or {}).items():
             if _is_node(value):
                 self._join((fid, name.lstrip("*")),
@@ -1877,7 +1882,8 @@ def _bring_in(unit, tried) -> bool:
                 for a in unit.of(n)) else None
             fn = st or unit.callee(n, scope)
             path = getattr(fn, "_home_path", None)
-            if path is None or st is None and _abi_of(fn).is_method(fn):
+            if path is None or st is None and (
+                    MV.is_accessor(fn.name) or _abi_of(fn).is_method(fn)):
                 continue
             wanted.append((n, fn, path, st is not None))
     changed, placed = False, set()

@@ -3093,6 +3093,12 @@ def word_annotation_is_float(ann, float_names=None) -> bool:
 FLOAT_WORD_CALL = "_fire_float_word"
 
 
+#: The functions `formal/module_variables.py` gives a library for each module
+#: variable an importer's copy of a function reads and sets.
+MODULE_VARIABLE_GET, MODULE_VARIABLE_SET = "_fire_get_", "_fire_set_"
+MODULE_TOLD = "_fire_told_"
+
+
 def takes_a_word(callee: str) -> bool:
     """Whether `callee` is a helper that reads its argument's word, whatever its
     kind: `formal/number_words.py`."""

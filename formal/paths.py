@@ -31,7 +31,10 @@ import re
 import fire_compiler as F
 
 from formal import model as M
+from formal import module_variables as MV
 from formal import operators as OPS
+from formal import told_tests as TT
+from formal import truth_only as TRUTH
 
 #: The names written here. None of them is a name a program would spell.
 _KIND, _RESULT = "_fire_kind_", "_fire_kind_of_result"
@@ -147,7 +150,7 @@ class _Look:
     def copies(self) -> bool:
         """Point each call that gives a struct at the copy made for it."""
         unit, made, copied = self.unit, self.carried.copies, set()
-        new = []
+        new, told = [], False
         for scope in self.scopes:
             for node in scope.own_nodes():
                 if not isinstance(node, F.CallExpr):
@@ -166,14 +169,27 @@ class _Look:
                 if own and all(self.settled(fn, index, held)
                                for _fn, index, _name, _arg, held in given):
                     continue
+                if not own and self.carried.names_variables(fn, node) \
+                        and self.tell(node, given):
+                    told = True          # and what is left, the next round
+                    continue
+                if not own and self.carried.names_variables(fn, node) and (
+                        self.carried.answer(node, fn, given, scope)
+                        or self.give_fields(node, fn, given)):
+                    told = True
+                    continue
                 key = id(fn), tuple((index, held.none, *(
                     st.name for st in held.structs))
                     for _fn, index, _name, _arg, held in given)
                 if key not in made:
                     # The function is kept with it, so that its id stays its.
-                    made[key] = fn, self.copied(fn, own, node, given)
+                    made[key] = fn, self.copied(fn, own, node, given,
+                                                scope)
                     if made[key][1] is not None:
                         new.append(made[key][1])
+                if made[key][1] is None and not own and self.tell(node, given):
+                    told = True
+                    continue
                 if made[key][1] is not None:
                     copied.add(id(fn))
                     for _fn, _index, _name, arg, held in given:
@@ -182,7 +198,47 @@ class _Look:
         self.add(new)
         if copied and not unit.library:
             self.drop_uncalled(copied)
-        return bool(copied)
+        return told or bool(copied)
+
+    def tell(self, call, given) -> bool:
+        """Give an imported function `1 if x else 0` for each struct `x` it
+        asks nothing but the truth of."""
+        done = False
+        for fn, index, _name, arg, held in given:
+            if not self.carried.may_be_told(fn, index, call, held, self.unit):
+                continue
+            truth = F.TernaryExpr(arg, _number(1), _number(0))
+            for i, a in enumerate(call.args):
+                if a is arg:
+                    call.args[i], done = truth, True
+            for i, (key, a) in enumerate(call.kwargs or ()):
+                if a is arg:
+                    call.kwargs[i], done = (key, truth), True
+        return done
+
+    def give_fields(self, call, fn, given) -> bool:
+        """Give an imported function a field of each struct, where that is what
+        the struct's methods make of all it does with one."""
+        library = self.carried.home(*self.carried.called(call))[2]
+        fields = [TRUTH.field_asked(fn, name, held, self.unit.structs)
+                  if TRUTH.stays(held.structs, self.unit.structs, self.stmts,
+                                 library, compared=True)
+                  else None for _fn, _index, name, _arg, held in given]
+        if None in fields or any(held.structs[0].name not in Carried.bindings(
+                self.stmts) for *_ignored, held in given):
+            return False
+        for (_fn, _index, _name, arg, held), field in zip(given, fields):
+            # A field is read through a name that declares its struct.
+            key = held.structs[0].name, field
+            if key not in self.carried.readers:
+                self.carried.readers[key] = reader = self.fresh(field)
+                self.add([F.FunctionDef(reader, [("held", key[0])], None, [
+                    F.ReturnStmt(F.MemberExpr(F.IdentExpr("held"), field))])])
+            read = F.CallExpr(F.IdentExpr(self.carried.readers[key]), [arg])
+            call.args[:] = [read if a is arg else a for a in call.args]
+            call.kwargs = [(k, read if a is arg else a)
+                           for k, a in call.kwargs or ()]
+        return True
 
     def settled(self, fn, index, held) -> bool:
         """Whether every call of `fn` gives it this type already."""
@@ -190,12 +246,13 @@ class _Look:
         return isinstance(same, OPS.Obj) and same.none == held.none \
             and {s.name for s in same.structs} == {s.name for s in held.structs}
 
-    def copied(self, fn, own, call, given):
+    def copied(self, fn, own, call, given, scope):
         if getattr(fn, "decorators", None) or any(
                 key[1] == id(fn) for key in self.known if key != "module"):
             return None
         out = M.copy_nodes([fn])[0]
-        if not own and not self.carried.bring(out, fn, call):
+        if not own and not self.carried.asks(out, fn, call, given, scope) \
+                and not self.carried.bring(out, fn, call):
             return None
         out.name = self.fresh(fn.name + "_for_" + "_".join(
             st.name for *_ignored, held in given for st in held.structs))
@@ -945,6 +1002,7 @@ class Carried:
     def __init__(self, stmts, source_path):
         self.stmts, self.source_path = stmts, source_path
         self.added: list = []            # the imports this put into `stmts`
+        self.readers: dict = {}          # (struct, field) -> its function
         self.copies: dict = {}           # what was copied, and for what
         self.answers: list = []          # functions whose results are followed
         self._homes: dict = {}
@@ -1046,6 +1104,143 @@ class Carried:
 
     # ── the names of a copied body ──
 
+    def names_variables(self, fn, call) -> bool:
+        """Whether the body of the imported `fn` names what a copy of it here
+        has no way to hold itself."""
+        found = self.called(call)
+        found = found and self.home(*found)
+        if not found:
+            return False
+        theirs, inside = self.bindings(found[2]), _bound_inside(fn)
+        return any(name in theirs and not is_carried(
+            found[2], theirs[name], name)
+            for name in [*_named_by(fn), *MV.globals_of(fn)]
+            if name not in inside) or _writes_out(fn, set(theirs) - inside)
+
+    def may_be_told(self, fn, index, call, held, unit) -> bool:
+        """Whether the imported `fn` can be given the truth of the struct that
+        `call` gives its parameter `index`, because that is all it asks of it.
+        Its library's own body then runs, with the variables it names."""
+        found = self.called(call)
+        found = found and self.home(*found)
+        shape = M.function_param_shape(fn)
+        if not found or not any(s is fn for s in found[2]) \
+                or fn.is_generator or fn.decorators:
+            return False
+        name, ann = shape.fixed[index]
+        said = unit.declared(ann) if ann is not None else None
+        if ann is not None and (not isinstance(said, OPS.Obj) or M.truth_method(
+                said.structs[0], unit.structs) is not None):
+            return False                 # its library asks the method
+        return TRUTH.is_all_that_is_asked(fn, name, found[2]) \
+            and TRUTH.stays(held.structs, unit.structs, self.stmts, found[2])
+
+    def told(self, fn, call, given, scope):
+        """`(alias, module, path, stmts, params, tests)` for the form of `fn`
+        that is told the answers to its tests (`formal/told_tests.py`), when its
+        library has one and it can take each struct in `given`."""
+        from formal.imports import module_source_text
+        unit = scope.unit
+        found = self.called(call)
+        found = found and self.home(*found)
+        if not found or not any(s is fn for s in found[2]):
+            return None
+        module, path, stmts, name = found
+        told = TT.TOLD + name
+        form = next((s for s in stmts if isinstance(s, F.FunctionDef)
+                     and s.name == told), None)
+        if form is None:
+            return None
+        params, tested, tests = TT.tests_of(module_source_text(path), name)
+        if any(n not in tested or not TRUTH.stays(
+                held.structs, unit.structs, self.stmts, stmts, compared=True)
+                or n not in params       # and what is left asks a field of it
+                and TRUTH.field_asked(form, n, held, unit.structs) is None
+                for _fn, _index, n, _arg, held in given):
+            return None
+        # `x and x < 3` with None: the comparison is found all the same.
+        lacks = {n for _fn, _index, n, _arg, held in given if held.none}
+        words = {n for _fn, _index, n, _arg, held in given} | {
+            n for i, (n, _ann) in enumerate(M.function_param_shape(fn).fixed)
+            if scope.of(OPS._argument(call, i, fn)) is OPS.WORD}
+        found = []
+        for test in map(_expression, tests):
+            names = _names_in([test])
+            if isinstance(test, (F.BinaryOp, F.CompareChain)) \
+                    and not _is_identity(test):
+                if not names <= words:
+                    return None
+                for n in sorted(names & lacks):
+                    test = F.BinaryOp("and", F.BinaryOp(
+                        "is not", F.IdentExpr(n), F.NoneLiteral()), test)
+            found.append(test)
+        tests = found
+        return _alias(module, told), module, path, stmts, params, tests
+
+    def bring_told(self, found):
+        alias, module, *_rest = found
+        if alias not in self.bindings(self.stmts):
+            self.place([_from_import(
+                module, alias[len(_alias(module, "")):], alias)])
+
+    def answer(self, call, fn, given, scope) -> bool:
+        """Make `call` give the answers itself, where each argument may be
+        evaluated where they are."""
+        found = self.told(fn, call, given, scope)
+        fixed = M.function_param_shape(fn).fixed
+        named = {key for key, _v in call.kwargs or ()}
+        if not found or len(call.args) > len(fixed) \
+                or any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+                       for a in call.args) \
+                or not named <= {n for n, _ann in fixed}:
+            return False
+        alias, _module, _path, _stmts, params, tests = found
+        uses = {}
+        for n in params:
+            uses[n] = sum(isinstance(i, F.IdentExpr) and i.name == n
+                          for i in M.iter_nodes(tests))
+        given = {n: OPS._argument(call, i, fn)
+                 for i, (n, _ann) in enumerate(fixed)}
+        # The answers are found first, so at most one argument does anything,
+        # and it is the one an answer is made of.
+        busy = [n for n, a in given.items() if not OPS._simple(a)]
+        tested = _names_in(tests)
+        if any(given[n] is None for n in tested) or len(busy) > 1 \
+                or any(n not in params or uses[n] != 1 for n in busy):
+            return False
+        self.bring_told(found)
+        rest = [(i, n) for i, (n, _ann) in enumerate(fixed) if n not in params]
+        call.func = F.IdentExpr(alias)
+        call.kwargs = [(k, v) for k, v in call.kwargs or () if k not in params]
+        call.args = [F.TernaryExpr(_with(t, {n: given[n] for n in tested}),
+                                   _number(1), _number(0)) for t in tests] \
+            + [call.args[i] for i, _n in rest if i < len(call.args)]
+        return True
+
+    def asks(self, out, fn, call, given, scope) -> bool:
+        """Make `out`, a copy of `fn`, find the answers and give them."""
+        found = self.told(fn, call, given, scope)
+        if not found:
+            return False
+        alias, module, path, stmts, params, tests = found
+        said = M.copy_nodes([fn])[0]
+        said.body = [F.PassStmt()]       # what the signature alone names
+        if not self.bring_names(module, path, stmts, said):
+            return False
+        # A frame's fields are read through a name that declares its struct.
+        declared = {n: held.structs[0].name for _f, _i, n, _arg, held in given
+                    if len(held.structs) == 1 and not held.none}
+        out.params = [(n, declared.get(n, ann)) for n, ann in said.params]
+        out.param_defaults = said.param_defaults
+        out.return_type = said.return_type
+        self.bring_told(found)
+        out.body = [F.ReturnStmt(F.CallExpr(F.IdentExpr(alias), [
+            *(F.TernaryExpr(t, _number(1), _number(0))
+              for t in tests),
+            *(F.IdentExpr(n) for n, _ann in
+              M.function_param_shape(fn).fixed if n not in params)]))]
+        return True
+
     def bring(self, out, fn, call) -> bool:
         """Import what `out`, a copy of `fn`, names in its own module; False
         when some of it cannot be, and then nothing is changed."""
@@ -1067,8 +1262,8 @@ class Carried:
         mine = self.bindings(self.stmts)
         theirs = self.bindings(stmts)
         inside = _bound_inside(out)
-        wanted, swaps = [], {}
-        for name in _named_by(out):
+        wanted, swaps, variables = [], {}, []
+        for name in dict.fromkeys([*_named_by(out), *MV.globals_of(out)]):
             if name in inside:
                 continue
             if name not in theirs:
@@ -1102,21 +1297,20 @@ class Carried:
                 if not spelled:
                     return False
                 origin = spelled, how[1]
-            elif isinstance(how, F.AssignStmt):
+            elif isinstance(how, F.AssignStmt) and is_carried(
+                    stmts, how, name):
                 if not _is_display(how.value):
                     swaps[name] = how.value
-                elif _only_read(stmts, name) and not any(
-                        map(_is_display, how.value.elements)):
+                else:
                     alias = _alias(module, name)
                     swaps[name] = F.IdentExpr(alias)
                     if alias not in mine:
                         wanted.append(F.AssignStmt(
                             F.IdentExpr(alias), copy.deepcopy(how.value)))
-                else:
-                    return False         # a list that module changes
                 continue
             else:
-                return False             # a variable of that module
+                variables.append(name)
+                continue
             real = self.home(*origin)
             if name in mine:
                 same = isinstance(mine[name], tuple) \
@@ -1134,7 +1328,27 @@ class Carried:
                 continue
             wanted.append(_from_import(origin[0], origin[1],
                                        None if origin[1] == name else name))
+        if _writes_out(out, set(theirs) - inside):
+            return False
+        if variables:
+            put, get = ({name: _alias(module, prefix + name)
+                         for name in variables if prefix + name in theirs}
+                        for prefix in (M.MODULE_VARIABLE_SET,
+                                       M.MODULE_VARIABLE_GET))
+            try:
+                MV.replace(out, variables, get, put)
+            except MV.CannotReach:
+                return False
+            wanted += [_from_import(module, prefix + name, bound[name])
+                       for prefix, bound in ((M.MODULE_VARIABLE_SET, put),
+                                             (M.MODULE_VARIABLE_GET, get))
+                       for name in bound if bound[name] not in mine]
         _swap(out, swaps)
+        self.place(wanted)
+        return True
+
+    def place(self, wanted):
+        """Put imports and the constants beside them into this file."""
         at = 0
         while at < len(self.stmts) and isinstance(
                 self.stmts[at], (F.ImportStmt, F.FromImportStmt)) \
@@ -1147,7 +1361,6 @@ class Carried:
                 F.ImportStmt, F.FromImportStmt)):
             at += 1
         self.stmts[at:at] = [s for s in wanted if isinstance(s, F.AssignStmt)]
-        return True
 
     @staticmethod
     def bindings(stmts) -> dict:
@@ -1155,8 +1368,7 @@ class Carried:
         assignment of a constant, or None for a variable."""
         from formal.imports import _from_import_bindings
         out: dict = {}
-        written = {n for node in M.iter_nodes(stmts)
-                   if isinstance(node, F.GlobalStmt) for n in node.names}
+        written = set(MV.globals_of(stmts))
         for s in stmts:
             if isinstance(s, (F.FunctionDef, F.StructDef)):
                 out[s.name] = s if s.name not in out else None
@@ -1187,7 +1399,53 @@ class Carried:
                     and any(s is node for s in stmts) \
                     and name not in written and name not in out
                 out[name] = node if constant else None
+        for name in written:
+            out.setdefault(name)         # bound by a function alone
         return out
+
+
+def _writes_out(fn, names) -> bool:
+    """Whether an f-string in `fn`, which is text until it is lowered, names
+    one of `names`."""
+    return any(isinstance(node, F.StringLiteral) and node.is_interpolated
+               and names & set(re.findall(r"[A-Za-z_]\w*", node.value))
+               for node in M.iter_nodes([fn]))
+
+
+def is_carried(stmts, how, name) -> bool:
+    """Whether a copy in another file has what `how` binds `name` to by an
+    import or by writing it out. The rest is a variable."""
+    if not isinstance(how, F.AssignStmt):
+        return how is not None
+    if _makes_one(how.value):
+        return False
+    return not _is_display(how.value) or _only_read(stmts, name) \
+        and not any(map(_is_display, how.value.elements))
+
+
+def _expression(text):
+    """The expression `text`."""
+    return F.Parser(F.py_tokenize(f"held = ({text})\n")).parse_module()[
+        0].value
+
+
+def _names_in(nodes) -> set:
+    return {i.name for i in M.iter_nodes(nodes)
+            if isinstance(i, F.IdentExpr)} - {"None", "True", "False"}
+
+
+def _is_identity(node) -> bool:
+    """`x is None`, `x == 0`: an answer for any `x`."""
+    return isinstance(node, F.BinaryOp) and node.op in ("is", "is not", "==",
+                                                        "!=")
+
+
+def _with(node, given):
+    """`node` with each name in `given` written as what it stands for."""
+    if isinstance(node, F.IdentExpr):
+        return copy.deepcopy(given.get(node.name, node))
+    _swap(node, given)
+    return node
 
 
 def _alias(module, name) -> str:
@@ -1196,6 +1454,12 @@ def _alias(module, name) -> str:
 
 def _is_display(node) -> bool:
     return isinstance(node, (*OPS._LISTS, *OPS._TUPLES))
+
+
+def _makes_one(node) -> bool:
+    """`[0] * 8`: an object, where each evaluation is another."""
+    return isinstance(node, F.BinaryOp) and any(
+        map(_is_display, M.iter_nodes([node])))
 
 
 def _is_constant(node) -> bool:

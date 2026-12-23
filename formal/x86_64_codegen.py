@@ -14531,7 +14531,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         return statements (`def mk(): … return d`).
         """
         fn = self._functions.get(name)
-        if fn is None or name in stack or len(stack) >= 3:
+        if fn is None:
+            return M.imported_callee_is_dict(M.callee_declaration(
+                {}, self._dylib_by_name, self._dylib_by_module,
+                self._dylib_forwarded, self._import_aliases,
+                self._extern_decls, name), DICT_TYPE_NAMES)
+        if name in stack or len(stack) >= 3:
             return None
         if M.declared_type_is_dict(getattr(fn, "return_type", None),
                                    DICT_TYPE_NAMES):
