@@ -2132,13 +2132,31 @@ def _weak_unavailable_stub_name(part: str):
     function must name the same symbol; a part where they differ (an imported
     stub spelled through a mangled `safe` name) is not claimed, so it is kept.
     """
-    if 'unavailable in compiled mode' not in part or '__attribute__((weak))' not in part:
+    # A part is droppable only when the stub is ALL of it. A part can be a whole
+    # imported module's C, which holds such a stub among its own definitions;
+    # claiming it dropped the module (the self-build emitted 5 files of 101).
+    # Plain string work, no regex: this has to answer the same compiled.
+    code: str = ''
+    count: int = 0
+    for line in part.split('\n'):
+        stripped: str = line.strip()
+        if len(stripped) > 0 and not stripped.startswith('#'):
+            code = stripped
+            count += 1
+    if count != 1 or '__attribute__((weak))' not in code:
         return None
-    _msg = re.search(r'\(char \*\)"([A-Za-z_]\w*): unavailable in compiled mode', part)
-    _def = re.search(r'__attribute__\(\(weak\)\)[^(]*?\b([A-Za-z_]\w*) ?\(', part)
-    if _msg is None or _def is None or _msg.group(1) != _def.group(1):
+    halves: list[str] = code.split('(char *)"')
+    if len(halves) != 2 or ': unavailable in compiled mode' not in halves[1]:
         return None
-    return _msg.group(1)
+    message: str = halves[1].split(': unavailable in compiled mode')[0]
+    head: str = code.split('{')[0].replace('__attribute__((weak))', ' ')
+    words: list[str] = head.split('(')[0].split()
+    if len(words) == 0:
+        return None
+    defined: str = words[len(words) - 1].lstrip('*')
+    if defined != message:
+        return None
+    return message
 
 
 def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:

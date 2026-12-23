@@ -6811,6 +6811,12 @@ test('gir-static-star-spread-is-positional',
      desc='`f(*[1, 2])` is `f(1, 2)` for free, method, constructor and imported callees, '
           'including CPython TypeError on a wrong constructor arity')
 BUCKETS['check'].append('gir-static-star-spread-is-positional')
+test('weak-stub-drop', [PY, 'test_weak_stub_drop.py'], mem='tiny',
+     desc='dropping unused weak stubs never drops a module part that merely holds one')
+BUCKETS['check'].append('weak-stub-drop')
+test('annotated-self-field', [PY, 'test_annotated_self_field.py'], mem='small',
+     desc='`self.x: dict = other.attr` keeps the annotated container type')
+BUCKETS['check'].append('annotated-self-field')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it
