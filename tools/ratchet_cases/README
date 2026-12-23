@@ -1,2 +1,2 @@
 One small program per self-host defect; `make ratchet` compares each compiled with CPython.
-KNOWN_FAILING lists the open ones.
+KNOWN_FAILING lists the open ones. A leading underscore marks a helper module.
