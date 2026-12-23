@@ -132,6 +132,9 @@ class _Reasons:
         return any(_several(_kinds(self.unit, types))
                    for held in (self.unit.vars, self.unit.types)
                    for types in dict.values(held)) \
+            or any(_kinds(self.unit, types) >= _NUMBERS
+                   for key, types in dict.items(self.unit.vars)
+                   if key[0] == "attr") \
             or any(not _kinds(self.unit, self.boxes[k]) <= {TD.INT}
                    for k in self.unit.grown) \
             or any(self.is_written(e) for e in self.unit.written) \

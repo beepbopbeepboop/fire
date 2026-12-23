@@ -682,6 +682,15 @@ print(a.v)
 a.v = "text"
 print(a.v + "!")
 """),
+    ("attribute_number", """\
+class A:
+    def __init__(self):
+        self.v = 2.5
+a = A()
+print(a.v + a.v)
+a.v = 7
+print(a.v + a.v)
+"""),
     ("captured", """\
 def o():
     x = (1, 2)
