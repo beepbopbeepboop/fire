@@ -1443,6 +1443,38 @@ def test_a_module_level_extremum_store_is_a_select_not_a_refusal(tmpdir,
         expect_stdout="v: 93\n", expect_exit=0)
 
 
+def test_a_name_copied_after_a_loop_has_the_value_of_then(tmpdir, verbose):
+    """`a = n` after a loop, a branch, a `try` or an unpacking that rebinds
+    `n` was folded to the first value of `n`."""
+    return case_agrees_with_cpython(
+         "copied_after_rebinding",
+         "n = 0\n"
+         "while n < 3:\n"
+         "    n += 1\n"
+         "a = n\n"
+         "if a:\n"
+         "    print('loop', a)\n"
+         "s = 'x'\n"
+         "if a > 1:\n"
+         "    s = 'long'\n"
+         "t = s\n"
+         "print('branch', t, len(t))\n"
+         "k = 0\n"
+         "try:\n"
+         "    k = 7\n"
+         "finally:\n"
+         "    print('finally')\n"
+         "b = k * 2\n"
+         "k, m = 4, 5\n"
+         "c = k\n"
+         "print(b, c, m)\n"
+         "def f():\n"
+         "    return a + b\n"
+         "print(f())\n", tmpdir, verbose,
+         expect_stdout="loop 3\nbranch long 4\nfinally\n14 4 5\n17\n",
+         expect_exit=0)
+
+
 # ── driver ─────────────────────────────────────────────────────────────────
 
 def main():
@@ -1483,6 +1515,7 @@ def main():
         test_a_module_body_can_still_be_refused_by_the_ordinary_codegen,
         test_a_name_collision_with_the_body_function_is_refused,
         test_a_folded_constant_the_body_rebinds_keeps_its_store,
+        test_a_name_copied_after_a_loop_has_the_value_of_then,
         test_a_module_level_conditional_store_carries_its_value,
         test_a_module_level_extremum_store_is_a_select_not_a_refusal,
     ]

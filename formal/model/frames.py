@@ -3127,6 +3127,12 @@ def collect_module_symbols(stmts: list, source_path: str = None) -> dict:
             continue
         name = _module_binding_name(stmt)
         if name is None:
+            # A loop, a branch, an unpacking: whatever it binds has another
+            # value from here on (`n = 0`, a `while` that counts `n` up, then
+            # `a = n` folded `a` to 0).
+            from mojo.middle.boundnames import bound_name_set
+            for bound in bound_name_set([stmt]):
+                known.pop(bound, None)
             continue
         value = getattr(stmt, "value", None)
         if value is None and isinstance(stmt, F.VarDecl):
