@@ -23,14 +23,14 @@
   },
   "wide_expr": {
     "error": null,
-    "lean_version": "Lean (version 4.32.2, x86_64-unknown-linux-gnu, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+    "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 3379,
-    "ran_at": "2026-12-22T03:50:27+00:00",
+    "peak_rss_mb": 3072,
+    "ran_at": "2026-12-23T05:13:07+00:00",
     "returncode": 0,
     "stem": "wide_expr",
-    "text_sha256": "a834be5dedd6ad29a92d200c7bba457c32c7a335ea0b76e2e642e4c77584c1b6",
-    "wall_s": 49.1
+    "text_sha256": "3015a50130be8a584ab2bcef2945848e82c13d6e1837df46b4f935107dceb0f9",
+    "wall_s": 52.72
   },
   "wide_recv": {
     "error": null,
