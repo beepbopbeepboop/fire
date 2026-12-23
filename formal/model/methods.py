@@ -165,7 +165,7 @@ def string_method_unlowered_arg_refusal(dotted: str, method: str,
             f"{', '.join('`%s`' % n for n in named)}. What is missing here is "
             f"{' and '.join(halves)}. "
             + ("`.%s(%s)` with the needle alone is the whole of what this path "
-               "answers for `%s`" % (method, names[0], method)))
+               "answers for `%s`" % (method, names[0] if names else "", method)))
 
 
 def string_method_count_empty_needle(dotted: str, recv):

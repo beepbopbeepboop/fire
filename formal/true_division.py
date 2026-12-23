@@ -529,7 +529,9 @@ class _Unit:
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 self._whole(a[1])
-                out |= box.key or box.elem
+                # A dict whose keys are not known yet has nothing to say: its
+                # values are not what is walked, and a kind only ever gains.
+                out |= box.key if a[1][1] == "dict" else box.key or box.elem
             elif isinstance(a, tuple) and a[0] == "par":
                 out |= _T | {a}
             elif a != NONE:
@@ -682,7 +684,9 @@ class _Unit:
                     self._join((fid, "v"), self.boxes[a[1]].elem)
                     self._join((fid, "k"), self.boxes[a[1]].key)
         for name, value in (fn.param_defaults or {}).items():
-            if _is_node(value):
+            if _is_node(value) and not (
+                    self.python and fid in self.opened
+                    and is_number_literal(value)):  # `spell_defaults`
                 self._join((fid, name.lstrip("*")),
                            self.eval(value, scope.parent))
         params = self._params(fn)
@@ -2064,6 +2068,53 @@ def _leaves(unit, name) -> bool:
     return False
 
 
+def is_number_literal(node) -> bool:
+    if isinstance(node, F.UnaryOp) and node.op == "-":
+        node = node.operand
+    return isinstance(node, (F.IntLiteral, F.FloatLiteral))
+
+
+def spell_defaults(whole) -> None:
+    """`f(3)` of a library's `def f(x, r=0.5)` is `f(3, r=0.5)`.
+
+    What a caller outside passes says by its word which number it is. So does a
+    default that is passed like one; the word the callee would be given for it
+    otherwise is an int's or a float's, and says nothing."""
+    if not whole.python or not whole.library and not whole.foreign() \
+            and not whole.foreign_structs:
+        return
+    unit, changed = whole.unit(), False
+    held = [(s, _scope_body(s)) for s in unit.scopes.values()]
+    for scope, body in [*held, (unit.module, unit.stmts)]:
+        for call in list(unit._own(body)):
+            if not isinstance(call, F.CallExpr) \
+                    or any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+                           for a in call.args):
+                continue
+            called = {fid: bound for fid, bound
+                      in unit.sites.get(id(call), {}).items()
+                      if fid in unit.opened}
+            fn = unit.callee(call, scope)
+            bound = fn is not None and (fn.name == "__init__"
+                                        or _abi_of(fn).is_method(fn))
+            if fn is None and len(called) == 1:
+                (fid, bound), = called.items()
+                fn = unit.defs[fid]
+            if not isinstance(fn, F.FunctionDef) or not fn.param_defaults:
+                continue
+            names = [name for name, _ann in M.function_param_shape(fn).fixed]
+            if bound and not any(
+                    "staticmethod" in str(d) for d in fn.decorators):
+                names = names[1:]
+            given = {*names[:len(call.args)], *(k for k, _v in call.kwargs)}
+            for name, value in fn.param_defaults.items():
+                if name not in given and is_number_literal(value):
+                    call.kwargs.append((name, copy.deepcopy(value)))
+                    changed = True
+    if changed:
+        whole.again()
+
+
 def _open_doors(unit) -> bool:
     """A library's functions are called from outside with bare words. A
     parameter that also holds a float in here gets a name of its own."""
@@ -2190,6 +2241,7 @@ class Whole:
         self.library, self.imported = library, imported or {}
         self.python = str(source_path or "").endswith(".py")
         self._module_functions = module_functions or {}
+        self.foreign_structs = foreign_structs
         self._found = None
         self._make = lambda: _Unit(
             stmts, library, imported, modules, module_functions,

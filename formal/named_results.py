@@ -242,8 +242,46 @@ def _lower_optional_address_aliases(fn) -> None:
     _rewrite(fn.body, answer)
 
 
+_LITERALS = (F.IntLiteral, F.FloatLiteral, F.StringLiteral, F.BoolLiteral,
+             F.NoneLiteral)
+_PLAIN = (F.AssignStmt, F.AugAssignStmt, F.MultiAssignStmt, F.VarDecl)
+
+
+def _state_defaults(stmts: list) -> None:
+    """`def f(x, k=STEP)`, with `STEP` the literal it is given above.
+
+    A caller fills a default in, and the caller may be another module, where
+    `STEP` is no name of its own."""
+    asked = [(at, fn, name, value.name) for at, fn in enumerate(stmts)
+             if isinstance(fn, F.FunctionDef)
+             for name, value in (fn.param_defaults or {}).items()
+             if isinstance(value, F.IdentExpr)]
+    if not asked:
+        return
+    rebound = {name for node in M.iter_nodes(stmts)
+               if isinstance(node, F.GlobalStmt) for name in node.names}
+    for at, fn, param, name in asked:
+        given = [(i, s) for i, s in enumerate(stmts)
+                 if isinstance(s, _PLAIN) and name in M.stmt_bound_names([s])]
+        if len(given) != 1 or name in rebound or given[0][0] > at:
+            continue
+        value = getattr(given[0][1], "value", None)
+        number = value.operand if isinstance(value, F.UnaryOp) \
+            and value.op == "-" else value
+        if not isinstance(given[0][1], F.AssignStmt) \
+                or not isinstance(given[0][1].target, F.IdentExpr) \
+                or not isinstance(number, _LITERALS) \
+                or any(getattr(s, "name", None) == name
+                       or not isinstance(s, (*_PLAIN, F.FunctionDef,
+                                             F.StructDef, F.ExprStmt))
+                       and repr(name) in repr(s) for s in stmts):
+            continue
+        fn.param_defaults[param] = copy.deepcopy(value)
+
+
 def lower_named_results(stmts: list) -> list:
     """`stmts`, with every named result an ordinary return. In place."""
+    _state_defaults(stmts)
     for node in list(M.iter_nodes(stmts)):
         if isinstance(node, F.FunctionDef):
             _lower_named_result(node)

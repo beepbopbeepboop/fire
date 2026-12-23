@@ -20532,6 +20532,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     whole = TD.Whole(stmts, source_path, as_dylib, extra_functions,
                      _import_module_bindings(stmts), extra_module_functions,
                      extra_structs)
+    TD.spell_defaults(whole)
     for _ in range(8):               # each may give the other something to do
         spelled = SO.write(stmts, whole)
         if spelled:

@@ -8,6 +8,7 @@ an f-string from its pieces, and a character that goes where a string is wanted
 """
 
 import copy
+import re
 
 import fire_compiler as F
 
@@ -15,6 +16,7 @@ from formal import model as M
 
 _INT, _DIGIT, _CHAR = "_fire_say_int", "_fire_say_digit", "_fire_say_char"
 _TIMES, _ORDER = "_fire_say_times", "_fire_say_order"
+_CHR = "_fire_say_chr"
 
 _SOURCES = {
     _INT: f'''\
@@ -34,6 +36,23 @@ def {_INT}(n: Int) -> String:
 def {_DIGIT}(d: Int) -> String:
 ''' + "".join(f'    if d == {d}:\n        return "{d}"\n' for d in range(9))
     + '    return "9"\n',
+    _CHR: f'''\
+def {_CHR}(c: Int) -> String:
+    if c < 1 or c > 127:
+        characters_of_one_byte = [0]
+        return _fire_say_letter(characters_of_one_byte[1 + c * c])
+    return _fire_say_letter(c)
+
+def _fire_say_letter(c: Int) -> String:
+    var cell: UnsafePointer[Int64] = malloc(8)
+    if cell == 0:
+        external_call["abort", Int]()
+    cell[0] = c
+    return _fire_say_bytes(cell)
+
+def _fire_say_bytes(w: String) -> String:
+    return w
+''',
     _TIMES: f'''\
 def {_TIMES}(s: String, n: Int) -> String:
     text: String = ""
@@ -189,6 +208,13 @@ class Texts:
                 self.text(n.func.obj)
             self.text(*n.args, *[v for _k, v in n.kwargs])
             return
+        if name == "chr" and len(n.args) == 1 and "chr" not in self.own \
+                and not isinstance(n.args[0], F.IntLiteral) \
+                and self.of(n.args[0]) == TD._I and not self.wide:
+            n.func = F.IdentExpr(_CHR, line=n.line, col=n.col)
+            self.used.add(_CHR)
+            self.done.add(id(n))
+            return
         if name in _OF_A_BYTE or str(name).startswith("_fire_"):
             return
         fns = [a[1] for a in self.of(n.func)
@@ -212,6 +238,9 @@ class Texts:
         """`s * 3`, and `s < t` by their bytes, which is the order of the
         characters in UTF-8 too."""
         TD, kinds = self.TD, (self.of(n.left), self.of(n.right))
+        if n.op == "%" and isinstance(n.left, F.StringLiteral):
+            self._filled_in(n)
+            return
         if n.op == "*" and kinds in ((TD._S, TD._I), (TD._I, TD._S)):
             text, many = (n.left, n.right) if kinds[0] == TD._S \
                 else (n.right, n.left)
@@ -220,6 +249,33 @@ class Texts:
                 and self.unit.character == TD._C:
             n.left, n.right = self._made(n, _ORDER, n.left, n.right), \
                 F.IntLiteral(0, line=n.line, col=n.col)
+
+    def _filled_in(self, n) -> None:
+        """`"%d of %s" % (n, s)`, for the plain `%s`, `%d` and `%i`."""
+        if n.left.is_bytes or M.is_interpolated_literal(n.left):
+            return
+        given = n.right.elements if isinstance(n.right, F.TupleExpr) \
+            else [n.right]
+        parts = re.split(r"%(.)", F.decoded_literal(n.left), flags=re.S)
+        numbers, any_kind = (self.TD._I,), (self.TD._I, self.TD._S, self.TD._C,
+                                            self.TD._B)
+        fields = [c for c in parts[1::2] if c != "%"]
+        if len(fields) != len(given) or not all(
+                c in "sdi" and self.of(x) in (any_kind if c == "s"
+                                              else numbers)
+                for c, x in zip(fields, given)):
+            return
+        at, given = {"line": n.line, "col": n.col}, iter(given)
+        made = F.StringLiteral(parts[0], **at)
+        for kind, text in zip(parts[1::2], parts[2::2]):
+            made = F.BinaryOp("+", made, F.StringLiteral("%", **at)
+                              if kind == "%" else F.CallExpr(
+                                  F.IdentExpr("str", **at), [next(given)], [],
+                                  **at), **at)
+            if text:
+                made = F.BinaryOp("+", made, F.StringLiteral(text, **at), **at)
+        _become(n, made)
+        self.done.add(id(n))
 
     def _chain(self, n) -> None:
         """`"a" <= s <= "z"` as `"a" <= s and s <= "z"`."""
@@ -332,9 +388,11 @@ def write(stmts, whole) -> bool:
     for _ in range(20):
         nodes = list(TD._everything(stmts))
         if not any(isinstance(n, F.StringLiteral) or isinstance(n, F.CallExpr)
-                   and getattr(n.func, "name", None) == "str" for n in nodes):
+                   and getattr(n.func, "name", None) in ("str", "chr")
+                   for n in nodes):
             break
         texts = Texts(whole.unit(), nodes, TD)
+        texts.wide = bool(M.non_ascii_strings_in(stmts))
         if not texts.round():
             break
         changed = True

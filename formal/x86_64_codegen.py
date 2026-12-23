@@ -2193,8 +2193,14 @@ class X86_64Codegen:
         # the fall-through epilogue so a body that falls off its end still
         # reaches its own return.
         if self._lb_flags:
+            falls = None if _always_returns(f.body) \
+                else self._lb_unbound_label + "_not"
+            if falls:
+                self._emit_jmp(falls)
             self.asm.label(self._lb_unbound_label)
             self._emit_call_exit(1)
+            if falls:
+                self.asm.label(falls)
 
         if not _always_returns(f.body):
             if self._recv_ref_receiver is not None:

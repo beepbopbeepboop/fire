@@ -101,7 +101,7 @@ _IN_ORDER = """(xs):
         i = i + 1
     return xs
 """
-_FORWARDS = """(s, i, j):
+_FORWARDS = """(s: str, i, j):
     n = len(s)
     if i < 0:
         i = i + n
@@ -117,7 +117,7 @@ _FORWARDS = """(s, i, j):
         i = i + BY
     return text
 """
-_BACKWARDS = """(s, i, j):
+_BACKWARDS = """(s: str, i, j):
     n = len(s)
     if i < 0:
         i = i + n
@@ -133,7 +133,7 @@ _BACKWARDS = """(s, i, j):
         i = i + BY
     return text
 """
-_PIECE = """(s, sep, k):
+_PIECE = """(s: str, sep, k):
     n = len(s)
     m = len(sep)
     text = ""
@@ -153,7 +153,21 @@ _PIECE = """(s, sep, k):
             i = i + 1
     return text
 """
-_WORD = """(s, k):
+_STRIPPED = """(s: str, chars, both):
+    i = 0
+    n = len(s)
+    if both:
+        while i < n and s[i] in chars:
+            i = i + 1
+    while n > i and s[n - 1] in chars:
+        n = n - 1
+    text = ""
+    while i < n:
+        text = text + s[i]
+        i = i + 1
+    return text
+"""
+_WORD = """(s: str, k):
     text = ""
     inside = 0
     for c in s:
@@ -169,7 +183,7 @@ _WORD = """(s, k):
                 text = text + c
     return text
 """
-_WORDS = """(s):
+_WORDS = """(s: str):
     n = 0
     inside = 0
     for c in s:
@@ -613,14 +627,13 @@ class _Writer:
     def splits(self) -> None:
         """`s.split(",")` and `s.split()` as a list of the pieces, each found
         by its number."""
-        from formal.text_items import _again                   # lazy — cycle
         TD = self.TD
         if self.wide or self.walks.unit.character != TD._C:
             return
         for n in self.nodes:
             if not isinstance(n, F.CallExpr) or n.kwargs or len(n.args) > 1 \
                     or getattr(n.func, "member", None) != "split" \
-                    or not _again(n.func.obj) \
+                    or not self._same_again(n.func.obj) \
                     or self.walks.of(n.func.obj) != TD._S or n.args and not (
                         isinstance(n.args[0], F.StringLiteral)
                         and not M.is_interpolated_literal(n.args[0])
@@ -644,6 +657,29 @@ class _Writer:
                     x.__class__, x.__dict__ = part.__class__, dict(
                         part.__dict__)
             n.__class__, n.__dict__ = new.__class__, new.__dict__
+
+    def strips(self) -> None:
+        """`s.strip(chars)` and `s.rstrip(chars)`."""
+        TD = self.TD
+        for n in self.nodes:
+            if not self.wide and self.walks.unit.character == TD._C \
+                    and isinstance(n, F.CallExpr) and len(n.args) == 1 \
+                    and not n.kwargs \
+                    and getattr(n.func, "member", None) in ("strip", "rstrip") \
+                    and self.walks.of(n.func.obj) == TD._S \
+                    and self.walks.of(n.args[0]) == TD._S:
+                self._asked(n, _GET, _STRIPPED, n.func.obj, n.args[0],
+                            F.IntLiteral(int(n.func.member == "strip"),
+                                         line=n.line, col=n.col))
+
+    def _same_again(self, node) -> bool:
+        """Whether `node` can be evaluated for each piece."""
+        from formal.text_items import _again                   # lazy — cycle
+        return _again(node) or isinstance(node, F.CallExpr) \
+            and isinstance(node.func, F.MemberExpr) and not node.kwargs \
+            and node.func.member in ("lower", "upper", "strip", "lstrip",
+                                     "rstrip", "replace") \
+            and self._same_again(node.func.obj) and all(map(_again, node.args))
 
     def _is_set(self, node) -> bool:
         return self.walks.shape(self.walks.of(node)) == "set"
@@ -732,7 +768,7 @@ def write(stmts, whole) -> bool:
     if not any(isinstance(n, F.CallExpr) and (
             getattr(n.func, "name", None) in _NAMES
             or getattr(n.func, "member", None) in (
-                "get", "keys", "values", "items", "join", "split", *_SET_METHODS))
+                "get", "keys", "values", "items", "join", "split", "strip", "rstrip", *_SET_METHODS))
             or isinstance(n, F.BinaryOp) and n.op in ("==", "!=")
             or isinstance(n, F.SliceExpr)
             or isinstance(n, (F.ForStmt, F.Generator))
@@ -745,6 +781,7 @@ def write(stmts, whole) -> bool:
     writer.copies()
     writer.slices()
     writer.splits()
+    writer.strips()
     writer.equals()
     SC.write(writer)
     writer.comprehensions()
