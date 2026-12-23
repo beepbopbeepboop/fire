@@ -14947,6 +14947,16 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         else:
             param_ctypes.append('int64_t')
     gen.func_param_types[lifted_name] = param_ctypes
+    # Every parameter an untyped int64 word (no annotation, no usage-inferred
+    # double/str/container). A call through the value then has to box a double
+    # argument rather than pass its bits in an FP register; the call sites read
+    # this stamp via `_lam_word_params`. Explicit loop: a generator expression
+    # is not a safe construct on the self-hosted path.
+    _word_params = True
+    for _wc in param_ctypes:
+        if _as_str(_wc) != 'int64_t':
+            _word_params = False
+    node._word_params = _word_params
 
     # Generate the lifted function body and queue for emission.
     #
@@ -15597,6 +15607,28 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         arg_pairs.append(('int64_t', _dv))
 
 
+def _called_lambda_node(gen, node):
+    """The LambdaExpr a call goes to, when the callee is one: the lambda
+    written in place, or a name the enclosing body binds to one
+    (`_gld.lambda_bound_to`). None for any other callee, whose parameter
+    classes this compile does not know."""
+    if isinstance(node.func, gimple_ctypes.LambdaExpr):
+        return node.func
+    if isinstance(node.func, gimple_ctypes.IdentExpr):
+        try:
+            return _gld.lambda_bound_to(gen, _as_str(node.func.name))
+        except Exception:
+            return None
+    return None
+
+
+def _lam_word_params(lam_node) -> bool:
+    """Does this lambda take every parameter as an untyped int64 word? Stamped
+    by `_lower_LambdaExpr` as `_word_params`; such a callee receives a double
+    as a double box (see `mojo_args_box_double_slots`), not as FP bits."""
+    return lam_node is not None and bool(getattr(lam_node, '_word_params', False))
+
+
 def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.CallExpr,
                              ret_type: str = 'int64_t') -> tuple[str, str]:
     """A call through a function VALUE whose argument list has a `*x` / `**x`
@@ -15645,6 +15677,11 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     _k = gen._pack_kwargs_dict(_kw_pairs)
     for _w in _kw_spreads:
         gen._rt_void('mojo_kwargs_merge_word', [f"{_k}", f"{_w}"])
+    # A callee whose parameters are all untyped words takes each double as a
+    # double box (its arithmetic answers over boxes); the runtime rewrites the
+    # packed doubles before dispatch. Any other callee keeps the refusal below.
+    if _lam_word_params(_called_lambda_node(gen, node)):
+        gen._rt_void('mojo_args_box_double_slots', [f"{_a}", f"{_k}"])
     if gimple_ctypes.TypeLattice.is_word(ret_type):
         ret_type = gen._callable_ret_types.get(fp_raw, ret_type)
     _fn = gen._cast('int64_t', f"{fp_void}")
@@ -15708,14 +15745,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # Which of THIS callee's parameters only ever ask the value's KIND
     # (`isinstance(x, T)` / `type(x)`) — stamped by `_lower_LambdaExpr`, and
     # resolvable here for a lambda the enclosing body binds to a local.
-    _lam_node = None
-    if isinstance(node.func, gimple_ctypes.LambdaExpr):
-        _lam_node = node.func
-    elif isinstance(node.func, gimple_ctypes.IdentExpr):
-        try:
-            _lam_node = _gld.lambda_bound_to(gen, _as_str(node.func.name))
-        except Exception:
-            _lam_node = None
+    _lam_node = _called_lambda_node(gen, node)
     _kt_names = (set(getattr(_lam_node, '_kind_tested_params', ()) or ())
                  if _lam_node is not None else set())
     _kt_slots: set = set()
@@ -15745,7 +15775,12 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # the result is not itself a double (the `_d` family owns that), the
     # typed `mojo_fnptr_call_fN`/`_DN` twins carry the values as-is.
     _fnptr_family = None
+    # A callee whose every parameter is an untyped word (`_word_params`) takes
+    # a double as a double BOX, never as FP-register bits: the typed twins
+    # below would pass the bits to an integer parameter (`f(1.5, 2.5)` printed
+    # 0). The per-argument loop boxes a double, so it is the route for it.
     if (1 <= n <= 4 and not _kt_slots and not _kind_fwd
+            and not _lam_word_params(_lam_node)
             and not (getattr(node, 'kwargs', None) or [])):
         _ret_probe = ret_type
         if gimple_ctypes.TypeLattice.is_word(_ret_probe):
@@ -17009,7 +17044,8 @@ def _mark_varargs_pack(gen, lst: str) -> None:
 
 def _mark_prepacked_varargs(gen, lst: str) -> None:
     """Record that the `*args` list `lst` is already the callee's COMPLETE
-    vararg tuple, built by `_bind_spread_vararg_call`.
+    vararg tuple, built by `_bind_spread_vararg_call` or by `_lower_varargs_pack`
+    (the candidate builder's pack, handed to `_emit_call` by a constructor).
 
     The binder's output is the callee's C argument list, not the call's
     argument list, so `_emit_call`'s trailing-`'...'` packer cannot tell its
@@ -21234,38 +21270,57 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     parameter into a single MojoList* value. A lone arg that already
     lowers to a MojoList* (e.g. `*args` re-forwarded from the caller's
     own pack param, as in `def f(*args): g(*args)`) is passed straight
-    through unchanged; otherwise each value is boxed individually,
-    mirroring _emit_call's trailing-'...' packing convention."""
+    through unchanged; otherwise each value is boxed by the SAME shared
+    element appender `_emit_call`'s trailing-'...' packer uses
+    (`_append_vararg_element`), with the per-slot kinds row recorded the
+    same way (`_pack_vararg_kinds`), so an element keeps its own slot
+    kind here exactly as it does in a free-function pack.
+
+    The hand-rolled copy of that dispatch this function used to carry
+    pushed every non-double element through `mojo_list_append_int`, so a
+    ctor pack described nothing: `V("a", "b")` against
+    `def __init__(self, *args)` printed the pointers' decimal addresses
+    (a kinds row appeared only when a None/float element happened to
+    create one, and then by `_slot_kind_derive` luck), and `V(True)`
+    printed `1` where CPython prints `(True,)` — a None element worked
+    only through this function's own special case. One appender, one
+    behaviour; the str/bool/None/float arms are `_append_vararg_element`'s
+    (a `None`/`False` argument is a boxed word under a kind no C type
+    carries, see funcs/27)."""
     lowered = [gen.lower_expr(a) for a in pack_args]
     if len(lowered) == 1 and gimple_ctypes.TypeLattice.is_list(lowered[0][0]):
         return lowered[0]
     lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
+    # One kind byte per slot, in slot order — the record `_emit_call`'s
+    # trailing-'...' arm keeps around the same appender.
+    _kind_bytes: list = []
     for _vi in range(len(lowered)):
         atype = _as_str(lowered[_vi][0])
         aval = _as_str(lowered[_vi][1])
-        if _vi < len(pack_args) and gen._is_none_literal(pack_args[_vi]):
-            # A `None` in the pack is the shared None box, appended under its
-            # own slot kind; the callee's `*args` is slot-kinded
-            # (`_reset_func`), so `args[i]` reads it back as None, not 0.
-            _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
-            gen._void_call('mojo_list_append_word', [('MojoList *', lst),
-                                                     ('int64_t', _nw)])
-            gen._word_mark_slot_kinds(lst)
-            continue
-        if (gimple_ctypes.TypeLattice.is_double(atype)
-                or gimple_ctypes.TypeLattice.is_c_float(atype)):
-            # A float element packed as an int64 word truncates (1.5 -> 1,
-            # measured: LinkedList[Float64](1.5) hashed as the lane 1).
-            # The slot holds the double's bit pattern
-            # (`mojo_list_append_double`/`mojo_list_get_double`); a float32
-            # widens exactly and the consumer's double->float coercion
-            # narrows it back.
-            _dv = gen._coerce_to_type(atype, 'double', aval)
-            gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
-            continue
-        aval = gen._coerce_to_type(atype, 'int64_t', aval)
-        gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])
+        if gimple_ctypes.TypeLattice.is_c_float(atype):
+            # A float32 element widens to double EXACTLY before the appender
+            # stores it under the double's bit pattern (`d` slot,
+            # `mojo_list_append_double`/`mojo_list_get_double`); the
+            # consumer's double->float coercion narrows it back. Packed as an
+            # int64 word it truncates (1.5 -> 1, measured:
+            # LinkedList[Float64](1.5) hashed as the lane 1). The widening
+            # stays local: the shared appender has no float arm of its own
+            # yet (bugs/CODEGEN_varargs_float32_truncated_outside_ctor_pack),
+            # so it only ever sees the already-widened double here.
+            aval = gen._coerce_to_type(atype, 'double', aval)
+            atype = 'double'
+        _kind_bytes.append(_append_vararg_element(
+            gen, lst, atype, aval, pack_args[_vi]))
+    _pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
     _mark_varargs_pack(gen, lst)
+    # The list just built IS the callee's complete `*args` tuple. A caller that
+    # hands this pair to `_emit_call` as the callee's pack slot (the struct
+    # constructor's `__init__` path does) must have it passed through: without
+    # the mark `_emit_call`'s trailing-'...' packer wraps it in a one-element
+    # list, so `V(1, 2, 3)` against `def __init__(self, *args)` saw
+    # `len(args) == 1` and `V()` saw 1. The passthrough arm above is NOT marked:
+    # it returns a caller's own list by name, and a name is not a fresh temp.
+    _mark_prepacked_varargs(gen, lst)
     return ('MojoList *', lst)
 
 

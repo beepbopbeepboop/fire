@@ -4214,11 +4214,17 @@ def _struct_is_local(gen, struct_name: str) -> bool:
     """Whether `struct_name` identifies a struct THIS gen owns.
 
     Once module_gen's collision pass has run it leaves `_local_struct_cnames`
-    (the cnames — C identities — of this module's own StructDefs), and the
-    test must key on that identity: a local class whose bare name lost a
-    cross-module collision was renamed (`_local_cname_map`), so its bare
-    source name now names the imported winner, not this module's struct.
-    Before that pass, or on a gen that never runs it (synthetic gens in the
+    (the cnames — C identities — of this module's SOURCE-DECLARED StructDefs),
+    and the test must key on that identity: a local class whose bare name
+    lost a cross-module collision was renamed (`_local_cname_map`), so its
+    bare source name now names the imported winner, not this module's struct.
+    The cname set deliberately does NOT include the generic instantiations
+    `elab_intu` materialized in this TU: those are not this module's classes,
+    and their method symbols stay BARE on purpose — that is the spelling the
+    CAS object's own `module_name=''` elaboration build emits for the same
+    instantiation, and qualifying them here would break that agreement (see
+    the position comment above `_elab_intu.run` in module_gen). Before the
+    collision pass, or on a gen that never runs it (synthetic gens in the
     self-host method-symbol tests), fall back to the source-name set."""
     _local_cnames = getattr(gen, '_local_struct_cnames', None)
     if _local_cnames is None:

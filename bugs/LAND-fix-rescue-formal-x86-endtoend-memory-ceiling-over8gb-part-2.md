@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-varargs-ctor-len-wrong-2 land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2 land?
 
-**Branch:** `work/bug-mid-codegen-varargs-ctor-len-wrong-2` (task `bug-mid-codegen-varargs-ctor-len-wrong-2`; its tip is also saved as `refs/archive/work/bug-mid-codegen-varargs-ctor-len-wrong-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 3 commit(s) ahead of master, 58 behind it; task started 2026-12-22 19:35:49
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-mid-codegen-varargs-ctor-len-wrong, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted the
-**Original claims:** bug:CODEGEN_varargs_ctor_len_wrong
+**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 1 behind it; task started 2026-12-22 21:10:20
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-formal-x86-endtoend-memory-ceili-4 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-9722).
+**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 20:38:41: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 3 commit(s) ahead of master, 58 behind it; task started 2026-12-22 19:35:49)
-  Branch: work/bug-mid-codegen-varargs-ctor-len-wrong-2
-  Conflicting files: see `git merge master`
+- 2026-12-22 21:25:25: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-22, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 1 behind it; task started 2026-12-22 21:10:20)
+  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2

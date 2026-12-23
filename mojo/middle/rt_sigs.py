@@ -87,6 +87,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_abs_word': ['int64_t', 'int64_t'],
     'mojo_add_words': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_and_word': ['int64_t', 'int64_t', 'int64_t'],
+    'mojo_args_box_double_slots': ['void', 'MojoList *', 'MojoDict *'],
     'mojo_args_extend_word': ['MojoList *', 'MojoList *', 'int64_t'],
     'mojo_argv0': ['char *'],
     'mojo_ascii_escape': ['char *', 'char *'],

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-fnptr-spread-double-slot land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4 land?
 
-**Branch:** `work/bug-mid-codegen-fnptr-spread-double-slot` (task `bug-mid-codegen-fnptr-spread-double-slot`; its tip is also saved as `refs/archive/work/bug-mid-codegen-fnptr-spread-double-slot`, so dropping it loses nothing).
-**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 4 commit(s) ahead of master, 68 behind it; task started 2026-12-22 19:18:53
-**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-mid-codegen-fnptr-spread-double-slot-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:CODEGEN_fnptr_spread_double_slot_crash
+**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4`, so dropping it loses nothing).
+**Age:** last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-22 20:48:54
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-formal-x86-endtoend-memory-ceili carries 5 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-8743). I
+**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-22 19:49:36: conflicts with master (last commit 2026-12-22, first unlanded commit 2026-12-22; 4 commit(s) ahead of master, 68 behind it; task started 2026-12-22 19:18:53)
-  Branch: work/bug-mid-codegen-fnptr-spread-double-slot
-  Conflicting files: bugs/mid/GIR_selfhost_worklist-part2-part2.md
+- 2026-12-22 21:12:19: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-22, first unlanded commit 2026-12-22; 1 commit(s) ahead of master, 17 behind it; task started 2026-12-22 20:48:54)
+  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part4

@@ -2862,6 +2862,7 @@ int64_t     mojo_dict_len(MojoDict *d);
 int64_t   mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw);
 MojoList *mojo_args_extend_word(MojoList *dst, int64_t src);
 MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src);
+void        mojo_args_box_double_slots(MojoList *args, MojoDict *kw);   /* double slots -> box words, for a callee whose params are all untyped words (`_word_params`) */
 
 /* Dict iterator — advance, then read key/value via accessor calls.
  * Walks in insertion order (via `order`, from mojo_dict_order_indices()),
