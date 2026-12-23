@@ -14390,9 +14390,9 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
     return 0
 
 
-def _preserve_tagged_arg_vals(gen, arg_pairs: list) -> None:
+def _preserve_tagged_arg_vals(gen, arg_pairs: list, into: set = None) -> None:
     """Record every already-tagged word among `arg_pairs` in
-    `gen._tagged_call_arg_vals`, so `_emit_call` keeps its box.
+    `gen._tagged_call_arg_vals` (or `into`), so `_emit_call` keeps its box.
 
     A spread expansion (the vararg binder /
     `_expand_sole_spread_into_fixed_slots`) puts tagged words in slots
@@ -14403,7 +14403,7 @@ def _preserve_tagged_arg_vals(gen, arg_pairs: list) -> None:
     for _ap in arg_pairs:
         _av = _as_str(_ap[1])
         if gen._word_is_tagged(_av):
-            gen._tagged_call_arg_vals.add(_av)
+            (gen._tagged_call_arg_vals if into is None else into).add(_av)
 
 
 def _box_param_call_args(gen, callee: str, arg_pairs: list,
@@ -14432,6 +14432,14 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     computes them from the ORIGINAL `FunctionDef` and passes them here
     (`emit_calls._box_generator_start_args`)."""
     gen._tagged_call_arg_vals = set()
+    # The tags this call's arguments keep, collected LOCALLY and merged into
+    # `gen._tagged_call_arg_vals` only once every argument is boxed. Boxing an
+    # argument can emit a runtime call (`mojo_box_from_bool` for a `False`
+    # literal), and `_emit_call` consumes and RESETS that shared set at its
+    # start: a tag recorded for an earlier argument was dropped, so the earlier
+    # argument's box was unboxed at the call (`g(x, False)` forwarding a tagged
+    # `x` printed `1`).
+    _kept_tags: set = set()
     # The pointer-view identity helpers (`_as_str(e: object) -> str` & co.) exist to put a
     # STATIC type on a value without changing it. Their `e` parameter reads as box-holding
     # (the body returns it as `str` against an `object` annotation), so a call with an
@@ -14577,7 +14585,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # pointer is nonzero, so it read back True; params/30's
             # `verbose=False` under `**{"x": 1}`).
             if gen._word_is_tagged(_av):
-                gen._tagged_call_arg_vals.add(_as_str(_av))
+                _kept_tags.add(_as_str(_av))
                 out.append((_at, _av))
                 continue
             if _has_pdef:
@@ -14597,7 +14605,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                     _bv, _bt = box_word_value(gen, _pdef, _at, _av,
                                               kind_word=(_pn in _kind_names))
                 out.append((_bt, _bv))
-                gen._tagged_call_arg_vals.add(_as_str(_bv))
+                _kept_tags.add(_as_str(_bv))
                 continue
             # A spread expansion (the vararg binder /
             # `_expand_sole_spread_into_fixed_slots`) already PUT a tagged
@@ -14605,7 +14613,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # boxes it, but the word already is the box the callee reads,
             # so record it or `_emit_call` unboxes it back to the bare
             # word (`g(*[False])` against a tagged `a` printed 0).
-            _preserve_tagged_arg_vals(gen, [(_at, _av)])
+            _preserve_tagged_arg_vals(gen, [(_at, _av)], _kept_tags)
             out.append((_at, _av))
             continue
         # The kind-'v' spelling is only for a value that IS an integer: a
@@ -14620,7 +14628,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             or gen._word_is_int_word(_av))
         _bv, _bt = box_word_value(gen, _node, _at, _av, kind_word=_kind_p)
         out.append((_bt, _bv))
-        gen._tagged_call_arg_vals.add(_as_str(_bv))
+        _kept_tags.add(_as_str(_bv))
+    gen._tagged_call_arg_vals.update(_kept_tags)
     return out
 
 
