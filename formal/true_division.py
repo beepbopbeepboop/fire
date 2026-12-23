@@ -2565,8 +2565,9 @@ def declare_results(stmts, path) -> None:
 
     An importer reads the library's declarations, not its bodies, and Python
     source need not declare what `return n / 2` makes."""
-    if not path.endswith(".py"):
-        return
+    if not path.endswith(".py") or any(
+            isinstance(s, F.FunctionDef) and is_helper(s.name) for s in stmts):
+        return                              # `lower` leaves it as it is too
     key = (path, id(stmts))
     for s in stmts:
         if isinstance(s, F.StructDef):

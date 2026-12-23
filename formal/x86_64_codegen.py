@@ -1892,7 +1892,8 @@ class X86_64Codegen:
         #                              moves below it, so it cannot reach a
         #                              blob or a spill slot)
         self._top_bytes = 8 * (len(self._var_regs) + len(self._var_spills))
-        self._blob_base = -(self._top_bytes + _BLOB_BYTES)
+        self._blob_bytes = M.frame_scratch(f, _BLOB_BYTES)
+        self._blob_base = -(self._top_bytes + self._blob_bytes)
         self._blob_cap = -self._top_bytes
         # Receiver frames occupy the BOTTOM of the blob region and the blob
         # cursor starts above them. arm64's `_emit_function` says why this is
@@ -2003,7 +2004,7 @@ class X86_64Codegen:
             raise CodegenError(M.frame_blob_refusal(
                 "a container handed back by a call",
                 self._blob_used(), self._blob_available()))
-        self._frame_bytes = _align16(self._top_bytes + _BLOB_BYTES
+        self._frame_bytes = _align16(self._top_bytes + self._blob_bytes
                                      + _TEMP_SLACK)
 
 
@@ -4811,7 +4812,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         a reader needs: `self._blob_cap` is the region's top as a negative
         frame OFFSET, and printing that next to a byte count is how the old
         message came to say "16368 > -16 bytes"."""
-        return _BLOB_BYTES - self._frame_recv_bytes
+        return self._blob_bytes - self._frame_recv_bytes
 
     def _blob_used(self) -> int:
         """Bytes of container area already reserved, as a SIZE.
@@ -15782,6 +15783,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         # spelled like one. The empty name is what says "no callee name", and
         # that table keys on names only, so it answers the identity placement.
         placement = self._vararg_placement("" if through_value else name, args)
+        if ext_return == M.EXTERN_RETURN_DOUBLE:
+            refusal = M.double_call_refusal(
+                symbol, [self._expr_str_kind(a) for a in args])
+            if refusal:
+                raise CodegenError(refusal)
+            placement = [("xmm", j) for j in range(len(args))]
         n_stack = sum(1 for _c, _slot in placement if _c == "stack")
         if len(args) > _MAX_INCOMING_ARGS:
             raise CodegenError(
@@ -16080,7 +16087,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         `model.printf_argument_classes`, which reads the SAME parse as
         `printf_text_conversion_refusal` (the `%s` check) does, so the two
         cannot enumerate a format's conversions differently; the caller is
-        `model.PRINTF_TEXT_CONVERSIONS_CALLEES`, the same set that one consults.
+        any with a format argument (`model.printf_format_arg_index`): `snprintf`
+        takes a double in XMM0 as `printf` does.
 
         Four reasons the identity is the answer for everything else, rather than
         a classification applied everywhere:
@@ -16091,8 +16099,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         * an extern call whose format cannot be parsed (`printf_conversion_
           specifiers` returns None) keeps the previous behaviour, which is the
           permissive direction `printf_text_conversion_refusal` also takes;
-        * the format string is argument 0 and is a POINTER, so it is INTEGER and
-          takes RDI whatever the conversions say;
+        * the format string and everything before it are pointers and integers, so
+          they take the first GPRs whatever the conversions say;
         * `*width` is an `int` argument, so `printf("%*f", w, d)` puts `w` in
           RDI and `d` in XMM0 — which the classification already says, and is
           the row that would fail if a `*` were counted as a conversion.
@@ -16112,9 +16120,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             else:
                 out.append(("stack", nstack))
                 nstack += 1
-        if name not in M.PRINTF_TEXT_CONVERSIONS_CALLEES or not args:
+        at = M.printf_format_arg_index(name)
+        if at is None or len(args) <= at:
             return out
-        fmt = args[0]
+        fmt = args[at]
         if not isinstance(fmt, F.StringLiteral):
             return out
         classes = M.printf_argument_classes(fmt.value)
@@ -16124,17 +16133,18 @@ ctor_field_value=self._ctor_field_value_for(name),
         # for keeps the identity: that is the caller's own bug, the extra
         # conversion reads a register nobody wrote on both backends, and the
         # alternative would be a refusal on a shape C allows a program to write
-        # deliberately (`printf("%s")`). `classes[:len(args) - 1]` is the
+        # deliberately (`printf("%s")`). `classes[:len(args) - at - 1]` is the
         # matching slice below and the reason the two agree about which operand
         # is which.
         n_float = sum(1 for c in classes if c == M.SSE_CLASS)
         if n_float > M.PRINTF_SSE_REGISTERS:
             raise CodegenError(M.printf_float_conversion_refusal(name, n_float))
-        out = [("gpr", 0)]              # the format string, a pointer
-        ngpr = 1
+        # The format, and what is named before it: a buffer, a size, a stream.
+        out = [("gpr", j) for j in range(at + 1)]
+        ngpr = at + 1
         nxmm = 0
         nstack = 0
-        for c in classes[:len(args) - 1]:
+        for c in classes[:len(args) - at - 1]:
             if c == M.SSE_CLASS and nxmm < M.PRINTF_SSE_REGISTERS:
                 out.append(("xmm", nxmm))
                 nxmm += 1
@@ -16166,6 +16176,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than answering `None`."""
         if kind is None or kind == M.EXTERN_RETURN_VOID \
                 or kind == M.EXTERN_RETURN_WORD:
+            return
+        if kind == M.EXTERN_RETURN_DOUBLE:
+            self.asm.emit(encode_movq_r64_xmm(Reg.RAX, 0))
             return
         width, signed = kind
         self._emit_extend(Reg.RAX, IntType(width, signed))

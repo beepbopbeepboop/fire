@@ -1,0 +1,1152 @@
+#!/usr/bin/env python3
+"""Programs the formal backend compiles with values that say what they are
+(`formal/python_objects.py`), against CPython on both architectures.
+
+    python3 test_formal_python_objects.py [-v] [case ...]
+
+A program here is refused by the typed path and built by the second one. Four
+things are asked: that it prints what CPython prints; that a program CPython
+stops, stops with the same exception; that what is not lowered is refused with
+the FIRST refusal, and by its name; and that a program the typed path builds
+never reaches the second one.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from exec_budget import COMPILE_TIMEOUT_S, run_captured                        # noqa: E402
+
+ARCHES = ("arm64", "x86_64")
+
+# Scopes, calls, classes, loops, unpacking, comprehensions, formatting.
+LANGUAGE = r'''import_free = "scopes, calls and classes"
+
+
+def order(tag, value):
+    print("eval", tag)
+    return value
+
+
+def many(a, b=2, *rest, c=3, d):
+    return (a, b, rest, c, d)
+
+
+def outer():
+    n = 0
+
+    def bump(by=1):
+        nonlocal n
+        n += by
+        return n
+    return bump
+
+
+def counters():
+    fs = []
+    for i in range(3):
+        fs.append(lambda: i)
+    gs = [lambda i=i: i for i in range(3)]
+    hs = [lambda: j for j in range(3)]
+    return [f() for f in fs], [g() for g in gs], [h() for h in hs]
+
+
+total = 0
+
+
+def add_total(x):
+    global total
+    total += x
+    return total
+
+
+def deco(tag):
+    def wrap(f):
+        def inner(*args):
+            return tag + ":" + str(f(*args))
+        return inner
+    return wrap
+
+
+@deco("A")
+@deco("B")
+def base(x, y=1):
+    return x * y
+
+
+class Animal:
+    kind = "animal"
+    count = 0
+
+    def __init__(self, name, legs=4):
+        self.name = name
+        self.legs = legs
+        Animal.count += 1
+
+    def speak(self):
+        return self.name + " makes a noise"
+
+    @property
+    def shout(self):
+        return self.name.upper() + "!"
+
+    @staticmethod
+    def add(a, b):
+        return a + b
+
+    @classmethod
+    def make(cls, *names):
+        return [cls(n) for n in names]
+
+    def __repr__(self):
+        return f"{type(self).__name__}({self.name!r}, {self.legs})"
+
+
+class Dog(Animal):
+    kind = "dog"
+
+    def __init__(self, name):
+        super().__init__(name, legs=3 + 1)
+        self.__secret = [name]
+
+    def speak(self):
+        return super().speak() + " (woof)"
+
+    def secret(self):
+        return self.__secret
+
+    def __str__(self):
+        return "Dog " + self.name
+
+
+def loops():
+    out = []
+    for i in range(6):
+        if i == 1:
+            continue
+        if i == 4:
+            break
+        out.append(i)
+    else:
+        out.append("never")
+    for x in []:
+        pass
+    else:
+        out.append("empty")
+    n = 3
+    while n:
+        n -= 1
+        if n == 1:
+            continue
+    else:
+        out.append("done")
+    while True:
+        n += 1
+        for k in range(3):
+            if k == n:
+                break
+        else:
+            break
+    out.append(n)
+    return out
+
+
+def unpack():
+    a, b = 1, 2
+    a, b = b, a
+    (c, d), *e = [(3, 4), 5, 6]
+    *f, g = "xyz"
+    h = i = [0]
+    h.append(1)
+    j, [k, *l] = "a", ("b",)
+    xs = [0, 1, 2, 3, 4]
+    xs[1:3] = "pq"
+    xs[-1] += 10
+    n = 0
+    n, xs[n] = 2, "first"
+    del xs[1]
+    return a, b, c, d, e, f, g, h is i, i, j, k, l, xs, n
+
+
+def main():
+    print(many(order("a", 1), d=order("d", 4)))
+    print(many(1, 5, 6, 7, d=8, c=9), many(d=1, a=2))
+    f = outer()
+    g = outer()
+    print(f(), f(), f(10), g(), f(by=5))
+    print(counters())
+    print(add_total(3), add_total(4), total)
+    print(base(3), base("ab", 2))
+    a = Animal("cat")
+    d = Dog("rex")
+    print(a, d, [a, d], a.speak(), d.speak(), d.secret(), d.shout)
+    print(Animal.count, d.count, Dog.kind, a.kind, Animal.add(1, 2), d.add("x", "y"))
+    print(Dog.make("p", "q"), isinstance(d, Animal), isinstance(a, Dog), issubclass(Dog, Animal))
+    print(type(d) is Dog, type(d) == Animal, type(a).__name__, d.name, d == d, d == a, d != a)
+    m = d.speak
+    print(m(), Animal.speak(d), callable(m), callable(3))
+    d.extra = 5
+    d.kind = "own"
+    print(d.extra, d.kind, Dog.kind)
+    del d.kind
+    print(d.kind)
+    a.legs += 2
+    print(a.legs)
+    print(loops())
+    print(unpack())
+    x = order("l", 0) or order("r", []) or order("s", "last")
+    y = order(1, 1) < order(2, 2) < order(3, 0) < order(4, 9)
+    print(x, y, 1 < 2 < 3, 3 > 2 > 2, 1 == 1.0 == True)
+    print([order("list", 1), order("list", 2)][order("index", 0)])
+    if (z := order("w", 5)) > 3:
+        print(z)
+    print([y for x in range(4) if x % 2 for y in range(x)], [[i * j for i in range(3)] for j in range(2)])
+    print([(z := i) for i in range(3)], z)
+    print(sum(i * i for i in range(5)), any(x > 3 for x in [1, 5]), all(x for x in []))
+    print(list(map(lambda x, y: x + y, [1, 2], [3, 4, 5])), list(filter(None, [0, 1, "", "a"])))
+    print(list(zip([1, 2, 3], "ab")), list(enumerate("ab", 5)), list(reversed([1, 2, 3])))
+    print(sorted(["b", "A", "c"], key=str.lower, reverse=True), sorted([(2, "a"), (1, "b"), (2, "A")]))
+    it = iter([1, 2])
+    print(next(it), next(it), next(it, "end"))
+    s = "hello world"
+    print(s.split(), s.replace("o", "0", 1), s.find("w"), s[::-1], s.partition(" "), "-".join(["a", "b"]))
+    print("%s is %d and %.2f %r" % ("x", 3, 2.5, "q"), "{:>5}|{:<5}|{:^5}".format(1, "a", 2.5))
+    print("{0} {1} {0}".format("a", "b"), "{x}-{y:03d}".format(x=1, y=7))
+    print(1, 2, sep="", end="!\n")
+    print()
+    print("", end="")
+    print(*[1, 2], sep=",")
+    w = 6
+    print(f"{s!r:>15}|{w:0{w}d}|{w * 1.5:.{2}f}|{{}}")
+    assert w == 6, "no"
+    t = ()
+    t += (1,)
+    ll = kk = [1]
+    ll += [2]
+    ll *= 2
+    print(t, kk)
+    q = [3, 1, 2]
+    q.sort(reverse=True)
+    q.insert(1, 9)
+    print(q, q.pop(), q.pop(0), q, q.index(9), q.count(2))
+    print(None is None, None == 0, [] == [], (1, 2) < (1, 3), [1] + [2], "a" * 3, [0] * 2)
+    print(max([1, 5, 3]), min("b", "a"), max([], default=None), max(["aa", "b"], key=len), sum([[1], [2]], []))
+
+
+main()
+'''
+
+# Values whose kind changes at run time, closures, recursion, text, numbers.
+VALUES = r'''def say(x):
+    print("say", x)
+    return x
+
+
+def pick(flag):
+    if flag:
+        v = "text"
+    else:
+        v = 0
+    return v
+
+
+def rec(n):
+    return [n] + rec(n - 1) if n > 0 else []
+
+
+def even(n):
+    return True if n == 0 else odd(n - 1)
+
+
+def odd(n):
+    return False if n == 0 else even(n - 1)
+
+
+def grow(x, acc=[]):
+    acc.append(x)
+    return acc
+
+
+def swap(xs, i, j):
+    xs[i], xs[j] = xs[j], xs[i]
+
+
+def closure_loop():
+    out = []
+    for name in ("a", "b"):
+        def show(suffix=name):
+            return name + suffix
+        out.append(show)
+    return [f() for f in out]
+
+
+def deep_closure(a):
+    def one(b):
+        def two(c):
+            nonlocal a
+            a += b * c
+            return a
+        return two
+    return one
+
+
+def compose(*fs):
+    def run(x):
+        for f in reversed(fs):
+            x = f(x)
+        return x
+    return run
+
+
+class Node:
+    def __init__(self, value, next=None):
+        self.value = value
+        self.next = next
+
+
+class Stack:
+    limit = 3
+
+    def __init__(self):
+        self.items = []
+
+    def push(self, x):
+        if len(self.items) >= self.limit:
+            return False
+        self.items.append(x)
+        return self
+
+    def pop(self):
+        return self.items.pop() if self.items else None
+
+    def index(self, x):
+        return "own index " + str(x)
+
+    @property
+    def size(self):
+        return len(self.items)
+
+
+
+class Base:
+    def run(self):
+        return self.step(1)
+
+    def step(self, n):
+        return ("base", n)
+
+
+class Mid(Base):
+    pass
+
+
+class Leaf(Mid):
+    def step(self, n):
+        return ("leaf", super().step(n + 1))
+
+
+def main():
+    print(pick(True), pick(False), pick(""), rec(4), even(10), odd(7))
+    print(grow(1), grow(2), grow(3, []), grow(4))
+    xs = [1, "two", None, 4.0, (5,), [6]]
+    swap(xs, 0, -1)
+    print(xs, len(xs), xs[1:4], xs[-2][0])
+    print(closure_loop())
+    f = deep_closure(1)(2)
+    print(f(3), f(4))
+    print(compose(str, lambda x: x + 1, abs)(-5) + "!")
+    print(sorted([3, 1, 2], reverse=say(True), key=say(None)))
+    print(max(say(1), say(2)), max([1, 2], key=lambda x: -x), min([(2, "b"), (1, "z")]))
+    n = Node(1, Node("two", Node(None)))
+    while n:
+        print(n.value, end=" ")
+        n = n.next
+    print()
+    s = Stack()
+    print(s.push(1).push("b").push([1]).push(4), s.size, s.pop(), s.pop(), s.pop(), s.pop(), s.index(3))
+    print([1, 2].index(2), "abc".index("c"))
+    print(Leaf().run(), Mid().run(), isinstance(Leaf(), Base))
+    a = b = c = 0
+    a, (b, c) = 1, (2, 3)
+    print(a, b, c)
+    i = 0
+    while i < 10:
+        i += 1
+        if i % 2:
+            continue
+        if i > 6:
+            break
+        print(i, end=",")
+    print("|", i)
+    x = 5
+    print("big" if x > 3 else "small", x if x > 10 else None, not x, not not x)
+    print(0 or "default", None or 0, 1 and "yes", "" and 1)
+    print(7 // 2, -7 // 2, 7 % -3, -7 % 3, 7.5 // 2, -7.5 % 2, 2 ** 10, 7 / 2, 1 / 3, 10 / 5)
+    print(1e16, 1e15, 123456789.123, 1e-4, 1e-5, 0.1 + 0.2, 1.0, -0.0, 3.14159, 100.0)
+    print(int("42") + int(3.9) + int(-3.9), float("2.5"), str(1.0), int("ff", 16), int("-0b11", 0), bool("0"))
+    print(repr("it's"), repr('a"b'), repr('\'"'), repr("a\nb\t\\"), "a\\b", 'tab\tq')
+    print("abc" < "abd", "Z" < "a", "" < "a", "abc" == "abc", "a" in "abc", "" in "abc", "x" not in "abc")
+    print("a,b,,c".split(","), "  x  y ".split(), "x".split(","), "a b c d".split(" ", 2), "a b c".rsplit(" ", 1))
+    print("abc".center(9, "*"), "7".zfill(3), "-7".zfill(4), "ab".ljust(4) + "|", "ab".rjust(4), "Hello".swapcase())
+    print("hello world".title(), "hELLO".capitalize(), "a1".isalnum(), "12".isdigit(), "".isdigit(), "aB".isupper())
+    print("banana".count("an"), "banana".rfind("an"), "banana".startswith("ba"), "banana".endswith(("x", "na")))
+    print("xxabxx".strip("x"), "abc".lstrip("ba"), " a ".rstrip() + "|", "a\nb\n".splitlines(), "a\nb".splitlines(True))
+    print([str(i) for i in range(3)], ", ".join(str(i) for i in range(3)), "".join(reversed("abc")))
+    print(list("abc"), tuple("ab"), list(range(3)), tuple([1, 2]), list((1, 2)), range(3), list(range(5, 0, -2)))
+    print([1, 2] == [1, 2], [1, 2] < [1, 3], (1, "a") == (1, "a"), [1] == (1,), 1 == "1", None == False)
+    print(bin(5), hex(255), oct(8), bin(-5), chr(65), ord("a"), abs(-3), abs(-2.5), round(2.5), round(3.14159, 2))
+    print(divmod(7, 2), divmod(-7, 2), pow(2, 5), pow(3, 4, 5), 5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 4, -16 >> 2)
+    print(True + True, True * 3, sum([True, False, True]), True == 1, -True)
+    print(type(1), type("a"), type(None), type([]), type(1.5), type(True), type((1,)), type(main).__name__, type(len).__name__)
+    print(str(None) + str(True), [None, True, 1.5, "s"], (None,), print("inner"))
+    del xs[0], xs[-1]
+    print(xs)
+
+
+main()
+'''
+
+# Identity, laziness, class variables, numbers near 2 ** 63, slices.
+MORE = r'''"""a docstring"""
+
+
+def say(x):
+    print("say", x)
+    return x
+
+
+class Bag:
+    """also"""
+    names = ["a"]
+    total: int = 0
+    unset: int
+
+    def __init__(self, *xs):
+        self.xs = list(xs)
+        self.run = lambda y: y * 2
+        self.title = "bag"
+
+    def each(self, f):
+        return [f(x) for x in self.xs]
+
+    def __hidden(self):
+        return "hidden"
+
+    def show(self):
+        return self.__hidden() + self.title
+
+    def upper(self):
+        return "own upper"
+
+    @classmethod
+    def named(cls):
+        return cls.__name__, cls.total
+
+    @staticmethod
+    def twice(f):
+        return lambda x: f(f(x))
+
+
+class Empty(Bag):
+    total = 5
+
+    def __init__(self):
+        pass
+
+
+def shadow(list, str="s"):
+    len = 3
+    return list, str, len
+
+
+def early(x):
+    for i in x:
+        if i > 1:
+            return i
+    return "none found"
+
+
+def nested_default(a, b=[0], *, k="k"):
+    b[0] += a
+    return b, k
+
+
+def gen_count(n):
+    return sum(1 for _ in range(n))
+
+
+def main():
+    s, t = "a", "a"
+    print(None is None, True is True, [] is [], s is s, type(1) is int, type(s) is str)
+    xs = [1, 2, 3]
+    for x in xs:
+        if len(xs) < 6:
+            xs.append(x * 10)
+    print(xs)
+    b = Bag(1, 2)
+    print(b.run(4), b.each(b.run), b.show(), b.upper(), "x".upper(), Bag.names is b.names, Bag.named())
+    b.names.append("b")
+    b.total += 3
+    print(Bag.names, Bag.total, b.total, Empty().total, Empty.named(), Bag.twice(lambda v: v + 1)(0))
+    print(shadow([1]), shadow(1, str=2))
+    print(early([0, 1, 5, 7]), early([]))
+    print(nested_default(1), nested_default(2, k=0), nested_default(3, [5]))
+    lazy = map(say, [1, 2])
+    print("before")
+    print(next(lazy))
+    print(any(say(v) for v in [0, 3, 4]), all(say(v) for v in [1, 0, 2]))
+    pairs = zip(xs, map(str, xs))
+    print(next(pairs), list(pairs)[0], list(pairs))
+    g = (v * v for v in xs if v % 2)
+    print(next(g), list(g), list(g), gen_count(7))
+    h = [[0] * 2 for _ in range(2)]
+    h[0][1] = 5
+    h[1][0] += 1
+    print(h, h[0][1], [row[::-1] for row in h])
+    m = [[0]] * 2
+    m[0].append(1)
+    print(m, m[0] is m[1])
+    big = 4611686018427387904
+    print(big, big - 1 + big, -big - big, big // 3, big % 1000, big > 1.0, float(big), -(big - 1))
+    print(2 ** 62, 10 ** 18, 3 ** 39, 123456789 * 987654321, 1 << 62, big >> 60, big & -big, big ^ 1, ~big)
+    print(0.1 * 3, 1 / 3, 2 / 3, 1e100, 1.5e-10, 5e-324, 1.7976931348623157e308, 123456789012345680.0, 0.30000000000000004)
+    print(f"{1234567.891:,.2f} {1234567:,} {255:#x} {255:08b} {0.5:.0%} {'ab':*^6} {-5:+} {5:+} {3.0} {1e20}")
+    print(f"{xs[0]} {b.title!r} {[1, 'a']} {(1,)} {None} {True:>5} {True:d} {'q':<3}|{2.5:6.1f}|{say('in')}")
+    print("a" "b", 'x' * 0 == "", "%s" % [1, 2], "%s %s" % (1, (2,)), "%-6s|%6.2f|%03d" % ("ab", 3.14159, 7))
+    for i, (p, q) in enumerate([(1, 2), (3, 4)]):
+        print(i, p, q, sep="-")
+    for c in "ab":
+        print(c, ord(c), end=";")
+    print()
+    i = 10
+    print([i for i in range(3)], i, [(lambda: i)() for i in range(2)])
+    print((lambda *a, k=1: (a, k))(1, 2), (lambda x, y=2: x + y)(1), (lambda: None)())
+    v = [3, 1, 2]
+    v.sort(key=lambda e: -e)
+    w = v.copy()
+    w.extend("ab")
+    w += (7,)
+    v[len(v):] = [9]
+    print(v, w, w[1:-1:2], v.reverse(), v, [1, 2, 3][-1], (1, 2) + (3,), 2 in v)
+    w[1:2] = []
+    w[:0] = [None, None]
+    del w[0], w[-1]
+    print(w, w.remove("a"), w, w.clear(), w)
+    print(1 if [] else 2, [] or "e", () and 1, not "", not [0], bool([]) + 1)
+    print(isinstance(True, int), isinstance(1, bool), isinstance("a", (int, str)), isinstance(b, Bag), isinstance(None, type(None)))
+    print(str([1.0, "x"]), repr("x"), [repr("x")], str("x"), "x=" + repr(1.5), str((1, "a")), len(str(12345)))
+    print(sorted([True, 0, 2.5, -1]), max(1, 2.5, True), min(3, 2.0), max("ab", "b"), sum([0.1] * 3), sum([1, 2.5]))
+    print(round(1.005, 2), round(-0.5), round(1.5), round(12345, -2), int("  12 "), int("1_000"), float(" 1e3 "), int(True))
+    print(all([]), any([]), list(range(10, 0, -3)), range(2, 8)[1:3], len(range(0, 10, 3)), 5 in range(0, 10, 5), range(3) == range(0, 3))
+
+
+print(__name__)
+if __name__ == "__main__":
+    main()
+'''
+
+# What an f-string's fields bind, call and capture.
+FIELDS = r'''def main():
+    x = 1
+    print(x + int(f"{(x := 5)}"), x, f"{[y for y in range(3)]} {(lambda v: v + x)(1)} {'a':>{x}}|")
+    print(f"{x!=5} {x != 1!r:>6} {x!=4=} {'a!=b'!r}")
+    k = 2
+    print([f"{i}{k}" for i in range(2)], [(i, f"{(lambda: i)()}") for i in range(2)])
+    fs = [lambda n=n: f"{n}/{k}" for n in range(2)]
+    k = 9
+    print([f() for f in fs])
+
+    def inner():
+        return f"{k}{x!r}"
+    k = 10
+    print(inner())
+
+
+def twice(v, by=2):
+    return v * by
+
+
+r = f"{twice(4)}"
+print(r)
+
+
+def late():
+    return "late " + r
+
+
+print(late(), [late() for _ in range(2)][1])
+main()
+'''
+
+# Every value here is read out of a list, so that no kind is known.
+TABLE = r'''
+def main():
+    V = [None, True, False, 0, 1, -7, 250, 0.0, -0.0, 2.5, -3.75, 1e16,
+         float("inf"), float("nan"), "", "abc", "12", [], [3, 1, 2], (),
+         (1, "a"), range(5, 0, -2)]
+    N = [v for v in V if isinstance(v, (int, float))]
+    for a in N:
+        row = []
+        for b in N:
+            row.append((a + b, a - b, a == b, a < b, a >= b))
+            if b:
+                row.append((a // b, a % b, a / b, divmod(a, b)))
+        print(repr(a), row)
+        print(-a, abs(a), not a, str(a), bool(a), f"{a:>8}|{a:<+8.2f}|{a:e}|{a:g}|{a:%}|{a:,}")
+        print("%s %r %5.1f %g" % (a, a, a, a))
+    for i in range(14, 20):
+        for j in range(-4, 4):
+            print(V[i][j:], V[i][:j], V[i][::j or 1], V[i] * j, end=" ")
+        print(len(V[i]), sorted(V[i]), list(V[i]), V[i] == V[14], "" if V[i] else "empty")
+    for v in [v for v in V if v == v]:
+        print(repr(v), type(v), isinstance(v, (int, str)), [v] == [v], v in V, V.count(v) > 0)
+    print([2.0 ** -1, 0.0 ** 2, (-0.0) ** 3, (-2.0) ** 3, 4.0 ** -2, float("inf") ** -1])
+    print(V[-1][1], V[-1][::-1], V[-1][1:], len(V[-1]), V[-1].index(3), 4 in V[-1])
+
+
+main()
+'''
+
+# Too deep for frames of the size the typed path reserves.
+# The C library's `pow`, over CPython's special cases.
+POWERS = r'''xs = [10.0, 0.5, 3.0, 1.1, 0.0, -2.0, 1e300, 1e-300, -0.0, 7.25]
+ys = [-2, 0.5, 3, -1.5, 100, 2.5, 0, -3, 1]
+print(10 ** -2, 2 ** 0.5, 2.0 ** -1074, 9 ** 0.5, (-8) ** 3.0, (-2.0) ** -3)
+for x in xs:
+    for y in ys:
+        if x == 0 and y < 0 or x < 0 and y != int(y) or x > 1e200 and y > 1 or x < 1e-200 and x > 0 and y < -1:
+            continue
+        print(x, y, x ** y, pow(x, y))
+inf = float("inf")
+print(inf ** 2, inf ** -1, (-inf) ** 3, (-inf) ** 0.5, 0.5 ** inf, (-1.0) ** inf, 1.0 ** float("nan"))
+z = 1.5
+z **= 7
+print(z, round(1.05 ** 10 * 1000, 2))
+def area(r):
+    return 3.14159 * r ** 2.5
+print(area(2.0))
+'''
+
+# Dicts, sets in the order CPython's table gives, and `**`.
+HASHED = r'''def main():
+    d = {"a": 1, "b": [1, 2], 3: None}
+    print(d, len(d), d["a"], d.get("z"), d.get("z", 5), "a" in d, 4 in d)
+    d["c"] = 2.5
+    d["a"] += 10
+    del d[3]
+    for k in d:
+        print(k, d[k])
+    for k, v in d.items():
+        print(k, v)
+    print(list(d), sorted(d), list(d.values()), d.keys(), d.items())
+    print(d.pop("b"), d.pop("zz", "none"), d)
+    print({k: v * 2 for k, v in d.items()}, {i % 3 for i in range(10)})
+    s = {5, 1, 9, 33, 17}
+    print(s, 5 in s, len(s))
+    s.add(100); s.discard(5)
+    print(sorted(s), s)
+    print({1, 2} | {3}, {1, 2} & {2, 3}, {1, 2, 3} - {2}, {1, 2} ^ {2, 5}, frozenset([3, 1]))
+    print(set(), dict(), {}, dict(a=1, b=2), dict([(1, 2), (3, 4)]))
+    e = {**d, "x": 1}
+    print(e, e == d, d == dict(d), {1: 2} != {1: 3})
+    m = {}
+    for w in "a b a c b a".split():
+        m[w] = m.get(w, 0) + 1
+    print(m, max(m, key=m.get), sorted(m.items(), key=lambda kv: (-kv[1], kv[0])))
+main()
+def f(*a, **k):
+    print(a, k)
+    return len(a) + len(k)
+f(1, x=2, y="s")
+f(*[1, 2], **{"q": 1}, z=3)
+def g(a, b=2, *, c=3, **o):
+    print(a, b, c, o)
+g(1, c=5, d=6)
+g(**{"a": 1, "e": 2})
+print("%(a)s-%(b)03d" % {"a": 1, "b": 7})
+
+class Bag:
+    def __init__(self, *items, **named):
+        self.items = {"kept": list(items)}
+        self.items.update(named)
+        self.count = len(self.items)
+    def get(self, key, default="nothing"):
+        return self.items.get(key, default)
+class Sub(Bag):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.values = tuple(sorted(self.items))
+b = Sub(1, 2, colour="red", size=3)
+print(b.get("colour"), b.get("shape"), b.count, b.values, b.items)
+
+def memo(n, seen={}):
+    if n in seen:
+        return seen[n]
+    seen[n] = n if n < 2 else memo(n - 1) + memo(n - 2)
+    return seen[n]
+print(memo(60))
+
+def tables():
+    big = {}
+    for i in range(3000):
+        big[i * 7919 % 10007] = i
+    for i in range(0, 10007, 2):
+        big.pop(i, None)
+    print(len(big), sum(big), sum(big.values()), list(big)[:5], big.popitem())
+    grid = {(x, y): x * y for x in range(3) for y in range(3) if x != y}
+    print(grid, grid[2, 1], (0, 0) in grid)
+    nested = {"a": {"b": [1, {"c": {2}}]}}
+    nested["a"]["b"][1]["c"].add(3)
+    print(nested)
+    same = {1: "int", 1.0: "float", True: "bool", 0: "zero", -0.0: "minus"}
+    print(same, same[1], {1, 1.0, True})
+    groups = {}
+    for w in ["ab", "b", "cd", "e", "fgh"]:
+        groups.setdefault(len(w), []).append(w)
+    print(groups, dict(sorted(groups.items(), reverse=True)))
+    first, *rest = {"x": 1, "y": 2, "z": 3}
+    print(first, rest, *{"p": 1}, sep="-")
+    a = {1, 2}
+    alias = a
+    a |= {3}
+    a -= {1}
+    a ^= {9, 2}
+    a &= {3, 9, 4}
+    print(alias, a is alias, a == {9, 3}, a <= {3, 9, 5}, a > {3}, a.isdisjoint([1]))
+    one = {"k": 1}
+    two = one
+    one |= [("m", 2)]
+    print(two, one | {"k": 5}, list(reversed(one)), one.keys() & {"k"}, one.items() >= {("k", 1)})
+    left = set(range(20))
+    for i in range(0, 20, 3):
+        left.discard(i)
+    print(left, left.pop(), left, left ^ set(range(15, 25)), frozenset(left) - {1, 2})
+    print(set("hello") == {"h", "e", "l", "o"}, sorted({"b", "a"}), {frozenset([1]), frozenset([1])})
+    get = one.get
+    print(get("k"), get("none", 0), list(map(one.get, ["m", "q"])), type(one), type({1}).__name__)
+    print(isinstance(one, dict), isinstance({1}, (list, set)), bool({}), bool({0}), not set())
+tables()
+'''
+
+# One place, values of several kinds: the first build has one word for them,
+# and took `"a" + "b"` for a sum of numbers.
+MIXED = [
+    ("argument", """\
+def g(a, b):
+    return a + b
+print(g(1, 2))
+print(g("a", "b"))
+print(g([1], [2]), g(1.5, 2))
+"""),
+    ("result", """\
+def g(n):
+    if n == 0:
+        return ""
+    if n == 1:
+        return 0
+    if n == 2:
+        return False
+for i in range(4):
+    r = g(i)
+    print(r, not r, r is None)
+"""),
+    ("rebound", """\
+def m():
+    x = [1, 2]
+    print(x != [1, 2], x)
+    x = "3"
+    print(x * 2)
+    x = 0
+    print(x != [1, 2], x)
+m()
+"""),
+    ("elements", """\
+def m():
+    xs = ["3", True, 2.5, [1, 2], None, []]
+    for x in xs:
+        print(x, "yes" if x else "no", x is None)
+m()
+"""),
+    ("appended", """\
+def m():
+    xs = []
+    xs.append([1, 2])
+    xs.append("3")
+    for x in xs:
+        for e in x:
+            print(e)
+m()
+"""),
+    ("defaults", """\
+def f(n, x=None):
+    print(f"<{x}>", x is None, not x)
+f(1)
+f(2, x=0)
+f(3, False)
+f(4, "")
+f(5, x=2.5)
+"""),
+    ("attribute", """\
+class A:
+    def __init__(self):
+        self.v = None
+a = A()
+print(a.v)
+a.v = True
+print(a.v)
+a.v = "text"
+print(a.v + "!")
+"""),
+    ("attribute_number", """\
+class A:
+    def __init__(self):
+        self.v = 2.5
+a = A()
+print(a.v + a.v)
+a.v = 7
+print(a.v + a.v)
+"""),
+    ("captured", """\
+def o():
+    x = (1, 2)
+    def i():
+        print(x * 2)
+    i()
+    x = "3"
+    i()
+o()
+"""),
+    ("module_name", """\
+G = ""
+def s():
+    global G
+    G = (1, 2)
+def m():
+    print(len(G))
+m()
+s()
+m()
+"""),
+    ("keys", """\
+d = {"a": 3, "b": 7}
+for k in d:
+    print(f"<{k}>", d[k])
+def f(d):
+    for e in d:
+        print(e, -d[e])
+f({1: 2.5, 2: 1.5})
+"""),
+    ("arms", """\
+def m(n):
+    x = 3 if n else 2.5
+    print(x, x * 2)
+    if n:
+        y = [1, 2]
+    else:
+        y = []
+    print(y == [], y != [1, 2])
+m(0)
+m(1)
+"""),
+    ("lost_kind", """\
+f = lambda x: x
+y = f("3")
+print(y + y, not f([]), not f([1]))
+def o():
+    x = "ab"
+    def i():
+        print(f"<{x}>", "yes" if x else "no")
+    i()
+    x = ""
+    i()
+o()
+G = 3
+def s():
+    global G
+    G = 7
+def m():
+    print(str(G))
+m()
+s()
+m()
+"""),
+    ("truth_value", """\
+def m():
+    xs = [False, True]
+    print(f"<{xs[0]}>", str(xs[1]), xs[0] is None)
+    y = 7
+    print(f"{y}")
+    y = 7.0
+    print(f"{y}")
+m()
+"""),
+]
+# Right in the first build, whose word is enough for them.
+ONE_KIND = [
+    "def g(a, b):\n    return a + b\nprint(g(1, 2), g(3, 4))\n",
+    "def g(a, b):\n    return a * b\nprint(g(1, 2), g(1.5, 2))\n",
+    "xs = [1, 2, 3]\nfor x in xs:\n    print(x)\nprint(len(xs))\n",
+    "s = 'ab'\nn = 0\nwhile n < 3:\n    n += 1\nprint(s, n, n == 3)\n",
+]
+
+DEEP = """\
+def down(n):
+    return [n] if n == 0 else down(n - 1)
+print(down(900))
+"""
+
+NO_PRINT = """\
+def fact(n):
+    return 1 if n < 2 else n * fact(n - 1)
+names = "a b".split()
+print(names, fact(5))
+"""
+
+PROGRAMS = [("powers", POWERS), ("hashed", HASHED), ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
+            ("fields", FIELDS), ("table", TABLE),
+            ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
+
+# One statement each, after a first line of output: the exception named last on
+# stderr and the exit status are CPython's.
+STOPS = [
+    "x + 'a'", "xs[5]", "xs['a']", "x[0]", "x.missing", "None + 1", "x()",
+    "len(x)", "int('zz')", "x // 0", "2.5 % 0", "xs.index(9)", "xs.remove(9)",
+    "[].pop()", "'a' < 1", "[1] < ['a']", "sum(['a'])", "f(1)", "f(1, 2, 3)",
+    "f(1, c=2)", "f(1, a=2)", "max([])", "'abc'.index('z')",
+    "'%d' % 'a'", "'%d %d' % 1", "'a' * 'b'", "t[0]()", "ord('ab')",
+    "{}['a']", "{[1]: 2}", "{1, []}", "set([[1]])", "{}.popitem()",
+    "set().pop()", "{1}.remove(2)", "f(1, **{'a': 2})", "f(**{'a': 1})",
+    "f(1, **{'zz': 2})", "dict([1])", "{1: 2} < {3: 4}", "{1}[0]",
+    "'%(a)s' % 5", "{1} | [2]", "[1].items()", "{1: 2}.add(3)",
+    "{1: 2}.pop(3)", "dict(1)", "reversed({1})", "f(1, **[2])",
+    "2.0 ** 5000", "0.0 ** -1", "0 ** -2",
+    "next(iter([]))", "chr(-1)", "'-'.join([1])", "f'{\'a\':d}'",
+]
+STOP = """\
+def f(a, b):
+    return a + b
+def g():
+    x = 5
+    xs = [1, "two"]
+    t = (1, 2)
+    print("start", xs)
+    print(%s)
+g()
+"""
+STATEMENTS = [
+    "d = {1: 2}\nfor k in d: d[k + 1] = 3",
+    "s = {1, 2}\nfor k in s: s.add(k + 7)", "del {}[1]", "{1}[0] = 2",
+    "print('a', 'b', sep=len('c'))", "print('a', end=len('c'))",
+    "a, b = [1, 2, 3]", "a, b, c = [1, 2]", "a, b = 5", "(1, 2)[0] = 3",
+    "raise ValueError('why ' + str(3))", "raise KeyError", "assert 1 == 2",
+    "assert [], 'text'", "del [1][4]", "for i in 5: pass",
+    "if [1]:\n    print(late)\n    late = 1",
+]
+
+# `before` is not bound yet when the default is evaluated.
+TOO_EARLY = """\
+def first(x=before()):
+    return x
+def before():
+    return 1
+print(sorted([first()]))
+"""
+
+# Built by neither, and the reason given is the typed path's own.
+BUILT_WITHOUT = {"try", "big_literal"}      # by the typed path, on x86_64
+REFUSED = [
+    ("hash", "print(hash(1), sorted([2, 1]))\n"),
+    ("operator_method", "class A:\n    def __add__(self, o):\n"
+     "        return 'sum'\nprint(A() + A(), sorted([2, 1]))\n"),
+    ("generator", "def g():\n    yield 1\nprint(list(g()), [2, 1])\n"),
+    ("try", "try:\n    print([1])\nexcept ValueError:\n    print(2)\n"),
+    ("not_ascii", "print(sorted(['\u00e9', 'a']))\n"),
+    ("big_literal", "print([1, 99999999999999999999])\n"),
+]
+
+
+def build(src, out, arch, *more):
+    done = subprocess.run([sys.executable, os.path.join(HERE, "fire.py"),
+                           "build", "--formal", f"--backend={arch}", *more,
+                           "-o", out, src],
+                          capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    return done.returncode, done.stdout + done.stderr
+
+
+def stopped_by(text):
+    """The name of the exception it ends with. CPython adds lines of its own
+    to some, as after `dict([1])`."""
+    names = re.findall(r"^([\w.]+)(?::.*)?$", text, re.M)
+    return names[-1] if names else ""
+
+
+def against_cpython(name, source, d, stops=False):
+    src = os.path.join(d, name + ".py")
+    with open(src, "w") as f:
+        f.write(source)
+    want = run_captured([sys.executable, src])
+    if bool(want.returncode) != stops:
+        return f"CPython exits {want.returncode}: {want.stderr[-300:]}"
+    for arch in ARCHES:
+        here = os.path.join(d, arch)
+        os.makedirs(here, exist_ok=True)
+        out = os.path.join(here, name)
+        rc, text = build(src, out, arch, "--no-prove")
+        if rc:
+            return f"[{arch}] refused: {text.strip()[-300:]}"
+        got = run_captured([out])
+        if (got.returncode, got.stdout) != (want.returncode, want.stdout):
+            for a, b in zip(got.stdout.splitlines() + ["(end)"],
+                            want.stdout.splitlines()):
+                if a != b:
+                    return f"[{arch}] {a[:300]!r}, CPython {b[:300]!r}"
+            return (f"[{arch}] exit {got.returncode}, CPython "
+                    f"{want.returncode}: {got.stderr[-300:]}")
+        if stops and stopped_by(got.stderr) != stopped_by(want.stderr):
+            return (f"[{arch}] {got.stderr[-200:]!r}, CPython "
+                    f"{stopped_by(want.stderr)}")
+    return ""
+
+
+def refused(name, source, d):
+    """Refused by the typed path's own words, whether or not it was retried."""
+    from formal import python_objects as PO
+    if PO.lowered(source) is not None:
+        return "the second lowering takes it"
+    src = os.path.join(d, name + ".py")
+    with open(src, "w") as f:
+        f.write(source)
+    for arch in ARCHES:
+        rc, text = build(src, src + "." + arch, arch, "--no-prove")
+        if name not in BUILT_WITHOUT and rc == 0 or "Traceback" in text or not text.strip():
+            return f"[{arch}] exit {rc}: {text[-300:]}"
+    return ""
+
+
+def proofs_are_not_claimed(d):
+    """With proofs asked for, a program only this lowering builds is refused."""
+    src = os.path.join(d, "proved.py")
+    with open(src, "w") as f:
+        f.write(NO_PRINT)
+    for arch in ARCHES:
+        rc, text = build(src, src + "." + arch, arch)
+        if rc == 0:
+            return f"[{arch}] built with proofs: {text[-300:]}"
+    return ""
+
+
+def an_elf_image_names_libm(d):
+    """`pow` is in a library of its own on Linux, which an image that calls it
+    has to name, and one that does not call it does not."""
+    from formal import build as B
+    from formal import elf
+    for name, source, wanted in (("pw", POWERS, True),
+                                 ("plain", "print(1.5 + 2)\n", False)):
+        src = os.path.join(d, f"elf_{name}.py")
+        with open(src, "w") as f:
+            f.write(source)
+        B.compile_formal(src, output=src + ".elf", prove=False, check=False,
+                         arch="x86_64", fmt="elf")
+        with open(src + ".elf", "rb") as f:
+            needed = elf.dt_needed_names(f.read())
+        if (elf.LIBM in needed) != wanted or elf.DEFAULT_LIBC not in needed:
+            return f"{name}: {needed}"
+    return ""
+
+
+def mixed_kinds_go_first(_d):
+    """The programs of `MIXED` are not tried in the words that got them wrong,
+    unless there are proofs or nothing else compiles them."""
+    from formal import build as B
+    from formal import python_objects as PO
+    for name, source in MIXED:
+        if not PO._goes_first(source):
+            return f"{name} is one kind"
+    for source in ONE_KIND:
+        if PO._goes_first(source):
+            return f"several kinds: {source}"
+    src, seen = os.path.join(_d, "goes_first.py"), []
+    with open(src, "w") as f:
+        f.write(MIXED[0][1])
+
+    def once(path, output=None, **kw):
+        seen.append(path == src)
+        if path != src and kw.get("fail"):
+            raise B.FormalBuildError("not in these words")
+        return {"path": output}
+    run = PO.retrying_with_objects(once)
+    run(src, "x", prove=False)
+    run(src, "x", prove=True)
+    run(src, "x", prove=False, fail=True)
+    return "" if seen == [False, True, False, True] else f"{seen}"
+
+
+def only_a_second_try(_d):
+    """A build that succeeds is never repeated, and neither is one that has to
+    prove; a refusal the lowering cannot answer is raised as it was."""
+    from formal import build as B
+    from formal import python_objects as PO
+    seen = []
+
+    def once(path, output=None, **kw):
+        seen.append(path)
+        if kw.get("fail"):
+            raise B.FormalBuildError("the first refusal")
+        return {"path": output}
+    run = PO.retrying_with_objects(once)
+    run(__file__, "x", prove=False)
+    if len(seen) != 1:
+        return "a build that succeeded was repeated"
+    for kw in ({"prove": True}, {"prove": False, "link_dylibs": ["x"]},
+               {"prove": False}):
+        try:
+            run(__file__, "x", fail=True, **kw)
+            return f"no refusal for {kw}"
+        except B.FormalBuildError as e:
+            if str(e) != "the first refusal":
+                return str(e)
+    return "" if len(seen) == 4 else f"{len(seen)} builds"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("cases", nargs="*")
+    args = ap.parse_args()
+    cases = [(n, lambda d, n=n, s=s: against_cpython(n, s, d))
+             for n, s in PROGRAMS + MIXED]
+    for i, e in enumerate(STOPS):
+        cases.append((f"stop_{i}", lambda d, i=i, e=e: against_cpython(
+            f"stop_{i}", STOP % e, d, stops=True)))
+    for i, s in enumerate(STATEMENTS):
+        body = STOP.replace("print(%s)", s.replace("\n", "\n    "))
+        cases.append((f"statement_{i}", lambda d, i=i, b=body:
+                      against_cpython(f"statement_{i}", b, d, stops=True)))
+    cases.append(("too_early", lambda d: against_cpython(
+        "too_early", TOO_EARLY, d, stops=True)))
+    cases += [("refused_" + n, lambda d, n=n, s=s: refused(n, s, d))
+              for n, s in REFUSED]
+    cases += [(f.__name__, f) for f in (proofs_are_not_claimed,
+                                        an_elf_image_names_libm,
+                                        mixed_kinds_go_first,
+                                        only_a_second_try)]
+    if args.cases:
+        cases = [c for c in cases if c[0] in args.cases]
+    failed = 0
+    with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(4) as pool:
+        for (name, _f), why in zip(cases, pool.map(lambda c: c[1](d), cases)):
+            failed += bool(why)
+            if why or args.verbose:
+                print(f"  {'FAIL' if why else 'PASS'}  {name}: {why}")
+    print(f"python_objects: PASS={len(cases) - failed} FAIL={failed}")
+    return 1 if failed or not cases else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

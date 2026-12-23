@@ -238,6 +238,24 @@ X86_64_CONTAINER_BUDGET = 16384          # 16 KiB, the blob region
 #: The budget that decides, for anything that has to hold on BOTH machines.
 CONTAINER_BUDGET = min(ARM64_CONTAINER_BUDGET, X86_64_CONTAINER_BUDGET)
 
+#: How `formal/python_objects.py` names what it writes, and the bytes its frames
+#: hold besides a word for each variable.
+OBJECT_PREFIX = "_fire_py_"
+OBJECT_FRAME = 512
+
+
+def frame_scratch(fn, budget: int) -> int:
+    """The bytes of `budget` that a frame of `fn` reserves.
+
+    All of them, but for a function `formal/python_objects.py` wrote: it builds
+    no container in its frame, so what it needs is a word for each variable. The
+    frame is what a recursion spends its stack on."""
+    if not str(fn.name).startswith(OBJECT_PREFIX):
+        return budget
+    words = sum(isinstance(s, (F.AssignStmt, F.VarDecl))
+                for s in iter_nodes(fn.body)) + len(fn.params)
+    return min(OBJECT_FRAME + 16 * words, budget)
+
 
 def blob_ceiling(budget: int) -> int:
     """How many 8-byte elements fit in `budget` bytes of frame blob region.

@@ -830,7 +830,7 @@ dylib_exports: list = None, globals_base: int = None,
         # path (`formal/build.py` is the only caller), so it always overwrites
         # this before a prologue is emitted.
         self._guarded_names: set = set()
-        self._blob_cap = _SCRATCH
+        self._blob_cap = self._scratch = _SCRATCH
         # ── A multi-field receiver, BY REFERENCE ──────────────────────────
         # `_frame_sites` is this function's `{id(call): (struct, offset)}` from
         # `model.struct_constructor_sites`: one reserved frame per constructor
@@ -1818,14 +1818,16 @@ dylib_exports: list = None, globals_base: int = None,
         self._var_spills = {name: i
                             for i, name in enumerate(var_names[n_reg:])}
         self._spill_bytes = 8 * len(self._var_spills)
-        if self._spill_bytes > _SCRATCH:
+        self._scratch = M.frame_scratch(f, _SCRATCH)
+        if self._spill_bytes > self._scratch:
             raise CodegenError(
                 f"{f.name}: too many variables "
-                f"({len(var_names)}; spill {self._spill_bytes} > {_SCRATCH})")
+                f"({len(var_names)}; spill {self._spill_bytes} > "
+                f"{self._scratch})")
         # Spill slots sit at the TOP of the scratch (just below the
         # saved-pair area); list/dict blobs grow from the bottom and
         # must stop before the first spill slot.
-        self._blob_cap = _SCRATCH - self._spill_bytes
+        self._blob_cap = self._scratch - self._spill_bytes
         self._npairs = max(1, (n_reg + 1) // 2)
         # Receiver frames for this function's multi-field structs. They live at
         # the BOTTOM of the same reserved scratch the list/dict blobs use, and
@@ -2249,7 +2251,7 @@ dylib_exports: list = None, globals_base: int = None,
         # the guard sees an SP this prologue has not yet written to.
         if self.func_name in self._guarded_names:
             self._emit_stack_floor_guard()
-        _emit_sub_imm(self.asm, 31, 31, _SCRATCH)
+        _emit_sub_imm(self.asm, 31, 31, self._scratch)
 
         # A loop-bound flag starts UNBOUND, the state the function entry has:
         # nothing has stored the name yet, so the read after an empty range
@@ -2294,7 +2296,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._current_function = None
 
     def _emit_epilogue(self) -> None:
-        _emit_add_imm(self.asm, 31, 31, _SCRATCH)
+        _emit_add_imm(self.asm, 31, 31, self._scratch)
         for i in reversed(range(self._npairs)):
             self.asm.emit(encode_ldp_sp_post(19 + 2 * i, 20 + 2 * i))
         self.asm.emit(encode_ldp_sp_post(29, 30))
@@ -10499,7 +10501,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # separate steps also made the codegen fragile, since the saved-pair
         # and blob offsets are only meaningful relative to the scratch base
         # this line is computing.
-        total = _SCRATCH + 16 * self._npairs - offset
+        total = self._scratch + 16 * self._npairs - offset
         _emit_sub_imm(self.asm, 9, 29, total)
 
     def _emit_empty_blob(self, count: int = 0, stride: int = M.ELEM_STRIDE,
@@ -14651,9 +14653,17 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self._emit_expr(_d.operand)
             else:
                 self._emit_expr(_d)
+        doubles = ext_return == M.EXTERN_RETURN_DOUBLE
+        if doubles:
+            refusal = M.double_call_refusal(
+                symbol, [self._expr_str_kind(a) for a in args])
+            if refusal:
+                raise CodegenError(refusal)
         for i in range(min(nargs, _ABI_ARG_REGS) - 1, -1, -1):
             self.asm.emit(encode_ldp_sp_post(0, 31))
-            if i != 0:
+            if doubles:
+                self.asm.emit(encode_fmov_gpr_to_v(i, 0))
+            elif i != 0:
                 self.asm.emit(encode_mov_zr_xn(i, 0))
         if through_value:
             # The callee's own slot, last off the stack and into X16 — one
@@ -14839,6 +14849,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         through), so only the BARE-C-call path reaches this line with one."""
         if kind is None or kind == M.EXTERN_RETURN_VOID \
                 or kind == M.EXTERN_RETURN_WORD:
+            return
+        if kind == M.EXTERN_RETURN_DOUBLE:
+            self.asm.emit(encode_fmov_v_to_gpr(0, 0))
             return
         width, signed = kind
         self._emit_extend(0, 0, IntType(width, signed))

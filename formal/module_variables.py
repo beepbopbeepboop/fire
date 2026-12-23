@@ -154,9 +154,9 @@ def _own_keys(stmts) -> str:
 
 
 def _has_own_keys(stmts) -> bool:
-    texts = _held_texts(stmts)
+    texts, known = _held_texts(stmts), {}
     return 0 < len(texts) <= _MOST_KEYS and any(
-        unstated_keys(stmts, fn) for fn in M.iter_nodes(stmts)
+        unstated_keys(stmts, fn, known) for fn in M.iter_nodes(stmts)
         if isinstance(fn, F.FunctionDef)) or 0 < len(texts) <= _MOST_KEYS \
         and any(isinstance(n, F.DictExpr) and _kinds_differ(n)
                 for n in M.iter_nodes(stmts))
@@ -179,20 +179,51 @@ def _held_texts(stmts) -> list:
     return list(out)
 
 
-def unstated_keys(stmts, fn, seen=()) -> list:
+def unstated_keys(stmts, fn, known=None) -> list:
     """The parameters of `fn`, a function of `stmts`, that it does not declare
     and looks up in what the module itself made. A container it was handed may
-    hold strings of its caller's."""
-    undeclared = {p[0] for p in fn.params if len(p) < 2 or p[1] is None}
-    handed = {p[0] for p in fn.params}
-    functions = {f.name: f for f in stmts if isinstance(f, F.FunctionDef)}
-    found = {}
+    hold strings of its caller's.
+
+    `known` is a dict to share between the calls about one module: what each
+    function does with its parameters, which is worked out once."""
+    known = {} if known is None else known
+    if None not in known:
+        known[None] = {f.name: f for f in stmts
+                       if isinstance(f, F.FunctionDef)}
+
+    def undeclared(f):
+        return [p[0] for p in f.params if len(p) < 2 or p[1] is None]
+
+    def reaches(name) -> bool:
+        """Whether this parameter is a key, here or where it is handed on."""
+        todo, seen = [(fn, name)], set()
+        while todo:
+            f, name = todo.pop()
+            if (id(f), name) in seen:
+                continue
+            seen.add((id(f), name))
+            if id(f) not in known:
+                known[id(f)] = _keys_and_handed_on(f, known[None])
+            keys, handed_on = known[id(f)]
+            if name in keys:
+                return True
+            todo += [(to, q) for to, q in handed_on.get(name, ())
+                     if q in undeclared(to)]
+        return False
+
+    return [name for name in undeclared(fn) if reaches(name)]
+
+
+def _keys_and_handed_on(fn, functions):
+    """The names `fn` looks up in a container it was not handed, and the
+    parameters of `functions` each name is passed to."""
+    handed, keys, on = {p[0] for p in fn.params}, set(), {}
 
     def look(key, held):
         while isinstance(held, (F.MemberExpr, F.SubscriptExpr)):
             held = held.obj
         if isinstance(held, F.IdentExpr) and held.name not in handed:
-            found[getattr(key, "name", None)] = None
+            keys.add(getattr(key, "name", None))
 
     for n in M.iter_nodes(fn.body):
         if isinstance(n, F.SubscriptExpr):
@@ -200,14 +231,13 @@ def unstated_keys(stmts, fn, seen=()) -> list:
         elif isinstance(n, F.BinaryOp) and n.op in ("in", "not in"):
             look(n.left, n.right)
         elif isinstance(n, F.CallExpr) and isinstance(n.func, F.IdentExpr) \
-                and n.func.name in functions and n.func.name not in seen:
+                and n.func.name in functions:
             to = functions[n.func.name]
-            asked = unstated_keys(stmts, to, (*seen, fn.name))
             for name, value in [*zip([p[0] for p in to.params], n.args),
                                 *n.kwargs]:
-                if name in asked:
-                    found[getattr(value, "name", None)] = None
-    return [n for n in found if n in undeclared]
+                on.setdefault(getattr(value, "name", None), []).append(
+                    (to, name))
+    return keys, on
 
 
 def _may_be_given_a_struct(fn) -> bool:

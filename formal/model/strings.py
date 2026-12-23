@@ -4576,7 +4576,7 @@ def interpolated_literal_segments(spelled: str) -> list:
                 elif ch in ')]}':
                     bdepth -= 1
                 elif bdepth == 0 and ch == '!' and conv_at is None \
-                        and inner[k + 1:k + 2] != "=":
+                        and inner[k + 1:k + 2] != '=':     # `!=` compares
                     conv_at = k
                 elif bdepth == 0 and ch == ':' and spec_at is None:
                     spec_at = k

@@ -50,6 +50,7 @@ from formal import dataclass_transform as DC
 from formal import operators as OPS
 from formal import paths as PATHS
 from formal import optional_cells as OC
+from formal import python_objects as PO
 from formal import uncompiled as UC
 from formal import kept_blocks as KB
 from formal import key_text as KT
@@ -1884,6 +1885,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         except CodegenError as e:
             raise FormalBuildError(str(e))
         external_syms = info.get("external_syms") or []
+        elf_deps = elf.with_c_libraries(elf_deps, external_syms)
         needed = elf.elf_needed(elf_deps, bool(external_syms))
         if external_syms:
             got = elf.compute_got_addrs(len(code), external_syms,
@@ -2596,6 +2598,7 @@ def _with_compile_lock(fn):
 
 
 @_with_compile_lock
+@PO.retrying_with_objects
 @OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
                    test_input: int = 10, prove: bool = True,
@@ -19205,14 +19208,14 @@ def _refuse_try_handlers(functions, fn) -> None:
     `iter_nodes` rather than the statement spine, so a `try` nested in an `if`, a
     loop or a `with` is found — which is where a real one lives, since a `try`
     at the top of a body is not what anyone writes."""
+    tries = [node for node in M.iter_nodes(fn.body)
+             if isinstance(node, F.TryStmt) and node.handlers]
     raisers = set()
-    for f in M.each_function(functions or ()):
+    for f in M.each_function(functions or ()) if tries else ():
         name = getattr(f, "name", None)
         if name and _raises_somewhere(getattr(f, "body", None), set()):
             raisers.add(name)
-    for node in M.iter_nodes(fn.body):
-        if not isinstance(node, F.TryStmt) or not node.handlers:
-            continue
+    for node in tries:
         guarded = list(node.body or []) + list(node.else_body or [])
         if any(_raises_somewhere(st, raisers, nested_ok=False) for st in guarded):
             raise CodegenError(M.try_handler_refusal(fn.name, node,
@@ -19960,6 +19963,8 @@ def apply_optional_none_representation(functions: list,
                 if isinstance(node.target, F.IdentExpr):
                     _record_optional_binding(fn, node.target.name, node.value,
                                              optional_returns)
+                if not M.is_none_expr(node.value):
+                    continue             # only a `None` needs the annotation
                 ann = _optional_target_annotation(node.target, fn, owner,
                                                   structs_by_name,
                                                   candidates) \
@@ -26445,6 +26450,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             raise _emission_error(e, codegen_for, ordered, library_structs,
                                   left_out)
         external_syms = info.get("external_syms") or []
+        elf_deps = elf.with_c_libraries(elf_deps, external_syms)
         UC.refuse_symbols(external_syms, left_out, ordered, library_aliases)
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
         unaccounted = _audit_bound_symbols(external_syms, dylib_syms,

@@ -3286,6 +3286,9 @@ VARIADIC_LIBC = {
     "sprintf": 2,
     "snprintf": 3,
     "asprintf": 2, "dprintf": 2,
+    # `int sscanf(const char *, const char *, ...)`: its results' addresses are
+    # the unnamed arguments.
+    "sscanf": 2,
     # `err(status, format, ...)` and `errx(status, format, ...)` have TWO named
     # arguments — the status and the format — and were recorded with one, which
     # is the `asprintf` bug again: the emitter would have written the FORMAT

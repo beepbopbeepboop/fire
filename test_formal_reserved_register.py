@@ -37,6 +37,18 @@ PROGRAMS = {
         "def mk(a, b):\n    return a + b\n"
         "s = mk('ab', 'cd')\nprint(s, len(s))\n"
         "print(f'{42:>6}|{42:08d}|')\n"),
+    # Refused or misread with kinds read from the source, so compiled by
+    # `formal/python_objects.py`, whose runtime this covers.
+    'object words': (
+        "def g(a, b):\n    return a + b\n"
+        "print(g(1, 2.5), g('a', 'b'), g([1], [0.1]))\n"
+        "d = {(1, 'a'): 7 // 2.0, 2: 2 ** 0.5, None: -3.5 % 2}\n"
+        "d.update({3.0: sorted([2.5, 1, 0.75], key=lambda v: -v)})\n"
+        "print(d, {5, 1, 0.5} | {2}, max(d[3], default=0), round(2.675, 2))\n"
+        "print(f'{d[2]:10.4f}|{1e22}|%g' % 0.1, [str(k) for k in d])\n"
+        "class A:\n    def __init__(self, **k):\n        self.k = k\n"
+        "    def __repr__(self):\n        return f'A{self.k}'\n"
+        "print(A(x=1.5), int('12') * 3, 'a-b'.split('-'))\n"),
 }
 
 
