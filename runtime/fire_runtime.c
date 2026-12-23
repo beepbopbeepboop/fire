@@ -16171,38 +16171,6 @@ int64_t mojo_word_subscript_str(int64_t w, char *key)
  * header as a MojoList header (which is what the old cast did: `t.append(5)`
  * on a tagged list crashed writing through the box). The caller's list arms
  * all take that pointer; nothing here guesses an element type. */
-int64_t mojo_ord_w(int64_t v) { return mojo_ord(mojo_word_cstr_value(v)); }
-int64_t mojo_chr_w(int64_t v) { return (int64_t)(intptr_t)mojo_chr(v); }
-/* `float(x)` on a word of unknown kind, the twin of `mojo_int_of_word`. */
-double mojo_float_of_word(int64_t v)
-{
-    if (mojo_is_boxed(v)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)v;
-        if (bx->kind == 's' || bx->kind == 'p')
-            return mojo_make_float((char *)(intptr_t)bx->bits);
-        if (bx->kind == 'n')
-            mojo_raise_type_error((char *)"float() argument must be a string or a real number, not 'NoneType'");
-        if (bx->kind == 'i') return (double)v;      /* an `id()`: its value is the address */
-        return mojo_box_double(v);
-    }
-    if (mojo_boxed_is_str(v)) return mojo_make_float((char *)(intptr_t)v);
-    return (double)v;
-}
-int64_t mojo_float_w(int64_t v) { return mojo_box_from_double(mojo_float_of_word(v)); }
-int64_t mojo_bool_w(int64_t v) { return mojo_box_from_bool(mojo_truthy_word(v)); }
-int64_t mojo_repr_w(int64_t v) { return (int64_t)(intptr_t)mojo_repr_word(v); }
-int64_t mojo_list_w(int64_t v)
-{
-    MojoList *src;
-    if (mojo_is_registered_dict(v))
-        src = mojo_dict_keys((MojoDict *)(intptr_t)v);
-    else if (mojo_is_registered_set(v))
-        src = mojo_set_to_list((MojoSet *)(intptr_t)v);
-    else
-        src = mojo_iter_boxed_list(v);
-    return (int64_t)(intptr_t)mojo_list_copy(src);
-}
-
 MojoList *mojo_word_as_list(int64_t w)
 {
     int64_t u = mojo_box_word(w);
@@ -28553,69 +28521,7 @@ int64_t mojo_make_int(char *s) {
     if ((intptr_t)s < 65536) return (int64_t)(intptr_t)s;
     return mojo_make_int_base(s, 10);
 }
-/* The text of a float as CPython's `float(str)` reads it: one sign, digits with
- * single underscores between them, a fraction, an exponent, or inf / infinity /
- * nan in any case. Copies [s, end) without its underscores to `out`; 0 when it
- * is no float. strtod alone also takes a hex float and a prefix. */
-static int _mojo_float_text(const char *s, const char *end, char *out)
-{
-    const char *p = s;
-    char *o = out;
-    int digits = 0;
-    if (p < end && (*p == '+' || *p == '-')) *o++ = *p++;
-    static const char *const words[] = {"infinity", "inf", "nan"};
-    for (int i = 0; i < 3; i++)
-        if ((size_t)(end - p) == strlen(words[i])
-                && strncasecmp(p, words[i], (size_t)(end - p)) == 0) {
-            strcpy(o, words[i]);
-            return 1;
-        }
-    for (int part = 0; part < 3; part++) {
-        int here = 0;
-        if (part == 1) {
-            if (p >= end || *p != '.') continue;
-            *o++ = *p++;
-        } else if (part == 2) {
-            if (p >= end || (*p != 'e' && *p != 'E')) continue;
-            if (!digits) return 0;
-            *o++ = *p++;
-            if (p < end && (*p == '+' || *p == '-')) *o++ = *p++;
-        }
-        while (p < end) {
-            if (*p == '_' && here && p + 1 < end && p[1] >= '0' && p[1] <= '9') p++;
-            if (*p < '0' || *p > '9') break;
-            *o++ = *p++;
-            here = 1;
-        }
-        if (part == 2 && !here) return 0;
-        digits |= here;
-    }
-    *o = 0;
-    return digits && p == end;
-}
-
-/* `float(<str>)`: a catchable ValueError with CPython's text on anything else.
- * `atof` answered 0.0 for "zz" and 1.5 for "1.5,2". */
-double mojo_make_float(char *s)
-{
-    if (!s) return 0.0;
-    const char *b = s, *e = s + strlen(s);
-    while (b < e && isspace((unsigned char)*b)) b++;
-    while (e > b && isspace((unsigned char)e[-1])) e--;
-    char small[64], *text = small;
-    double v = 0.0;
-    if ((size_t)(e - b) + 1 > sizeof small) text = malloc((size_t)(e - b) + 1);
-    int ok = _mojo_float_text(b, e, text);
-    if (ok) v = strtod(text, NULL);
-    if (text != small) free(text);
-    if (ok) return v;
-    char *shown = mojo_repr_str(s);
-    size_t n = strlen(shown) + 48;
-    char *detail = malloc(n);
-    snprintf(detail, n, "could not convert string to float: %s", shown);
-    mojo_raise_value_error(detail);
-    return 0.0;
-}
+double mojo_make_float(char *s) { return s ? atof(s) : 0.0; }
 /* See the header. The digits are accumulated in uint64_t with wraparound, the
  * same 64-bit answer `mojo_make_int`'s strtoull gives an over-long literal. */
 static int _mojo_digit_value(char c)

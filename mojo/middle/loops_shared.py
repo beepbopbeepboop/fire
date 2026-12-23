@@ -38,16 +38,6 @@ from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 
-def _bool_slot_value(gen, v: str, lp: str, idx: int, idx64: str):
-    """Slot `idx` read as a `_Bool` when the callee that built `v` puts a bool
-    there on every return (`gen._tuple_bool_slots`), else None."""
-    flags = gen._tuple_bool_slots.get(v)
-    if flags is None or not (0 <= idx < len(flags)) or _as_str(flags[idx]) != '1':
-        return None
-    word = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{lp}", idx64])
-    return gen._cast('_Bool', word)
-
-
 def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
     """Read element `idx` of a tuple value (vtype, v), returning
     (elem_ctype, value). A tuple literal lowers with vtype 'MojoList *';
@@ -87,17 +77,11 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
         # the name is used as a pointer (`c, n = g()` with `g` returning
         # `(bool, set)`). The per-slot record is what the literal and the call
         # site both carry.
-        _bv = _bool_slot_value(gen, v, lp, idx, idx64)
-        if _bv is not None:
-            return '_Bool', _bv
         _pst = gen._tuple_slot_types.get(_as_str(v))
         if _pst is None:
             _pst = gen._tuple_slot_types.get(_as_str(lp))
         if _pst is not None and 0 <= idx < len(_pst):
             _pct = _as_str(_pst[idx])
-            if gimple_ctypes.TypeLattice.is_bool(_pct):
-                _bw = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{lp}", idx64])
-                return '_Bool', gen._cast('_Bool', _bw)
             if gimple_ctypes.TypeLattice.ends_in_star(_pct):
                 _pw = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{lp}", idx64])
                 _ptyped = gen._new_temp(_pct)
@@ -216,9 +200,6 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
     # R1/R5, shares _materialize_as_list with all()/any()/enumerate()/
     # *.join()/the list-pattern-target branch above in gimple_gen_stmts.py).
     lp = gen._materialize_as_list(vtype, v)
-    _bv = _bool_slot_value(gen, v, lp, idx, idx64)
-    if _bv is not None:
-        return '_Bool', _bv
     _mkv = (gen._word_has_slot_kinds(lp) or
             gen._word_has_slot_kinds(_as_str(lp)))
     if _mkv:

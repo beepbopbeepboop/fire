@@ -3124,10 +3124,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # COMPILE_FAIL_Tools_check-c-api-docs_main.
             if v in gen._tuple_slot_types:
                 gen._tuple_slot_types[tname] = gen._tuple_slot_types[v]
-            if v in gen._tuple_bool_slots:
-                gen._tuple_bool_slots[tname] = gen._tuple_bool_slots[v]
-            elif tname in gen._tuple_bool_slots:
-                del gen._tuple_bool_slots[tname]
         if gimple_ctypes.TypeLattice.is_dict(dst):
             if v in gen._elem_types:
                 _elem_put(gen, tname, gen._elem_types[v])
@@ -4992,22 +4988,6 @@ def _check_float_arm_into_annotated_pointer(gen, vtype, node=None) -> None:
         f"(fix the annotation or the returned value)")
 
 
-def _note_return_bool_slots(gen, fname: str, v: str) -> None:
-    """Fold one `return`'s bool slots into `gen._return_bool_slots[fname]`."""
-    flags: list = []
-    if v in gen._tuple_slot_types:
-        for _st in gen._tuple_slot_types[v]:
-            flags.append('1' if gimple_ctypes.TypeLattice.is_bool(_as_str(_st)) else '0')
-    prev = gen._return_bool_slots.get(fname)
-    if prev is not None:
-        joined: list = []
-        if len(prev) == len(flags):
-            for _i in range(len(flags)):
-                joined.append('1' if _as_str(prev[_i]) == '1' and _as_str(flags[_i]) == '1' else '0')
-        flags = joined
-    gen._return_bool_slots[fname] = flags
-
-
 def _join_return_slot_types(prev: list, new: list) -> list | None:
     """Join two `return` arms' per-slot C types into the one record a call
     site may trust, or None when no single record is sound (the caller then
@@ -5448,8 +5428,6 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         # disagreement of SPELLING inside the integer word (`int64_t` here,
         # `int` on a literal arm) joins instead, per slot, so it cannot take
         # an agreeing slot's type down with it.
-        if gen.current_func_name:
-            _note_return_bool_slots(gen, gen.current_func_name, v)
         if gen.current_func_name and v in gen._tuple_slot_types:
             _fk_slots = gen._tuple_slot_types[v]
             _fk_prev = gen._return_slot_types.get(gen.current_func_name)
@@ -5702,7 +5680,6 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
     if gimple_ctypes.TypeLattice.is_word(ctype) and (
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
             or val in gen._cur_untyped_params
-            or val in gen._capture_word_reads
             or val in ginf.boxed_param_names(gen)):
         # A word of unknown kind: Python truthiness depends on WHAT it is (an
         # empty container or string is false, None is false, 0 is false), and
