@@ -2450,11 +2450,288 @@ except SystemExit as e: print("exit", e.code)
 main("bye é")
 '''
 
+# `is` of numbers and strings, as the words of the first build have it.
+IDENTITY = r'''
+def same(x):
+    return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+def j(a, b):
+    return a + b
+x = "ab"
+y = j("a", "b")
+print(x is y, x is "ab", y is y, j("", "q") is "q")
+a = 1000
+b = a
+print(a is b, a is a, a is 1001, 5 is 5, j(4, 1) is 5)
+f = 2.5
+g = f
+print(f is g, f is not g, f is 3.5)
+t = (1, 2)
+v = t
+xs = [t, 1]
+print(t is v, xs[0] is t, [1] is [1], xs is xs, chr(65) is "A", None is None)
+r = range(3)
+q = r
+print(r is q, xs.append is xs, type(1) is int, type("") is str)
+'''
+
+# Imports nothing is done with, a "/" in a parameter list, causes.
+SAID_ONLY = r'''
+from __future__ import annotations
+from typing import Any, List, Optional
+import typing
+import sys
+sys.setrecursionlimit(5000)
+def same(x: Any) -> Optional[int]:
+    return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+def g(a, b=2, /, c=3, *, d=4):
+    return [a, b, c, d]
+print(g(1), g(1, 5), g(1, 2, 7, d="x"), g(1, c=9))
+xs: List[int] = [1]
+def e(n, *names, **kw):
+    return n, names, kw
+print(e(1, 2, k=3))
+try:
+    g()
+except TypeError as err:
+    print(err)
+try:
+    try:
+        1 / 0
+    except ZeroDivisionError as z:
+        raise ValueError("bad") from KeyError("why")
+except ValueError as v:
+    print(v, repr(v))
+def cause(n):
+    print("cause", n)
+    return OSError(n)
+try:
+    raise ValueError(1) from cause(2)
+except ValueError as v:
+    print(v)
+try:
+    raise ValueError(1) from 5
+except TypeError as v:
+    print(v)
+try:
+    raise ValueError(1) from KeyError
+except ValueError as v:
+    print(v)
+'''
+
+# What the decorator `dataclass` writes.
+DATACLASSES = r'''
+from dataclasses import dataclass, field
+@dataclass
+class P:
+    x: int
+    y: int = 2
+    name: str = "n"
+    def total(self):
+        return self.x + self.y
+@dataclass(order=True)
+class Q:
+    a: object
+    b: float = -1.5
+@dataclass
+class Bag:
+    """doc"""
+    label: str
+    items: list = field(default_factory=list)
+    best: P = None
+    size: int = field(default=7)
+    count = 3
+    def __post_init__(self):
+        self.n = len(self.items)
+@dataclass
+class R3(P):
+    z: tuple = (1, "a")
+    y: int = 9
+@dataclass()
+class Own:
+    v: int
+    def __repr__(self):
+        return "Own!" + str(self.v)
+    def __eq__(self, other):
+        return True
+@dataclass
+class Empty:
+    pass
+class Sub(P):
+    pass
+def same(x):
+    return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+p = P(1)
+print(p, p.total(), P(1, 3, "q"), P(y=4, x="s"))
+print(P(1) == P(1), P(1) == P(1, 3), P(1) != P(1), P(1) == 5, P.y, P.name)
+print(Q(1) < Q(2), Q(1, 2.0) >= Q(1, 1), sorted([Q(3), Q(1), Q(2)]), max(Q("a"), Q("b")))
+b = Bag("one")
+c = Bag("two", [1, "x"], p)
+b.items.append(5)
+print(b, c, b.n, c.n, Bag("three").items, Bag.size, Bag.count)
+print(R3(1), R3(1, 2, "m", ()), R3(1) == P(1), Sub(5), Sub(5) == P(5))
+print(Own(3), Own(3) == 7, [Own(1)], Empty(), Empty() == Empty())
+try:
+    P()
+except TypeError as e:
+    print(e)
+try:
+    print({P(1): 1})
+except TypeError as e:
+    print("unhashable")
+try:
+    Q(1) < 3
+except TypeError as e:
+    print(e)
+p.x = 10
+print(p, isinstance(p, P), f"{p} {p!r:>40}")
+'''
+
+# `math`, `operator`, `functools` and `string`.
+MODULES = r'''
+import math
+import operator as op
+from functools import reduce, lru_cache, cache, partial, wraps, cmp_to_key
+from math import sqrt, pi as PI
+import string, sys
+def same(x):
+    return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+def show(f, *a):
+    try:
+        print(f(*a), end=" ")
+    except Exception as e:
+        print(type(e).__name__, e, end=" ")
+print(math.pi, math.e, math.tau, math.inf, -math.inf, math.nan, PI, f"{math.pi:.3f} {sqrt(2)}")
+xs = [0, 1, -1, 2, 0.5, -0.5, 1.5, 1e15, -3.7, True, math.inf, -math.inf, math.nan, "s"]
+for f in (math.sqrt, math.fabs, math.floor, math.ceil, math.trunc, math.log, math.log2, math.log10, math.atan, math.tanh, math.isnan, math.isinf, math.isfinite, math.degrees, math.radians, math.cbrt):
+    for x in xs:
+        show(f, x)
+    print()
+for f in (math.asin, math.acos, math.acosh, math.atanh, math.log1p, math.exp, math.sinh, math.cosh, math.sin, math.cos, math.tan):
+    for x in (0, 1, -1, 2, 1e4, math.inf):
+        show(f, x)
+    print()
+for a, b in ((12, 18), (0, 5), (-4, 6), (7, 0), (2.0, 1), (1, 3), (5, 2)):
+    show(math.gcd, a, b); show(math.lcm, a, b); show(math.comb, a, b); show(math.perm, a, b)
+    show(math.fmod, a, b); show(math.atan2, a, b); show(math.copysign, a, -b); show(math.pow, a, b)
+    show(math.isclose, a, b); show(math.log, abs(a), abs(b))
+    print()
+print(math.gcd(), math.lcm(), math.gcd(12, 18, 27), math.lcm(2, 3, 4), math.comb(60, 30), math.perm(5), math.factorial(20), math.prod([1, 2.5, 4]), math.prod([2, 3], start=5))
+for n in (0, 1, 15, 16, 17, 10 ** 18, 999999999999999999, -1):
+    show(math.isqrt, n)
+show(math.factorial, -1); show(math.factorial, 2.0); show(math.pow, 0, -1); show(math.pow, -8, 1 / 3); show(math.pow, 10, 400)
+print(math.isclose(1.0, 1.0 + 1e-10), math.isclose(1, 1.1, rel_tol=0.2), math.isclose(0, 1e-9, abs_tol=1e-8))
+print(op.add(1, 2), op.add("a", "b"), op.itemgetter(1)([5, 6]), op.itemgetter(0, 2)("abc"), op.not_([]), op.contains([1], 1), list(map(op.mul, [1, 2], [3, 4])))
+print(sorted([(1, "b"), (2, "a")], key=op.itemgetter(1)), op.truth(3), op.neg(4), op.mod(-7, 3), op.xor(5, 1))
+print(reduce(lambda a, b: a + b, [1, 2, 3]), reduce(op.mul, [2, 3], 10), reduce(op.add, [], "e"))
+show(reduce, op.add, [])
+print()
+calls = []
+@lru_cache(maxsize=None)
+def fib(n):
+    calls.append(n)
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(30), len(calls), fib.__name__)
+@lru_cache(maxsize=2)
+def two(n, m=0):
+    calls.append((n, m))
+    return n
+calls.clear()
+two(1); two(2); two(1); two(3); two(2); two(1, m=0); two(True); two(1.0)
+print(calls)
+@cache
+def c(x): return [x]
+print(c(1) is c(1), c("a"))
+@lru_cache
+def e(x): return x * 2
+print(e("z"), e(4))
+def traced(f):
+    @wraps(f)
+    def inner(*a, **k):
+        print("call", f.__name__, a, k)
+        return f(*a, **k)
+    return inner
+@traced
+def add(a, b=1): return a + b
+print(add(2), add(2, b=5), add.__name__)
+p = partial(add, 10)
+print(p(), p(3), partial(add, b=2)(5))
+print(sorted([3, 1, 2], key=cmp_to_key(lambda a, b: b - a)), max([1, 5, 2], key=cmp_to_key(lambda a, b: a - b)))
+print(string.ascii_lowercase, string.digits, repr(string.punctuation), string.hexdigits, repr(string.whitespace))
+print(sys.maxsize)
+'''
+
+# `itertools` and `copy`.
+ITERATORS = r'''
+import itertools
+from itertools import chain, islice, count, product, permutations, combinations as comb, groupby
+import copy
+from copy import deepcopy
+def same(x):
+    return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+print(list(chain([1], "ab", (2.5,))), list(islice(count(5), 3)), list(islice("abcdef", 1, None, 2)), list(islice([1, 2, 3], 0)))
+print(list(product([1, 2], "ab")), list(product([0, 1], repeat=2)), list(product()), list(product([], [1])))
+print(list(permutations([1, 2, 3])), list(permutations("abc", 2)), list(permutations([1], 2)))
+print(list(comb([1, 2, 3, 4], 2)), list(comb("ab", 0)), list(comb("ab", 3)), list(itertools.combinations_with_replacement("ab", 2)))
+for k, g in groupby("aabbbca"):
+    print(k, list(g), end=" ")
+print([(k, len(list(g))) for k, g in groupby([1, 3, 2, 4, 5], key=lambda x: x % 2)])
+gs = [(k, g) for k, g in groupby([1, 1, 2])]
+print([(k, list(g)) for k, g in gs])
+print(list(itertools.accumulate([1, 2, 3])), list(itertools.accumulate([1, 2, 3], lambda a, b: a * b, initial=10)), list(itertools.accumulate([])))
+print(list(itertools.takewhile(lambda x: x < 3, [1, 2, 3, 1])), list(itertools.dropwhile(lambda x: x < 3, [1, 2, 3, 1])), list(itertools.filterfalse(None, [0, 1, "", 2])))
+print(list(itertools.starmap(pow, [(2, 3), (3, 2)])), list(itertools.compress("abc", [1, 0, 1])), list(itertools.pairwise([1, 2, 3])), list(itertools.pairwise([1])))
+print(list(itertools.zip_longest([1, 2, 3], "a", fillvalue="-")), list(itertools.zip_longest([1], [2, 3])), list(itertools.repeat("x", 3)))
+c = itertools.cycle([1, "b"])
+print([next(c) for i in range(5)], next(itertools.repeat(7)), next(itertools.count(0.5, 0.25)))
+it = iter([1, 2, 3, 4, 5])
+print(list(islice(it, 2)), list(it))
+try:
+    islice([1], -1)
+except ValueError as e:
+    print(e)
+class Node:
+    def __init__(self, v, next=None):
+        self.v = v
+        self.next = next
+a = [1, [2, "x"], {"k": [3]}, (4, [5]), (6, 7), {8}, frozenset([9])]
+b = copy.copy(a)
+d = deepcopy(a)
+a[1].append("new")
+a[2]["k"].append(None)
+a[3][1].append(1)
+a.append(0)
+print(a, b, d, d[4] is a[4], b[1] is a[1], d[3] is a[3])
+n = Node(1, Node([2]))
+n.next.next = n
+m = copy.copy(n)
+o = deepcopy(n)
+n.next.v.append(5)
+n.v = 3
+print(m.v, m.next is n.next, o.v, o.next.v, o.next.next is o, isinstance(o, Node))
+loop = [1]
+loop.append(loop)
+l2 = deepcopy(loop)
+print(l2[1] is l2, copy.copy("s"), deepcopy(3), copy.copy({1: 2}), deepcopy((1, "a")))
+shared = [1]
+q = deepcopy([shared, shared])
+print(q[0] is q[1], q[0] is shared)
+'''
+
+MIXED += [("identity", IDENTITY),
+          ("said_only", SAID_ONLY),
+          ("data_classes", DATACLASSES),
+          ("modules", MODULES),
+          ("iterators", ITERATORS)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
             ("operator_answers", OPERATOR_ANSWERS), ("unicode", UNICODE),
-            ("bytes", BYTES), ("named", NAMED), ("one_line", ONE_LINE), ("hashed", HASHED),
+            ("bytes", BYTES), ("one_line", ONE_LINE), ("hashed", HASHED),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT)]
@@ -2741,7 +3018,7 @@ def main():
                                       stops=True)))
     cases += [(n, lambda d, n=n, b=b: against_cpython(n, b, d, stops=True))
               for n, b in (("exceptions", EXCEPTIONS), ("handlers", HANDLERS),
-                           ("generators", GENERATORS),
+                           ("generators", GENERATORS), ("named", NAMED),
                            ("generator_steps", GENERATOR_STEPS))]
     cases += [(f"inexact_{i}", lambda d, i=i, s=s: stopped_unanswered(
         f"inexact_{i}", inexact(s), "caught\ncaught\n",

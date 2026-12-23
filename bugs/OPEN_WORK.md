@@ -53,12 +53,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
 
-### `formal/mixed_kinds` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
-
 ### `formal/model` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
@@ -76,6 +70,12 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
+
+### `formal/python_modules` — 1 document, 0 claimed
+
+| doc | claim | what it is (its own title) |
+|---|---|---|
+| `bugs/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
 
 ---
 

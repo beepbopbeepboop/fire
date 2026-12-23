@@ -57,6 +57,7 @@ capitals for the numbers in `_WORDS`."""
 
 import builtins
 import functools
+import math
 import re
 import unicodedata
 
@@ -64,6 +65,7 @@ import fire_compiler as F
 
 from formal import model as M
 from formal import number_words as NW
+from formal import python_modules as PM
 
 PREFIX = M.OBJECT_PREFIX
 
@@ -1185,6 +1187,16 @@ def P_same(a: Int, b: Int) -> Bool:
         return False
     P_die("whether these two equal values are one object is up to CPython's caches, so `is` has no answer here")
     return False
+
+def P_same_word(a: Int, b: Int) -> Bool:
+    k: Int = P_kind(a)
+    if k == P_kind(b) and (P_is_number(k) or k == 4 and P_length(P_text(a)) <= 1):
+        return P_equal(a, b)
+    if k == 10 or k == 13:
+        return a == b
+    if k == 6 or k == 23 or k == 4:
+        return a == b
+    return P_same(a, b)
 
 def P_less(a: Int, b: Int, op: Int) -> Int:
     j: Int = P_kind(a)
@@ -5166,6 +5178,22 @@ def P_raise_value(w: Int) -> Int:
         P_error("TypeError", "exceptions must derive from BaseException")
     return P_throw(w)
 
+def P_caused(w: Int, cause: Int) -> Int:
+    if P_kind(w) == 8 and P_is_exception_class(w):
+        w = P_call(w, 0, P_block(1), 0)
+    if not P_is_exception(w):
+        P_error("TypeError", "exceptions must derive from BaseException")
+    if P_kind(cause) == 8 and P_is_exception_class(cause):
+        P_call(cause, 0, P_block(1), 0)
+    elif cause != NONE and not P_is_exception(cause):
+        P_error("TypeError", "exception causes must derive from BaseException")
+    return w
+
+def P_depth_limit(n: Int) -> Int:
+    if P_index_of(n) < 1:
+        P_error("ValueError", "recursion limit must be greater or equal than 1")
+    return NONE
+
 def P_exception_class(name: Int) -> Int:
     s: Int = P_state()
     at: Int = P_load(s, 2)
@@ -6009,12 +6037,199 @@ def _functions(source: str) -> dict:
             if part.startswith("def ")}
 
 
+#: What the modules of `formal/python_modules.py` call.
+_MODULES = r'''
+def P_real_number(w: Int) -> Int:
+    if not P_is_number(P_kind(w)):
+        P_wrong(_fire_num_word("must be real number, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+    return w
+
+def P_real_double(w: Int) -> Int:
+    return P_float(P_double(P_real_number(w)))
+
+def P_whole_number(w: Int) -> Int:
+    return P_int(P_index_of(w))
+
+def P_math_trunc(w: Int) -> Int:
+    if not P_is_number(P_kind(w)):
+        P_wrong(_fire_num_word("type "), w, _fire_num_word(" doesn't define __trunc__ method"), UNBOUND, _fire_num_word(""))
+    return P_to_int(w)
+
+def P_math_result(x: Float64, r: Float64, why: String, shown: Bool, pole: Bool) -> Int:
+    if r != r and x == x or pole and r - r != 0.0 and x - x == 0.0:
+        t: Int = _fire_num_word(why)
+        if shown:
+            t = P_cat(t, P_text(P_repr(P_float(x))))
+        P_raise(_fire_num_word("ValueError"), t)
+    if r - r != 0.0 and x - x == 0.0:
+        P_error("OverflowError", "math range error")
+    return P_float(r)
+
+def P_math_two(x: Float64, y: Float64, r: Float64) -> Int:
+    if r != r and x == x and y == y:
+        P_error("ValueError", "math domain error")
+    if r - r != 0.0 and x - x == 0.0 and y - y == 0.0:
+        P_error("OverflowError", "math range error")
+    return P_float(r)
+
+def P_math_fmod(a: Int, b: Int) -> Int:
+    x: Float64 = P_double(P_real_number(a))
+    y: Float64 = P_double(P_real_number(b))
+    return P_math_two(x, y, external_call["fmod", Float64](x, y))
+
+def P_math_atan2(a: Int, b: Int) -> Int:
+    x: Float64 = P_double(P_real_number(a))
+    y: Float64 = P_double(P_real_number(b))
+    return P_float(external_call["atan2", Float64](x, y))
+
+def P_math_copysign(a: Int, b: Int) -> Int:
+    x: Float64 = P_double(P_real_number(a))
+    y: Float64 = P_double(P_real_number(b))
+    return P_float(external_call["copysign", Float64](x, y))
+
+def P_math_pow(a: Int, b: Int) -> Int:
+    x: Float64 = P_double(P_real_number(a))
+    y: Float64 = P_double(P_real_number(b))
+    if x == 0.0 and y < 0.0 and y - y == 0.0:
+        P_error("ValueError", "math domain error")
+    return P_math_two(x, y, external_call["pow", Float64](x, y))
+
+def P_named_as(f: Int, like: Int) -> Int:
+    k: Int = P_kind(like)
+    if P_kind(f) == 9 and (k == 9 or k == 11):
+        P_set(f, 2, P_get(like, 2))
+    return f
+
+def P_copied(w: Int) -> Int:
+    k: Int = P_kind(w)
+    if k == 5:
+        return P_list_copy(w)
+    if k == 30:
+        return P_dict_copy(w)
+    if k == 31:
+        return P_set_copy(w)
+    if k == 7 and not P_is_exception(w):
+        o: Int = P_instance(P_get(w, 1))
+        i: Int = P_slots() + 2
+        while i > 1:
+            P_set(o, i, P_get(w, i))
+            i = i - 1
+        return o
+    if k == 7 or k > 9 and k != 11 and k != 12 and k != 13 and k != 23 and k != 34:
+        P_die("a copy of this object is not lowered on this path")
+    return w
+
+def P_deep_copied(w: Int) -> Int:
+    return P_deep_copy(w, P_store(P_block(1), 0, 0))
+
+def P_deep_copy(w: Int, seen: Int) -> Int:
+    k: Int = P_kind(w)
+    if k != 5 and k != 6 and k != 7 and k < 30:
+        return P_copied(w)
+    at: Int = P_load(seen, 0)
+    while at != 0:
+        if P_load(at, 0) == w:
+            return P_load(at, 1)
+        at = P_load(at, 2)
+    o: Int = w
+    n: Int = 0
+    i: Int = 0
+    it: Int = 0
+    e: Int = 0
+    if k == 6:
+        n = P_get(w, 1)
+        o = P_seq(6, n)
+        changed: Bool = False
+        while i < n:
+            e = P_deep_copy(P_item(w, i), seen)
+            changed = changed or e != P_item(w, i)
+            P_push(o, e)
+            i = i + 1
+        if not changed:
+            return w
+        P_deep_seen(w, o, seen)
+        return o
+    if k == 34:
+        return P_set_from(34, P_deep_copy(P_seq_of(5, w), seen))
+    if k == 5:
+        o = P_seq(5, P_get(w, 1))
+    elif k == 30:
+        o = P_dict()
+    elif k == 31:
+        o = P_set_new(31)
+    else:
+        o = P_copied(w)
+    P_deep_seen(w, o, seen)
+    if k == 7:
+        i = P_slots() + 2
+        while i > 2:
+            if P_get(w, i) != UNBOUND:
+                P_set(o, i, P_deep_copy(P_get(w, i), seen))
+            i = i - 1
+        return o
+    it = P_iter(w)
+    e = P_next(it)
+    while e != STOP:
+        if k == 5:
+            P_push(o, P_deep_copy(e, seen))
+        elif k == 31:
+            P_set_add(o, P_deep_copy(e, seen))
+        else:
+            P_dict_put(o, P_deep_copy(e, seen), P_deep_copy(P_dict_get(w, e, UNBOUND), seen))
+        e = P_next(it)
+    return o
+
+def P_deep_seen(w: Int, o: Int, seen: Int) -> Int:
+    at: Int = P_block(3)
+    P_store(at, 0, w)
+    P_store(at, 1, o)
+    P_store(at, 2, P_load(seen, 0))
+    return P_store(seen, 0, at)
+'''
+
+
+def _of_the_c_library(name) -> str:
+    """The function of `math` that asks the C library's `name`, with the error
+    the Python that builds the program has for what that has no answer to."""
+    why, shown, pole = "math domain error", False, False
+    for x in (-2.0, 2.0, math.inf):
+        try:
+            getattr(math, name)(x)
+        except ValueError as e:
+            said = str(e)
+            shown = said.endswith(repr(x))
+            why = said.removesuffix(repr(x)) if shown else said
+            break
+    for x in (-1.0, 0.0):
+        try:
+            getattr(math, name)(x)
+        except ValueError:
+            pole = True
+        except ArithmeticError:
+            pass
+    whole = ""
+    if name.startswith("log") and name != "log1p":       # it says less of an int
+        try:
+            getattr(math, name)(0)
+        except ValueError as e:
+            whole = f'''
+    if P_is_whole(P_kind(w)) and P_num(w) <= 0:
+        P_error("ValueError", "{e}")'''
+    return f'''
+def P_math_{name}(w: Int) -> Int:{whole}
+    x: Float64 = P_double(P_real_number(w))
+    return P_math_result(x, external_call["{name}", Float64](x), "{why}", {shown}, {pole})
+'''
+
+
 _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
     _HASHED, _SPECIAL, _THROWN.replace("{BASES}", '"%s\\n"' % "".join(
         f"\\n{name} {base if base != 'object' else ''}"
         for name, base in _EXCEPTION_BASES.items()))))
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
-                       + _FORMAT + _TEXT + _LIST), **_HASHED_TEXTS,
+                       + _FORMAT + _TEXT + _LIST + _MODULES
+                       + "".join(map(_of_the_c_library, PM.LIBM))),
+          **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}
 _WIDE_TEXTS, _BYTES_TEXTS = _functions(_WIDE), _functions(_BYTES)
 #: What in the text of a program can give it a character outside ASCII: a

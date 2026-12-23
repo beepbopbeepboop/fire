@@ -18,12 +18,13 @@ here first: a program that keeps values of different kinds in one place
 not compiled here either, the first build answers as before.
 
 Either way this is only for a whole program: a `.py` file built as an executable
-without proofs, that imports nothing and does something at its top level.
-Whatever this module does not compile (`_Declined`) leaves the first refusal as
-the answer; with proofs asked for, that refusal stands as well.
+without proofs that does something at its top level. Whatever this module does
+not compile (`_Declined`) leaves the first refusal as the answer; with proofs
+asked for, that refusal stands as well.
 
-Not compiled here, and so still refused: a class that extends anything but a
-class of the file or an exception, imports, names outside ASCII.
+What the parser of this tree leaves out of a program is put back by
+`formal/python_source.py`, and the modules it can import are the ones of
+`formal/python_modules.py` and a part of `sys`.
 
 The output is source text in the dialect both backends compile. A Python
 function becomes a function of words; a variable an inner function also uses
@@ -45,6 +46,9 @@ import fire_compiler as F
 from formal import model as M
 from formal import number_words as NW
 from formal import object_runtime as R
+from formal import python_modules as PM
+from formal import python_source as S
+from formal.python_source import Declined as _Declined
 
 P = R.PREFIX
 _BINARY = {"+": "add", "-": "sub", "*": "mul", "/": "truediv",
@@ -161,10 +165,6 @@ _MAKES_HASHED = re.compile(
     rf"(?:{R.DICT}|{R.SET}|{R.FROZENSET})\))")
 #: Keyword-only parameters of the methods above.
 _BY_KEYWORD = {"sort": 2}
-
-
-class _Declined(Exception):
-    """The program has something this module does not compile."""
 
 
 def _const(n) -> str:
@@ -308,9 +308,15 @@ class _Function:
 
 
 class _Program:
-    def __init__(self, stmts, source=""):
+    def __init__(self, stmts, source="", first=False, renamed=lambda e: e):
         self.stmts = stmts = _Lift(stmts).stmts
         self.source = source
+        self.renamed = renamed              # for the expressions in f-strings
+        #: What says `is` of two equal numbers or strings, which are one object
+        #: or two as CPython's caches have it. The build that has the kinds
+        #: from the source says whether they are one word, so a program that
+        #: comes here instead of it (`first`) hears that and is not stopped.
+        self.same = "same_word" if first else "same"
         self.sys: set = set()               # the names of the module `sys`
         self.functions: list = []
         self.scopes: dict = {}
@@ -371,9 +377,15 @@ class _Program:
         if isinstance(node, F.ImportStmt):
             made = [(node.module, node.alias), *(node.extra or [])]
             if scope is not self.module or node.lazy or node.decorators \
-                    or any(module != "sys" for module, _alias in made):
+                    or any(module != "sys" for module, _alias in made) \
+                    and not S.is_said_only(node):
                 raise _Declined("an import")
-            self.sys.update(alias or module for module, alias in made)
+            self.sys.update(alias or module for module, alias in made
+                            if module == "sys")
+            return
+        if isinstance(node, F.FromImportStmt):
+            if not S.is_said_only(node):
+                raise _Declined("an import")
             return
         if isinstance(node, F.FunctionDef):
             scope.bind(node.name)
@@ -882,6 +894,7 @@ class _Program:
             expr = M._field_expression(text)
             if expr is None:
                 raise _Declined("a field")
+            expr = self.renamed(expr)
             inner = self._split(f'f"""{spec}"""', raw) if spec else []
             if any(not isinstance(p, str) and p[2] for p in inner):
                 raise _Declined("a field in a field in a field")
@@ -910,7 +923,7 @@ class _Program:
         if name not in _BUILTINS or name in ("super", "print"):
             raise _Declined(f"the name {name}")
         return _call("builtin", self.builtins.setdefault(
-            name, len(self.builtins)), _quoted(name))
+            name, len(self.builtins)), _quoted(name.rpartition(".")[2]))
 
     def _BinaryOp(self, node, scope):
         if node.op in ("and", "or"):
@@ -1030,7 +1043,7 @@ class _Program:
             return _call("truth", self._answer(op, a, b))
         if op in _ORDER:
             return _call("truth", _call("less", a, b, _ORDER[op]))
-        name = {"==": "equal", "!=": "equal", "is": "same", "is not": "same",
+        name = {"==": "equal", "!=": "equal", "is": self.same, "is not": self.same,
                 "in": "in", "not in": "in"}[op]
         return ("not " if op in ("!=", "is not", "not in") else "") \
             + _call(name, a, b)
@@ -1177,7 +1190,8 @@ class _Program:
                 and not name.endswith("__"):
             name = f"_{s.owner.name.lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
-                and name not in _OWN_SLOTS and name not in self.special:
+                and name not in (*_OWN_SLOTS, S.POST_INIT) \
+                and name not in self.special:
             raise _Declined(f"the attribute {name}")
         return self.slots.setdefault(name, _FIRST_SLOT + len(self.slots))
 
@@ -1354,9 +1368,12 @@ class _Program:
         spread = any(_starred(a) or _splat(a) for a in node.args)
         if any(k is None or str(k).startswith("*") for k, _v in node.kwargs):
             raise _Declined("a keyword of this shape")
-        if isinstance(f, F.MemberExpr) and f.member == "exit" \
-                and self._is_sys(f.obj, scope):
-            return self._exit(node, scope)
+        if isinstance(f, F.MemberExpr) and self._is_sys(f.obj, scope):
+            if f.member == "exit":
+                return self._exit(node, scope)
+            if f.member == "setrecursionlimit" and len(node.args) == 1 \
+                    and not node.kwargs and not spread:
+                return _call("depth_limit", self.expr(node.args[0], scope))
         name = f.name if isinstance(f, F.IdentExpr) else None
         builtin = name is not None and scope.home(name) is None
         if builtin and name == "super":
@@ -1729,6 +1746,7 @@ class _Program:
         return code
 
     def _make_function(self, node, scope, name) -> str:
+        name = name.rpartition(".")[2]          # `math.gcd` is called `gcd`
         inner = self.scopes[id(node)]
         shape = _parameters(node)
         if len(shape.names) + len(inner.free) > _MOST_PARAMETERS:
@@ -1866,6 +1884,8 @@ class _Program:
 
     def _ImportStmt(self, s, scope):
         pass
+
+    _FromImportStmt = _ImportStmt
 
     _NonlocalStmt = _GlobalStmt
 
@@ -2526,7 +2546,8 @@ class _Program:
             raise _Declined("a class of this shape")
         for m in st.methods:
             if m.name.startswith("__") and m.name.endswith("__") \
-                    and m.name not in (*_OWN_SLOTS, *R.SPECIAL):
+                    and m.name not in (*_OWN_SLOTS, *R.SPECIAL,
+                                       S.POST_INIT):
                 raise _Declined(f"the method {m.name}")
         for f in st.fields:
             name = f.name if isinstance(f, F.VarDecl) else getattr(
@@ -2536,7 +2557,8 @@ class _Program:
 
     def _StructDef(self, s, scope):
         bases = [str(b) for b in s.bases if str(b) != "object"]
-        c = self.fn.temp(_call("class", _quoted(s.name), self._read(
+        c = self.fn.temp(_call("class", _quoted(
+            s.name.rpartition(".")[2]), self._read(
             bases[0], scope) if bases else 0))
         own = _Scope(s, self.module)
         own.owner = s
@@ -2912,7 +2934,7 @@ def _decorators(fn) -> list:
             if not d.isidentifier():
                 raise _Declined("a decorator")
             d = F.IdentExpr(name=d)
-        elif not isinstance(d, F.CallExpr):
+        elif not isinstance(d, (F.CallExpr, F.IdentExpr)):
             raise _Declined("a decorator")
         out.append(d)
     return out
@@ -3219,7 +3241,10 @@ _BUILTINS = {
                                                              a[1])))),
     "min": _extreme(0), "max": _extreme(2), "zip": _over("zip"),
     "map": _over("map"), "range": _range, "sorted": _sorted,
-    "print": None, "super": None,
+    "print": None, "super": None, S.CAUSED: _fixed("caused", 2),
+    **{f"{module}.{name}": _fixed(function, count)
+       for module, table in PM.NATIVE.items()
+       for name, (function, count) in table.items()},
 }
 #: The builtins that take a `**` argument, by the function for a list of the
 #: others and a dict of the keywords.
@@ -3240,53 +3265,28 @@ _KNOWN = {getattr(F, n) for n in (
 
 
 def _reads_as_python(source: str) -> bool:
-    """Whether CPython takes this text for a program, and a class body holds
-    only what the parser of this tree keeps of one."""
+    """Whether CPython takes this text for a program, and the parser of this
+    tree keeps what `formal/python_source.py` cannot put back."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return False
-    kept = (ast.Assign, ast.AnnAssign, ast.FunctionDef, ast.Pass)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and not all(
-                isinstance(s, kept) or isinstance(s, ast.Expr)
-                and isinstance(s.value, ast.Constant) for s in node.body):
-            return False
-        if isinstance(node, ast.arguments) and node.posonlyargs \
-                or isinstance(node, ast.TryStar):
-            return False
-        # The parser leaves out the cause, and a handler's class if it is no
-        # name. A name that holds an exception does nothing there.
-        if isinstance(node, ast.Raise) and node.cause is not None and not (
-                isinstance(node.cause, ast.Constant)
-                and node.cause.value is None
-                or isinstance(node.cause, ast.Name) and node.cause.id in {
-                    h.name for h in ast.walk(tree)
-                    if isinstance(h, ast.ExceptHandler)}):
-            return False
-        if isinstance(node, ast.ExceptHandler) and not all(
-                isinstance(t, ast.Name) for t in (
-                    node.type.elts if isinstance(node.type, ast.Tuple)
-                    else [node.type] if node.type else [])):
-            return False
     # A file of definitions is a library, or a program for the entry stub.
-    return any(not isinstance(s, (ast.FunctionDef, ast.ClassDef, ast.Assign,
-                                  ast.AnnAssign, ast.Import, ast.ImportFrom))
-               and not (isinstance(s, ast.Expr)
-                        and isinstance(s.value, ast.Constant))
-               for s in tree.body)
+    return S.kept_whole(tree) and any(
+        not isinstance(s, (ast.FunctionDef, ast.ClassDef, ast.Assign,
+                           ast.AnnAssign, ast.Import, ast.ImportFrom))
+        and not (isinstance(s, ast.Expr)
+                 and isinstance(s.value, ast.Constant)) for s in tree.body)
 
 
-def _parsed(source):
-    return F.Parser(F.py_tokenize(source)).parse_module()
-
-
-def lowered(source: str):
-    """The program `source` as the text of one in the words above, or None."""
+def lowered(source: str, first=False):
+    """The program `source` as the text of one in the words above, or None.
+    `first` is whether it is compiled so before anything else was tried."""
     if not _reads_as_python(source):
         return None
     try:
-        text = _Program(_parsed(source), source).text()
+        stmts, renamed = S.completed(source)
+        text = _Program(stmts, source, first, renamed).text()
     except (_Declined, SyntaxError):
         return None
     runtime, numbers = R.source_of(text)
@@ -3296,18 +3296,9 @@ def lowered(source: str):
 
 def _goes_first(source: str) -> bool:
     """Whether a build with the kinds read from the source would take one word
-    for another (`formal/mixed_kinds.py`). Not said of a program with an
-    operation the runtime can stop at although CPython does not."""
+    for another (`formal/mixed_kinds.py`)."""
     from formal import mixed_kinds                   # lazy — cycle
-    stmts = _parsed(source)
-    for n in M.iter_nodes(stmts):
-        if isinstance(n, F.BinaryOp) and n.op in ("is", "is not") and not any(
-                M.is_none_expr(x) or isinstance(x, F.BoolLiteral)
-                for x in (n.left, n.right)) \
-                or isinstance(n, F.CallExpr) \
-                and getattr(n.func, "name", None) == "chr":
-            return False
-    return mixed_kinds.in_one_place(stmts)
+    return mixed_kinds.in_one_place(S.parsed(source))
 
 
 def retrying_with_objects(build):
@@ -3335,6 +3326,9 @@ def retrying_with_objects(build):
         text = lowered(source) if source is not None else None
         if text is None:
             return build(source_path, output, *args, **kwargs)
+        tried = _goes_first(source)
+        if tried:
+            text = lowered(source, first=True)
 
         def with_objects():
             with tempfile.TemporaryDirectory(prefix="fire_objects_") as d:
@@ -3349,7 +3343,6 @@ def retrying_with_objects(build):
                             os.path.basename(result["path"])))
                 return result
 
-        tried = _goes_first(source)
         if tried:
             try:
                 return with_objects()
