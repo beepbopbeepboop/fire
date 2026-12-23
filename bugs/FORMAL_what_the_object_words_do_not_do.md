@@ -8,8 +8,8 @@ running program by name. Largest first, with the programs of
 
 | missing | programs |
 |---|---|
-| integers past 64 bits (stop when they are made) | 9 |
-| text outside ASCII | 5 |
+| integers past 64 bits (stop when they are made) | 8 |
+| text outside ASCII | 6 |
 | bytes, `**` to a builtin, keywords after a `**` argument, `import sys` | 4 |
 
 ## Wrong answers that remain
