@@ -16173,7 +16173,12 @@ int64_t mojo_word_subscript_str(int64_t w, char *key)
  * all take that pointer; nothing here guesses an element type. */
 int64_t mojo_ord_w(int64_t v) { return mojo_ord(mojo_word_cstr_value(v)); }
 int64_t mojo_chr_w(int64_t v) { return (int64_t)(intptr_t)mojo_chr(v); }
-int64_t mojo_float_w(int64_t v) { return mojo_box_from_double(mojo_box_double(v)); }
+int64_t mojo_float_w(int64_t v)
+{
+    if (mojo_boxed_is_str(v))
+        return mojo_box_from_double(mojo_make_float(mojo_word_cstr_value(v)));
+    return mojo_box_from_double(mojo_box_double(v));
+}
 int64_t mojo_bool_w(int64_t v) { return mojo_box_from_bool(mojo_truthy_word(v)); }
 int64_t mojo_repr_w(int64_t v) { return (int64_t)(intptr_t)mojo_repr_word(v); }
 int64_t mojo_list_w(int64_t v)
