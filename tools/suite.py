@@ -6896,8 +6896,7 @@ BUCKETS['check'].append('gir-part8-vararg-slot-empty-pack')
 test('gir-part4-part3-part3-bool-valued',
      [PY, 'test_gir_selfhost_worklist_part4_part3_part3.py'], mem='tiny',
      desc='the _bool_valued record and lookup sides key by the name text '
-          '(modelled compiled path flips i->b; reference path unchanged)',
-     disabled='bugs/gate-gir-part4-part3-part3-bool-valued.md')
+          '(modelled compiled path flips i->b; reference path unchanged)')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
 test('gir-closure-decline-dict-spread',
      [PY, 'test_gir_dict_spread_closure_decline_callsites.py'], mem='tiny',
