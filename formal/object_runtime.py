@@ -11,6 +11,7 @@ block on the heap:
                      …585   NotImplemented
                      …584   a guarded block ended with `break`
                      …583   and one with `continue`
+                     …582   a generator stopped at a `yield`
         -1688849860263936+p the object at p
 
 An object is a block of 64-bit words whose first word is its kind:
@@ -61,8 +62,8 @@ from formal import number_words as NW
 PREFIX = M.OBJECT_PREFIX
 
 NONE, FALSE, TRUE = (NW.small_word(v) for v in (None, False, True))
-UNBOUND, STOP, SKIP, NOT_IMPLEMENTED, BREAK, CONTINUE = (
-    NONE + n for n in range(4, 10))
+UNBOUND, STOP, SKIP, NOT_IMPLEMENTED, BREAK, CONTINUE, YIELD = (
+    NONE + n for n in range(4, 11))
 TEXT = -1829587348619264
 OBJECT = -1688849860263936
 _OBJECT_END = -1548112371908608
@@ -77,6 +78,7 @@ DICT, SET, FROZENSET, KEYS, VALUES, ITEMS = 30, 31, 34, 36, 37, 38
 _WORDS = {
     "NONE": NONE, "FALSE": FALSE, "TRUE": TRUE, "UNBOUND": UNBOUND,
     "STOP": STOP, "SKIP": SKIP, "BREAK": BREAK, "CONTINUE": CONTINUE,
+    "YIELD": YIELD,
     "NOT_IMPLEMENTED": NOT_IMPLEMENTED, "TEXT": TEXT, "OBJECT": OBJECT,
     "OBJECT_END": _OBJECT_END, "ZERO": ZERO, "SMALLEST": SMALLEST,
     "LARGEST": LARGEST,
@@ -592,6 +594,8 @@ def P_next_value(it: Int, fallback: Int) -> Int:
     if e != STOP:
         return e
     if fallback == UNBOUND:
+        if P_get(it, 1) == 21:
+            return P_gen_ended(it, STOP)
         P_error("StopIteration", "")
     return fallback
 
@@ -4671,9 +4675,9 @@ def P_guarded(id: Int, cells: Int) -> Int:
     return r
 
 def P_new_state() -> Int:
-    s: Int = P_block(5)
+    s: Int = P_block(6)
     i: Int = 0
-    while i < 5:
+    while i < 6:
         P_store(s, i, 0)
         i = i + 1
     return s
@@ -4700,7 +4704,125 @@ def P_run_block(id: Int, cells: Int) -> Int:
         return P_by(P_get(cells, 2), 60, 1, P_int(P_get(cells, 3)), 0)
     return P_enter_block(id, cells)
 
+def P_generator_of(id: Int, cells: Int) -> Int:
+    return P_iterator(21, id, cells, 0, NONE)
+
+def P_gen_run(it: Int, sent: Int) -> Int:
+    at: Int = P_load(P_get(it, 3), 0)
+    if P_get(it, 4) == -2:
+        P_error("ValueError", "generator already executing")
+    P_store(at, 0, sent)
+    P_set(it, 4, -2)
+    r: Int = P_guarded(P_get(it, 2), P_get(it, 3))
+    P_set(it, 4, -1)
+    if r == YIELD:
+        P_set(it, 4, 1)
+    elif r == SKIP:
+        r = NONE
+    return r
+
+def P_gen_step(it: Int, sent: Int) -> Int:
+    P_set(it, 5, NONE)
+    if P_get(it, 4) == -1:
+        if sent == UNBOUND:
+            return P_throw(P_thrown())
+        return STOP
+    r: Int = P_gen_run(it, sent)
+    if r == YIELD:
+        return P_load(P_load(P_get(it, 3), 0), 0)
+    if r == UNBOUND:
+        r = P_thrown()
+        if P_is_a(r, "StopIteration"):
+            P_error("RuntimeError", "generator raised StopIteration")
+        return P_throw(r)
+    P_set(it, 5, r)
+    return STOP
+
+def P_is_generator(it: Int) -> Bool:
+    return P_kind(it) == 14 and P_get(it, 1) == 21
+
+def P_need_generator(it: Int, name: String) -> Int:
+    if not P_is_generator(it):
+        P_inexact("AttributeError", P_wrong_text(_fire_num_word("'"), it, _fire_num_word("' object has no attribute '"), UNBOUND, P_cat(_fire_num_word(name), _fire_num_word("'"))))
+    return it
+
+def P_gen_ended(it: Int, e: Int) -> Int:
+    if e != STOP:
+        return e
+    if P_get(it, 5) == NONE:
+        P_error("StopIteration", "")
+    return P_throw_with(_fire_num_word("StopIteration"), P_get(it, 5), 0)
+
+def P_gen_send(it: Int, v: Int) -> Int:
+    P_need_generator(it, "send")
+    if v != NONE and P_get(it, 4) == 0:
+        P_error("TypeError", "can't send non-None value to a just-started generator")
+    return P_gen_ended(it, P_gen_step(it, v))
+
+def P_gen_throw_in(it: Int, e: Int) -> Int:
+    if P_get(it, 4) == 0:
+        P_set(it, 4, -1)
+    P_store(P_state(), 1, e)
+    return P_gen_step(it, UNBOUND)
+
+def P_gen_throw(it: Int, e: Int) -> Int:
+    P_need_generator(it, "throw")
+    if P_kind(e) == 8 and P_is_exception_class(e):
+        e = P_call(e, 0, P_block(1), 0)
+    if not P_is_exception(e):
+        P_inexact("TypeError", _fire_num_word("exceptions must be classes or instances deriving from BaseException"))
+    return P_gen_ended(it, P_gen_throw_in(it, e))
+
+def P_gen_close(it: Int) -> Int:
+    P_need_generator(it, "close")
+    if P_get(it, 4) == 0:
+        P_set(it, 4, -1)
+    if P_get(it, 4) == -1:
+        return NONE
+    P_store(P_state(), 1, P_call(P_exception_class(_fire_num_word("GeneratorExit")), 0, P_block(1), 0))
+    r: Int = P_gen_run(it, UNBOUND)
+    if r == YIELD:
+        P_error("RuntimeError", "generator ignored GeneratorExit")
+    if r != UNBOUND:
+        return r
+    r = P_thrown()
+    if P_is_a(r, "GeneratorExit") or P_is_a(r, "StopIteration"):
+        return NONE
+    return P_throw(r)
+
+def P_delegate(it: Int, sent: Int) -> Int:
+    if sent == UNBOUND:
+        if not P_is_generator(it):
+            return P_throw(P_thrown())
+        if P_is_a(P_thrown(), "GeneratorExit"):
+            e: Int = P_thrown()
+            P_gen_close(it)
+            return P_throw(e)
+        return P_gen_throw_in(it, P_thrown())
+    if P_is_generator(it):
+        return P_gen_step(it, sent)
+    if sent != NONE:
+        P_die("a value sent through `yield from` to no generator is not lowered on this path")
+    return P_next(it)
+
+def P_delegated(it: Int) -> Int:
+    if P_is_generator(it):
+        return P_get(it, 5)
+    if P_kind(it) == 7:
+        return P_error_attribute(P_thrown(), "value")
+    return NONE
+
+def P_suspended(by: Int) -> Int:
+    return P_store(P_state(), 5, P_load(P_state(), 5) + by)
+
+def P_finish() -> Int:
+    if P_load(P_state(), 5) != 0:
+        P_die("a generator that is left inside a `try` or `with` is closed when CPython frees it, which is not lowered on this path")
+    return 0
+
 def P_next_by(it: Int, which: Int, a: Int, b: Int) -> Int:
+    if which == 21:
+        return P_gen_step(it, NONE)
     if which == 20 and b < 0:
         return STOP
     if which == 20:
@@ -4889,6 +5011,7 @@ def P_error_method(o: Int, slot: Int, n: Int, args: Int, names: Int) -> Int:
     return P_lit(P_error_repr(me))
 
 def P_uncaught(e: Int) -> Int:
+    P_finish()
     a: Int = 0
     if P_is_a(e, "SystemExit"):
         a = P_error_attribute(e, "code")

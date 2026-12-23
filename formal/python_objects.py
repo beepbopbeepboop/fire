@@ -23,7 +23,7 @@ Whatever this module does not compile (`_Declined`) leaves the first refusal as
 the answer; with proofs asked for, that refusal stands as well.
 
 Not compiled here, and so still refused: a class that extends anything but a
-class of the file or an exception, generators, imports, text outside ASCII.
+class of the file or an exception, imports, text outside ASCII.
 
 The output is source text in the dialect both backends compile. A Python
 function becomes a function of words; a variable an inner function also uses
@@ -125,6 +125,9 @@ _METHODS = {
        for n in ("get", "setdefault")},
     "fromkeys": [((R.TYPE, R.DICT), "dict_fromkeys",
                   [("", None), ("", _NONE)])],
+    "send": [((R.ITER,), "gen_send", [("", None)])],
+    "throw": [((R.ITER,), "gen_throw", [("", None)])],
+    "close": [((R.ITER,), "gen_close", [])],
     "update": [(_DICT, "dict_update", _ANY), (_SET, "set_update", _ANY)],
     **{n: [(_SET, "set_" + n, [("", None)])]
        for n in ("add", "discard", "symmetric_difference_update")},
@@ -232,6 +235,13 @@ class _Scope:
         return s
 
 
+class _Flat:
+    """A loop a generator stops in: where `break` and `continue` go on."""
+
+    def __init__(self, after, again):
+        self.after, self.again = after, again
+
+
 class _Function:
     """The text of one function of the image."""
 
@@ -243,6 +253,9 @@ class _Function:
         #: `(loops around it, name, scope)` of each `except … as name` the
         #: statement compiled is in, which leaving it unbinds.
         self.caught: list = []
+        #: In a function that a `yield` can stop: the variable that keeps the
+        #: step it goes on at, and how many steps there are.
+        self.step, self.steps = None, 0
 
     def add(self, line):
         self.lines.append("    " * self.depth + line)
@@ -255,7 +268,7 @@ class _Function:
 
 class _Program:
     def __init__(self, stmts):
-        self.stmts = stmts
+        self.stmts = stmts = _Lift(stmts).stmts
         self.functions: list = []
         self.scopes: dict = {}
         self.ids: dict = {}
@@ -272,6 +285,8 @@ class _Program:
         self.held: dict = {}
         self.handling: list = []            # the handlers around a statement
         self.guards = 0                     # and how many guarded blocks
+        #: Whether a generator can be left where closing it does something.
+        self.closes = False
         self.module = _Scope(None, None)
         self.classes = {s.name: s for s in stmts if isinstance(s, F.StructDef)}
         #: The methods of these classes an operation calls (`R.SPECIAL`).
@@ -387,7 +402,14 @@ class _Program:
             inner.names[name] = "parameter"
         around, self.handling, self.guards = (
             self.handling, self.guards), [], 0
-        self._declare(fn.body, inner)
+        if isinstance(fn, F.LambdaExpr) and _yields(fn.body):
+            raise _Declined("a generator")
+        if isinstance(fn, F.FunctionDef) and _yields(fn.body):
+            inner.names[_SENT] = None
+            self._declare(fn.body, self._block_scope(
+                (id(fn), "steps"), inner))
+        else:
+            self._declare(fn.body, inner)
         self.handling, self.guards = around
         return inner
 
@@ -453,14 +475,14 @@ class _Program:
                 self._resolve(getattr(f, "value", None), scope)
             for m in node.methods:
                 self._resolve(list(m.param_defaults.values()), scope)
-                self._resolve(m.body, self.scopes[id(m)])
+                self._resolve_body(m)
             return
         if isinstance(node, F.FunctionDef):
             self._use(node.name, scope)
         if isinstance(node, (F.FunctionDef, F.LambdaExpr)):
             self._resolve([v for _n, v in _defaults_of(node)], scope)
             self._resolve(_decorators(node), scope)
-            self._resolve(node.body, self.scopes[id(node)])
+            self._resolve_body(node)
             return
         if isinstance(node, F.Comprehension):
             inner = self.scopes[id(node)]
@@ -516,6 +538,12 @@ class _Program:
             self._resolve(self._field_nodes(self._pieces(node)), scope)
         for held in _fields(node):
             self._resolve(held, scope)
+
+    def _resolve_body(self, fn):
+        scope = self.scopes.get((id(fn), "steps"))
+        if scope is not None:
+            self._use(_SENT, scope)         # the first cell of its steps
+        self._resolve(fn.body, scope or self.scopes[id(fn)])
 
     def _caught_in(self, nodes) -> list:
         """`[(name, the variable that says it is held)]` of the handlers in
@@ -1098,6 +1126,8 @@ class _Program:
                                scope, _const(R.UNBOUND))
 
     def _attribute(self, obj, name, scope, missing) -> str:
+        if name.startswith("gi_"):
+            raise _Declined(f"the attribute {name}")
         if name in _PARTS:
             return _call("part_attribute", obj, self._slot(name, scope),
                          _quoted(name), missing, _PARTS[name])
@@ -1548,11 +1578,16 @@ class _Program:
                      self._block_of(defaults), self._captured(inner))
 
     def _compile(self, node, inner, fid, name):
-        if getattr(node, "is_generator", False) \
-                or getattr(node, "is_async", False):
-            raise _Declined("a generator")
+        if getattr(node, "is_async", False):
+            raise _Declined("async")
         shape = _parameters(node)
         outer, self.fn = self.fn, _Function(inner, None)
+        steps = self.scopes.get((id(node), "steps"))
+        if steps is not None:
+            # First, because it makes variables of its own.
+            made = self._block_function(
+                (id(node), "steps"), lambda s: self._flat(node.body, s),
+                self._hidden(steps, _STEP))
         params = [f"a_{n}" for n in shape.names]
         self._enter_function(inner, params)
         for n in shape.names:
@@ -1561,7 +1596,13 @@ class _Program:
             else:
                 self.fn.add(f"v_{n} = a_{n}")
                 self.fn.bound.add((inner, n))
-        if isinstance(node, F.LambdaExpr):
+        if steps is not None:
+            for n in inner.names:
+                if n.startswith(_STEP):
+                    self.fn.add(_call("store", f"c_{n}", 0, 0))
+            self.fn.add("return " + _call("generator_of", made,
+                                          self._captured(steps)))
+        elif isinstance(node, F.LambdaExpr):
             body = node.body
             if isinstance(body, list):
                 body = body[0]
@@ -1814,20 +1855,273 @@ class _Program:
         """Compile what `body` does as a guarded block, and answer the variable
         that holds what became of it: `UNBOUND` for an exception, `SKIP` if it
         ran to its end, `BREAK`, `CONTINUE`, or the value it returned."""
+        fid = self._block_function(key, body)
+        return self.fn.temp(_call("guarded", fid,
+                                  self._captured(self.scopes[key])))
+
+    def _block_function(self, key, body, step=None) -> int:
+        """Compile what `body` does as a function of the image, whose number
+        this answers. With `step`, a function that a `yield` can stop."""
         inner, fid = self.scopes[key], self.ids.setdefault(
             key, len(self.ids) + 1)
         self.raises = True
         outer, self.fn = self.fn, _Function(inner, None)
-        for i, (_home, name) in enumerate(inner.free.values()):
-            self.fn.add(f"f{i}_{name}: Int = " + _call("load", "cells", i))
+        if step is not None:
+            for name in (_SENT, step):
+                self._use(name, inner)
+            self.fn.step = step
+            self.fn.add(f"at: Int = {self._raw_read(step, inner)}")
+            self.fn.add("while True:")
+            self._place(self._new_step())
         body(inner)
         self.fn.add(f"return {_const(R.SKIP)}")
+        # Last, because compiling a generator makes variables.
+        head = [f"    f{i}_{name}: Int = " + _call("load", "cells", i)
+                for i, (_home, name) in enumerate(inner.free.values())]
         self.functions.append(f"def {P}block_{fid}(cells: Int) -> Int:\n"
-                              + "\n".join(self.fn.lines) + "\n")
+                              + "\n".join(head + self.fn.lines)
+                              + f"\n    return {_const(R.SKIP)}\n")
         self.blocks.append(f"    if id == {fid}:\n"
                            f"        return {P}block_{fid}(cells)")
         self.fn = outer
-        return self.fn.temp(_call("guarded", fid, self._captured(inner)))
+        return fid
+
+    # ── generators ──
+    #
+    # The body of a generator is a function that runs from one `yield` to the
+    # next. Its variables are cells, and so is what a statement around a
+    # `yield` has to keep. Such a statement is cut into steps (`_flat_…`); the
+    # function is a loop over `if at == n:`, one for each step. A guarded block
+    # with a `yield` in it is stopped and entered again the same way.
+
+    def _hidden(self, scope, mark="0t") -> str:
+        """A new variable of the generator `scope` is in."""
+        home = scope.function()
+        name = f"{mark}{len(home.names)}"
+        home.names[name] = None
+        self._use(name, scope)
+        return name
+
+    def _new_step(self) -> int:
+        self.fn.steps += 1
+        return self.fn.steps - 1
+
+    def _place(self, step):
+        """What is compiled next is `step`. What was before goes on there."""
+        if step:
+            self.fn.add(f"at = {step}")
+        self.fn.depth = 2
+        self.fn.add(f"if at == {step}:")
+        self.fn.depth = 3
+
+    def _go(self, step):
+        self.fn.add(f"at = {step}")
+        self.fn.add("continue")
+
+    def _flat(self, stmts, scope):
+        """`block` in a function that a `yield` can stop."""
+        for s in stmts or []:
+            if _yields(s):
+                make = getattr(self, "_flat_" + type(s).__name__, None)
+                if make is None:
+                    raise _Declined("a yield in " + type(s).__name__)
+                make(s, scope)
+            else:
+                self.block([s], scope)
+
+    def _stop_at(self, step, scope):
+        """Leave the function; it goes on at `step`."""
+        self._write(self.fn.step, step, scope)
+        self.fn.add(f"return {_const(R.YIELD)}")
+
+    def _yield(self, e, scope):
+        """Stop at `e`. Afterwards `_SENT` holds what it evaluates to."""
+        fn, step = self.fn, self._new_step()
+        if isinstance(e, F.YieldFromExpr):
+            held = self._hidden(scope)
+            self._write(held, _call("iter", self.expr(e.value, scope)), scope)
+            self._write(_SENT, _const(R.NONE), scope)
+            self._place(step)
+            got = fn.temp(_call("delegate", self._raw_read(held, scope),
+                                self._raw_read(_SENT, scope)))
+            fn.add(f"if {got} != {_const(R.STOP)}:")
+            with self._indented():
+                self._write(_SENT, got, scope)
+                self._stop_at(step, scope)
+            self._write(_SENT, _call("delegated", self._raw_read(
+                held, scope)), scope)
+            return
+        self._write(_SENT, self.expr(e.value, scope) if e.value is not None
+                    else _const(R.NONE), scope)
+        self._stop_at(step, scope)
+        self._place(step)
+        fn.add(f"if {self._raw_read(_SENT, scope)} == {_const(R.UNBOUND)}:")
+        fn.add("    " + _call("throw", _call("thrown")))
+
+    def _flat_ExprStmt(self, s, scope):
+        self._yield(s.value, scope)
+
+    def _flat_AssignStmt(self, s, scope):
+        self._yield(s.value, scope)
+        self._write(s.target.name, self._raw_read(_SENT, scope), scope)
+
+    def _flat_IfStmt(self, s, scope):
+        arms = [(s.condition, s.then_body)] + [
+            (arm[0], arm[1]) for arm in s.elifs or []]
+        todo, after = [], self._new_step()
+        for cond, body in arms:
+            step = self._new_step()
+            self.fn.add(f"if {self.cond(cond, scope)}:")
+            with self._indented():
+                self._go(step)
+            todo.append((step, body))
+        self._flat(s.else_body, scope)
+        for step, body in todo:
+            self._go(after)
+            self._place_only(step)
+            self._flat(body, scope)
+        self._place(after)
+
+    def _place_only(self, step):
+        """`_place`, where what was before does not go on there."""
+        self.fn.depth = 2
+        self.fn.add(f"if at == {step}:")
+        self.fn.depth = 3
+
+    def _flat_loop(self, s, scope, head):
+        again, ended, after = (self._new_step() for _ in range(3))
+        self._place(again)
+        head(ended)
+        self.fn.loops.append(_Flat(after, again))
+        self._flat(s.body, scope)
+        self.fn.loops.pop()
+        self._go(again)
+        self._place_only(ended)
+        self._flat(s.else_body, scope)
+        self._place(after)
+
+    def _flat_WhileStmt(self, s, scope):
+        def head(ended):
+            self.fn.add(f"if {_negated(self.cond(s.condition, scope))}:")
+            with self._indented():
+                self._go(ended)
+        self._flat_loop(s, scope, head)
+
+    def _flat_ForStmt(self, s, scope):
+        if s.is_async:
+            raise _Declined("async")
+        held = self._hidden(scope)
+        self._write(held, _call("iter", self._loop_source(
+            s.iterable, scope)), scope)
+
+        def head(ended):
+            e = self.fn.temp(_call("next", self._raw_read(held, scope)))
+            self.fn.add(f"if {e} == {_const(R.STOP)}:")
+            with self._indented():
+                self._go(ended)
+            self._bind_tree(M.for_target_tree(s.target), e, scope)
+        self._flat_loop(s, scope, head)
+
+    def _flat_guard(self, key, scope, body, nodes, closes) -> str:
+        """`_guard` of `nodes`. `closes` says that the block does something
+        when CPython closes a generator that is stopped in it."""
+        if not _yields(nodes):
+            return self._guard(key, scope, body)
+        fn, step, inner = self.fn, self._new_step(), self._hidden(scope, _STEP)
+        fid = self._block_function(key, body, inner)
+        self._write(inner, 0, scope)
+        self._place(step)
+        if closes:
+            fn.add(f"if {self._raw_read(inner, scope)} != 0:")
+            fn.add("    " + _call("suspended", -1))
+        r = fn.temp(_call("guarded", fid, self._captured(self.scopes[key])))
+        fn.add(f"if {r} == {_const(R.YIELD)}:")
+        with self._indented():
+            if closes:
+                self.closes = True
+                fn.add(_call("suspended", 1))
+            self._stop_at(step, scope)
+        return r
+
+    def _flat_TryStmt(self, s, scope):
+        if not s.finally_body:
+            self._flat_handlers(s, scope)
+            return
+        inside = [s.body, s.handlers, s.else_body]
+        r = self._flat_guard((id(s), "finally"), scope, lambda inner:
+                             self._flat_handlers(s, inner) if _yields(inside)
+                             else self._handlers(s, inner), inside, True)
+        e = _call("thrown")
+        if _yields(s.finally_body):
+            kept = []
+            for word in (r, e):
+                kept.append(self._hidden(scope))
+                self._write(kept[-1], word, scope)
+            self._unbind_caught(inside, scope)
+            self._flat(s.finally_body, scope)
+            r, e = (self.fn.temp(self._raw_read(n, scope)) for n in kept)
+        else:
+            e = self.fn.temp(e)
+            self._unbind_caught(inside, scope)
+            self.block(s.finally_body, scope)
+        self.fn.add(f"if {r} == {_const(R.UNBOUND)}:")
+        self.fn.add("    " + _call("throw", e))
+        self._leave(r, inside, scope)
+
+    def _flat_handlers(self, s, scope):
+        if not s.handlers:
+            self._flat(s.body, scope)
+            return
+        fn, held = self.fn, self._hidden(scope)
+        r = self._flat_guard(
+            (id(s), "try"), scope, lambda inner: self._flat(s.body, inner)
+            if _yields(s.body) else self.block(s.body, inner), s.body,
+            any(n in ("BaseException", "GeneratorExit") or n not in
+                R.EXCEPTIONS for h in s.handlers
+                for n in _caught(h) or ["BaseException"]))
+        after, ended = self._new_step(), self._new_step()
+        steps = [self._new_step() for _ in s.handlers]
+        fn.add(f"if {r} == {_const(R.UNBOUND)}:")
+        with self._indented():
+            e = fn.temp(_call("thrown"))
+            self._write(held, e, scope)
+            self._unbind_caught(s.body, scope)
+            for h, step in zip(s.handlers, steps):
+                if h.exc_type is None:
+                    self._go(step)
+                    break
+                fn.add(f"if {self._handles(h, e, scope)}:")
+                with self._indented():
+                    self._go(step)
+            else:
+                fn.add(_call("throw", e))
+        fn.add(f"if {r} == {_const(R.SKIP)}:")
+        with self._indented():
+            self._go(ended)
+        self._leave(r, s.body, scope)
+        for h, step in zip(s.handlers, steps):
+            self._go(after)
+            self._place_only(step)
+            self._handler_body(h, fn.temp(self._raw_read(held, scope)), scope,
+                               self._flat)
+        self._go(after)
+        self._place_only(ended)
+        self._flat(s.else_body, scope)
+        self._place(after)
+
+    def _flat_WithStmt(self, s, scope, at=0):
+        item = s.items[at]
+        held = self._hidden(scope)
+        self._write(held, self.expr(item.expr, scope), scope)
+        entered = self.fn.temp(_call("enter_context", self._raw_read(
+            held, scope)))
+        if item.alias is not None:
+            self._write(_alias(item), entered, scope)
+        r = self._flat_guard(
+            (id(s), at), scope, lambda inner: self._flat_WithStmt(
+                s, inner, at + 1) if at + 1 < len(s.items)
+            else self._flat(s.body, inner), s.body, True)
+        self._exit_context(s, self._raw_read(held, scope), r, scope)
 
     def _leave(self, r, stmts, scope):
         """Go on as the guarded block of `stmts` ended, which `r` says."""
@@ -1885,10 +2179,7 @@ class _Program:
         self._unbind_caught(s.body, scope)
         for h in s.handlers:
             if h.exc_type is not None:
-                names = [_ident(n) for n in _caught(h)]
-                what = self.expr(names[0], scope) if isinstance(
-                    h.exc_type, str) else self._display(R.TUPLE, names, scope)
-                fn.add(f"if {_call('handles', e, what)}:")
+                fn.add(f"if {self._handles(h, e, scope)}:")
                 ends.append(self._handler(h, e, scope))
                 fn.add("else:")
                 fn.depth += 1
@@ -1910,22 +2201,30 @@ class _Program:
 
     def _handler(self, h, e, scope):
         """Compile the body of a handler one step in, as `_branch` does."""
-        def body(inner):
-            held = self.held.get(id(h))
-            if held:
-                self._write(held, e, scope)
-            if h.name:
-                self._write(h.name, e, scope)
-                self.fn.caught.append((len(self.fn.loops), h.name, scope))
-            self.block(h.body, scope)
-            if h.name:
-                if not _leaves(h.body):
-                    self._write(h.name, _const(R.UNBOUND), scope)
-                self.fn.bound.discard((scope.home(h.name), h.name))
-                self.fn.caught.pop()
-            if held and h.name and not _leaves(h.body):
-                self._write(held, _const(R.UNBOUND), scope)
-        return self._branch_of(body, scope, _leaves(h.body))
+        return self._branch_of(lambda s: self._handler_body(
+            h, e, s, self.block), scope, _leaves(h.body))
+
+    def _handles(self, h, e, scope) -> str:
+        """The condition that `h` is for the exception `e`."""
+        names = [_ident(n) for n in _caught(h)]
+        return _call("handles", e, self.expr(names[0], scope) if isinstance(
+            h.exc_type, str) else self._display(R.TUPLE, names, scope))
+
+    def _handler_body(self, h, e, scope, run):
+        held = self.held.get(id(h))
+        if held:
+            self._write(held, e, scope)
+        if h.name:
+            self._write(h.name, e, scope)
+            self.fn.caught.append((len(self.fn.loops), h.name, scope))
+        run(h.body, scope)
+        if h.name:
+            if not _leaves(h.body):
+                self._write(h.name, _const(R.UNBOUND), scope)
+            self.fn.bound.discard((scope.home(h.name), h.name))
+            self.fn.caught.pop()
+        if held and h.name and not _leaves(h.body):
+            self._write(held, _const(R.UNBOUND), scope)
 
     def _WithStmt(self, s, scope, at=0):
         item, fn = s.items[at], self.fn
@@ -1936,6 +2235,10 @@ class _Program:
         r = self._guard((id(s), at), scope, lambda inner: self._WithStmt(
             s, inner, at + 1) if at + 1 < len(s.items) else self.block(
                 s.body, inner))
+        self._exit_context(s, m, r, scope)
+
+    def _exit_context(self, s, m, r, scope):
+        fn = self.fn
         fn.add(f"if {r} == {_const(R.UNBOUND)}:")
         with self._indented():
             e = fn.temp(_call("thrown"))
@@ -2031,6 +2334,10 @@ class _Program:
 
     def _BreakStmt(self, s, scope, line="break", word=R.BREAK):
         self._forget(len(self.fn.loops))
+        if self.fn.loops and isinstance(self.fn.loops[-1], _Flat):
+            self._go(self.fn.loops[-1].after if line == "break"
+                     else self.fn.loops[-1].again)
+            return
         # Out of the loop a guarded block is in: whoever entered it goes on.
         self.fn.add(line if self.fn.loops else f"return {_const(word)}")
 
@@ -2113,6 +2420,8 @@ class _Program:
             self.fn.add(_call("store", f"{P}globals()", i,
                               _const(R.UNBOUND)))
         self.block(self.stmts, self.module)
+        if self.closes:
+            self.fn.add(_call("finish"))
         self.functions.append(f"def {P}program() -> Int:\n"
                               + "\n".join(self.fn.lines) + "\n    return 0\n")
         if self.raises:
@@ -2189,6 +2498,189 @@ class _Program:
                 name]([_call("rest", "n", "args", 0)], {})]
         lines.append("        return " + _call("count_wrong", _quoted(name)))
         return "\n".join(lines)
+
+
+#: The variable of a generator that carries a value out of a `yield` and the
+#: one that is sent back in, `UNBOUND` for an exception; and what the names of
+#: the variables that hold a step begin with. No Python name starts so.
+_SENT, _STEP = "0sent", "0step"
+
+
+def _yields(node) -> bool:
+    """Whether a `yield` of this function is in `node`."""
+    if isinstance(node, (list, tuple)):
+        return any(map(_yields, node))
+    if isinstance(node, (F.YieldExpr, F.YieldFromExpr)):
+        return True
+    if not hasattr(node, "__dataclass_fields__") or isinstance(node, (
+            F.FunctionDef, F.LambdaExpr, F.StructDef)):
+        return False
+    return any(map(_yields, _fields(node)))
+
+
+class _Lift:
+    """Makes every `yield` a statement or the value of an assignment to a name,
+    where what is evaluated before it does not depend on when that is done."""
+
+    def __init__(self, stmts):
+        self.count = 0
+        #: How often each name is bound, and those bound from another function.
+        self.bound, self.shared, self.local = {}, set(), set()
+        for n in M.iter_nodes(stmts):
+            if isinstance(n, (F.GlobalStmt, F.NonlocalStmt)):
+                self.shared.update(n.names)
+            for name in self._binds(n):
+                self.bound[name] = self.bound.get(name, 0) + 1
+        self.stmts = self._in(stmts)
+
+    @staticmethod
+    def _binds(n) -> list:
+        if isinstance(n, (F.FunctionDef, F.StructDef, F.WalrusExpr,
+                          F.VarDecl, F.ExceptHandler)):
+            out = [n.name] if n.name else []
+            if isinstance(n, F.FunctionDef):
+                out += _parameters(n).names
+            return out
+        out, todo = [], [getattr(n, "target", None),
+                         *(getattr(n, "targets", None) or ())]
+        while todo:
+            t = todo.pop()
+            if isinstance(t, F.IdentExpr):
+                out.append(t.name)
+            elif isinstance(t, str):
+                out += re.findall(r"[^\W\d]\w*", t)
+            elif isinstance(t, (F.TupleExpr, F.ListExpr)):
+                todo += t.elements
+            elif isinstance(t, F.UnaryOp):
+                todo.append(t.operand)
+        return out
+
+    def _in(self, stmts):
+        """`stmts` with the functions in them done."""
+        for n in M.iter_nodes(stmts):
+            if isinstance(n, F.FunctionDef) and _yields(n.body):
+                around, self.local = self.local, set(_parameters(n).names)
+                for m in M.iter_nodes(n.body):
+                    self.local.update(self._binds(m))
+                n.body = self._block(n.body)
+                self.local = around
+        return stmts
+
+    def _block(self, stmts) -> list:
+        out = []
+        for s in stmts or []:
+            if _yields(s):
+                self._statement(s, out)
+            out.append(s)
+        return out
+
+    def _statement(self, s, out):
+        """Put the `yield`s of `s` before it, in `out`."""
+        if isinstance(s, F.IfStmt):
+            s.condition = self._expr(s.condition, out)
+            s.then_body = self._block(s.then_body)
+            s.elifs = [(arm[0], self._block(arm[1])) for arm in s.elifs or []]
+            s.else_body = self._block(s.else_body)
+        elif isinstance(s, F.WhileStmt):
+            if _yields(s.condition):
+                if s.else_body:
+                    raise _Declined("a yield in a condition")
+                inside: list = []
+                cond = self._expr(s.condition, inside)
+                s.condition = F.BoolLiteral(value=True)
+                s.body = inside + [F.IfStmt(
+                    condition=F.UnaryOp(op="not", operand=cond),
+                    then_body=[F.BreakStmt()], elifs=[], else_body=None)] \
+                    + self._block(s.body)
+            else:
+                s.body = self._block(s.body)
+                s.else_body = self._block(s.else_body)
+        elif isinstance(s, F.ForStmt):
+            s.iterable = self._expr(s.iterable, out)
+            s.body = self._block(s.body)
+            s.else_body = self._block(s.else_body)
+        elif isinstance(s, F.TryStmt):
+            s.body = self._block(s.body)
+            for h in s.handlers:
+                h.body = self._block(h.body)
+            s.else_body = self._block(s.else_body)
+            s.finally_body = self._block(s.finally_body)
+        elif isinstance(s, F.WithStmt):
+            s.items[0].expr = self._expr(s.items[0].expr, out)
+            s.body = self._block(s.body)
+        elif isinstance(s, (F.ExprStmt, F.AssignStmt)) and isinstance(
+                s.value, (F.YieldExpr, F.YieldFromExpr)) and (
+                    isinstance(s, F.ExprStmt)
+                    or isinstance(s.target, F.IdentExpr)):
+            s.value.value = self._expr(s.value.value, out)
+        elif isinstance(s, (F.ExprStmt, F.AssignStmt, F.MultiAssignStmt,
+                            F.ReturnStmt, F.VarDecl, F.RaiseStmt,
+                            F.AssertStmt, F.AugAssignStmt)):
+            if isinstance(s, F.AugAssignStmt) and not self._steady(s.target):
+                raise _Declined("a yield after what it may change")
+            s.value = self._expr(s.value, out)
+
+    def _expr(self, e, out):
+        """`e` with a name for each `yield` in it, assigned in `out`."""
+        if not _yields(e):
+            return e
+        if isinstance(e, (F.YieldExpr, F.YieldFromExpr)):
+            e.value = self._expr(e.value, out)
+            self.count += 1
+            name = f"0got{self.count}"
+            out.append(F.AssignStmt(target=_ident(name), value=e))
+            return _ident(name)
+        # Where the operands of `e` are, in the order they are evaluated.
+        always = 99
+        if isinstance(e, F.CallExpr):
+            places = [(e, "func")] + [(e.args, i) for i in range(len(e.args))]
+            if any(_yields(v) for _k, v in e.kwargs):
+                raise _Declined("a yield in a keyword argument")
+        elif isinstance(e, F.BinaryOp):
+            places = [(e, "left"), (e, "right")]
+            always = 1 if e.op in ("and", "or") else 2
+        elif isinstance(e, F.CompareChain):
+            places, always = [(e.operands, i) for i in range(
+                len(e.operands))], 2
+        elif isinstance(e, F.TernaryExpr):
+            places, always = [(e, "condition"), (e, "then_val"),
+                              (e, "else_val")], 1
+        elif isinstance(e, F.UnaryOp):
+            places = [(e, "operand")]
+        elif isinstance(e, (F.TupleExpr, F.ListExpr)):
+            places = [(e.elements, i) for i in range(len(e.elements))]
+        elif isinstance(e, F.SubscriptExpr):
+            places = [(e, "obj"), (e, "index")]
+        elif isinstance(e, F.MemberExpr):
+            places = [(e, "obj")]
+        elif isinstance(e, F.WalrusExpr):
+            places = [(e, "value")]
+        else:
+            raise _Declined("a yield in " + type(e).__name__)
+        before = []
+        for n, (held, at) in enumerate(places):
+            x = held[at] if isinstance(held, list) else getattr(held, at)
+            if _yields(x):
+                if n >= always or not all(map(self._steady, before)):
+                    raise _Declined("a yield after what it may change")
+                x = self._expr(x, out)
+                if isinstance(held, list):
+                    held[at] = x
+                else:
+                    setattr(held, at, x)
+            before.append(x)
+        return e
+
+    def _steady(self, e) -> bool:
+        """Whether `e` is the same before and after a `yield`."""
+        if isinstance(e, F.IdentExpr):
+            return e.name[:1] == "0" or e.name not in self.shared and (
+                e.name in self.local or self.bound.get(e.name, 0) < 2)
+        if isinstance(e, F.MemberExpr):
+            return e.member in _METHODS and self._steady(e.obj)
+        if isinstance(e, F.TupleExpr):
+            return all(map(self._steady, e.elements))
+        return _constant(e)
 
 
 class _Indented:
@@ -2532,7 +3024,7 @@ _KNOWN = {getattr(F, n) for n in (
     "IntLiteral", "FloatLiteral", "StringLiteral", "BoolLiteral",
     "NoneLiteral", "EllipsisLiteral", "IdentExpr", "CallExpr", "BinaryOp",
     "CompareChain", "UnaryOp", "TernaryExpr", "MemberExpr", "SubscriptExpr",
-    "SliceExpr", "ListExpr", "TupleExpr", "DictExpr", "SetExpr", "ExprStmt", "IfStmt", "WhileStmt",
+    "SliceExpr", "YieldExpr", "YieldFromExpr", "ListExpr", "TupleExpr", "DictExpr", "SetExpr", "ExprStmt", "IfStmt", "WhileStmt",
     "ReturnStmt", "RaiseStmt", "AssertStmt", "PassStmt", "BreakStmt",
     "ContinueStmt")}
 

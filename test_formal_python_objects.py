@@ -1325,6 +1325,383 @@ x1, *y1 = It(4)
 print(x1, y1)
 raise SystemExit(4)
 '''
+GENERATORS = r'''
+def count(n):
+    i = 0
+    while i < n:
+        yield i
+        i += 1
+    return "end"
+print(list(count(3)), sum(count(5)), [x * x for x in count(4)])
+g = count(2)
+print(next(g), next(g))
+try:
+    next(g)
+except StopIteration as e:
+    print("stop", e.value)
+print(next(g, "dflt"))
+def fib():
+    a, b = 0, 1
+    while True:
+        yield a
+        a, b = b, a + b
+for x in fib():
+    if x > 50:
+        break
+    print(x, end=" ")
+print()
+def echo():
+    got = None
+    while True:
+        got = yield got
+        if got is None:
+            return
+        print("got", got)
+e = echo()
+next(e)
+print(e.send(1), e.send("a"))
+def outer(n):
+    yield "start"
+    r = yield from count(n)
+    yield r
+    yield from [10, 20]
+    for a in range(2):
+        for b in "xy":
+            if a and b == "x":
+                continue
+            yield a, b
+        else:
+            yield "else"
+    yield from (i * 2 for i in range(2))
+print(list(outer(2)))
+def guard(xs):
+    for x in xs:
+        try:
+            yield 10 // x
+        except ZeroDivisionError as err:
+            yield str(err)
+        except ValueError as v:
+            print("thrown in", v)
+            yield "v"
+        else:
+            yield "ok"
+        finally:
+            print("fin", x)
+    yield "done"
+print(list(guard([5, 0, 2])))
+gg = guard([1, 2])
+print(next(gg), gg.throw(ValueError("hey")), next(gg))
+gg.close()
+print(list(gg))
+class Tree:
+    def __init__(self, v, l=None, r=None):
+        self.v = v
+        self.l = l
+        self.r = r
+    def __iter__(self):
+        if self.l:
+            yield from self.l
+        yield self.v
+        if self.r:
+            yield from self.r
+print(list(Tree(2, Tree(1), Tree(3))), 3 in Tree(2, None, Tree(3)))
+def avg():
+    total = n = 0
+    r = None
+    while True:
+        total += yield r
+        n += 1
+        r = total / n
+a = avg()
+next(a)
+print(a.send(10), a.send(20), a.send(3))
+def lazy():
+    print("running")
+    yield 1
+    print("more")
+z = lazy()
+print("made")
+for q in z:
+    print(q)
+def bad():
+    yield 1
+    raise KeyError("k")
+try:
+    for q in bad():
+        print(q)
+except KeyError as k:
+    print("K", k)
+def stopit():
+    yield 1
+    raise StopIteration
+try:
+    list(stopit())
+except RuntimeError as r:
+    print(r)
+def cond(x):
+    if x == 1:
+        yield "one"
+    elif x == 2:
+        yield "two"
+        yield "two2"
+    else:
+        yield "other"
+    yield "after"
+print([list(cond(i)) for i in range(4)])
+def mapper(f, *xs, scale=1):
+    for x in xs:
+        yield f(x) * scale
+print(list(mapper(lambda v: v + 1, 1, 2, 3, scale=2)))
+def zipper(a, b):
+    ia, ib = iter(a), iter(b)
+    while True:
+        try:
+            yield next(ia), next(ib)
+        except StopIteration:
+            return
+print(list(zipper([1, 2, 3], "ab")), dict(zipper("ab", [1, 2])))
+def closing():
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("closed")
+c = closing()
+print(next(c))
+print(c.close())
+try:
+    e2 = echo()
+    e2.send(5)
+except TypeError as t:
+    print(t)
+def take(n, it):
+    out = []
+    for x in it:
+        if len(out) == n:
+            return out
+        out.append(x)
+    return out
+print(take(5, fib()), max(count(4)), sorted(count(3), reverse=True), tuple(count(2)), ",".join(str(x) for x in count(3)))
+def recv():
+    items = []
+    while len(items) < 3:
+        items.append((yield len(items)))
+    return items
+r = recv()
+next(r)
+r.send("a")
+r.send("b")
+try:
+    r.send("c")
+except StopIteration as s:
+    print(s.value)
+class Ctx:
+    def __enter__(self):
+        return 5
+    def __exit__(self, *a):
+        print("exit", a[0])
+def withgen():
+    with Ctx() as v:
+        yield v
+        yield v + 1
+print(list(withgen()))
+print(next(count(0)))
+'''
+GENERATOR_STEPS = r'''
+def a():
+    for i in range(3):
+        for j in range(5):
+            if j == 2:
+                break
+            if i == 1:
+                continue
+            yield i, j
+        else:
+            yield "never"
+        yield "row", i
+    else:
+        yield "for else"
+    n = 0
+    while n < 2:
+        n += 1
+        yield n
+    else:
+        yield "while else"
+print(list(a()))
+def perms(xs):
+    if len(xs) <= 1:
+        yield xs
+        return
+    for i in range(len(xs)):
+        for rest in perms(xs[:i] + xs[i + 1:]):
+            yield [xs[i]] + rest
+print(list(perms([1, 2, 3])))
+def flat(x):
+    for e in x:
+        if isinstance(e, list):
+            yield from flat(e)
+        else:
+            yield e
+print(list(flat([1, [2, [3, [4]], 5], []])))
+def deleg():
+    try:
+        r = yield from inner()
+        print("r", r)
+    except KeyError as e:
+        print("outer caught", e)
+        yield "after"
+def inner():
+    try:
+        x = yield 1
+        print("x", x)
+        yield 2
+    except ValueError as e:
+        print("inner caught", e)
+        yield "recovered"
+    return "ret"
+d = deleg()
+print(next(d), d.send("hi"), d.throw(ValueError("ve")), next(d, "end"))
+d = deleg()
+next(d)
+print(d.throw(KeyError("ke")), list(d))
+def nested_try():
+    try:
+        try:
+            yield 1
+            raise IndexError("i")
+        finally:
+            yield "in finally"
+    except IndexError as e:
+        yield str(e)
+    try:
+        yield "x"
+    finally:
+        yield "y"
+print(list(nested_try()))
+def loops():
+    for i in range(4):
+        try:
+            if i == 1:
+                continue
+            if i == 3:
+                break
+            yield i
+        finally:
+            yield "f%d" % i
+    yield "end"
+print(list(loops()))
+def early(n):
+    for i in range(n):
+        try:
+            if i == 2:
+                return "early"
+            yield i
+        except TypeError:
+            pass
+    return "late"
+def show(n):
+    r = yield from early(n)
+    yield r
+print(list(show(2)), list(show(5)))
+def closures():
+    fs = []
+    for i in range(3):
+        fs.append(lambda: i)
+        yield fs[-1]()
+    yield [f() for f in fs]
+print(list(closures()))
+def ignoring():
+    while True:
+        try:
+            yield 1
+        except GeneratorExit:
+            print("ge")
+            return
+g = ignoring()
+next(g)
+g.close()
+def stubborn():
+    try:
+        yield 1
+    except GeneratorExit:
+        yield 2
+g = stubborn()
+next(g)
+try:
+    g.close()
+except RuntimeError as e:
+    print(e)
+def me():
+    try:
+        next(it)
+    except ValueError as e:
+        yield str(e)
+it = me()
+print(list(it))
+class Repo:
+    def __init__(self):
+        self.items = {"a": 1, "b": 2}
+    def pairs(self, k=1):
+        for key, v in self.items.items():
+            yield key, v * k
+    @staticmethod
+    def st(n):
+        yield n
+    def __iter__(self):
+        return iter(self.items)
+r = Repo()
+print(dict(r.pairs(3)), list(r), list(Repo.st(4)), [k for k, _ in r.pairs()])
+def cond():
+    while (x := (yield "ask")) != "stop":
+        print("x is", x)
+    y = [(yield "a"), (yield "b")]
+    print(y)
+    z = (yield "c") or "dflt"
+    print(z)
+    print("got", (yield "d"))
+c = cond()
+next(c)
+for v in [1, 2, "stop", "A", "B", 0, "D"]:
+    print(c.send(v) if v != "D" else next(c, "over"))
+def pipeline():
+    nums = (n for n in range(10))
+    ev = (n for n in nums if n % 2 == 0)
+    for n in ev:
+        yield n * n
+total = 0
+for p in pipeline():
+    total += p
+print(total)
+def globalgen():
+    global total
+    for _ in range(3):
+        total += 1
+        yield total
+print(list(globalgen()), total)
+def win(xs, n):
+    buf = []
+    for x in xs:
+        buf.append(x)
+        if len(buf) == n:
+            yield tuple(buf)
+            buf.pop(0)
+for w in win(range(5), 3):
+    print(w, end=" ")
+print()
+def dflt(x, *args, y=2, **kw):
+    yield x
+    yield args
+    yield y
+    yield sorted(kw.items())
+print(list(dflt(1, 5, 6, z=3)), list(dflt(1)))
+m, *n = dflt(1)
+print(m, n, all(count > 0 for count in [1, 2]), any(x == 2 for x in early(5)))
+def uncaught():
+    yield 1
+    int("bad")
+for u in uncaught():
+    print(u)
+'''
 # What CPython says when each of these is run, with `str(e)` and `e.args`.
 MESSAGE_CLASSES = r'''
 def f3(a, b, c=1, *, d): pass
@@ -1953,10 +2330,24 @@ METHOD_STOPS = [
 # The exception is CPython's and can be caught; its text is not known to be,
 # and a program that asks for it stops and says so.
 INEXACT = ["f(1, 2, c=3)", "'%d' % 'a'", "'a'.upper(1)", "'a'.split(5)"]
+# CPython closes this generator as soon as the loop drops it.
+GENERATOR_LEFT = """\
+def g():
+    try:
+        yield 1
+        yield 2
+    finally:
+        print("cleanup")
+for x in g():
+    print(x)
+    break
+print("after")
+"""
 REFUSED = [
     ("get_attribute", "class A:\n    def __getattr__(self, n):\n"
      "        return 'sum'\nprint(A().b, sorted([2, 1]))\n"),
-    ("generator", "def g():\n    yield 1\nprint(list(g()), [2, 1])\n"),
+    ("yield_order", "def g(xs):\n    print(xs.pop() + (yield 1), [2])\n"
+     "print(list(g([1, 'a'])))\n"),
     ("not_ascii", "print(sorted(['\u00e9', 'a']))\n"),
     ("big_literal", "print([1, 99999999999999999999])\n"),
 ]
@@ -2005,12 +2396,17 @@ def against_cpython(name, source, d, stops=False):
     return ""
 
 
-def stopped_unanswered(name, expr, d):
+def inexact(expr) -> str:
+    return ("def f(a, b): return [a, 'b']\nfor text in (False, True):\n"
+            f"    try:\n        print({expr})\n    except TypeError as e:\n"
+            "        print('caught')\n        if text: print(e)\n")
+
+
+def stopped_unanswered(name, source, said, why, d):
+    """The program prints `said` and then stops, with `why` as the reason."""
     src = os.path.join(d, name + ".py")
     with open(src, "w") as f:
-        f.write("def f(a, b): return [a, 'b']\nfor text in (False, True):\n"
-                f"    try:\n        print({expr})\n    except TypeError as e:\n"
-                "        print('caught')\n        if text: print(e)\n")
+        f.write(source)
     for arch in ARCHES:
         here = os.path.join(d, arch)
         os.makedirs(here, exist_ok=True)
@@ -2019,8 +2415,8 @@ def stopped_unanswered(name, expr, d):
         if rc:
             return f"[{arch}] refused: {text.strip()[-300:]}"
         got = run_captured([out])
-        if got.stdout != "caught\ncaught\n" or got.returncode != 1 \
-                or "is not CPython's on this path" not in got.stderr:
+        if got.stdout != said or got.returncode != 1 \
+                or why not in got.stderr:
             return f"[{arch}] {got.returncode} {got.stdout!r} {got.stderr!r}"
     return ""
 
@@ -2145,9 +2541,15 @@ def main():
                                       "print([1, 'a'])\n" + b + "\n", d,
                                       stops=True)))
     cases += [(n, lambda d, n=n, b=b: against_cpython(n, b, d, stops=True))
-              for n, b in (("exceptions", EXCEPTIONS), ("handlers", HANDLERS))]
+              for n, b in (("exceptions", EXCEPTIONS), ("handlers", HANDLERS),
+                           ("generators", GENERATORS),
+                           ("generator_steps", GENERATOR_STEPS))]
     cases += [(f"inexact_{i}", lambda d, i=i, s=s: stopped_unanswered(
-        f"inexact_{i}", s, d)) for i, s in enumerate(INEXACT)]
+        f"inexact_{i}", inexact(s), "caught\ncaught\n",
+        "is not CPython's on this path", d)) for i, s in enumerate(INEXACT)]
+    cases.append(("generator_left", lambda d: stopped_unanswered(
+        "generator_left", GENERATOR_LEFT, "1\nafter\n",
+        "a generator that is left inside a `try`", d)))
     cases.append(("too_early", lambda d: against_cpython(
         "too_early", TOO_EARLY, d, stops=True)))
     cases += [("refused_" + n, lambda d, n=n, s=s: refused(n, s, d))
