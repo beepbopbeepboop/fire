@@ -646,6 +646,7 @@ MEASURED_PEAK_GB = {
     'formal-external-call':   (0.08, 'measured'),   # 3 s, 29 cases
     'formal-receiver-position': (0.07, 'measured'),  # 16 s, 38 cases (was "2 s, 12 cases")
     'formal-value-model':     (0.07, 'measured'),   # 9 s, 19 cases
+    'formal-python-objects':  (0.4, 'measured'),    # 4 builds at a time (2026-12-22)
     'formal-pydiff-ratchet':  (0.9, 'measured'),    # 42 s, 8 builds at a time (memcap peak, 2026-12-21)
     'formal-x86-dylib':       (0.09, 'measured'),   # 2 s, 9 cases
     # The x86-64 PARITY differential, measured 2026-10-06 under
@@ -4628,10 +4629,19 @@ test('formal-pydiff-ratchet', [PY, 'test_pydiff_ratchet.py', '--formal'],
      mem='tiny', deps=['preflight'],
      extra=['test_pydiff_ratchet.py', 'tools/pydiff.py',
             'tools/pydiff_formal_ok.txt', 'exec_budget.py', 'formal/build.py',
+            'formal/python_objects.py', 'formal/object_runtime.py',
             'formal/model'] + FORMAL_BUILD_INPUTS + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
      desc='the pydiff corpus on the formal backend: no new wrong answer')
+# What the ratchet above gets right through `formal/python_objects.py`, one
+# construct at a time, and what that lowering must not take.
+test('formal-python-objects', [PY, 'test_formal_python_objects.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_python_objects.py', 'exec_budget.py',
+            'formal/build.py', 'formal/python_objects.py',
+            'formal/object_runtime.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='refused Python programs built with values that say their kind')
 # `enum` and `contextlib`, the two host modules whose whole content is one or two
 # names whose answers are CPython's to give. Registered because
 # `test_suite.py`'s estate check said so on the merge that brought the file:
@@ -6449,7 +6459,7 @@ BUCKETS = {
                 'formal-small-hosts', 'formal-specialization',
                 'formal-monomorph', 'formal-operators',
                  'formal-target-queries', 'formal-value-model',
-                 'formal-pydiff-ratchet',
+                 'formal-pydiff-ratchet', 'formal-python-objects',
                  'formal-x86-dylib',
                 # …and the one the estate check named on the merge of the
                 # formal5 batch: `test_formal_core_hostmods.py` came with

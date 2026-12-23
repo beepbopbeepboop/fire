@@ -44,6 +44,8 @@ FORMAL_ARCHES = ('arm64', 'x86_64')
 # What the formal backend builds and does not get right, and why. A program
 # here that stops being wrong fails the run until its line is removed.
 _NO_UNWINDER = 'a runtime error exits 1: this path has no except edge'
+_PAST_64_BITS = 'stops by name: an integer here is one 64-bit word'
+_NO_POW = 'stops by name: a power of a float that needs the C library\'s pow'
 FORMAL_KNOWN = {
     'min/try_except.py': _NO_UNWINDER,
     'flow/13_try_except_builtin.py': _NO_UNWINDER,
@@ -53,6 +55,14 @@ FORMAL_KNOWN = {
     'min/none_vs_zero.py': 'None and 0 are the same word',
     'params/11_return_int_or_none.py': 'None and 0 are the same word: '
                                        'printing it stops',
+    'flow/19_int_floor_mod_negative.py': _PAST_64_BITS,
+    'flow/20_big_ints.py': _PAST_64_BITS,
+    'min/big_int_bitwise.py': _PAST_64_BITS,
+    'min/big_int_sorts.py': _PAST_64_BITS,
+    'strings/15_str_repr_ints.py': _PAST_64_BITS,
+    'strings/33_int_from_str.py': _PAST_64_BITS,
+    'flow/23_mixed_int_float.py': _NO_POW,
+    'flow/24_builtin_numeric.py': _NO_POW,
 }
 
 # Programs still under active repair that must at least STOP CRASHING. They

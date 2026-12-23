@@ -80,10 +80,12 @@ _METHODS = {
     "splitlines": [(_STR, "str_splitlines", [("keepends", str(R.FALSE))])],
     "replace": [(_STR, "str_replace", [("", None), ("", None),
                                        ("count", f"{P}int(-1)")])],
-    "index": [(_STR, "str_index", _SPAN), (_SEQ, "list_index", _SPAN)],
+    "index": [(_STR, "str_index", _SPAN), (_SEQ, "list_index", _SPAN),
+              ((13,), "range_index", [("", None)])],
     "count": [(_STR, "str_count", _SPAN),
-              (_SEQ, "list_count", [("", None)])],
-    "is_integer": [((3,), "is_integer", [])],
+              (_SEQ, "list_count", [("", None)]),
+              ((13,), "range_count", [("", None)])],
+    "is_integer": [((1, 2, 3), "is_integer", [])],
     "bit_length": [(_WHOLE, "bit_length", [])],
     "append": [((R.LIST,), "list_append", [("", None)])],
     "extend": [((R.LIST,), "list_extend", [("", None)])],
@@ -156,18 +158,16 @@ class _Scope:
         self.owner = None
 
     def bind(self, name):
-        if name in self.globals or name in self.nonlocals:
-            return
-        s = self
-        self.names.setdefault(name, None)
+        if name not in self.globals and name not in self.nonlocals:
+            self.names.setdefault(name, None)
 
     def home(self, name):
         """The scope whose variable `name` is here, or None for a builtin."""
-        s, asked = self, self
+        s = self
         while s is not None:
             if name in s.globals:
                 return s.top()
-            if name in s.names and not (s is asked and name in s.nonlocals):
+            if name in s.names and name not in s.nonlocals:
                 return s
             s = s.parent
         return None
@@ -284,6 +284,9 @@ class _Program:
         elif isinstance(node, F.DelStmt):
             for t in node.targets:
                 self._bind_target(t, scope)
+        elif isinstance(node, F.StringLiteral) \
+                and M.is_interpolated_literal(node):
+            self._declare(self._field_nodes(self._pieces(node)), scope)
         elif type(node) not in _KNOWN:
             raise _Declined(type(node).__name__)
         for held in _fields(node):
@@ -341,16 +344,7 @@ class _Program:
                 self._use(n, scope)
         if isinstance(node, F.StringLiteral) and M.is_interpolated_literal(
                 node):
-            for part in self._pieces(node):
-                if not isinstance(part, str):
-                    if any(isinstance(n, (F.LambdaExpr, F.Comprehension,
-                                          F.WalrusExpr))
-                           for n in M.iter_nodes([part[0]])):
-                        self._declare(part[0], scope)
-                    self._resolve(part[0], scope)
-                    for sub in part[2]:
-                        if not isinstance(sub, str):
-                            self._resolve(sub[0], scope)
+            self._resolve(self._field_nodes(self._pieces(node)), scope)
         for held in _fields(node):
             self._resolve(held, scope)
 
@@ -371,23 +365,36 @@ class _Program:
         for scope in [self.module, *self.scopes.values()]:
             for name in scope.globals:
                 writes[name] = 2
-        for s in M.iter_nodes(self.stmts):
-            for t in ([s.name] if isinstance(s, (F.FunctionDef, F.StructDef,
-                                                 F.WalrusExpr)) else ()):
-                writes[t] = writes.get(t, 0) + 1
+        for s in self._nodes(self.stmts):
+            if isinstance(s, (F.FunctionDef, F.StructDef, F.WalrusExpr)):
+                writes[s.name] = writes.get(s.name, 0) + 1
         out = {}
         for s in self.stmts:
-            if isinstance(s, F.FunctionDef):
-                if not s.decorators and writes.get(s.name) == 1 \
-                        and not self._assigned(s.name):
-                    out[s.name] = s
-            elif not isinstance(s, F.StructDef) and any(
-                    isinstance(n, F.CallExpr) for n in M.iter_nodes([s])) \
-                    or isinstance(s, F.StructDef) and any(
-                        isinstance(n, F.CallExpr) for n in M.iter_nodes(
-                            [getattr(f, "value", None) for f in s.fields])):
+            run = [s]                       # what of it runs where it stands
+            if isinstance(s, F.StructDef):
+                run = [getattr(f, "value", None) for f in s.fields] + [
+                    v for m in s.methods for v in m.param_defaults.values()]
+            elif isinstance(s, F.FunctionDef):
+                run = [*s.param_defaults.values(), *_decorators(s)]
+            if any(isinstance(n, F.CallExpr) for n in self._nodes(run)) \
+                    or getattr(s, "decorators", None):
                 break
+            if isinstance(s, F.FunctionDef) and writes[s.name] == 1 \
+                    and not self._assigned(s.name):
+                out[s.name] = s
         return out
+
+    def _nodes(self, nodes):
+        """Every node under `nodes`, the fields of an f-string included."""
+        for n in M.iter_nodes([x for x in nodes if x is not None]):
+            yield n
+            if isinstance(n, F.StringLiteral) \
+                    and M.is_interpolated_literal(n):
+                yield from self._nodes(self._field_nodes(self._pieces(n)))
+
+    def _field_nodes(self, pieces) -> list:
+        return [x for p in pieces if not isinstance(p, str)
+                for x in (p[0], *self._field_nodes(p[2]))]
 
     def _assigned(self, name) -> bool:
         probe = _Scope(None, None)
@@ -429,7 +436,7 @@ class _Program:
             return _call("given", _call("load", var, 0), _quoted(name))
         if (home, name) in self.fn.bound:
             return var
-        return _call("given", var, _quoted(name))
+        return _call("given_local", var, _quoted(name))
 
     def _write(self, name, value, scope):
         home = scope.home(name)
@@ -460,10 +467,15 @@ class _Program:
                        else fn.temp(c) for c in out]
                 fn.lines += late
             elif any(isinstance(n, F.WalrusExpr)
-                     for n in M.iter_nodes([node])):
+                     for n in self._nodes(
+                         node if isinstance(node, list) else [node])):
                 out = [fn.temp(c) for c in out]
             out.append(code)
         return out
+
+    def _kept(self, words) -> list:
+        """`words`, each computed now, in this order."""
+        return [w if _atom(w) else self.fn.temp(w) for w in words]
 
     @staticmethod
     def _rebinds(lines, name) -> bool:
@@ -585,6 +597,8 @@ class _Program:
         return self._read(node.name, scope)
 
     def _builtin_value(self, name) -> str:
+        if name == "__name__":
+            return _call("say", _quoted("__main__"))
         if name in _KIND_OF_TYPE:
             self.types.add(name)
             return _call("type_of_kind", _KIND_OF_TYPE[name])
@@ -641,7 +655,9 @@ class _Program:
 
     def _CompareChain(self, node, scope):
         a, b = self.operands(node.operands[:2], scope)
-        b = self.fn.temp(b) if not _atom(b) or a.startswith("t") else b
+        if not _atom(b):
+            a = a if _atom(a) else self.fn.temp(a)
+            b = self.fn.temp(b)
         t = self.fn.temp(_call("bool", self._compare(node.ops[0], a, b)))
         depth = self.fn.depth
         for op, operand in zip(node.ops[1:], node.operands[2:]):
@@ -818,13 +834,10 @@ class _Program:
                 fn.add(before)
             fn.add("break")
 
-    def _generator(self, node, scope, level=0) -> str:
+    def _generator(self, node, scope) -> str:
         """An iterator over the elements: a function of one element of the
-        source, that answers the element or, but for the last `for`, the
-        iterator over the rest."""
+        source, that answers the element made of it or `SKIP`."""
         inner = self.scopes[id(node)]
-        if level:
-            raise _Declined("a generator expression with two `for`s")
         if len(node.generators) > 1:
             raise _Declined("a generator expression with two `for`s")
         g = node.generators[0]
@@ -841,10 +854,11 @@ class _Program:
         self.fn.add(f"return {self.expr(node.element, inner)}")
         self._finish(fid, ["a_0"], "<genexpr>", _Parameters([("a_0", None)]))
         self.fn = outer
-        f = _call("function", fid, _quoted("<genexpr>"), 0,
-                  self._captured(inner))
-        source, f = source, f
-        return _call("generator", f, source, 0)
+        # The function is made of cells and literals, so that it comes before
+        # the source here changes nothing.
+        return _call("generator", _call(
+            "function", fid, _quoted("<genexpr>"), 0, self._captured(inner)),
+            source, 0)
 
     # ── calls ──
 
@@ -876,6 +890,9 @@ class _Program:
             values = self.operands([*node.args,
                                     *(v for _k, v in node.kwargs)], scope)
             n = len(node.args)
+            if node.kwargs:
+                # They are taken by name, and evaluated as they are written.
+                values = self._kept(values)
             return self._builtin_call(name, values[:n], dict(zip(
                 [k for k, _v in node.kwargs], values[n:])))
         if name in self.direct and scope.home(name) is self.module:
@@ -964,7 +981,7 @@ class _Program:
         nodes = [*node.args, *(v for _k, v in node.kwargs)]
         words = self.operands(nodes, scope)
         if node.kwargs:
-            words = [w if _atom(w) else self.fn.temp(w) for w in words]
+            words = self._kept(words)
         given = dict(zip(shape.positional, words))
         rest = words[len(shape.positional):len(node.args)]
         taken = len(given)
@@ -1016,6 +1033,8 @@ class _Program:
         values = self.operands([node.args, *kwargs.values()], scope,
                                lambda x, s: self._display(R.TUPLE, x, s)
                                if isinstance(x, list) else self.expr(x, s))
+        if len(kwargs) > 1:
+            values = self._kept(values)
         given = dict(zip(kwargs, values[1:]))
         return _call("print", values[0], given.get("sep", _const(R.NONE)),
                      given.get("end", _const(R.NONE)))
@@ -1033,8 +1052,7 @@ class _Program:
         if M.is_interpolated_literal(f.obj) or f.obj.is_bytes:
             raise _Declined("format of an f-string")
         nodes = [*node.args, *(v for _k, v in node.kwargs)]
-        words = [w if _atom(w) else self.fn.temp(w)
-                 for w in self.operands(nodes, scope)]
+        words = self._kept(self.operands(nodes, scope))
         named = dict(zip([k for k, _v in node.kwargs],
                          words[len(node.args):]))
         words, used = words[:len(node.args)], [0, None]
@@ -1464,11 +1482,10 @@ class _Program:
             self.fn.add(_call("set", c, self._slot(m.name, own), code))
         self._write(s.name, c, scope)
 
-    @staticmethod
-    def _reads(node, names) -> bool:
+    def _reads(self, node, names) -> bool:
         return any(isinstance(n, F.IdentExpr) and n.name in names
-                   for n in M.iter_nodes(node if isinstance(node, list)
-                                         else [node]))
+                   for n in self._nodes(node if isinstance(node, list)
+                                        else [node]))
 
     # ── the whole program ──
 

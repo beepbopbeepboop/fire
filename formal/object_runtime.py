@@ -106,6 +106,8 @@ def P_die(why: String) -> Int:
     return 0
 
 def P_raise(name: Int, why: Int) -> Int:
+    if P_byte(why, 0) == 0:
+        P_die(name)
     P_die(P_cat(P_cat(name, _fire_num_word(": ")), why))
     return NONE
 
@@ -852,6 +854,8 @@ def P_same(a: Int, b: Int) -> Bool:
         return P_get(a, 1) == P_get(b, 1)
     if j <= 1 or j == 5 or j >= 7 and j != 10 and j != 13:
         return a == b
+    if a == b and (j == 4 or j == 6):
+        return True
     if a == b and j == 2 and P_num(a) >= -5 and P_num(a) <= 256:
         return True
     if not P_equal(a, b):
@@ -989,7 +993,7 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
     elif k == 5 or k == 6:
         n = P_get(v, 1)
     elif k == 13:
-        P_die("a slice of a range is not lowered on this path")
+        n = P_range_len(v)
     else:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), 0, _fire_num_word(""))
     step: Int = 1
@@ -1004,8 +1008,12 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
         j = -1
     i = P_bound_of(start, n, step, i)
     j = P_bound_of(stop, n, step, j)
-    count: Int = P_span(i, j, step)
     m: Int = 0
+    if k == 13:
+        n = P_get(v, 1)
+        m = P_get(v, 3)
+        return P_range(P_int(n + i * m), P_int(n + j * m), P_int(step * m))
+    count: Int = P_span(i, j, step)
     if k == 4:
         if step == 1:
             return P_lit(P_part(P_text(v), i, i + count))
@@ -1462,6 +1470,11 @@ def P_delete_attribute(o: Int, slot: Int, name: String) -> Int:
 def P_given(v: Int, name: String) -> Int:
     if v == UNBOUND:
         P_raise(_fire_num_word("NameError"), P_cat(P_cat(_fire_num_word("name '"), _fire_num_word(name)), _fire_num_word("' is not defined")))
+    return v
+
+def P_given_local(v: Int, name: String) -> Int:
+    if v == UNBOUND:
+        P_raise(_fire_num_word("UnboundLocalError"), P_cat(P_cat(_fire_num_word("cannot access local variable '"), _fire_num_word(name)), _fire_num_word("' where it is not associated with a value")))
     return v
 
 def P_deleted(v: Int, name: String) -> Int:
@@ -1922,8 +1935,35 @@ def P_round(w: Int) -> Int:
     return P_int(n)
 
 def P_power(x: Float64, y: Float64) -> Float64:
-    if x != 0.0 and y < 0.0 and y >= -1074.0:
+    if y == 0.0 or x == 1.0:
+        return 1.0
+    if x != x:
+        return x
+    if y != y:
+        return y
+    big: Float64 = P_size(x)
+    if y - y != 0.0:
+        if big == 1.0:
+            return 1.0
+        if (y > 0.0) == (big > 1.0):
+            return P_size(y)
+        return 0.0
+    whole: Bool = P_truth(P_is_integer(P_float(y)))
+    odd: Bool = False
+    if whole and P_size(y) < 9007199254740992.0:
+        odd = Int(y) & 1 == 1
+    if x == 0.0 or big == 1.0 or x - x != 0.0:
+        if big == 1.0 and not whole:
+            P_die("a complex number is not lowered on this path")
+        if x == 0.0 or y < 0.0 and big != 1.0:
+            big = 0.0
+        if odd and P_float_sign(x):
+            return -big
+        return big
+    if y < 0.0 and y >= -1074.0:
         r: Float64 = _fire_num_float_pow(x, -y)
+        if r - r != 0.0:
+            return _fire_num_float_pow(x, y)
         n: Float64 = P_size(r)
         while n >= 2.0:
             n = n * 0.5
@@ -1979,8 +2019,11 @@ def P_round_tens(x: Float64, places: Int) -> Float64:
         return -P_parse_double(P_built(r))
     return P_parse_double(P_built(r))
 
+def P_float_sign(x: Float64) -> Bool:
+    return _fire_num_word(x) < 0
+
 def P_signed_zero(x: Float64) -> Float64:
-    if _fire_num_word(x) < 0:
+    if P_float_sign(x):
         return -0.0
     return 0.0
 
@@ -2055,6 +2098,8 @@ def P_ord(w: Int) -> Int:
     return P_int(P_byte(P_text(w), 0))
 
 def P_is_integer(w: Int) -> Int:
+    if P_is_whole(P_kind(w)):
+        return TRUE
     x: Float64 = _fire_float_word(w)
     if x - x != 0.0:
         return FALSE
@@ -2227,9 +2272,12 @@ def P_formatted(w: Int, s: Int) -> Int:
         at = P_spec_end(s, at)
     c: Int = P_byte(s, at)
     if c != 0 and P_byte(s, at + 1) != 0:
-        P_error("ValueError", "Invalid format specifier")
-    if c == 110:
-        P_die("format code 'n' is not lowered on this path")
+        P_die("this format specifier is not valid, or not lowered on this path")
+    if c == 110 and P_is_number(k):
+        # A number as the locale writes it, and a program starts in the C one.
+        c = 100
+        if k == 3:
+            c = 103
     if k == 4:
         return P_format_text(w, c, align, fill, width, places)
     return P_format_number(w, c, align, fill, width, places, sign, marked, group)
@@ -2387,7 +2435,7 @@ def P_percent(f: Int, given: Int) -> Int:
         P_puts(b, P_converted(P_percent_argument(args, used), c, align, fill, width, places, sign, marked))
         used = used + 1
     if used < P_get(args, 1):
-        if used > 0 or P_kind(given) != 5:
+        if used > 0 or P_kind(given) != 5 and P_kind(given) != 13:
             P_error("TypeError", "not all arguments converted during string formatting")
     return P_lit(P_built(b))
 
@@ -2907,8 +2955,16 @@ def P_list_index(v: Int, e: Int, start: Int, stop: Int) -> Int:
     n: Int = P_get(v, 1)
     i: Int = P_position(v, e, P_bound_of(start, n, 1, 0), P_bound_of(stop, n, 1, n))
     if i < 0:
-        P_raise(_fire_num_word("ValueError"), P_cat(P_show(e, 0), _fire_num_word(" is not in list")))
+        if P_kind(v) == 6:
+            P_error("ValueError", "tuple.index(x): x not in tuple")
+        P_error("ValueError", "list.index(x): x not in list")
     return P_int(i)
+
+def P_range_index(v: Int, e: Int) -> Int:
+    return P_list_index(P_seq_of(5, v), e, NONE, NONE)
+
+def P_range_count(v: Int, e: Int) -> Int:
+    return P_list_count(P_seq_of(5, v), e)
 
 def P_list_count(v: Int, e: Int) -> Int:
     n: Int = 0
