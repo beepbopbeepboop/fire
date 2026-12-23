@@ -13,6 +13,17 @@ running program by name. Largest first, with the programs of
 | methods that are operators, `__len__`, `__getitem__`, `__bool__` | 7 |
 | generators (`yield`) | 6 |
 | text outside ASCII | 5 |
+| bytes, `**` to a builtin, keywords after a `**` argument, `import sys` | 4 |
+
+## Wrong answers that remain
+
+`formal/mixed_kinds.py` finds programs that keep values of several kinds in one
+place, which the first build misreads, and they are compiled with object words
+first. If this file's gaps refuse such a program, or it uses `chr` or an `is`
+between two values, the first build still compiles it and can print a wrong
+answer, because the same shape is sometimes right there and may not be refused.
+The same holds for a build with proofs, a `.mojo` file and a program with
+imports. Closing a gap above closes this for the programs that need it.
 
 ## Where each would go
 
