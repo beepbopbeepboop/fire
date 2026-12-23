@@ -31939,7 +31939,8 @@ def gen_module_impl(self, stmts: list):
             'extern char *  __mojo_box_get_p (int64_t);',
             'extern void    __mojo_box_set_p (int64_t, char *);',
           ) if (getattr(self, '_stackswitch_coro_c_units', None)
-                or getattr(self, '_native_future_bridge', False)) else ()),
+                or getattr(self, '_native_future_bridge', False)
+                or getattr(self, '_async_run_shims', False)) else ()),
         '/* Disable security wrappers: sprintf/snprintf/memcpy/memmove/memset/',
         '   strcpy/strncpy/strcat/strncat macros expand to nested',
         '   __builtin___*_chk calls which GIMPLE rejects (confirmed for memcpy:',
