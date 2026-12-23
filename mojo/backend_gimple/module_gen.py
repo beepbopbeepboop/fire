@@ -180,7 +180,7 @@ _NON_FORWARDING_BUILTINS = frozenset((
     'isinstance', 'issubclass', 'type', 'id', 'hasattr', 'getattr', 'callable',
     'len', 'repr', 'str', 'bool', 'print'))
 
-def _gmi_literal_ctype(node):
+def _gmi_literal_ctype(node, float_scalar: bool = False):
     """The ctype of an UNAMBIGUOUS container/string literal, else None.
 
     "Unambiguous" is the whole point. A string literal is never a list and a
@@ -188,7 +188,15 @@ def _gmi_literal_ctype(node):
     the callee's parameter really is. Anything whose ctype depends on context
     (an identifier, an arithmetic expression, a call result) returns None
     rather than guessing.
+
+    `float_scalar=True` also answers `double` for a bare float literal, which
+    is just as unambiguous. It is opt-in because only the cross-module scalar
+    hint channel (`_xg_record_scalar_args`) wants it; the other callers feed
+    str-vs-container settling and forwarding contracts that have no use for a
+    scalar answer, and a `double` there would be a new, unvetted hint.
     """
+    if float_scalar and isinstance(node, FloatLiteral):
+        return 'double'
     if isinstance(node, (gimple_ctypes.StringLiteral,
                         gimple_ctypes.TstringLiteral)):
         # A BYTES literal is a `StringLiteral` too (`is_bytes` is the only
@@ -225,7 +233,8 @@ def _gmi_literal_ctype(node):
     return None
 
 
-def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict):
+def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict,
+                           float_scalar: bool = False):
     """The unambiguous ctype a call ARGUMENT passes, else None.
 
     A literal argument answers for itself. An IDENTIFIER answers only when its
@@ -233,12 +242,14 @@ def _gmi_arg_literal_ctype(arg, enc_idx: dict, mod_index: dict):
     receives that literal's value, so its parameter follows the literal just
     as it does for `f("r")`. `enc_idx` is the call's enclosing scope census
     (`scope_index`, empty at module scope) and `mod_index` the module-wide
-    census (`binding_index`).
+    census (`binding_index`). `float_scalar` is passed through to
+    `_gmi_literal_ctype` (see there).
     """
     if isinstance(arg, gimple_ctypes.IdentExpr):
         return _gmi_literal_ctype(
-            _gmi_unique_literal_value(arg.name, enc_idx, mod_index))
-    return _gmi_literal_ctype(arg)
+            _gmi_unique_literal_value(arg.name, enc_idx, mod_index),
+            float_scalar)
+    return _gmi_literal_ctype(arg, float_scalar)
 
 
 def _gmi_iter_calls(stmts: list, _seen=None) -> list:
@@ -2662,8 +2673,6 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
     _resume/_value/_destroy` coroutine API; see `_lower_bound_method_value`'s
     refusal, which is the same decision from the value side).
     """
-    import mojo.backend_gimple.emit_infra as _pr_ein
-    _float_attr_boxes = _pr_ein.attr_dispatch_boxes_floats(self)
     # PRESERVE any table a shared gen already holds: an imported modules
     # temp_gen aliases the ROOT's dict (emit_resolve's import-sharing block —
     # the same share the `_virt_dispatch_helpers` line carries), so an
@@ -2814,8 +2823,6 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                             for _ct in param_ctypes]
             ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
             parts.append(f"{ret} {mangled_name} ({ptypes});")
-            if _float_attr_boxes and 'double' in [ret] + param_ctypes:
-                self._float_method_sigs[_as_str(mangled_name)] = [ret] + param_ctypes
             # THE DECLARATION IS THE ABI FACT for every later call site in this
             # translation unit, so it must be visible in the same table the
             # call lowering reads. Without this a method with no recorded
@@ -2852,8 +2859,7 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
             # pre-arm behavior.
             if 'property' in (getattr(m, 'decorators', None) or []):
                 _pa_ret = _as_str(ret)
-                if (gimple_ctypes.TypeLattice.ends_in_star(_pa_ret) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_pa_ret)
-                        or (_float_attr_boxes and gimple_ctypes.TypeLattice.is_double(_pa_ret))):
+                if (gimple_ctypes.TypeLattice.ends_in_star(_pa_ret) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_pa_ret)):
                     _pa = self._getattr_property_arms
                     if _arms_sn not in _pa:
                         _pa[_arms_sn] = {}
@@ -3153,46 +3159,6 @@ def _repr_shim_tail(call: str, owned: bool) -> str:
             f"  return _c;\n")
 
 
-def _word_entry(self, csym: str, parts: list) -> str:
-    """The function a bound-method VALUE of `csym` calls: `csym` itself, or, when its C
-    signature has a `double`, a static function that takes and returns int64_t words.
-
-    A call through a value (`mojo_maybe_bound_call_N`) passes and reads integer registers,
-    so a `double` argument or result was a garbage register. A float travels as its box; a
-    plain integer word is read as its value (`mojo_box_double`)."""
-    if csym not in self._float_method_sigs:
-        return csym
-    sig: list = _as_list(self._float_method_sigs[csym])
-    if len(sig) < 2 or not gimple_ctypes.TypeLattice.ends_in_star(_as_str(sig[1])):
-        return csym                 # a `@staticmethod`: no receiver to pass on
-    name = '_mojo_word_' + csym
-    if csym in self._word_entries:
-        return name
-    self._word_entries[csym] = name
-    decls = 'void *self'
-    call = csym + ' ((' + _as_str(sig[1]) + ')self'
-    for i in range(2, len(sig)):
-        ct = _as_str(sig[i])
-        arg = 'a' + str(i - 1)
-        decls += ', int64_t ' + arg
-        if gimple_ctypes.TypeLattice.is_double(ct):
-            call += ', mojo_box_double (' + arg + ')'
-        elif gimple_ctypes.TypeLattice.ends_in_star(ct):
-            call += ', (' + ct + ')(intptr_t)mojo_unbox_ptr (' + arg + ')'
-        else:
-            call += ', (' + ct + ')' + arg
-    call += ')'
-    ret = _as_str(sig[0])
-    if gimple_ctypes.TypeLattice.is_double(ret):
-        body = '  return mojo_box_from_double (' + call + ');\n'
-    elif gimple_ctypes.TypeLattice.is_void(ret):
-        body = '  ' + call + ';\n  return 0;\n'
-    else:
-        body = '  return (int64_t)' + call + ';\n'
-    parts.append(f"static int64_t {name} ({decls}) {{\n{body}}}\n")
-    return name
-
-
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -3216,7 +3182,6 @@ def _emit_reflection_dispatch(self, parts):
     (eaec095e1) left `used but never defined` dispatch/virt symbols and
     an ld fixup error against `_mojo_repr_dict` in the argparse dylib TU.
     """
-    import mojo.backend_gimple.emit_infra as _refl_ein
     _emit_reg = self.emit_registration_functions and len(self._ctor_no_mangle) == 0
     reflect_structs = _reflect_struct_names(self)
     refl_parts = []
@@ -3358,7 +3323,6 @@ def _emit_reflection_dispatch(self, parts):
         set_lines = []
         name_lits = []
         asdict_lines = []
-        _float_attr_boxes = _refl_ein.attr_dispatch_boxes_floats(self)
         # The owning StructDef, whose `presence_fields` decide which minted
         # fields answer `hasattr`/`getattr` only once stored (see
         # StructDef.presence_fields). Declared fields are not in it, so their
@@ -3405,15 +3369,10 @@ def _emit_reflection_dispatch(self, parts):
                 asdict_lines.append(
                     f'  mojo_dict_set_int(_r, "{fname}", (int64_t)(intptr_t)&obj->{safe_f});')
             else:
-                _rd = f'(int64_t)obj->{safe_f}'
-                _wr = f'({ftype})val'
-                if gimple_ctypes.TypeLattice.is_double(ftype) and _float_attr_boxes:
-                    _rd = f'mojo_box_from_double(obj->{safe_f})'
-                    _wr = 'mojo_box_double(val)'
                 get_lines.append(
-                    f'  if (strcmp(attr, "{fname}") == 0{_pget}) return {_rd};')
+                    f'  if (strcmp(attr, "{fname}") == 0{_pget}) return (int64_t)obj->{safe_f};')
                 set_lines.append(
-                    f'  if (strcmp(attr, "{fname}") == 0) {{ obj->{safe_f} = {_wr}; {_pset}return; }}')
+                    f'  if (strcmp(attr, "{fname}") == 0) {{ obj->{safe_f} = ({ftype})val; {_pset}return; }}')
                 # The DICT SLOT's kind, not just its word: a C `_Bool` field
                 # is a Python bool, so it stores through the bool setter
                 # (kind 3) — the pair's kinds row then spells the value
@@ -3507,7 +3466,7 @@ def _emit_reflection_dispatch(self, parts):
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
-                    f'(void *){_word_entry(self, _mm_sym, refl_parts)}, {_mm_recv});')
+                    f'(void *){_mm_sym}, {_mm_recv});')
         # INHERITED arms (computed above): the DEFINING struct's symbol
         # with the receiver cast to that struct, under the same two
         # guards the own arms carry (a prototype-only symbol is an
@@ -3532,7 +3491,7 @@ def _emit_reflection_dispatch(self, parts):
                 get_lines.append(
                     f'  if (strcmp(attr, "{_ia_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
-                    f'(void *){_word_entry(self, _ia_sym, refl_parts)}, {_ia_recv});')
+                    f'(void *){_ia_sym}, {_ia_recv});')
         # A `@property` read on an erased receiver must answer the getter's
         # RESULT — the same value a typed receiver's read produces (the
         # getter's own compiled body, called with `obj` as its implicit
@@ -3550,12 +3509,9 @@ def _emit_reflection_dispatch(self, parts):
         if _pp_arms:
             for _pp_attr0 in _pp_arms:
                 _pp_attr = _as_str(_pp_attr0)
-                _pp_call = _as_str(_pp_arms[_pp_attr]) + '(obj)'
-                if _as_str(_pp_arms[_pp_attr]) in self._float_method_sigs:
-                    _pp_call = 'mojo_box_from_double(' + _pp_call + ')'
                 get_lines.append(
                     f'  if (strcmp(attr, "{_pp_attr}") == 0) '
-                    f'return (int64_t)(intptr_t){_pp_call};')
+                    f'return (int64_t)(intptr_t){_as_str(_pp_arms[_pp_attr])}(obj);')
         # A decorated methods attribute is the decorator's RESULT (the
         # wrapped closure value), not a binding to the raw method symbol —
         # the same split as the property arms above, whose answer is the
@@ -9325,15 +9281,6 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
         _ct = ''
         if _ctypes and _pi + 1 < len(_ctypes):
             _ct = _as_str(_ctypes[_pi + 1])
-        if _csym in self._word_entries and gimple_ctypes.TypeLattice.is_double(_ct):
-            _dv_f = _defaults.get(_pn)
-            if isinstance(_dv_f, FloatLiteral):
-                _words.append('mojo_box_from_double (' + repr(_dv_f.value) + ')')
-                _has.append(1)
-            else:
-                _words.append('(int64_t)0')
-                _has.append(0)
-            continue
         if _ct and (gimple_ctypes.TypeLattice.is_double(_ct)
                     or gimple_ctypes.TypeLattice.is_c_float(_ct)):
             return None
@@ -9365,8 +9312,7 @@ def _gmp_method_sig_row(self, _sdef, _mdef, _oid, _struct_names):
             continue
         _words.append(_w)
         _has.append(1)
-    # The row belongs to the function a call through a value reaches.
-    return (_as_str(self._word_entries.get(_csym, _csym)), _names, _words, _has)
+    return (_csym, _names, _words, _has)
 
 
 def _gmp_emit_method_sig_registration(self, stmts, parts: list[str]) -> None:
@@ -9722,31 +9668,6 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
         parts.append('#endif')
 
 
-def _dataclass_default_seeds(self, sn: str) -> str:
-    """The `_init_<S>` lines for the number, bool and None defaults of the dataclass `sn`.
-
-    A default is the value the class statement saw, so it is stored as a constant. An int whose
-    class attribute this unit never reassigns is left to the copy from that attribute."""
-    sdef = funcs_shared.dataclass_def(self, sn)
-    if sdef is None:
-        return ''
-    out = ''
-    fields = self.struct_field_types.get(sn, {})
-    for row in funcs_shared.dataclass_defaults(sdef):
-        name = _as_str(row[0])
-        if row[1] != 'value' or name not in fields:
-            continue
-        if (sn not in self._imported_dataclass_defs and row[3]
-                and not funcs_shared._is_none_value(row[2])
-                and _gmi_emit_calls.class_attr_seeds_default(
-                    self, sn, name, 'value', row[2], _as_str(fields[name]))):
-            continue
-        text = funcs_shared.dataclass_default_text(self, sn, name, row[2])
-        if text:
-            out += f"  _p->{_safe_field(name)} = {text};\n"
-    return out
-
-
 def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> None:
     """Emit the per-struct accessor helpers.
 
@@ -9897,7 +9818,6 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"{_tag_lines}"
             f"{_dsub_init}"
             f"{_sys_attr_inits}"
-            f"{'' if _is_system_struct else _dataclass_default_seeds(self, sn)}"
             f"{_dcf_seed}"
             f"}}"
         )
@@ -9908,21 +9828,6 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
         _sz_def = self._c_helper_def(_sz_helper)
         if _sz_def:
             parts.append(_sz_def)
-        if sn in self._opaque_imported_classes:
-            # `sizeof` here is the size of a typedef with no fields; the home unit's
-            # `__init__` writes the real ones.
-            parts.append(
-                f"static {sn} * _alloc_{sn} (void)\n"
-                f"{{\n"
-                f"  {sn} * _p = ({sn} *)(intptr_t)mojo_struct_alloc_by_tag ((int64_t){_struct_type_id(sn)});\n"
-                f"  if (_p) return _p;\n"
-                f"  _p = ({sn} *)malloc (sizeof ({sn}));\n"
-                f"  _init_{sn} (_p);\n"
-                f"  return _p;\n"
-                f"}}"
-            )
-            parts.append('')
-            continue
         parts.append(
             f"__GIMPLE static {sn} * _alloc_{sn} (void)\n"
             f"{{\n"
@@ -14287,7 +14192,8 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                         if _xek not in _xg_enc_index:
                             _xg_enc_index[_xek] = _gmi_scope_index(_xenc)
                         _xenc_idx = _as_dict(_xg_enc_index[_xek])
-                    _xct = _gmi_arg_literal_ctype(_xa, _xenc_idx, _xg_bind_index)
+                    _xct = _gmi_arg_literal_ctype(_xa, _xenc_idx, _xg_bind_index,
+                                                  float_scalar=True)
                     if not _xct or not _xpnames[_xi]:
                         continue
                     _xs_map = self._xmod_gen_param_hints.setdefault(_xkey, {})
@@ -14295,6 +14201,114 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                         _xs_map[_xpnames[_xi]] = None
                     else:
                         _xs_map[_xpnames[_xi]] = _xct
+
+            def _xg_record_method_args(_xrecv, _xmethod, _xargs, _xenc):
+                """Record the unanimous literal SCALAR ctype of each argument
+                of a `receiver.method(...)` call whose receiver is bound, in
+                the call's OWN enclosing function scope, by exactly one
+                constructor call of an imported struct (`o = A()` with
+                `from xdefn import A`, or `o = xdefn.A()`).
+
+                The cross-module twin of Pass 1.3e's method contract
+                (`_collect_method_scalar_obs`): the key is the definer's own
+                `<Struct>_<method>` registration key, so
+                `_gmp_apply_xmod_param_hints` lands the hint in
+                `_inferred_param_types['<Struct>_<method>']` — the exact slot
+                Pass 1.3e would fill if these call sites lived in the struct's
+                own module — and the defining temp_gen's registration loop and
+                definition then emit the refined parameter types. Without it
+                an imported unannotated method kept the int64_t default and
+                `o.m(1.5, 2.5)` truncated to 3 where CPython prints 4.0 (the
+                imported-method facet of the imported-float-param-evidence
+                bug, fixed 2026-12-22).
+
+                Narrow on purpose, mirroring Pass 1.3e's receiver resolution
+                and the single-binder census (`literal_bindings` — the same
+                one `_gmi_arg_literal_ctype` reads, queried with an EMPTY
+                module-wide census so only the enclosing function's OWN scope
+                answers): a receiver with more than one binder, a parameter,
+                a module-scope-only binding (Pass 1.3e has no `<toplevel>`
+                var types either, so a hint here would refine the definition
+                while the call sites kept the word), a same-module struct or
+                an unresolvable receiver contributes NOTHING. An overloaded
+                method name contributes nothing too — which overload's
+                parameter list the call maps onto is not knowable here."""
+                if not isinstance(_xenc, FunctionDef):
+                    return
+                _xmethod = _as_str(_xmethod)
+                _xek = id(_xenc)
+                if _xek not in _xg_enc_index:
+                    _xg_enc_index[_xek] = _gmi_scope_index(_xenc)
+                _xenc_idx = _as_dict(_xg_enc_index[_xek])
+                # The receiver's ONE binder in the enclosing scope must be
+                # `o = <ctor>` / `var o = <ctor>`; the census answers None
+                # for a parameter, a second binder, a global/nonlocal, ...
+                _xval = _gmi_unique_literal_value(_as_str(_xrecv),
+                                                  _xenc_idx, {})
+                if not isinstance(_xval, CallExpr):
+                    return
+                # The constructor must name a struct of ANOTHER module: a
+                # from-import binding, or a plain/submodule import member.
+                # A locally-defined class is not in `_xg_alias_mod`, so it
+                # falls through (Pass 1.3e handles same-module receivers).
+                _xcfn = _xval.func
+                _xmod = None
+                _xstruct = None
+                if isinstance(_xcfn, gimple_ctypes.IdentExpr):
+                    _xcn = _as_str(_xcfn.name)
+                    if _xcn in _xg_alias_mod:
+                        _xmod = _xg_alias_mod.get(_xcn)
+                        _xstruct = _as_str(_xg_alias_orig.get(_xcn))
+                elif isinstance(_xcfn, gimple_ctypes.MemberExpr) \
+                        and isinstance(_xcfn.obj, gimple_ctypes.IdentExpr):
+                    _xbn = _as_str(_xcfn.obj.name)
+                    if _xg_plain_import_mod.get(_xbn):
+                        _xmod = _xg_plain_import_mod.get(_xbn)
+                        _xstruct = _as_str(_xcfn.member)
+                    else:
+                        _xbm = _xg_module_binding.get(_xbn)
+                        if _xbm:
+                            _xmod = gimple_ctypes._join_import_member(
+                                _xbm, _xbn)
+                            _xstruct = _as_str(_xcfn.member)
+                if not _xmod or not _xstruct:
+                    return
+                # The struct's method must exist in that module's own source
+                # (parsed the same way `_xg_top_fn` parses it) and be
+                # UNAMBIGUOUS — an overload set's parameter list is not
+                # knowable here, so it hints nothing.
+                _xmeth = None
+                _xnmeth = 0
+                for _xs in _xg_parse_mod(_xmod):
+                    if isinstance(_xs, StructDef) \
+                            and _as_str(_xs.name) == _xstruct:
+                        for _xmn in _xs.methods:
+                            _xmn = _as_funcdef_node(_xmn)
+                            if _as_str(_xmn.name) == _xmethod:
+                                _xnmeth += 1
+                                _xmeth = _xmn
+                if _xnmeth != 1 or _xmeth is None:
+                    return
+                # Parameter names EXCLUDING the receiver, exactly Pass 1.3e's
+                # filter (a @classmethods `cls` binds like `self`; `*args` /
+                # `**kwargs` take no positional slot the call maps onto).
+                _xmeth_is_cls = 'classmethod' in (
+                    getattr(_xmeth, 'decorators', None) or [])
+                _xpnames: list = []
+                for _xp, _xt in (_xmeth.params or []):
+                    if (_xp != 'self'
+                            and not (_xmeth_is_cls and _xp == 'cls')
+                            and not _xp.startswith('*')):
+                        _xpnames.append(_xp)
+                if not _xpnames:
+                    return
+                # Composite "<qualifier>::<Struct>_<method>" key — the same
+                # string convention as the free-function keys above, and the
+                # definer's own registration key (`_gen_struct_method`'s
+                # `method_full_name`).
+                _xkey = (_xmod.replace('.', '_').replace('-', '_')
+                         + '::' + _xstruct + '_' + _as_str(_xmethod))
+                _xg_record_scalar_args(_xkey, _xpnames, _xargs, _xenc)
 
             def _xg_record_hint(_xkey, _xpname, _xct):
                 """Record one list-elem contract into _xmod_gen_elem_hints;
@@ -14411,6 +14425,15 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     else:
                         _xg_bmod = _xg_module_binding.get(_xg_bname)
                         if not _xg_bmod:
+                            # Not a module binding: a METHOD call on a
+                            # locally-bound receiver (`o.m(...)` with
+                            # `o = A()`). The cross-module method facet of
+                            # the scalar-hint channel — see
+                            # `_xg_record_method_args`.
+                            _xg_record_method_args(_xg_call.func.obj.name,
+                                                   _xg_call.func.member,
+                                                   _xg_call.args,
+                                                   _xg_enclosing)
                             continue
                         # The binding names a SUBMODULE FILE: its own compiled
                         # module_name is the member-path join of the FROM-IMPORT
@@ -19852,16 +19875,6 @@ def _gmp_apply_xmod_param_hints(self, all_functions: list) -> None:
     """Apply the parameter types other modules observed for this modules generators.
 
     One pass of gen_module_impl, which calls this once."""
-    # A parameter the closure's exact solve proved to hold only floats, in every call of
-    # every module: `g(1.5, 2.5)` from another file printed `3`. One int caller and it is
-    # not in the table, and the slot stays the word that boxes a float.
-    if self.module_name and self._current_filename in self._xmod_float_params:
-        _xf_fns = self._xmod_float_params[self._current_filename]
-        for _xf_fn in _xf_fns:
-            _xf_tgt = self._inferred_param_types.setdefault(_xf_fn, {})
-            for _xf_pn in _xf_fns[_xf_fn]:
-                if gimple_ctypes.TypeLattice.is_int_word_or_none(_xf_tgt.get(_xf_pn)):
-                    _xf_tgt[_xf_pn] = 'double'
     if self._xmod_gen_param_hints and self.module_name:
         _xg_self_q = self.module_name.replace('.', '_').replace('-', '_')
         for _xg_key in self._xmod_gen_param_hints:
@@ -21282,10 +21295,6 @@ def _gmp_emit_entry_point(self, stmts: list, func_parts: list[str], has_toplevel
             func_parts.append("#if USE_PYTHON")
             func_parts.append("  Py_Initialize ();")
             func_parts.append("#endif")
-            # Seed class-attribute defaults before any sub-module toplevel stores
-            # one (see the matching call in emit_funcs' user-`main` wrapper).
-            if self.emit_struct_defs:
-                func_parts.append("  _mojo_classattr_init ();")
             for sub_fn in self._sub_toplevels:
                 func_parts.append(f"  {sub_fn} ();")
             if has_toplevel_code:
@@ -21346,15 +21355,6 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             if not has_toplevel_code:
                 func_parts.append(f"void {sub_fn} (void)")
                 func_parts.append("{")
-                if (self.emit_struct_defs
-                        and _as_str(self._current_filename or '').endswith('.py')):
-                    # A module of class definitions alone: importers allocate its instances
-                    # here (`mojo_struct_alloc_by_tag`), and `_init_<S>` copies the class
-                    # attributes, so they need their values as much as with top-level code.
-                    func_parts.append("  static int _ran = 0;")
-                    func_parts.append("  if (_ran) return;")
-                    func_parts.append("  _ran = 1;")
-                    func_parts.append("  _mojo_classattr_init ();")
                 func_parts.append("}")
                 func_parts.append('')
             init_fn = _module_init_name(self.module_name)
@@ -26958,6 +26958,30 @@ def gen_module_impl(self, stmts: list):
                                 finally:
                                     self._tsolve_param_struct = ''
                     self.func_param_types[method_full_name] = param_ctypes
+                # Keep the module-qualified mirror in step with the bare
+                # key's final value: `_struct_method_csym` setdefault-copied
+                # the bare entry into `<qualifier>_<bare>` the first time any
+                # call site composed the symbol — often before this loop
+                # refined it — and every post-definition reader
+                # (`_emit_call`'s argument coercion, the forward declaration,
+                # the .cpp emitter) keys by the QUALIFIED symbol. Without
+                # this sync an imported method's call sites convert their
+                # arguments against the stale word while the definer emits
+                # the refined one (the imported-method facet of the imported-
+                # float-param-evidence bug, fixed 2026-12-22: `o.m(1.5, 2.5)`
+                # cast its literals to int64 at the call against a `double`
+                # definition). The mirror only
+                # ever held a COPY of the bare key (nothing else writes a
+                # method's qualified fpt slot), so re-converging it here
+                # cannot lose information — it can only remove the
+                # staleness. Reading the bare key back covers the vararg
+                # branch's sentinel form too.
+                _xq_sync = funcs_shared._struct_method_qualifier(
+                    self, _as_str(s.name))
+                if _xq_sync and method_full_name in self.func_param_types:
+                    self.func_param_types[
+                        f"{_xq_sync}_{method_full_name}"] = (
+                        self.func_param_types[method_full_name])
                 # Struct-METHOD parameter defaults, keyed by the same bare
                 # mangled name func_param_types just used — the coroutine-
                 # body (.cpp) emitter's own `self.<method>(...)`/`cls.<method>(
@@ -33198,14 +33222,8 @@ def gen_module_impl(self, stmts: list):
     # emit_registration_functions=False, so we need a separate condition here.
     if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
-        # One-shot: it is reached from `main()` (before any imported toplevel)
-        # and again from the root `_toplevel` / a library `<mod>_init`. A second
-        # run would re-zero globals a toplevel has already stored.
         parts.append("static void _mojo_classattr_init (void)")
         parts.append("{")
-        parts.append("  static int _seeded = 0;")
-        parts.append("  if (_seeded) return;")
-        parts.append("  _seeded = 1;")
         if class_attr_inits:
             parts.extend(class_attr_inits)
         parts.append("}")

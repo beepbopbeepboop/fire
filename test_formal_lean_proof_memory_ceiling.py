@@ -490,13 +490,20 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
     def test_wide_recv_record_is_fresh(self):
         """Bug FORMAL_x86_endtoend_memory_ceiling.
 
-        `wide_recv` is the third stem of the root memory-ceiling bug. Its old
-        committed record (peak 6349 MB, rc 1, ran_at 2026-11-24) predated the
-        harness's `text_sha256` and `error` fields, so it could not be
-        checked against the emission. The sequential-emission record
-        (2026-12-21: rc 0, peak 3277 MB, wall 46.0 s) matches the current
-        text's sha256 and is checked here; the record must come from the
-        harness, never hand-edited.
+        `wide_recv` is the third stem of the root memory-ceiling bug and the
+        only one with no freshness pin: its committed record (peak 6349 MB,
+        rc 1, ran_at 2026-11-24) predates the harness's `text_sha256`
+        fingerprint AND its `error` field, so nothing checks its peak
+        against the current emission -- and the emitter has changed many
+        times since (the split-chain infra, the peel/hmem naming, the
+        hcnt{k} fix). Mirrors `test_wide_expr_record_is_fresh`: freshness is
+        the record's `text_sha256` equaling the sha256 of the text
+        regenerated here. RED until the integrator's alone re-measurement
+        (`python3 tools/measure_proof_peaks.py wide_recv`, ~47 minutes wall
+        at 8 GB on the recorded run) is committed; a light worker must not
+        start it. The record must come from the harness, never hand-edited:
+        a fingerprint written by hand would pass this check while measuring
+        nothing.
         """
         record = self._record()
         self.assertIn("wide_recv", record,
@@ -518,14 +525,30 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
     def test_wide_recv_ceiling_matches_policy(self):
         """Bug FORMAL_x86_endtoend_memory_ceiling.
 
-        `wide_recv`'s old 8192 entry predated the 2026-12-11 policy (a
-        refused record backs no entry) because its only record was refused
-        (rc 1, no `error`, no `text_sha256`). The 2026-12-21 sequential
-        measurement landed a clean record (rc 0, peak 3277 MB, wall 46.0 s),
-        so the generic policy branch below takes over: the entry is now
-        re-derived at `proof_ceiling_mb(3277)` = 6144 and the resolver
-        returns that value. The refused branch remains as a regression guard
-        for a future refused record.
+        `wide_recv`'s 8192 entry PREDATES the 2026-12-11 policy (a refused
+        record backs no entry -- the rule that removed
+        `list_literal_index`'s 6656): its only record is refused (rc 1, no
+        `error`, no `text_sha256`), so `_pinning_records` exempts it and
+        until this test NOTHING pinned the entry -- it could drift, or be
+        deleted by a blind application of the refused-record rule, with
+        every test still green. `formal/lean.py`'s comment records the
+        decision to leave it as-is: re-deriving it is a behavior change
+        owned by this stem's own measurement line. This test pins exactly
+        that state, branch-complete:
+
+        - Refused record (today): the grandfathered entry stands at 8192,
+          which happens to equal `proof_ceiling_mb(peak)` for the refused
+          peak -- pinned as a coincidence of the recorded numbers, NOT as
+          a derivation (a refused peak is how far Lean got, not what the
+          proof costs). Both facts are asserted so a change to either the
+          entry or the policy arithmetic is loud.
+        - Clean record (`returncode` 0, after the re-measurement lands):
+          the generic policy takes over -- entry at
+          `proof_ceiling_mb(peak)`, or absence when that exceeds
+          `CEILING_MAX_MB` -- and if the derived value differs from 8192
+          this test fails BY DESIGN: re-derivation is the behavior change
+          the lean.py comment defers, and it must land with its pin
+          reworked, not silently.
         """
         record = self._record()
         self.assertIn(
@@ -644,9 +667,16 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         fix (28050468c, 2026-12-10T13:18:23Z), carry the fingerprint of the
         text the CURRENT emitter produces, and name a verdict a post-fix run
         can have (`_check_verdict_acceptable`: exit 0, or an error other than
-        the free-variables one the fix removes). The 2026-12-21 sequential
-        emission record is fresh (rc 0, peak 2970 MB, wall 329.4 s): the
-        post-fix text elaborates to completion.
+        the free-variables one the fix removes). The whole generated file has
+        never been elaborated since that fix: the committed record (ran_at
+        2026-12-10T13:17:45Z, returncode 1, peak 5018 MB) was written 38 s
+        before the fix commit and measured the pre-fix text. A red result
+        means the post-fix measurement has not been committed yet -- part 2 of
+        the split owns it, one heavy Lean run (`python3 tools/measure_proof_peaks.py
+        list_literal_index`, alone, under memslot, roughly 26-78 minutes) that
+        must happen after any emitter change touching this stem's text, so the
+        fingerprint is the text measured. This test turns green exactly when
+        that measurement is committed.
         """
         record = self._record()
         self.assertIn(
@@ -701,41 +731,46 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self._check_verdict_acceptable("list_literal_index", rec)
 
-    def test_list_literal_index_clean_record_backs_its_entry(self):
-        """The 2026-12-11 part-2 rule (a refused record cannot back a
-        ceiling) met the 2026-12-21 clean measurement of the sequential
-        emission.
+    def test_refused_record_keeps_list_literal_index_out_of_the_table(self):
+        """The part-2 decision (2026-12-11): a refused record cannot back a
+        ceiling -- pinned on the real record, and RED before the decision
+        landed (the table carried `6656`, derived from the refused 2026-12-10
+        record's 5018 MB peak, which the parent doc's rule forbade: a refused
+        run's peak is how far Lean got before it died, not what the proof
+        costs).
 
-        The stem's earlier records were refused (the stale 2026-12-10 one
-        on pre-fix text, and the 2026-12-11 heartbeat timeout at step 89 of
-        98), so `list_literal_index` stayed out of the table. The fresh
-        record is `returncode` 0 (peak 2970 MB under `-M 8192`, wall
-        329.4 s), so `proof_ceiling_mb(2970)` = 6144 backs the entry at
-        exactly 6144, and the resolver returns it. The refused-record rule
-        itself stays pinned by
-        `test_refused_record_backs_no_entry_whatever_its_peak` and
-        `test_table_matches_the_measured_peaks` (which only reads
-        `returncode` 0 records).
+        The stem's records are ALL refused: the stale 2026-12-10 one (pre-fix
+        text) and the fresh 2026-12-11 one (heartbeat timeout at step 89 of
+        98 --
+        `bugs/x86/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`),
+        so no record backs an entry, the table carries none for the stem, and
+        the resolver falls back to `LEAN_MEMORY_MB`.
+
+        If a future record shows `returncode` 0 this test fails BY DESIGN:
+        the entry decision re-opens exactly as the part-2 acceptance says --
+        a clean peak gives the entry at `proof_ceiling_mb(peak)` when that is
+        not `None` -- and `test_table_matches_the_measured_peaks`, which
+        exempts refused records only, then pins it.
         """
         record = self._record()
         rec = record["list_literal_index"]
-        self.assertEqual(
+        self.assertNotEqual(
             rec.get("returncode"), 0,
-            "the list_literal_index record is refused again (returncode "
-            "%r): a refused peak backs no entry, so rework this pin back "
-            "to the absence branch" % rec.get("returncode"))
-        self._check_record_fresh("list_literal_index", rec,
-                                 min_ran_at=LITERAL_FIX_COMMIT_UTC)
-        ceiling = L.entry_ceiling_mb(rec)
-        self.assertIsNotNone(ceiling)
-        self.assertEqual(
-            L.PROOF_MEMORY_MB.get("list_literal_index"), ceiling,
-            "PROOF_MEMORY_MB['list_literal_index'] is %r, expected %d "
-            "(clean peak %d MB * %.2f, ceil_to_512, floor %d)"
-            % (L.PROOF_MEMORY_MB.get("list_literal_index"), ceiling,
-               rec["peak_rss_mb"], L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+            "the list_literal_index record now shows a clean elaboration: "
+            "the part-2 entry decision re-opens -- enter the stem at "
+            "proof_ceiling_mb(peak) when that is not None, and rework this "
+            "test around the clean branch")
+        self.assertNotIn(
+            "list_literal_index", L.PROOF_MEMORY_MB,
+            "a refused record cannot back a ceiling: its peak is how far "
+            "Lean got before it died, not what the proof costs. The 6656 "
+            "entry derived from a refused record's peak was removed with "
+            "the part-2 decision (2026-12-11); do not re-enter it from a "
+            "refused peak")
         self.assertEqual(L.proof_memory_mb("list_literal_index.lean"),
-                         ceiling)
+                         L.LEAN_MEMORY_MB,
+                         "with no entry the stem falls back to the corpus "
+                         "default")
 
     def _over8gb_root_blocker(self, stem, rec, table):
         """Why `stem` still blocks the over8GB root Done-when, or None.
@@ -780,12 +815,16 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB (the root doc).
 
         The per-stem tests pin each half separately; this is the root's
-        own conjunction. Both stems now carry fresh sequential-emission
-        records of runs that elaborated (returncode 0) at peaks far under
-        the 6554 MB fit line: `wide_expr` 3379 MB (49.1 s) and
-        `list_literal_index` 2970 MB (329.4 s), both deriving 6144 MB.
-        See `_over8gb_root_blocker` for the refused and over-fit outcomes,
-        each of which still keeps the conjunction red with its own reason.
+        own conjunction, so the integrator cannot mistake one stem's
+        fresh record for the root being done. RED by design today, at
+        exactly the pre-existing freshness gates: `wide_expr`'s record
+        has no `text_sha256` (pre-split, pre-hoist text) and
+        `list_literal_index`'s fingerprint no longer matches the current
+        emitter. It turns green only when BOTH stems carry a fresh
+        record of a run that elaborated (returncode 0) at a peak that
+        fits the ceiling policy -- see `_over8gb_root_blocker` for the
+        refused and over-fit outcomes, each of which keeps it red with
+        its own reason named.
         """
         record = self._record()
         for stem in ("wide_expr", "list_literal_index"):
