@@ -5186,18 +5186,22 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
     without the node behave exactly as before."""
     if gimple_ctypes.TypeLattice.is_char(typ):
         return 'char *', gen._call_expr('char *', 'mojo_char_to_str', [('char', val)])
+    # A Python BOOL key: the same 0/1 word an integer key is, so the
+    # expression is the last place the OBJECT survives — spell it through
+    # the bool-marked constructor (`_key_word_text`) before either the
+    # dyn-word or the untracked-word arm below can hand it back as a plain
+    # decimal or as a raw `_kw` word (`m[True] = 10` printed `{1: 10}`).
+    # The typ test takes `_Bool` too: a local bound to a comparison
+    # (`o = n > 100; d[o]`) is typed `_Bool`, and the int-only gate let it
+    # fall to the `(char *)` cast below, a NULL key (KeyError: None).
+    if (gimple_ctypes.TypeLattice.is_int_word_or_bool(typ)
+            and transient and word_ok and key_node is not None
+            and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
+        _bv = gen._cast('int64_t', val)
+        _bk = _key_word_text(gen, _bv, key_node)
+        gen._cstr_key_src[_bk] = val
+        return 'char *', _bk
     if gimple_ctypes.TypeLattice.is_int_word(typ):
-        # A Python BOOL key: the same 0/1 word an integer key is, so the
-        # expression is the last place the OBJECT survives — spell it through
-        # the bool-marked constructor (`_key_word_text`) before either the
-        # dyn-word or the untracked-word arm below can hand it back as a plain
-        # decimal or as a raw `_kw` word (`m[True] = 10` printed `{1: 10}`).
-        if (transient and word_ok and key_node is not None
-                and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
-            _bv = gen._cast('int64_t', val)
-            _bk = _key_word_text(gen, _bv, key_node)
-            gen._cstr_key_src[_bk] = val
-            return 'char *', _bk
         # A word whose kind only the runtime knows (a boxed mixed-kind name,
         # a dict-slot read): render it BY KIND before it becomes a key. A
         # str box is a registered `MojoBox`, which the dict layer's
@@ -7543,6 +7547,59 @@ def struct_member_none_store(gen, struct, field_name) -> int:
             if _cls == 'none' or _cls == 'mixed':
                 _ans = 1
     return _ans
+
+
+def field_may_hold_none(gen, struct_name, field_name) -> bool:
+    """May the word of `struct_name.field_name` BE `None` -- the evidence is
+    the DEFINING module's stores?
+
+    The question the truth tests ask of a typed field read: a field some
+    store gives `None` to holds the None as the shared BOX for a word field
+    (a non-zero pointer, which a `!= 0` condition read as truthy --
+    `if obj.field:` printed for a field holding None,
+    bugs/mid/CODEGEN_none_in_word_field_reads_true) or as the bare 0 for a
+    refs field (where `!= 0` already agrees). The evidence is
+    `struct_member_none_store`'s tri-state (a `=None`-parameter store
+    writes the box bits whatever the field's class; a `none`/`mixed` store
+    class is a None store), asked of the struct the DEFINING module holds:
+    `_pv_structs` for a struct this module defines, else the imported
+    StructDef (`_imported_struct_def`, which follows re-exports) so an
+    importer reads the field with the definer's convention -- the same rule
+    `dataclass_none_kind` applies to a dataclass default. A field whose
+    stores prove nothing (no store, an unproven parameter) is silence, not
+    evidence: marking EVERY word field read is too wide, the runtime
+    dispatch would be a cost with no answer to give.
+
+    Cached per (struct, field) as string MEMBERSHIP facts, the discipline
+    `_lme_struct_field`'s refs-none cache states: a set held as a dict
+    VALUE is a boxed word once compiled, so the answer is read back as
+    `key in cache`, never as a tuple or an int out of an untyped dict."""
+    _sn = _as_str(struct_name)
+    _mem = _as_str(field_name)
+    _rc = getattr(gen, '_pv_none_field_cache', None)
+    if _rc is None:
+        _rc = set()
+        gen._pv_none_field_cache = _rc
+    _rk = _sn + '\x1f' + _mem
+    if (_rk + '|seen') in _rc:
+        return (_rk + '|none') in _rc
+    _ans = 0
+    _structs: dict = _as_dict(getattr(gen, '_pv_structs', None) or {})
+    _st = _structs[_sn] if _sn in _structs else None
+    if _st is None:
+        try:
+            _st = _imported_struct_def(gen, _sn)
+        except Exception:
+            _st = None
+    if _st is not None:
+        try:
+            _ans = _as_int(struct_member_none_store(gen, _st, _mem))
+        except Exception:
+            _ans = 0
+    _rc.add(_rk + '|seen')
+    if _ans != 0:
+        _rc.add(_rk + '|none')
+    return (_rk + '|none') in _rc
 
 
 def member_may_be_none_box(gen, field_name) -> bool:

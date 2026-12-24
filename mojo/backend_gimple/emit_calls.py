@@ -64,7 +64,7 @@ from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from fire_compiler import _as_dict
+from fire_compiler import _as_dict, _as_set
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
@@ -1634,6 +1634,14 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
         _bnames = ginf.param_boxed_names(gen, _fn, fname_raw)
     except Exception:
         _bnames = set()
+    # The module's call-site row for the SOURCE name (`_gmh_record_param_box_names`): a
+    # parameter the mixed-value-class rule boxes (a float AND a str passed at the
+    # construction sites) is in `_param_box_names[g]`, and the ordinary call path boxes it
+    # from that row by its kind. This path bypasses that row, so the union is what lets
+    # the construction site box it too, the same way the plain twin's call does.
+    _pbn_row = _as_set((_as_dict(getattr(gen, '_param_box_names', None) or {})).get(
+        _as_str(fname_raw)) or set())
+    _bnames = set(_bnames) | {_as_str(_pbx) for _pbx in _pbn_row}
     # Call-site bool/None LITERAL evidence for this generator's SOURCE name
     # (`g(True)`): `param_default_none_names` deliberately skips the
     # call-site source for coroutine functions (its docstring: a generator's
@@ -4616,6 +4624,10 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 cond = gen._cmp(_missed, '!=', '0')
                 raw = gen._new_val('int64_t', f'{cond} ? {dv} : {raw}')
             t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
+            if _nothrow3 and gimple_ctypes.TypeLattice.is_word(_boxed_ft):
+                # The default, or the field's `None`, can be a boxed None: a
+                # non-zero word that `!= 0` would call true.
+                gen._word_mark_dyn(t)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:
@@ -18676,7 +18688,14 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
             or (gimple_ctypes.TypeLattice.is_word(_bt) and (
                 gen._word_is_dyn(_bv) or _bv in gen._dyn_word_locals
                 or _bv in gen._cur_untyped_params
-                or ginf.mixed_box_name(gen, _as_str(_bv))))) :
+                or ginf.mixed_box_name(gen, _as_str(_bv))
+                # MAYBE-NONE: a typed read of a field some store gives
+                # `None` to carries the shared None BOX, which `!= 0` read
+                # as truthy (`bool(obj.field)` was True for a field holding
+                # None, bugs/mid/CODEGEN_none_in_word_field_reads_true).
+                # A tagged Optional's read keeps its is_some side-band.
+                or (gen._word_is_maybe_none(_bv)
+                    and _bv not in gen._tagged_opt_read)))):
         # A string's truth is its length, a float's is `x != 0.0` (not
         # "its integer part is nonzero"), and a word of unknown kind's is
         # whatever the runtime finds there -- the one place that answers
@@ -22599,7 +22618,7 @@ def _ls_dict(gen, idx_type, iv, ov, key_node=None) -> tuple[str, str]:
         _mark_unknown_dict_value(gen, ov, t, iv, 'bytes')
         return 'int64_t', t
     # Ensure index is char * for dict subscript access (all dict keys are strings in runtime)
-    idx_type, iv = gen._char_to_cstr(idx_type, iv, True, True)
+    idx_type, iv = gen._char_to_cstr(idx_type, iv, True, True, key_node)
     val_ctype = gen._dict_val_of(ov)
     _mixed = gen._dict_val_mixed(ov)   # a dict of disagreeing values: only the boxed read keeps each slot's kind
     if gimple_ctypes.TypeLattice.is_double(val_ctype) and not _mixed:

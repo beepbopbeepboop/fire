@@ -54,10 +54,6 @@ The call itself works (`build._imported_frame_returns`,
   Next step: export the demanded `Span` methods from the module that
   instantiates them, then lower `x[i]` and `for` through `__getitem__` and
   `__iter__` when the operand is a frame.
-- **A library that constructs an imported struct** (`from base import P` and
-  `P(1, 2)` in a module something else imports) is refused as having no
-  declaration. `build._returned_struct_declarations` already reads one for a
-  returned struct; the same reader would serve a constructed one.
 
 ## 4. `Slice.write_to`, called
 

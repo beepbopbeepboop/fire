@@ -2317,14 +2317,6 @@ def _inside_literal_or_comment(text: str, at: int) -> bool:
     return quote != ''
 
 
-def _in_block_comment(text: str, at: int) -> bool:
-    """Whether offset `at` is inside a `/* */` comment opened on an earlier line."""
-    opened: int = text.rfind('/*', 0, at)
-    if opened < 0 or text.rfind('*/', 0, at) > opened:
-        return False
-    return not _inside_literal_or_comment(text, opened)
-
-
 def _is_member_or_declarator(text: str, at: int, n: int) -> bool:
     """Whether the identifier at `at` names a struct member (`x->op`, `x.op`)
     or is the name being declared by `<type> name;` -- neither refers to a
@@ -2356,7 +2348,11 @@ def _is_shadowed_by_local(text: str, at: int, name: str) -> bool:
 def _calls_identifier(text: str, name: str) -> bool:
     """`_names_identifier`, counting only occurrences in CODE. The compiler's own
     tables spell builtin names in string literals, which kept sixty weak stubs
-    nothing calls in its self-build."""
+    nothing calls in its self-build.
+
+    `text` has its `/* */` comments already blanked (`_strip_c_comments`), and
+    every check below looks no further back than the enclosing function: one that
+    searched back over the whole text ran for over two hours of a self-compile."""
     n: int = len(name)
     tlen: int = len(text)
     at: int = text.find(name)
@@ -2364,7 +2360,6 @@ def _calls_identifier(text: str, name: str) -> bool:
         before_ok: bool = not (at > 0 and text[at - 1:at] in _IDENT_CHARS)
         after_ok: bool = not (at + n < tlen and text[at + n:at + n + 1] in _IDENT_CHARS)
         if (before_ok and after_ok and not _inside_literal_or_comment(text, at)
-                and not _in_block_comment(text, at)
                 and not _is_member_or_declarator(text, at, n)):
             if (text[at + n:at + n + 2].lstrip()[:1] == '('
                     or not _is_shadowed_by_local(text, at, name)):
@@ -2409,6 +2404,78 @@ def _weak_unavailable_stub_name(part: str):
     return message
 
 
+_PART_SEP: str = '\x00'
+
+
+def _strip_c_comments_by_part(parts: list[str]) -> list[str]:
+    """`parts` with every `/* ... */` comment body blanked, one entry per part.
+
+    The reference scan below asks whether a stub name occurs as an identifier in
+    the module's text. The codegen's own `/* ... */` comments are prose that
+    names things (`List[T].extend`), and a comment is not a reference: a stub
+    kept because of one costs bytes for nothing. A comment can span parts (the
+    parts are fragments of the emitted text, and a comment's `/*` and `*/` may
+    fall in different ones), so the stripping runs over the parts joined by a
+    separator no C source contains. Blanking a comment keeps the separators it
+    held, so the split returns exactly one entry per part. A `/*` inside a
+    `"..."` or `'...'` literal is not a comment opener and is left alone. An
+    unterminated comment keeps the rest of the text, which errs toward keeping
+    a stub.
+    """
+    joined: str = _strip_c_comments(_PART_SEP.join(parts))
+    return joined.split(_PART_SEP)
+
+
+def _strip_c_comments(text: str) -> str:
+    """The joined-text worker of `_strip_c_comments_by_part`: `text` with every
+    `/* ... */` comment body blanked. A comment body keeps its separators."""
+    if text.find('/*') < 0:
+        return text
+    out: list[str] = []
+    n: int = len(text)
+    i: int = 0
+    # Each candidate position is recomputed only when the scan has passed it,
+    # so a far-away quote or comment is not searched again per token.
+    nq: int = text.find('"')
+    ns: int = text.find("'")
+    nc: int = text.find('/*')
+    while True:
+        if nq >= 0 and nq < i:
+            nq = text.find('"', i)
+        if ns >= 0 and ns < i:
+            ns = text.find("'", i)
+        if nc >= 0 and nc < i:
+            nc = text.find('/*', i)
+        nxt: int = -1
+        for cand in (nq, ns, nc):
+            if cand >= 0 and (nxt < 0 or cand < nxt):
+                nxt = cand
+        if nxt < 0:
+            out.append(text[i:])
+            break
+        if nxt == nc:
+            end: int = text.find('*/', nc + 2)
+            if end < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i:nc])
+            out.append(' ')
+            out.append(_PART_SEP * text[nc:end + 2].count(_PART_SEP))
+            i = end + 2
+        else:
+            quote: str = text[nxt]
+            j: int = nxt + 1
+            while j < n and text[j] != quote:
+                if text[j] == '\\':
+                    j = j + 1
+                j = j + 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        if i >= n:
+            break
+    return ''.join(out)
+
+
 def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     """`parts` without the stub DEFINITIONS nothing in the module names.
 
@@ -2438,12 +2505,14 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     # frame survives as such in the compiled compiler, and the list this returns feeds
     # `_dedup_variadic_externs`, where one NULL part is a KeyError). "Some OTHER text names
     # it" is `count - (1 if this text names it)`.
+    # Every reference scan reads the parts with their comments blanked
+    # (`_strip_c_comments_by_part`): a name in prose is not a use of the stub.
+    _stripped: list[str] = _strip_c_comments_by_part(parts)
     ref_seen: dict[str, bool] = {}
     ref_count: dict[str, int] = {}
     for name in UNIMPL_STUB_NAMES:
         ref_count[name] = 0
-    for part in parts:
-        text: str = part
+    for text in _stripped:
         for name in UNIMPL_STUB_NAMES:
             if _names_identifier(text, name):
                 _rk: str = name + '\x1f' + text
@@ -2454,19 +2523,20 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     # so a stub's own message (`"NAME: unavailable ..."`) and a sibling stub's
     # text never keep it. One identifier search per stub over that text.
     _ref_parts: list[str] = []
-    for part in parts:
+    for ix, part in enumerate(parts):
         if _weak_unavailable_stub_name(part) is None:
-            _ref_parts.append(part)
+            _ref_parts.append(_stripped[ix])
     _ref_text: str = '\n'.join(_ref_parts)
     keep: list[str] = []
-    for part in parts:
+    for ix, part in enumerate(parts):
         text: str = part
+        stripped: str = _stripped[ix]
         dropped = False
         if text.startswith('static ') and text.endswith('}'):
             for name in UNIMPL_STUB_NAMES:
                 if (' ' + name + ' (') in text:
                     _others: int = ref_count[name]
-                    if (name + '\x1f' + text) in ref_seen:
+                    if (name + '\x1f' + stripped) in ref_seen:
                         _others = _others - 1
                     if _others <= 0:
                         dropped = True
@@ -15897,6 +15967,98 @@ def _gmh_reconcile_augmented_param_types(self, all_functions,
                     self, _m, f"{_as_str(_sd.name)}_{_as_str(_m.name)}")
 
 
+def _gmh_record_scalar_obs(_scalar_obs, callee, pname, a, st):
+    """Record the scalar observation ONE call argument contributes to
+    `callee`'s parameter `pname`, shared by the positional and the keyword
+    halves of the call-site walk in `gen_module_impl` (`st` is
+    `_gmh_arg_scalar_type`'s answer for `a`).
+
+    A keyword argument names its parameter directly, so `g(a=1.5)` is the
+    same evidence as `g(1.5)`; before this helper the keyword loop recorded
+    the container/elem/dict-value/kind observations and never this one, so
+    `g(a=1.5); g(2)` plain-cast the float into the `int64_t` slot and the
+    generator twin printed `1` for CPython's `1.5`.
+    """
+    if not st:
+        # An int/bool/None literal contributes NOTHING above, and
+        # that silence is the bug this records against: `f(1)`
+        # alongside `f("s")` yielded `_scalar_obs['f']['x'] ==
+        # {'char *'}` — one OBSERVING call site, vacuously
+        # unanimous, resolved to `char *`, while the int call site
+        # contributed absence that counted as agreement. The
+        # parameter then declared `char * f(char *)`, and
+        # `mojo_print((char *)1)` strlen'd a small integer:
+        # SIGSEGV (exit -11) for a program CPython prints
+        # `1` / `s`. Silence is asymmetric by construction here:
+        # `g(1.5)` and `g("s")` are typed correctly, and `g(1)`
+        # lands on `int64_t` only because `{'int64_t'}` fails the
+        # `_has_dbl or _has_cs` whitelist below — nobody observed
+        # it as one.
+        #
+        # LOCAL to this walk, deliberately NOT in
+        # `_arg_scalar_type`: its other four consumers (the
+        # struct-pointer observer, the struct-METHOD contract and
+        # the two constructor observers) each whitelist its
+        # answers differently, so widening what it returns changes
+        # all four. That is a separate decision, deliberately not
+        # taken here.
+        if isinstance(a, (gimple_ctypes.IntLiteral,
+                           gimple_ctypes.BoolLiteral,
+                           gimple_ctypes.NoneLiteral)):
+            st = 'int64_t'
+        elif isinstance(a, (gimple_ctypes.ListExpr,
+                            gimple_ctypes.DictExpr,
+                            gimple_ctypes.SetExpr,
+                            gimple_ctypes.TupleExpr,
+                            gimple_ctypes.Comprehension)):
+            # A CONTAINER literal is the one argument shape that
+            # is provably a POINTER and still contributes nothing
+            # above, so a slot reached from `f(2.5)` and
+            # `f([1, 2])` observed only `{'double'}` — unanimous,
+            # and the parameter declared `double f(double)` while
+            # the list's `MojoList *` went to a `double` formal:
+            # "pointer value used where a floating-point was
+            # expected", a hard GCC error and no binary at all.
+            # The same hole with `char *` instead of `double` is
+            # worse, because it is silent: `char * f(char *)` plus
+            # a list argument is `mojo_print` over the list
+            # HEADER's bytes.
+            #
+            # `void *` is the shape that makes both vetoes, and it
+            # is deliberately a string this pass's own whitelist
+            # (`len(types) != 1 or not (_has_dbl or _has_cs)`)
+            # already rejects: one non-scalar member in the set
+            # drops the slot to the `int64_t` box, which is the
+            # same answer every other disagreeing pair gets and
+            # the one the `_tagged_dyn_` machinery is built for.
+            # Recorded HERE rather than in `_arg_scalar_type` for
+            # the reason the IntLiteral arm above gives: that
+            # functions four other consumers each whitelist its
+            # answers differently.
+            #
+            # The pointer is real information and is NOT
+            # discarded: `mojo_list_set_kinds`/`_elem_types`
+            # already record the container's element type for the
+            # call-site walk, and the printed value being a
+            # pointer decimal here is the same class this doc's
+            # remaining rows describe.
+            st = 'void *'
+    if st:
+        # Split the chained `_scalar_obs.setdefault(callee, {})
+        # .setdefault(pname, set()).add(st)` into typed
+        # locals: the chained form's INTERMEDIATE results have
+        # no static type on the self-hosted path, so `.add(st)`
+        # lowered as `mojo_set_add_int` on the inner DICT
+        # pointer (`_set_slot_int` SIGSEGV in
+        # `./mojoc fire.py --dump-full`, gimple_module_gen.py's
+        # gen_module_impl). Named locals get the chokepoint's
+        # container-kind preservation (`_lower_dict_method`'s
+        # "Preserve a container/pointer default's static type").
+        _so_inner = _scalar_obs.setdefault(callee, {})
+        _so_set = _so_inner.setdefault(pname, set())
+        _so_set.add(_gmi_as_str(st))
+
+
 def _gmh_arg_scalar_type(self, caller_name, a, deep_str=False,
                      prefer_refined_param=False, caller_struct=None):
     """Observed scalar C type of one call argument, or None.
@@ -23080,7 +23242,15 @@ def _gmp_collect_param_value_obs(self, all_functions: list, all_structs_for_meth
     circular-import reason given at the other function-local `emit_infra`
     import in this file."""
     import mojo.backend_gimple.emit_infra as _pv_ein
-    _pv_ein.collect_param_value_obs(self, all_functions,
+    # The stack-switch generators' SOURCE defs go in as extra functions: the coro pre-pass
+    # replaced each one's FunctionDef with its `__mgco_<g>_body`, so `all_functions` cannot
+    # name `g`, and a construction call `g(1.5)` would be invisible to the value-class walk.
+    # Without the row, a generator's float-and-str parameter is never marked mixed, the
+    # construction site never boxes it by kind, and the body prints the truncated float
+    # (a generator with a float-and-str parameter printed the float truncated). The plain twin gets
+    # the same row from its own FunctionDef.
+    _pv_fns = list(all_functions) + list(_gmp_module_generator_defs(self).values())
+    _pv_ein.collect_param_value_obs(self, _pv_fns,
                                     [_as_structdef_node(_pv_s) for _pv_s in all_structs_for_methods
                                      if isinstance(_pv_s, StructDef)],
                                     _method_caller_bodies,
@@ -25343,6 +25513,30 @@ def _phase17_scan_global_reassignments(self, _phase17_stmts: list) -> dict[str, 
                         _known.append(_qt)
     return out
 
+
+def _msobs_record(_msobs: dict, _msobs_groups: list, _msobs_params: dict,
+                  rstruct, member, pname, st):
+    """Record one method-call argument's scalar observation into the
+    `_collect_method_scalar_obs` tables. Shared by the positional and the
+    keyword halves of that walk, so a keyword argument (`obj.m(a=1.5)`)
+    is the same evidence as the positional spelling."""
+    if st:
+        _msg = _as_str(rstruct) + '\x1f' + _as_str(member)
+        if _msg not in _msobs_params:
+            _msobs_groups.append(_msg)
+            _msobs_params[_msg] = ''
+        _msk = _msg + '\x1f' + _as_str(pname)
+        if _msk not in _msobs:
+            _msobs[_msk] = 0
+            _msobs_params[_msg] = _as_str(_msobs_params[_msg]) + '\x1f' + _as_str(pname)
+        _msbit = 4
+        if gimple_ctypes.TypeLattice.is_double(st):
+            _msbit = 1
+        elif gimple_ctypes.TypeLattice.is_cstr(st):
+            _msbit = 2
+        _msobs[_msk] = int(_msobs[_msk]) | _msbit
+
+
 def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar_ann: dict, _msobs: dict, _msobs_groups: list, _msobs_params: dict):
     _msobs.clear()
     _msobs_groups.clear()
@@ -25417,21 +25611,23 @@ def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar
                                       prefer_refined_param=True)
                 if st and _via_class_name and not isinstance(a, FloatLiteral):
                     st = 'int64_t'
-                if st:
-                    _msg = _as_str(rstruct) + '\x1f' + _as_str(call.func.member)
-                    if _msg not in _msobs_params:
-                        _msobs_groups.append(_msg)
-                        _msobs_params[_msg] = ''
-                    _msk = _msg + '\x1f' + _as_str(pnames[i])
-                    if _msk not in _msobs:
-                        _msobs[_msk] = 0
-                        _msobs_params[_msg] = _as_str(_msobs_params[_msg]) + '\x1f' + _as_str(pnames[i])
-                    _msbit = 4
-                    if gimple_ctypes.TypeLattice.is_double(st):
-                        _msbit = 1
-                    elif gimple_ctypes.TypeLattice.is_cstr(st):
-                        _msbit = 2
-                    _msobs[_msk] = int(_msobs[_msk]) | _msbit
+                _msobs_record(_msobs, _msobs_groups, _msobs_params,
+                              rstruct, call.func.member, pnames[i], st)
+            # Keyword arguments name their parameter directly, so `obj.m(a=1.5)`
+            # is the same evidence as `obj.m(1.5)`. The class-name rule above
+            # applies to them too.
+            for _kw in (getattr(call, 'kwargs', None) or []):
+                _kwn = _as_str(_kw[0])
+                for _ki in range(len(pnames)):
+                    if _as_str(pnames[_ki]) == _kwn:
+                        st = _gmh_arg_scalar_type(self, caller_name, _kw[1], deep_str=True,
+                                                  prefer_refined_param=True)
+                        if st and _via_class_name and not isinstance(_kw[1], FloatLiteral):
+                            st = 'int64_t'
+                        if st:
+                            _msobs_record(_msobs, _msobs_groups, _msobs_params,
+                                          rstruct, call.func.member, _kwn, st)
+                        break
 
 def _apply_method_scalar_obs(self, _method_scalar_ann: dict, _msobs: dict, _msobs_groups: list, _msobs_params: dict):
     changed = False
@@ -28251,13 +28447,16 @@ def gen_module_impl(self, stmts: list):
     # read in this file. Two dict lookups on an `_as_str`'d name each are the
     # pattern that does not depend on hashing (see `_inferred_param_types`).
     self._annotated_params: dict = {}
-    _gmp_register_all_functions_sigs(self, all_functions)
-    for s in all_functions:
+    # These tables are keyed by BARE name, and this unit's own definition is the
+    # one a bare call reaches: walk the imported homonyms first so it wins.
+    _own_last: list = (imported_stmts if (self.do_imports or self.link_imports) else []) + stmts
+    _gmp_register_all_functions_sigs(self, _own_last)
+    for s in _own_last:
         if isinstance(s, FunctionDef):
             self._inferred_param_types[s.name] = self._infer_param_types(s)
     # A call to a function defined LATER in the module (`iglob` forwarding to
     # `_iglob`) read a callee that had no inference yet; a second pass sees it.
-    for s in all_functions:
+    for s in _own_last:
         if isinstance(s, FunctionDef):
             self._inferred_param_types[s.name] = self._infer_param_types(s)
     # Ground those use-derived parameter types in what callers pass, where the
@@ -29544,84 +29743,7 @@ def gen_module_impl(self, stmts: list):
                         and (_gmh_is_noncontainer_arg(self, a, caller_name, st)
                              or _unpack_from_scalar_slot(a, caller_name))):
                     _gmh_record_param_noncontainer(self, callee, pname)
-                if not st:
-                    # An int/bool/None literal contributes NOTHING above, and
-                    # that silence is the bug this records against: `f(1)`
-                    # alongside `f("s")` yielded `_scalar_obs['f']['x'] ==
-                    # {'char *'}` — one OBSERVING call site, vacuously
-                    # unanimous, resolved to `char *`, while the int call site
-                    # contributed absence that counted as agreement. The
-                    # parameter then declared `char * f(char *)`, and
-                    # `mojo_print((char *)1)` strlen'd a small integer:
-                    # SIGSEGV (exit -11) for a program CPython prints
-                    # `1` / `s`. Silence is asymmetric by construction here:
-                    # `g(1.5)` and `g("s")` are typed correctly, and `g(1)`
-                    # lands on `int64_t` only because `{'int64_t'}` fails the
-                    # `_has_dbl or _has_cs` whitelist below — nobody observed
-                    # it as one.
-                    #
-                    # LOCAL to this walk, deliberately NOT in
-                    # `_arg_scalar_type`: its other four consumers (the
-                    # struct-pointer observer, the struct-METHOD contract and
-                    # the two constructor observers) each whitelist its
-                    # answers differently, so widening what it returns changes
-                    # all four. That is a separate decision, deliberately not
-                    # taken here.
-                    if isinstance(a, (gimple_ctypes.IntLiteral,
-                                       gimple_ctypes.BoolLiteral,
-                                       gimple_ctypes.NoneLiteral)):
-                        st = 'int64_t'
-                    elif isinstance(a, (gimple_ctypes.ListExpr,
-                                        gimple_ctypes.DictExpr,
-                                        gimple_ctypes.SetExpr,
-                                        gimple_ctypes.TupleExpr,
-                                        gimple_ctypes.Comprehension)):
-                        # A CONTAINER literal is the one argument shape that
-                        # is provably a POINTER and still contributes nothing
-                        # above, so a slot reached from `f(2.5)` and
-                        # `f([1, 2])` observed only `{'double'}` — unanimous,
-                        # and the parameter declared `double f(double)` while
-                        # the list's `MojoList *` went to a `double` formal:
-                        # "pointer value used where a floating-point was
-                        # expected", a hard GCC error and no binary at all.
-                        # The same hole with `char *` instead of `double` is
-                        # worse, because it is silent: `char * f(char *)` plus
-                        # a list argument is `mojo_print` over the list
-                        # HEADER's bytes.
-                        #
-                        # `void *` is the shape that makes both vetoes, and it
-                        # is deliberately a string this pass's own whitelist
-                        # (`len(types) != 1 or not (_has_dbl or _has_cs)`)
-                        # already rejects: one non-scalar member in the set
-                        # drops the slot to the `int64_t` box, which is the
-                        # same answer every other disagreeing pair gets and
-                        # the one the `_tagged_dyn_` machinery is built for.
-                        # Recorded HERE rather than in `_arg_scalar_type` for
-                        # the reason the IntLiteral arm above gives: that
-                        # functions four other consumers each whitelist its
-                        # answers differently.
-                        #
-                        # The pointer is real information and is NOT
-                        # discarded: `mojo_list_set_kinds`/`_elem_types`
-                        # already record the container's element type for the
-                        # call-site walk, and the printed value being a
-                        # pointer decimal here is the same class this doc's
-                        # remaining rows describe.
-                        st = 'void *'
-                if st:
-                    # Split the chained `_scalar_obs.setdefault(callee, {})
-                    # .setdefault(pname, set()).add(st)` into typed
-                    # locals: the chained form's INTERMEDIATE results have
-                    # no static type on the self-hosted path, so `.add(st)`
-                    # lowered as `mojo_set_add_int` on the inner DICT
-                    # pointer (`_set_slot_int` SIGSEGV in
-                    # `./mojoc fire.py --dump-full`, gimple_module_gen.py's
-                    # gen_module_impl). Named locals get the chokepoint's
-                    # container-kind preservation (`_lower_dict_method`'s
-                    # "Preserve a container/pointer default's static type").
-                    _so_inner = _scalar_obs.setdefault(callee, {})
-                    _so_set = _so_inner.setdefault(pname, set())
-                    _so_set.add(_gmi_as_str(st))
+                _gmh_record_scalar_obs(_scalar_obs, callee, pname, a, st)
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
                 # A bare identifier of unknown type is "not known YET", not
@@ -29689,6 +29811,8 @@ def gen_module_impl(self, stmts: list):
                         if _kwpc is None and not _unpack_from_container_slot(_kw[1], caller_name):
                             _note_arg_kind(callee, _kwn, _kw[1], caller_name,
                                            _gmh_arg_scalar_type(self, caller_name, _kw[1]))
+                        _gmh_record_scalar_obs(_scalar_obs, callee, _kwn, _kw[1],
+                                               _gmh_arg_scalar_type(self, caller_name, _kw[1]))
                         break
 
     # A CONSTRUCTOR call is a `CallExpr` whose callee is a bare `IdentExpr`

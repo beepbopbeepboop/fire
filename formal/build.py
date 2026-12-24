@@ -47,6 +47,7 @@ from formal.macho_linker import (EXTERN_ENTRYOFF, EXTERN_GLOBALS_ENTRYOFF,
 from mojo.middle.closures import discover_closures
 from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
+from formal import destructors as DS
 from formal import operators as OPS
 from formal import paths as PATHS
 from formal import one_source as OS
@@ -66,6 +67,7 @@ from formal import text_values as TV
 from formal import module_variables as MV
 from formal import true_division as TD
 from formal import unasked as UA
+from formal import wide_literals as WL
 from formal.named_results import lower_named_results
 
 
@@ -20537,6 +20539,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
+    WL.lower(stmts, source_path)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
         TV.order_sets(stmts)
@@ -20598,6 +20601,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)
+    WL.finish(stmts)
     # The unit's STRING TEXT facts, published here for the same reason and in the
     # same place as the two lines above: the consumers are a per-function walk
     # inside a backend and a refusal asked before any emitter runs, and neither
@@ -20831,6 +20835,15 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                 st = M.copy_nodes(st)
             structs.append(st)
     structs_by_name = {st.name: st for st in structs}
+    # The structs whose ASAP destructor call this module places: only the ones
+    # DEFINED here. An imported struct's `__del__` can be left out of its library
+    # (`formal/uncompiled.py`), and a call to it would then be a refusal of a
+    # program that builds today. See `formal/destructors.py`.
+    _own_struct_names = {st.name for st in stmts if isinstance(st, F.StructDef)}
+    _destructible = {name: consuming for name, consuming in
+                     DS.destructible_structs(structs).items()
+                     if name in _own_struct_names}
+    _is_python_source = str(source_path or "").endswith(".py")
     _construct_comptime_values(functions, stmts, structs_by_name)
     # `x.cast[.uint64]()` over a one-word scalar is the conversion `UInt64(x)`,
     # which both emitters have. Here, while a field read still names its field
@@ -21241,6 +21254,16 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # sentence about a name the author never read. See
             # `_rewrite_match_statements`.
             _rewrite_match_statements(fn, symbols)
+            # ASAP destruction: a local of a struct that declares `__del__` gets
+            # its `__del__()` call after its last use. AFTER the `match` lowering,
+            # because a `match` arm is a block the destructor pass must see inside,
+            # and BEFORE everything below, because the call it writes is an ordinary
+            # method call that `_rewrite_method_calls` and the holder census must
+            # see as one. A `.py` source is not handled (CPython's rule differs).
+            # Refused candidates are left as they were, by design: refusing them
+            # here would refuse programs that build today (see `formal/destructors.py`).
+            DS.insert_destructor_calls(fn.body, _destructible,
+                                       enabled=not _is_python_source)
             # A `with` is CPython's context-manager PROTOCOL, and this path used to
             # lower its first line and drop the two calls that ARE it — the emitters
             # said so in their own docstrings, which is how `with
@@ -25989,6 +26012,16 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             library_extra.append(st)
     for source_path in source_paths:
         _stmts = statements.get(source_path) or _module_statements(source_path)
+        # …and the structs it imports by name, borrowed the same way: `P(1, 2)`
+        # in a library needs `P`'s fields exactly as it does in an executable.
+        from formal.imports import imported_struct_defs
+        _have = {st.name for st in library_extra} \
+            | {st.name for st in _stmts if isinstance(st, F.StructDef)}
+        for st in imported_struct_defs(source_path, _stmts,
+                                       project_root=source_path):
+            if st.name not in _have:
+                _have.add(st.name)
+                library_extra.append(st)
         library_extra.extend(_returned_struct_declarations(
             _stmts, (linked, library_aliases),
             {st.name for st in library_extra}

@@ -11200,6 +11200,12 @@ class Interpreter:
         # (the iterator protocol's exhaustion signal).
         if isinstance(value, BaseException):
             raise value
+        # A user's exception class (`raise E`, `class E(Exception): ...`) is
+        # instantiated with no arguments first, exactly as `raise E()` does:
+        # the handler matcher walks the raised value's class, which needs an
+        # instance. Raising the bare MojoClass left `except E` unable to match.
+        if isinstance(value, MojoClass):
+            value = value()
         _RAISED_VALUE[0] = value
         raise MojoRaisedException()
 
@@ -11289,6 +11295,11 @@ class Interpreter:
                     _RAISED_VALUE[0] = raised
                 raise
         else:
+            # The `else` clause: runs only when the body raised nothing (a
+            # `return`/`break`/`continue` out of the body skips it too, since
+            # those leave through the except above or past this clause). Its
+            # own exceptions are NOT caught by this statement's handlers, as
+            # in CPython; `finally` still runs after it.
             for stmt in node.else_body or []:
                 self.execute(stmt)
         finally:

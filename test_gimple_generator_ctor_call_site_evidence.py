@@ -19,7 +19,6 @@ may-hold-float shape is part of the set on purpose: it must STOP printing
 `1\\n2` (the doc's "Done when" names it explicitly).
 """
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -61,6 +60,21 @@ def g(a):
 it = g(1.5)
 next(it)
 it = g(2)
+next(it)
+"""),
+    # g(1.5); g("s") -- a float AND a str observed at the construction sites
+    # (a generator with a float-and-str parameter printed the float truncated). The
+    # slot is str-observed, so the float row is excluded by design and the
+    # float must still box at the construction site (the plain twin does, via
+    # the `_param_box_names` table the generator path bypasses). Measured
+    # before the fix: compiled `1\\ns`, CPython `1.5\\ns`.
+    ('generator_ctor_float_then_str', """\
+def g(a):
+    print(a)
+    yield 0
+it = g(1.5)
+next(it)
+it = g("s")
 next(it)
 """),
 ]

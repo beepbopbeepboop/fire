@@ -35,6 +35,8 @@ PREFIX = "_fire_num_"
 DIV = "_fire_int_truediv"
 WORD = "_fire_float_word"
 ORDER = "_fire_float_vs_int"
+#: `n & L` for an integer literal `L` outside 64 bits (`formal/wide_literals.py`).
+WIDE_AND = "_fire_num_wide_and"
 
 _CENTRE = -985162418487296
 _NONE = -1970324836974592
@@ -102,6 +104,11 @@ def _fire_num_stop(why: String) -> Int:
 def _fire_num_halt(why: String) -> Float64:
     _fire_num_stop(why)
     return 0.0
+
+def _fire_num_wide_and(n: Int, w: Int) -> Int:
+    if n < 0:
+        return _fire_num_stop("stopped: `n & L` with L outside 64 bits and n negative is an integer this path cannot hold\\n")
+    return n & w
 
 def _fire_num_new(n: Int64) -> UnsafePointer[Int64]:
     var cell: UnsafePointer[Int64] = malloc(8)

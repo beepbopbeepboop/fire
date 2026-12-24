@@ -2386,7 +2386,7 @@ test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'],
             'mojo/backend_gimple/emit_methods.py',
             'mojo/middle/funcs_shared.py', 'mojo/middle/resolve_shared.py'],
      desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)',
-     disabled='bugs/gate-import-class-name-collision.md')
+     disabled='bugs/hard/gate-import-class-name-collision.md')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
@@ -5233,8 +5233,7 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to',
-     disabled='bugs/gate-formal-host-import-shapes.md')
+     desc='the host-import shapes instrument: which shapes each reader maps to')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -5779,7 +5778,7 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
      desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
-     disabled='bugs/mid/gate-linked-list-copycounter-element.md')
+     disabled='bugs/hard/gate-linked-list-copycounter-element.md')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land

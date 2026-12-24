@@ -45,13 +45,13 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 
-### `formal/build` — 3 documents, 0 claimed
+### `formal/build` — 3 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
+| `bugs/mid/FORMAL_del_is_never_run.md` | `bug-mid-formal-del-is-never-run-2` | a struct's `__del__` is never run |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
-| `bugs/mid/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
+| `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
 
 ### `formal/imports` — 1 document, 0 claimed
 
@@ -59,23 +59,23 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
 
-### `formal/last_words` — 1 document, 1 claimed
+### `formal/last_words` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | `bug-formal-a-word-does-not-say-what-it-i` | a printed word that does not say what it is |
+| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
 
-### `formal/object_integers` — 1 document, 0 claimed
+### `formal/lean` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_a_literal_past_64_bits_wraps.md` | **unclaimed** | a Python integer literal past 64 bits wraps in a build with proofs |
+| `bugs/mid/FORMAL_bigbody_proof_peak_over_per_proof_ceiling.md` | **unclaimed** | FORMAL bridge lane: bigbody_proof's fresh peak exceeds the per-proof ceiling policy -- the table and the policy disagree |
 
 ### `formal/python_modules` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
+| `bugs/mid/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
 
 ### `formal/x86_64_codegen` — 1 document, 0 claimed
 
