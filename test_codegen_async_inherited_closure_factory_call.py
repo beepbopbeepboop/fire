@@ -56,7 +56,7 @@ os.environ.setdefault('MOJO_CORO', 'cpp')
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import (run_captured, COMPILE_TIMEOUT_S)
+from exec_budget import run_captured
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
 
 _PASS = 0
@@ -486,7 +486,7 @@ def _build_imported_program(src):
         o = os.path.join(wd, out)
         objs.append(o)
         r = subprocess.run([cc] + flags + [f'-I{runtime_dir}', '-c', '-o', o, srcf],
-                           capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=900)
         if r.returncode != 0:
             raise RuntimeError(f'compile of {out} failed: {r.stderr[:1500]}')
     exe = os.path.join(wd, 'prog.exe')
@@ -877,7 +877,7 @@ def test_whole_contextlib_cpp_passes_gxx():
     r = subprocess.run([find_gxx(), '-std=c++20',
                         f'-I{os.path.join(HERE, "runtime")}',
                         '-fsyntax-only', p],
-                       capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+                       capture_output=True, text=True, timeout=900)
     errs = [l for l in r.stderr.splitlines() if 'error:' in l]
     check('whole Lib/contextlib.py .cpp passes g++', r.returncode == 0,
           '; '.join(errs[:3]))

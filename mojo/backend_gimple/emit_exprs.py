@@ -3151,10 +3151,8 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'set'
     if gimple_ctypes.TypeLattice.is_bytes(_t):
         return 'bytes'
-    # A `char *` is NOT statically a str: it is also the representation of an
-    # exception value, whose class lives in its header (`type(e) is KeyError`,
-    # `type(ValueError("q")) == str` is False). The runtime word helper (or
-    # `mojo_type_of`) answers that question; see `_lc_type_arm`.
+    if gimple_ctypes.TypeLattice.is_cstr(_t):
+        return 'str'
     # ONLY the plain `int` C type names a Python int. An `int64_t` is this
     # backend's word: it is also every erased pointer and every MIXED return
     # (`describe(True)` yields 42 or "forty-two"), so answering 'int' for it
@@ -3546,14 +3544,6 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
         _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
         return 'char *', gen._new_val(
             'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
-    if gimple_ctypes.TypeLattice.is_cstr(_at):
-        # A char* variable may be an exception text block whose header names
-        # its class (`type(x).__name__` for `x = ValueError("q")`). Ask the
-        # runtime word helper, which checks the exception header before
-        # falling back to the word's regular kind ("str").
-        gen._needs_type_name_table = True
-        _w = gen._cast('int64_t', _av)
-        return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
     _tn = _static_type_name(gen, arg)
     if _tn:
         return 'char *', gen._new_val('char *', gen._intern_string(_tn))
@@ -13112,7 +13102,7 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
     _dsub_in = gen._dict_subclass_of(rt)
     if _dsub_in and not gen._struct_defines_method(_dsub_in, '__contains__'):
         _dsub_dp = gen._new_val('MojoDict *', f"{rv}->_data")
-        xt, xv = gen._char_to_cstr(xt, xv, True, True, left_node)
+        xt, xv = gen._char_to_cstr(xt, xv, True, True)
         gen._emit_call('int', ti, 'mojo_dict_contains',
                        [('MojoDict *', _dsub_dp), (xt, xv)])
     elif gimple_ctypes.TypeLattice.is_list(rt):

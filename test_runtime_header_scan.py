@@ -812,12 +812,7 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    # 1151 -> 1153 (2026-12-24, codegen exception values: ONE name,
-    # `mojo_exc_text_type` (`int64_t`, one `int64_t` parameter), the word ->
-    # exception type tag question in `_isinstance_word`, `type(e)` and
-    # `raise x`; `--fix` wrote every quoted figure from the live scan, which
-    # also absorbed one pre-existing unledgered declaration).
-    for header, want in (('fire_runtime.h', 1153),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1151),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double

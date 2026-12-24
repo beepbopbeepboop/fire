@@ -2791,37 +2791,7 @@ _PARAM_ISINSTANCE_KIND = {
 _PARAM_BYTES_ONLY_METHODS = ('decode', 'hex')
 
 
-def _param_binds_kind_other_than(gen, body: list, pname: str, kind: str) -> bool:
-    """Does a binding in `body` (not inside a nested def) assign `pname` a
-    value whose provable kind (`_param_value_binding_kind`) contradicts `kind`?
-
-    `None` (unknown) and `'none'` are compatible with every kind, and the
-    numeric family (`int`/`bool`) is one kind. Used for a DEFAULT-VALUE
-    evidence question (`funcs_shared._default_literal_param_ctype`): a
-    container-literal default no longer describes the slot when the body
-    rebinds the parameter to a value of another kind (a string beside `()`)."""
-    for n in _each_binding(body or []):
-        value = None
-        if isinstance(n, AssignStmt):
-            if not isinstance(n.target, IdentExpr) or _as_str(n.target.name) != pname:
-                continue
-            value = n.value
-        elif isinstance(n, VarDecl):
-            if _as_str(getattr(n, 'name', '')) != pname:
-                continue
-            value = n.value
-        else:
-            continue
-        val_kind = _param_value_binding_kind(gen, value)
-        if val_kind is None or val_kind == 'none' or val_kind == kind:
-            continue
-        if _param_kinds_are_numeric(kind, val_kind):
-            continue
-        return True
-    return False
-
-
-def _untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | None:
+def _untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
     """The category of disagreement an UNANNOTATED parameter's OWN body use
     proves between the kinds it holds, or None.
 
@@ -2847,14 +2817,6 @@ def _untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | No
     """
     _pn = _as_str(pname)
     _kinds: set = set()
-    # The declared DEFAULT is the parameter's first binding: a container
-    # default beside a body store of a scalar (`def g(r=()): r = "a"`) is the
-    # same mixed-kind slot as two body bindings, and needs the same tag.
-    _pdefs = defaults or {}
-    if _pn in _pdefs:
-        _dk = _param_value_binding_kind(gen, _pdefs[_pn])
-        if _dk is not None and _dk != 'none':
-            _kinds.add(_dk)
     for n in _each_binding(body or []):
         value = None
         if isinstance(n, gimple_ctypes.AssignStmt):
@@ -2918,7 +2880,7 @@ def _untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | No
     return None
 
 
-def _untyped_param_mixed_kinds_cached(gen, pname: str, body, defaults=None) -> str | None:
+def _untyped_param_mixed_kinds_cached(gen, pname: str, body) -> str | None:
     """`_untyped_param_mixed_kinds`, memoized per (body identity, name).
 
     The signature, the forward declaration, the return-type seeds and the
@@ -2937,24 +2899,21 @@ def _untyped_param_mixed_kinds_cached(gen, pname: str, body, defaults=None) -> s
     # container (a nested tuple), and a list cannot be a dict key -- on the
     # self-hosted path that raised `unhashable type: 'list'` for every program
     # with a function. The address is a unique spelling of the body's identity.
-    key = (str(id(body)) if body is not None else '<none>', _as_str(pname),
-           str(id(defaults)) if defaults else '<none>')
+    key = (str(id(body)) if body is not None else '<none>', _as_str(pname))
     got = cache.get(key)
     if got is not None:
         return got if got != '<none>' else None
-    ans = _untyped_param_mixed_kinds(gen, pname, body or [], defaults)
+    ans = _untyped_param_mixed_kinds(gen, pname, body or [])
     cache[key] = '<none>' if ans is None else ans
     return ans
 
 
-def untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | None:
+def untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
     """Public spelling of `_untyped_param_mixed_kinds_cached` for the
     codegen's parameter-type resolver and boxed-name scans (the middle tier
     owns the rule; the backend only consumes its answer, so the
-    binding/read classification cannot drift between the two). `defaults` is
-    the function's `param_defaults` map: the declared default is a binding
-    like any in the body."""
-    return _untyped_param_mixed_kinds_cached(gen, pname, body, defaults)
+    binding/read classification cannot drift between the two)."""
+    return _untyped_param_mixed_kinds_cached(gen, pname, body)
 
 
 def param_none_test_names(gen, func) -> set:
@@ -3386,8 +3345,7 @@ def param_boxed_names(gen, func, func_key: str = None,
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
         if _ann_absent(_ann):
             try:
-                _conf = untyped_param_mixed_kinds(
-                    gen, _pn, body, getattr(func, 'param_defaults', None))
+                _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
                 _conf = None
         elif _pn in (getattr(func, '_mojo_dynamic_params', None) or ()):

@@ -1120,9 +1120,6 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args);
  * that is not such a block. See the definition in fire_runtime.c. */
 void mojo_exc_free(char *text);
 MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args);
-/* The exception type tag of a `mojo_exc_text_new` block addressed by the word
- * `w`, or 0 when `w` is not a registered exception text. */
-int64_t mojo_exc_text_type(int64_t w);
 MojoList *mojo_exc_args(void *obj);
 
 MojoList *mojo_list_new(void);
@@ -1477,12 +1474,6 @@ int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
 int64_t     mojo_box_none_if_null(int64_t v);   /* a container pointer word stored into a box-holding local: NULL (a callee's `return None`) becomes the shared None box, any other word is unchanged */
-/* The dual of mojo_box_none_if_null: a word that IS the shared None box
- * (mojo_word_is_none) becomes the bare NULL word that IS None in a
- * REFS-convention field; every other word is unchanged. A field-to-field
- * store copies the word verbatim, so the store converts when the two
- * fields' None conventions differ. */
-int64_t     mojo_none_box_to_null(int64_t v);
 int64_t     mojo_unbox_ptr(int64_t v);   /* the payload of a possibly-boxed word headed for a pointer-typed struct field (generic setattr) */
 /* `mojo_unbox_plain` for a word read out of a kind-carrying container
  * (`mojo_list_get_boxed`), except a None box stays the box so a destructured
@@ -2356,11 +2347,6 @@ int         mojo_is_lock(int64_t w);
 /* `_contextvars.ContextVar` (see mojo_contextvar_new): one live value. */
 int64_t     mojo_contextvar_new(char *name);
 int         mojo_is_contextvar(int64_t w);
-/* `object()` — the no-argument builtin's fresh sentinel (see
- * mojo_object_new in fire_runtime.c): a REGISTERED handle, so the
- * runtime's kind system never mistakes it for a string. */
-int64_t     mojo_object_new(void);
-int         mojo_is_object_sentinel(int64_t w);
 /* `sys.warnoptions` as a VALUE (the list): empty singleton (no -W
  * options are parsed by this launcher). */
 MojoList   *mojo_sys_warnoptions(void);
@@ -2430,10 +2416,6 @@ int64_t mojo_type_of(int64_t w);
  * statically. A handle prints as CPython's `<class 'NAME'>` and compares
  * by identity -- one handle per kind. */
 int64_t mojo_builtin_type_handle(char *name);
-/* CPython's `<class 'NAME'>` text for a class word (builtin type handle,
- * run-time class handle, or static class tag): a fresh block the caller owns,
- * NULL when the word is not a class. */
-char *mojo_type_word_repr(int64_t w);
 int64_t mojo_classobj_tag(int64_t w);
 void    mojo_classobj_setattr(int64_t cls, char *name, int64_t word);
 void    mojo_type_fill_from_dict(int64_t cls, MojoDict *ns);
@@ -3226,7 +3208,6 @@ char *mojo_repr_str_or_none(char *s);
    points escaped, ASCII bytes copied through. See fire_runtime.c. */
 char *mojo_ascii_escape(char *s);
 char *mojo_repr_obj(int64_t addr);
-char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj);
 char *mojo_repr_float(double v);
 char *mojo_repr_list_doubles(MojoList *l);
 char *mojo_repr_list_ints(MojoList *l);
