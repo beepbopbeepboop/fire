@@ -151,10 +151,12 @@ def symbol_variants(name: str) -> list:
 
     The backend passes every function and method name through `_safe_name`
     (`mojo/middle/types.py` — the one `_func_csym` and `_struct_method_csym`
-    call): a name that is a C keyword or a reserved C function (`open`, `close`,
-    `double`, `rename`, `remove`, ...) is emitted as `mojo_<name>`. A method's
-    symbol is `{Class}_{safe(method)}`, a free function's `{safe(name)}`; the
-    module qualifier and the overload id are layered on top by the matcher.
+    call): a name that is a C keyword or a reserved C function (`double`,
+    `rename`, `remove`, ...) is emitted as `mojo_<name>`, and the five whose
+    `mojo_<name>` the runtime itself owns (`read`, `write`, `open`, `close`,
+    `strlen`) as `mojo_fn_<name>`. A method's symbol is
+    `{Class}_{safe(method)}`, a free function's `{safe(name)}`; the module
+    qualifier and the overload id are layered on top by the matcher.
     The plain spelling comes first; the rename only when it differs."""
     plain = name.replace('.', '_')
     out = [plain]
@@ -234,8 +236,8 @@ def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path
     for (path, name), solver_ctype in solver_returns.items():
         # A method's solver name is `Class.method`; its backend symbol is `Class_method`
         # (`_struct_method_csym`), qualified like a free function when the class is not the root's.
-        # A reserved name (`open`, `double`, ...) is emitted under its `_safe_name` spelling
-        # (`Class_mojo_open`, `mojo_double`), so every spelling is a candidate.
+        # A reserved name (`open`, `double`, ...) is emitted under its `_safe_name`
+        # spelling (`Class_mojo_fn_open`, `mojo_double`), so every spelling is a candidate.
         cands = []
         for sym in symbol_variants(name):
             if (root_abs and os.path.abspath(path) == root_abs) or '.' in name:

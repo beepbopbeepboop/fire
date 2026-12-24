@@ -35,7 +35,14 @@ import mojo.middle.exprtypes as gimple_exprtypes
 # docstring): keyed by the module-qualified C symbol, never by the bare member
 # name, so the VALUE form this file answers cannot be shadowed by an importer's
 # same-named class or def.
-from mojo.middle.funcs_shared import register_module_member_value
+# Module-attribute import, not `from ... import register_module_member_value`:
+# funcs_shared imports cross_module at its top, and cross_module imports THIS
+# module at its top, so entering through funcs_shared closes a cycle back to
+# here. `import X` binds a half-initialised module object and resolves its
+# members at the call site; `from X import NAME` resolves eagerly and fails
+# with "cannot import name ... partially initialized module". The same rule as
+# `methods_shared.py`'s header (commit 3b186b751 made this a top-level from-import).
+import mojo.middle.funcs_shared as _funcs_shared
 # The static `*` spread expansion lives in a leaf module (see its header for
 # why it cannot live here); re-imported so this module's public name is kept.
 from mojo.middle.spread_shared import expand_static_star_call_args  # noqa: F401
@@ -241,7 +248,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         and isinstance(node.obj, gimple_ctypes.IdentExpr)
         and _as_str(node.obj.name) in getattr(gen, '_module_alias_names', ()))
     if _module_member:
-        _mm = register_module_member_value(
+        _mm = _funcs_shared.register_module_member_value(
             gen, _as_str(node.obj.name), _fname)
         if _mm is None:
             return None

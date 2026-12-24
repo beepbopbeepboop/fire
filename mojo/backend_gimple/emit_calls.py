@@ -15953,8 +15953,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # helper reads the answer in the general-purpose register — and the old
     # `_d` twin's word ARGUMENTS were only half right (its return side read
     # the raw signature's xmm0, which the wrapper's int64_t return never
-    # writes). The result is a 'd' box: marked may-be-box below so every
-    # consumer (compare, float arithmetic, print) dispatches on the box.
+    # writes). The result is a 'd' box, unboxed below.
     raw_t = gen._rt_call('int64_t', helper, call_args)
     if gimple_ctypes.TypeLattice.is_bool(ret_type):
         # A callee this call site KNOWS returns a bool: `mojo_fpret` may have
@@ -15974,15 +15973,6 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             gen._word_mark_tagged(raw_t)
         else:
             gen._word_mark_dyn(raw_t)   # nothing says what the callee returns: a word of unknown kind
-    if gimple_ctypes.TypeLattice.is_double(ret_type):
-        # A `double`-returning callee's result is a 'd' box (the word-entry
-        # wrapper boxes it — see the comment above the call): marking it
-        # may-be-box makes the compare / float-arith / print consumers
-        # dispatch on the box instead of reading the box's address as a
-        # value. Boxed, NOT dyn: the kind is known (a double), and every
-        # reader that consults the mark asks `mojo_is_boxed` at run time —
-        # the same contract the bigint-param marks in `_reset_func` carry.
-        gen._word_mark_boxed(raw_t)
     # Calling a HIGHER-ORDER PARAMETER whose declared default is a compiled
     # generator of this compile (`def walk_tree(root, *, walk=_walk_tree)`
     # — Tools/c-analyzer/c_common/fsutil.py's whole idiom, and the shape
@@ -16010,7 +16000,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     _cpt = (getattr(gen, '_callable_param_ret_types', None) or {}).get(fp_raw)
     if _cpt and gimple_ctypes.TypeLattice.is_word(ret_type):
         if gimple_ctypes.TypeLattice.is_double(_cpt):
-            return 'double', gen._cast('double', raw_t)
+            return 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', raw_t)])
         if not gimple_ctypes.TypeLattice.is_void(_cpt):
             return _cpt, gen._cast(_cpt, raw_t)
     _cap_api = (getattr(gen, '_callable_param_gen_api', None) or {}).get(fp_raw)
@@ -16026,15 +16016,11 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     if gimple_ctypes.TypeLattice.is_int_word(ret_type):
         return ret_type, raw_t
     if gimple_ctypes.TypeLattice.is_double(ret_type):
-        # A `double`-returning callee's VALUE is a word entry (the redirect
-        # in `_gmp_emit_funcptr_builtins`): the helper hands back the boxed
-        # word the wrapper's `mojo_box_from_double` produced, NOT a raw
-        # double in a register — narrowing it to `double` here would cast
-        # the box's ADDRESS (`print(fs[0](3.0))` printed the decimal of a
-        # heap pointer as a float — the float-function-called-through-a-
-        # value bug). Hand the word on as its own type; it is marked
-        # may-be-box above, so print/compare/arithmetic dispatch on the box.
-        return 'int64_t', raw_t
+        # The value is a word entry (`module_gen._float_value_word_entry`),
+        # so the word is the float's box: read the number out of it. Handed
+        # on as a word, a `double` slot converted the box's address
+        # (`r: float = g()`) and `g() + 1` added to it.
+        return 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', raw_t)])
     # Narrow back to declared return type.
     t = gen._cast(ret_type, raw_t)
     return ret_type, t
@@ -17020,7 +17006,9 @@ def _vararg_elem_kind(ctype: str) -> str:
     """
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         return 'p'
-    if gimple_ctypes.TypeLattice.is_double(ctype):
+    if gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype):
+        # A float32 element is stored widened to double (see the appender),
+        # so its slot holds a double's bit pattern and reads back as one.
         return 'd'
     if gimple_ctypes.TypeLattice.is_bytes(ctype):
         return 's'
@@ -17033,7 +17021,8 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
                            node=None) -> str:
     """Append ONE packed `*args` element to the packed `MojoList *` `lst`
     through the accessor its own C type needs — `mojo_list_append_str` for a
-    `char *`, `mojo_list_append_double` for a double, `mojo_list_append_int`
+    `char *`, `mojo_list_append_double` for a double (a float32 widened to
+    double first), `mojo_list_append_int`
     otherwise (a pointer's raw bits for every other pointer ctype, the
     all-int64 storage every packed list used to have). The stored bits are
     identical to the old single-accessor spelling either way; the accessor is
@@ -17074,6 +17063,13 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
         gen._rt_void('mojo_list_append_str', [lst, f"{cvalue}"])
     elif gimple_ctypes.TypeLattice.is_double(ctype):
         gen._rt_void('mojo_list_append_double', [lst, f"{cvalue}"])
+    elif gimple_ctypes.TypeLattice.is_c_float(ctype):
+        # A float32 element widens to double EXACTLY and is stored under the
+        # double's bit pattern (`d` slot); the consumer's double->float
+        # coercion narrows it back. Packed as an int64 word it truncated
+        # (a float32 `*args` element printed 1 for 1.5 outside the ctor pack).
+        _dv = gen._coerce_to_type(ctype, 'double', cvalue)
+        gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
     else:
         cvalue = gen._coerce_to_type(ctype, 'int64_t', cvalue)
         gen._rt_void('mojo_list_append_int', [lst, f"{cvalue}"])
@@ -21353,22 +21349,9 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     # trailing-'...' arm keeps around the same appender.
     _kind_bytes: list = []
     for _vi in range(len(lowered)):
-        atype = _as_str(lowered[_vi][0])
-        aval = _as_str(lowered[_vi][1])
-        if gimple_ctypes.TypeLattice.is_c_float(atype):
-            # A float32 element widens to double EXACTLY before the appender
-            # stores it under the double's bit pattern (`d` slot,
-            # `mojo_list_append_double`/`mojo_list_get_double`); the
-            # consumer's double->float coercion narrows it back. Packed as an
-            # int64 word it truncates (1.5 -> 1, measured:
-            # LinkedList[Float64](1.5) hashed as the lane 1). The widening
-            # stays local: the shared appender has no float arm of its own
-            # yet (bugs/CODEGEN_varargs_float32_truncated_outside_ctor_pack),
-            # so it only ever sees the already-widened double here.
-            aval = gen._coerce_to_type(atype, 'double', aval)
-            atype = 'double'
         _kind_bytes.append(_append_vararg_element(
-            gen, lst, atype, aval, pack_args[_vi]))
+            gen, lst, _as_str(lowered[_vi][0]), _as_str(lowered[_vi][1]),
+            pack_args[_vi]))
     _pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
     _mark_varargs_pack(gen, lst)
     # The list just built IS the callee's complete `*args` tuple. A caller that
