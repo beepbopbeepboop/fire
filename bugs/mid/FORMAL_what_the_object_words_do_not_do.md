@@ -75,7 +75,7 @@ Of 3,117 programs (the corpus and what the batches before were tested with)
 this moves 20 that do leave the range, and no other.
 
 A build with proofs has only the first way, and a literal past 64 bits still
-wraps there: `FORMAL_a_literal_past_64_bits_wraps.md`.
+wraps there (the deleted `FORMAL_a_literal_past_64_bits_wraps.md`).
 
 **The rest, if it is wanted.** The image could hold both programs: the first
 one, with its stop replaced by a jump to the second from the start. That is

@@ -291,3 +291,9 @@ SIMD guard is intact. The part-3c enqueue validation is pinned separately by
 - Return-valued and VarDecl device-emitter items are closed (see `GPU_offload_validation_nvidia.md`).
 - Linux link-mode builds work via `driver.py`'s `--allow-shlib-undefined`.
 - Remains: exact-file items 1-3 (argv-driven `-O3` ASan frame, `end_to_end_thunk_with_direct_compile` MAX surface, bundle-order NVPTX half) are unchanged and still tracked.
+
+## Status (2026-12-24, follow-up): exact-file remainders 1-2 now pass
+
+- Item 1 (`sanitize_address_inlined.mojo` at `-O3`): `test_gpu_offload_validation_nvidia_part7.py` prints `OK: part 7 inlined-frame report` — the argv-driven `byte_length()` offset lowers to `mojo_get_argv`/`mojo_strlen` and the `-O3` ASan run reports `heap-buffer-overflow` with the `step_b` frame.
+- Item 2 (`end_to_end_thunk_with_direct_compile.mojo` exact surface): `test_gpu_offload_validation_nvidia_part5` passes its exact-shape sidecar (one `.entry`) and interpreter pins (`0.0 / 1.0 / 2.0`); only the host build is blocked on this Linux machine by the optional Metal runtime (ARC unsupported by clang here), which is an environment limit, not a compiler failure.
+- Item 3 (bundle-order NVPTX half) remains target-specific/out-of-scope.
