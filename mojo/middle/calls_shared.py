@@ -35,10 +35,57 @@ import mojo.middle.exprtypes as gimple_exprtypes
 # docstring): keyed by the module-qualified C symbol, never by the bare member
 # name, so the VALUE form this file answers cannot be shadowed by an importer's
 # same-named class or def.
-from mojo.middle.funcs_shared import register_module_member_value
+# Module-attribute import, not `from ... import register_module_member_value`:
+# funcs_shared imports cross_module at its top, and cross_module imports THIS
+# module at its top, so entering through funcs_shared closes a cycle back to
+# here. `import X` binds a half-initialised module object and resolves its
+# members at the call site; `from X import NAME` resolves eagerly and fails
+# with "cannot import name ... partially initialized module". The same rule as
+# `methods_shared.py`'s header (commit 3b186b751 made this a top-level from-import).
+import mojo.middle.funcs_shared as _funcs_shared
 # The static `*` spread expansion lives in a leaf module (see its header for
 # why it cannot live here); re-imported so this module's public name is kept.
 from mojo.middle.spread_shared import expand_static_star_call_args  # noqa: F401
+
+def _static_star_elements(node):
+    """The element NODES a `*` spread of a list/tuple LITERAL contributes, or
+    None when the operand's arity is not a compile-time fact here.
+
+    A literal that itself contains a `*` element (`f(*[1, *xs])`) is
+    equivalent to writing `f(1, *xs)`; the nested spread is returned as an
+    element and flattened recursively by the caller."""
+    if not isinstance(node, UnaryOp) or _as_str(node.op) != '*':
+        return None
+    _op = node.operand
+    if not isinstance(_op, (ListExpr, TupleExpr)):
+        return None
+    return getattr(_op, 'elements', None)
+
+
+def expand_static_star_call_args(args: list) -> list:
+    """`args` with every statically sized `*` spread replaced in place by its
+    element NODES (`f(*[1, *[2, 3]])` becomes `[1, 2, 3]`). A spread whose
+    arity is a runtime fact is returned as-is. Returns `args` itself when
+    nothing expanded.
+
+    The one implementation of the expansion: the container-method lowerings
+    (`emit_methods._method_call_args`) call it, because a method callee takes
+    a path the free-function entry points do not cover and would otherwise
+    lower the spread NODE as a single argument (`"-".join(*[["a", "b"]])`,
+    `xs.append(*[2])`)."""
+    out = []
+    _changed = False
+    for a in args:
+        els = _static_star_elements(a)
+        if els is None:
+            out.append(a)
+            continue
+        _changed = True
+        for el in expand_static_star_call_args(els):
+            out.append(el)
+    return out if _changed else args
+
+
 
 def _ident_call_name(gen, func_node) -> str:
     """`func_node.name` for a call whose callee is an IdentExpr, forced to
@@ -241,7 +288,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         and isinstance(node.obj, gimple_ctypes.IdentExpr)
         and _as_str(node.obj.name) in getattr(gen, '_module_alias_names', ()))
     if _module_member:
-        _mm = register_module_member_value(
+        _mm = _funcs_shared.register_module_member_value(
             gen, _as_str(node.obj.name), _fname)
         if _mm is None:
             return None

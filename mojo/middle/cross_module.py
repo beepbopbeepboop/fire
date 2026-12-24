@@ -45,7 +45,11 @@ handed to each job, and the job installs exactly that before compiling.
 """
 
 from __future__ import annotations
-from mojo.middle.spread_shared import expand_static_star_call_args
+# Module-attribute import: calls_shared imports funcs_shared, which imports THIS
+# module at its top, so a `from calls_shared import NAME` here closes a cycle
+# that fails when calls_shared is the entry point (`cannot import name ... from
+# partially initialized module`). Resolved at the call site instead.
+import mojo.middle.calls_shared as _calls_shared
 
 # `<module>.<Class>.<method>` / `<module>.<func>` -> param key -> sorted kinds
 CALL_KINDS: dict = {}
@@ -330,7 +334,7 @@ def scan_module_calls(src: str, module_name: str, publish: bool = True) -> list:
                             key = mc[0] + '.' + mc[1] + '.' + _name(fn.member)
             if key is None:
                 return
-            for i, a in enumerate(expand_static_star_call_args(call.args or [])):
+            for i, a in enumerate(_calls_shared.expand_static_star_call_args(call.args or [])):
                 if isinstance(a, N.UnaryOp) and a.op in ('*', '**'):
                     continue
                 k = _kinds_of(a, env)

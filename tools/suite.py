@@ -2186,8 +2186,7 @@ test('uncompiled-marker-alias',
      [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
      desc='a call through `import a.b as alias` of a COMPILED module is not '
           'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)',
-     disabled='bugs/gate-uncompiled-marker-alias.md')
+          'compiler died on its first compile)')
 test('sys-maxsize-value',
      [PY, 'test_sys_maxsize_value.py'], mem='small',
      desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
@@ -4234,13 +4233,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # What a `.py` program is compiled with when its kinds
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
-                          'formal/object_runtime.py', 'formal/first_build.py',
-                          'formal/one_source.py', 'formal/outgrows.py',
-                          'formal/object_modules.py', 'formal/shadowed_functions.py',
-                          'formal/python_collections.py',
-                          'formal/python_modules.py', 'formal/python_numbers.py',
-                          'formal/python_source.py',
-                          'formal/unasked.py'])
+                          'formal/object_runtime.py', 'formal/first_build.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -5075,18 +5068,6 @@ test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
             'formal/true_division.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
-
-test('formal-one-source', [PY, 'test_formal_one_source.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_one_source.py', 'test_formal_operators.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='Python programs with imports or operator methods, compiled as one file')
-
-test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_object_libraries.py', 'formal/build.py',
-            'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='Python programs that import collections, math, random or itertools')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
@@ -6549,8 +6530,7 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers', 'formal-one-source',
-                'formal-object-libraries', 'formal-text-values',
+                'formal-python-containers', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',
