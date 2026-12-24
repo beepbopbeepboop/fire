@@ -376,7 +376,16 @@ def P_wrong_place(name: String, before: String, n: Int, middle: String, m: Int, 
 def P_error(name: String, why: String) -> Int:
     return P_raise(_fire_num_word(name), _fire_num_word(why))
 
+def P_index_word(w: Int) -> Int:
+    if P_find_special(w, 75) == UNBOUND:
+        return w
+    v: Int = P_by(w, 75, 0, 0, 0)
+    if not P_is_whole(P_kind(v)):
+        P_wrong(_fire_num_word("__index__ returned non-int (type "), v, _fire_num_word(")"), UNBOUND, _fire_num_word(""))
+    return v
+
 def P_index_of(w: Int) -> Int:
+    w = P_index_word(w)
     if not P_is_whole(P_kind(w)):
         return P_wrong(_fire_num_word("'"), w, _fire_num_word("' object cannot be interpreted as an integer"), UNBOUND, _fire_num_word(""))
     return P_num(w)
@@ -880,6 +889,10 @@ def P_mul(a: Int, b: Int) -> Int:
         return P_repeat(a, b)
     if (k >= 4 and k <= 6 or k == 23) and P_is_whole(j):
         return P_repeat(b, a)
+    if (j >= 4 and j <= 6 or j == 23) and P_index_word(b) != b and P_find_special(b, 18) == UNBOUND:
+        return P_repeat(a, P_index_word(b))
+    if (k >= 4 and k <= 6 or k == 23) and P_index_word(a) != a and P_find_special(a, 2) == UNBOUND:
+        return P_repeat(b, P_index_word(a))
     return P_mul_other(a, b, _fire_num_word("*"))
 
 def P_mul_other(a: Int, b: Int, sign: Int) -> Int:
@@ -1308,6 +1321,7 @@ def P_in(e: Int, v: Int) -> Bool:
     return False
 
 def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
+    at = P_index_word(at)
     if not P_is_whole(P_kind(at)):
         if P_kind(v) == 4:
             return P_wrong(_fire_num_word("string indices must be integers, not '"), at, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
@@ -1383,6 +1397,7 @@ def P_take(v: Int, i: Int) -> Int:
 def P_bound_of(w: Int, n: Int, step: Int, missing: Int) -> Int:
     if w == NONE:
         return missing
+    w = P_index_word(w)
     if not P_is_whole(P_kind(w)):
         P_error("TypeError", "slice indices must be integers or have an __index__ method")
     i: Int = P_num(w)
@@ -2564,6 +2579,8 @@ def P_to_int(w: Int) -> Int:
         if not P_is_whole(P_kind(r)):
             P_wrong_result(w, _fire_num_word("__int__"), "an int", r)
         return P_int(P_num(r))
+    if P_index_word(w) != w:
+        return P_int(P_num(P_index_word(w)))
     if k != 3:
         return P_wrong(_fire_num_word("int() argument must be a string, a bytes-like object or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     x: Float64 = _fire_float_word(w)
@@ -2601,6 +2618,8 @@ def P_to_float(w: Int) -> Int:
         if P_kind(r) != 3:
             P_wrong_result(w, _fire_num_word("__float__"), "a float", r)
         return r
+    if P_index_word(w) != w:
+        return P_float(P_double(P_index_word(w)))
     if k != 4 and k != 23:
         return P_wrong(_fire_num_word("float() argument must be a string or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     s: Int = P_trimmed(P_digits_of(w))
@@ -3154,6 +3173,8 @@ def P_percent_argument(args: Int, i: Int) -> Int:
     return P_item(args, i)
 
 def P_converted(w: Int, c: Int, align: Int, fill: Int, width: Int, places: Int, sign: Int, marked: Bool) -> Int:
+    if c != 115 and c != 114 and c != 97:
+        w = P_index_word(w)
     k: Int = P_kind(w)
     t: Int = 0
     if c == 115 or c == 114 or c == 97:
@@ -4850,7 +4871,7 @@ SPECIAL = {
         "lt", "le", "gt", "ge", "eq", "ne", "neg", "pos", "invert", "abs",
         "len", "bool", "getitem", "setitem", "delitem", "contains", "iter",
         "next", "call", "hash", "int", "float", "round", "reversed",
-        "format", "enter", "exit"))}}
+        "format", "enter", "exit", "index"))}}
 
 # What an operation does with an instance of a class that has methods for it.
 # `P_special_slot`, where a class keeps method number k, is the program's.
@@ -5975,6 +5996,7 @@ def P_bytes_hex(v: Int) -> Int:
     return P_lit(P_built(b))
 
 def P_to_bytes(v: Int) -> Int:
+    v = P_index_word(v)
     k: Int = P_kind(v)
     if k == 23:
         return v
@@ -6061,6 +6083,7 @@ def _functions(source: str) -> dict:
 #: What the modules of `formal/python_modules.py` call.
 _MODULES = r'''
 def P_real_number(w: Int) -> Int:
+    w = P_index_word(w)
     if not P_is_number(P_kind(w)):
         P_wrong(_fire_num_word("must be real number, not "), w, _fire_num_word(""), UNBOUND, _fire_num_word(""))
     return w

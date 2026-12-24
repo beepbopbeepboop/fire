@@ -2817,13 +2817,54 @@ while i < 303:
 print(i is j, i is 303 or i == 303, int("70000") is int("70000"), same is same, [] is [], None is None)
 '''
 
+# Aliases, hidden names, `IntEnum`, and `__index__`.
+INTEGER_ENUMERATION = r'''
+import enum
+from enum import Enum, IntEnum, auto, unique
+class C(Enum):
+    A = 1
+    B = "x"
+    ALSO = 1
+class Old(enum.Enum):
+    ONE = enum.auto()
+    TWO = enum.auto()
+@unique
+class Num(IntEnum):
+    ZERO = 0
+    LOW = 1
+    HIGH = 10
+    def twice(self): return self * 2
+def same(x): return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+def f(C): return C
+def g():
+    C = [5]
+    return C, len(C)
+def h(n):
+    return [c.value for c in C if c is not n], (lambda C: C + 1)(4)
+print(f(3), g(), h(C.A), C.ALSO, C.ALSO is C.A, C["ALSO"], [c.name for c in C], len(C), C(1), 1 in C, "zz" in C, C.A in C)
+print(Old.ONE, Old.TWO.value, list(Old))
+print(Num.LOW, repr(Num.LOW), [Num.HIGH], Num.LOW + 1, 1 + Num.LOW, Num.HIGH - Num.LOW, Num.HIGH / 4, Num.HIGH // 3, -Num.HIGH, Num.HIGH % 3, Num.HIGH.twice(), 2 ** Num.HIGH, Num.HIGH * 1.5)
+print(Num.LOW == 1, 1 == Num.LOW, Num.LOW == Num.HIGH, Num.LOW < Num.HIGH, Num.LOW >= 1, 5 < Num.HIGH, Num.LOW != 1, Num.LOW == "a", bool(Num.ZERO), not Num.LOW, max(Num), sorted([Num.HIGH, 5, Num.LOW]), sum(Num), sum([Num.LOW, 2]))
+xs = ["a", "b", "c"]
+print(xs[Num.LOW], xs[:Num.LOW], xs * Num.LOW, "%d %s %r %05.1f %x" % (Num.HIGH, Num.HIGH, Num.LOW, Num.HIGH, Num.HIGH), f"{Num.HIGH} {Num.HIGH:>5} {Num.HIGH!r} {Num.HIGH:03d}", str(Num.HIGH), int(Num.HIGH), float(Num.LOW), list(range(Num.LOW, 3)), {Num.LOW: "one"}[1], {1: "one"}[Num.LOW], Num(10), Num["LOW"], Num.LOW & 3, Num.HIGH | 1, 1 << Num.LOW, hash(Num.LOW) == hash(1), chr(Num.HIGH + 60), hex(Num.HIGH), abs(Num.LOW), divmod(7, 2), Num.HIGH.name, Num.HIGH.value, Num.LOW is Num.LOW, Num.LOW in (1, 2), Num.LOW in {1})
+for bad in (lambda: Num.LOW + "a", lambda: Num(77), lambda: C("q"), lambda: Num.LOW < "a", lambda: xs[C.A]):
+    try: print(bad())
+    except (TypeError, ValueError) as e: print(type(e).__name__, e)
+class I:
+    def __index__(self): return 3
+i = I()
+print([1, 2, 3, 4][i], "abcdef"[:i], [0] * i, i * "ab", "%d|%x" % (i, i), chr(i) == "\x03", range(i), hex(i), round(2.34567, i), bytes(i), "a".center(i, "-"), int(i), {3: 1}.get(i), float(i))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
           ("modules", MODULES),
           ("iterators", ITERATORS),
           ("enumeration", ENUMERATION),
-          ("identities", IDENTITIES)]
+          ("identities", IDENTITIES),
+          ("integer_enumeration", INTEGER_ENUMERATION)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
