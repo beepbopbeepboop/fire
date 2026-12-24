@@ -5933,6 +5933,19 @@ UNREGISTERED = {
         '(`linked-list-copycounter-element`) is registered and runs in '
         '`check`. Run directly (`python3 '
         'test_elaborate_struct_type_args_ctype_binding.py`).'),
+    # The import-order regression guard for the middle-tier import cycle
+    # break (2026-12-23, the tsolve/gir gate reds): it imports each
+    # middle-tier entry point in its own fresh interpreter, `funcs_shared`
+    # first — the order the tsolve job's AdoptCrossModule test enters
+    # through, and the one the cycle (calls_shared -> funcs_shared ->
+    # cross_module -> calls_shared) broke. Measured 2026-12-23: 7/7 entry
+    # points import cleanly in 0.42 s on the fixed tree; against pre-fix
+    # master (e250b98a3) 6 of the 7 entries fail (the cycle's ImportError,
+    # plus the leaf module not existing yet). Not registered in
+    # `tools/suite.py` (the session task that landed it forbids registering
+    # new tests there). Run directly (`python3
+    # test_spread_shared_import_order.py`).
+    'test_spread_shared_import_order.py': _STANDALONE_TEST_REASON,
 }
 
 

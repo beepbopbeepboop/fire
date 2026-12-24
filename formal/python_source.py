@@ -62,11 +62,11 @@ def kept_whole(tree) -> bool:
 def completed(source) -> tuple:
     """The statements of `source`, with what is left out of them, and what does
     to an expression in a string what was done to those."""
-    from formal import python_modules                # lazy — cycle
+    from formal import object_modules, python_modules       # lazy — cycle
     tree, stmts = ast.parse(source), parsed(source)
     _with_causes(stmts, tree, source)
     stmts = _with_dataclasses(stmts, tree, source)
-    stmts = _with_enums(stmts, tree, source)
+    stmts = _with_enums(stmts, tree, source, object_modules.identities(source))
     _without_annotations(stmts)
     return python_modules.inlined(stmts, tree)
 
@@ -356,7 +356,7 @@ _INTEGER_CLASS = f"""class {_INTEGERS}:
 """ for name, op in _OF_NUMBERS)
 
 
-def _with_enums(stmts, tree, source) -> list:
+def _with_enums(stmts, tree, source, identities) -> list:
     """`stmts` with a class whose attributes are its own instances for each
     `Enum`, and a tuple of them where the class is gone through."""
     called = _names_of_enum(tree)
@@ -383,7 +383,9 @@ def _with_enums(stmts, tree, source) -> list:
             integers = True
         s.fields, s.decorators = [], []
         s.bases = [_INTEGERS] if base == "IntEnum" else []
-        cls, *more = parsed(_enum_class(s.name, held, base == "IntEnum"))
+        cls, *more = parsed(_enum_class(
+            s.name, held, base == "IntEnum",
+            identities.get(s.name, (None, s.name))[1]))
         own = {m.name for m in s.methods}
         s.methods.extend(m for m in cls.methods if m.name not in own)
         more[-4].target = F.IdentExpr(name=f"enum.{s.name}")
@@ -485,7 +487,8 @@ class _Alias:
         self.name = name
 
 
-def _enum_class(name, members, integers) -> str:
+def _enum_class(name, members, integers, shown) -> str:
+    """`shown` is what Python calls the class `name`."""
     made = "".join(
         f"{name}.{m} = {name}.{v.name}\n" if isinstance(v, _Alias)
         else f"{name}.{m} = {name}({m!r}, {v!r})\n"
@@ -495,7 +498,7 @@ def _enum_class(name, members, integers) -> str:
     others = "".join(f"    if name == {m!r}:\n        return {name}.{m}\n"
                      for m, v in members.items() if isinstance(v, _Alias))
     text = "" if integers else f"""    def __str__(self):
-        return "{name}." + self.name
+        return "{shown}." + self.name
     def __format__(self, spec):
         return format(str(self), spec)
 """
@@ -504,13 +507,13 @@ def _enum_class(name, members, integers) -> str:
         self.name = name
         self.value = value
     def __repr__(self):
-        return f"<{name}.{{self.name}}: {{self.value!r}}>"
+        return f"<{shown}.{{self.name}}: {{self.value!r}}>"
 {text}{made}_members = ({held})
 def by_value(value):
     for m in _members:
         if m.value == value:
             return m
-    raise ValueError(f"{{value!r}} is not a valid {name}")
+    raise ValueError(f"{{value!r}} is not a valid {shown}")
 def is_in(value):
     for m in _members:
         if m is value or m.value == value:

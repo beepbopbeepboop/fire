@@ -2124,6 +2124,12 @@ class GimpleGen:
         # spelling disagreement inside the integer word joins per slot and
         # never lands a function here.
         self._return_slot_types_conflict: set = set()
+        # Per function, one '1'/'0' per tuple slot: '1' when EVERY return arm
+        # puts a bool there. Kept apart from `_return_slot_types`, which is
+        # withdrawn whole when any slot's storage differs (`return None,
+        # False` beside `return "-", True`) and would take the bool slot with
+        # it. An empty list means some arm's slots are unknown.
+        self._return_bool_slots: dict[str, list] = {}
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
         # and print ask the word's kind instead of comparing its address.
@@ -2249,6 +2255,8 @@ class GimpleGen:
         # the right accessor (get_str vs get_int) instead of the joined elem
         # type ('char *') reading a boxed function pointer as a string.
         self._tuple_slot_types: dict[str, list] = {}
+        # A call result's copy of the callee's `_return_bool_slots` row.
+        self._tuple_bool_slots: dict[str, list] = {}
         # Per-slot types of the TUPLE elements of a list value, recorded when
         # every element appended/literal-built into it carries the same
         # `_tuple_slot_types` row (summarize_stats' histogram `rows`: a list
@@ -2930,6 +2938,11 @@ class GimpleGen:
         self._nested_gen_captures: dict = {}
         self._nested_gen_sibling_defs: dict = {}
         self._out_param_seq: int = 0
+        # id(method node) -> (home module ref, defining struct name), for the
+        # methods the per-file base pool grafts in from another file's class
+        # (emit_infra._per_file_base_structdefs; consumed by module_gen's
+        # method emission loop, which forwards them to the definer's symbol).
+        self._per_file_base_definers: dict = {}
         self._rtobj_kinds: dict = {}
         self._source_text: str = ''
         self._toplevel_calls_main: bool = False
@@ -4156,6 +4169,10 @@ class GimpleGen:
         # an annotated assignment in another module is a dynamic getattr in the compiled
         # compiler, and `name in gen._dyn_word_locals` answered False for every parameter.
         self._dyn_word_locals: set = set()
+        # Temps holding a READ of a captured word. The parent's knowledge that
+        # it is boxed (a `bool` passed to an unannotated parameter) does not
+        # reach the closure, so their truth value is asked of the runtime.
+        self._capture_word_reads: set = set()
         self._dict_get_boxed_temps: set = set()
         self._cur_default_none_params: set = set()
         # ANNOTATED parameters declared `= None` whose slot is the plain word
@@ -4684,6 +4701,7 @@ class GimpleGen:
         'mojo_box_double':           ('double',    ['int64_t']),
         'mojo_box_int':              ('int64_t',   ['int64_t']),
         'mojo_int_of_word':          ('int64_t',   ['int64_t']),
+        'mojo_float_of_word':        ('double',    ['int64_t']),
         'mojo_int_of_double':        ('int64_t',   ['double']),
         'mojo_box_word':             ('int64_t',   ['int64_t']),
         'mojo_truthy_word':          ('int',       ['int64_t']),
@@ -6469,8 +6487,9 @@ class GimpleGen:
     @staticmethod
     def _struct_method_csym_static(qualifier: str, struct_name: str, method_name: str, overload_id: str) -> str:
         return gfn._struct_method_csym_static(qualifier, struct_name, method_name, overload_id)
-    def _gen_struct_method(self, struct_name: str, node: FunctionDef, overload_id: str='') -> str:
-        return gfn._gen_struct_method(self, struct_name, node, overload_id)
+    def _gen_struct_method(self, struct_name: str, node: FunctionDef, overload_id: str='',
+                           forward=None) -> str:
+        return gfn._gen_struct_method(self, struct_name, node, overload_id, forward)
 
     # ---- delegates: gimple_gen_loops.py ----
     def _gen_for_range(self, node: ForStmt):

@@ -3227,6 +3227,45 @@ for f in (lambda: "a" * 10 ** 30, lambda: [1] * 10 ** 30, lambda: 10 ** 30 * (1,
     except OverflowError as e: print(e)
 '''
 
+# Integers past 64 bits in the containers of `collections`, and `match` on a namedtuple.
+BIG_IN_COLLECTIONS = r'''
+from collections import Counter, deque, namedtuple, defaultdict, OrderedDict
+import random
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+P = namedtuple("P", "x y")
+B = 10 ** 30
+p = P(B, -B)
+print(p, p.x + p.y, p == (B, -B), hash(p) == hash((B, -B)), p._replace(x=1))
+c = Counter([B, B, 1, 2 ** 70]); c[B] += B; print(c[B], c.most_common(1), sum(c.values()), c.total())
+d = deque([B], maxlen=2); d.append(2 ** 64); d.append(3); print(d, 2 ** 64 in d)
+dd = defaultdict(int); dd["a"] += B; dd[B] -= B; print(dd, OrderedDict([(B, 1)]))
+random.seed(5); print(random.random(), random.randint(1, 6), random.choice([B, 2]))
+def m(v):
+    match v:
+        case (1, y): return "one", y
+        case [x, y] if x == B: return "big", y
+        case 1000000000000000000000000000000: return "lit"
+        case int(): return "int"
+print(m(p), m(P(1, 2)), m(B), m(B + 1), m(d))
+'''
+
+# `random` past 62 bits.
+BIG_RANDOM = r'''
+import random
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+def t(f):
+    try: print(f())
+    except (ValueError, OverflowError, TypeError) as e: print(type(e).__name__, e)
+random.seed(7)
+t(lambda: random.getrandbits(100))
+t(lambda: random.randrange(10 ** 30))
+t(lambda: random.randint(-10 ** 25, 10 ** 25))
+t(lambda: random.randint(1, 2 ** 64))
+random.seed(10 ** 30); t(lambda: random.random())
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3243,7 +3282,9 @@ MIXED += [("identity", IDENTITY),
           ("big_words", BIG_WORDS),
           ("match_statement", MATCH_STATEMENT),
           ("match_classes", MATCH_CLASSES),
-          ("environment", ENVIRONMENT)]
+          ("environment", ENVIRONMENT),
+          ("big_in_collections", BIG_IN_COLLECTIONS),
+          ("big_random", BIG_RANDOM)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),

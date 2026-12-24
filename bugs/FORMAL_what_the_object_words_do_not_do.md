@@ -11,9 +11,12 @@ No program of `tools/pydiff_corpus` needs any of these, which are not lowered
 - modules other than `sys` (`stdout`, `stderr`, `maxsize`, `exit`,
   `setrecursionlimit`), `typing`, `dataclasses`, `enum` (`Enum`,
   `IntEnum`, `auto`, `unique`), and those of `formal/python_modules.py` and
-  `formal/python_files.py`: `collections`, `random`, `abc`, `time`, `re`,
-  `json`; of `os` the directories, all of `environ` at once and processes; files that are read
-  and written, and `tell` and `seek`;
+  `formal/python_files.py`: `abc`, `time`, `re`, `json`, `heapq`, `bisect`; of
+  `os` the directories, all of `environ` at once and processes; files that are
+  read and written, and `tell` and `seek`; `collections.ChainMap` and
+  `UserDict`, `math.gamma`, `lgamma` and `sumprod`; a `namedtuple` whose fields
+  are not written in the call; `random` without a seed or from one that is no
+  integer;
 - `async`, a class inside a function or of two bases, a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
   `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments;
@@ -30,9 +33,8 @@ first. If this file's gaps refuse such a program, the first build still compiles
 it and can print a wrong answer, because the same shape is sometimes right there
 and may not be refused. The same holds for a build with proofs and for a `.mojo`
 file. A program with imports of its own is made one file first
-(`formal/one_source.py`). Closing a gap above closes this for the programs that need it. Seen to be
-wrong for this reason: `random`, in a program that also passes values of
-several kinds to one parameter.
+(`formal/one_source.py`). Closing a gap above closes this for the programs that
+need it.
 
 Whether two equal numbers or strings are one object is up to CPython's caches.
 `formal/python_identity.py` reads from the source what it can: a copied
@@ -78,6 +80,11 @@ time of two programs for each one that has unbounded arithmetic. Not begun.
 
 ## Where each would go
 
+- **Another module.** Its Python goes into `SOURCES` of
+  `formal/python_modules.py`, as `formal/python_collections.py` and
+  `formal/python_numbers.py` do it, and what has to be a function of the runtime
+  into `NATIVE`. A class that has to pass for a builtin holds one (`HELD`,
+  `BASE`).
 - **What an exception still lacks.** The texts that are not known to be
   CPython's (`P_inexact`) stop a program that asks for one; so do keyword
   arguments, `add_note` and `__cause__` (a cause is

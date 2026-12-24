@@ -45,7 +45,7 @@ handed to each job, and the job installs exactly that before compiling.
 """
 
 from __future__ import annotations
-from mojo.middle.calls_shared import expand_static_star_call_args
+from mojo.middle.spread_shared import expand_static_star_call_args
 
 # `<module>.<Class>.<method>` / `<module>.<func>` -> param key -> sorted kinds
 CALL_KINDS: dict = {}

@@ -3608,8 +3608,10 @@ C_DOUBLE_FUNCTIONS = {
     **{name: 1 for name in (
         "sqrt", "cbrt", "exp", "expm1", "log", "log2", "log10", "log1p",
         "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
-        "asinh", "acosh", "atanh")},
-    "pow": 2, "fmod": 2, "atan2": 2, "copysign": 2}
+        "asinh", "acosh", "atanh", "exp2", "erf", "erfc")},
+    **{name: 2 for name in (
+        "pow", "fmod", "atan2", "copysign", "nextafter", "remainder")},
+    "fma": 3}
 
 
 def double_call_refusal(symbol, kinds) -> str:

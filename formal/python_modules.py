@@ -16,6 +16,7 @@ import string
 import fire_compiler as F
 
 from formal import model as M
+from formal import python_collections, python_numbers
 from formal import python_files as PF
 from formal.python_source import Declined, parsed
 
@@ -123,7 +124,8 @@ def prod(iterable, *, start=1):
     for x in iterable:
         start = start * x
     return start
-""",
+""" + python_numbers.MATH,
+    "random": python_numbers.RANDOM,
     "operator": "".join(
         f"def {name}(a, b):\n    return a {op} b\n" for name, op in (
             ("add", "+"), ("sub", "-"), ("mul", "*"), ("truediv", "/"),
@@ -307,6 +309,39 @@ def compress(data, selectors):
     for x, chosen in zip(data, selectors):
         if chosen:
             yield x
+def _from_iterable(iterable):
+    for it in iterable:
+        for x in it:
+            yield x
+def batched(iterable, n, *, strict=False):
+    if n < 1:
+        raise ValueError("n must be at least one")
+    return _batches(iter(iterable), n, strict)
+def _batches(it, n, strict):
+    batch = []
+    for x in it:
+        batch.append(x)
+        if len(batch) == n:
+            yield tuple(batch)
+            batch = []
+    if batch:
+        if strict:
+            raise ValueError("batched(): incomplete batch")
+        yield tuple(batch)
+def _teed(it, held, at):
+    while True:
+        if at == len(held):
+            x = next(it, _none)
+            if x is _none:
+                return
+            held.append(x)
+        yield held[at]
+        at = at + 1
+def tee(iterable, n=2):
+    if n < 0:
+        raise ValueError("n must be >= 0")
+    it, held = iter(iterable), []
+    return tuple([_teed(it, held, 0) for i in range(n)])
 def pairwise(iterable):
     before = _none
     for x in iterable:
@@ -390,16 +425,21 @@ def groupby(iterable, key=None):
                 state[1] = state[0] if key is None else key(state[0])
         state[2] = turn + 1
 """,
+    "collections": python_collections.SOURCE,
     "copy": "",
     "string": "".join(f"{name} = {getattr(string, name)!r}\n" for name in (
         "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits",
-        "hexdigits", "octdigits", "punctuation", "printable", "whitespace")),
+        "hexdigits", "octdigits", "punctuation", "printable", "whitespace"))
+    + """
+def capwords(s, sep=None):
+    return (sep or " ").join([word.capitalize() for word in s.split(sep)])
+""",
 }
 SOURCES.update(PF.SOURCES)
 #: The functions of the C library `math` has as they are, by their name there.
 LIBM = ("sqrt", "exp", "sin", "cos", "tan", "asin", "acos", "atan", "sinh",
         "cosh", "tanh", "asinh", "acosh", "atanh", "log2", "log10", "log1p",
-        "expm1", "cbrt", "log")
+        "expm1", "cbrt", "log", "exp2", "erf", "erfc")
 #: `{module: {name: (function of the runtime, number of arguments)}}`.
 NATIVE = {
     "math": {**{n: ("math_" + n, 1) for n in LIBM if n != "log"},
@@ -407,7 +447,9 @@ NATIVE = {
              "atan2": ("math_atan2", 2), "fmod": ("math_fmod", 2),
              "copysign": ("math_copysign", 2), "pow": ("math_pow", 2),
              "trunc": ("math_trunc", 1), "_real": ("real_number", 1),
-             "_double": ("real_double", 1), "_index": ("whole_number", 1)},
+             "_double": ("real_double", 1), "_index": ("whole_number", 1),
+             **python_numbers.NATIVE_MATH},
+    "random": python_numbers.NATIVE_RANDOM,
     "functools": {"_named": ("named_as", 2)},
     "copy": {"copy": ("copied", 1), "deepcopy": ("deep_copied", 1)},
     **PF.NATIVE,
@@ -415,8 +457,9 @@ NATIVE = {
 #: What this module's functions do not have and CPython's do.
 _LACKING = {"functools": {"cache_info", "cache_clear", "cache_parameters",
                           "__wrapped__", "func", "keywords", "typed",
-                          "assigned", "updated"},
-            "itertools": {"from_iterable", "strict"}}
+                          "assigned", "updated"}}
+#: An attribute of a name of a module, and the name it is here.
+_PARTS = {("itertools", "chain", "from_iterable"): "_from_iterable"}
 
 
 @functools.lru_cache(maxsize=None)
@@ -530,15 +573,23 @@ def inlined(stmts, tree) -> tuple:
         if (module, name) in used or name in NATIVE.get(module, ()):
             continue
         used.append((module, name))
-        todo += [(module, n.name.partition(".")[2])
-                 for n in M.iter_nodes([_statement(module, name)])
-                 if isinstance(n, F.IdentExpr) and "." in n.name]
+        todo += [(module, n.partition(".")[2])
+                 for n in _names(_statement(module, name))]
     made = [_statement(module, name) for module in SOURCES
             for name in _in_order(module) if (module, name) in used]
     read = {n.name for n in M.iter_nodes(made) if isinstance(n, F.IdentExpr)}
     if read & set(vars(builtins)) & set(_bound(tree, inside=False)):
         raise Declined("a builtin bound again that a module uses")
     return made + stmts, renamed
+
+
+def _names(node):
+    """The names of a module's that `node` reads, those of the classes it is
+    made from too."""
+    for n in M.iter_nodes([node]):
+        names = [n.name] if isinstance(n, F.IdentExpr) else map(
+            str, n.bases) if isinstance(n, F.StructDef) else ()
+        yield from (x for x in names if "." in x)
 
 
 def _is_inlined(s) -> bool:
@@ -578,7 +629,7 @@ def _statement(module, name):
 
 def _dotted(tree, aliases) -> set:
     """The `(module, name)` pairs the program reads."""
-    out, parts = set(), set()
+    out, parts, names = set(), set(), {}
     for n in ast.walk(tree):
         module = _module_of(n.value, aliases) \
             if isinstance(n, ast.Attribute) else None
@@ -594,12 +645,31 @@ def _dotted(tree, aliases) -> set:
             if n.attr.startswith("_") or not _exists(module, n.attr):
                 raise Declined(f"{module}.{n.attr}")
             out.add((module, n.attr))
+            names[id(n)] = module, n.attr
     for n in ast.walk(tree):
         if isinstance(n, ast.Name) and n.id in aliases and id(n) not in parts:
             if aliases[n.id][1] is None:
                 raise Declined("a module as a value")
             out.add(aliases[n.id])
+            names[id(n)] = aliases[n.id]
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and id(n.value) in names:
+            module, name = names[id(n.value)]
+            if (module, name, n.attr) in _PARTS:
+                out.add((module, _PARTS[module, name, n.attr]))
+    if any(module == "random" for module, _name in out) \
+            and not {("random", "seed"), ("random", "Random")} & out:
+        raise Declined("random numbers without a seed")
     return out
+
+
+def _base_renamed(base, aliases) -> str:
+    module, _dot, name = base.rpartition(".")
+    if not module and aliases.get(name, (0, None))[1] is not None:
+        return ".".join(aliases[name])
+    if module and aliases.get(module, (0, 0))[1] is None:
+        return f"{aliases[module][0]}.{name}"
+    return name
 
 
 def _renamed(node, aliases):
@@ -615,6 +685,9 @@ def _renamed(node, aliases):
         if name is not None:
             node.name = f"{module}.{name}"
         return node
+    if isinstance(node, F.StructDef) and node.bases:
+        node.bases = [_base_renamed(str(b), aliases) for b in
+                      (node.base_qualifiers or node.bases)]
     module = _module_of(node.obj, aliases) \
         if isinstance(node, F.MemberExpr) else None
     if module is not None:
@@ -629,4 +702,9 @@ def _renamed(node, aliases):
         if isinstance(value, (list, tuple, dict)) \
                 or hasattr(value, "__dataclass_fields__"):
             setattr(node, key, _renamed(value, aliases))
+    if isinstance(node, F.MemberExpr) and isinstance(node.obj, F.IdentExpr):
+        part = _PARTS.get((*node.obj.name.split("."), node.member))
+        if part is not None:
+            return F.IdentExpr(name=node.obj.name.split(".")[0] + "." + part,
+                               line=node.line, col=node.col)
     return node
