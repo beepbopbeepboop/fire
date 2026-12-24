@@ -149,6 +149,67 @@ CORPUS = {
                 return V
         """,
     },
+    # A program class derived from a Python class keeps the host class in its
+    # real MRO: its methods are found, its attributes are initialized, and
+    # `super()` reaches the host method. Before the fix the program class was
+    # a MojoClass with the host base discarded (except for exceptions and
+    # keyword-argument classes), so `Template.substitute` was not found.
+    'host_class_inheritance': '''
+from string import Template
+
+class T(Template):
+    def __init__(self, text, tag="t"):
+        super().__init__(text)
+        self.tag = tag
+
+    def substitute(self, **kw):
+        return "<" + super().substitute(**kw) + ">"
+
+    @classmethod
+    def make(cls, text):
+        return cls(text, "made")
+
+    @staticmethod
+    def tag_name():
+        return "T"
+
+class U(T):
+    def substitute(self, **kw):
+        return "[" + super().substitute(**kw) + "]"
+
+def main():
+    t = T("a $x")
+    u = U("b $y")
+    print(t.substitute(x=1), t.tag, isinstance(t, Template), isinstance(t, T), type(t) is T)
+    print(u.substitute(y=2), u.tag, T.make("c $z").substitute(z=3), T.tag_name())
+''',
+    # The same when the base class is Python code in a `.py` module beside
+    # the program rather than a standard-library class.
+    'a_class_inherits_from_a_module_class': {
+        'host_lib.py': '''
+            class Base:
+                label = "base"
+                def __init__(self, n):
+                    self.n = n
+                def describe(self):
+                    return self.label + ":" + str(self.n)
+                def twice(self):
+                    return self.describe() + "|" + self.describe()
+        ''',
+        'prog': '''
+            from host_lib import Base
+
+            class Child(Base):
+                label = "child"
+
+                def describe(self):
+                    return "(" + super().describe() + ")"
+
+            def main():
+                c = Child(4)
+                print(c.describe(), c.twice(), isinstance(c, Base), isinstance(c, Child), Child.label)
+        ''',
+    },
     # `super().__init__` in an exception class, `raise` of a class, `finally`.
     'exceptions_of_a_program': '''
 class AppErr(Exception):
