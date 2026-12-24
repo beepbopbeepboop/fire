@@ -15,8 +15,21 @@ modules, 0 skipped). The email module is not in this checkout's stdlib,
 so the bpayload refusal itself cannot be re-measured here; the U count
 did not increase. Remaining bpayload work: field-read locals whose struct
 scope is not active at `_infer_local_var_types` time (free functions reading
-a field of a parameter), and the `tokenlist` polymorphic-struct-param
-locus.
+a field of a parameter).
+
+tokenlist locus (untouched code): `_find_mime_parameters`'s `tokenlist`
+param is a polymorphic struct (`ContentDisposition *` / `ContentType *`).
+The refusal is `polymorphic struct parameter ... used as method receiver:
+types ... have no single C signature`. Next step: box the param (treat as
+int64_t word) so it can hold either struct, then dispatch method calls
+through `_mojo_dispatch_*`. Requires `_param_container_types`-style routing
+to reach ordinary (non-coro) bodies; today it's only populated from coroutine
+bodies (`_mojo_coro_param_container_kinds`). Concrete change: in
+`_infer_method_locals`/`_infer_local_var_types`, when a param's type is a
+polymorphic struct (multiple candidate structs), record it in
+`_param_container_types` under a sentinel kind ('polymorphic') so the
+emitter boxes it instead of picking one C signature. Blast radius: re-run
+compile_stdlib.py (U count must not increase).
 
 **Status 2026-12-24 (investigation, this lane):** the `_lmc_file_handle`
 `write_string` fix landed in the linked_list round (commit 1fa1a3e6a)
