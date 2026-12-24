@@ -723,7 +723,7 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
     _m[_as_str(pname).lstrip('*')] = _as_str(cname)
 
 
-def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
+def _default_literal_param_ctype(ctype, pname: str, ptype, defaults, body) -> str:
     """Apply DEFAULT-VALUE evidence to an unannotated parameter's C type.
 
     The default expression is type evidence exactly as strong as an
@@ -739,6 +739,10 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     prototype. They must answer identically or gcc rejects the pair with
     "conflicting types" (measured on `add_output_cli(parser, *,
     default='summary')`: `int64_t` prototype against a `char *` definition).
+
+    `body` is the function's: a parameter it binds to a container of another
+    kind (`def f(roots=()): roots = set(roots or ())`) stays the word, the rule
+    `_infer_param_types` has for the kinds it finds.
     """
     _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
     # `_ann_absent`, not `ptype is None`: an absent annotation is the word 0
@@ -772,11 +776,16 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
         # `set(no_mangle)` was a "conflicting types" that took out
         # bootstrap-stage2-cc, selfhost, mojoc and stdlib-syntax together.
         _pdflt_name = type(_pdflt).__name__
+        _dct: str = 'MojoDict *'
         if _pdflt_name in ('TupleExpr', 'ListExpr'):
-            return 'MojoList *'
-        if _pdflt_name == 'SetExpr':
-            return 'MojoSet *'
-        return 'MojoDict *'
+            _dct = 'MojoList *'
+        elif _pdflt_name == 'SetExpr':
+            _dct = 'MojoSet *'
+        # Imported here for the cycle `_param_ctype` describes.
+        from mojo.middle.infra_infer import _rebound_to_other_container
+        if _rebound_to_other_container(body or [], _as_str(pname), _dct):
+            return ctype
+        return _dct
     return ctype
 
 
@@ -1273,7 +1282,8 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # bare declared name (the parser stores no star prefixes there),
     # matching how dup_def_signature_key looks the same table up.
     ctype = _default_literal_param_ctype(
-        ctype, pname, ptype, getattr(node, 'param_defaults', None) or {})
+        ctype, pname, ptype, getattr(node, 'param_defaults', None) or {},
+        getattr(node, 'body', None))
     # Compile-time string types (StaticString, StringLiteral, StringRef,
     # StringSlice) are REAL strings in this codegen — a NUL-terminated
     # `char *`. The general resolver boxes them as opaque int64_t handles

@@ -10094,7 +10094,8 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                             self, pn, fdef,
                             _as_str(funcs_shared._default_literal_param_ctype(
                                 inferred_params[pn], pn, pt,
-                                getattr(fdef, 'param_defaults', None) or {}))))
+                                getattr(fdef, 'param_defaults', None) or {},
+                                getattr(fdef, 'body', None)))))
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             # This is a C translation unit: a callable-valued parameter is the
