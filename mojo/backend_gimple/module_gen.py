@@ -24848,7 +24848,7 @@ def _flatten_resolved_conditionals(self, _root_list: list) -> list:
     return _out
 
 
-def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, _device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], _emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list) -> None:
+def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, _device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], _emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list, _nvidia_ci_kernels: set, _device_exported: set) -> None:
     """The main per-statement emission loop of `gen_module_impl`.
 
     One pass of `gen_module_impl`, which calls this once. It binds nothing the
@@ -24900,9 +24900,11 @@ def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str],
                         _device_text = _device_emit.emit_kernel(stmt, kernel=True)
                     except (_gmi_emit_metal.MetalUnsupported,
                             _gmi_emit_nvidia.NvidiaUnsupported) as _me:
-                        if _as_str(stmt.name) in _device_explicit:
-            # EXPLICIT `@gpu` that will not lower is a build
-            # error, not a silently-stubbed C function: the user
+                        if (_as_str(stmt.name) in _device_explicit
+                                or _as_str(stmt.name) in _nvidia_ci_kernels):
+            # EXPLICIT `@gpu` (or a `compile_info[target=<NVIDIA>]` name on
+            # an NVIDIA build, routed DEVICE above) that will not lower is
+            # a build error, not a silently-stubbed C function: the user
             # asked for the GPU, the whole point of the path is
             # that the GPU runs the code they wrote, and quietly
             # running it on the CPU is a lie with exit 0.
@@ -24928,6 +24930,29 @@ def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str],
                     if _device_text is not None:
                         _device_parts.append(_device_text)
                         continue
+                # An `@export`ed function on an NVIDIA build ALSO becomes a
+                # device `.func` in the sidecar (round 12; the `--emit asm`
+                # shape), while still emitting as host C below. Additional,
+                # never instead: `@export` is ABI visibility, host callers
+                # and the C ABI need the C definition, and a `.func` in the
+                # PTX payload defines no C symbol a call could bind to. A
+                # kernel-shaped export never reaches here (the DEVICE branch
+                # above emitted its `.entry` and continued -- the kernel
+                # wins, as on `--emit asm`). Refusal FALLS BACK to host-only,
+                # recorded like an inferred kernel's: an `@export` in an
+                # imported module (stdlib's own `std.runtime` one) is a host
+                # ABI function nobody asked to lower for the device, and
+                # erroring here would make ordinary `--gpu-target nvidia`
+                # builds uncompilable for a function they merely imported.
+                # The set is empty unless the target is NVIDIA (see the
+                # classification pass), so other targets are unchanged.
+                if _as_str(stmt.name) in _device_exported:
+                    try:
+                        _device_parts.append(
+                            _gmi_emit_nvidia.emit_kernel(stmt, kernel=False))
+                    except _gmi_emit_nvidia.NvidiaUnsupported as _xe:
+                        _device_fallbacks.append(
+                            f'{_as_str(stmt.name)}: {_xe}')
                 _nested_pushed = []
                 _prefix = f"{stmt.name}::"
                 for _qn, _info in self._nested_async_api.items():
@@ -26106,6 +26131,45 @@ def gen_module_impl(self, stmts: list):
     if _synth_names:
         stmts = list(stmts) + list(_synth_names)
         _device_kinds = _gmi_device_select.classify_functions(stmts)
+
+    # NVIDIA build-path routing (GPU offload validation, round 12). The
+    # classifier above is deliberately target-agnostic (HOST/DEVICE), and a
+    # `compile_info[..., target=<NVIDIA descriptor>]` request names a VENDOR,
+    # so it cannot be folded into `classify_functions` without routing an
+    # A100 kernel to MSL on a Metal build (round 11 recorded that hazard for
+    # the `--emit asm` path). The consumer that knows the target is this
+    # build -- `self._gpu_target` -- so the same routing happens here, gated
+    # on `nvidia` only: a kernel named by such a `compile_info` becomes
+    # DEVICE (a PTX `.entry` in the sidecar, host calls through the launch
+    # wrapper machinery) exactly as `--emit asm` routes it. The refusals for
+    # these kernels already ran above (`validate_nvidia_compile_info`), on
+    # every target, so a refused kernel never reaches this routing.
+    # Deliberately NOT added to `_device_explicit` below: `@gpu` explicitness
+    # also makes the metadata pass demand a `len: Int` for the host launch
+    # wrapper, but a `compile_info` request is a request to COMPILE the
+    # kernel for the target (the bundle shape), not necessarily to launch it
+    # from this host program -- a no-`len` kernel emits its entry without a
+    # wrapper, and a direct host call to it is refused at the call site for
+    # want of recorded launch types. The DEVICE branch below does treat a
+    # `compile_info` name as explicit for EMITTER refusals (the user asked
+    # for this target by name; silently host-emitting instead would drop
+    # the kernel from the bundle with exit 0).
+    # `@export`ed functions are collected alongside: on an NVIDIA build each
+    # is ALSO emitted into the sidecar as a device `.func` (`kernel=False`,
+    # the `--emit asm` shape) in the body loop -- additional text, never a
+    # replacement for the host C definition, because an `@export` asks for
+    # ABI visibility, not for the device, and host callers (and the C ABI
+    # itself) still need the C symbol. On a Metal build neither set is
+    # computed and both stay empty, so Metal emission is byte-unchanged.
+    _nvidia_ci_kernels: set = set()
+    _device_exported: set = set()
+    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
+        _nvidia_ci_kernels = _gmi_device_select.nvidia_compile_info_kernels(stmts)
+        for _ci_stmt in stmts:
+            if (isinstance(_ci_stmt, FunctionDef)
+                    and _as_str(_ci_stmt.name) in _nvidia_ci_kernels):
+                _device_kinds[_as_str(_ci_stmt.name)] = _gmi_device_select.DEVICE
+        _device_exported = _gmi_device_select.exported_functions(stmts)
 
     _device_parts: list[str] = []
     # A shared SET, not a bool, because this has to be shared by REFERENCE
@@ -32557,7 +32621,7 @@ def gen_module_impl(self, stmts: list):
         _def_sym_used.add(_ds_sym)
         self._def_sym_by_id[id(_ds_pre)] = _ds_sym
 
-    _gmp_emit_main_statement_loop(self, stmts, _device_explicit, _device_fallbacks, _device_kinds, _device_parts, _emitted_closures, _emitted_env_allocs, func_parts, toplevel_stmts)
+    _gmp_emit_main_statement_loop(self, stmts, _device_explicit, _device_fallbacks, _device_kinds, _device_parts, _emitted_closures, _emitted_env_allocs, func_parts, toplevel_stmts, _nvidia_ci_kernels, _device_exported)
 
     # `_as_funcdef_node`, not a bare `s`: `stmts` is a heterogeneous
     # statement list, so its self-hosted element type is opaque int64_t
@@ -32654,7 +32718,7 @@ def gen_module_impl(self, stmts: list):
            if getattr(self, '_gpu_target', 'metal') == 'metal'
            else (['#include <fire_cuda.h>',
                   _gmi_device_glue_nvidia.nvidia_emit_launch_prototypes(_device_kernels_meta)]
-                 if _device_kernels_meta
+                 if _device_kernels_meta or _device_parts
                  else [_gmi_device_glue_nvidia.nvidia_emit_introspection_prototypes()])),
         '#include <fire_sqlite3.h>',
         '#include <fire_zlib.h>',

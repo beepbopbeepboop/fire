@@ -179,6 +179,16 @@ class Float8DeviceRefusals:
             f'local {name!r} is {ann!r}, a float8 value; the '
             f'{self._f8_backend} backend has no storage type for it')
 
+    def _f8_check_return_type(self, ann, c_type) -> None:
+        """Refuse a float8 RETURN annotation: the device has no storage type
+        for the value, so no function signature can honestly spell it."""
+        sp = _f8.float8_spelling(ann) or _f8.float8_spelling_of_ctype(
+            str(c_type or '').strip().rstrip('*').strip())
+        if sp is not None:
+            self._f8_refuse(
+                f'return type {ann!r} is a float8 value; the '
+                f'{self._f8_backend} backend has no storage type for it')
+
     def _f8_target_ctype(self, tgt):
         """The C type a store to ``tgt`` writes: the element type of a pointer
         parameter for a subscript, the parameter's own type for a name. None

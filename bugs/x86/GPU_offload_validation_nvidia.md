@@ -221,3 +221,11 @@ Remains (unchanged in kind, now better located):
 ### Done when (part 1)
 
 `python3 test_regress_gpu_offload_validation_modular_part1.py` exits 0. It checks the section carries one row per case with a follow-up, that importing `max.gpu.host` now resolves on both paths (part 3a), and that part 4's interpreter SIMD guard is intact.
+
+## Status (2026-12-24): CUDA-device execution passes; return-valued + VarDecl already closed
+
+- **Runtime buffer aliasing (`runtime/fire_cuda.c`):** `mojo_cuda_dispatch_impl` stored `&db` (a loop-local) into `kernel_params[bi]`; every buffer parameter ended up pointing at the same stack slot, which after the loop held the last buffer's device pointer, so kernels read and wrote one buffer. Fixed by storing `&devbufs[bi]` (the stable per-slot array). Measured: `test_gpu_offload_validation_nvidia_ptx_endtoend.NvidiaRunOnCudaMachineTest` now passes — built binary prints `2.0 / 3.0 / 4.0` and `d 1` (dispatch count > 0) on this CUDA machine (RTX 3070, nvcc/ptxas present).
+- **Return-valued exported/device functions:** scalar returns (Float32, Int, Bool with predicate widening) already lower in both emitters (`emit_nvidia.py`, `emit_metal.py`) and pass `ptxas` (sm_90a) plus `TestDeviceEmitterReturnValues` (11 tests).
+- **VarDecl:** already lowers on both emitters (`TestDeviceEmitterVarDecl`).
+- **Linux link-mode builds:** `driver.py` now passes `-Wl,--allow-shlib-undefined` on Linux so an executable links against the stdlib dylib's lazy undefined call targets (mirrors macOS `-undefined dynamic_lookup`); `fire.py build` of a hello-world and of the GPU probe now succeeds.
+- **Remains:** none for the device emitter itself. Exact-file MAX surfaces stay tracked in `GPU_offload_validation_modular.md`.

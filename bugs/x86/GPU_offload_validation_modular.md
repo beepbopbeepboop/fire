@@ -284,3 +284,10 @@ file's `test_max_gpu_host_import_resolves_to_device_context` and
 `test_gpu_offload_validation_part3b.py`) — and that part 4's interpreter
 SIMD guard is intact. The part-3c enqueue validation is pinned separately by
 `test_gpu_offload_validation_part3c.py`.
+
+## Status (2026-12-24): CUDA-device execution now passes (NVIDIA doc round 12 remainder closed)
+
+- `runtime/fire_cuda.c` buffer-parameter aliasing fixed (`kernel_params[bi] = &devbufs[bi]`); `NvidiaRunOnCudaMachineTest` prints the reference `[2.0, 3.0, 4.0]` with dispatch count 1 on this CUDA machine.
+- Return-valued and VarDecl device-emitter items are closed (see `GPU_offload_validation_nvidia.md`).
+- Linux link-mode builds work via `driver.py`'s `--allow-shlib-undefined`.
+- Remains: exact-file items 1-3 (argv-driven `-O3` ASan frame, `end_to_end_thunk_with_direct_compile` MAX surface, bundle-order NVPTX half) are unchanged and still tracked.
