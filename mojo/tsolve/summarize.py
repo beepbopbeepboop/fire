@@ -679,48 +679,12 @@ class _Summarizer:
         else:
             self.prog.classes[name] = cs
         mod.top_names[name] = _Binding('class', name, -1, '', '')
-        is_dc = False
-        try:
-            import ast_rewriter as _ar
-            is_dc = _ar._struct_is_dataclass(node)
-        except Exception:
-            is_dc = False
-        cs.dataclass = is_dc
-        noninit: list = []
-        if is_dc:
-            try:
-                import ast_rewriter as _ar2
-                _nn = _ar2.dataclass_noninit_names(node)
-                if _nn is not None:
-                    noninit = list(_nn)
-            except Exception:
-                noninit = []
         for f in node.fields:
-            fname = ''
-            fann = None
             if isinstance(f, N.VarDecl):
-                fname = N._as_str(f.name)
-                fann = f.type_ann
-            elif (isinstance(f, N.AssignStmt) and isinstance(f.target, N.IdentExpr)
-                    and f.type_ann):
-                fname = N._as_str(f.target.name)
-                fann = f.type_ann
-            if not fname:
-                continue
-            var = self.prog.new_var(fname)
-            if fann:
-                if self.prog.exact:
-                    # The exact solve checks an annotation against every value that can
-                    # reach the field, so the annotation is an initial value, not a pin.
-                    self.prog.vars[var] = sty.from_annotation(fann, self._names_for(mod))
-                else:
-                    self.prog.pin_ann(var, fann, self._names_for(mod))
-            cs.field_vars[fname] = var
-            if is_dc and fann:
-                _ann = N._as_str(fann)
-                if ('ClassVar' not in _ann and 'InitVar' not in _ann
-                        and fname not in noninit and fname not in cs.dc_fields):
-                    cs.dc_fields.append(fname)
+                var = self.prog.new_var(f.name)
+                if f.type_ann:
+                    self.prog.pin_ann(var, f.type_ann, self._names_for(mod))
+                cs.field_vars[f.name] = var
         for m in node.methods:
             if isinstance(m, N.FunctionDef):
                 names: list = []
@@ -844,34 +808,11 @@ class _Summarizer:
         for mod in self.order:
             scope = _Scope(mod, '', None, None, None)
             for st in mod.stmts:
-                if isinstance(st, N.StructDef):
-                    self._summarize_class_fields(mod, scope, st)
-                    continue
-                if isinstance(st, (N.FunctionDef, N.ImportStmt, N.FromImportStmt)):
+                if isinstance(st, (N.FunctionDef, N.StructDef, N.ImportStmt, N.FromImportStmt)):
                     continue
                 self._stmt(scope, st)
         for item in self.pending:
             self._summarize_fn(item[0], item[1], item[2], item[3], None)
-
-    def _summarize_class_fields(self, mod: _Mod, scope: _Scope, node) -> None:
-        """Flow each class-body field declaration's default value into its field variable."""
-        cs = None
-        for cs0 in self.class_list:
-            cand: ClassSummary = cs0
-            if cand.name == node.name and cand.path == mod.path:
-                cs = cand
-                break
-        if cs is None:
-            return
-        for f in (node.fields or []):
-            fname = ''
-            if isinstance(f, N.VarDecl):
-                fname = N._as_str(f.name)
-            elif isinstance(f, N.AssignStmt) and isinstance(f.target, N.IdentExpr):
-                fname = N._as_str(f.target.name)
-            if not fname or fname not in cs.field_vars or f.value is None:
-                continue
-            self._flow(self._term(scope, f.value), cs.field_vars[fname])
 
     def _summarize_fn(self, fs: FnSummary, node, mod: _Mod, cs, parent) -> None:
         scope = _Scope(mod, fs.cls, cs, fs, parent)
@@ -1843,48 +1784,13 @@ class _Summarizer:
         cs: ClassSummary = self.prog.classes[cname]
         if not cs.unique:
             return const_term(sty.DYN)
-        if self.prog.exact and cs.dataclass and '__init__' not in cs.method_fns:
-            self._feed_dataclass_ctor(cs, args + kwvals, [''] * len(args) + names)
-        elif self.prog.exact and '__init__' not in cs.method_fns and self.prog.has_method_in(cs, '__init__'):
+        if self.prog.exact and '__init__' not in cs.method_fns and self.prog.has_method_in(cs, '__init__'):
             inherited: FnSummary = self.prog.find_method_in(cs, '__init__')
             self._feed(inherited, 1, args + kwvals, [''] * len(args) + names)
-        elif '__init__' in cs.method_fns:
+        if '__init__' in cs.method_fns:
             init: FnSummary = cs.method_fns['__init__']
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
         return const_term(sty.struct_of(cname))
-
-    def _collect_dc_fields(self, cs: ClassSummary, seen: dict, out: list) -> None:
-        if cs.name in seen:
-            return
-        seen[cs.name] = True
-        for b0 in cs.bases:
-            b = N._as_str(b0)
-            if b in self.prog.classes:
-                bc: ClassSummary = self.prog.classes[b]
-                if bc.dataclass:
-                    self._collect_dc_fields(bc, seen, out)
-        for fname in cs.dc_fields:
-            if fname not in out:
-                out.append(fname)
-
-    def _feed_dataclass_ctor(self, cs: ClassSummary, terms: list, names: list) -> None:
-        fields: list = []
-        self._collect_dc_fields(cs, {}, fields)
-        pos = 0
-        for i in range(len(terms)):
-            nm = names[i]
-            fname = ''
-            if nm == '':
-                if pos < len(fields):
-                    fname = fields[pos]
-                pos += 1
-            elif nm in fields:
-                fname = nm
-            if not fname:
-                continue
-            v = self.prog.find_field_var_in(cs, fname)
-            if v >= 0:
-                self._flow(terms[i], v)
 
     def _feed(self, fs: FnSummary, offset: int, terms: list, names: list) -> None:
         targets = self.prog.param_targets(fs, offset, names)

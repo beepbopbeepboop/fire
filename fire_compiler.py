@@ -926,7 +926,6 @@ class RaiseStmt:
     value: object  # None if bare
     line: int = 0
     col: int = 0
-    cause: object = None  # what `from` is followed by, None without one
 
 @dataclass
 class BreakStmt:
@@ -1628,7 +1627,7 @@ def _count_line_ends(text: str, unescaped_only: bool) -> int:
 
 def _flush_line_pad(out: list, seg: str, pending: int) -> int:
     """Append `seg` to `out`, inserting the `pending` owed newlines after `seg`'s
-    FIRST line break that ends a statement; return what is still owed.
+    FIRST line break; return what is still owed.
 
     The owed newlines stand in for lines a collapsed literal used to occupy, so
     that every physical line number after one is still the number the source
@@ -1656,13 +1655,6 @@ def _flush_line_pad(out: list, seg: str, pending: int) -> int:
         out.append(seg)
         return pending
     nl_idx = seg.index('\n')
-    # A backslash at the end of the line goes on with the statement, and the pad
-    # in between would end it (`HEAD = """..""" + f(1) \\` and `+ """..."""`).
-    while seg[:nl_idx].rstrip().endswith('\\'):
-        nl_idx = seg.find('\n', nl_idx + 1)
-        if nl_idx < 0:
-            out.append(seg)
-            return pending
     out.append(seg[:nl_idx + 1])
     out.append('\n' * pending)
     out.append(seg[nl_idx + 1:])
@@ -7542,13 +7534,12 @@ class Parser:
         if self._peek().kind in ("NEWLINE","EOF","DEDENT"):
             return RaiseStmt(value=None)
         val = self._parse_expr(0)
-        # `raise X from Y` / `raise X from None`: the interpreter sets the
-        # cause. The compilers' tag-based exceptions have none and drop it.
-        cause = None
+        # `raise X from Y` / `raise X from None` — exception-chaining
+        # suppression. The cause is not modeled by our tag-based exception
+        # runtime, but must be consumed so parsing continues past it.
         if self._is_kw("from"):
-            self._advance()
-            cause = self._parse_expr(0)
-        return RaiseStmt(value=val, cause=cause)
+            self._advance(); self._parse_expr(0)
+        return RaiseStmt(value=val)
 
     def _parse_break(self):
         t = self._peek()

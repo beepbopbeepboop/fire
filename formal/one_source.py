@@ -39,7 +39,7 @@ from formal import object_modules, python_objects
 #: Names whose answer depends on which file asks.
 _ASKS_THE_FILE = frozenset((
     "globals", "locals", "vars", "dir", "exec", "eval", "__import__",
-    "__spec__", "__loader__", "__package__",
+    "__file__", "__doc__", "__spec__", "__loader__", "__package__",
     "__builtins__", "__path__", "__annotations__"))
 _ASKS_THE_MODULE = frozenset(("__globals__", "__dict__", "__code__"))
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -54,37 +54,13 @@ _MOST_LINES = 10000
 
 
 class _Declined(Exception):
-    """One file would not be the same program: why, and at which line."""
-
-    def __init__(self, why, node=None):
-        super().__init__(why)
-        self.why, self.line = why, getattr(node, "lineno", None)
-        self.module = None
-
-    def __str__(self):
-        at = self.module and self.module.path and "/".join(
-            self.module.path.split(os.sep)[-1:])
-        if at and self.line:
-            at += f", line {self.line}"
-        return f"{self.why} ({at})" if at else self.why
-
-
-def _said_of(method):
-    """`method` of a module, whose name goes into what it declines."""
-    @functools.wraps(method)
-    def run(self, module, *args):
-        try:
-            return method(self, module, *args)
-        except _Declined as e:
-            e.module = e.module or module
-            raise
-    return run
+    """One file would not be the same program."""
 
 
 class _Module:
     def __init__(self, name, path, main=False):
         self.name, self.path, self.main = name, path, main
-        self.body, self.doc = [], None
+        self.body = []
         #: `{name: "own" | ("host", text) | ("module", m) | ("name", m, n)}`
         self.table = {}
         self.parts = {}                 # the submodules imported so far
@@ -178,7 +154,6 @@ class _Program:
         self.main = _Module("__main__", path, main=True)
         self._load(self.main)
 
-    @_said_of
     def _load(self, module):
         module.state = "loading"
         if module.path is not None:
@@ -187,18 +162,17 @@ class _Program:
                     source = f.read()
                 self.lines += source.count("\n")
                 if self.lines > _MOST_LINES:
-                    raise _Declined(f"more than {_MOST_LINES} lines")
+                    raise _Declined
                 tree = ast.parse(source)
-            except (OSError, SyntaxError, ValueError) as e:
-                raise _Declined(f"a module that is not read: {e}") from None
-            module.doc = _docstring(tree)
+            except (OSError, SyntaxError, ValueError):
+                raise _Declined from None
             module.body = [s for s in tree.body
                            if not (isinstance(s, ast.Expr)
                                    and isinstance(s.value, ast.Constant))]
         module.asks_its_name = not module.main and any(
-            isinstance(n, ast.Name) and n.id in _SAID
+            isinstance(n, ast.Name) and n.id == "__name__"
             for s in module.body for n in ast.walk(s))
-        module.body = _with_its_names(module)
+        module.body = _with_its_name(module.body, module.name)
         self._check(module)
         for i, s in enumerate(module.body):
             if isinstance(s, _IMPORTS):
@@ -212,21 +186,16 @@ class _Program:
             if module.table.get(n, "own") != "own":
                 if not isinstance(module.table[n], tuple) \
                         or module.table[n][0] != "name":
-                    raise _Declined(f"`{n}` is a module and is bound again")
+                    raise _Declined
             else:
                 module.table[n] = "own"
         if any(n.startswith("__") and not n.endswith("__")
                for n in module.table):
-            raise _Declined(            # a class body spells it otherwise
-                "a module variable that begins with two underscores")
+            raise _Declined             # a class body spells it otherwise
         for s in module.body:
-            if isinstance(s, _FUNCTIONS):
-                continue
-            for n in ast.walk(s):
-                if self._is_early(module, n):
-                    raise _Declined(    # an AttributeError when it runs
-                        f"`{ast.unparse(n)}` is read before its module, "
-                        "which is being imported, has it", n)
+            if not isinstance(s, _FUNCTIONS) and any(
+                    self._is_early(module, n) for n in ast.walk(s)):
+                raise _Declined         # an AttributeError when it runs
         module.state = "done"
         self.order.append(module)
 
@@ -236,8 +205,7 @@ class _Program:
         of = _module_at(module, node.value, lambda _name: True) \
             if isinstance(node, ast.Attribute) else None
         return of is not None and of.state != "done" \
-            and node.attr not in of.has_bound \
-            and node.attr not in of.parts and node.attr not in _SAID
+            and node.attr not in of.has_bound and node.attr not in of.parts
 
     def _check(self, module):
         top = {id(s) for s in module.body}
@@ -245,16 +213,14 @@ class _Program:
             for n in ast.walk(s):
                 if isinstance(n, _IMPORTS) and id(n) not in top and any(
                         self._path_of(m) for m in _modules_of(n, module)):
-                    raise _Declined("an import that is not at the top level "
-                                    "of its module", n)
+                    raise _Declined
                 if n is s and isinstance(n, ast.Delete) and not module.main:
-                    raise _Declined("a `del` of a library's variable", n)
-                if isinstance(n, ast.Name) and n.id in _ASKS_THE_FILE:
-                    raise _Declined(f"`{n.id}`", n)
-                if isinstance(n, ast.Attribute) and n.attr in _ASKS_THE_MODULE:
-                    raise _Declined(f"the attribute `{n.attr}`", n)
-                if getattr(n, "type_params", None):
-                    raise _Declined("type parameters", n)
+                    raise _Declined
+                if isinstance(n, ast.Name) and n.id in _ASKS_THE_FILE \
+                        or isinstance(n, ast.Attribute) \
+                        and n.attr in _ASKS_THE_MODULE \
+                        or getattr(n, "type_params", None):
+                    raise _Declined
 
     def _path_of(self, name):
         """The file of the program's own module `name`, "" for a package
@@ -266,9 +232,8 @@ class _Program:
             own = ""
         first = name.split(".")[0]
         if first in sys.stdlib_module_names:
-            if own:                     # which of the two is not settled here
-                raise _Declined(f"`{name}` is a module of the program and one "
-                                "of the standard library")
+            if own:
+                raise _Declined         # which of the two is not settled here
             return None
         return own
 
@@ -281,7 +246,7 @@ class _Program:
             if module is None:
                 path = self._path_of(part)
                 if path is None:
-                    raise _Declined(f"no module `{part}` in the program")
+                    raise _Declined
                 module = self.modules[part] = _Module(part, path or None)
                 self.started.append(module)
                 self._load(module)
@@ -305,8 +270,7 @@ class _Program:
             old = module.table.get(name, what)
             if old != what:             # a variable that holds one, then another
                 if what[0] != "name" or old != "own" and old[0] != "name":
-                    raise _Declined(f"`{name}` is a module and is bound again",
-                                    s)
+                    raise _Declined
                 what = "own"
             module.table[name] = what
 
@@ -316,7 +280,7 @@ class _Program:
             if self._path_of(name) is None:
                 for a in s.names:
                     if a.name == "*":
-                        raise _Declined(f"`from {name} import *`", s)
+                        raise _Declined
                     one = ast.Import([a]) if isinstance(s, ast.Import) \
                         else ast.ImportFrom(s.module, [a], s.level)
                     note(_binding(a), ("host", ast.unparse(one)))
@@ -333,8 +297,7 @@ class _Program:
             running = source.state != "done"
             if names[0].name == "*":
                 if running:
-                    raise _Declined(f"`from {name} import *` of a module that "
-                                    "is being imported", s)
+                    raise _Declined
                 names = [ast.alias(n) for n in _public(source)]
             for a in names:
                 if source.table.get(a.name, "own")[0] == "module":
@@ -357,7 +320,7 @@ class _Program:
         if len(self.order) == 1:
             return None
         if not any(_does_something(s) for s in self.main.body):
-            raise _Declined(None)       # the entry stub looks at definitions
+            raise _Declined             # the entry stub looks at definitions
         self._note_sets()
         self._settle_names()
         self._spell()
@@ -380,10 +343,8 @@ class _Program:
                         continue
                     of = _module_at(m, n.value, lambda _name: True)
                     if of is not None:
-                        if isinstance(n.ctx, ast.Del) or n.attr in of.parts \
-                                or n.attr in _SAID:
-                            raise _Declined(f"`{ast.unparse(n)}` is deleted, or "
-                                            "is no variable and is set", n)
+                        if isinstance(n.ctx, ast.Del) or n.attr in of.parts:
+                            raise _Declined
                         of.set_elsewhere.add(n.attr)
                         of.table.setdefault(n.attr, "own")
 
@@ -481,13 +442,13 @@ class _Program:
     def spelled(self, module, name):
         """The text for the module variable `name` of `module`."""
         what = module.table.get(name)
-        if what is None:                # an AttributeError when it runs
-            raise _Declined(f"the module `{module.name}` has no `{name}`")
+        if what is None:
+            raise _Declined             # an AttributeError when it runs
         if what == "own" or what[0] == "host":
             return module.spelling[name]
         if what[0] == "name":
             return self.spelled(what[1], what[2])
-        raise _Declined(f"the module `{what[1].name}` is used as a value")
+        raise _Declined
 
     def classes(self):
         return {(m, s.name) for m in self.order if not m.main for s in m.body
@@ -495,7 +456,6 @@ class _Program:
 
     # --------------------------------------------------------------- the text
 
-    @_said_of
     def _emit(self, module, out, hosts):
         """The statements of `module`, each import replaced by what it runs."""
         for s in module.body:
@@ -509,8 +469,7 @@ class _Program:
                     name, what = step
                     if module.table[name] == "own":
                         if what[0] != "name":
-                            raise _Declined(f"`{name}` is a module and is "
-                                            "bound again", s)
+                            raise _Declined
                         out.append(ast.Assign(
                             [ast.Name(module.spelling[name], ast.Store())],
                             ast.Name(self.spelled(what[1], what[2]),
@@ -520,8 +479,7 @@ class _Program:
                 new = module.spelling[old]
                 if new != old:
                     if "." in step.names[0].name and not step.names[0].asname:
-                        raise _Declined(f"`{ast.unparse(step)}`, a name that "
-                                        "another module uses too", s)
+                        raise _Declined
                     step.names[0].asname = new
                 text = ast.unparse(step)
                 if text not in hosts:
@@ -536,13 +494,13 @@ def _modules_of(s, module) -> list:
     if not s.level:
         return [s.module]
     if module.main or module.path is None:
-        raise _Declined("a relative import in the program itself", s)
+        raise _Declined
     parts = module.name.split(".")
     if os.path.basename(module.path) != "__init__.py":
         parts.pop()
     parts = parts[:len(parts) - s.level + 1]
     if not parts:
-        raise _Declined("a relative import beyond the top package", s)
+        raise _Declined
     return [".".join(parts + ([s.module] if s.module else []))]
 
 
@@ -570,49 +528,24 @@ def _public(module) -> list:
             try:
                 return list(ast.literal_eval(s.value))
             except ValueError:
-                raise _Declined("an `__all__` that is computed", s) from None
+                raise _Declined from None
     if "__all__" in module.table:
-        raise _Declined("an `__all__` that is computed")
+        raise _Declined
     return [n for n in module.table if not n.startswith("_")]
 
 
-def _docstring(tree):
-    """`__doc__` of the module `tree` is of, which the compiler cleans."""
-    first = tree.body[:1]
-    if ast.get_docstring(tree, clean=False) is None:
-        return None
-    names = {}
-    exec(compile(ast.Module(first, []), "<doc>", "exec"), names)
-    return names["__doc__"]
-
-
-def _said_by(module, name):
-    """What `name` of `module` is, if its loader has set it."""
-    if name == "__name__":
-        return module.name
-    if name == "__doc__":
-        return module.doc
-    if name == "__file__" and module.path is not None:
-        return os.path.abspath(module.path)
-    raise _Declined(f"`{name}` of the module `{module.name}`")
-
-
-_SAID = frozenset(("__name__", "__doc__", "__file__"))
-
-
-def _with_its_names(module) -> list:
-    """The statements of `module` with `__name__` and the like written out, and
-    the test for being the program decided."""
+def _with_its_name(body, name) -> list:
+    """`body` with `__name__` written out, and the test for being the program
+    decided."""
     class Name(ast.NodeTransformer):
         def visit_Name(self, node):
-            if node.id not in _SAID:
+            if node.id != "__name__":
                 return node
             if not isinstance(node.ctx, ast.Load):
-                raise _Declined(f"`{node.id}` is set", node)
-            return ast.copy_location(ast.Constant(_said_by(module, node.id)),
-                                     node)
+                raise _Declined
+            return ast.copy_location(ast.Constant(name), node)
     out = []
-    for s in module.body:
+    for s in body:
         s = Name().visit(s)
         if isinstance(s, ast.If) and isinstance(s.test, ast.Compare) \
                 and isinstance(s.test.left, ast.Constant) \
@@ -639,13 +572,6 @@ class _Speller(ast.NodeTransformer):
         self.scopes = []                # `(kind, names bound in it, its global names)`
         self.sets = [set()]             # variables set through a module
         self.classes = program.classes()
-
-    def visit(self, node):
-        try:
-            return super().visit(node)
-        except _Declined as e:
-            e.line = e.line or getattr(node, "lineno", None)
-            raise
 
     # What a name is here.
     def _is_global(self, name) -> bool:
@@ -676,28 +602,14 @@ class _Speller(ast.NodeTransformer):
                 self.program.tells_names = True
             node.value = self.visit(node.value)
             return node
-        if node.attr in _SAID and isinstance(node.ctx, ast.Load):
-            return ast.copy_location(ast.Constant(_said_by(of, node.attr)),
-                                     node)
         new = self.program.spelled(of, node.attr)
         if not isinstance(node.ctx, ast.Load):
             self.sets[-1].add(new)
         return ast.copy_location(ast.Name(new, node.ctx), node)
 
-    def visit_Compare(self, node):
-        """Two names of modules are the same module or are not."""
-        pair = [self._module(n) for n in (node.left, *node.comparators)]
-        if len(pair) == 2 and None not in pair and isinstance(
-                node.ops[0], (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
-            return ast.copy_location(ast.Constant(
-                (pair[0] is pair[1]) == isinstance(
-                    node.ops[0], (ast.Is, ast.Eq))), node)
-        return self.generic_visit(node)
-
     def visit_Import(self, node):
         if any(self._new(_binding(a)) != _binding(a) for a in node.names):
-            raise _Declined("an import inside a function of a name that "
-                            "another module uses too", node)
+            raise _Declined
         return node
 
     visit_ImportFrom = visit_Import
@@ -736,8 +648,7 @@ class _Speller(ast.NodeTransformer):
             try:
                 inner = ast.parse(node.value, mode="eval").body
             except SyntaxError:
-                raise _Declined("an annotation that is not read",
-                                node) from None
+                raise _Declined from None
             return ast.copy_location(ast.Constant(ast.unparse(
                 self._annotation(inner))), node)
         return self.visit(node)
@@ -785,14 +696,13 @@ class _Speller(ast.NodeTransformer):
                     isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
                     and n.id in names and n.id in self.module.table
                     for n in ast.walk(s)):
-                raise _Declined("a class body with a name that is also a "
-                                "module variable", s)
+                raise _Declined
         self.scopes.append(("class", names, _globals_in(node.body)))
         self.sets.append(set())
         node.body = self._all(node.body)
         self.scopes.pop()
         if self.sets.pop():
-            raise _Declined("a class body that sets a module's variable", node)
+            raise _Declined
         return node
 
     def _comprehension(self, node):
@@ -882,13 +792,6 @@ def _goes_first(program) -> bool:
            for m in program.order for s in m.body) or any(
                m.asks_its_name for m in program.order):
         return True
-    for m in program.order:             # and a module is no value
-        for n in (n for s in m.body for n in ast.walk(s)):
-            asked = [n.value] if isinstance(n, ast.Attribute) \
-                and n.attr in _SAID else [n.left, *n.comparators] \
-                if isinstance(n, ast.Compare) else ()
-            if any(_module_at(m, a, lambda _name: True) for a in asked):
-                return True
     for m in program.order:
         hands_on = not m.main and any(
             isinstance(w, tuple) and w[0] in ("name", "module")
@@ -933,11 +836,10 @@ def _raises_its_own(program) -> bool:
 class _OneFile:
     """What there is to build besides the modules: `text`, None if the program
     is one file already or cannot be; whether to build it `first`; and the
-    builds it is for, `in_words` first or `only`. `why` is what stands in the
-    way of one file."""
+    builds it is for, `in_words` first or `only`."""
 
     def __init__(self, path):
-        self.text, self.first, self.why = None, False, None
+        self.text, self.first = None, False
         self.in_words = self.only = False
         try:
             program = _Program(path)
@@ -945,8 +847,7 @@ class _OneFile:
             self.only = _shows_a_class(program)
             self.in_words = self.only or _raises_its_own(program)
             self.text = program.text()
-        except (_Declined, RecursionError) as e:
-            self.why = str(e) if e.args[0] else None
+        except (_Declined, RecursionError):
             return
         if self.text is not None:
             self.only |= program.tells_names
@@ -970,13 +871,7 @@ def retrying_as_one(build):
             return build(source_path, output, *args, **kwargs)
         one = _OneFile(source_path)
         if one.text is None:
-            try:
-                return build(source_path, output, **kwargs)
-            except refusals as e:
-                if one.why is None:
-                    raise
-                raise _with_reason(e, "not one program with its modules: "
-                                   + one.why) from e
+            return build(source_path, output, **kwargs)
 
         def as_it_is():
             return build(source_path, output, **kwargs)
@@ -1000,11 +895,6 @@ def retrying_as_one(build):
                 raise CodegenError("not a program in object words")
             return of(source)
 
-        def refused(refusal):
-            why = python_objects.declined(one.text) if one.in_words else None
-            return refusal if why is None else _with_reason(
-                refusal, f"not one program in object words: {why}")
-
         ways = [in_object_words] * one.in_words
         if not one.only:
             ways.append(lambda: of(one.text))
@@ -1027,13 +917,5 @@ def retrying_as_one(build):
             except refusals as e:
                 if way is as_it_is:
                     refusal = e
-        raise refused(refusal)
+        raise refusal
     return run
-
-
-def _with_reason(refusal, why):
-    """`refusal`, which a build of module by module gave, after what stood in
-    the way of the build that could have done it."""
-    made = type(refusal)(f"{why}. Each module by itself: {refusal}")
-    vars(made).update(vars(refusal))
-    return made

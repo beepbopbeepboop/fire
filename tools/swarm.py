@@ -381,13 +381,6 @@ def feed():
     # slot must not block a free slot from getting work.
     need_total = sum(max(0, sl["count"] - busy_slot.get(sl["name"], 0)) for sl in pool["slots"])
     paths = feed_docs(pool)
-    # Cheap (easy) docs first: under load, finish small wins before heavy work.
-    def _cls_rank(p):
-        rel = os.path.relpath(p, os.path.join(C.MAIN, "bugs"))
-        doc = rel[:-3] if rel.endswith(".md") else rel
-        c = dir_class(doc)
-        return C.CLASSES.index(c) if c in C.CLASSES else 0
-    paths = sorted(paths, key=lambda p: (_cls_rank(p), p))
     for p in paths:
         if need_total <= 0:
             log("feed: no free slot anywhere in the pool; %d doc(s) not considered this pass" % len(paths))
@@ -401,21 +394,7 @@ def feed():
         cls = doc_class(doc, st, base)
         name = task_name(doc)
         if name in C.load() or os.path.exists(os.path.join(C.qdir(), name + ".json")):
-            # Is this the SAME doc already queued/running (same claim)? Then don't enqueue a duplicate
-            # under a renamed name — that is what piled copies of one doc into the queue.
-            existing_claims = None
-            if name in C.load():
-                existing_claims = C.load()[name].get("claims")
-            else:
-                try:
-                    existing_claims = json.load(open(os.path.join(C.qdir(), name + ".json"))).get("claims")
-                except (OSError, ValueError):
-                    existing_claims = None
-            doc_claims = ["bug:" + os.path.basename(doc)]
-            same_doc = (existing_claims is not None and existing_claims == doc_claims)
-            if same_doc:
-                continue                # already queued/running; skip this pass
-            name = C.free_task_name(name, 40 + 5)       # different doc, same truncated name: rename
+            name = C.free_task_name(name, 40 + 5)       # the 40-char name collides with an old or queued task
             log("renamed %s: %s" % (doc, name))
         prev = last_attempt(base) if st["fed"].get(doc) else None
         if prev:
@@ -617,18 +596,6 @@ def block_reason(doc, st, pool, busy, held):
         return "skip pattern: its name matches %s from the pool's skip list" % skip_hits(base, pool.get("skip", []))
     if "bug:" + base in held:
         return "held: a live task or an external claim holds it"
-    # Same bug family (split parts) — don't queue another part while one is already queued/running.
-    fam = "bug:" + base
-    m = re.search(r"-part\d+$", fam)
-    fam = fam[:m.start()] if m else fam
-    for c in held:
-        if not c.startswith("bug:"):
-            continue
-        cf = c
-        mm = re.search(r"-part\d+$", cf)
-        cf = cf[:mm.start()] if mm else cf
-        if cf == fam:
-            return "held: same bug family is already queued or running (%s)" % c
     np = T.no_progress_reason(base)
     if np:
         return np

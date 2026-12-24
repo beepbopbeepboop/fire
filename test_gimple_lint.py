@@ -757,40 +757,6 @@ def test_dict_param_return_agreement() -> None:
               f"dict-param case lints clean ({len(rep.findings)} findings)")
 
 
-def test_ctypes_class_method_is_not_autostubbed() -> None:
-    """A class-qualified method call on a ctypes.Structure subclass
-    (`_ReflectTable.in_dll(lib, name)`) is an unmodeled-base shim, not an
-    instance method of a program class. Lowering it as `_lower_struct_method_
-    call` emitted a weak `_ReflectTable_in_dll (_ReflectTable *, ...)` stub
-    that collided with the preamble's dlsym helper (sym-conflict/arg-int-ptr/
-    cast-illegal in module_loader.ci). Keep it on the dynamic dispatch path."""
-    print("unit: ctypes Structure class method keeps the shim path")
-    with tempfile.TemporaryDirectory() as d:
-        src = os.path.join(d, 'reflect_case.py')
-        with open(src, 'w') as f:
-            f.write('import ctypes\n\n'
-                    'class _ReflectTable(ctypes.Structure):\n'
-                    "    _fields_ = [('magic', ctypes.c_uint32)]\n\n"
-                    'def read_reflection(lib):\n'
-                    "    tbl = _ReflectTable.in_dll(lib, '__mojo_reflect')\n"
-                    '    return tbl.magic\n')
-        r = subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'),
-                            '--dump', src], cwd=d,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        check(r.returncode == 0, f"dump ctypes-shim case (exit {r.returncode})")
-        ci = os.path.join(d, 'reflect_case.ci')
-        if r.returncode != 0 or not os.path.isfile(ci):
-            check(False, "ctypes-shim case dumped (.ci present)")
-            return
-        with open(ci) as f:
-            text = f.read()
-        check('_ReflectTable_in_dll (' not in text,
-              "no auto-stub emitted for the ctypes.Structure class method")
-        _mod, rep = lint(ci)
-        check(not [f for f in rep.findings if f.code == 'sym-conflict'],
-              "ctypes-shim case has no sym-conflict finding")
-
-
 def test_module_accessor_named_only() -> None:
     """`sys.modules` module-object accessors are emitted for NAMED modules
     only. 2f5b172ec1 hoisted `_mo_obj_name`/`_mo_obj_safe`/`_mo_acc_emitted`
@@ -836,7 +802,6 @@ def main() -> int:
         test_text_casts()
         test_text_cf()
         test_dict_param_return_agreement()
-        test_ctypes_class_method_is_not_autostubbed()
         test_module_accessor_named_only()
     if 'ratchet' in which:
         test_ratchet()

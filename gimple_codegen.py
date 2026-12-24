@@ -143,7 +143,6 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_exc_msg_set':           'void',
     'mojo_exc_msg_get':           'char *',
     'mojo_exc_args':              'MojoList *',
-    'mojo_exc_text_type':        'int64_t',
     'mojo_exc_new':              'MojoExc *',
     # list
     'mojo_list_new':              'MojoList *',
@@ -3361,7 +3360,6 @@ class GimpleGen:
         self._imported_dataclass_defs: dict = {}
         # {'Cls\x1fattr'} for every `Cls.attr = ...` of this unit, or None before the scan.
         self._class_attr_rebinds = None
-        self._class_attr_rebinds_scanned_ids = set()
         # method C symbol -> its C signature `[ret, param, ...]`, for the methods whose
         # signature has a `double`, and the same symbols -> the static function that
         # calls each one in int64_t words (`module_gen._word_entry`).
@@ -4588,7 +4586,6 @@ class GimpleGen:
                                                'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_isinstance_rtclass': ('int', ['int64_t', 'int64_t']),
         'mojo_isinstance_type': ('int', ['int64_t']),
-        'mojo_isinstance_word': ('int', ['int64_t', 'int64_t', 'int']),
         'mojo_is_classword':   ('int', ['int64_t']),
         'mojo_issubclass_rtclass': ('int', ['int64_t', 'int64_t']),
         'mojo_type_of':        ('int64_t', ['int64_t']),
@@ -6025,8 +6022,8 @@ class GimpleGen:
         return gfn._fixed_param_ctypes(self, params, node, self_struct)
     def _param_struct_name(self, ptype) -> str | None:
         return gfn._param_struct_name(self, ptype)
-    def _param_ctype(self, pname: str, ptype, node: FunctionDef, is_self: bool=False, self_struct=None) -> str:
-        return gfn._param_ctype(self, pname, ptype, node, is_self, self_struct)
+    def _param_ctype(self, pname: str, ptype, node: FunctionDef, is_self: bool=False) -> str:
+        return gfn._param_ctype(self, pname, ptype, node, is_self)
     @staticmethod
     def overload_suffix_for(c_param_types) -> str:
         return gfn.overload_suffix_for(c_param_types)
@@ -6896,12 +6893,10 @@ class GimpleGen:
                     default_none_params: set=None,
                     none_default_params: set=None,
                     mixed_field_params: set=None,
-                    bigint_params: set=None,
-                    param_defaults: dict=None):
+                    bigint_params: set=None):
         return ginf._reset_func(self, body, params, allow_lambda_reduction,
                                 default_none_params, none_default_params,
-                                mixed_field_params, bigint_params,
-                                param_defaults)
+                                mixed_field_params, bigint_params)
     def _record_sys_path_inserts(self, source: str, base_dir: str=None) -> None:
         return ginf._record_sys_path_inserts(self, source, base_dir)
     def _compile_link_inline_cpp_unit(self, cpp_code: str):
@@ -8205,21 +8200,6 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     # is on sys.path for every module in the program.
     gen._entry_dir = (os.path.dirname(os.path.abspath(filename))
                       if filename else '')
-    # The root entry module's own importable name and file path, shared
-    # with every nested GimpleGen so a module that imports the entry module
-    # by its public name (e.g. `from fire import build_executable` while
-    # compiling fire.py itself as the root) resolves to the root's own
-    # (empty) qualifier instead of the public module name. Without this the
-    # extern is emitted under `fire_build_executable_...` while the
-    # definition lives under the bare `build_executable_...`.
-    gen._entry_filename = filename or ''
-    gen._entry_module_name = ''
-    try:
-        import module_loader as _mlmod_entry
-        if filename:
-            gen._entry_module_name = _mlmod_entry.module_name_for_path(filename) or ''
-    except Exception:
-        gen._entry_module_name = ''
     # Self-hosting bootstrap: when compiling this compiler's own source as a
     # transitive closure (`python3 fire.py build fire.py`, `--dump-full
     # fire.py`, `--dump-full fire_compiler.py`, `make bootstrap` stage 1,

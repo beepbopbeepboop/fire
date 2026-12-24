@@ -6,6 +6,8 @@ deleted in the same commit, as for any bug.
 
 | doc | what it needs | for |
 |---|---|---|
+| `GPU_offload_validation_modular.md` | see doc | workers |
+| `GPU_offload_validation_nvidia.md` | see doc | workers |
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL ELF runtime not built` (ELF runtime library missing for `mojo_*` calls) | fixed 2026-12-17 | workers |
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
@@ -27,9 +29,8 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part2-part4-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | see doc | workers |
 | `gate-linked-list-reversed.md` | see doc | workers |
+| `CODEGEN_module_alias_attr_chain_null_deref.md` | see doc | workers |
 | `gate-runtimedylib.md` | see doc | workers |
 | `CODEGEN_dataclass_defaults_remainder.md` | see doc | workers |
 | `CODEGEN_slot_float_or_none.md` | see doc | workers |
 | `gate-linked-list-copycounter-element.md` | see doc | workers |
-| `gate-import-class-name-collision.md` | see doc | workers |
-| `FORMAL_a_structs_method_is_not_asked.md` | see doc | workers |

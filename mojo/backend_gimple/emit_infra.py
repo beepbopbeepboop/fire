@@ -146,8 +146,7 @@ def _reset_func(gen, body: list = None, params: list = None,
                 default_none_params: set = None,
                 none_default_params: set = None,
                 mixed_field_params: set = None,
-                bigint_params: set = None,
-                param_defaults: dict = None):
+                bigint_params: set = None):
     # The enclosing AST body, kept so a later pass can answer "how is this
     # local USED?" — specifically the lambda beta-reduction, which may only
     # inline a `lambda`'s body at its call sites when the local holding it
@@ -177,10 +176,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # cannot see. A body that stores a different kind is then a genuine mix,
     # not a same-kind rebind. Empty for an unannotated parameter.
     gen._cur_param_ann = {}
-    # The function's declared default expression per parameter: the implicit
-    # first binding `untyped_param_mixed_kinds` reads beside the body's own.
-    gen._cur_param_defaults = (param_defaults if param_defaults is not None
-                               else {})
     # The parameter's DECLARED annotation spelling (as written), beside the
     # resolved ctype above. The resolution erases None-ness (`Optional[Int]`
     # -> `int64_t`), so a reader deciding whether the VALUE can be None must
@@ -3694,20 +3689,6 @@ def lower_dict_keys_view(gen, dv: str) -> str:
     return keys
 
 
-def lower_set_rows_view(gen, sv: str) -> str:
-    """The elements of set `sv` as a list, for a target that takes them apart
-    (`for a, b in s`). The iterator of a set hands out one word; the readers of a
-    list know how to unpack a row. Marked as `lower_dict_keys_view` marks its
-    list, and fresh in the same way: the caller frees it."""
-    sptr = sv
-    if sv in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, sv)):
-        sptr = gen._coerce_to_type('int64_t', 'MojoSet *', sv)
-    rows = gen._rt_call('MojoList *', 'mojo_set_to_list', [sptr])
-    _elem_put(gen, rows, 'int64_t')
-    gen._word_mark_slot_kinds(rows)
-    return rows
-
-
 def _dict_key_runtime_kinded(gen, name: str) -> bool:
     """True when the dict's key domain is only a RUNTIME fact (mixed stores, an
     untyped key word, a float, a tuple key). The list `keys()`/`items()` builds
@@ -7017,11 +6998,10 @@ def boxed_param_names(gen) -> set:
             _conf = None
         if _conf == 'value' or _conf == 'scalar':
             out.add(_as_str(_pn))
-    _cur_pdefs = getattr(gen, '_cur_param_defaults', None)
     for _pn in (getattr(gen, '_cur_untyped_params', None) or ()):
         try:
-            _conf = untyped_param_mixed_kinds(
-                gen, _as_str(_pn), gen._cur_func_body, _cur_pdefs)
+            _conf = untyped_param_mixed_kinds(gen, _as_str(_pn),
+                                              gen._cur_func_body)
         except Exception:
             _conf = None
         if _conf is not None:
@@ -7553,134 +7533,6 @@ def struct_member_none_store(gen, struct, field_name) -> int:
             if _cls == 'none' or _cls == 'mixed':
                 _ans = 1
     return _ans
-
-
-def field_may_hold_none(gen, struct_name, field_name) -> bool:
-    """May the word of `struct_name.field_name` BE `None` -- the evidence is
-    the DEFINING module's stores?
-
-    The question the truth tests ask of a typed field read: a field some
-    store gives `None` to holds the None as the shared BOX for a word field
-    (a non-zero pointer, which a `!= 0` condition read as truthy --
-    `if obj.field:` printed for a field holding None,
-    bugs/mid/CODEGEN_none_in_word_field_reads_true) or as the bare 0 for a
-    refs field (where `!= 0` already agrees). The evidence is
-    `struct_member_none_store`'s tri-state (a `=None`-parameter store
-    writes the box bits whatever the field's class; a `none`/`mixed` store
-    class is a None store), asked of the struct the DEFINING module holds:
-    `_pv_structs` for a struct this module defines, else the imported
-    StructDef (`_imported_struct_def`, which follows re-exports) so an
-    importer reads the field with the definer's convention -- the same rule
-    `dataclass_none_kind` applies to a dataclass default. A field whose
-    stores prove nothing (no store, an unproven parameter) is silence, not
-    evidence: marking EVERY word field read is too wide, the runtime
-    dispatch would be a cost with no answer to give.
-
-    Cached per (struct, field) as string MEMBERSHIP facts, the discipline
-    `_lme_struct_field`'s refs-none cache states: a set held as a dict
-    VALUE is a boxed word once compiled, so the answer is read back as
-    `key in cache`, never as a tuple or an int out of an untyped dict."""
-    _sn = _as_str(struct_name)
-    _mem = _as_str(field_name)
-    _rc = getattr(gen, '_pv_none_field_cache', None)
-    if _rc is None:
-        _rc = set()
-        gen._pv_none_field_cache = _rc
-    _rk = _sn + '\x1f' + _mem
-    if (_rk + '|seen') in _rc:
-        return (_rk + '|none') in _rc
-    _ans = 0
-    _structs: dict = _as_dict(getattr(gen, '_pv_structs', None) or {})
-    _st = _structs[_sn] if _sn in _structs else None
-    if _st is None:
-        try:
-            _st = _imported_struct_def(gen, _sn)
-        except Exception:
-            _st = None
-    if _st is not None:
-        try:
-            _ans = _as_int(struct_member_none_store(gen, _st, _mem))
-        except Exception:
-            _ans = 0
-    _rc.add(_rk + '|seen')
-    if _ans != 0:
-        _rc.add(_rk + '|none')
-    return (_rk + '|none') in _rc
-
-
-def _field_read_owner_struct(gen, recv_name) -> str:
-    """The struct a field-read receiver (`y` in `y.g`) denotes, as a bare
-    name: `self` is the struct being lowered, any other name is its recorded
-    type (a parameter, or a local bound to a struct). '' when nothing proves
-    it -- the caller then has no source convention to consult."""
-    _rn = _as_str(recv_name)
-    if not _rn:
-        return ''
-    _t = _as_str(_elem_name((getattr(gen, 'var_types', None) or {}).get(_rn)))
-    if not gimple_ctypes.TypeLattice.ends_in_star(_t):
-        # A local bound from a struct FIELD (`cur = self.head`) is typed
-        # `int64_t` by the word-inference but its STRUCT is recorded in
-        # `_pv_local_structs` -- the same fallback `value_class_of` uses for
-        # the receiver of a `cur.value` read.
-        _t = _as_str(_pv_var_type(gen,
-                                  _as_str(getattr(gen, 'current_func_name', '') or ''),
-                                  _rn))
-    if gimple_ctypes.TypeLattice.ends_in_star(_t):
-        return gimple_exprtypes._struct_name_of(_t)
-    if _rn == 'self':
-        # `self` is the struct being lowered even when the var table lost it.
-        return _as_str(getattr(gen, '_current_struct_name', '') or '')
-    return ''
-
-
-def field_store_none_conversion(gen, dst_struct, dst_field, value_node) -> str:
-    """The None-convention conversion a FIELD-TO-FIELD store needs: '',
-    `'refs_to_box'` or `'box_to_refs'`.
-
-    `x.f = y.g` copies the word verbatim. When the two fields spell `None`
-    differently -- `g`'s None is the bare 0 (a refs field, stage 5c rule 1)
-    and `f`'s None is the shared box (a word field with None evidence) -- the
-    stored word is "None" under the source's convention and the integer 0
-    under the destination's, so every later reader of `f` misreads it
-    (CODEGEN_field_to_field_store_mixes_none_conventions, fixed 2026-12-24 --
-    the doc is deleted with the fix). The conversion happens at the store:
-    the source's bare 0 becomes the box in
-    the destination (`refs_to_box`), and the mirror turns a None box back
-    into the bare 0 (`box_to_refs`).
-
-    The conventions are the per-field facts the read side already uses:
-    `field_value_class` ('refs' -> the bare 0) and `field_may_hold_none` (a
-    store gives `None` to the field, so a word field's None is the box).
-    Both sides must be structs THIS module defines: `field_value_class`
-    answers 'unknown' for an imported struct -- silence, not evidence that
-    its None is the box -- so an imported side gets no conversion (today's
-    verbatim copy), and a conversion driven by a wrong convention fact would
-    store a word the destination's readers cannot read. `value_node` is the
-    store's RHS; only a read of another struct field (`y.g`, receiver struct
-    known) has a source convention to consult -- anything else answers ''.
-
-    Fields that keep ONE convention end to end (the classes/12 refs-none
-    family: a refs field stored into another refs field) answer '' and keep
-    the verbatim copy."""
-    if not isinstance(value_node, MemberExpr) \
-            or not isinstance(value_node.obj, IdentExpr):
-        return ''
-    _structs = getattr(gen, '_pv_structs', None) or {}
-    _dst_s = _as_str(dst_struct)
-    _src_s = _field_read_owner_struct(gen, _as_str(value_node.obj.name))
-    if _dst_s not in _structs or _src_s not in _structs:
-        return ''
-    _src_m = _as_str(value_node.member)
-    _dst_m = _as_str(dst_field)
-    _src_fvc = _as_str(field_value_class(gen, _src_s, _src_m, 0))
-    _dst_fvc = _as_str(field_value_class(gen, _dst_s, _dst_m, 0))
-    if _src_fvc == 'refs' and _dst_fvc != 'refs' \
-            and field_may_hold_none(gen, _dst_s, _dst_m):
-        return 'refs_to_box'
-    if _src_fvc != 'refs' and field_may_hold_none(gen, _src_s, _src_m) \
-            and _dst_fvc == 'refs':
-        return 'box_to_refs'
-    return ''
 
 
 def member_may_be_none_box(gen, field_name) -> bool:
@@ -12899,10 +12751,7 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     subscript can be a CALLEE. Called from every store of an int64 slot into
     any container this codegen tracks; a non-callable value matches none of
     the three sources below and is a no-op, which is what keeps this off the
-    hot path. A callable whose result type NO source knows (a builtin read as
-    a value) does not record either, but it POISONS the container's entry --
-    the container-wide answer is only sound when every callable in it agrees,
-    and an unknown-typed element is disagreement (see the `if not _rt` arm).
+    hot path.
 
     CONTAINER, not dict: the table is keyed by the container's lowered name
     and its consumer is the subscript-callee gate in `_lower_call`, which
@@ -12963,24 +12812,6 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     if not _rt and gimple_ctypes.TypeLattice.is_bound_method(value_ctype):
         _rt = 'int64_t'
     if not _rt:
-        # A FUNCTION VALUE whose result type is UNKNOWN. Every materialization
-        # site notes the value in `_func_value_names`, but only the sites that
-        # know the callee's return type record one in `_callable_ret_types` /
-        # `_bound_method_ret_types` -- a builtin read as a value (`abs` in
-        # `fs = [half, abs]`) is in the former and not the latter. The
-        # container-wide answer is only sound when EVERY callable in the
-        # container agrees on it, so an element whose type is unknown makes
-        # the container ambiguous -- the same sticky '' a second disagreeing
-        # type writes, and sticky in BOTH store orders (an unknown-typed
-        # element arriving first poisons, and the `_cur and ...` rule below
-        # never re-records over a '') -- and a call through the container then
-        # keeps the box and its runtime kind (`fs[1](-3)` printed 3.0 for
-        # `abs(-3)` off the list's recorded `double`; the mixed-result
-        # function-list bug, fixed 2026-12-24). The test is the POSITIVE one
-        # -- this value text was materialized as a function value -- so a
-        # non-callable store stays the no-op it was.
-        if value_text in getattr(gen, '_func_value_names', ()):
-            gen._container_callable_ret[container_val] = ''
         return
     # Stage 5c: a stored callable whose lifted body returns a scalar beside
     # None makes the CONTAINER a tagged-callable source; the subscript-callee

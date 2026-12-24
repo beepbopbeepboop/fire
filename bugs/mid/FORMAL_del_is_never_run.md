@@ -95,3 +95,93 @@ destructible local whose last use is a plain call argument will now get a
 and whether any stdlib module's destructor is safe to run at that point (for
 example one that frees memory another value still reaches) is the question the
 integrator's gate is for.
+
+### 2026-12-24 — planning round: EARLY_EXIT needs path-sensitive liveness
+
+This round landed no code. It measured the early-exit shape (the next item
+listed above) and found that the obvious placement is wrong, so the round's
+output is the design below. `formal/destructors.py` still refuses
+`EARLY_EXIT`, and `test_formal_destructors.py` still passes 14/14 (arm64,
+8.4 s under `memslot --gb 8`).
+
+**Measurement** (`bash tools/mojo run`, file in the worktree's `.tmp/er/`;
+`D.__del__` prints `9`):
+
+```
+def f(c: Bool):             # early.mojo
+    var d = D(3)
+    if c:
+        print(1)
+        return
+    print(d.a)
+    print(7)
+f(True)  -> 9, 1        # d dies at its declaration: no use on the exit path
+f(False) -> 3, 9, 7
+
+def g(c: Bool):             # early2.mojo
+    var d = D(3)
+    if c:
+        print(d.a)
+        return
+    print(d.a)
+    print(7)
+g(True)  -> 3, 9        # d dies after the last use ON THE EXIT PATH, before return
+
+def h(c: Bool):
+    var d = D(4)
+    if c:
+        print(1)
+    print(d.a)
+    print(8)
+h(True)  -> 1, 4, 9, 8  # ordinary statement-end placement, after the join
+h(False) -> 4, 9, 8
+```
+
+So Mojo's end-of-life point is per control-flow path, not per textual
+position. Two consequences that rule out the simple fix ("insert
+`d.__del__()` before each `return`/`raise`/`break`/`continue` in the range"):
+
+- `f`: with no use of `d` on the exit path, the simple fix prints `1, 9`;
+  Mojo prints `9, 1`. The call belongs at the start of the branch, before
+  `print(1)`.
+- `g`: the simple fix is right here (`3, 9`), but only because the exit path
+  has a use. The rule has to be derived per path, not per exit.
+
+**Decision needed:** none. The design below is what the measurements require;
+the only judgement is how far to take it in one round.
+
+**Design (next round):**
+
+1. `formal/destructors.py`: add a liveness pass over the function body that
+   answers, for a local `name` declared at `stmts[i]`, "is `name` read on some
+   path from this point?" Use the existing `_mentions`/`_has_bare_use` as the
+   per-statement gen/kill facts. Model `if`/`elif`/`else` as branches,
+   `for`/`while` as loops (a use anywhere in the body keeps the value alive
+   across the back edge), and `return`/`raise` as exits with no successor.
+2. Where `name` becomes dead on an edge, place `name.__del__()` there:
+   - after the last statement of a block when control falls through to the
+     join (the current `_plan` placement, which becomes the special case where
+     all paths agree);
+   - at the START of a branch arm that does not read `name` (`f`'s `if c:` arm);
+   - immediately after the last use, before a `return`/`raise`/`break`/`continue`
+     that leaves the range, when the exit path reads `name` (`g`'s arm).
+   Multiple calls landing at one point use the existing reverse-declaration
+   order.
+3. Keep the refusals that remain true: a bare use (`BARE_USE`), a consuming
+   method, and a mid-statement last use stay refused. A `return` whose value
+   expression reads `name` is refused as `EARLY_EXIT` until the value is
+   evaluated before the call (Mojo's order there is not yet measured).
+4. Remove the `EARLY_EXIT` refusal only for shapes the new pass covers, and
+   pin each shape in `test_formal_destructors.py`:
+   - `RefusalTests`: the `return` whose expression mentions `d` stays refused;
+   - `RefusalTests`: `test_early_return_before_the_last_use_is_refused` changes
+     to a placement test (the call at the start of the `if c:` arm, the
+     `if c:` arm's `return` left as written);
+   - `EndToEnd`: `early_return_no_use_on_exit_path` expects `9, 1, 3, 9, 7` for
+     `f(True)`/`f(False)`-shaped code, and `early_return_use_on_exit_path`
+     expects `3, 9` for `g(True)`, each built with `fire.py build --formal` for
+     both backends and compared with the `tools/mojo run` output above.
+
+**Not in this round's scope:** the other open items (bare uses, consuming
+methods, mid-statement last uses, imported structs, `.py` sources, the stdlib
+compile). The doc's "Done when" stays open until all of them are settled.

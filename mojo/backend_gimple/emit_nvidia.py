@@ -106,22 +106,11 @@ class NvidiaEmitter(Float8DeviceRefusals):
     _f8_backend = 'PTX'
     _f8_refusal = NvidiaUnsupported
 
-    def __init__(self, name: str, params, kernel: bool = True,
-                 return_type=None):
+    def __init__(self, name: str, params, kernel: bool = True):
         self.name = name
         self.params = list(params or [])
         self.kernel = kernel
         self._f8_init()
-        self._return_ptx, self._return_ctype = self._resolve_return_type(
-            return_type)
-        _used = {_as_str(pn) for pn, _pt in self.params}
-        _ret_name = 'func_retval0'
-        if _ret_name in _used:
-            _k = 1
-            while f'func_retval{_k}' in _used:
-                _k += 1
-            _ret_name = f'func_retval{_k}'
-        self._return_param = _ret_name if self._return_ptx is not None else None
         self.lines: list[str] = []
         self._ind = 1 if kernel else 0
         # param name -> PTX type, so a body's identifiers can be typed
@@ -337,13 +326,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
         """
         if from_t == to_t or expr is None:
             return expr
-        if from_t == '.pred':
-            # PTX has no cvt from a predicate: materialise 0/1 first.
-            tmp = self._new_reg('.b32')
-            self._emit(f'selp.b32 {tmp}, 1, 0, {expr};')
-            if to_t == '.b32':
-                return tmp
-            return self._widen(tmp, '.b32', to_t)
         res = self._new_reg(to_t)
         sfx = lambda t: self._SIGNED.get(t, t).lstrip('.')
         self._emit(f'cvt.{sfx(to_t)}.{sfx(from_t)} {res}, {expr};')
@@ -562,8 +544,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
         parameter the body does not use correctly is exactly what this
         emitter refuses to do.
         """
-        if self._return_ptx is not None:
-            return None
         # Check each pattern in order of specificity. The expected
         # parameter types are the ones the tuned bodies hard-code: f32
         # buffers (4-byte elements, f32 loads/stores) and scalars of the
@@ -1342,45 +1322,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
             return False
         return True
 
-    def _resolve_return_type(self, ann):
-        """(PTX return type or None for void, C type or None).
-
-        Only a non-kernel device function can carry a value return; a
-        compute kernel is an ``.entry`` and returns void (a ``return``
-        with a value is refused at the statement with the kernel wording).
-        """
-        if ann is None:
-            return None, None
-        text = _as_str(ann).strip()
-        if not text or text == 'None':
-            return None, None
-        c_type = gimple_ctypes._mojo_type(text)
-        if c_type == 'void':
-            return None, None
-        if self.kernel:
-            return None, None
-        self._f8_check_return_type(text, c_type)
-        if c_type in _UNSUPPORTED_TYPES or text in _UNSUPPORTED_TYPES:
-            raise NvidiaUnsupported(
-                f'device function {self.name}: return type {text!r} '
-                f'(C type {c_type!r}) is a heap object with a host header '
-                'and cannot be returned by a device function.')
-        ptx_t = nops.ptx_type(c_type)
-        if ptx_t is None:
-            raise NvidiaUnsupported(
-                f'device function {self.name}: return type {text!r} has no '
-                f'PTX equivalent (C type {c_type!r}).')
-        if ptx_t.endswith('*'):
-            raise NvidiaUnsupported(
-                f'device function {self.name}: return type {text!r} '
-                f'(C type {c_type!r}) is a pointer; this PTX emitter only '
-                'returns scalar values.')
-        if text == 'Int' and ptx_t == '.b64':
-            ptx_t = '.b32'
-        elif text == 'Bool' and ptx_t == '.pred':
-            ptx_t = '.b8'
-        return ptx_t, c_type
-
     def _signature(self) -> str:
         buffers: list[str] = []
         scalars: list[str] = []
@@ -1424,12 +1365,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
             self._ptypes[_rname] = '.b32'
         if not self.kernel:
             # A device-internal function: called from PTX by its source
-            # name, so the source name is its linkage name. A value return
-            # is a PTX return parameter ahead of the name.
-            if self._return_ptx is not None:
-                return (f'.func (.param {self._return_ptx} '
-                        f'{self._return_param}) {self.name}'
-                        f'({", ".join(buffers + scalars)})')
+            # name, so the source name is its linkage name.
             return f'.func {self.name}({", ".join(buffers + scalars)})'
         # An ENTRY point is entered by the driver under its linkage name,
         # not its source name: `.visible .entry shared_kernel_<hash>`.
@@ -1530,33 +1466,13 @@ class NvidiaEmitter(Float8DeviceRefusals):
 
     def _stmt(self, st) -> None:
         if isinstance(st, ReturnStmt):
-            value = getattr(st, 'value', None)
-            if self.kernel:
-                # A compute kernel's return type is void; a ``return`` with
-                # a value in one is a real error, not something to drop.
-                if value is not None:
-                    raise NvidiaUnsupported(
-                        f'kernel {self.name}: a compute kernel returns void, '
-                        'but this return has a value.')
-                self._emit('ret;')
-            elif self._return_ptx is None:
-                if value is not None:
-                    raise NvidiaUnsupported(
-                        f'device function {self.name}: returns void, but '
-                        'this return has a value.')
-                self._emit('ret;')
-            else:
-                if value is None:
-                    raise NvidiaUnsupported(
-                        f'device function {self.name}: returns '
-                        f'{self._return_ptx}, but this return has no value.')
-                self._f8_check_store(self._return_ctype, value)
-                expr = self._expr(value)
-                expr = self._widen(expr, self._type_of(value),
-                                   self._return_ptx)
-                self._emit(f'st.param{self._return_ptx} '
-                           f'[{self._return_param}], {expr};')
-                self._emit('ret;')
+            # A compute kernel's return type is void; a ``return`` with a
+            # value in one is a real error, not something to drop.
+            if getattr(st, 'value', None) is not None:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: a compute kernel returns void, but '
+                    'this return has a value.')
+            self._emit('ret;')
         elif isinstance(st, VarDecl):
             # ``var x = init`` / ``var x: T = init``: a declared local is a
             # first assignment to a fresh register -- the AssignStmt arm's
@@ -2228,8 +2144,7 @@ def _ptx_float_literal(value) -> str:
 
 def emit_kernel(fdef: FunctionDef, kernel: bool = True) -> str:
     """PTX text for one device function. The whole of Seam 2's public API."""
-    em = NvidiaEmitter(_as_str(fdef.name), fdef.params, kernel=kernel,
-                       return_type=fdef.return_type)
+    em = NvidiaEmitter(_as_str(fdef.name), fdef.params, kernel=kernel)
     # Try optimized pattern emission first
     optimized = em._try_emit_optimized_pattern(fdef)
     if optimized is not None:

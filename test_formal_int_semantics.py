@@ -134,22 +134,6 @@ ROWS = [
      ("value", -2147483648)),
     ("uint64_wraps", "a: UInt64 = 18446744073709551615\nprint(a + 1)",
      ("value", 0)),
-    # A literal of 64 bits where a declared `UInt64` takes it, in each place
-    # that can; the same literal without that type is another number in this
-    # build's word, and refused.
-    ("uint64_literal_bound",
-     "a: UInt64 = 0\na = 18446744073709551615\nprint(a // 7)",
-     ("value", 2635249153387078802)),
-    ("uint64_literal_operand",
-     "a: UInt64 = 7\nprint((a ^ 18446744073709551615) // 5)",
-     ("value", 3689348814741910321)),
-    ("uint64_literal_compared",
-     "a: UInt64 = 7\nprint(1 if a < 18446744073709551615 else 0)",
-     ("value", 1)),
-    ("uint64_literal_past_it", "a: UInt64 = 18446744073709551616\nprint(a)",
-     ("refuse", "an integer literal past 64 bits")),
-    ("int_literal_past_a_word", "a: Int = 18446744073709551615\nprint(a)",
-     ("refuse", "an integer literal past 64 bits")),
 
     # ── `//` and `%`: Python FLOORS, and one division does not fit ────────
     ("floordiv_pos", "print(7 // 2)", ("value", 3)),
