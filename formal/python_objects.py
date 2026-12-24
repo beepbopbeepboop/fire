@@ -47,6 +47,7 @@ from formal import model as M
 from formal import number_words as NW
 from formal import object_runtime as R
 from formal import python_identity as PI
+from formal import python_match
 from formal import python_modules as PM
 from formal import python_source as S
 from formal import wide_integers as WI
@@ -3382,6 +3383,7 @@ def lowered(source: str, first=False):
     if not _reads_as_python(source):
         return None
     try:
+        source = python_match.without_match(source)
         stmts, renamed = S.completed(source)
         text = _Program(stmts, source, first, renamed).text()
     except (_Declined, SyntaxError):
@@ -3396,7 +3398,8 @@ def _goes_first(source: str) -> bool:
     for another (`formal/mixed_kinds.py`)."""
     from formal import mixed_kinds                   # lazy — cycle
     stmts = S.parsed(source)
-    return WI.leaves_a_word(source) or _outgrows_or_is_early(stmts) or _asks_the_system(stmts) \
+    return WI.leaves_a_word(source) or python_match.looks_inside(source) \
+        or _outgrows_or_is_early(stmts) or _asks_the_system(stmts) \
         or mixed_kinds.in_one_place(stmts)
 
 

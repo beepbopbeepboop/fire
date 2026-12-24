@@ -53,6 +53,41 @@ def getenv(key, default=None):
         raise TypeError(f"str expected, not {type(key).__name__}")
     v = _env(key)
     return default if v is None else v
+class _Environment:
+    def __getitem__(self, key):
+        v = getenv(key)
+        if v is None:
+            raise KeyError(key)
+        return v
+    def get(self, key, default=None):
+        return getenv(key, default)
+    def __contains__(self, key):
+        return getenv(key) is not None
+    def __setitem__(self, key, value):
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise TypeError(f"str expected, not {type(value if isinstance(key, str) else key).__name__}")
+        _setenv(key, value)
+    def setdefault(self, key, default):
+        if key not in self:
+            self[key] = default
+        return self[key]
+    def __iter__(self):
+        _stop("all of os.environ")
+    def __len__(self):
+        _stop("all of os.environ")
+    def __repr__(self):
+        _stop("all of os.environ")
+    def keys(self):
+        _stop("all of os.environ")
+    def values(self):
+        _stop("all of os.environ")
+    def items(self):
+        _stop("all of os.environ")
+    def copy(self):
+        _stop("all of os.environ")
+    def pop(self, key, *default):
+        _stop("os.environ.pop")
+environ = _Environment()
 def getpid():
     return _pid(0)
 def getppid():
@@ -336,6 +371,7 @@ SOURCES = {"os": OS + _REFUSED, "posixpath": PATH,
 _STOP = {"_stop": ("file_stop", 1), "_error_text": ("system_error", 1)}
 NATIVE = {
     "os": {**_STOP, "_cwd": ("working_directory", 0), "_env": ("environment", 1),
+           "_setenv": ("set_environment", 2),
            "_pid": ("process", 1), "_call": ("path_call", 3),
            "_renamed_to": ("path_renamed", 2)},
     "posixpath": {**_STOP, "_cwd": ("working_directory", 0),
@@ -368,6 +404,11 @@ def P_environment(w: Int) -> Int:
     if s == 0:
         return NONE
     return P_lit(s)
+
+def P_set_environment(key: Int, value: Int) -> Int:
+    if external_call["setenv", Int32](P_text(key), P_text(value), 1) != 0:
+        P_die("setenv() of this name is not lowered on this path")
+    return NONE
 
 def P_process(parent: Int) -> Int:
     if P_num(parent) == 1:

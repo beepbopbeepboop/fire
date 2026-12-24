@@ -12,9 +12,9 @@ No program of `tools/pydiff_corpus` needs any of these, which are not lowered
   `setrecursionlimit`), `typing`, `dataclasses`, `enum` (`Enum`,
   `IntEnum`, `auto`, `unique`), and those of `formal/python_modules.py` and
   `formal/python_files.py`: `collections`, `random`, `abc`, `time`, `re`,
-  `json`; of `os` the directories, `environ` and processes; files that are read
+  `json`; of `os` the directories, all of `environ` at once and processes; files that are read
   and written, and `tell` and `seek`;
-- `match`, `async`, a class inside a function or of two bases, a metaclass, a
+- `async`, a class inside a function or of two bases, a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
   `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments;
 - a generator expression with two `for`s, a deleted slice, an assignment to a

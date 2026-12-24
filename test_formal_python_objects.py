@@ -3071,6 +3071,162 @@ def low(n):
 print(low(5), low(2 ** 63 - 1), low(-1))
 '''
 
+# `match`: every kind of pattern.
+MATCH_STATEMENT = r'''
+import enum
+class Color(enum.Enum):
+    RED = 1
+    BLUE = 2
+class P:
+    __match_args__ = ("x", "y")
+    def __init__(self, x, y): self.x, self.y = x, y
+def f(v):
+    match v:
+        case 1 | 2: return "small"
+        case -3 | 2.5: return "neg"
+        case "a" "b": return "ab"
+        case None: return "none"
+        case True: return "true"
+        case []: return "empty"
+        case [x]: return ("one", x)
+        case [1, y, *rest]: return ("list1", y, rest)
+        case (a, [b, c]): return ("nest", a, b, c)
+        case [*_, 9]: return "ends 9"
+        case [first, *_]: return ("first", first)
+        case {"k": 5, "z": z, **more}: return ("dict", z, more)
+        case {"k": w}: return ("k", w)
+        case {}: return "map"
+        case P(0, y=yy): return ("P0", yy)
+        case P(x=1) as p: return ("P1", p.y)
+        case P(a, b) if a > b: return ("gt", a, b)
+        case P(): return "P"
+        case int(n) if n > 100: return ("big", n)
+        case int() | float() as num: return ("num", num)
+        case str(s): return ("str", s)
+        case Color.RED: return "red"
+        case Color(): return "color"
+        case bytes(): return "bytes"
+        case _: return "other"
+for v in (1, 2, -3, 2.5, "ab", None, True, False, [], [7], [1, 2, 3, 4], (4, [5, 6]), [3, 9], [3, 4, 5], {"k": 5, "z": 1, "q": 2}, {"k": 3}, {"j": 3}, P(0, 1), P(1, 5), P(5, 3), P(5, 9), 500, 50, 1.5, "xyz", Color.RED, Color.BLUE, b"ab", {1}, range(3), 1.0):
+    print(f(v))
+'''
+
+# `match` with dataclasses, guards, nesting, loops and generators.
+MATCH_CLASSES = r'''
+from dataclasses import dataclass
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+@dataclass
+class Point:
+    x: int
+    y: int = 0
+@dataclass
+class Point3(Point):
+    z: int = 9
+@dataclass
+class Line:
+    a: Point
+    b: Point
+class Op:
+    __match_args__ = ("name",)
+    def __init__(self, name): self.name = name
+class Sub(Op): pass
+LIMITS = {"lo": 1}
+def g(v):
+    match v:
+        case Point3(x, y, z): return f"3d {x} {y} {z}"
+        case Point(0, 0): return "origin"
+        case Point(x, y) if x == y: return f"diag {x}"
+        case Point(x=xx): return f"pt {xx}"
+        case Line(Point(a, b), Point(c, d) as end): return f"line {a} {b} {c} {d} {end}"
+        case Sub("neg" | "not" as n): return "unary " + n
+        case Op(n): return "op " + n
+        case ("add", l, r) | ["plus", l, r]: return g(l) , g(r)
+        case ("neg" | "not") as op, x: return op, x
+        case {"type": "circle", "r": (int() | float()) as r}: return "circle", r
+        case {"items": [first, *others], **kw}: return first, others, kw
+        case [[a, b], *_, [c]]: return a, b, c
+        case str() as s if len(s) > 3: return "long", s
+        case "x" | "y": return "xy"
+        case 0 | 1.0: return "bit"
+        case bool(): return "bool"
+        case int(n): return "int", n
+        case tuple(): return "tuple", len(v)
+        case list(l): return l, "list"
+        case float(): return "float"
+        case None: return
+    return "none matched"
+class Node:
+    def __init__(self, kind, kids): self.kind, self.kids = kind, kids
+def depth(n):
+    match n:
+        case Node(kind="leaf"): return 1
+        case Node(kids=[]): return 0
+        case Node(kids=ks):
+            best = 0
+            for k in ks:
+                match depth(k):
+                    case 0: continue
+                    case 7: break
+                    case d if d > best: best = d
+            return best + 1
+for v in (Point(0, 0), Point(3, 3), Point(3), Point3(1, 2), Line(Point(1, 2), Point(3)), Sub("neg"), Sub("zz"), Op("p"), ("add", 1, ["plus", "x", 5]), ("not", 4), {"type": "circle", "r": 2.5}, {"type": "circle", "r": "q"}, {"items": (1, 2, 3), "k": 4}, [[1, 2], [3]], [[1, 2], 5, [3]], "abcd", "x", "q", 0, 1, True, 12, (), (1,), [1, 2, 3, 4], 2.0, None, {}, {1, 2}, b"zz"):
+    print(g(v))
+print(depth(Node("a", [Node("leaf", []), Node("b", [Node("leaf", [])]), Node("c", [])])))
+total = 0
+for cmd in "go north", "go", "take key lamp", "quit now", "":
+    match cmd.split():
+        case ["go", ("north" | "south") as where]: print("going", where); total += 1
+        case ["go"]: print("where?")
+        case ["take", *things]:
+            for t in things: print("took", t)
+        case [word, *_] if word != "": print("no", word)
+        case _: print("empty")
+print(total, where, things)
+x = 5
+match x:
+    case y: print("got", y)
+match (1, 2):
+    case (1, z) if z > 5: print("no")
+    case (1, z): print("yes", z)
+print(z)
+try:
+    match Point(1, 2):
+        case Point(q, w) if q / 0: pass
+except ZeroDivisionError as e: print(e, q, w)
+def gen(v):
+    match v:
+        case [a, *r]:
+            yield a
+            yield from gen(r)
+        case int(): yield v
+print(list(gen([1, 2, 3])), [t for t in gen(4)])
+def early(v):
+    global seen
+    match v:
+        case [seen, _]: return True
+    return False
+print(early([7, 8]), seen, early(3))
+match = 3
+print(match)
+'''
+
+# `os.environ`, and a sequence repeated too often.
+ENVIRONMENT = r'''
+import os
+from os import environ
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+print(os.environ.get("NO_SUCH_THING"), os.environ.get("NO_SUCH_THING", 5), "HOME" in os.environ, "NO_SUCH_THING" in environ, os.environ["HOME"] == os.getenv("HOME"))
+try: os.environ["NO_SUCH_THING"]
+except KeyError as e: print("KeyError", e)
+os.environ["A_NEW_ONE"] = "é1"
+print(os.environ["A_NEW_ONE"], os.getenv("A_NEW_ONE"), environ.setdefault("A_NEW_ONE", "2"))
+for f in (lambda: "a" * 10 ** 30, lambda: [1] * 10 ** 30, lambda: 10 ** 30 * (1,), lambda: b"a" * -10 ** 30):
+    try: print(len(f()))
+    except OverflowError as e: print(e)
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3084,7 +3240,10 @@ MIXED += [("identity", IDENTITY),
           ("big_integers", BIG_INTEGERS),
           ("big_ranges_and_bytes", BIG_RANGES_AND_BYTES),
           ("big_mathematics", BIG_MATHEMATICS),
-          ("big_words", BIG_WORDS)]
+          ("big_words", BIG_WORDS),
+          ("match_statement", MATCH_STATEMENT),
+          ("match_classes", MATCH_CLASSES),
+          ("environment", ENVIRONMENT)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),

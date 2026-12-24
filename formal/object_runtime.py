@@ -779,8 +779,13 @@ def P_truth(v: Int) -> Bool:
 def P_not(v: Int) -> Int:
     return P_bool(not P_truth(v))
 
+def P_times(w: Int) -> Int:
+    if P_is_big(w):
+        P_error("OverflowError", "cannot fit 'int' into an index-sized integer")
+    return P_num(w)
+
 def P_repeat(v: Int, times: Int) -> Int:
-    n: Int = P_index_of(times)
+    n: Int = P_times(times)
     k: Int = P_kind(v)
     if k == 23:
         return P_bytes_repeat(v, n)
@@ -947,7 +952,7 @@ def P_mul_to(a: Int, b: Int) -> Int:
     if P_kind(a) != 5 or not P_is_whole(P_kind(b)):
         return P_mul(a, b)
     n: Int = P_get(a, 1)
-    i: Int = P_index_of(b)
+    i: Int = P_times(b)
     if i <= 0:
         P_set(a, 1, 0)
     while i > 1:
