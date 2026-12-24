@@ -2360,12 +2360,16 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
-            'mojo/middle/funcs_shared.py'] + sorted(
+            # the import-cycle members: this job's red at 45b9e40837 was a
+            # cycle edge added in cross_module.py, which the extra list did
+            # not cover, so a recorded PASS could replay across the regression
+            'mojo/middle/funcs_shared.py', 'mojo/middle/cross_module.py',
+            'mojo/middle/calls_shared.py', 'mojo/middle/infra_infer.py',
+            'mojo/middle/spread_shared.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)',
-     disabled='bugs/gate-tsolve.md')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
