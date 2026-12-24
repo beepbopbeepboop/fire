@@ -28,6 +28,13 @@ silently (free function) nor report a missing parameter (constructor).
 
 The controls pin that a keyword call that DOES bind still binds (all-keyword,
 mixed, a defaulted parameter, and a `**kwargs` constructor).
+
+The M family is the METHOD keyword shapes, against `A.m(self, a, b)`: a
+keyword duplicating a positional slot (M1) must raise "got multiple values"
+rather than drop the keyword and bind; an unexpected keyword (M2) and a
+missing required parameter (M3) must raise CPython's text. The two
+`method_kw_*_control` programs pin that the keyword calls that do bind keep
+binding.
 """
 import os
 import subprocess
@@ -89,6 +96,13 @@ PROGRAMS = {
     'K11_ctor_kw_duplicate_slot': _kw_program('K(1, 2, b=3)'),
     'K12_ctor_kw_unexpected': _kw_program('K(1, 2, z=3)'),
     'K16_free_kw_duplicate_control': _program('f(1, 2, b=3)'),
+    # Method keyword shapes (M1/M2/M3 from the bug)
+    'M1_method_kw_duplicate_slot': _program('A().m(1, 2, b=3)'),
+    'M2_method_kw_unexpected': _program('A().m(1, z=2)'),
+    'M3_method_kw_missing_required': _program('A().m(a=1)'),
+    # Controls: keyword calls that DO bind must keep binding.
+    'method_kw_mixed_control': _program('A().m(1, b=2)'),
+    'method_kw_all_control': _program('A().m(a=1, b=2)'),
     # Controls: keyword calls that DO bind must keep binding, with the
     # keyword's value flowing into the field.
     'ctor_kw_exact_control': (_KW_CLASSES + 'def main():\n'
@@ -124,6 +138,9 @@ UNCAUGHT_SHAPES = {
     'ctor_kw_duplicate_slot': _KW_CLASSES + 'def main():\n    K(1, 2, b=3)\nmain()\n',
     'ctor_kw_unexpected': _KW_CLASSES + 'def main():\n    K(1, 2, z=3)\nmain()\n',
     'free_kw_duplicate_control': _CLASSES + 'def main():\n    f(1, 2, b=3)\nmain()\n',
+    # Method keyword uncaught shapes
+    'method_kw_unexpected': _CLASSES + 'def main():\n    A().m(1, z=2)\nmain()\n',
+    'method_kw_missing_required': _CLASSES + 'def main():\n    A().m(a=1)\nmain()\n',
 }
 
 
