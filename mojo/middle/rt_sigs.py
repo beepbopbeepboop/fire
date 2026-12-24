@@ -523,6 +523,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_float_arith_select': ['int64_t', 'int64_t', 'int64_t', 'int64_t', 'double'],
     'mojo_float_cmp_select': ['int', 'int64_t', 'int64_t', 'int', 'int'],
     'mojo_float_from_bits': ['float', 'int64_t'],
+    'mojo_float_of_word': ['double', 'int64_t'],
     'mojo_float_to_bits': ['int64_t', 'float'],
     'mojo_float_w': ['int64_t', 'int64_t'],
     'mojo_floordiv_word': ['int64_t', 'int64_t', 'int64_t'],
