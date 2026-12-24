@@ -2409,6 +2409,78 @@ def _weak_unavailable_stub_name(part: str):
     return message
 
 
+_PART_SEP: str = '\x00'
+
+
+def _strip_c_comments_by_part(parts: list[str]) -> list[str]:
+    """`parts` with every `/* ... */` comment body blanked, one entry per part.
+
+    The reference scan below asks whether a stub name occurs as an identifier in
+    the module's text. The codegen's own `/* ... */` comments are prose that
+    names things (`List[T].extend`), and a comment is not a reference: a stub
+    kept because of one costs bytes for nothing. A comment can span parts (the
+    parts are fragments of the emitted text, and a comment's `/*` and `*/` may
+    fall in different ones), so the stripping runs over the parts joined by a
+    separator no C source contains. Blanking a comment keeps the separators it
+    held, so the split returns exactly one entry per part. A `/*` inside a
+    `"..."` or `'...'` literal is not a comment opener and is left alone. An
+    unterminated comment keeps the rest of the text, which errs toward keeping
+    a stub.
+    """
+    joined: str = _strip_c_comments(_PART_SEP.join(parts))
+    return joined.split(_PART_SEP)
+
+
+def _strip_c_comments(text: str) -> str:
+    """The joined-text worker of `_strip_c_comments_by_part`: `text` with every
+    `/* ... */` comment body blanked. A comment body keeps its separators."""
+    if text.find('/*') < 0:
+        return text
+    out: list[str] = []
+    n: int = len(text)
+    i: int = 0
+    # Each candidate position is recomputed only when the scan has passed it,
+    # so a far-away quote or comment is not searched again per token.
+    nq: int = text.find('"')
+    ns: int = text.find("'")
+    nc: int = text.find('/*')
+    while True:
+        if nq >= 0 and nq < i:
+            nq = text.find('"', i)
+        if ns >= 0 and ns < i:
+            ns = text.find("'", i)
+        if nc >= 0 and nc < i:
+            nc = text.find('/*', i)
+        nxt: int = -1
+        for cand in (nq, ns, nc):
+            if cand >= 0 and (nxt < 0 or cand < nxt):
+                nxt = cand
+        if nxt < 0:
+            out.append(text[i:])
+            break
+        if nxt == nc:
+            end: int = text.find('*/', nc + 2)
+            if end < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i:nc])
+            out.append(' ')
+            out.append(_PART_SEP * text[nc:end + 2].count(_PART_SEP))
+            i = end + 2
+        else:
+            quote: str = text[nxt]
+            j: int = nxt + 1
+            while j < n and text[j] != quote:
+                if text[j] == '\\':
+                    j = j + 1
+                j = j + 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        if i >= n:
+            break
+    return ''.join(out)
+
+
 def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     """`parts` without the stub DEFINITIONS nothing in the module names.
 
@@ -2438,12 +2510,14 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     # frame survives as such in the compiled compiler, and the list this returns feeds
     # `_dedup_variadic_externs`, where one NULL part is a KeyError). "Some OTHER text names
     # it" is `count - (1 if this text names it)`.
+    # Every reference scan reads the parts with their comments blanked
+    # (`_strip_c_comments_by_part`): a name in prose is not a use of the stub.
+    _stripped: list[str] = _strip_c_comments_by_part(parts)
     ref_seen: dict[str, bool] = {}
     ref_count: dict[str, int] = {}
     for name in UNIMPL_STUB_NAMES:
         ref_count[name] = 0
-    for part in parts:
-        text: str = part
+    for text in _stripped:
         for name in UNIMPL_STUB_NAMES:
             if _names_identifier(text, name):
                 _rk: str = name + '\x1f' + text
@@ -2454,19 +2528,20 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     # so a stub's own message (`"NAME: unavailable ..."`) and a sibling stub's
     # text never keep it. One identifier search per stub over that text.
     _ref_parts: list[str] = []
-    for part in parts:
+    for ix, part in enumerate(parts):
         if _weak_unavailable_stub_name(part) is None:
-            _ref_parts.append(part)
+            _ref_parts.append(_stripped[ix])
     _ref_text: str = '\n'.join(_ref_parts)
     keep: list[str] = []
-    for part in parts:
+    for ix, part in enumerate(parts):
         text: str = part
+        stripped: str = _stripped[ix]
         dropped = False
         if text.startswith('static ') and text.endswith('}'):
             for name in UNIMPL_STUB_NAMES:
                 if (' ' + name + ' (') in text:
                     _others: int = ref_count[name]
-                    if (name + '\x1f' + text) in ref_seen:
+                    if (name + '\x1f' + stripped) in ref_seen:
                         _others = _others - 1
                     if _others <= 0:
                         dropped = True
