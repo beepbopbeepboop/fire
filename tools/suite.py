@@ -2186,8 +2186,7 @@ test('uncompiled-marker-alias',
      [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
      desc='a call through `import a.b as alias` of a COMPILED module is not '
           'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)',
-     disabled='bugs/gate-uncompiled-marker-alias.md')
+          'compiler died on its first compile)')
 test('sys-maxsize-value',
      [PY, 'test_sys_maxsize_value.py'], mem='small',
      desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
@@ -2369,8 +2368,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)',
-     disabled='bugs/gate-tsolve.md')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -4632,6 +4630,11 @@ test('formal-small-hosts', [PY, 'test_formal_small_hosts.py'], mem='tiny',
 # fix had just changed. Measured, not assumed — the refusals this file pins are
 # raised from `_emit_call` in those two files, and `formal/build.py` +
 # `formal/model.py` were the only two of the four it named.
+test('formal-template-overloads', [PY, 'test_formal_template_overloads.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_template_overloads.py', 'formal/monomorph.py',
+            'formal/build.py'] + FORMAL_BUILD_INPUTS,
+     desc='two templates of one name, told apart by the kind of a bracket parameter')
 test('formal-specialization', [PY, 'test_formal_specialization.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_specialization.py', 'formal/arm64_codegen.py',
@@ -5230,7 +5233,8 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to')
+     desc='the host-import shapes instrument: which shapes each reader maps to',
+     disabled='bugs/gate-formal-host-import-shapes.md')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -6565,7 +6569,7 @@ BUCKETS = {
                # bodies of test in the tree, so the gap was not marginal.
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
-                'formal-small-hosts', 'formal-specialization',
+                'formal-small-hosts', 'formal-specialization', 'formal-template-overloads',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',

@@ -1605,14 +1605,24 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
     The boxed-parameter sets come from the ORIGINAL `FunctionDef` the api
     carries (`api['func_node']`, recorded by `coro.register`): the lowered
     body's `_param_box_names` row describes `__mgco_<g>_body` and its single
-    frame handle, not the source parameters.
+    frame handle, not the source parameters. The call-site bool/None LITERAL
+    evidence for the generator's SOURCE name joins them below.
 
     Positional, after the caller's padding, so slot `i` is the callee
     parameter `pnames[i]`; `_box_param_call_args` owns the keyword/spread
     alignment and the omitted-default arm. `arg_nodes` is the call site's own
     `node.args`, which the boxing needs to tell a literal `None`/`False` from
     a value that merely lowered to the same word."""
-    arg_pairs = ginf._box_float_call_args(gen, fname_raw, arg_pairs)
+    # `pnames` is passed to the float boxer for the same reason it is passed
+    # to `_box_param_call_args` below: the generator's SOURCE name has no
+    # `_func_param_names` row (that table is keyed by the name as it was when
+    # the gen_module pass ran -- `__mgco_<g>_body`, whose only parameter is
+    # the frame handle), so the boxer's own lookup would answer no names and
+    # box nothing. The api's `param_names` are the source names in C-slot
+    # order -- position `i` is parameter `pnames[i]`, the alignment the boxer
+    # documents (measured: the row registered under 'g' but the pair passed
+    # through unboxed, `_t2 = (int64_t)1.5`, because `_pnames` was empty).
+    arg_pairs = ginf._box_float_call_args(gen, fname_raw, arg_pairs, pnames)
     _fn = api.get('func_node')
     if _fn is None:
         return ginf._box_param_call_args(gen, fname_raw, arg_pairs,
@@ -1624,6 +1634,32 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
         _bnames = ginf.param_boxed_names(gen, _fn, fname_raw)
     except Exception:
         _bnames = set()
+    # Call-site bool/None LITERAL evidence for this generator's SOURCE name
+    # (`g(True)`): `param_default_none_names` deliberately skips the
+    # call-site source for coroutine functions (its docstring: a generator's
+    # slots are owned by the coro tables), but the CONSTRUCTION site still
+    # has to hand the body a tagged word — the body's reads dispatch on the
+    # box at run time (`mojo_cstr_or_int_str`, `mojo_add_words`), exactly as
+    # an ordinary function's do. Without this, `g(True)` reached the body as
+    # the bare 1 and printed `1` where CPython prints `True`. The row is
+    # recorded by `infra_infer.callsite_tagged_literal_params`, which
+    # `_gmh_record_param_box_names` feeds this module's generator defs via
+    # `extra_defs` (keyed by the SOURCE name -- the same key as here). An
+    # ANNOTATED parameter keeps its own type (the ordinary twin's
+    # `param_default_none_names` skips annotated parameters before the
+    # call-site source too), so only unannotated slots join.
+    _cst_tbl = getattr(gen, '_callsite_tagged_params', None) or {}
+    _frk = _as_str(fname_raw)
+    if _frk in _cst_tbl:
+        _cst_row = _cst_tbl[_frk]
+        _cpl = getattr(_fn, 'params', None) or []
+        for _cpi in range(len(_cpl)):
+            _cp = _cpl[_cpi]
+            _cpn = _as_str(_cp[0] if isinstance(_cp, (tuple, list)) else _cp)
+            if _cpn in _cst_row and _ann_absent(
+                    _cp[1] if isinstance(_cp, (tuple, list)) and len(_cp) > 1
+                    else None):
+                _bnames.add(_cpn)
     try:
         _bdefs = ginf.param_tagged_defaults(
             _fn, ginf.param_default_none_names(gen, _fn, fname_raw))
@@ -17006,7 +17042,9 @@ def _vararg_elem_kind(ctype: str) -> str:
     """
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         return 'p'
-    if gimple_ctypes.TypeLattice.is_double(ctype):
+    if gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype):
+        # A float32 element is stored widened to double (see the appender),
+        # so its slot holds a double's bit pattern and reads back as one.
         return 'd'
     if gimple_ctypes.TypeLattice.is_bytes(ctype):
         return 's'
@@ -17019,7 +17057,8 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
                            node=None) -> str:
     """Append ONE packed `*args` element to the packed `MojoList *` `lst`
     through the accessor its own C type needs — `mojo_list_append_str` for a
-    `char *`, `mojo_list_append_double` for a double, `mojo_list_append_int`
+    `char *`, `mojo_list_append_double` for a double (a float32 widened to
+    double first), `mojo_list_append_int`
     otherwise (a pointer's raw bits for every other pointer ctype, the
     all-int64 storage every packed list used to have). The stored bits are
     identical to the old single-accessor spelling either way; the accessor is
@@ -17060,6 +17099,13 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
         gen._rt_void('mojo_list_append_str', [lst, f"{cvalue}"])
     elif gimple_ctypes.TypeLattice.is_double(ctype):
         gen._rt_void('mojo_list_append_double', [lst, f"{cvalue}"])
+    elif gimple_ctypes.TypeLattice.is_c_float(ctype):
+        # A float32 element widens to double EXACTLY and is stored under the
+        # double's bit pattern (`d` slot); the consumer's double->float
+        # coercion narrows it back. Packed as an int64 word it truncated
+        # (a float32 `*args` element printed 1 for 1.5 outside the ctor pack).
+        _dv = gen._coerce_to_type(ctype, 'double', cvalue)
+        gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
     else:
         cvalue = gen._coerce_to_type(ctype, 'int64_t', cvalue)
         gen._rt_void('mojo_list_append_int', [lst, f"{cvalue}"])
@@ -21339,22 +21385,9 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     # trailing-'...' arm keeps around the same appender.
     _kind_bytes: list = []
     for _vi in range(len(lowered)):
-        atype = _as_str(lowered[_vi][0])
-        aval = _as_str(lowered[_vi][1])
-        if gimple_ctypes.TypeLattice.is_c_float(atype):
-            # A float32 element widens to double EXACTLY before the appender
-            # stores it under the double's bit pattern (`d` slot,
-            # `mojo_list_append_double`/`mojo_list_get_double`); the
-            # consumer's double->float coercion narrows it back. Packed as an
-            # int64 word it truncates (1.5 -> 1, measured:
-            # LinkedList[Float64](1.5) hashed as the lane 1). The widening
-            # stays local: the shared appender has no float arm of its own
-            # yet (bugs/CODEGEN_varargs_float32_truncated_outside_ctor_pack),
-            # so it only ever sees the already-widened double here.
-            aval = gen._coerce_to_type(atype, 'double', aval)
-            atype = 'double'
         _kind_bytes.append(_append_vararg_element(
-            gen, lst, atype, aval, pack_args[_vi]))
+            gen, lst, _as_str(lowered[_vi][0]), _as_str(lowered[_vi][1]),
+            pack_args[_vi]))
     _pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
     _mark_varargs_pack(gen, lst)
     # The list just built IS the callee's complete `*args` tuple. A caller that

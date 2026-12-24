@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-method-call-keyword-bind land?
+# Land: should finished branch bug-land-fix-rescue-formal-x86-endtoend-3 land?
 
-**Branch:** `work/bug-mid-codegen-method-call-keyword-bind` (task `bug-mid-codegen-method-call-keyword-bind`; its tip is also saved as `refs/archive/work/bug-mid-codegen-method-call-keyword-bind`, so dropping it loses nothing).
-**Age:** last commit 2026-12-23, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 305 behind it; task started 2026-12-23 18:27:13
-**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-mid-codegen-method-call-keyword-bind-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:CODEGEN_method_call_keyword_binding_unjudged
+**Branch:** `work/bug-land-fix-rescue-formal-x86-endtoend-3` (task `bug-land-fix-rescue-formal-x86-endtoend-3`; its tip is also saved as `refs/archive/work/bug-land-fix-rescue-formal-x86-endtoend-3`, so dropping it loses nothing).
+**Age:** last commit 2026-12-23, first unlanded commit 2026-12-23; 2 commit(s) ahead of master, 13 behind it; task started 2026-12-23 19:03:11
+**Original work:** Fix the bug in LAND-fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-5 (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the do
+**Original claims:** bug:LAND-fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-5
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-23 18:41:58: conflicts with master (last commit 2026-12-23, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 305 behind it; task started 2026-12-23 18:27:13)
-  Branch: work/bug-mid-codegen-method-call-keyword-bind
-  Conflicting files: mojo/backend_gimple/emit_methods.py
+- 2026-12-23 19:54:02: conflicts with master (last commit 2026-12-23, first unlanded commit 2026-12-23; 2 commit(s) ahead of master, 13 behind it; task started 2026-12-23 19:03:11)
+  Branch: work/bug-land-fix-rescue-formal-x86-endtoend-3
+  Conflicting files: see `git merge master`

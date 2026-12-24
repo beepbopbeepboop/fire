@@ -17443,6 +17443,7 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
         # this function binds it, which is exactly what lets a callee through.
         func_names = set(_callee_defs(functions))
         placed |= func_names
+        _refuse_value_bracket_on_type_template(fn, functions)
         # A FUNCTION read as a value in ARGUMENT position, where the callee's
         # DECLARATION is in hand and says the word cannot be a function.
         #
@@ -18969,6 +18970,36 @@ def _external_call_type_nodes(index) -> list:
     if len(items) < 2:
         return []
     return list(M.iter_nodes(items[1]))
+
+
+def _refuse_value_bracket_on_type_template(caller, functions: list) -> None:
+    """Refuse `pick[7](…)` where the body it binds declares a TYPE there.
+
+    A value specialization of a function is not instantiated: the call keeps its
+    brackets and binds by name to the image's LAST definition of that name. With
+    `pick[n: Int]` declared before `pick[T: AnyType]` it ran the second body."""
+    from formal.monomorph import _TYPE_PARAM_BOUNDS
+    values = (F.IntLiteral, F.BoolLiteral, F.StringLiteral)
+    for node in M.iter_nodes(getattr(caller, "body", None)):
+        if not (isinstance(node, F.CallExpr)
+                and isinstance(node.func, F.SubscriptExpr)
+                and isinstance(node.func.obj, F.IdentExpr)):
+            continue
+        defs = [f for f in functions if f.name == node.func.obj.name]
+        if len(defs) < 2:
+            continue
+        index = node.func.index
+        items = getattr(index, "elements", None) or [index]
+        annotations = getattr(defs[-1], "comptime_param_annotations", None) or {}
+        for param, item in zip(getattr(defs[-1], "comptime_params", None) or [], items):
+            if (isinstance(item, values)
+                    and str(annotations.get(param, "")) in _TYPE_PARAM_BOUNDS):
+                raise CodegenError(
+                    f"{caller.name}: `{defs[-1].name}` is an overloaded template "
+                    f"and this call passes a value in brackets, while the body "
+                    f"it binds by name declares a type there "
+                    f"(`{param}: {annotations.get(param)}`). Declare the "
+                    f"value-parameter overload last, or give the two names")
 
 
 def _callee_defs(functions: list) -> dict:

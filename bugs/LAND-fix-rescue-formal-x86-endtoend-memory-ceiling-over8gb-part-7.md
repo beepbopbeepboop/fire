@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-gate-uncompiled-marker-alias land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-7 land?
 
-**Branch:** `work/fix-proof-fix-gate-uncompiled-marker-alias` (task `fix-proof-fix-gate-uncompiled-marker-alias`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-uncompiled-marker-alias`, so dropping it loses nothing).
-**Age:** last commit 2026-12-23, first unlanded commit 2026-12-23; 2 commit(s) ahead of master, 19 behind it; task started 2026-12-23 15:33:55
-**Original work:** Branch work/fix-gate-uncompiled-marker-alias (a finished worker branch; original task: The full gate (45b9e408) is red on master in job `uncompiled-marker-alias`. Last working commit: cf0f6f0db3. Firs
-**Original claims:** gate:uncompiled-marker-alias
+**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-7` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-7`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-7`, so dropping it loses nothing).
+**Age:** last commit 2026-12-23, first unlanded commit 2026-12-23; 3 commit(s) ahead of master, 12 behind it; task started 2026-12-23 21:50:30
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-5 carries 3 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/
+**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-23 16:38:52: conflicts with master (last commit 2026-12-23, first unlanded commit 2026-12-23; 2 commit(s) ahead of master, 19 behind it; task started 2026-12-23 15:33:55)
-  Branch: work/fix-proof-fix-gate-uncompiled-marker-alias
-  Conflicting files: mojo/middle/calls_shared.py, mojo/middle/cross_module.py
+- 2026-12-23 22:41:57: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-23, first unlanded commit 2026-12-23; 3 commit(s) ahead of master, 12 behind it; task started 2026-12-23 21:50:30)
+  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-7
