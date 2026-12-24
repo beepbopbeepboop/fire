@@ -1967,8 +1967,7 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
      extra=['test_runner.py', 'exec_budget.py', 'tools/procrun.py',
             'myinterpreter.py', 'fire.py',
             'fire_main.py', *RUNTIME_INPUTS],
-     desc='compile-and-execute runner over a hand-written corpus',
-     disabled='bugs/gate-runner.md')
+     desc='compile-and-execute runner over a hand-written corpus')
 # `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
 # 1800 (2026-12-09, the 8676ef1bd6 gate red): its 102 s healthy pass, and the
 # 726 s it took on that loaded gate, are both far inside the default, while
@@ -5547,8 +5546,7 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
-     desc='dylib generic instances (estate backlog, 2026-11-17)',
-     disabled='bugs/gate-dylib-generic-instances.md')
+     desc='dylib generic instances (estate backlog, 2026-11-17)')
 test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
      mem='tiny',
      desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')

@@ -2,55 +2,6 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
-**Status 2026-12-24 (partial code change, this lane):** `_local_value_type`
-in `mojo/middle/resolve_shared.py` now seeds the container kind for a local
-bound from a field read (`payload = self._payload`) from the field's own C
-type in `gen.struct_field_types` (instead of the declared `int64_t`
-fallback), so a `payload` local bound from a `MojoBytes *` field is typed
-`MojoBytes *` in the module-pass scratch. This is the bpayload
-declaration-agreement fix: the declaration-feeding pass and the emit-time
-container kind now agree for field-sourced locals. Verified:
-`compile_stdlib.py` 610/0 (0 unexpected), `build_stdlib_dylib.py` rc0 (254
-modules, 0 skipped). The email module is not in this checkout's stdlib,
-so the bpayload refusal itself cannot be re-measured here; the U count
-did not increase. Remaining bpayload work: field-read locals whose struct
-scope is not active at `_infer_local_var_types` time (free functions reading
-a field of a parameter).
-
-tokenlist locus (untouched code): `_find_mime_parameters`'s `tokenlist`
-param is a polymorphic struct (`ContentDisposition *` / `ContentType *`).
-The refusal is `polymorphic struct parameter ... used as method receiver:
-types ... have no single C signature`. Next step: box the param (treat as
-int64_t word) so it can hold either struct, then dispatch method calls
-through `_mojo_dispatch_*`. Requires `_param_container_types`-style routing
-to reach ordinary (non-coro) bodies; today it's only populated from coroutine
-bodies (`_mojo_coro_param_container_kinds`). Concrete change: in
-`_infer_method_locals`/`_infer_local_var_types`, when a param's type is a
-polymorphic struct (multiple candidate structs), record it in
-`_param_container_types` under a sentinel kind ('polymorphic') so the
-emitter boxes it instead of picking one C signature. Blast radius: re-run
-compile_stdlib.py (U count must not increase).
-
-**Status 2026-12-24 (investigation, this lane):** the `_lmc_file_handle`
-`write_string` fix landed in the linked_list round (commit 1fa1a3e6a)
-benefits stdlib writers too. For the bpayload locus: the refusal is
-`cannot coerce MojoList * to MojoBytes *` at `email/message.py:323`
-(`bpayload = payload`). The declaration-feeding pass types `payload` from
-the declared `int64_t` field (→ MojoBytes* container kind at emit time)
-while the module-pass scratch types `bpayload` MojoList* from container
-usage; the two disagree. Next concrete step: in
-`mojo/middle/resolve_shared.py::_infer_local_var_types_core`, seed the
-container kind for a local bound from a field read (`payload = self._payload`)
-from the field's emit-time container kind (already in
-`gen.struct_field_types`/`_container_param_types`) rather than from the
-declared `int64_t` fallback. Requires identifying the field-read
-assignment site in `_infer_local_var_types_core` (the `MemberExpr` RHS
-arm) and consulting `gen._param_container_types`/`gen.struct_field_types`
-there. Blast radius: re-run `compile_stdlib.py` to check the U count.
-The email module is not in this checkout's stdlib, so verification is
-via the `test_codegen_mixed_kind_local.py` pin family and the
-`compile_stdlib.py` U count (which must not increase).
-
 **Status 2026-12-15 (a20n503 fix, this lane's ONE locus: the
 `_mojo_dup` dylib-load wall FIXED; umbrella remainders
 bpayload/tokenlist/mock/headerregistry/yield-delegate untouched —

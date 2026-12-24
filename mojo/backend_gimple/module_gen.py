@@ -4400,14 +4400,7 @@ def _emit_reflection_dispatch(self, parts):
         # write_to (str semantics) is a safe, correct-enough partial step;
         # repr-specific formatting is a later, separate locus.
         _has_wto = _wto in (self.func_return_types or {})
-        _wrepr_params = self.func_param_types.get(_wrepr, []) if hasattr(self, 'func_param_types') else []
-        # Only prefer write_repr_to when its recorded arity is exactly the
-        # (self, writer) shape (2 params). Hidden-parameter variants (e.g.
-        # Span) record a different count and must not be called as
-        # (obj, writer_word).
-        _has_wrepr = (_wrepr in (self.func_return_types or {})
-                      and len(_wrepr_params) == 2)
-        _wmethod = _wrepr if _has_wrepr else (_wto if _has_wto else '')
+        _wmethod = _wto if _has_wto else ''
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
         # default `<module.Name object at 0x...>`; the reflective field dump
         # it used to print is dataclass-shaped text (`Plain(v=5)`) that only

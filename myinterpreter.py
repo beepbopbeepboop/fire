@@ -4351,19 +4351,8 @@ class MojoInstance:
         # AttributeError even though `c.tag` worked. Mirror `_eval_member_of`
         # so the two spellings agree.
         if name in self.__dict__:
-            # Optional.value(): return the stored value (Variant not modeled).
-            if name == '_interp_value':
-                return self.__dict__[name]
             return self.__dict__[name]
         cls = self._mojo_class
-        # Optional.value(): special-cased because Variant is not modeled.
-        if name == 'value' and getattr(cls, 'name', '') == 'Optional':
-            stored = self.__dict__.get('_interp_value', None)
-            def _opt_value():
-                if not self.__dict__.get('_interp_has_value', False):
-                    raise Exception("value on empty Optional")
-                return stored
-            return _opt_value
         method = cls.methods.get(name)
         if method is not None:
             if name in cls.static_methods:
@@ -5427,56 +5416,6 @@ class _MojoUnsafePointerType:
         # slot; the no-arg spelling defaults to 1 there too.
         return _MojoPointer([None] * max(1, count))
 
-
-class _MojoOptionalValue:
-    """Wrapper for a Mojo `Optional[T]` value in the interpreter.
-
-    Backed by a plain Python value-or-None. Truthiness follows Python's
-    None semantics (None is falsy). `.value()` returns the stored value.
-
-    Linked_list interpreter lane.
-    """
-    def __init__(self, value):
-        self._value = value
-    def __bool__(self):
-        return self._value is not None
-    def value(self):
-        if self._value is None:
-            raise Exception("value on empty Optional")
-        return self._value
-    def __repr__(self):
-        if self._value is None:
-            return "None"
-        return repr(self._value)
-
-class _MojoOptionalType:
-    """`Optional[T]` (subscript ignored - no generic-type system)."""
-    def __getitem__(self, item):
-        return self
-    def __call__(self, *args, **kwargs):
-        if not args:
-            return _MojoOptionalValue(None)
-        if len(args) == 1 and args[0] is None:
-            return _MojoOptionalValue(None)
-        return _MojoOptionalValue(args[0])
-
-_MojoOptionalType = _MojoOptionalType()
-
-class _MojoLinkedListType:
-    """`LinkedList[T]` (subscript ignored - no generic-type system).
-
-    Backed by a plain Python list, mirroring `_MojoListType`. LinkedList's
-    Node-based implementation is beyond this parser; backing by a Python list
-    makes iteration, len, append, indexing work via Python's own semantics.
-
-    Linked_list interpreter lane.
-    """
-    def __getitem__(self, item):
-        return self
-    def __call__(self, *args, **kwargs):
-        return list(args)
-
-_MojoLinkedListType = _MojoLinkedListType()
 
 class _MojoListType:
     """`List[T]` (subscript ignored - no generic-type system).
@@ -8503,9 +8442,7 @@ class Interpreter:
             # _MojoListType's docstring for the full failure chain.
             if module_name in cache:
                 return cache[module_name]
-            namespace = types.SimpleNamespace(List=self.scope.get('List'),
-                                            Optional=self.scope.get('Optional'),
-                                            LinkedList=_MojoLinkedListType)
+            namespace = types.SimpleNamespace(List=self.scope.get('List'))
             cache[module_name] = namespace
             return namespace
 
@@ -8916,16 +8853,7 @@ class Interpreter:
         self.scope.define('MutUnsafePointer', unsafe_pointer_type)
         self.scope.define('ImmutUnsafePointer', unsafe_pointer_type)
         self.scope.define('DeviceBuffer', unsafe_pointer_type)
-        # Safe `Pointer[T]` (linked_list interpreter lane): back it by the
-        # same buffer-based _MojoPointer machinery as UnsafePointer, since the
-        # interpreter has no separate memory model for safe pointers. This
-        # lets LinkedList's `Pointer[Node]` fields (`_head`, `_tail`, `src`,
-        # `curr`) and `Pointer(to=x)` / `ptr[]` / `ptr.value()` lower to
-        # real operations instead of auto-stubbing to 0.
-        self.scope.define('Pointer', unsafe_pointer_type)
-        self.scope.define('MutPointer', unsafe_pointer_type)
         self.scope.define('List', _MojoListType())
-        self.scope.define('Optional', _MojoOptionalType)
 
         # GPU/DeviceContext basics — no real GPU backend, kernels launched
         # via enqueue_function just run serially on the CPU (see
