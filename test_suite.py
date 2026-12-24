@@ -1731,12 +1731,13 @@ def test_a_make_recipe_never_asks_for_more_than_its_job_reserved():
                                f'({admitted} GB)')
     check('recipe class: no recipe asks for more than its job reserved',
           not too_big, '; '.join(too_big))
-    # Hand-run targets (`fire.ci`, `build/system.o`) reach no job and so cannot
+    # Hand-run targets (`fire.ci`, `build/system.o`, `make ratchet-files`, which
+    # needs a self-built binary by hand) reach no job and so cannot
     # deadlock against a parent. Said explicitly, because "no job reached it" is
     # also what a mapping bug looks like.
     orphans = sorted({l for l, _c in recipes} - set(reachers))
     check('recipe class: the hand-run targets are the orphans, and only those',
-          set(orphans) <= {'fire.ci', 'build/system.o', 'stage1/fire.ci'},
+          set(orphans) <= {'fire.ci', 'build/system.o', 'stage1/fire.ci', 'ratchet-files'},
           f'no registered job runs: {orphans}')
 
 
