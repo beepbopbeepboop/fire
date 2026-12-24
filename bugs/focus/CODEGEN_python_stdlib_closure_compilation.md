@@ -2,6 +2,26 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-24 (investigation, this lane):** the `_lmc_file_handle`
+`write_string` fix landed in the linked_list round (commit 1fa1a3e6a)
+benefits stdlib writers too. For the bpayload locus: the refusal is
+`cannot coerce MojoList * to MojoBytes *` at `email/message.py:323`
+(`bpayload = payload`). The declaration-feeding pass types `payload` from
+the declared `int64_t` field (→ MojoBytes* container kind at emit time)
+while the module-pass scratch types `bpayload` MojoList* from container
+usage; the two disagree. Next concrete step: in
+`mojo/middle/resolve_shared.py::_infer_local_var_types_core`, seed the
+container kind for a local bound from a field read (`payload = self._payload`)
+from the field's emit-time container kind (already in
+`gen.struct_field_types`/`_container_param_types`) rather than from the
+declared `int64_t` fallback. Requires identifying the field-read
+assignment site in `_infer_local_var_types_core` (the `MemberExpr` RHS
+arm) and consulting `gen._param_container_types`/`gen.struct_field_types`
+there. Blast radius: re-run `compile_stdlib.py` to check the U count.
+The email module is not in this checkout's stdlib, so verification is
+via the `test_codegen_mixed_kind_local.py` pin family and the
+`compile_stdlib.py` U count (which must not increase).
+
 **Status 2026-12-15 (a20n503 fix, this lane's ONE locus: the
 `_mojo_dup` dylib-load wall FIXED; umbrella remainders
 bpayload/tokenlist/mock/headerregistry/yield-delegate untouched —
