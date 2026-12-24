@@ -21,7 +21,7 @@ POST_INIT = "__post_init__"
 _DATACLASS_KEYWORDS = {"order"}
 #: Modules whose names only say something to a reader or a type checker, as
 #: long as they are not used as values.
-_SAID_ONLY = ("typing", "__future__")
+_SAID_ONLY = ("typing", "__future__", "collections.abc")
 
 
 class Declined(Exception):
@@ -50,7 +50,8 @@ def kept_whole(tree) -> bool:
             return False
         # A handler's class is left out if it is no name.
         if isinstance(node, ast.ExceptHandler) and not all(
-                isinstance(t, ast.Name) for t in (
+                isinstance(t, ast.Name) or isinstance(t, ast.Attribute)
+                and isinstance(t.value, ast.Name) for t in (
                     node.type.elts if isinstance(node.type, ast.Tuple)
                     else [node.type] if node.type else [])):
             return False

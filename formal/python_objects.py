@@ -47,6 +47,7 @@ from formal import model as M
 from formal import number_words as NW
 from formal import object_modules
 from formal import object_runtime as R
+from formal import python_classes
 from formal import python_collections as PC
 from formal import python_modules as PM
 from formal import python_source as S
@@ -315,7 +316,8 @@ class _Program:
         #: `{name: (its module, its name there)}` of a library's variables.
         self.identities = {
             **object_modules.identities(source),
-            **{s.name: (s.name.rpartition(".")[0], s.name.rpartition(".")[2])
+            **{s.name: (PM.HOMES.get(s.name) or s.name.rpartition(".")[0],
+                        s.name.rpartition(".")[2])
                for s in stmts if "." in (getattr(s, "name", None) or "")}}
         #: `{number of a function: (its module, its qualified name)}`.
         self.functions_of: dict = {}
@@ -1200,7 +1202,7 @@ class _Program:
                 and not name.endswith("__"):
             name = f"_{self._own_name(s.owner.name).lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
-                and name not in (*_OWN_SLOTS, S.POST_INIT) \
+                and name not in (*_OWN_SLOTS, S.POST_INIT, "__missing__") \
                 and name not in self.special:
             raise _Declined(f"the attribute {name}")
         return self.slots.setdefault(name, _FIRST_SLOT + len(self.slots))
@@ -1278,7 +1280,7 @@ class _Program:
         words = self.operands([node.args[0], *node.args[2:]], scope)
         if name == "setattr":
             return _call("set_attribute", words[0],
-                         self._slot(text, self.module), words[1])
+                         self._slot(text, self.module), words[1], _quoted(text))
         if name == "hasattr":
             return _call("bool", f"{self._attribute(words[0], text, self.module, _const(R.SKIP))} != {_const(R.SKIP)}")
         return self._attribute(words[0], text, self.module, words[1]
@@ -1988,7 +1990,8 @@ class _Program:
                             fn.temp(_call("load", block, i)), scope)
         elif isinstance(target, F.MemberExpr):
             fn.add(_call("set_attribute", self.expr(target.obj, scope),
-                         self._stored_slot(target, scope), word))
+                         self._stored_slot(target, scope), word,
+                         _quoted(target.member)))
         elif isinstance(target, F.SubscriptExpr):
             fn.add(_call("set_at", *self.operands(
                 [target.obj, target.index], scope), word))
@@ -2035,7 +2038,7 @@ class _Program:
             old = self.fn.temp(_call("attribute", obj, slot, _quoted(
                 t.member), _const(R.UNBOUND)))
             self.fn.add(_call("set_attribute", obj, slot, self._operate(
-                op, old, self.expr(s.value, scope), True)))
+                op, old, self.expr(s.value, scope), True), _quoted(t.member)))
         elif isinstance(t, F.SubscriptExpr) and not t.attrs:
             obj, at = [self.fn.temp(w) for w in self.operands(
                 [t.obj, t.index], scope)]
@@ -2598,13 +2601,21 @@ class _Program:
         for m in st.methods:
             if m.name.startswith("__") and m.name.endswith("__") \
                     and m.name not in (*_OWN_SLOTS, *R.SPECIAL,
-                                       S.POST_INIT):
+                                       S.POST_INIT) \
+                    and not (m.name == "__missing__"
+                             and self._comes_from(st, "collections.ChainMap")):
                 raise _Declined(f"the method {m.name}")
         for f in st.fields:
             name = f.name if isinstance(f, F.VarDecl) else getattr(
                 getattr(f, "target", None), "name", "")
             if name.startswith("__") and name.endswith("__"):
                 raise _Declined(f"the class variable {name}")
+
+    def _comes_from(self, st, name) -> bool:
+        """Whether the class `st` is `name` or made from it."""
+        while st is not None and st.name != name:
+            st = next((self.classes.get(str(b)) for b in st.bases), None)
+        return st is not None
 
     def _StructDef(self, s, scope):
         bases = [str(b) for b in s.bases if str(b) != "object"]
@@ -2628,16 +2639,29 @@ class _Program:
             own.names[name] = None
             self.fn.add(_call("set", c, self._slot(name, own),
                               self.expr(f.value, scope)))
+        properties = {}
         for m in s.methods:
             if getattr(m, "_synthesized", False):
+                continue
+            part = object_modules.property_part(m, properties)
+            if part is not None:
+                self.fn.add(_call("set", *part, self._make_function(
+                    m, self.module, m.name)))
                 continue
             if m.name in own.names or self._reads(
                     list(m.param_defaults.values()), own.names):
                 raise _Declined("a method that uses a class variable")
             own.names[m.name] = None
             code = self._make_function(m, self.module, m.name)
-            for d in m.decorators:
-                kind = {"property": R.PROPERTY, "staticmethod": R.STATIC,
+            if object_modules.is_cached(m):
+                code = _call("set", _call("property", code), 4,
+                             self._slot(m.name, own))
+            elif [str(d) for d in m.decorators] == ["property"]:
+                code = properties[m.name] = self.fn.temp(
+                    _call("property", code))
+            for d in m.decorators if m.name not in properties \
+                    and not object_modules.is_cached(m) else ():
+                kind = {"staticmethod": R.STATIC,
                         "classmethod": R.CLASSMETHOD}.get(str(d))
                 if kind is None or len(m.decorators) > 1:
                     raise _Declined("a method decorator")
@@ -3001,7 +3025,8 @@ def _caught(handler) -> list:
     """The names of the classes a handler is for."""
     held = handler.exc_type
     names = [held] if isinstance(held, str) else list(held or [])
-    if not all(isinstance(n, str) and n.isidentifier() for n in names):
+    if not all(isinstance(n, str) and n.replace(".", "_").isidentifier()
+               for n in names):
         raise _Declined("a handler of this shape")
     return names
 
@@ -3326,16 +3351,28 @@ def lowered(source: str, first=False):
     """The program `source` as the text of one in the words above, or None.
     `first` is whether it is compiled so before anything else was tried."""
     try:
-        source = PC.expanded(source)
-    except (PC.Unknown, SyntaxError):
+        return _lowered(source, first)
+    except (PC.Unknown, _Declined, SyntaxError):
         return None
-    if not _reads_as_python(source):
-        return None
+
+
+def declined(source: str):
+    """What `lowered` has no words for in `source`, None if it has all."""
     try:
-        stmts, renamed = S.completed(source)
-        text = _Program(stmts, source, first, renamed).text()
-    except (_Declined, SyntaxError):
-        return None
+        _lowered(source, False)
+    except PC.Unknown:
+        return "a named tuple whose fields only a run of the program says"
+    except (_Declined, SyntaxError) as e:
+        return str(e)
+    return None
+
+
+def _lowered(source, first):
+    source = python_classes.expanded(PC.expanded(source))
+    if not _reads_as_python(source):
+        raise _Declined("a statement the parser reads otherwise than Python")
+    stmts, renamed = S.completed(source)
+    text = _Program(stmts, source, first, renamed).text()
     runtime, numbers = R.source_of(text)
     return f"{NW.source_of(numbers | {NW.WORD})}\n{runtime}\n{text}\n" \
            f"{P}program()\n"

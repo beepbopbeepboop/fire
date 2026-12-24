@@ -4236,10 +4236,14 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
                           'formal/object_runtime.py', 'formal/first_build.py',
-                          'formal/one_source.py', 'formal/outgrows.py',
+                          'formal/last_words.py', 'formal/one_source.py',
+                          'formal/outgrows.py',
                           'formal/object_modules.py', 'formal/shadowed_functions.py',
+                          'formal/python_classes.py',
                           'formal/python_collections.py',
+                          'formal/python_json.py', 'formal/python_library.py',
                           'formal/python_modules.py', 'formal/python_numbers.py',
+                          'formal/python_re.py',
                           'formal/python_source.py',
                           'formal/unasked.py'])
 
@@ -5088,6 +5092,21 @@ test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
      extra=['test_formal_object_libraries.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='Python programs that import collections, math, random or itertools')
+
+test('formal-library-modules', [PY, 'test_formal_library_modules.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_library_modules.py',
+            'test_formal_object_libraries.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs that import heapq, bisect, time, json, re or abc, '
+          'and the texts of these modules against CPython')
+
+test('formal-last-words', [PY, 'test_formal_last_words.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_last_words.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='The last line on stderr of a Python program that ends with an error, '
+          'and the text of floats')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
@@ -6551,7 +6570,9 @@ BUCKETS = {
                 'formal-kept-blocks',
                 'formal-printed-kinds',
                 'formal-python-containers', 'formal-one-source',
-                'formal-object-libraries', 'formal-text-values',
+                'formal-object-libraries', 'formal-library-modules',
+                'formal-last-words',
+                'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',

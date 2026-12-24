@@ -14,13 +14,17 @@ No program of the corpus needs any of these, which are not lowered either:
 
 - modules other than `sys` (`stdout`, `stderr`, `maxsize`, `exit`,
   `setrecursionlimit`), `typing`, `dataclasses`, `Enum` and `auto`, and those of
-  `formal/python_modules.py`: `IntEnum`, `os`, `abc`, `time`, `re`,
-  `json`, `heapq`, `bisect`; `collections.ChainMap` and `UserDict`,
-  `math.gamma`, `lgamma` and `sumprod`; a `namedtuple` whose fields are not
-  written in the call; `random` without a seed or from one that is no integer;
+  `formal/python_modules.py`: `IntEnum`, `os`, `datetime`, `csv`, `io`;
+  `collections.UserDict`, `math.gamma`, `lgamma` and `sumprod`; the calendar of
+  `time` (`localtime`, `strftime`); `json.dump` and `load`, and `cls=` stops; a
+  `namedtuple` whose fields only a run says; a name of `abc` as a value and
+  `register`; `random` without a seed or from one that is no integer;
+- in `re`: patterns of bytes, `\N{...}`, `re.DEBUG`, a condition on the group it
+  is in, and `re.IGNORECASE` for text outside ASCII (each stops by name);
 - `match`, `async`, a class inside a function or of two bases, a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
-  `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments;
+  `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments,
+  an attribute set on a function (stops by name);
 - a generator expression with two `for`s, a deleted slice, an assignment to a
   slice with a step, `.format` of a string that is no literal, `open`, `input`,
   `id`, `vars`, `bytearray`, complex numbers, `%` and `splitlines` of bytes;
@@ -47,6 +51,100 @@ stops at such an `is`.
 What `formal/python_modules.py` has is written in Python, so a wrong argument is
 reported in the words of a Python function, later than CPython does where the
 original is a class, and the text of the object itself is another one.
+
+## Memory is never given back
+
+Every block comes from `P_block` and `P_bytes` (`formal/object_runtime.py`) and
+one `malloc(8)` in `formal/number_words.py`, and nothing calls `free`. What one
+turn of a loop keeps, measured on arm64 with 200000 turns (the peak size, less
+that of the same loop with `t = i`):
+
+| in the loop | bytes a turn |
+|---|---|
+| arithmetic on ints below 2**49 and floats, `f(a, b)`, `x, y = y, x`, a dict's get and store of a key it has | 0 |
+| a method call, `s[1]`, `s + "x"` | 16 |
+| a guarded block, an int past 2**49 | 32 |
+| `for j in range(3)`, `str(i)` | 48 |
+| a loop over a list, a lambda | 64 |
+| a tuple, a list or a slice of 3, a call with a keyword | 81 |
+| `for c in s` of 3 characters | 113 |
+| an f-string, a new object of one field | 129-146 |
+| a comprehension of 3, `split` into 3, `",".join` of 2 | 161-194 |
+| a `sum` of a generator, `sorted`, `raise` and `except` | 225-242 |
+| a generator of the program's own, 3 values | 306 |
+| a dict display of one key | 452 |
+
+So a loop of 10**7 turns that makes one tuple in each ends at 0.8 GB. Whole
+programs: 100000 steps of a 3 body simulation and 500000 counted words 91 MB,
+`json` of 20000 records and back (1.3 MB of text) 392 MB, `re` over a log of
+5000 lines 414 MB.
+
+**What can free it safely: a collector that marks and sweeps, moves nothing and
+reads the stack conservatively.** The other two that were weighed:
+
+- *Counts of references* need a call at every copy and every end of a variable,
+  in the text of every program and in every function of the runtime, where one
+  that is missed is a use after `free`. They would also cost where nothing is
+  allocated today, and leave cycles.
+- *A region for each call*, freed when it returns, needs to know what gets out,
+  and arguments are kept in lists, dicts, cells and generators everywhere. It
+  would not help a loop at the top of a program either.
+
+A collector needs nothing of the program's text. How it would be made:
+
+1. **Blocks.** `P_block` and `P_bytes` take theirs from chunks of 1 MB, aligned
+   to that, each for one size (16, 32, 48, 64, 96, 128, 192, 256, 384, 512
+   bytes), from a list of the free ones; a larger block has a chunk of its own.
+   In front of a chunk: its size, whether its blocks hold words or bytes (those
+   of `P_bytes` are never read), and a mark for each block. A table finds the
+   chunk of an address by its upper bits, or says that there is none.
+2. **What is a pointer.** A word `w` is taken for one if `w`, `w - OBJECT` or
+   `w - TEXT` is inside a block, at its beginning or not: the loops over a table
+   hold an address in the middle of one. A number that looks like an address
+   keeps a block alive, which is harmless, since nothing is ever moved. No list
+   of the kinds and their fields has to be right for that.
+3. **Where to begin.** The blocks of `P_globals()`, `P_state()` and the table of
+   literals and the cells of `number_words`, named in the text the program is
+   made of (`_Program.text`); and the stack, from the frame of the collector to
+   `pthread_get_stackaddr_np`. A register that a call preserves is on the stack
+   or in a `_setjmp` buffer the collector fills first. The buffers of handlers
+   are in blocks that `P_state()` reaches and are read like any other: they hold
+   what the registers of a frame were when its guarded block was entered.
+4. **When.** At a new block, when what was handed out since the last time is
+   more than what was alive then, and at least 64 MB. A program that uses less
+   never collects, and for the others each byte alive is read at most once for
+   each byte handed out.
+5. **What a program sees of it.** Nothing: there is no `__del__`, `weakref`,
+   `gc` or `id` here, and a hash made from an address stays right. A generator
+   left inside a `try` must be reachable from the state, so that `P_finish` still
+   reports it; that is the one list to check.
+
+**What it would cost.** One new file of some 300 lines (`formal/object_memory.py`)
+in the language of the runtime; the two functions and the names of the roots are
+its only hooks. The time is an estimate, nothing of this is built: an allocation
+from a list of free blocks is not slower than `malloc`, and reading 100 MB of
+live blocks is about 0.1 s, once for each 100 MB handed out, so 5 to 15 % for a
+program that keeps that much and makes garbage all the time, and next to nothing
+for one that keeps little. Every image in object words changes; no image with a
+proof does, because those are never in object words.
+
+**How to test it.** The danger is a block that is freed while something uses it.
+
+- A build option that collects at each 1st, 7th or 100th allocation and fills
+  what it frees with a pattern that is no word (`0xdb`). The corpora and every
+  test of programs in object words have to print the same under it, on both
+  architectures. A root that was missed shows there every time.
+- The table above as a test: 10**6 turns of each line stay under 100 MB.
+- A list that contains itself, lists in lists 10**6 deep (the marking keeps a
+  list of what is left to do, it must not call itself), one block of 1 GB, a value
+  that only a register holds across a guarded block, generators dropped half
+  way, and closures in cycles.
+- In that build: what is marked and what is free add up to the chunks after each
+  collection.
+
+Cheap before any of it: the 128 texts of one ASCII character made once, as
+`s[i]` and `for c in s` keep 16 bytes for each character read, and the arguments
+of a method call, 16 bytes, in the frame of the caller.
 
 ## Where each would go
 
