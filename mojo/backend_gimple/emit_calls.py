@@ -17006,7 +17006,9 @@ def _vararg_elem_kind(ctype: str) -> str:
     """
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         return 'p'
-    if gimple_ctypes.TypeLattice.is_double(ctype):
+    if gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype):
+        # A float32 element is stored widened to double (see the appender),
+        # so its slot holds a double's bit pattern and reads back as one.
         return 'd'
     if gimple_ctypes.TypeLattice.is_bytes(ctype):
         return 's'
@@ -17019,7 +17021,8 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
                            node=None) -> str:
     """Append ONE packed `*args` element to the packed `MojoList *` `lst`
     through the accessor its own C type needs — `mojo_list_append_str` for a
-    `char *`, `mojo_list_append_double` for a double, `mojo_list_append_int`
+    `char *`, `mojo_list_append_double` for a double (a float32 widened to
+    double first), `mojo_list_append_int`
     otherwise (a pointer's raw bits for every other pointer ctype, the
     all-int64 storage every packed list used to have). The stored bits are
     identical to the old single-accessor spelling either way; the accessor is
@@ -17060,6 +17063,13 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
         gen._rt_void('mojo_list_append_str', [lst, f"{cvalue}"])
     elif gimple_ctypes.TypeLattice.is_double(ctype):
         gen._rt_void('mojo_list_append_double', [lst, f"{cvalue}"])
+    elif gimple_ctypes.TypeLattice.is_c_float(ctype):
+        # A float32 element widens to double EXACTLY and is stored under the
+        # double's bit pattern (`d` slot); the consumer's double->float
+        # coercion narrows it back. Packed as an int64 word it truncated
+        # (a float32 `*args` element printed 1 for 1.5 outside the ctor pack).
+        _dv = gen._coerce_to_type(ctype, 'double', cvalue)
+        gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
     else:
         cvalue = gen._coerce_to_type(ctype, 'int64_t', cvalue)
         gen._rt_void('mojo_list_append_int', [lst, f"{cvalue}"])
@@ -21339,22 +21349,9 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     # trailing-'...' arm keeps around the same appender.
     _kind_bytes: list = []
     for _vi in range(len(lowered)):
-        atype = _as_str(lowered[_vi][0])
-        aval = _as_str(lowered[_vi][1])
-        if gimple_ctypes.TypeLattice.is_c_float(atype):
-            # A float32 element widens to double EXACTLY before the appender
-            # stores it under the double's bit pattern (`d` slot,
-            # `mojo_list_append_double`/`mojo_list_get_double`); the
-            # consumer's double->float coercion narrows it back. Packed as an
-            # int64 word it truncates (1.5 -> 1, measured:
-            # LinkedList[Float64](1.5) hashed as the lane 1). The widening
-            # stays local: the shared appender has no float arm of its own
-            # yet (bugs/CODEGEN_varargs_float32_truncated_outside_ctor_pack),
-            # so it only ever sees the already-widened double here.
-            aval = gen._coerce_to_type(atype, 'double', aval)
-            atype = 'double'
         _kind_bytes.append(_append_vararg_element(
-            gen, lst, atype, aval, pack_args[_vi]))
+            gen, lst, _as_str(lowered[_vi][0]), _as_str(lowered[_vi][1]),
+            pack_args[_vi]))
     _pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
     _mark_varargs_pack(gen, lst)
     # The list just built IS the callee's complete `*args` tuple. A caller that
