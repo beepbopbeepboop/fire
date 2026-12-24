@@ -6,6 +6,8 @@ deleted in the same commit, as for any bug.
 
 | doc | what it needs | for |
 |---|---|---|
+| `GPU_offload_validation_modular.md` | see doc | workers |
+| `GPU_offload_validation_nvidia.md` | see doc | workers |
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL ELF runtime not built` (ELF runtime library missing for `mojo_*` calls) | fixed 2026-12-17 | workers |
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
