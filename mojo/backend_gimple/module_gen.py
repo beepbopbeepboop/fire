@@ -23727,6 +23727,11 @@ def _gmp_emit_type_name_table_decl(self, parts: list[str]) -> None:
         # "str" instead of inheriting the integer fallback above.
         parts.append("static char * _mojo_type_name_word (int64_t word)")
         parts.append("{")
+        # An exception text block's class name comes from its header tag (the
+        # module constructor registered the name); check it before reading the
+        # struct tag, which rejects registered strings.
+        parts.append("  int64_t _et = mojo_exc_text_type ((int64_t)(intptr_t)word);")
+        parts.append("  if (_et) return mojo_exc_type_name (_et);")
         parts.append("  char *n = _mojo_type_name (mojo_read_type_tag_safe (word));")
         parts.append("  if (strcmp (n, \"int\") != 0) return n;")
         # The word's own kind: a bool box is "bool", the None box

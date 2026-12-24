@@ -1120,6 +1120,9 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args);
  * that is not such a block. See the definition in fire_runtime.c. */
 void mojo_exc_free(char *text);
 MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args);
+/* The exception type tag of a `mojo_exc_text_new` block addressed by the word
+ * `w`, or 0 when `w` is not a registered exception text. */
+int64_t mojo_exc_text_type(int64_t w);
 MojoList *mojo_exc_args(void *obj);
 
 MojoList *mojo_list_new(void);
