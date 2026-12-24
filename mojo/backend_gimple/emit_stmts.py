@@ -2860,6 +2860,17 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             if (gimple_ctypes.TypeLattice.is_int_word(ctype) and gimple_ctypes.TypeLattice.is_double(vtype)
                     and tname not in ginf.multi_kind_locals(gen)):
                 ctype = 'double'
+            # The single-precision twin of the rule above: `x = Scalar[DType.
+            # float32](1.5)` lowers to a C `float`, but the pre-pass hints the
+            # name `int64_t`, and the store then truncated it (measured:
+            # `print(x)` gave `1`, CPython `1.5`; `*args` packing of `x` gave
+            # `(1,)`). The `var` and annotated spellings never reach this
+            # hint, so they were right; the bare spelling must take the same
+            # answer as the value it stores.
+            if (gimple_ctypes.TypeLattice.is_int_word(ctype)
+                    and gimple_ctypes.TypeLattice.is_c_float(vtype)
+                    and tname not in ginf.multi_kind_locals(gen)):
+                ctype = 'float'
             # `a = Scalar[DType.uint8](250)` — the plain-assignment spelling
             # of a narrow-dtype local. The pre-pass cannot see the ctor's
             # dtype (it has no SIMD/Scalar rule) and hints the word, but the

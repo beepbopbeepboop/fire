@@ -2471,7 +2471,8 @@ def _is_bool_or_none_literal(expr) -> bool:
 
 
 def callsite_tagged_literal_params(module_stmts, all_functions,
-                                   all_structs_for_methods) -> dict:
+                                   all_structs_for_methods,
+                                   extra_defs: dict = None) -> dict:
     """Whole-module call-site evidence for the tagged word: `{callee name:
     {parameter name}}` for every bare-name call to an ORDINARY module-level
     `def` that passes a bool or None LITERAL for one of its parameters.
@@ -2484,7 +2485,17 @@ def callsite_tagged_literal_params(module_stmts, all_functions,
     a claim that the parameter is untagged. A `*expr` / `**expr` unpack makes
     the call's arguments unmappable, so that call contributes nothing.
     `module_stmts` is the whole module (its top-level calls are call sites
-    too); `all_functions` / `all_structs_for_methods` supply the callees."""
+    too); `all_functions` / `all_structs_for_methods` supply the callees.
+
+    `extra_defs` supplies callee FunctionDefs the scan cannot find in
+    `all_functions` itself: a stack-switch generator's def was REPLACED by
+    its `__mgco_<g>_body` before this pass runs (module_gen's
+    `_gmp_module_generator_defs` is where the caller gets them), so its
+    construction call sites (`g(True)`) would otherwise contribute nothing.
+    The generator's own body is NOT added as a caller: the body is not
+    emitted under this name, and the calls inside it were invisible to this
+    scan before and stay out of scope here. A name in `extra_defs` that a
+    duplicate definition already dropped stays dropped."""
     defs: dict = {}
     dups: set = set()
     # Every call in the module is a root: a top-level `print(g(True))` lives
@@ -2504,6 +2515,15 @@ def callsite_tagged_literal_params(module_stmts, all_functions,
                 bodies.append(_as_funcdef_node(m).body)
     for _nm in dups:
         defs.pop(_nm, None)
+    # The caller-supplied defs (this module's stack-switch generators, whose
+    # FunctionDefs `lower` replaced before this scan ran): a construction
+    # call `g(True)` is a call site like any other. Membership-then-index,
+    # never `.get`: a dup-popped name stays dropped (the docstring's rule),
+    # and an existing row is not overwritten by the extra view.
+    for _edx in (extra_defs or {}):
+        if _edx in dups or _edx in defs:
+            continue
+        defs[_edx] = extra_defs[_edx]
     out: dict = {}
     for _body in bodies:
         for _n in gimple_exprtypes._walk_ast(_body):
