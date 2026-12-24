@@ -23,7 +23,8 @@ No program of the corpus needs any of these, which are not lowered either:
   is in, and `re.IGNORECASE` for text outside ASCII (each stops by name);
 - `match`, `async`, a class inside a function or of two bases, a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
-  `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments;
+  `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments,
+  an attribute set on a function (stops by name);
 - a generator expression with two `for`s, a deleted slice, an assignment to a
   slice with a step, `.format` of a string that is no literal, `open`, `input`,
   `id`, `vars`, `bytearray`, complex numbers, `%` and `splitlines` of bytes;

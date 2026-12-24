@@ -56,10 +56,9 @@ def sf(): raise ValueError
 def sg():
     try: sf()
     except ValueError as e: e.z=1; print(e.z)
-def sh(): t.z=1; print(t.z)
 def sj(): setattr(A(),"x",1)
 def sk(): A().x+=1
-for f in (s1,s2,s3,s4,s5,s6,sg,sh,sj,sk): t(f)
+for f in (s1,s2,s3,s4,s5,s6,sg,sj,sk): t(f)
 ''',
     },
     "what_errors_say": {
