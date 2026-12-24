@@ -15350,8 +15350,16 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # LITERAL passed for an unannotated parameter); read by
     # `infra_infer.param_default_none_names` from both the call-site record
     # below and the callee's own body. See `callsite_tagged_literal_params`.
+    # The module's stack-switch generators go in as EXTRA defs: the coro
+    # pre-pass REPLACED each one's FunctionDef with its `__mgco_<g>_body`, so
+    # `all_functions` cannot supply them and a construction call `g(True)`
+    # was invisible to the scan. The rows are keyed by the SOURCE name -- the
+    # same key `_box_generator_start_args` reads back for the construction
+    # site (see `_gmp_module_generator_defs` for why the per-gen registry,
+    # not `coro._GEN_DEFS`, is the non-stale source).
+    _gen_tag_defs: dict = _gmp_module_generator_defs(self)
     self._callsite_tagged_params: dict = ginf.callsite_tagged_literal_params(
-        module_stmts, all_functions, all_structs_for_methods)
+        module_stmts, all_functions, all_structs_for_methods, _gen_tag_defs)
     # The closure counterpart's rows (nested defs, keyed by LIFTED name —
     # `_gmi_closure_callsite_tagged_params`, which ran earlier in this same
     # pass): merged here because the assignment above RESETS the table, and
@@ -20136,6 +20144,60 @@ def _fl_propagate_copies(fl_maybe: dict, copies: dict) -> bool:
     return changed
 
 
+def _gmp_module_generator_defs(self) -> dict:
+    """`{source name: original FunctionDef}` for this module's top-level
+    stack-switch (A3) generators.
+
+    The coro pre-pass REPLACES each top-level generator's FunctionDef with
+    its `__mgco_<g>_body` before `gen_module_impl` runs, so the source name
+    `g` is in NEITHER `all_functions` nor the tables built from it — yet its
+    construction call sites (`g(1.5)`) are the call-site evidence Pass 1.3d
+    types the generator's parameters by, and `_box_generator_start_args`
+    keys the boxers by the SOURCE name (measured: `BOX_FLOAT callee='g'`,
+    while the body-side tables key by `__mgco_g_body`). `coro.register`
+    keeps the original node on the per-gen api
+    (`_generator_api[name]['func_node']` — "the only record of the source
+    parameters' own evidence", coro.py's own words), so the evidence is
+    reachable; this is the one filter over that registry.
+
+    Per-GEN, not the module-global `coro._GEN_DEFS`: the nested-import
+    recursion (`_gmp_compile_imports`, ahead of every table in this pass)
+    runs `lower()` per imported module, which refills `_GEN_DEFS` with the
+    IMPORTED module's generators — a reader there would answer for the
+    previous module. `register` runs per gen instance right after that
+    module's own `lower()`, so this table cannot go stale.
+
+    Two filters, both load-bearing: `_supported_generators` membership is
+    the TOP-LEVEL test (register keys a nested generator's api by its
+    qualified base and leaves that table untouched, coro.py ~12913), and
+    `'func_node'` present is the A3 test (the cpp escape hatch's
+    `_register_free_generator` api carries no func_node — and on that path
+    the def is never replaced, so the source name is already in
+    `_free_params`/`_fn_by_name` and neither reader below ever asks)."""
+    out: dict = {}
+    _ga = getattr(self, '_generator_api', None) or {}
+    _sg = getattr(self, '_supported_generators', None) or {}
+    for _gn in _ga:
+        if _gn not in _sg:
+            continue
+        _gfn = _ga[_gn].get('func_node')
+        if _gfn is None:
+            continue
+        out[_gn] = _gfn
+    return out
+
+
+def _gmp_generator_def(self, name):
+    """The original FunctionDef of this module's top-level A3 generator
+    `name`, or None when `name` is not one (see `_gmp_module_generator_defs`).
+    """
+    _defs = _gmp_module_generator_defs(self)
+    _nm = _as_str(name)
+    if _nm not in _defs:
+        return None
+    return _defs[_nm]
+
+
 def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: dict[str, dict[str, set]]) -> None:
     """Type unannotated parameters as scalars from what their callers pass.
 
@@ -20147,9 +20209,19 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
         # `MojoDict` as a `MojoList` -- `mojo_list_get_int (pmap, pname)` with a
         # string index, a SIGSEGV on every input that defines a function.
         pmap = _as_dict(_scalar_obs[callee])
-        if callee not in _fn_by_name:   # membership, not `.get` truthiness: see the struct pass
-            continue
-        fn = _fn_by_name[callee]
+        if callee in _fn_by_name:   # membership, not `.get` truthiness: see the struct pass
+            fn = _fn_by_name[callee]
+        else:
+            # A generator's SOURCE name: the coro pre-pass replaced its def
+            # with `__mgco_<g>_body`, so the membership table above cannot
+            # hold it -- the per-gen A3 registry does (`_gmp_generator_def`).
+            # The observation walk records the construction calls' evidence
+            # under the source name, and this is where the float row is
+            # registered against it, keyed the way `_box_generator_start_args`
+            # reads it back.
+            fn = _gmp_generator_def(self, callee)
+            if fn is None:
+                continue
         ann: dict = {}
         # FunctionDef.params is always a list; iterate it directly. The `or []`
         # guard on the self-hosted path read a bad list header (mojo_list_get_int).
@@ -29358,8 +29430,23 @@ def gen_module_impl(self, stmts: list):
                 continue
             # Membership, not `.get()`: see the note at the contract loop below.
             if callee not in _free_params:
-                continue
-            pnames = _free_params[callee]
+                # A generator construction call (`g(1.5)`): the coro pre-pass
+                # REPLACED the def with `__mgco_<g>_body` before this pass
+                # ran, so the source name is in neither table built from
+                # `all_functions` — yet these call sites ARE the evidence
+                # Pass 1.3d types the generator's parameters by (the float row
+                # is registered under the SOURCE name, the key
+                # `_box_generator_start_args` hands the boxers). Resolve the
+                # parameters from the per-gen A3 registry; a name that is not
+                # one of this module's generators stays skipped, exactly as
+                # before. (`_gmh_gmi_param_names` is the same unannotated,
+                # star-free rule `_gmp_collect_free_params` applies.)
+                _gfd = _gmp_generator_def(self, callee)
+                if _gfd is None:
+                    continue
+                pnames = _gmh_gmi_param_names(_gfd.params)
+            else:
+                pnames = _free_params[callee]
             # A `*` spread of statically-known slots enters the walk as its
             # SLOTS, one per parameter they land on (see `_spread_slot_nodes`);
             # a plain argument is its own single slot. An unresolvable spread
