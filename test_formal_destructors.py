@@ -111,6 +111,56 @@ EXPECTED_OUTPUT = [
           "    print(p.a)\n"
           "    print(8)\n",
      "2\n7\n8\n"),
+
+    # The doc's two EARLY_EXIT shapes, measured against `tools/mojo run`:
+    # with no use of the value on the exit path it dies at the START of the
+    # arm that leaves (`9, 1`, before the arm's own `print`); with a use on
+    # the path, after the arm's read and before the `return` (`3, 9`).
+    ("early_return_no_use_on_exit_path",
+     _D + "def f(c: Bool):\n"
+          "    var d = D(3)\n"
+          "    if c:\n        print(1)\n        return\n"
+          "    print(d.a)\n    print(7)\n"
+          "def main():\n"
+          "    f(True)\n    f(False)\n",
+     "9\n1\n3\n9\n7\n"),
+
+    ("early_return_use_on_exit_path",
+     _D + "def g(c: Bool):\n"
+          "    var d = D(3)\n"
+          "    if c:\n        print(d.a)\n        return\n"
+          "    print(d.a)\n    print(7)\n"
+          "def main():\n"
+          "    g(True)\n",
+     "3\n9\n"),
+
+    # Reverse declaration order across nesting levels: the arm-local dies
+    # FIRST (`20`), the outer local after it (`1`). Measured.
+    ("nested_reverse_declaration_order",
+     "struct A:\n"
+     "    var a: Int\n"
+     "    def __init__(out self, a: Int):\n"
+     "        self.a = a\n"
+     "    def __del__(deinit self):\n"
+     "        print(self.a)\n"
+     "\n"
+     "struct Z:\n"
+     "    var a: Int\n"
+     "    def __init__(out self, a: Int):\n"
+     "        self.a = a\n"
+     "    def __del__(deinit self):\n"
+     "        print(self.a * 10)\n"
+     "\n"
+     "def f(c: Bool):\n"
+     "    var a1 = A(1)\n"
+     "    if c:\n"
+     "        var z1 = Z(2)\n"
+     "        print(a1.a, z1.a)\n"
+     "        return\n"
+     "    print(a1.a)\n"
+     "def main():\n"
+     "    f(True)\n",
+     "1 2\n20\n1\n"),
 ]
 
 
@@ -168,11 +218,25 @@ def _run(src, fn_name):
     refused = DS.insert_destructor_calls(fn.body, destructible)
     calls = []
     for i, s in enumerate(fn.body):
-        if isinstance(s, F.ExprStmt) and isinstance(s.value, F.CallExpr) \
-                and isinstance(s.value.func, F.MemberExpr) \
-                and s.value.func.member == DS.DESTRUCTOR:
+        if _is_dtor(s):
             calls.append((s.value.func.obj.name, i))
     return fn.body, refused, calls
+
+
+def _is_dtor(stmt, name=None):
+    """True if `stmt` is a `__del__()` call statement — for `name` given, on
+    that local specifically."""
+    return (isinstance(stmt, F.ExprStmt)
+            and isinstance(stmt.value, F.CallExpr)
+            and isinstance(stmt.value.func, F.MemberExpr)
+            and stmt.value.func.member == DS.DESTRUCTOR
+            and (name is None or stmt.value.func.obj.name == name))
+
+
+def _dtor_names(stmts):
+    """The locals destroyed by the destructor-call statements in `stmts`, in
+    order."""
+    return [s.value.func.obj.name for s in stmts if _is_dtor(s)]
 
 
 _STRUCT = (
@@ -240,9 +304,162 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(refused, [("d", "D", DS.COMPOUND_LAST_USE)])
         self.assertEqual(calls, [])
 
-    def test_early_return_before_the_last_use_is_refused(self):
+    def test_early_return_before_the_last_use_is_placed_at_the_arm_start(self):
+        # Measured (`tools/mojo run`): with no use of the value on the exit
+        # path it dies at the START of the arm that leaves — `9` prints
+        # before `1`, not after the arm's last statement. The `return` is
+        # left as written, and the fall-through call still goes after the
+        # last use.
         src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n"
                          "    if c:\n        return\n    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        then = body[1].then_body
+        self.assertEqual(_dtor_names(then), ["d"])
+        self.assertIsInstance(then[-1], F.ReturnStmt)
+
+    def test_exit_path_read_is_destroyed_after_the_last_read_in_the_arm(self):
+        # Measured: `g(True)` prints `3, 9` — the destructor runs after the
+        # arm's read and before the `return`, not at the arm's start and not
+        # only after the function's last use.
+        src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        print(d.a)\n        return\n"
+                         "    print(d.a)\n    print(7)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        then = body[1].then_body
+        self.assertIsInstance(then[0], F.ExprStmt)      # the read comes first
+        self.assertEqual(_dtor_names(then), ["d"])
+        self.assertIsInstance(then[-1], F.ReturnStmt)
+
+    def test_exit_after_the_last_use_leaves_the_placement_unchanged(self):
+        # Measured: `3, 9, 5, 1` — the value ends at its last use even though
+        # an exit follows it; the call stays after the last use and the exit
+        # is outside the region the scan covers.
+        src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n    print(d.a)\n"
+                         "    print(5)\n    if c:\n        print(1)\n"
+                         "        return\n    print(7)\n")
+        _, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 2)])
+
+    def test_nested_exit_arm_inside_a_falling_through_arm_is_placed(self):
+        # Measured: the nested arm that leaves without reading gets the call
+        # at its start (`9`), while the outer arm falls through to the last
+        # use untouched.
+        src = _STRUCT + ("def f(c: Bool, x: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        if x:\n            return\n"
+                         "        print(1)\n    print(d.a)\n    print(7)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        outer = body[1].then_body            # [IfStmt, print(1)]
+        inner = outer[0]
+        self.assertEqual(_dtor_names(inner.then_body), ["d"])
+        self.assertIsInstance(inner.then_body[-1], F.ReturnStmt)
+        self.assertIsInstance(outer[1], F.ExprStmt)   # the outer print, untouched
+
+    def test_exit_arm_inside_a_loop_body_is_placed(self):
+        # Measured: `m9(True)` prints `9` — the call lands at the start of
+        # the arm inside the loop body; the fall-through call stays after
+        # the last use, past the loop.
+        src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n"
+                         "    for i in range(2):\n        if c:\n"
+                         "            return\n        print(1)\n"
+                         "    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        inner = body[1].body[0]              # the `if c:` inside the loop body
+        self.assertEqual(_dtor_names(inner.then_body), ["d"])
+        self.assertIsInstance(inner.then_body[-1], F.ReturnStmt)
+
+    def test_break_inside_a_loop_does_not_refuse(self):
+        # A `break` ends an iteration, not the value: the call stays after
+        # the last use, past the loop.
+        src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n"
+                         "    for i in range(2):\n        if c:\n"
+                         "            break\n        print(1)\n"
+                         "    print(d.a)\n")
+        _, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+
+    def test_declaration_inside_a_loop_body_with_a_returning_arm(self):
+        # Measured: `m14(True)` prints `9`, `m14(False)` prints `3, 9, 3, 9`
+        # — the scan runs inside the loop body's own block, so the
+        # arm-start call and the after-last-use call both land there, per
+        # iteration.
+        src = _STRUCT + ("def f(c: Bool):\n"
+                         "    for i in range(2):\n        var d = D(3)\n"
+                         "        if c:\n            return\n"
+                         "        print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [])          # nothing at the function's top level
+        loop_body = body[0].body
+        self.assertEqual(_dtor_names(loop_body), ["d"])   # after the last use
+        inner = loop_body[1]
+        self.assertEqual(_dtor_names(inner.then_body), ["d"])
+        self.assertIsInstance(inner.then_body[-1], F.ReturnStmt)
+
+    def test_raise_in_an_exiting_arm_is_placed_like_a_return(self):
+        # Measured (`m8d`): the destructor runs before the raise propagates
+        # — `9`, then the exception. A `raise` with no read on the path gets
+        # the call at the arm's start, exactly like a `return`.
+        src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        raise\n    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        then = body[1].then_body
+        self.assertEqual(_dtor_names(then), ["d"])
+        self.assertIsInstance(then[-1], F.RaiseStmt)
+
+    def test_two_locals_dying_at_one_statement_in_an_arm_keep_reverse_declaration_order(self):
+        # Measured: the arm-local dies FIRST — reverse declaration order
+        # holds across nesting levels, not just within one block.
+        src = _STRUCT + ("def f(c: Bool):\n    var x = D(1)\n"
+                         "    if c:\n        var y = D(2)\n"
+                         "        print(x.a, y.a)\n        return\n"
+                         "    print(x.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("x", 3)])
+        then = body[1].then_body
+        self.assertEqual(_dtor_names(then), ["y", "x"])
+        self.assertIsInstance(then[0], F.VarDecl)
+        self.assertIsInstance(then[-1], F.ReturnStmt)
+
+    def test_return_whose_value_reads_the_local_is_refused(self):
+        # The exit's value is evaluated before any call this pass could
+        # place, and that order is unmeasured, so the shape stays refused.
+        src = _STRUCT + ("def f(c: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        return d.a\n    print(d.a)\n")
+        _, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
+        self.assertEqual(calls, [])
+
+    def test_nested_exit_inside_an_exiting_arm_is_refused(self):
+        # The path that leaves through the NESTED arm is a different shape,
+        # not measured; the candidate is left alone rather than placed
+        # wrongly.
+        src = _STRUCT + ("def f(c: Bool, x: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        if x:\n            return\n"
+                         "        print(d.a)\n        return\n    print(d.a)\n")
+        _, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
+        self.assertEqual(calls, [])
+
+    def test_top_level_return_between_declaration_and_use_is_refused(self):
+        # Still open (the doc's EARLY_EXIT item, narrowed to this shape): an
+        # exit DIRECTLY in the declaring block makes everything after it
+        # unreachable, and where the value ends there is not a shape this
+        # pass places. Measured, the real compiler prints `9` here; it stays
+        # refused until that shape is settled.
+        src = _STRUCT + "def f():\n    var d = D(3)\n    return\n    print(d.a)\n"
         _, refused, calls = _run(src, "f")
         self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
         self.assertEqual(calls, [])

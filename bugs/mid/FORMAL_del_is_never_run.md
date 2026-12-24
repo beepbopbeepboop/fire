@@ -79,8 +79,14 @@ print what they print today):**
   temporary expression (`MID_STATEMENT_END`) — needs placement inside the block
   or mid-statement;
 - a `return`, `raise`, or a `break`/`continue` leaving the block between the
-  declaration and the call (`EARLY_EXIT`) — the destructor must run before the
-  exit, not be skipped;
+  declaration and the call (`EARLY_EXIT`) — **narrowed 2026-12-24**: the
+  arm shapes (an exit inside an `if`/`elif`/`else` arm, a loop body, or a
+  nested arm) are now PLACED by the liveness scan below; what is still
+  refused is an exit directly in the declaring block (everything after it is
+  unreachable), an exit inside a `with` body / `try` handler / `match` case /
+  nested `def` (parts the pass cannot plumb a call into), a `return`/`raise`
+  whose own value reads the name, a nested exit inside an arm that already
+  has one, and a `break`/`continue` not inside a loop of its own;
 - a Python (`.py`) source — CPython keeps a local alive until its frame ends,
   which is a different rule (`enabled=False`);
 - an IMPORTED struct's `__del__` (`formal/uncompiled.py` can leave it out of its
@@ -185,3 +191,61 @@ the only judgement is how far to take it in one round.
 **Not in this round's scope:** the other open items (bare uses, consuming
 methods, mid-statement last uses, imported structs, `.py` sources, the stdlib
 compile). The doc's "Done when" stays open until all of them are settled.
+
+### 2026-12-24 — EARLY_EXIT arm shapes landed: the liveness scan
+
+The design above is implemented in `formal/destructors.py`. A candidate whose
+region (declaration..last use) holds an exit is no longer refused by it: a
+path-sensitive scan (`_region_placements` → `_compound_placements` →
+`_arm_placements`) places the call on the paths that leave through an exit.
+Placement rules, each measured against `tools/mojo run` this round (files in
+`.tmp/er2/`, `D.__del__` prints `9`):
+
+- **an arm that leaves without reading the name** gets the call at its START
+  (`f`: `9, 1` for the taken arm, `3, 9, 7` for the fall-through — the `9`
+  precedes the arm's own `print(1)`);
+- **an arm that reads and leaves** gets the call after the arm's last read,
+  before the exit (`g`: `3, 9`); the read must be a simple statement whose
+  end is exact, else `COMPOUND_LAST_USE` / `MID_STATEMENT_END` as before;
+- **an exit after the last use is irrelevant** — the value still ends at its
+  last use (`3, 9, 5, 1`: the call is after `print(d.a)`, the `if`/`return`
+  come later);
+- **nested arms recurse**: a falling-through arm whose nested arm leaves gets
+  the call at the nested arm's start (`9` / `1, 3, 9, 7` / `3, 9, 7`);
+- **loops**: an exiting arm inside a loop body is placed the same way (`9` /
+  `1, 1, 3, 9, 7`), and a declaration inside the loop body is planned inside
+  that body's own block, per iteration (`9` / `3, 9, 3, 9`). A `break` inside
+  a loop is not an exit: the value lives on after the loop;
+- **`raise` behaves like `return`**: measured with `def f(c: Bool) raises` —
+  the destructor runs before the exception propagates (`9`, then the
+  exception);
+- **reverse declaration order holds across nesting levels**: a local declared
+  in an arm and one declared before the `if`, dying at the same statement
+  inside it, destroy arm-local first (`1 2` / `20` / `1`). Mechanically: the
+  scan records its nested placements in a `pending` map keyed by the arm
+  list's identity, and each arm's own `_block` merges its entry while it
+  rebuilds — own (arm-local, declared later) calls first, incoming (outer,
+  declared earlier) after, which IS reverse declaration order.
+
+Still refused (left silent, as before): an exit directly in the declaring
+block (m10 — the real compiler prints `9` there; where the value ends with an
+unreachable tail is not a shape this pass places); the m4 shape (last use
+inside the arm, none on the fall-through — the real compiler destroys at the
+join there, `3, 9, 6` / `9, 7`; stays `COMPOUND_LAST_USE`); a nested exit
+inside an arm that already has one; an exit inside a `with` body, `try`
+handler, `match` case or nested `def`; a `return`/`raise` whose own value
+reads the name; a stray `break`/`continue` outside a loop.
+
+Tests: `python3 test_formal_destructors.py` — 28/28 (8 end-to-end through
+`fire.py build --formal` on both backends, 20 AST), 9.5 s under
+`memslot --gb 8`. The 10 new placement tests (3 end-to-end, 7 AST) were
+checked to FAIL against the pre-fix module (every one an `EARLY_EXIT`
+refusal) and pass after; the doc's two named end-to-end shapes are
+`early_return_no_use_on_exit_path` (`9, 1, 3, 9, 7`) and
+`early_return_use_on_exit_path` (`3, 9`). The five refusal assertions that
+remain true (return-value, nested-exit-in-exiting-arm, top-level-return, move,
+consuming) are pinned unchanged.
+
+"Done when" stays open: the other items (bare uses, consuming methods,
+mid-statement last uses, imported structs, `.py` sources, the stdlib compile)
+plus the narrowed EARLY_EXIT remainders above.
