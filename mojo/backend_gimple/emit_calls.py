@@ -18587,7 +18587,14 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
             or (gimple_ctypes.TypeLattice.is_word(_bt) and (
                 gen._word_is_dyn(_bv) or _bv in gen._dyn_word_locals
                 or _bv in gen._cur_untyped_params
-                or ginf.mixed_box_name(gen, _as_str(_bv))))) :
+                or ginf.mixed_box_name(gen, _as_str(_bv))
+                # MAYBE-NONE: a typed read of a field some store gives
+                # `None` to carries the shared None BOX, which `!= 0` read
+                # as truthy (`bool(obj.field)` was True for a field holding
+                # None, bugs/mid/CODEGEN_none_in_word_field_reads_true).
+                # A tagged Optional's read keeps its is_some side-band.
+                or (gen._word_is_maybe_none(_bv)
+                    and _bv not in gen._tagged_opt_read)))):
         # A string's truth is its length, a float's is `x != 0.0` (not
         # "its integer part is nonzero"), and a word of unknown kind's is
         # whatever the runtime finds there -- the one place that answers
