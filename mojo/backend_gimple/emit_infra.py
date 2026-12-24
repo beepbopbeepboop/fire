@@ -7535,6 +7535,59 @@ def struct_member_none_store(gen, struct, field_name) -> int:
     return _ans
 
 
+def field_may_hold_none(gen, struct_name, field_name) -> bool:
+    """May the word of `struct_name.field_name` BE `None` -- the evidence is
+    the DEFINING module's stores?
+
+    The question the truth tests ask of a typed field read: a field some
+    store gives `None` to holds the None as the shared BOX for a word field
+    (a non-zero pointer, which a `!= 0` condition read as truthy --
+    `if obj.field:` printed for a field holding None,
+    bugs/mid/CODEGEN_none_in_word_field_reads_true) or as the bare 0 for a
+    refs field (where `!= 0` already agrees). The evidence is
+    `struct_member_none_store`'s tri-state (a `=None`-parameter store
+    writes the box bits whatever the field's class; a `none`/`mixed` store
+    class is a None store), asked of the struct the DEFINING module holds:
+    `_pv_structs` for a struct this module defines, else the imported
+    StructDef (`_imported_struct_def`, which follows re-exports) so an
+    importer reads the field with the definer's convention -- the same rule
+    `dataclass_none_kind` applies to a dataclass default. A field whose
+    stores prove nothing (no store, an unproven parameter) is silence, not
+    evidence: marking EVERY word field read is too wide, the runtime
+    dispatch would be a cost with no answer to give.
+
+    Cached per (struct, field) as string MEMBERSHIP facts, the discipline
+    `_lme_struct_field`'s refs-none cache states: a set held as a dict
+    VALUE is a boxed word once compiled, so the answer is read back as
+    `key in cache`, never as a tuple or an int out of an untyped dict."""
+    _sn = _as_str(struct_name)
+    _mem = _as_str(field_name)
+    _rc = getattr(gen, '_pv_none_field_cache', None)
+    if _rc is None:
+        _rc = set()
+        gen._pv_none_field_cache = _rc
+    _rk = _sn + '\x1f' + _mem
+    if (_rk + '|seen') in _rc:
+        return (_rk + '|none') in _rc
+    _ans = 0
+    _structs: dict = _as_dict(getattr(gen, '_pv_structs', None) or {})
+    _st = _structs[_sn] if _sn in _structs else None
+    if _st is None:
+        try:
+            _st = _imported_struct_def(gen, _sn)
+        except Exception:
+            _st = None
+    if _st is not None:
+        try:
+            _ans = _as_int(struct_member_none_store(gen, _st, _mem))
+        except Exception:
+            _ans = 0
+    _rc.add(_rk + '|seen')
+    if _ans != 0:
+        _rc.add(_rk + '|none')
+    return (_rk + '|none') in _rc
+
+
 def member_may_be_none_box(gen, field_name) -> bool:
     """May a dispatch-getattr read of member `field_name` (receiver struct
     unknown -- an untyped word) hold the shared None BOX?

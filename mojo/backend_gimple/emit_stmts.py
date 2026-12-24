@@ -1610,6 +1610,25 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
         gen._word_mark_int_word(tname)
     else:
         gen._word_unmark_int_word(tname)
+    # …and the None-convention facts of the stored WORD, the same hop the
+    # int-word proof above takes: a field read marks its temp (`maybe_none`
+    # for a field some store gives `None` to -- `emit_exprs._lme_struct_field`
+    # -- `refs_none` beside it for a refs field), and this function RETURNS
+    # right here, so without the carry the globals-struct store loses them
+    # and the read mints a fresh temp with none: the toplevel
+    # `x = g.sol; if x:` read the shared None BOX's address as truthy
+    # (bugs/mid/CODEGEN_none_in_word_field_reads_true) while the same store
+    # inside a function kept the mark through the store's `_copy`/carry.
+    # Both facts travel together and are never cleared here: the read side's
+    # `is None` union arm needs `refs_none` beside `maybe_none` to stay
+    # sound for a refs field's bare-0 None, and a kept mark answers every
+    # later word by kind (`mojo_truthy_word` / `mojo_word_is_none`), which
+    # is correct for whatever the name is rebound to -- the same add-only
+    # rule the local path's carry follows.
+    if gen._word_is_maybe_none(v):
+        gen._word_mark_maybe_none(tname)
+    if gen._word_is_refs_none(v):
+        gen._word_mark_refs_none(tname)
     ginf.carry_callable_ret_types(gen, v, tname)
     ginf.carry_callable_ret_from_call(gen, value_node, tname)
     # A bound METHOD stored into a module global. The globals-struct FIELD is
@@ -5714,13 +5733,22 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
             or val in gen._cur_untyped_params
             or val in gen._capture_word_reads
-            or val in ginf.boxed_param_names(gen)):
+            or val in ginf.boxed_param_names(gen)
+            or (gen._word_is_maybe_none(val)
+                and val not in gen._tagged_opt_read)):
         # A word of unknown kind: Python truthiness depends on WHAT it is (an
         # empty container or string is false, None is false, 0 is false), and
         # only the runtime knows. `word != 0` called every empty `{}`/`[]`/""
         # true -- the compiled compiler's `if _sib_qualifier and not
         # sym_info:` never fired for an import its exports did not name, and
         # it emitted `extern int64_t NonlocalStmt (...)` for a class.
+        # MAYBE-NONE too (a typed read of a field some store gives `None`
+        # to, `emit_exprs._lme_struct_field`): its None is the shared BOX --
+        # a non-zero pointer `!= 0` read as truthy, so `if obj.field:`
+        # printed for a field holding None
+        # (bugs/mid/CODEGEN_none_in_word_field_reads_true). A tagged
+        # Optional's read keeps its is_some side-band (the arm below):
+        # Some(0) is truthy where any word dispatch answers falsy.
         n = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', val)])
         b = gen._new_temp('_Bool')
         gen._binop_into(b, n, '!=', '0')

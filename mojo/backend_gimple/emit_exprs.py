@@ -1704,6 +1704,14 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
             gen._dyn_word_locals.add(t)
         if gen._word_is_maybe_none(_k):
             gen._word_mark_maybe_none(t)
+        # `refs_none` travels the same hop as `maybe_none`, and the two must
+        # arrive together: a global stored from a refs field read (`x =
+        # g.head`) carries both on its NAME (`_note_global_store_types`), and
+        # `_lbt_boxed_none_compare`'s both-conventions union arm answers such
+        # a word -- a name with `maybe_none` alone would route the refs
+        # bare-0 None to the kind read, which answers False for it.
+        if gen._word_is_refs_none(_k):
+            gen._word_mark_refs_none(t)
         if gen._word_is_dyn(_k):
             gen._word_mark_dyn(t)
     # Resolve the C decl type through the same own-overlay helper the
@@ -2441,9 +2449,18 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
                     or ov in gen._cur_untyped_params
                     or ov in gen._capture_word_reads
+                    or (gen._word_is_maybe_none(ov)
+                        and ov not in gen._tagged_opt_read)
                     or _as_str(ov) in (getattr(gen, '_dict_read_src', None) or {})))):
             # Delegate to _ensure_bool_cond for real Python truthiness
             # (container length / non-empty string), then negate.
+            # MAYBE-NONE joins the unknown-kind words: a typed read of a
+            # field some store gives `None` to carries the shared None BOX,
+            # which `word != 0` read as truthy (`not obj.field` answered
+            # False for a field holding None,
+            # bugs/mid/CODEGEN_none_in_word_field_reads_true). A tagged
+            # Optional's read keeps its is_some side-band (the word arm
+            # below).
             # GIMPLE doesn't accept `!x`; cast-and-compare instead
             # (mirrors the existing _Bool branch below).
             cond = gen._ensure_bool_cond(ot, ov)
@@ -2941,6 +2958,24 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
             gen._word_mark_refs_none(t)
             if _param_box:
                 gen._word_mark_maybe_none(t)
+        # A field SOME store gives `None` to (the defining module's stores,
+        # `field_may_hold_none` -- an importer asks the definer's StructDef
+        # the same way): its word can BE the None, and for a word field that
+        # None is the shared BOX -- a non-zero pointer a `!= 0` condition
+        # read as truthy (`if obj.field:` printed for a field holding None,
+        # bugs/mid/CODEGEN_none_in_word_field_reads_true). Mark the read
+        # maybe-none so the truth tests (`_ensure_bool_cond`, the `not` arm,
+        # `bool()`) ask `mojo_truthy_word`, which answers the box, the refs
+        # bare 0 and every other kind the field can hold alike. The mark
+        # travels with a copy (`carry` moves FLAG_MAYBE_NONE), so
+        # `x = obj.field` keeps it. A tagged-Optional field keeps its
+        # is_some side-band instead -- the dedicated mechanism, recorded
+        # just below, whose Some(0) is truthy where any word dispatch is
+        # not.
+        _tag_opt_f = (struct_name in gen._tagged_optional_fields
+                      and node.member in gen._tagged_optional_fields[struct_name])
+        if not _tag_opt_f and ginf.field_may_hold_none(gen, struct_name, node.member):
+            gen._word_mark_maybe_none(t)
     # PART 6 (2026-10-22, family C): record a READ of a tagged-Optional
     # field so the boolean-context conversions (_ensure_bool_cond /
     # `not`) consult the is_some side-band instead of the raw word.
