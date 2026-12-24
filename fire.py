@@ -465,26 +465,15 @@ def _emit_nvidia_asm(src: str, input_file: str, auto_gpu: bool) -> None:
     kinds = device_select.classify_functions(stmts)
     exported = device_select.exported_functions(stmts)
     ci_kernels = device_select.nvidia_compile_info_kernels(stmts)
-    device_jobs = []
-    ci_jobs = []
-    exported_jobs = []
+    jobs = []
     for s in stmts:
         if not isinstance(s, FunctionDef):
             continue
         if kinds.get(str(s.name)) == device_select.DEVICE \
                 or str(s.name) in ci_kernels:
-            if str(s.name) in ci_kernels \
-                    and kinds.get(str(s.name)) != device_select.DEVICE:
-                ci_jobs.append((s, True))
-            else:
-                device_jobs.append((s, True))
+            jobs.append((s, True))
         elif str(s.name) in exported:
-            exported_jobs.append((s, False))
-    # `compile_info[..., target=<NVIDIA>]` requests are bundled in
-    # mangled-name order (the diagnostic pre-pass above runs them that
-    # way); keep `@gpu`/exported functions in source order.
-    ci_jobs.sort(key=lambda item: str(item[0].name))
-    jobs = device_jobs + ci_jobs + exported_jobs
+            jobs.append((s, False))
     if not jobs:
         print(f"error: --emit asm: {input_file} has no GPU kernels or "
               "exported functions to emit", file=sys.stderr)
