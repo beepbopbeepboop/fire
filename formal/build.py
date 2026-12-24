@@ -25989,6 +25989,16 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             library_extra.append(st)
     for source_path in source_paths:
         _stmts = statements.get(source_path) or _module_statements(source_path)
+        # …and the structs it imports by name, borrowed the same way: `P(1, 2)`
+        # in a library needs `P`'s fields exactly as it does in an executable.
+        from formal.imports import imported_struct_defs
+        _have = {st.name for st in library_extra} \
+            | {st.name for st in _stmts if isinstance(st, F.StructDef)}
+        for st in imported_struct_defs(source_path, _stmts,
+                                       project_root=source_path):
+            if st.name not in _have:
+                _have.add(st.name)
+                library_extra.append(st)
         library_extra.extend(_returned_struct_declarations(
             _stmts, (linked, library_aliases),
             {st.name for st in library_extra}

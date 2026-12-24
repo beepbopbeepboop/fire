@@ -28320,13 +28320,16 @@ def gen_module_impl(self, stmts: list):
     # read in this file. Two dict lookups on an `_as_str`'d name each are the
     # pattern that does not depend on hashing (see `_inferred_param_types`).
     self._annotated_params: dict = {}
-    _gmp_register_all_functions_sigs(self, all_functions)
-    for s in all_functions:
+    # These tables are keyed by BARE name, and this unit's own definition is the
+    # one a bare call reaches: walk the imported homonyms first so it wins.
+    _own_last: list = (imported_stmts if (self.do_imports or self.link_imports) else []) + stmts
+    _gmp_register_all_functions_sigs(self, _own_last)
+    for s in _own_last:
         if isinstance(s, FunctionDef):
             self._inferred_param_types[s.name] = self._infer_param_types(s)
     # A call to a function defined LATER in the module (`iglob` forwarding to
     # `_iglob`) read a callee that had no inference yet; a second pass sees it.
-    for s in all_functions:
+    for s in _own_last:
         if isinstance(s, FunctionDef):
             self._inferred_param_types[s.name] = self._infer_param_types(s)
     # Ground those use-derived parameter types in what callers pass, where the

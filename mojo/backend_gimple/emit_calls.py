@@ -4624,6 +4624,10 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 cond = gen._cmp(_missed, '!=', '0')
                 raw = gen._new_val('int64_t', f'{cond} ? {dv} : {raw}')
             t = ginf.dispatch_read_as(gen, _boxed_ft, raw)
+            if _nothrow3 and gimple_ctypes.TypeLattice.is_word(_boxed_ft):
+                # The default, or the field's `None`, can be a boxed None: a
+                # non-zero word that `!= 0` would call true.
+                gen._word_mark_dyn(t)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:

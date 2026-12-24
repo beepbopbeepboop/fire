@@ -2611,6 +2611,33 @@ def test_a_call_that_selects_no_one_overload_is_refused(tmpdir, _):
             raise type(e)(f"{what}: {e}") from None
 
 
+def test_a_library_constructs_a_struct_it_imports(tmpdir, _):
+    """`from base import P` and `P(k, 2)` inside a module something imports.
+
+    The library build needs `P`'s declaration as much as an executable does;
+    it used to be refused as constructing a struct with no declaration.
+    """
+    fresh_cas()
+    root = os.path.join(tmpdir, "libctor")
+    write_tree(root, {
+        "base.mojo": "struct P(Copyable, Movable):\n"
+                     "    var a: Int\n    var b: Int\n\n"
+                     "    def __init__(out self, a: Int, b: Int):\n"
+                     "        self.a = a\n        self.b = b\n",
+        "mid.mojo": "from base import P\n\n"
+                    "def total(x: Int) -> Int:\n"
+                    "    var p = P(x, 2)\n    return p.a * 10 + p.b\n",
+        "m.mojo": "from mid import total\n\n"
+                  "def main(k):\n"
+                  "    printf(\"total=%d@@\", total(4))\n    return 0\n",
+    })
+    for arch in ("arm64", "x86_64"):
+        _result, out = build(root, "m.aout", arch=arch)
+        rc, text = run(out)
+        check(rc == 0 and "total=42@" in text,
+              f"{arch}: exit {rc}, printed {text!r}")
+
+
 TESTS = [
     ("each overload is reached across the boundary",
      test_each_overload_is_reached_across_the_boundary),
@@ -2646,6 +2673,8 @@ TESTS = [
      test_a_relative_import_resolves_and_runs),
     ("a two-level relative import resolves and runs",
      test_a_two_level_relative_import_resolves_and_runs),
+    ("a_library_constructs_a_struct_it_imports",
+     test_a_library_constructs_a_struct_it_imports),
     ("a relative import behind an alias resolves and runs",
      test_a_relative_import_behind_an_alias_resolves_and_runs),
     ("a default argument crosses the boundary",
