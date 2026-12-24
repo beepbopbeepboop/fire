@@ -5014,6 +5014,247 @@ def _c3_merge(bases, seqs):
     return out
 
 
+# Host-backed program classes (a program class deriving from a Python class
+# such as `string.Template`): id(host_cls) -> (own instance fields,
+# interpreter, defining scope). Module tables keyed by `id` are used for the
+# records of classes that ARE real Python classes, for the same reason as
+# `_EXCEPTION_BASES`/`_OWN_NAMES` above: the self-hosted compiler hardcodes
+# MojoClass's field table.
+_HOST_CLASS_FIELDS = {}
+
+# Marks an instance whose declared fields have been initialized, so that a
+# subclass's `__init__` wrapper calling `super().__init__` does not evaluate
+# the base's field defaults a second time.
+_HOST_FIELDS_INIT_MARK = '__mojo_fields_initialized__'
+
+
+def _is_host_class_base(base):
+    """Whether `base` is a Python class a program class must really derive
+    from through a host class.
+
+    `object` stays the implicit base of an ordinary MojoClass; a Protocol is
+    a structural annotation and a host exception is modelled by
+    `_EXCEPTION_BASES` over a MojoClass. Every other host class (including a
+    class loaded from a `.py` module beside the program) has to be in the real
+    `__mro__` so its methods and `super()` work."""
+    if not isinstance(base, type):
+        return False
+    if base is object:
+        return False
+    if getattr(base, '_is_protocol', False):
+        return False
+    if issubclass(base, BaseException):
+        return False
+    return True
+
+
+def _mojo_array_field_default(interp, def_scope, type_ann):
+    """The zero-filled list a fixed-size array field defaults to, or None."""
+    if not isinstance(type_ann, str):
+        return None
+    m = MojoClass._ARRAY_TYPE_RE.match(type_ann)
+    if not m:
+        return None
+    elem_type, size_str = m.group(1), m.group(2)
+    if size_str.isdigit():
+        size = int(size_str)
+    else:
+        lookup_scope = def_scope or interp.scope
+        try:
+            size = lookup_scope.get(size_str)
+        except NameError:
+            return None
+        if not isinstance(size, int) or isinstance(size, bool):
+            return None
+    elem_default = MojoClass._ARRAY_ELEM_DEFAULTS.get(elem_type, 0)
+    return [elem_default] * size
+
+
+def _initialize_declared_fields(interp, instance, fields, def_scope):
+    """Fill `instance`'s declared fields from their declarations/values.
+
+    Shared by MojoClass.__call__ and host-backed classes' `__init__` wrapper
+    so both representations initialize fields identically."""
+    for f in fields:
+        if interp._is_instance(f, 'VarDecl'):
+            if f.value is None:
+                array_default = _mojo_array_field_default(
+                    interp, def_scope, getattr(f, 'type_ann', None))
+                if array_default is not None:
+                    setattr(instance, f.name, array_default)
+                    continue
+                container_default = interp._container_field_default(
+                    getattr(f, 'type_ann', None))
+                if container_default is not None:
+                    setattr(instance, f.name, container_default)
+                    continue
+            value = interp.eval_expr(f.value) if f.value is not None else None
+            value = _unwrap_dataclass_field(value)
+            value = interp._coerce_to_declared_type(
+                value, getattr(f, 'type_ann', None), f)
+            setattr(instance, f.name, value)
+        elif interp._is_instance(f, 'AssignStmt'):
+            value = interp.eval_expr(f.value) if f.value is not None else None
+            target = f.target
+            if interp._is_instance(target, 'IdentExpr'):
+                setattr(instance, target.name, _unwrap_dataclass_field(value))
+
+
+def _implicit_fieldwise_init(interp, instance, fields, args, is_exception):
+    """Bind positional constructor arguments to declared fields in order."""
+    field_names = []
+    field_anns = []
+    field_nodes = []
+    for f in fields:
+        if interp._is_instance(f, 'VarDecl'):
+            field_names.append(f.name)
+            field_anns.append(getattr(f, 'type_ann', None))
+            field_nodes.append(f)
+        elif interp._is_instance(f, 'AssignStmt') and not is_exception \
+                and interp._is_instance(f.target, 'IdentExpr'):
+            field_names.append(f.target.name)
+            field_anns.append(getattr(f, 'type_ann', None))
+            field_nodes.append(f.target)
+    for i, a in enumerate(args):
+        if i < len(field_names):
+            a = interp._declared_conversion(a, field_anns[i], field_nodes[i])
+            setattr(instance, field_names[i], a)
+
+
+def _host_instance_fields_for_class(cls):
+    """The declared instance fields of a host-backed class and its bases,
+    furthest base first, matching MojoClass field merge order."""
+    fields = []
+    for base in reversed(cls.__mro__):
+        meta = _HOST_CLASS_FIELDS.get(id(base))
+        if meta is not None:
+            fields.extend(meta[0])
+    return fields
+
+
+def _initialize_host_class_fields(cls, instance):
+    """Initialize all declared fields of a host-backed instance once."""
+    try:
+        inst_dict = object.__getattribute__(instance, '__dict__')
+    except AttributeError:
+        inst_dict = None
+    if inst_dict is not None:
+        if inst_dict.get(_HOST_FIELDS_INIT_MARK):
+            return
+        inst_dict[_HOST_FIELDS_INIT_MARK] = True
+    for base in reversed(cls.__mro__):
+        meta = _HOST_CLASS_FIELDS.get(id(base))
+        if meta is not None:
+            fields, interp, def_scope = meta
+            _initialize_declared_fields(interp, instance, fields, def_scope)
+
+
+class _HostStaticMethod:
+    """Descriptor for an installed `@staticmethod`: attribute lookup returns
+    the wrapper itself, with no receiver bound."""
+    def __init__(self, func):
+        self.func = func
+
+    def __get__(self, instance, owner=None):
+        return self.func
+
+
+class _HostClassMethodBound:
+    def __init__(self, func, cls):
+        self.func = func
+        self.cls = cls
+
+    def __call__(self, *args, **kwargs):
+        return self.func(self.cls, *args, **kwargs)
+
+
+class _HostClassMethod:
+    """Descriptor for an installed `@classmethod`: class or instance lookup
+    binds the owning class (the subclass, when inherited) as `cls`."""
+    def __init__(self, func):
+        self.func = func
+
+    def __get__(self, instance, owner=None):
+        cls = owner if owner is not None else type(instance)
+        return _HostClassMethodBound(self.func, cls)
+
+
+def _host_super_getattr(after, instance, name):
+    """`super(after, instance).name` for a host-backed class, without
+    Python's `super()` — this file self-hosts, and that compiler has no
+    `super()` (see MojoError). Searches the real `__mro__` after `after` and
+    binds a descriptor found there to `instance` (or to the class itself when
+    `instance` is a class, the classmethod case)."""
+    if isinstance(instance, type):
+        mro = instance.__mro__
+        is_class = True
+    else:
+        mro = type(instance).__mro__
+        is_class = False
+    found = False
+    for base in mro:
+        if not found:
+            if base is after:
+                found = True
+            continue
+        if name in base.__dict__:
+            attr = base.__dict__[name]
+            getter = getattr(attr, '__get__', None)
+            if getter is not None:
+                if is_class:
+                    return getter(None, instance)
+                return getter(instance, type(instance))
+            return attr
+    raise AttributeError(
+        f"'super' object has no attribute '{name}'")
+
+
+def _make_host_method_wrapper(interp, func, name, kind):
+    """A Python-level function for a program method installed on a host class.
+
+    The wrapper turns Python's descriptor binding (`self`/`cls` already
+    supplied by Python) back into this interpreter's BoundMethod /
+    BoundClassMethod call. `kind == 'init'` also initializes the class's
+    declared fields before the program's `__init__` body runs, mirroring
+    MojoClass.__call__."""
+    def _wrapper(*args, **kwargs):
+        if kind == 'staticmethod':
+            return interp.invoke(func, *args, **kwargs)
+        if not args:
+            raise TypeError(
+                f"{name}() missing 1 required positional argument")
+        if kind == 'classmethod':
+            return BoundClassMethod(func, args[0], interp)(*args[1:], **kwargs)
+        if kind == 'init':
+            _initialize_host_class_fields(type(args[0]), args[0])
+        return BoundMethod(func, args[0], interp)(*args[1:], **kwargs)
+    _wrapper.__name__ = name
+    _wrapper.__qualname__ = name
+    return _wrapper
+
+
+def _make_host_default_init_wrapper(interp, owner_box):
+    """`__init__` for a host-backed class with declared fields but no
+    program-defined `__init__`: initialize fields, then delegate to the next
+    host base's `__init__` (or bind positional arguments to fields when the
+    base is object, as MojoClass.__call__ does)."""
+    def _wrapper(self, *args, **kwargs):
+        _initialize_host_class_fields(type(self), self)
+        owner = owner_box[0]
+        base_init = _host_super_getattr(owner, self, '__init__')
+        if getattr(base_init, '__objclass__', None) is object:
+            if args and not kwargs:
+                _implicit_fieldwise_init(
+                    interp, self, _host_instance_fields_for_class(type(self)),
+                    args, False)
+                return None
+            return base_init(*args, **kwargs)
+        return base_init(*args, **kwargs)
+    _wrapper.__name__ = '__init__'
+    _wrapper.__qualname__ = '__init__'
+    return _wrapper
+
+
 class MojoClass:
     """Represents a class/struct defined in Mojo code."""
     _ARRAY_TYPE_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\[([A-Za-z_][A-Za-z0-9_]*|\d+)\]$')
@@ -5107,55 +5348,8 @@ class MojoClass:
         if id(self) in _EXCEPTION_BASES:
             # As `BaseException.__new__` does, before any `__init__`.
             instance.__dict__['args'] = args
-        for f in self.fields:
-            if self.interpreter._is_instance(f, 'VarDecl'):
-                # Array-default handled as its own early-exit branch, NOT
-                # folded into `value`'s own assignment chain below (self-host
-                # build note: MojoClass is one of myinterpreter.py's own
-                # hardcoded struct_field_types entries — the self-hosted
-                # compiler infers one C type per Python local from how it's
-                # used across the WHOLE function, so any assignment of
-                # `_array_field_default`'s result into `value` — even inside
-                # a ternary — made it infer `value` as `MojoList *`
-                # unconditionally, breaking `make check-selfhost` with
-                # "invalid types in conversion to integer" the moment
-                # `_coerce_to_declared_type`'s differently-typed result also
-                # flowed into that same `value`, even though the interpreter
-                # itself ran fine either way. `array_default` is its own
-                # local, assigned from nowhere else, so it can't contaminate
-                # `value`'s original, already-self-host-clean inference.)
-                if f.value is None:
-                    array_default = self._array_field_default(getattr(f, 'type_ann', None))
-                    if array_default is not None:
-                        setattr(instance, f.name, array_default)
-                        continue
-                    # A `List`/`Dict`/`Set` field (bare or `List[T]` spelling)
-                    # with no initializer binds a fresh empty container of the
-                    # declared kind — the compiled path's answer and real
-                    # Mojo's — instead of None. Own local + `continue`, never
-                    # folded into `value`: same self-host inference reason as
-                    # the `_array_field_default` branch directly above.
-                    container_default = self.interpreter._container_field_default(getattr(f, 'type_ann', None))
-                    if container_default is not None:
-                        setattr(instance, f.name, container_default)
-                        continue
-                value = self.interpreter.eval_expr(f.value) if f.value is not None else None
-                value = _unwrap_dataclass_field(value)
-                value = self.interpreter._coerce_to_declared_type(value, getattr(f, 'type_ann', None), f)
-                setattr(instance, f.name, value)
-            elif self.interpreter._is_instance(f, 'AssignStmt'):
-                # AssignStmt has a single `.target`, not a `.targets` list
-                # (fire_compiler.py's AssignStmt dataclass) — this branch
-                # raised "'AssignStmt' object has no attribute 'targets'"
-                # on any instantiation of a class with a bare `NAME = value`
-                # class-body attribute (e.g. `class Foo: count = 0`).
-                # `name: Type = field(default=...)` lands here (an AssignStmt
-                # carrying `type_ann`, not a VarDecl), so the dataclass Field
-                # unwrap applies to it too.
-                value = self.interpreter.eval_expr(f.value) if f.value is not None else None
-                target = f.target
-                if self.interpreter._is_instance(target, 'IdentExpr'):
-                    setattr(instance, target.name, _unwrap_dataclass_field(value))
+        _initialize_declared_fields(
+            self.interpreter, instance, self.fields, self.def_scope)
         init = self.methods.get('__init__')
         if init is not None:
             interp = self.interpreter
@@ -5173,62 +5367,13 @@ class MojoClass:
             # x=3, y=4 (matches gimple_codegen's _synthesize_fieldwise_inits
             # and real Mojo). Previously the interpreter ignored the args,
             # leaving every field None ("unsupported operand +: None + None").
-            field_names = []
-            field_anns = []
-            field_nodes = []
-            for f in self.fields:
-                if self.interpreter._is_instance(f, 'VarDecl'):
-                    field_names.append(f.name)
-                    field_anns.append(getattr(f, 'type_ann', None))
-                    field_nodes.append(f)
-                elif self.interpreter._is_instance(f, 'AssignStmt') \
-                        and id(self) not in _EXCEPTION_BASES \
-                        and self.interpreter._is_instance(f.target, 'IdentExpr'):
-                    field_names.append(f.target.name)
-                    field_anns.append(getattr(f, 'type_ann', None))
-                    field_nodes.append(f.target)
-            for i, a in enumerate(args):
-                if i < len(field_names):
-                    fname = field_names[i]
-                    a = self.interpreter._declared_conversion(
-                        a, field_anns[i], field_nodes[i])
-                    setattr(instance, fname, a)
+            _implicit_fieldwise_init(
+                self.interpreter, instance, self.fields, args,
+                id(self) in _EXCEPTION_BASES)
         return instance
 
     def __repr__(self):
         return f"<class '__main__.{self.name}'>"
-
-    def _array_field_default(self, type_ann):
-        """A fixed-size array field (`cell_ids: Int[MAX_CELLS]`) with no
-        explicit initializer must default to a zero-filled list of the
-        declared length, same as real Mojo — not None (BUG-2026: struct array
-        fields not initialized when the struct is defined in an imported
-        module, `TypeError: 'NoneType' object does not support item
-        assignment` on the first indexed write). Returns None (not a
-        defaulted array) if `type_ann` isn't a string, isn't `ElemType[size]`
-        shape, or the size can't be resolved."""
-        if not isinstance(type_ann, str):
-            return None
-        m = self._ARRAY_TYPE_RE.match(type_ann)
-        if not m:
-            return None
-        elem_type, size_str = m.group(1), m.group(2)
-        if size_str.isdigit():
-            size = int(size_str)
-        else:
-            # A named comptime constant (e.g. `MAX_CELLS`) — resolve it in
-            # the struct's OWN defining scope, not the caller's, mirroring
-            # how `__init__` bodies already resolve such names via their
-            # captured closure scope.
-            lookup_scope = self.def_scope or self.interpreter.scope
-            try:
-                size = lookup_scope.get(size_str)
-            except NameError:
-                return None
-            if not isinstance(size, int) or isinstance(size, bool):
-                return None
-        elem_default = self._ARRAY_ELEM_DEFAULTS.get(elem_type, 0)
-        return [elem_default] * size
 
     def __getitem__(self, item):
         # A user-defined generic struct instantiated with explicit type/value
@@ -7745,6 +7890,18 @@ class _MojoSuper:
         instance = object.__getattribute__(self, '_self')
         interpreter = object.__getattribute__(self, '_interpreter')
         after = object.__getattribute__(self, '_after')
+        if isinstance(after, type) and not isinstance(after, MojoClass):
+            # A method of a host-backed class: the real `__mro__` (host
+            # bases, inherited program classes and object) has the attribute,
+            # and `_host_super_getattr` resolves it with the right descriptor
+            # binding. `instance` is an instance or, for a classmethod, the
+            # class itself.
+            try:
+                return _host_super_getattr(after, instance, name)
+            except AttributeError:
+                raise _tag_attribute_error(
+                    AttributeError(f"'super' object has no attribute '{name}'"),
+                    self, name)
         cls = instance if isinstance(instance, MojoClass) else instance._mojo_class
         found = False
         for base in cls.__mro__:
@@ -9326,6 +9483,83 @@ class Interpreter:
                     f"applying decorator to {node.name!r} failed: {e}") from e
         return bound
 
+    def _define_host_class(self, node, python_bases, kw_dict, methods,
+                           actual_fields, comptime_aliases,
+                           static_methods, class_methods, method_scope):
+        """Create a program class as a real Python class over its host bases.
+
+        Used when the class has class keywords (PEP 692/728 TypedDict and
+        friends) or when it derives from a Python class (`string.Template`, a
+        class from a `.py` module beside the program, `enum.Enum`, ...). The
+        program's methods are installed as functions that re-enter this
+        interpreter, and declared fields are initialized by the `__init__`
+        wrapper before the program's own `__init__` runs."""
+        ns = {'__module__': getattr(self, 'module_name', None) or '__main__',
+              '__qualname__': node.name}
+        anns = {}
+        for f in actual_fields:
+            if self._is_instance(f, 'VarDecl') and getattr(f, 'type_ann', None) is not None:
+                try:
+                    anns[f.name] = self.eval_expr(f.type_ann)
+                except Exception:
+                    anns[f.name] = getattr(f, 'type_ann', None)
+            elif self._is_instance(f, 'AssignStmt') and f.value is not None:
+                t = f.target
+                if self._is_instance(t, 'IdentExpr'):
+                    try:
+                        ns[t.name] = self.eval_expr(f.value)
+                    except Exception:
+                        pass
+        if anns:
+            ns['__annotations__'] = anns
+        for k, v in comptime_aliases.items():
+            ns.setdefault(k, v)
+        instance_fields = []
+        for f in actual_fields:
+            if self._is_instance(f, 'VarDecl'):
+                instance_fields.append(f)
+            elif self._is_instance(f, 'AssignStmt') \
+                    and getattr(f, 'type_ann', None) is not None \
+                    and self._is_instance(f.target, 'IdentExpr'):
+                instance_fields.append(f)
+        for mname in methods:
+            mfunc = methods[mname]
+            if mname in static_methods:
+                kind = 'staticmethod'
+            elif mname in class_methods:
+                kind = 'classmethod'
+            elif mname == '__init__':
+                kind = 'init'
+            else:
+                kind = 'method'
+            wrapper = _make_host_method_wrapper(self, mfunc, mname, kind)
+            if kind == 'staticmethod':
+                ns[mname] = _HostStaticMethod(wrapper)
+            elif kind == 'classmethod':
+                ns[mname] = _HostClassMethod(wrapper)
+            else:
+                ns[mname] = wrapper
+        owner_box = [None]
+        has_host_base = False
+        for b in python_bases:
+            if _is_host_class_base(b):
+                has_host_base = True
+                break
+        if has_host_base and '__init__' not in methods and instance_fields:
+            ns['__init__'] = _make_host_default_init_wrapper(self, owner_box)
+
+        def _exec_body(_ns):
+            _ns.update(ns)
+
+        cls = types.new_class(node.name, tuple(python_bases), kw_dict, _exec_body)
+        owner_box[0] = cls
+        method_scope.define('__class__', cls)
+        if instance_fields:
+            _HOST_CLASS_FIELDS[id(cls)] = (instance_fields, self, self.scope)
+        cls = self._apply_function_decorators(node, cls)
+        self.scope.define(node.name, cls)
+        return cls
+
     def execute_StructDef(self, node):
         """Execute struct/class definition.
 
@@ -9454,44 +9688,25 @@ class Interpreter:
                         except Exception:
                             pass
         fields = merged_fields + actual_fields
-        # PEP 692/728 / general Python interop: a class defined with keyword
-        # arguments (e.g. `class M(TypedDict, extra_items=bool, closed=True)`)
-        # over real Python type bases must be created through Python's class-
-        # creation protocol so the metaclass sees those keywords — the parser
-        # used to discard them (root cause of PYTHON3.15_typeddict_extra_items)
-        # and a MojoClass cannot carry a Python metaclass protocol.  Narrowly
-        # activate only for the pure-Python-base case with keywords; fall back
-        # to MojoClass on any difficulty so existing Mojo behavior is unchanged.
-        if kw_dict and python_bases and not base_classes:
+        # A class with a host Python base (everything except object, a
+        # Protocol or an exception), or with class keywords (PEP 692/728
+        # TypedDict etc. that a metaclass must see), is created as a real
+        # Python class through types.new_class. Its host bases are then in
+        # its real `__mro__`, so their methods, `isinstance`, and `super()`
+        # work; the program's methods are installed as interpreter-calling
+        # functions. Fall back to MojoClass on any difficulty so existing
+        # Mojo behavior is unchanged.
+        _has_host_base = False
+        for _b in python_bases:
+            if _is_host_class_base(_b):
+                _has_host_base = True
+                break
+        if (_has_host_base or kw_dict) and python_bases and not base_classes:
             try:
-                ns = {'__module__': getattr(self, 'module_name', None) or '__main__',
-                      '__qualname__': node.name}
-                anns = {}
-                for f in actual_fields:
-                    if self._is_instance(f, 'VarDecl') and getattr(f, 'type_ann', None) is not None:
-                        try:
-                            anns[f.name] = self.eval_expr(f.type_ann)
-                        except Exception:
-                            anns[f.name] = getattr(f, 'type_ann', None)
-                    elif self._is_instance(f, 'AssignStmt') and f.value is not None:
-                        t = f.target
-                        if self._is_instance(t, 'IdentExpr'):
-                            try:
-                                ns[t.name] = self.eval_expr(f.value)
-                            except Exception:
-                                pass
-                if anns:
-                    ns['__annotations__'] = anns
-                for k, v in comptime_aliases.items():
-                    ns.setdefault(k, v)
-
-                def _exec_body(_ns):
-                    _ns.update(ns)
-
-                cls = types.new_class(node.name, tuple(python_bases), kw_dict, _exec_body)
-                cls = self._apply_function_decorators(node, cls)
-                self.scope.define(node.name, cls)
-                return cls
+                return self._define_host_class(
+                    node, python_bases, kw_dict, methods, actual_fields,
+                    comptime_aliases, static_methods, class_methods,
+                    method_scope)
             except Exception:
                 pass
         cls = MojoClass(node.name, fields, methods, self, bases=base_classes,
