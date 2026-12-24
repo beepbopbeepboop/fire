@@ -6909,7 +6909,7 @@ def _mojo_iter(value):
     return iter(value)
 
 
-def _mojo_struct_iter_steps(cls, iterator: object):
+def _mojo_struct_iter_steps(cls, iterator):
     """Yield the values of a Mojo iterator object by calling its `__next__`
     until that raises `StopIteration`. `iterator` is whatever the struct's
     `__iter__` returned (usually `self`)."""
@@ -11408,6 +11408,10 @@ class Interpreter:
             for item in source:
                 yield_fn(item)
             return None
+        return self._drive_delegate(source, yield_fn)
+
+    def _drive_delegate(self, source: MojoGeneratorObject, yield_fn):
+        """The value of `yield from source`, for a generator of the program."""
         sent = None
         while True:
             try:
