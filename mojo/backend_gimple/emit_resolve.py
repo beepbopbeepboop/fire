@@ -3575,6 +3575,14 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
         gen._binop_into(_tb, _tw, '!=', _zero)
         val = _tb
         src = '_Bool'
+    # The same word stored into a `double` slot (`self.v = self.f(x)` where `v` is a
+    # float and `f` any function): `(double)word` converts the address of a float's box.
+    # A word that is no box is converted as before.
+    if (gimple_ctypes.TypeLattice.is_word(src) and gimple_ctypes.TypeLattice.is_double(dst)
+            and (gen._word_may_be_box(val) or gen._word_is_tagged(val)
+                 or gen._word_is_dyn(val))):
+        val = gen._call_expr('double', 'mojo_box_double', [('int64_t', gen._cast('int64_t', val))])
+        src = 'double'
 
     is_field = '->' in lhs or '.' in lhs
     # A dereferenced pointer lvalue (`*name`, e.g. a `{mut}`-capture-
