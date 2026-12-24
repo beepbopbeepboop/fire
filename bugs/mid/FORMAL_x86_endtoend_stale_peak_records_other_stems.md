@@ -127,9 +127,9 @@ What this round established, so the re-measure round need not re-derive it:
   proof describes the image as it is), not a new bug. Measure on the tree
   you are about to land, and expect the fingerprint to move again if more
   image work lands before the gate runs.
-- Input for bugs/FORMAL_x86_endtoend_cost_baseline_pins_stale.md's step 1
-  (shared root cause; its resolution is that doc's own round, not this
-  one): the current wide_expr text on this host (385818 chars, 3015a5...)
+- Input for the stale cost-baseline pins bug (the wide_expr char pin
+  drifting; shared root cause; its resolution is that bug's own round, not
+  this one): the current wide_expr text on this host (385818 chars, 3015a5...)
   IS the faithful current emission -- the fresh record carries it. But the
   char pin (385659) was already +158 off at d7a7c2b7d, where this host
   measures 385817 (3ffcea5a..., Mach-O shape): the pin staleness is not
