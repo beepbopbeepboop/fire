@@ -655,8 +655,8 @@ def _class(name, fields, defaults) -> list:
     if not all(f.isidentifier() and not keyword.iskeyword(f)
                for f in fields) \
             or len(set(fields)) != len(fields) \
-            or set(fields) & {"count", "index", "self", "_make", "_replace",
-                              "_asdict", "_fields", "_field_defaults"} \
+            or set(fields) & {"self", "_make", "_replace", "_asdict",
+                              "_fields", "_field_defaults"} \
             or list(defaults) != fields[len(fields) - len(defaults):]:
         raise Unknown
     text = _TUPLE.replace("NAME", name, 1)
@@ -671,9 +671,13 @@ def _class(name, fields, defaults) -> list:
             ("SHOWN", ", ".join(f"{f}={{self.{HELD}[{i}]!r}}"
                                 for i, f in enumerate(fields)))):
         text = text.replace(old, new)
-    return ast.parse(text + "".join(
-        f"    @property\n    def {f}(self):\n        return self.{HELD}[{i}]\n"
+    tree = ast.parse(text)
+    tree.body[0].body = [m for m in tree.body[0].body
+                         if getattr(m, "name", None) not in fields]
+    tree.body[0].body += ast.parse("".join(
+        f"@property\ndef {f}(self):\n    return self.{HELD}[{i}]\n"
         for i, f in enumerate(fields))).body
+    return tree.body
 
 
 class _Names:
