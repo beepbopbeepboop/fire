@@ -2191,11 +2191,27 @@ def _local_value_type(gen, value) -> str:
         # is the C type without the trailing ` *`).
         if (isinstance(_obj, gimple_ctypes.IdentExpr)
                 and isinstance(getattr(gen, 'struct_field_types', None), dict)):
+            _name = _as_str(_obj.name)
             _ot = None
+            # Local variable.
             try:
-                _ot = gen.var_types.get(_as_str(_obj.name)) if hasattr(gen, 'var_types') else None
+                if hasattr(gen, 'var_types') and isinstance(gen.var_types, dict):
+                    _ot = gen.var_types.get(_name)
             except Exception:
                 _ot = None
+            # Parameter: consult _inferred_param_types for the current
+            # function.
+            if not (isinstance(_ot, str) and _ot):
+                try:
+                    _fn_key = getattr(gen, '_local_inference_func', None)
+                    if _fn_key:
+                        _ipt = getattr(gen, '_inferred_param_types', None)
+                        if isinstance(_ipt, dict) and _fn_key in _ipt:
+                            _tbl = _ipt[_fn_key]
+                            if isinstance(_tbl, dict) and _name in _tbl:
+                                _ot = _tbl[_name]
+                except Exception:
+                    _ot = None
             if isinstance(_ot, str) and _ot.endswith(' *'):
                 _sn2 = _ot[:-2].strip()
                 _fields2 = gen.struct_field_types.get(_sn2)
