@@ -2317,14 +2317,6 @@ def _inside_literal_or_comment(text: str, at: int) -> bool:
     return quote != ''
 
 
-def _in_block_comment(text: str, at: int) -> bool:
-    """Whether offset `at` is inside a `/* */` comment opened on an earlier line."""
-    opened: int = text.rfind('/*', 0, at)
-    if opened < 0 or text.rfind('*/', 0, at) > opened:
-        return False
-    return not _inside_literal_or_comment(text, opened)
-
-
 def _is_member_or_declarator(text: str, at: int, n: int) -> bool:
     """Whether the identifier at `at` names a struct member (`x->op`, `x.op`)
     or is the name being declared by `<type> name;` -- neither refers to a
@@ -2356,7 +2348,11 @@ def _is_shadowed_by_local(text: str, at: int, name: str) -> bool:
 def _calls_identifier(text: str, name: str) -> bool:
     """`_names_identifier`, counting only occurrences in CODE. The compiler's own
     tables spell builtin names in string literals, which kept sixty weak stubs
-    nothing calls in its self-build."""
+    nothing calls in its self-build.
+
+    `text` has its `/* */` comments already blanked (`_strip_c_comments`), and
+    every check below looks no further back than the enclosing function: one that
+    searched back over the whole text ran for over two hours of a self-compile."""
     n: int = len(name)
     tlen: int = len(text)
     at: int = text.find(name)
@@ -2364,7 +2360,6 @@ def _calls_identifier(text: str, name: str) -> bool:
         before_ok: bool = not (at > 0 and text[at - 1:at] in _IDENT_CHARS)
         after_ok: bool = not (at + n < tlen and text[at + n:at + n + 1] in _IDENT_CHARS)
         if (before_ok and after_ok and not _inside_literal_or_comment(text, at)
-                and not _in_block_comment(text, at)
                 and not _is_member_or_declarator(text, at, n)):
             if (text[at + n:at + n + 2].lstrip()[:1] == '('
                     or not _is_shadowed_by_local(text, at, name)):
