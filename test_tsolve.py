@@ -1124,29 +1124,33 @@ class ShadowReportMatching(unittest.TestCase):
 
     def test_a_reserved_name_matches_its_mojo_renamed_symbol(self):
         # `_safe_name` (mojo/middle/types.py, the one the backend's symbol composers call)
-        # emits a C keyword or a reserved C function as `mojo_<name>`: a method `open` is
-        # `Cls_mojo_open`, a free function `double` is `mojo_double` (plus its overload id).
-        # Without the renamed candidate every such row is SOLVER ONLY (the S2 corpus run).
+        # emits a C keyword or a reserved C function under a `mojo_`-prefixed name: a free
+        # function `double` is `mojo_double` (plus its overload id). The five names whose
+        # `mojo_<name>` the runtime itself owns (read/write/open/close/strlen, defined in
+        # fire_runtime.c — 84f36c73e) rename to `mojo_fn_<name>` instead, so a method
+        # `open` is `Cls_mojo_fn_open`. Without the renamed candidate every such row is
+        # SOLVER ONLY (the S2 corpus run).
         rows = self.r.match_solver_to_backend(
             {('/p/m.py', 'Connection.open'): '_Bool', ('/p/m.py', 'double'): 'int64_t'},
-            {'Connection_mojo_open': '_Bool', 'mojo_double_9f63a2': 'int64_t'}, '/p/m.py')
+            {'Connection_mojo_fn_open': '_Bool', 'mojo_double_9f63a2': 'int64_t'}, '/p/m.py')
         st = {k[1]: x for (k, _c, _b, _bc, x) in [r for r in rows if r[0]]}
         self.assertEqual(st, {'Connection.open': 'match', 'double': 'match'})
 
     def test_a_reserved_name_that_disagrees_reports_the_renamed_symbol(self):
         rows = self.r.match_solver_to_backend(
             {('/p/m.py', 'Connection.close'): 'void'},
-            {'Connection_mojo_close': 'int64_t'}, '/p/m.py')
+            {'Connection_mojo_fn_close': 'int64_t'}, '/p/m.py')
         row = [r for r in rows if r[0]][0]
         self.assertEqual(row[4], 'mismatch')
-        self.assertEqual(row[2], 'Connection_mojo_close')
+        self.assertEqual(row[2], 'Connection_mojo_fn_close')
 
     def test_the_rename_is_derived_from_the_solver_name(self):
-        # `open` is a reserved C function: the backend's symbol for it is `mojo_open`,
-        # so the row matches it. A name that is not reserved gets no rename candidate,
-        # so it can only ever match its own symbol.
+        # `open` is a reserved C function whose `mojo_open` the runtime owns, so the
+        # backend's symbol for it is `mojo_fn_open` and the row matches it. A name that
+        # is not reserved gets no rename candidate, so it can only ever match its own
+        # symbol.
         rows = self.r.match_solver_to_backend(
-            {('/p/m.py', 'open'): 'char *'}, {'mojo_open': 'char *'}, '/p/m.py')
+            {('/p/m.py', 'open'): 'char *'}, {'mojo_fn_open': 'char *'}, '/p/m.py')
         self.assertEqual([r[4] for r in rows if r[0]], ['match'])
         rows = self.r.match_solver_to_backend(
             {('/p/m.py', 'f'): 'char *'}, {'f': 'char *'}, '/p/m.py')
