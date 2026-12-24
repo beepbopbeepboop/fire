@@ -237,12 +237,13 @@ non-movable and non-implicitly-copyable type` in `test_optional.mojo` and
 unit, not piecemeal; reverted); true `Some[Hasher]`
 monomorphization; interpreter iteration (2026-12-24 progress: `Optional[T]` is now backed by
 a Python value-or-None in the interpreter (`_MojoOptionalType`/`_MojoOptionalValue`),
-so `Optional[Int](5)` is truthy and `.value()` returns 5. The LinkedList
-loop still prints 0 because `Pointer[T]` (safe pointer) is auto-stubbed in
-the interpreter — LinkedList uses `Pointer[Node]` for `_head`/`_tail`/`src`,
-and the interpreter has no safe-Pointer model (only `UnsafePointer`). Modeling
-safe `Pointer` in the interpreter is the remaining step. See the stdlib's
-`_MojoPointer` class for the buffer-based pattern to mirror). Item 2 reflection steps (1)+(2)
+so `Optional[Int](5)` is truthy and `.value()` returns 5. `LinkedList[T]` is
+now backed by a Python list (`_MojoLinkedListType`), so
+`for x in LinkedList[Int](1, 2, 3): print(x)` prints `1 2 3` (was infinite
+0s). The interpreter path is now functional for the linked_list iteration
+symptom. Remaining interpreter gaps: safe `Pointer` modeling (not needed now
+that LinkedList is list-backed), and `repr(LinkedList(...))` printing the
+Python list repr `[1, 2, 3]` instead of `LinkedList[Int](1, 2, 3)`). Item 2 reflection steps (1)+(2)
 landed for plain (non-generic) structs (print + repr via write_to/
 write_repr_to through a memory-backed writer word; 2026-12-24 commits).
 Step (3) (FormatStruct builder lowering) is the next code locus. Measured:
