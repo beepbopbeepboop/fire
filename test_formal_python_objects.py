@@ -2952,20 +2952,6 @@ print(9223372036854775807 + 1, -9223372036854775808, -9223372036854775808 - 1, 9
 print(pow(3, 1000, 10**20), pow(7, -1, 10**18 + 9), {2**70: 1}[2**70], len(str(3 ** 5000)), a.bit_length(), round(a, -3), sum([a, a]), max(a, 5), sorted([a, 1, -a]))
 '''
 
-# Integers past 64 bits.
-BIG_INTEGERS = r'''
-def same(x): return x
-print(same(1), same(2.5), same("a"))
-a = 99999999999999999999
-print(a, -a, a + 1, a - a, a * a, a // 7, a % 7, -a // 7, -a % 7, a // -7, a % -7, divmod(a * a, a + 3))
-x = 1
-for i in range(1, 40): x = x * i
-print(x, x // (x // 5), 2 ** 100, (-3) ** 77, 1 << 90, (1 << 90) >> 88, -(1 << 90) >> 3)
-print(hash(a), hash(-a), a == 1e20, a < 1e20, a > 1e19, float(a), a / 3, 1 / a, a / a, int(1e30), int("123456789012345678901234567890"), hex(a), bin(a), oct(-a))
-print(f"{a:,} {a:_x} {a:>30} {a:+d} {a:e}", "%d %x" % (a, -a), a & 0xffffffffffffffffffff, -a & 0xffff, a | 1, a ^ -1, ~a)
-print(9223372036854775807 + 1, -9223372036854775808, -9223372036854775808 - 1, 9223372036854775808 - 1, -(-9223372036854775808))
-print(pow(3, 1000, 10**20), pow(7, -1, 10**18 + 9), {2**70: 1}[2**70], len(str(3 ** 5000)), a.bit_length(), round(a, -3), sum([a, a]), max(a, 5), sorted([a, 1, -a]))
-'''
 
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
@@ -2977,7 +2963,6 @@ MIXED += [("identity", IDENTITY),
           ("integer_enumeration", INTEGER_ENUMERATION),
           ("files_and_paths", FILES_AND_PATHS),
           ("system_errors", SYSTEM_ERRORS),
-          ("big_integers", BIG_INTEGERS),
           ("big_integers", BIG_INTEGERS)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
