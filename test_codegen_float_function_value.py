@@ -152,6 +152,48 @@ def show(t):
 for t in [" 2 ", "-3e2", "1_000.5", "1__0", "1_", ".5", "5.", ".", "", "1e", "1e+5", "0x10", "inf", "-Infinity", "NaN", "zz", "1.5,2"]:
     show(t)
 '''}, "2.0\n-300.0\n1000.5\ncould not convert string to float: '1__0'\ncould not convert string to float: '1_'\n0.5\n5.0\ncould not convert string to float: '.'\ncould not convert string to float: ''\ncould not convert string to float: '1e'\n100000.0\ncould not convert string to float: '0x10'\ninf\n-inf\nnan\ncould not convert string to float: 'zz'\ncould not convert string to float: '1.5,2'\n"),
+    # The bound-method twin of the doc fixture (the bound-method double-
+    # forwarding bug): `m`'s unannotated
+    # parameter stays a word, `/` keeps its return a raw `double`, and the
+    # FORWARDING call inside `apply` went through the word family into the
+    # raw method — a double box on the argument side, xmm0 on the return side.
+    'bound_method_forwarded': ({'helper': '''\
+class B:
+    def m(self, x):
+        return x / 2
+def apply(f, x):
+    return f(x)
+''', 'main': '''\
+from helper import B, apply
+b = B()
+print(apply(b.m, 3.0))
+'''}, '1.5\n'),
+    # The same bound method through a local name: the one spelling that was
+    # already right (`_lower_bound_method_call_value`'s `_d` twin). Must stay
+    # right once the forwarding path moves to the word family.
+    'bound_method_local': ({'helper': '''\
+class B:
+    def m(self, x):
+        return x / 2
+''', 'main': '''\
+from helper import B
+b = B()
+f = b.m
+print(f(3.0))
+'''}, '1.5\n'),
+    # A bound method whose parameter is an ANNOTATED float: the parameter is
+    # a raw `double` (the annotation pins it), so the argument side differs.
+    'bound_method_double_param_forwarded': ({'helper': '''\
+class B:
+    def m(self, x: float):
+        return x * 2.0
+def apply(f, x):
+    return f(x)
+''', 'main': '''\
+from helper import B, apply
+b = B()
+print(apply(b.m, 3.0))
+'''}, '6.0\n'),
 }
 
 

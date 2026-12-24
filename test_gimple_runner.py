@@ -1185,6 +1185,40 @@ def main():
 main()
 """)
 
+    # The bound-method twin of the float-function-value fix, WHOLE PROGRAM
+    # (class and forwarding `apply` in one file — the per-file spelling is
+    # test_codegen_float_function_value.py). `m`'s return is a raw `double`
+    # (`/`), its parameter stays a word, and the forwarded call
+    # `apply(b.m, 3.0)` must reach it through the receiver-form word wrapper
+    # (`_word_entry`), as must the local spelling `f = b.m; f(3.0)`. The
+    # annotated-float method has a raw `double` parameter instead: its
+    # argument side is the other shape. (The bound-method double-forwarding
+    # bug; the per-file spelling is test_codegen_float_function_value.py.)
+    test_gimple_matches_cpython("gimple_bound_method_double_forwarded_whole_program", """\
+class B:
+    def m(self, x):
+        return x / 2
+def apply(f, x):
+    return f(x)
+def main():
+    b = B()
+    print(apply(b.m, 3.0))
+    f = b.m
+    print(f(3.0))
+main()
+""")
+    test_gimple_matches_cpython("gimple_bound_method_double_param_forwarded_whole_program", """\
+class B:
+    def m(self, x: float):
+        return x * 2.0
+def apply(f, x):
+    return f(x)
+def main():
+    b = B()
+    print(apply(b.m, 3.0))
+main()
+""")
+
     # A lambda inside a nested `def` that reads a local of the enclosing
     # function's OWN enclosing scope. The `def` never names `n` itself, only
     # its lambda does, and a lambda is a closure boundary to the capture
