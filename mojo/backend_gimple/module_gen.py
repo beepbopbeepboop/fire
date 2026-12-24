@@ -25769,6 +25769,33 @@ def _gmp_record_module_qualifier(self) -> None:
         self._qualifier_paths[gimple_exprtypes.module_qualifier(self.module_name)] = os.path.abspath(self._current_filename)
 
 
+def _gmp_record_local_defs(self, stmts: list) -> None:
+    """Record this module's plain functions: the first of each name, and all of them.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    for _ldn_s in stmts:
+        if not isinstance(_ldn_s, FunctionDef):
+            continue
+        # A generic declaration is instantiated by the elaborator, not called
+        # through a fixed name-keyed signature; it is stripped from `stmts`
+        # further down and must not become the canonical `_local_def_nodes`
+        # entry (or an overload candidate) for a name that also has a plain
+        # sibling — `splat`'s generic declaration comes FIRST in mask.mojo.
+        if getattr(_ldn_s, 'comptime_params', None):
+            continue
+        _ldn_list = self._local_def_overloads.setdefault(_ldn_s.name, [])
+        _ldn_list.append(_ldn_s)
+        # FIRST declaration wins for every name-keyed reader (call-site
+        # suffix tier 1, the shared definition stores, forward declarations).
+        # The caller-side import snapshot records the first non-generic
+        # declaration, so a module that cannot type-dispatch names the
+        # overload this unit emits first; the two halves agree by
+        # construction. Per-node emitters pass the node's own signature
+        # explicitly instead of reading this.
+        if _ldn_s.name not in self._local_def_nodes:
+            self._local_def_nodes[_ldn_s.name] = _ldn_s
+
+
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -26504,27 +26531,7 @@ def gen_module_impl(self, stmts: list):
 
     self._local_def_nodes = {}
     self._local_def_overloads: dict = {}
-    for _ldn_s in stmts:
-        if not isinstance(_ldn_s, FunctionDef):
-            continue
-        # A generic declaration is instantiated by the elaborator, not called
-        # through a fixed name-keyed signature; it is stripped from `stmts`
-        # further down and must not become the canonical `_local_def_nodes`
-        # entry (or an overload candidate) for a name that also has a plain
-        # sibling — `splat`'s generic declaration comes FIRST in mask.mojo.
-        if getattr(_ldn_s, 'comptime_params', None):
-            continue
-        _ldn_list = self._local_def_overloads.setdefault(_ldn_s.name, [])
-        _ldn_list.append(_ldn_s)
-        # FIRST declaration wins for every name-keyed reader (call-site
-        # suffix tier 1, the shared definition stores, forward declarations).
-        # The caller-side import snapshot records the first non-generic
-        # declaration, so a module that cannot type-dispatch names the
-        # overload this unit emits first; the two halves agree by
-        # construction. Per-node emitters pass the node's own signature
-        # explicitly instead of reading this.
-        if _ldn_s.name not in self._local_def_nodes:
-            self._local_def_nodes[_ldn_s.name] = _ldn_s
+    _gmp_record_local_defs(self, stmts)
 
     _gmp_record_threaded_comptime_params(self, stmts, _gsrc)
 
