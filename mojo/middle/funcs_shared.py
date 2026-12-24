@@ -344,7 +344,7 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
                 # S4: name the class of a method for `_solver_param_adoption` (the solver keys a
                 # method `Cls.m`; `_current_struct_name` is only set while a body is emitted).
                 gen._tsolve_param_struct = _as_str(self_struct)
-                out.append(gen._param_ctype(pn, pt, node))
+                out.append(gen._param_ctype(pn, pt, node, self_struct=self_struct))
                 gen._tsolve_param_struct = ''
     return out
 
@@ -723,7 +723,8 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
     _m[_as_str(pname).lstrip('*')] = _as_str(cname)
 
 
-def _default_literal_param_ctype(ctype, pname: str, ptype, defaults, body) -> str:
+def _default_literal_param_ctype(ctype, pname: str, ptype, defaults, body=None,
+                                 gen=None) -> str:
     """Apply DEFAULT-VALUE evidence to an unannotated parameter's C type.
 
     The default expression is type evidence exactly as strong as an
@@ -740,9 +741,10 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults, body) -> st
     "conflicting types" (measured on `add_output_cli(parser, *,
     default='summary')`: `int64_t` prototype against a `char *` definition).
 
-    `body` is the function's: a parameter it binds to a container of another
-    kind (`def f(roots=()): roots = set(roots or ())`) stays the word, the rule
-    `_infer_param_types` has for the kinds it finds.
+    `body` is the function's: a parameter it binds to a value of another
+    kind (`def f(roots=()): roots = set(roots or ())`, or a string/scalar
+    bound beside the container default) keeps the word (the box), so the
+    runtime tag can say which kind the one slot holds.
     """
     _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
     # `_ann_absent`, not `ptype is None`: an absent annotation is the word 0
@@ -782,8 +784,14 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults, body) -> st
         elif _pdflt_name == 'SetExpr':
             _dct = 'MojoSet *'
         # Imported here for the cycle `_param_ctype` describes.
-        from mojo.middle.infra_infer import _rebound_to_other_container
+        from mojo.middle.infra_infer import (
+            _rebound_to_other_container, _param_binds_kind_other_than)
         if _rebound_to_other_container(body or [], _as_str(pname), _dct):
+            return ctype
+        _default_kind = {'MojoList *': 'list', 'MojoDict *': 'dict',
+                         'MojoSet *': 'set'}.get(_dct, '')
+        if _default_kind and _param_binds_kind_other_than(
+                gen, body or [], _as_str(pname), _default_kind):
             return ctype
         return _dct
     return ctype
@@ -1209,13 +1217,24 @@ def _solver_loop_target_ctype(gen, varname: str) -> str:
 
 
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
-                 is_self: bool = False) -> str:
-    """Resolve parameter C type, applying argument convention qualifiers."""
+                 is_self: bool = False, self_struct=None) -> str:
+    """Resolve parameter C type, applying argument convention qualifiers.
+
+    A METHOD's tables are keyed by its qualified symbol `Struct_method`
+    (`_inferred_param_types`, `_param_container_types`), never its bare
+    method name: a free function of the same name in the same unit owns the
+    bare row (`def names(stmt, roots)` beside `C.names` made the method read
+    the function's `char * stmt`). `self_struct` is the owning class; when
+    absent the signature pass may have set `gen._tsolve_param_struct`."""
     if is_self:
         return f"{node.name} *"
     _sh = _selfhost_gen_self_param_ctype(gen, pname, ptype, node)
     if _sh is not None:
         return _sh
+    _owner = _as_str(self_struct) if self_struct else ''
+    if not _owner:
+        _owner = _as_str(getattr(gen, '_tsolve_param_struct', '') or '')
+    _fn_key = (_owner + '_' + _as_str(node.name)) if _owner else _as_str(node.name)
     # Check inferred parameter types first (for unannotated parameters).
     # `.get` into a local (typed MojoDict* via the field's declared
     # `dict[str, dict[str, str]]` shape), NOT a double `[fn][pname]`
@@ -1226,7 +1245,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # `_ann_absent`: an absent annotation is the word 0 in the compiled compiler, so `ptype is None` never held
     # and every unannotated free-function parameter was int64_t at its definition (prototype said char *).
     if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
-        _ipt_v = _inferred_param_entry(gen, node.name, pname)
+        _ipt_v = _inferred_param_entry(gen, _fn_key, pname)
         if _ipt_v:
             ctype = _ipt_v
     # An UNANNOTATED generator parameter that usage inference could not type
@@ -1251,7 +1270,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # depend on that pass having run. Scalar and conflicting evidence is not a
     # container kind and leaves the default alone.
     if ctype is None and _ann_absent(ptype):
-        ctype = _callsite_container_ctype(gen, node.name, pname)
+        ctype = _callsite_container_ctype(gen, _fn_key, pname)
     if ctype is None:
         # Convert annotation AST node to string for _resolve_type
         from mojo.middle.types import _walk_type_expr
@@ -1283,7 +1302,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # matching how dup_def_signature_key looks the same table up.
     ctype = _default_literal_param_ctype(
         ctype, pname, ptype, getattr(node, 'param_defaults', None) or {},
-        getattr(node, 'body', None))
+        getattr(node, 'body', None), gen=gen)
     # Compile-time string types (StaticString, StringLiteral, StringRef,
     # StringSlice) are REAL strings in this codegen — a NUL-terminated
     # `char *`. The general resolver boxes them as opaque int64_t handles
@@ -1371,7 +1390,8 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # keep the kind the body disproves. Star params are the packed
         # MojoList/MojoDict slots, not words of unknown kind.
         from mojo.middle.infra_infer import untyped_param_mixed_kinds
-        if untyped_param_mixed_kinds(gen, pname, getattr(node, 'body', None)):
+        if untyped_param_mixed_kinds(gen, pname, getattr(node, 'body', None),
+                                     getattr(node, 'param_defaults', None)):
             ctype = 'int64_t'
     conv  = (getattr(node, 'param_convs', {}) or {}).get(pname)
     # PART 6 (2026-10-23, family D piece 2): a read-only-conv SCALAR param is

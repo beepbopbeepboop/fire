@@ -235,37 +235,13 @@ compile — `cannot synthesize move constructor because field '_inner' has
 non-movable and non-implicitly-copyable type` in `test_optional.mojo` and
 `test_device_passable.mojo` — confirming the 6-step design is required as a
 unit, not piecemeal; reverted); true `Some[Hasher]`
-monomorphization; interpreter iteration (2026-12-24 progress: `Optional[T]` is now backed by
-a Python value-or-None in the interpreter (`_MojoOptionalType`/`_MojoOptionalValue`),
-so `Optional[Int](5)` is truthy and `.value()` returns 5. `LinkedList[T]` is
-now backed by a Python list (`_MojoLinkedListType`), so
-`for x in LinkedList[Int](1, 2, 3): print(x)` prints `1 2 3` (was infinite
-0s). The interpreter path is now functional for the linked_list iteration
-symptom. Remaining interpreter gaps: safe `Pointer` modeling (not needed now
-that LinkedList is list-backed), and `repr(LinkedList(...))` printing the
-Python list repr `[1, 2, 3]` instead of `LinkedList[Int](1, 2, 3)`). Item 2 reflection steps (1)+(2)
+monomorphization; interpreter iteration. Item 2 reflection steps (1)+(2)
 landed for plain (non-generic) structs (print + repr via write_to/
 write_repr_to through a memory-backed writer word; 2026-12-24 commits).
-Step (3) (FormatStruct builder lowering) is the next code locus. Measured:
-`LinkedList_..._write_repr_to` lowers `FormatStruct(writer, "LinkedList")`
-to the erased word, then stubs `int64_t.params()` and `int64_t.fields()`
-(stubbed) — the builder is never emitted. The compiler has no
-FormatStruct lowering at all: `params(*args)` erases to one slot while the
-call passes two (hence the existing refusal in `_ensure_generic_struct`).
-Implementation needs: (a) a runtime FormatStruct builder (open_memstream
-writer + a header "LinkedList(...)" + field dump), or reuse the erased-word
-int_write path; (b) lower `FormatStruct(writer, name)` to allocate the
-builder word; (c) lower `.params(...)` to write the type-name list; (d)
-lower `.fields(cb)` to invoke cb (which calls `_write_self_to`) into the
-builder; (e) return the accumulated string. The plain-struct `write_to`
-path (steps 1+2) is the template; LinkedList's `write_to` uses
-`_write_self_to[f=fmt.write_to[...]](writer)` which the compiler must lower
-as a method call with a function-pointer argument. This is feature-sized;
-start with a single-type-param, single-field struct to pin the lowering
-before tackling LinkedList.
-
-Plus, repr semantics for generic instantiations (Span etc., whose
-write_to/write_repr_to carry a hidden parameter) is still owed. Plus, upstream: the dylib `_colorize` load crash gating all
+Step (3) (FormatStruct builder lowering for `LinkedList.write_to`) is
+now unlocked but still owed, as is repr semantics for generic
+instantiations (Span etc., whose write_to/write_repr_to carry a hidden
+parameter). Plus, upstream: the dylib `_colorize` load crash gating all
 link-mode run pins.
 
 ### 2026-12-13 partial fix (struct elements link; prelude-lane re-measure; Optional carrier assessed)

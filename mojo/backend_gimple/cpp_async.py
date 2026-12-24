@@ -977,7 +977,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
             # *args: represent as a MojoList* of positional args
             param_ctypes.append((pn[1:], 'MojoList *'))
             continue
-        ctype = gen._param_ctype(pn, pt, fn)
+        ctype = gen._param_ctype(pn, pt, fn, self_struct=struct_name)
         # For foreign callable defaults used in generators, pass as word
         try:
             _fc_tbl = getattr(gimple_ctypes, '_FOREIGN_CALLABLES', {}) or {}
@@ -3317,7 +3317,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         if pn.startswith('*'):
             param_ctypes.append((pn[1:], 'MojoList *'))
             continue
-        ctype = gen._param_ctype(pn, pt, fn)
+        ctype = gen._param_ctype(pn, pt, fn, self_struct=struct_name)
         # See the identical struct-pointer-acceptance note in
         # _gen_cpp_generator_unit — same allow-list, same reasoning,
         # same shared _cpp_expr body-side machinery.
