@@ -347,6 +347,10 @@ try: g()
 except E as e: print("outer", type(e).__name__, e.args)
 class N(Exception):
     def __init__(self, n): self.n = n
+class Old(Exception):
+    def __init__(self, m): Exception.__init__(self, m, 2); self.m = m
+try: raise Old("o")
+except Old as e: print(e, e.m, e.args)
 try: raise N(3)
 except N as e: print(e.n, e.args, str(e), repr(e))
 def main():

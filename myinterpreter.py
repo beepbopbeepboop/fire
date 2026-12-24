@@ -7660,6 +7660,19 @@ class _MojoRootMethod:
         return f"<__main__.{instance._mojo_class.name} object at {hex(id(instance))}>"
 
 
+class _MojoRootFunction:
+    """`Exception.__init__` and its like taken from the class: a call gives the
+    instance itself, which may be one of the program's (`__init__(self, m)`)."""
+    def __init__(self, host_class, name):
+        self.host_class = host_class
+        self.name = name
+
+    def __call__(self, *args, **kwargs):
+        if args and isinstance(args[0], MojoInstance):
+            return _MojoRootMethod(self.name, args[0])(*args[1:], **kwargs)
+        return getattr(self.host_class, self.name)(*args, **kwargs)
+
+
 _AUTO_STUB_VALUE = 0
 
 class _AutoStubValue(int):
@@ -12590,6 +12603,9 @@ class Interpreter:
         # A plain `str` from a host boundary carries no `MojoString`
         # methods, but in Mojo every string value does: answer the
         # MojoString-only names from the same text dressed as one.
+        if (expr.member in _MojoRootMethod.NAMES and isinstance(obj, type)
+                and issubclass(obj, BaseException)):
+            return _MojoRootFunction(obj, expr.member)
         if (isinstance(obj, str) and not isinstance(obj, MojoString)
                 and expr.member in _MOJO_STRING_ONLY_MEMBERS):
             return getattr(MojoString(obj), expr.member)
