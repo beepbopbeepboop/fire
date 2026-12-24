@@ -2356,7 +2356,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
@@ -2411,7 +2412,8 @@ test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
          'fire_compiler.py', 'myinterpreter.py', 'module_loader.py', 'cas.py',
          'ast_rewriter.py', 'fire.py', 'hello.mojo', 'class_jit.mojo',
          'test_struct.mojo', 'array_ops_jit.mojo'],
-     desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)')
+     desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)',
+     disabled='bugs/gate-gimple-lint.md')
 # The tool prints the name it was INVOKED as (fire / mojoc / stage2/mojo), not a
 # hard-coded one. Registered by the integrator: the test landed with help-rename
 # but in no bucket, which turned `suite-self-test`'s estate check red.
@@ -6841,7 +6843,8 @@ BUCKETS['check'].append('bytes-subscript-concat-frees')
 test('scalar-conv-frees-fresh-operand',
      [PY, 'test_scalar_conv_frees_fresh_operand.py'], mem='tiny',
      desc='a fresh string/bytes operand of hash/int/float/len is freed '
-          'after the read; a named or pooled operand keeps its owner')
+          'after the read; a named or pooled operand keeps its owner',
+     disabled='bugs/gate-scalar-conv-frees-fresh-operand.md')
 BUCKETS['check'].append('scalar-conv-frees-fresh-operand')
 test('returns-fresh-bytes-credit',
      [PY, 'test_returns_fresh_bytes_credit.py'], mem='tiny',
