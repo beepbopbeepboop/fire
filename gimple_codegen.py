@@ -6770,10 +6770,12 @@ class GimpleGen:
                                          left_node=left_node)
     def _lower_in_dispatch(self, xt: str, xv: str, rt: str, rv: str, negate: bool,
                            x_is_none: bool = False,
-                           x_is_word: bool = False) -> tuple[str, str]:
+                           x_is_word: bool = False,
+                           left_node=None) -> tuple[str, str]:
         return gex._lower_in_dispatch(self, xt, xv, rt, rv, negate,
                                       x_is_none=x_is_none,
-                                      x_is_word=x_is_word)
+                                      x_is_word=x_is_word,
+                                      left_node=left_node)
     def _lower_external_call(self, node: CallExpr) -> tuple[str, str]:
         return gex._lower_external_call(self, node)
     def _lower_mlir_mem(self, kind: str, arg_pairs: list) -> tuple[str, str]:
