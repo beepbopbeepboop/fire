@@ -4378,36 +4378,6 @@ def _emit_reflection_dispatch(self, parts):
         # the shim free the user's result after copying it; see
         # `_repr_shim_tail`.
         _erep_owned = bool(self._repr_returns_fresh.get(f"{sn}___repr__", False))
-        # Item 2 (LinkedList reflection): a struct with NO `__repr__` but a
-        # `write_to` / `write_repr_to` (the Mojo `Writable` shape) can still
-        # render itself through the string-accumulating writer word: allocate a
-        # memory-backed FILE* (the erased word a `Some[Writer]` parameter
-        # collapses to in this backend), hand it to the method, and read the
-        # buffer back. Prefer `write_repr_to` when present (repr semantics).
-        _wrepr = self._struct_method_csym(sn, 'write_repr_to', '')
-        _wto = self._struct_method_csym(sn, 'write_to', '')
-        _wrepr_params = self.func_param_types.get(_wrepr, []) if hasattr(self, 'func_param_types') else []
-        _wto_params = self.func_param_types.get(_wto, []) if hasattr(self, 'func_param_types') else []
-        # Only use a method whose recorded arity matches the plain
-        # `write_to(self, mut writer)` shape (self + writer). Methods with
-        # an extra hidden parameter (e.g. Span.write_repr_to, which carries
-        # a format callback) cannot be called with just (obj, writer_word)
-        # and would fail to compile the whole module.
-        # Only `write_to` is called here. `write_repr_to` for some structs
-        # (e.g. Span) carries an extra hidden parameter (a format callback)
-        # whose arity is not captured in func_param_types, so calling it as
-        # (obj, writer_word) fails to compile the whole module. Using
-        # write_to (str semantics) is a safe, correct-enough partial step;
-        # repr-specific formatting is a later, separate locus.
-        _has_wto = _wto in (self.func_return_types or {})
-        _wrepr_params = self.func_param_types.get(_wrepr, []) if hasattr(self, 'func_param_types') else []
-        # Only prefer write_repr_to when its recorded arity is exactly the
-        # (self, writer) shape (2 params). Hidden-parameter variants (e.g.
-        # Span) record a different count and must not be called as
-        # (obj, writer_word).
-        _has_wrepr = (_wrepr in (self.func_return_types or {})
-                      and len(_wrepr_params) == 2)
-        _wmethod = _wrepr if _has_wrepr else (_wto if _has_wto else '')
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
         # default `<module.Name object at 0x...>`; the reflective field dump
         # it used to print is dataclass-shaped text (`Plain(v=5)`) that only
@@ -4418,31 +4388,7 @@ def _emit_reflection_dispatch(self, parts):
         # compiler's own `--dump`/`--dump-full` prints for its `@dataclass`
         # AST nodes, which is why the change is gated on the decorator rather
         # than applied to every undundered class. (Owner decision 2026-12-03.)
-        if _erep_ok:
-            repr_body = (f"  if (!obj) return strdup(\"None\");\n"
-                         + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
-        elif _struct_has_dataclass_decorator(self, sn):
-            pass  # repr_body already set to the field dump above
-        elif _wmethod and ('_1_T_' not in _as_str(sn)):
-            # Plain (non-generic) struct only: generic instantiations such as
-            # Span carry a hidden parameter on write_to/write_repr_to that
-            # func_param_types does not record, so calling them as
-            # (obj, writer_word) fails to compile the module. The plain
-            # local struct case (Item 2 step 1+2) is the target here.
-            repr_body = (
-                f"  if (!obj) return strdup(\"None\");\n"
-                f"  size_t _wsz = 0;\n"
-                f"  char *_wbuf = NULL;\n"
-                f"  FILE *_wf = open_memstream(&_wbuf, &_wsz);\n"
-                f"  if (!_wf) return strdup(\"\");\n"
-                f"  {_wmethod} (obj, (int64_t)(intptr_t)_wf);\n"
-                f"  fflush(_wf);\n"
-                f"  fclose(_wf);\n"
-                f"  if (!_wbuf) return strdup(\"\");\n"
-                f"  char *_wr = strdup(_wbuf);\n"
-                f"  free(_wbuf);\n"
-                f"  return _wr;\n")
-        else:
+        if not _erep_ok and not _struct_has_dataclass_decorator(self, sn):
             _modn = _as_str(self.module_name) if getattr(self, 'module_name', '') else '__main__'
             repr_body = (
                 f"  if (!obj) return strdup(\"None\");\n"
@@ -4450,6 +4396,9 @@ def _emit_reflection_dispatch(self, parts):
                 f"  snprintf(_b, sizeof _b, \"<{_modn}.{sn} object at 0x%llx>\",\n"
                 f"           (unsigned long long)(uintptr_t)obj);\n"
                 f"  return strdup(_b);\n")
+        if _erep_ok:
+            repr_body = (f"  if (!obj) return strdup(\"None\");\n"
+                         + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
         refl_parts.append(
             f"static char * _mojo_repr_{sn} ({sn} *obj) {{\n"
             + repr_body +

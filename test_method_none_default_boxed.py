@@ -10,6 +10,10 @@ body)` handed `func_def=None` to its callee as 0 and the callee dereferenced it.
 And the method that omits a parameter with a CONTAINER default from inside
 another method: the one value all calls share was read in the argument itself,
 which gcc refuses there ("invalid argument to gimple call").
+
+And `Base.k(self, n)` — a method named by its class — which used to go through
+the dynamic `mojo_getattr`/bound-call path with only the written arguments, so
+an omitted parameter with a default arrived as 0 instead of its default.
 """
 import os
 import subprocess
@@ -48,8 +52,17 @@ class Shared:
         return self.down(n - 1)
 
 print(Shared().down(4), Shared().down(0), Shared().down(0, {"a": 7}, set(), [], (1, 2)))
+
+class Base:
+    def k(self, n, z=3):
+        return n + z
+class Child(Base):
+    def k(self, n, z=3):
+        return Base.k(self, n) + 1
+
+print(Child().k(1), Base.k(Child(), 1, 10))
 '''
-WANT = 'no tag\nno tag\ntag=0\ntag=x\n0 9\n14 14 9\n'
+WANT = 'no tag\nno tag\ntag=0\ntag=x\n0 9\n14 14 9\n5 11\n'
 
 
 def main() -> int:

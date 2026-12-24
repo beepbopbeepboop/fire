@@ -3402,27 +3402,27 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
     if method == 'read' and not node.args:
         t = gen._rt_call('char *', 'int_read', [f"{ov}"])
         return 'char *', t
-    if (method == 'write' or method == 'write_string') and node.args:
+    if method == 'write' and node.args:
+        data_type, data_val = gen.lower_expr(node.args[0])
+        # Generic coercion: int_write expects (int64_t, char*)
         ov_cast = gen._coerce_to_type(ot, 'int64_t', ov)
-        # Write every argument in order: a real `Writer.write(...)` is
-        # variadic, and the file-handle (erased-word) model renders each
-        # value through int_write. Non-string scalars go through
-        # mojo_repr_int / mojo_repr_float so the buffer receives their
-        # textual form rather than an (invalid) bit-cast pointer.
-        for _arg in node.args:
-            _dt, _dv = gen.lower_expr(_arg)
-            if gimple_ctypes.TypeLattice.is_float(_dt):
-                _dv_cast = gen._rt_call('char *', 'mojo_repr_float', [_dv])
-            elif (gimple_ctypes.TypeLattice.is_int_word(_dt)
-                  or gimple_ctypes.TypeLattice.is_c_int(_dt)):
-                _dv_cast = gen._rt_call('char *', 'mojo_repr_int',
-                                        [gen._coerce_to_type(_dt, 'int64_t', _dv)])
-            elif gimple_ctypes.TypeLattice.is_cstr(_dt):
-                _dv_cast = gen._coerce_to_type(_dt, 'char *', _dv)
-            else:
-                _dv_cast = gen._coerce_to_type(_dt, 'char *', _dv)
-            gen._rt_void('int_write', [ov_cast, _dv_cast])
-        return 'int64_t', '0'
+        if gimple_ctypes.TypeLattice.is_float(data_type):
+            # This receiver type (int64_t) most often means a real fd +
+            # char*/string-like payload, but an existential Writer
+            # parameter (`mut writer: Some[Writer]`) erases to the same
+            # int64_t here and can legitimately be asked to write a
+            # Float64 (see test_interval.mojo's MyType.write_to). A
+            # direct double -> char* cast is invalid C (hard error on
+            # GCC 14+); no float-to-string formatting is available in
+            # this generic dispatch, so box the value through int64_t
+            # (explicit casts, so this only ever produces valid C —
+            # correctness for this rare path is tracked separately).
+            bits = gen._cast('int64_t', data_val)
+            data_val_cast = gen._cast('char *', bits)
+        else:
+            data_val_cast = gen._coerce_to_type(data_type, 'char *', data_val)
+        t = gen._rt_call('int64_t', 'int_write', [ov_cast, data_val_cast])
+        return 'int64_t', t
     if method == 'close':
         # Stub: mojo_close is defined by stdlib and may not be visible here,
         # so the handle is not actually closed (a pre-existing gap; the
@@ -7883,6 +7883,25 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             _ord_av = gen._cast('char *', _ord_av)
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_str_first_codepoint', [('char *', _ord_av)])
+
+    # A method named by a class of this program (`Base.k(self, n)`): the
+    # receiver is the class's value word (its type tag), not an instance of
+    # unknown kind. The word-receiver path below treated it as a dynamic
+    # object and went through `mojo_getattr` + a bound call with only the
+    # written arguments, so a parameter left out (a default) arrived as 0 —
+    # or a NULL pointer for a container default that the callee followed.
+    # Lower it as the static call `super()` makes: `_lower_struct_method_call`'s
+    # class-ref arm keeps the written arguments (the first is `self` for an
+    # instance method, or the prepended class tag for a classmethod) and pads
+    # every omitted slot from the class's own default table.
+    if (isinstance(func, gimple_ctypes.MemberExpr)
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(func.obj.name) in gen.struct_field_types
+            and _as_str(func.obj.name) not in gen.var_types
+            and _as_str(func.obj.name) not in getattr(gen, '_global_var_types', ())):
+        _cr_ot, _cr_ov = gen.lower_expr(func.obj)
+        return gen._lower_struct_method_call(
+            _cr_ov, _cr_ot, _as_str(func.member), node)
 
     ot, ov = gen.lower_expr(func.obj)
     # `self._decolor(x)` where `_decolor` is a @property RETURNING a callable
@@ -13210,17 +13229,22 @@ def _lsmc_dict_spread_pairs(gen, mangled, struct_name, method, node,
         kwslot=_kwslot, kwonly=_kwonly_src, star_slot=-1)
 
 
-def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool, callee_label: str = '') -> tuple | None:
+def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool, callee_label: str = '', _self_in_args: bool = False) -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
     One arm of `_lower_struct_method_call`, which tests the condition and calls this.
 
     `_method_dflt_map` is the callee's recorded defaults keyed by PARAMETER NAME,
     and `_slot_names` the slot-aligned names (`*args` as `'*'`, see
-    `_slot_param_names`). Each omitted slot is resolved by its own name: an
-    offset into the defaults list counted the star slot, which has no default, so
-    every later default shifted by one, and a `*args` method call padded its
-    pack slot with a bare 0 (test_gir_selfhost_worklist_part8_part3.py)."""
+    `_slot_param_names`, which excludes the receiver). Each omitted slot is
+    resolved by its own name: an offset into the defaults list counted the star
+    slot, which has no default, so every later default shifted by one, and a
+    `*args` method call padded its pack slot with a bare 0
+    (test_gir_selfhost_worklist_part8_part3.py).
+
+    `_self_in_args` is the unbound spelling `Class.method(self, ...)`: the
+    written arguments include the receiver in slot 0, so `_slot_names` (which
+    never carries the receiver) is indexed one lower than `_pos`."""
     # Pad missing trailing args with the method's OWN recorded defaults
     # (`def _emit_label(self, label, freq_hint='')` called as
     # `gen._emit_label(label)` must pad with `""`, not `0`), mirroring
@@ -13229,6 +13253,7 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
     # static method reached through an instance, and `arg_pairs` does
     # not — so a padded slot's declared type is read at `_pos + shift`.
     _recv_shift = 0 if (is_class_ref and not _is_cls_receiver) else 1
+    _slot_off = 1 if _self_in_args else 0
     _pos = len(arg_pairs)
     while len(arg_pairs) < expected_non_self:
         # "No value" for a POINTER parameter is a typed NULL, not the
@@ -13250,7 +13275,8 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
         if _as_str(_pct) == '...':
             _pos += 1
             continue
-        _pname = _as_str(_slot_names[_pos]) if 0 <= _pos < len(_slot_names) else None
+        _pname = (_as_str(_slot_names[_pos - _slot_off])
+                  if 0 <= _pos - _slot_off < len(_slot_names) else None)
         # The `*args` slot with no argument is an EMPTY marked pack, never a
         # bare 0: a NULL `MojoList *` reads back as a one-element/garbage pack
         # downstream (`_lower_varargs_pack([])` is the one place that builds
@@ -13290,8 +13316,9 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
             if _pname is not None:
                 _miss_m: list = []
                 for _mi3 in range(_pos, expected_non_self):
-                    if 0 <= _mi3 < len(_slot_names):
-                        _mn3 = _as_str(_slot_names[_mi3])
+                    _si3 = _mi3 - _slot_off
+                    if 0 <= _si3 < len(_slot_names):
+                        _mn3 = _as_str(_slot_names[_si3])
                         if _mn3 != '*' and not _mn3.startswith('**') and _mn3 not in _method_dflt_map:
                             _miss_m.append(_mn3)
                 if _miss_m:
@@ -13930,6 +13957,12 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     _defining_struct = _lmc_defining_struct(gen, struct_name, method)
     if _defining_struct and _defining_struct != _gmm_as_str(struct_name):
         struct_name = _defining_struct
+    # A classmethod called through its class (`Class.cm(x)`) binds `cls` to
+    # the class tag exactly as `cls.cm(x)` does: prepend it, instead of
+    # treating the written arguments as if they included `cls`.
+    if (is_class_ref and not _is_cls_receiver
+            and f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names):
+        _is_cls_receiver = True
     # Decorated method: the class attribute is the DECORATOR'S RESULT, not
     # the raw function — `@contextual def inst_def(self)` installs
     # `contextual(inst_def)`, a closure holding the raw function, and the
@@ -14433,7 +14466,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         if _slot_cand is None and _method_candidates is not None and len(_method_candidates) == 1:
             _slot_cand = _method_candidates[0]
         _slot_names = _slot_param_names(_slot_cand) if _slot_cand is not None else []
-        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref, callee_label=f"{struct_name}.{method}")
+        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref, callee_label=f"{struct_name}.{method}", _self_in_args=(is_class_ref and not _is_cls_receiver and not _mb_static))
         if _arm_r is not None:
             return _arm_r
     # Auto-stub if the mangled method name has no known declaration. Check

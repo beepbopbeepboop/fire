@@ -6,47 +6,6 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
-### 2026-12-24 partial (2nd): repr() builtin now renders via write_repr_to/write_to too
-
-`_repr_value` (`mojo/backend_gimple/emit_resolve.py`, `ends_in_star` arm)
-now falls back to `mojo_repr_from_method` (new runtime helper in
-`runtime/fire_runtime.c`/`.h`) when a struct has `write_to`/`write_repr_to`
-but no `__repr__`, so `repr(p)` prints `Point(2, 7)` instead of
-`<... object at 0x...>`. A plain struct defining only `write_repr_to`
-now renders correctly through both `print()` and `repr()`. stdlib compile
-green (610/0), linked_list pins green.
-
-### 2026-12-24 partial: Item 2 reflection step (1)+(2) for plain (non-generic) structs — `_mojo_repr_<S>` now renders via `write_to` through a memory-backed writer word
-
-`_lmc_file_handle` (`mojo/backend_gimple/emit_methods.py`) now answers
-`write_string(...)` the same way it answers `write(...)` (route to
-`int_write`), so an erased `Some[Writer]` word can accept both spellings.
-`_mojo_repr_<S>` (`mojo/backend_gimple/module_gen.py`) for a plain
-(non-generic, `_1_T_`-free) struct with no user `__repr__` and no
-`@dataclass` but a `write_to` now allocates an `open_memstream` FILE*
-(the erased writer word), calls `write_to(obj, word)`, and returns the
-accumulated buffer as an owned string — instead of `<... object at 0x...>`.
-Multi-argument `writer.write(a, b, ...)` is now lowered argument-by-argument
-(int/float scalars go through `mojo_repr_int`/`mojo_repr_float`), so a
-compiled struct with `write_to(self, mut w): w.write("Point(", self.x, ", ", self.y, ")")`
-prints `Point(2, 7)` (single-TU compiled path verified). Generic
-instantiations (e.g. `Span`) are deliberately excluded: their
-`write_to`/`write_repr_to` carry a hidden parameter that `func_param_types`
-does not record, so calling them as `(obj, writer_word)` would fail to
-compile the module. `write_repr_to`-specific rendering (repr semantics,
-quotes) is NOT yet wired — `write_to` (str semantics) is used for both —
-because `write_repr_to`'s hidden-parameter arity is not yet verified
-against the generated C signature. Blast radius verified: `compile_stdlib.py`
-PASSED 610 / FAILED 0 (0 unexpected), `build_stdlib_dylib.py` rc0 (254
-modules, 0 skipped), linked_list pins green, and the single-TU compiled
-binary prints `Point(2, 7)`.
-
-Remaining for Item 2: (a) verify `write_repr_to` arity and wire it for
-repr semantics; (b) handle generic instantiations (Span etc.) — likely
-needs the FormatStruct builder (step 3) or a per-struct generated shim with
-the correct signature; (c) the erased-Optional carrier, true `Some[Hasher]`
-monomorphization, and the interpreter path remain open.
-
 ### 2026-12-15 locus 1 (a20n474): imported CopyCounter pinned in-tree; inference/materialization verified, location is in-tree-only by design
 
 `test_linked_list_copycounter_element.py` extended with the imported half
@@ -229,43 +188,9 @@ refs, formal doc index) -- the new registration is recognized
 from the undeclared list).
 
 **Remaining:** imported `CopyCounter` (in-tree probe next, above);
-erased-Optional carrier (round-4 design; 2026-12-24 experiment: removing
-`Optional`/`OptionalReg` from `ERASED_WORD_STRUCTS` alone breaks stdlib
-compile — `cannot synthesize move constructor because field '_inner' has
-non-movable and non-implicitly-copyable type` in `test_optional.mojo` and
-`test_device_passable.mojo` — confirming the 6-step design is required as a
-unit, not piecemeal; reverted); true `Some[Hasher]`
-monomorphization; interpreter iteration (2026-12-24 progress: `Optional[T]` is now backed by
-a Python value-or-None in the interpreter (`_MojoOptionalType`/`_MojoOptionalValue`),
-so `Optional[Int](5)` is truthy and `.value()` returns 5. `LinkedList[T]` is
-now backed by a Python list (`_MojoLinkedListType`), so
-`for x in LinkedList[Int](1, 2, 3): print(x)` prints `1 2 3` (was infinite
-0s). The interpreter path is now functional for the linked_list iteration
-symptom. Remaining interpreter gaps: safe `Pointer` modeling (not needed now
-that LinkedList is list-backed), and `repr(LinkedList(...))` printing the
-Python list repr `[1, 2, 3]` instead of `LinkedList[Int](1, 2, 3)`). Item 2 reflection steps (1)+(2)
-landed for plain (non-generic) structs (print + repr via write_to/
-write_repr_to through a memory-backed writer word; 2026-12-24 commits).
-Step (3) (FormatStruct builder lowering) is the next code locus. Measured:
-`LinkedList_..._write_repr_to` lowers `FormatStruct(writer, "LinkedList")`
-to the erased word, then stubs `int64_t.params()` and `int64_t.fields()`
-(stubbed) — the builder is never emitted. The compiler has no
-FormatStruct lowering at all: `params(*args)` erases to one slot while the
-call passes two (hence the existing refusal in `_ensure_generic_struct`).
-Implementation needs: (a) a runtime FormatStruct builder (open_memstream
-writer + a header "LinkedList(...)" + field dump), or reuse the erased-word
-int_write path; (b) lower `FormatStruct(writer, name)` to allocate the
-builder word; (c) lower `.params(...)` to write the type-name list; (d)
-lower `.fields(cb)` to invoke cb (which calls `_write_self_to`) into the
-builder; (e) return the accumulated string. The plain-struct `write_to`
-path (steps 1+2) is the template; LinkedList's `write_to` uses
-`_write_self_to[f=fmt.write_to[...]](writer)` which the compiler must lower
-as a method call with a function-pointer argument. This is feature-sized;
-start with a single-type-param, single-field struct to pin the lowering
-before tackling LinkedList.
-
-Plus, repr semantics for generic instantiations (Span etc., whose
-write_to/write_repr_to carry a hidden parameter) is still owed. Plus, upstream: the dylib `_colorize` load crash gating all
+erased-Optional carrier (round-4 design); true `Some[Hasher]`
+monomorphization; Item 2 reflection (3-step plan above); interpreter
+iteration. Plus, upstream: the dylib `_colorize` load crash gating all
 link-mode run pins.
 
 ### 2026-12-13 partial fix (struct elements link; prelude-lane re-measure; Optional carrier assessed)
