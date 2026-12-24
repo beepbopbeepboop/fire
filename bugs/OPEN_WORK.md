@@ -49,7 +49,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
+| `bugs/mid/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
 | `bugs/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
 
@@ -69,7 +69,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_literal_past_64_bits_wraps.md` | **unclaimed** | a Python integer literal past 64 bits wraps silently |
+| `bugs/mid/FORMAL_a_literal_past_64_bits_wraps.md` | **unclaimed** | a Python integer literal past 64 bits wraps silently |
 
 ### `formal/overloads` — 1 document, 0 claimed
 
