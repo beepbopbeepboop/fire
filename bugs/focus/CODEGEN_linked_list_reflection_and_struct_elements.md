@@ -1056,3 +1056,64 @@ measured in the temp cherry-pick (code auto-merged cleanly there).
 `linked-list-pop-values` repeatedly reports PEAK DRIFT in suite logs
 (pre-existing, machine-load shaped; peak rows not re-applied beyond
 each new pin's own run).
+
+### 2026-12-24 planning round: Item 2 step 3 (FormatStruct builder) implementation guide
+
+Goal: make `LinkedList.write_to` (and any struct using `FormatStruct`) lower
+end-to-end so `print(LinkedList[Int](1, 2, 3))` prints `LinkedList[Int](1, 2, 3)`
+instead of stubbing `int64_t.params()`/`int64_t.fields()`.
+
+Shape of the construct (from stdlib `std/format/_utils.mojo`):
+`FormatStruct[T: Writer, o: MutOrigin](writer, name)` is a Movable struct
+holding an erased writer word; its methods are
+`params(*args)` (writes the type-name list) and
+`fields(cb)` (invokes `cb` which calls `_write_self_to` into the builder),
+returning the accumulated string via the writer's open_memstream buffer.
+
+Implementation plan (start with a single-type-param, single-field struct
+before tackling LinkedList):
+
+1. Runtime helper (reuse the steps 1+2 template):
+   - Add `mojo_format_struct_begin(writer_word, name)` in
+     `runtime/fire_runtime.c`/`.h` that allocates an `open_memstream` FILE*,
+     writes `name + "("` into it, and returns the new writer word (same erased
+     word shape as `_lmc_file_handle`'s `int_write` arm). Add
+     `mojo_format_struct_end(word)` that closes the stream and returns the owned
+     string. Mirror the existing `mojo_repr_from_method` memory-backed writer.
+2. Compiler lowering of the constructor:
+   - In `mojo/backend_gimple/emit_calls.py::_lower_call` (and the struct-ctor
+     arm in `emit_stmts`), recognise a call to `FormatStruct` whose first arg
+     is a writer word and second is a string literal; lower it to
+     `mojo_format_struct_begin(writer_word, name)`, yielding an erased writer
+     word of the same C type. Do NOT require bracket args (inference path).
+3. `.params(...)`:
+   - Lower `fmt.params(a, b, ...)` to `int_write(fmt_word, a_str)` for each
+     argument joined by `", "`, then `int_write(fmt_word, "(")`? Actually
+     params writes the type-name list followed by the separator before fields.
+     Minimal: write each arg's repr via the existing scalar repr helpers
+     (`mojo_repr_int`/`mojo_repr_float`) joined by `", "`.
+4. `.fields(cb)`:
+   - Lower `fmt.fields(cb)` as a direct call to `cb(fmt_word)` where `cb` is a
+     function-pointer argument (`_write_self_to[f=fmt.write_to[...]](writer)`).
+     The compiler must resolve the function pointer through the existing
+     function-pointer call path (`emit_calls` function-pointer arm) and pass the
+     builder word as the writer argument. Decline (old refusal) if the cb is
+     not a resolvable function pointer.
+5. Return value:
+   - `FormatStruct` is used in statement position inside `write_to`; the
+     accumulated string is returned by `mojo_format_struct_end` at the end of
+     `write_to`'s scope. For the single-struct pin, instead expose
+     `fmt.finish()` -> `mojo_format_struct_end(word)`; wire `write_to` to call
+     it as the return value.
+6. Verification:
+   - New pin: a plain struct `Point(x, y)` with
+     `def write_to(self, mut w): var f = FormatStruct(w, "Point"); f.params("Int", "Int"); f.fields(self._write_self_to)` (or the LinkedList shape
+     `_write_self_to[f=fmt.write_to[...]](writer)`) prints `Point(2, 7)` via
+     `print(p)` and `repr(p)`.
+   - Run `compile_stdlib.py` (must stay 610/0) and `build_stdlib_dylib.py`
+     (rc0, 0 skipped) after any code lands; no change to U count.
+
+Blast radius: `emit_calls.py`, `emit_methods.py`, `emit_stmts.py`,
+`runtime/fire_runtime.c`/`.h`, and `mojo/middle/resolve_shared.py` (container
+kind for the FormatStruct local). Generic instantiations (Span) remain excluded
+until func_param_types records their hidden parameter.
