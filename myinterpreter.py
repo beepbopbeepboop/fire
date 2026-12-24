@@ -4632,8 +4632,14 @@ def _mojo_is_instance(value, cls):
         return isinstance(value, MojoInstance) and _mojo_derives(value._mojo_class, cls)
     if isinstance(value, MojoInstance) and isinstance(cls, type):
         base = _EXCEPTION_BASES.get(id(value._mojo_class), object)
-        return issubclass(base, cls)
+        return _host_is_subclass(base, cls)
     return isinstance(value, cls)
+
+
+def _host_is_subclass(cls: object, base: object):
+    """The host's `issubclass()`, for operands the self-hosting compiler must
+    not narrow to a class of this file."""
+    return issubclass(cls, base)
 
 
 def _mojo_is_subclass(cls, base):
@@ -4646,12 +4652,12 @@ def _mojo_is_subclass(cls, base):
     if isinstance(cls, MojoClass):
         if isinstance(base, MojoClass):
             return _mojo_derives(cls, base)
-        return issubclass(_EXCEPTION_BASES.get(id(cls), object), base)
+        return _host_is_subclass(_EXCEPTION_BASES.get(id(cls), object), base)
     if isinstance(base, MojoClass):
         if not isinstance(cls, type):
             raise TypeError("issubclass() arg 1 must be a class")
         return False
-    return issubclass(cls, base)
+    return _host_is_subclass(cls, base)
 
 
 def _mojo_type_of(value):
@@ -6903,7 +6909,7 @@ def _mojo_iter(value):
     return iter(value)
 
 
-def _mojo_struct_iter_steps(cls, iterator):
+def _mojo_struct_iter_steps(cls, iterator: object):
     """Yield the values of a Mojo iterator object by calling its `__next__`
     until that raises `StopIteration`. `iterator` is whatever the struct's
     `__iter__` returned (usually `self`)."""
@@ -6914,7 +6920,7 @@ def _mojo_struct_iter_steps(cls, iterator):
             return
 
 
-def _mojo_next(iterator, *default):
+def _mojo_next(iterator: object, *default):
     """`next(iterator[, default])` that also drives a Mojo struct's own
     `__next__`. Anything that is not a `MojoInstance` goes to the builtin
     unchanged. A struct without `__next__` is refused with CPython's own
