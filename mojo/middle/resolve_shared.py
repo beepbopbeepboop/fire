@@ -2163,6 +2163,28 @@ def _local_value_type(gen, value) -> str:
     only a local whose every assignment is a small literal or 32-bit arithmetic
     stayed `int`; those accumulators are exactly the ones that overflow.
     Bool literals and everything else keep `_quick_type`'s answer."""
+    # A field read (`self._payload`, `obj.field`) takes the field's own C
+    # type rather than the int64_t unknown fallback, so a local bound from a
+    # container field (`payload = self._payload`) is seeded with the field's
+    # container kind (MojoBytes * / MojoList * / ...) instead of int64_t.
+    # Without this, the module-pass scratch types `payload` int64_t and the
+    # declaration stays `int64_t`-joined, which disagrees with the emit-time
+    # container kind and refuses the copy store (`cannot coerce MojoList * to
+    # MojoBytes *`, Lib/email/message.py get_payload). Only consult the table
+    # while a struct scope is active, so a non-struct MemberExpr keeps the
+    # existing fallback.
+    if isinstance(value, gimple_ctypes.MemberExpr):
+        _obj = value.obj
+        _sn = getattr(gen, '_current_struct_name', None)
+        if (isinstance(_obj, gimple_ctypes.IdentExpr)
+                and _as_str(_obj.name) == 'self'
+                and _sn
+                and isinstance(getattr(gen, 'struct_field_types', None), dict)):
+            _fields = gen.struct_field_types.get(_sn)
+            if isinstance(_fields, dict) and value.member in _fields:
+                _ft = _fields[value.member]
+                if isinstance(_ft, str) and _ft:
+                    return _ft
     if isinstance(value, gimple_ctypes.IntLiteral):
         return 'int64_t'
     # `None` is recorded under its own marker rather than as the `int64_t`
