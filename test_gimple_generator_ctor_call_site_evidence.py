@@ -19,7 +19,6 @@ may-hold-float shape is part of the set on purpose: it must STOP printing
 `1\\n2` (the doc's "Done when" names it explicitly).
 """
 import os
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
