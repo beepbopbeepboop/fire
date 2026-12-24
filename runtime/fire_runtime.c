@@ -1889,7 +1889,7 @@ static _PtrReg _reg_builtin_type;
 
 static const char *_builtin_type_names[] = {
     "int", "str", "list", "tuple", "dict", "set", "bytes",
-    "float", "bool", "NoneType", "type",
+    "float", "bool", "NoneType", "type", "bytearray", "frozenset",
 };
 #define _N_BUILTIN_TYPES ((int)(sizeof _builtin_type_names / sizeof *_builtin_type_names))
 static MojoBuiltinType _builtin_type_blocks[_N_BUILTIN_TYPES];
@@ -1900,21 +1900,24 @@ static void _builtin_types_init(void)
 {
     if (_builtin_type_ready) return;
     _builtin_type_ready = 1;
-    /* The kind's constructor's address where it has one (BUILTIN_VALUE_MAP's
-     * own mapping: `int` -> `mojo_make_int`, ...), 0 where it has no builtin
+    /* The address of the function the kind's NAME is as a value
+     * (`_builtin_word_value`, else BUILTIN_VALUE_MAP: `int` -> `mojo_make_int`,
+     * `float` -> `mojo_float_w`, ...), 0 where it has no builtin
      * name and the static block below is the handle. */
     static const uintptr_t _ctor_addr[_N_BUILTIN_TYPES] = {
         (uintptr_t)mojo_make_int,      /* int */
         (uintptr_t)mojo_str,           /* str */
-        (uintptr_t)mojo_make_list,     /* list */
+        (uintptr_t)mojo_list_w,        /* list */
         (uintptr_t)mojo_make_tuple,    /* tuple */
         (uintptr_t)mojo_make_dict,     /* dict */
         (uintptr_t)mojo_make_set,      /* set */
         0,                             /* bytes: no builtin-name constructor */
-        (uintptr_t)mojo_make_float,    /* float */
-        (uintptr_t)mojo_make_bool,     /* bool */
+        (uintptr_t)mojo_float_w,       /* float */
+        (uintptr_t)mojo_bool_w,        /* bool */
         0,                             /* NoneType: no builtin name */
         (uintptr_t)mojo_type,          /* type */
+        0,                             /* bytearray: as bytes */
+        0,                             /* frozenset: as bytes */
     };
     for (int i = 0; i < _N_BUILTIN_TYPES; i++) {
         _builtin_type_blocks[i].magic = MOJO_BUILTIN_TYPE_MAGIC;
@@ -31575,6 +31578,73 @@ int mojo_isinstance_type(int64_t w)
     if (mojo_is_builtin_type(w)) return 1;
     _ensure_builtin_exc_classes();
     return _class_find(w) != 0;
+}
+/* `isinstance(obj, T)` for a builtin type `T`, by its name. The numbers are
+ * the codegen's `_TYPE_IDS`. */
+static int _isinstance_builtin(int64_t obj, const char *name)
+{
+    static const struct { const char *name; int id; } ids[] = {
+        {"bool", 1}, {"int", 2}, {"float", 3}, {"str", 4}, {"list", 5},
+        {"dict", 6}, {"set", 7}, {"frozenset", 7}, {"tuple", 8},
+        {"bytes", 9}, {"bytearray", 9},
+    };
+    if (!strcmp(name, "NoneType"))
+        return obj == 0 || (mojo_is_boxed(obj)
+                            && ((MojoBox *)(intptr_t)obj)->kind == 'n');
+    if (!strcmp(name, "type")) return mojo_isinstance_type(obj);
+    /* An instance of `class Name(str)` and the like: its class derives from
+     * the tag of the builtin's name. */
+    if (mojo_struct_isinst(obj, _builtin_exc_class_tag(name))) return 1;
+    if (mojo_is_instobj(obj) || mojo_isinstance_type(obj)) return 0;
+    for (size_t i = 0; i < sizeof ids / sizeof *ids; i++)
+        if (!strcmp(ids[i].name, name)) return mojo_isinstance_p(obj, ids[i].id);
+    return 0;
+}
+static int _isinstance_word(int64_t obj, int64_t cls)
+{
+    if (mojo_is_boxed(cls) && ((MojoBox *)(intptr_t)cls)->kind != 'n')
+        cls = ((MojoBox *)(intptr_t)cls)->bits;
+    if (mojo_is_registered_list(cls) && mojo_is_tuple((MojoList *)(intptr_t)cls)) {
+        MojoList *any = (MojoList *)(intptr_t)cls;
+        int64_t n = mojo_list_len(any);
+        for (int64_t i = 0; i < n; i++)
+            if (_isinstance_word(obj, mojo_list_get_int(any, i))) return 1;
+        return 0;
+    }
+    if (mojo_is_builtin_type(cls)) return _isinstance_builtin(obj, _builtin_type_name_of(cls));
+    _ensure_builtin_exc_classes();
+    if (cls == _builtin_exc_class_tag("object")) return 1;
+    if (mojo_is_classobj(cls) || _class_find(cls))
+        return mojo_struct_isinst(obj, mojo_classobj_tag(cls))
+            || mojo_isinstance_rtclass(obj, cls);
+    /* What is known to be a value is CPython's TypeError. The word 0 and a
+     * number stay False: they are also what a class this compiler has no word
+     * for, or one no module filed, is read as. */
+    if (mojo_is_boxed(cls) || mojo_is_registered_list(cls) || mojo_is_registered_dict(cls)
+        || mojo_is_registered_set(cls) || mojo_is_registered_bytes(cls)
+        || mojo_boxed_is_str(cls) || mojo_is_instobj(cls)
+        || (cls > 65536 && !(cls & 7) && _mojo_is_struct_word(cls)))
+        mojo_raise_type_error((char *)"isinstance() arg 2 must be a type, "
+                                      "a tuple of types, or a union");
+    return cls != 0 && mojo_struct_isinst(obj, cls);
+}
+/* `isinstance(obj, cls)` where `cls` is a value: a class handle, the tag of a
+ * static class, the word of a builtin type, or a tuple of any of these. `obj`
+ * is a tagged word. A 'v' box around the address of an object is that object:
+ * the compiler boxes a word it took for an integer. */
+int mojo_isinstance_word(int64_t obj, int64_t cls, int found)
+{
+    if (found) return 1;
+    if (mojo_is_boxed(obj) && ((MojoBox *)(intptr_t)obj)->kind == 'v') {
+        int64_t w = ((MojoBox *)(intptr_t)obj)->bits;
+        if (mojo_is_registered_list(w) || mojo_is_registered_dict(w)
+            || mojo_is_registered_set(w) || mojo_is_registered_bytes(w)
+            || mojo_is_instobj(w) || mojo_is_boxed(w) || mojo_isinstance_type(w)
+            || (w > 65536 && (mojo_boxed_is_str(w)
+                              || (!(w & 7) && _mojo_is_struct_word(w)))))
+            obj = w;
+    }
+    return _isinstance_word(obj, cls);
 }
 /* 1 when `w` names a class: a run-time class handle, or a static class's type
  * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind

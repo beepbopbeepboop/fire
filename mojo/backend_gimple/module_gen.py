@@ -111,7 +111,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args, names_type_word
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -5318,6 +5318,11 @@ def _module_class_attr_global_ctype(gen, value):
     `_quick_type`'s estimate over the same overlay the rest of the module
     resolves names from; for a callee in `_module_class_attr_callee_typed`'s
     accepted set that estimate is the callee's own answer, not a guess."""
+    if names_type_word(gen, value):
+        return 'int64_t'
+    if (isinstance(value, TupleExpr) and len(value.elements) > 0
+            and all(names_type_word(gen, _e) for _e in value.elements)):
+        return 'MojoList *'
     _names = _used_idents_node(value)
     if not _names:
         return None

@@ -2402,11 +2402,15 @@ int64_t mojo_rtobj_method_call(int64_t recv, char *name, int64_t n, int64_t a0, 
 int     mojo_isinstance_rtclass(int64_t obj, int64_t cls);
 int     mojo_struct_isinst(int64_t obj, int64_t want);
 int     mojo_isinstance_type(int64_t w);
+/* `isinstance(obj, cls)` for a `cls` only the run knows; `obj` a tagged word.
+ * 1 without a look at `cls` if a class before it in the tuple was `found`. */
+int     mojo_isinstance_word(int64_t obj, int64_t cls, int found);
 int     mojo_is_classword(int64_t w);
 int     mojo_issubclass_rtclass(int64_t a, int64_t b);
 int64_t mojo_type_of(int64_t w);
 /* The builtin type HANDLE for a builtin kind name ("int", "str", "list",
- * "tuple", "dict", "set", "bytes", "float", "bool", "NoneType", "type"),
+ * "tuple", "dict", "set", "bytes", "float", "bool", "NoneType", "type",
+ * "bytearray", "frozenset"),
  * 0 when there is no such kind. The word `type(x)` answers for a word of
  * builtin kind (see `mojo_type_of`); the codegen asks for a kind it knows
  * statically. A handle prints as CPython's `<class 'NAME'>` and compares

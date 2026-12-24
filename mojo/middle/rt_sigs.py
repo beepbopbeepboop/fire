@@ -695,6 +695,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_isinstance_p': ['int', 'int64_t', 'int'],
     'mojo_isinstance_rtclass': ['int', 'int64_t', 'int64_t'],
     'mojo_isinstance_type': ['int', 'int64_t'],
+    'mojo_isinstance_word': ['int', 'int64_t', 'int64_t', 'int'],
     'mojo_issubclass_rtclass': ['int', 'int64_t', 'int64_t'],
     'mojo_iter_boxed_list': ['MojoList *', 'int64_t'],
     'mojo_iter_gen_handle': ['MojoList *', 'int64_t'],

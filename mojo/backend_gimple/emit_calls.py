@@ -10081,46 +10081,147 @@ def _lower_float8_value_box(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
                                      [('double', dv), ('char *', sv)])
 
 
+#: The builtin types `_isinstance_one_type` answers by their name.
+_ISINSTANCE_BUILTIN_NAMES = frozenset((
+    'bool', 'int', 'float', 'str', 'list', 'dict', 'set', 'tuple', 'bytes',
+    'bytearray', 'frozenset', 'frozendict', 'memoryview', 'type', 'object'))
+
+
+def _isinstance_module_value(gen, module: str, member: str) -> bool:
+    """Whether `module.member` has a word a read of it answers: a global of the
+    module, or a class of it that this compile does not inline."""
+    accessors = gen._imported_alias_accessors.get(module)
+    if accessors is not None and member in accessors:
+        return True
+    if module not in gen.imported_symbols:
+        return False
+    home = _as_str(gen.imported_symbols[module].get('module') or '')
+    if home == '':
+        return False
+    home = _as_str(gex._resolve_module_globals_name(gen, home))
+    if gen._module_global_field_type(home, member) is not None:
+        return True
+    return _gfs.module_member_is_struct(gen, module, member)
+
+
+def _isinstance_names_value(gen, node) -> bool:
+    """Whether the class operand `node` is a VALUE only the run knows (a
+    parameter, a variable, `self.kind`, `type(y)`), and not the name of a class.
+
+    A local binding shadows a class of its name. A module global does not where
+    the name is also that of a class: the table of globals is that of the whole
+    closure, and `from M import C` under `try` makes one of the class itself.
+    A name that is neither keeps the answer of its spelling."""
+    modules = getattr(gen, '_module_alias_names', ())
+    if isinstance(node, gimple_ctypes.MemberExpr):
+        root = node.obj
+        while isinstance(root, gimple_ctypes.MemberExpr):
+            root = root.obj
+        member = _as_str(node.member)
+        if member in gen.struct_field_types:
+            return False
+        if not isinstance(root, gimple_ctypes.IdentExpr):
+            return True
+        owner = _as_str(root.name)
+        if owner in modules:
+            return (isinstance(node.obj, gimple_ctypes.IdentExpr)
+                    and _isinstance_module_value(gen, owner, member))
+        return (owner in gen.var_types or owner in gen._captures
+                or owner in gen.struct_field_types
+                or bool(gex.bare_global_read_plan(gen, owner)[0]))
+    if not isinstance(node, gimple_ctypes.IdentExpr):
+        return True
+    name = _as_str(node.name)
+    if gen._rtobj_kinds.get(('l', name)) == 'class' or name in modules:
+        return False
+    if name in gen.var_types or name in gen._captures or name in gen._boxed_mut_locals:
+        return True
+    if (name in gen.struct_field_types or name in _ISINSTANCE_BUILTIN_NAMES
+            or name in (getattr(gen, '_KNOWN_EXCEPTION_NAMES', None) or ())):
+        return False
+    if name in gen._imported_global_accessors or name in gen._struct_import_aliases:
+        return True
+    return bool(gex.bare_global_read_plan(gen, name)[0])
+
+
+def _isinstance_object_word(gen, node, ctype: str, val: str) -> str:
+    """`node`, already lowered to `val`, as the tagged word whose kind the
+    runtime can tell (`mojo_isinstance_word`)."""
+    name = _as_str(val)
+    if (gimple_ctypes.TypeLattice.is_cstr(ctype) and name in gen._dyn_word_locals
+            or _issubclass_class_name(gen, node) != ''):
+        return gen._cast('int64_t', name)
+    if gimple_ctypes.TypeLattice.is_word(ctype) and (
+            gen._word_is_dyn(name) or name in gen._dyn_word_locals
+            or name in gen._cur_untyped_params):
+        return gen._ensure_local('int64_t', name)
+    word, word_type = ginf.box_word_value(gen, node, ctype, name, kind_word=True)
+    if gimple_ctypes.TypeLattice.is_word(word_type):
+        return gen._ensure_local('int64_t', _as_str(word))
+    return gen._to_int64(_as_str(word_type), _as_str(word))
+
+
+def _isinstance_alternatives(node, out: list) -> None:
+    """The class operands `node` is made of: those of a tuple display, of one
+    inside it, and of a union `A | B` (whose `None` is the type of None)."""
+    if isinstance(node, gimple_ctypes.TupleExpr):
+        for part in node.elements:
+            _isinstance_alternatives(part, out)
+    elif isinstance(node, gimple_ctypes.BinaryOp) and _as_str(node.op) == '|':
+        for part in (node.left, node.right):
+            if gex._is_none_name(part):
+                out.append(gimple_ctypes.CallExpr(
+                    func=gimple_ctypes.IdentExpr(name='type'), args=[part]))
+            else:
+                _isinstance_alternatives(part, out)
+    else:
+        out.append(node)
+
+
+def _isinstance_alternative(gen, node, obj_type: str, obj_val: str, alt,
+                            before: str) -> str:
+    """The `_Bool` value of `isinstance(node.args[0], alt)` for one class.
+    `before` is that of the classes in front of it in a tuple, '' for none."""
+    if _isinstance_names_value(gen, alt):
+        word = _isinstance_object_word(gen, node.args[0], obj_type, obj_val)
+        ct, cv = gen.lower_expr(alt)
+        found = gen._cast('int', before) if before else '0'
+        r = gen._call_expr('int', 'mojo_isinstance_word', [
+            ('int64_t', word), ('int64_t', gen._cast('int64_t', f"{cv}")),
+            ('int', found)])
+        return gen._cast('_Bool', r)
+    name = _isinstance_type_name(alt)
+    if name is None:
+        return gen._new_val('_Bool', '0')
+    if name == 'object':
+        return gen._new_val('_Bool', '1')
+    return _as_str(gen._isinstance_one_type(obj_type, obj_val, name,
+                                            obj_node=node.args[0]))
+
+
 def _lower_builtin_isinstance(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     obj_type, obj_val = gen.lower_expr(node.args[0])
-    type_arg = node.args[1]
     # `_Bool`, like any()/all(): an isinstance result printed as a bool (print(isinstance(1, int)) -> True).
     t = gen._new_temp('_Bool')
-    _single_tn = _isinstance_type_name(type_arg)
-    if _single_tn is not None:
-        cmp_t = gen._isinstance_one_type(obj_type, obj_val, _single_tn,
-                                         obj_node=node.args[0])
-        gen._cast_into(t, '_Bool', f"{cmp_t}")
-    elif isinstance(type_arg, gimple_ctypes.TupleExpr):
-        # isinstance(x, (A, B, ...)) — OR together a per-alternative check
-        # (see _isinstance_one_type). Previously stubbed to always-False,
-        # which silently broke every `isinstance(s, (VarDecl, AssignStmt))`-
-        # style filter once compiled — e.g. Parser._parse_struct's own
-        # `[s for s in body if isinstance(s, (VarDecl, AssignStmt))]`
-        # always produced an empty struct field list.
-        acc = None
-        for alt in type_arg.elements:
-            _alt_tn = _isinstance_type_name(alt)
-            if _alt_tn is None:
-                continue
-            # `_as_str`: the returned temp NAME is erased to int64_t on the
-            # self-hosted path, so formatting it straight into the join below
-            # printed the string's ADDRESS — `_t19 = 40139116528 | _t18;`.
-            # A raw heap address in emitted code is both invalid C and a
-            # per-run difference, since addresses move under ASLR.
-            one = _as_str(gen._isinstance_one_type(obj_type, obj_val, _alt_tn,
-                                                   obj_node=node.args[0]))
-            # `|` not `||`: GIMPLE rejects a raw `||` token in a plain
-            # assignment RHS ("not valid in GIMPLE") — only simple binary
-            # ops are allowed. Bitwise OR on two already-computed _Bool
-            # (0/1) values is equivalent and GIMPLE-legal.
-            acc = one if acc is None else gen._new_val('_Bool', _as_str(acc) + ' | ' + one)
-        if acc is None:
-            acc = gen._new_val('_Bool', '0')
-        gen._cast_into(t, '_Bool', f"{acc}")
-    else:
-        gimple_ctypes._debug_note('isinstance with complex type arg stubbed to 0')
-        build.assign(gen, f'{t}', f'0', f'  /* TODO: isinstance with complex type arg */')
+    alts: list = []
+    _isinstance_alternatives(node.args[1], alts)
+    acc = ''
+    for alt in alts:
+        # `_as_str`: the returned temp NAME is erased to int64_t on the
+        # self-hosted path, so formatting it straight into the join below
+        # printed the string's ADDRESS — `_t19 = 40139116528 | _t18;`.
+        # A raw heap address in emitted code is both invalid C and a
+        # per-run difference, since addresses move under ASLR.
+        one = _as_str(_isinstance_alternative(gen, node, obj_type, obj_val,
+                                              alt, acc))
+        # `|` not `||`: GIMPLE rejects a raw `||` token in a plain
+        # assignment RHS ("not valid in GIMPLE") — only simple binary
+        # ops are allowed. Bitwise OR on two already-computed _Bool
+        # (0/1) values is equivalent and GIMPLE-legal.
+        acc = one if acc == '' else _as_str(gen._new_val('_Bool', acc + ' | ' + one))
+    if acc == '':
+        acc = _as_str(gen._new_val('_Bool', '0'))
+    gen._cast_into(t, '_Bool', acc)
     return '_Bool', t
 
 
