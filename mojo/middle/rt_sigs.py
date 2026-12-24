@@ -1026,6 +1026,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_repr_box': ['char *', 'int64_t'],
     'mojo_repr_boxed': ['char *', 'int64_t'],
     'mojo_repr_float': ['char *', 'double'],
+    'mojo_repr_from_method': ['char *', '<fn> *', 'void *'],
     'mojo_repr_int': ['char *', 'int64_t'],
     'mojo_repr_list_bools': ['char *', 'MojoList *'],
     'mojo_repr_list_bytes': ['char *', 'MojoList *'],
