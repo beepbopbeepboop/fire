@@ -902,7 +902,9 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
             _wins = bare_global_read_plan(gen, _dflt.name)[0]
         except Exception:
             _wins = False
-        if _wins or (not cxx and names_type_word(gen, _dflt)):
+        if _wins:
+            return gen.lower_expr(_dflt)
+        if not cxx and names_type_word(gen, _dflt):
             return gen.lower_expr(_dflt)
     return _null_default_pair(param_ctype)
 
