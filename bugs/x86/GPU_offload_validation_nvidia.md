@@ -229,3 +229,8 @@ Remains (unchanged in kind, now better located):
 - **VarDecl:** already lowers on both emitters (`TestDeviceEmitterVarDecl`).
 - **Linux link-mode builds:** `driver.py` now passes `-Wl,--allow-shlib-undefined` on Linux so an executable links against the stdlib dylib's lazy undefined call targets (mirrors macOS `-undefined dynamic_lookup`); `fire.py build` of a hello-world and of the GPU probe now succeeds.
 - **Remains:** none for the device emitter itself. Exact-file MAX surfaces stay tracked in `GPU_offload_validation_modular.md`.
+
+## Status (2026-12-24, follow-up 2): compile_info NVPTX emission now mangled-order
+
+- `_emit_nvidia_asm` in `fire.py` now collects `compile_info[..., target=<NVIDIA>]` kernels separately and sorts them by source/mangled name before emission, while `@gpu` and `@export` functions keep source order. Measured: a three-kernel bundle (`zebra`, `yy`, `alpha`) emits entries in alpha/yy/zebra order (hashes `1a51…`, `7286…`, `1138…`); `test_gpu_offload_validation_nvidia_part4` passes (45 tests).
+- `test_gpu_offload_validation_nvidia_part2` still passes (6 tests): diagnostic refusals remain in mangled-name order.
