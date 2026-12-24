@@ -43,6 +43,11 @@ _METHODS = {
           "startswith", "endswith", "zfill", "rjust", "ljust", "count")}
 _VALUES = (int, float, str, bytes, tuple, list, dict, set, type(None), range,
            enumerate, zip, reversed, type(iter([])), type)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+#: The operations whose result is a `UInt64` when an operand is one.
+_SAME_KIND = (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod, ast.BitAnd,
+              ast.BitOr, ast.BitXor)
+_ORDER = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 #: What an operation on known values can raise in the program itself.
 _ERRORS = (ArithmeticError, ValueError, TypeError, LookupError)
 
@@ -69,14 +74,106 @@ class _Continue(Exception):
 
 def wraps_a_literal(source: str) -> bool:
     """Whether a literal of `source` is one the first build has another number
-    for. A mask of 64 bits is not: its word has the bits that `&` asks for."""
+    for. A mask of 64 bits is not: its word has the bits that `&` asks for.
+    Nor is a literal of 64 bits that a function reads as a declared `UInt64`,
+    the one type whose word the first build compares, divides and prints
+    unsigned."""
     tree = _tree(source)
+    if tree:
+        _mark_declared(tree)
     try:
         for n in ast.walk(tree) if tree else ():
             _literal(n)
     except _Leaves:
         return True
     return False
+
+
+def _declared(annotation) -> bool:
+    return isinstance(annotation, ast.Name) and annotation.id == "UInt64"
+
+
+def _parameters(fn):
+    return fn.args.posonlyargs + fn.args.args
+
+
+def _own_nodes(fn):
+    """The nodes of a function's body without those of functions in it."""
+    todo = list(fn.body)
+    while todo:
+        n = todo.pop()
+        yield n
+        if not isinstance(n, _FUNCTIONS + (ast.Lambda, ast.ClassDef)):
+            todo.extend(ast.iter_child_nodes(n))
+
+
+def _mark_declared(tree) -> None:
+    """Mark the literals that a declared `UInt64` of a function takes: what is
+    bound to one, returned as one, passed or defaulted to a parameter that is
+    one, and what stands in an operation or a comparison with one."""
+    functions = [n for n in ast.walk(tree) if isinstance(n, _FUNCTIONS)]
+    #: The functions of the module, by name; None for a name defined twice.
+    called = {}
+    for fn in tree.body:
+        if isinstance(fn, _FUNCTIONS):
+            called[fn.name] = None if fn.name in called else fn
+
+    def mark(node):
+        if _is_mask(node):
+            node.in_a_word = True
+
+    for fn in functions:
+        params = _parameters(fn)
+        every = params + fn.args.kwonlyargs
+        for p, d in list(zip(params[::-1], fn.args.defaults[::-1])) \
+                + list(zip(fn.args.kwonlyargs, fn.args.kw_defaults)):
+            if _declared(p.annotation):
+                mark(d)
+        nodes = list(_own_nodes(fn))
+        outer = {name for n in nodes
+                 if isinstance(n, (ast.Global, ast.Nonlocal))
+                 for name in n.names}
+        names = {p.arg for p in every if _declared(p.annotation)} | {
+            n.target.id for n in nodes if isinstance(n, ast.AnnAssign)
+            and isinstance(n.target, ast.Name) and _declared(n.annotation)}
+        names -= outer
+
+        def unsigned(node):
+            if isinstance(node, ast.Name):
+                return node.id in names
+            return isinstance(node, ast.BinOp) \
+                and isinstance(node.op, _SAME_KIND) \
+                and (unsigned(node.left) or unsigned(node.right))
+
+        for n in nodes:
+            if isinstance(n, ast.AnnAssign) and unsigned(n.target):
+                mark(n.value)
+            elif isinstance(n, ast.Assign) and all(map(unsigned, n.targets)):
+                mark(n.value)
+            elif isinstance(n, ast.AugAssign) and unsigned(n.target) \
+                    and isinstance(n.op, _SAME_KIND):
+                mark(n.value)
+            elif isinstance(n, ast.Return) and _declared(fn.returns):
+                mark(n.value)
+            elif isinstance(n, ast.BinOp) and unsigned(n):
+                mark(n.left)
+                mark(n.right)
+            elif isinstance(n, ast.Compare) and len(n.ops) == 1 \
+                    and isinstance(n.ops[0], _ORDER) \
+                    and (unsigned(n.left) or unsigned(n.comparators[0])):
+                mark(n.left)
+                mark(n.comparators[0])
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
+                    and called.get(n.func.id):
+                takes = _parameters(called[n.func.id])
+                if not any(isinstance(a, ast.Starred) for a in n.args):
+                    for p, a in zip(takes, n.args):
+                        if _declared(p.annotation):
+                            mark(a)
+                for k in n.keywords:
+                    if any(p.arg == k.arg and _declared(p.annotation)
+                           for p in takes + called[n.func.id].args.kwonlyargs):
+                        mark(k.value)
 
 
 def _tree(source):
