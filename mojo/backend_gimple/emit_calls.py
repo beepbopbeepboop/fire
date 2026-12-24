@@ -22945,10 +22945,18 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
     dp = gen._new_val('MojoDict *', f"{ov}->_data")
-    kt, kv = gen._char_to_cstr(idx_type, iv)
+    kt, kv = gen._char_to_cstr(idx_type, iv, True, True, key_node)
     if gen._struct_defines_method(_dsub_r, '__missing__'):
+        # `mojo_dict_contains` is a consuming call too: `_emit_call` would
+        # release the transient bool key right after it, leaving `kv`
+        # dangling for the `mojo_dict_slot_boxed` / `__missing__` calls
+        # below. Pop the key from the transient registry around this call so
+        # it survives; the later consuming call releases it instead.
+        _saved_transient = gen._cstr_key_src.pop(kv, None) if hasattr(gen, '_cstr_key_src') else None
         has = gen._call_expr('int', 'mojo_dict_contains',
                              [('MojoDict *', dp), (kt, kv)])
+        if _saved_transient is not None and hasattr(gen, '_cstr_key_src'):
+            gen._cstr_key_src[kv] = _saved_transient
         res = gen._new_temp('int64_t')
         bb_hit = gen._new_bb()
         bb_miss = gen._new_bb()
