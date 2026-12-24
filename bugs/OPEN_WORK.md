@@ -75,7 +75,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
+| `bugs/mid/FORMAL_what_the_object_words_do_not_do.md` | **unclaimed** | what a refused Python program's second build does not do |
 
 ### `formal/x86_64_codegen` — 1 document, 0 claimed
 
