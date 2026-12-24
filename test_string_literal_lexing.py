@@ -359,6 +359,14 @@ LITERALS = [
 # however much is inside it, which is precisely why a swallowed tail used to
 # leave a program that still LOOKED complete).
 PROGRAMS = {
+    # The statement goes on behind a backslash on the literal's closing line: the
+    # newlines the collapse owes must not come between the two.
+    "backslash_after_a_literal_of_lines": (
+        'def main():\n'
+        '    a = ' + Q3 + 'x\ny\n' + Q3 + ' + str(1) \\\n'
+        '        + ' + Q3 + 'z\n' + Q3 + ' \\\n'
+        '        + "w"\n'
+        '    print(a)\n', ("main", 2)),
     "rest_of_file_survives": (
         'def main():\n'
         '    var a = ' + Q3 + 'x' + Q3 + '\n'

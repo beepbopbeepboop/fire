@@ -1627,7 +1627,7 @@ def _count_line_ends(text: str, unescaped_only: bool) -> int:
 
 def _flush_line_pad(out: list, seg: str, pending: int) -> int:
     """Append `seg` to `out`, inserting the `pending` owed newlines after `seg`'s
-    FIRST line break; return what is still owed.
+    FIRST line break that ends a statement; return what is still owed.
 
     The owed newlines stand in for lines a collapsed literal used to occupy, so
     that every physical line number after one is still the number the source
@@ -1655,6 +1655,13 @@ def _flush_line_pad(out: list, seg: str, pending: int) -> int:
         out.append(seg)
         return pending
     nl_idx = seg.index('\n')
+    # A backslash at the end of the line goes on with the statement, and the pad
+    # in between would end it (`HEAD = """..""" + f(1) \\` and `+ """..."""`).
+    while seg[:nl_idx].rstrip().endswith('\\'):
+        nl_idx = seg.find('\n', nl_idx + 1)
+        if nl_idx < 0:
+            out.append(seg)
+            return pending
     out.append(seg[:nl_idx + 1])
     out.append('\n' * pending)
     out.append(seg[nl_idx + 1:])
