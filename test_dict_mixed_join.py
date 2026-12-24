@@ -44,6 +44,22 @@ CASES = [
      "d = {'a': 1, 'b': 2}\nx = d['b']\nprint(x + 1)\n", "3\n"),
     ("uniform_str_unchanged",
      'def main():\n    d = {"a": "x", "b": "y"}\n    print(d["a"])\n    print(str(d["b"]))\n', "x\ny\n"),
+    # A BOOL-typed local (a comparison result) is a bool value kind, so a
+    # literal mixing it with a str value is 'mixed': its read takes the boxed
+    # accessor and the bool slot is not read as a string (printed None).
+    ("bool_local_value_mixed_with_str_read",
+     'def main():\n    o = 3 > 4\n    d = {"k": o, "s": "v"}\n    print(d["k"], d["s"])\n', "False v\n"),
+    # A bool-typed local as a dict KEY: the read, the delete and `in` spell it
+    # as the bool-marked key (the integer 1/0 domain), not `(char *)o`, a NULL
+    # key that raised KeyError: None.
+    ("bool_local_key_read",
+     'def main():\n    o = 3 > 4\n    d = {o: "v"}\n    print(d[o])\n', "v\n"),
+    ("bool_local_key_del_and_in",
+     'def main():\n    o = 3 > 4\n    d = {"k": 1, o: "v"}\n    del d[o]\n    print(len(d), o in d)\n', "1 False\n"),
+    # `in` with a PRESENT bool needle: the membership test takes the same
+    # bool-marked key. The unmarked `(char *)o` cast of a 1 segfaulted.
+    ("bool_local_key_in_present",
+     'def main():\n    o = 3 > 4\n    d = {o: "v", "k": 2}\n    print(o in d, (not o) in d)\n', "True False\n"),
 ]
 
 

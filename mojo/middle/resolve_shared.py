@@ -731,7 +731,14 @@ def _quick_type_raw(gen, node) -> str:
         return '_Bool'
     if isinstance(node, gimple_ctypes.UnaryOp):
         if node.op == 'not': return '_Bool'
-        return gen._quick_type(node.operand)
+        _uot = gen._quick_type(node.operand)
+        # `-x` on a bool is an int (`-True` is -1): _lower_UnaryOp's bool arm
+        # lowers it to an int, so the estimate must say int too. Answering
+        # the operand's bool made `print(-o)` cast the int back to _Bool and
+        # print False for `-o` (0 in CPython).
+        if node.op == '-' and gimple_ctypes.TypeLattice.is_bool(_uot):
+            return 'int'
+        return _uot
     if isinstance(node, gimple_ctypes.TernaryExpr):
         return gimple_ctypes._elem_name(
             gimple_ctypes.TypeLattice.join(gen._quick_type(node.then_val),

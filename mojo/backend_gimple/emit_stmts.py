@@ -6354,7 +6354,7 @@ def _emit_dict_item_del(gen, dict_val: str, index_node) -> None:
         gen._emit_call('void', '', 'mojo_dict_del_item_bytes',
                        [('MojoDict *', dict_val), ('MojoBytes *', key_val)])
         return
-    key_type, key_val = gen._char_to_cstr(key_type, key_val, True, True)
+    key_type, key_val = gen._char_to_cstr(key_type, key_val, True, True, index_node)
     gen._emit_call('void', '', 'mojo_dict_del_item',
                    [('MojoDict *', dict_val), (key_type, key_val)])
 
