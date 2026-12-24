@@ -3276,6 +3276,25 @@ xs = [1, 2, None]
 print(any(x is xs[1] for x in xs), [x is None or x is xs[0] for x in xs], (lambda a, b: a is b)(xs, xs))
 '''
 
+# Enumerations and derived classes in a program that imports a module.
+ENUMERATIONS_BESIDE_MODULES = r'''
+import os, math
+import random
+from enum import IntEnum, Enum
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+class C(IntEnum):
+    RED = 1
+    BLUE = 2
+class D(Enum):
+    X = 1
+class Low(Exception): pass
+class Lower(Low): pass
+print(C.RED + 1, C.BLUE, C(2).name, sorted([C.BLUE, C.RED]), C.RED < 2, {C.RED: 1}[1], f"{C.RED}", repr(C.RED), D.X, os.sep, math.isqrt(9))
+try: raise Lower("x")
+except Low as e: print(repr(e))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3295,7 +3314,8 @@ MIXED += [("identity", IDENTITY),
           ("environment", ENVIRONMENT),
           ("big_in_collections", BIG_IN_COLLECTIONS),
           ("big_random", BIG_RANDOM),
-          ("numbers_parts", NUMBERS_PARTS)]
+          ("numbers_parts", NUMBERS_PARTS),
+          ("enumerations_beside_modules", ENUMERATIONS_BESIDE_MODULES)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),

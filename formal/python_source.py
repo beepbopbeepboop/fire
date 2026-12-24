@@ -384,6 +384,7 @@ def _with_enums(stmts, tree, source, identities) -> list:
             integers = True
         s.fields, s.decorators = [], []
         s.bases = [_INTEGERS] if base == "IntEnum" else []
+        s.base_qualifiers = []             # it has another base than written
         cls, *more = parsed(_enum_class(
             s.name, held, base == "IntEnum",
             identities.get(s.name, (None, s.name))[1]))
