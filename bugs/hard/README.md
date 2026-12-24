@@ -34,3 +34,4 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_dataclass_defaults_remainder.md` | see doc | workers |
 | `CODEGEN_slot_float_or_none.md` | see doc | workers |
 | `gate-linked-list-copycounter-element.md` | see doc | workers |
+| `gate-import-class-name-collision.md` | see doc | workers |
