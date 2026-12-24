@@ -1516,7 +1516,13 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                                   mixed_keys=(_kdom == ginf._DICT_KEY_MIXED_MARKER
                                               or _kdom == ''))
         elif gimple_ctypes.TypeLattice.is_set(it_type):
-            gen._gen_for_set(var, it_val, node.body, shadow_name=shadow_name)
+            if for_target_is_tuple(var):
+                _rows = ginf.lower_set_rows_view(gen, it_val)
+                ginf.claim_fresh_temp(gen, _rows, 'MojoList *')
+                gen._gen_for_list(var, _rows, node.body, shadow_name=shadow_name,
+                                  proven_real=True)
+            else:
+                gen._gen_for_set(var, it_val, node.body, shadow_name=shadow_name)
         elif gimple_ctypes.TypeLattice.is_generator(it_type):
             # Milestone B: `for x in <supported generator call>():` —
             # checked before the generic user-struct __iter__ protocol

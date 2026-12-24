@@ -15544,6 +15544,11 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             ginf.free_fresh_container(gen, _keys_view, 'MojoList *')
         else:
             gen._compr_dict_loop(node, gen0, res, res_type, it_val)
+    elif (gimple_ctypes.TypeLattice.is_set(it_type)
+            and for_target_is_tuple(_as_str(gen0.target))):
+        _rows_view = ginf.lower_set_rows_view(gen, it_val)
+        gen._compr_list_loop(node, gen0, res, res_type, _rows_view)
+        ginf.free_fresh_container(gen, _rows_view, 'MojoList *')
     elif gimple_ctypes.TypeLattice.is_set(it_type):
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):

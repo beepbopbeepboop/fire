@@ -19,3 +19,7 @@ an int.
 
 Quick test: add `tools/ratchet_cases/bool_local_uses.py` with the program
 above and run `python3 tools/ratchet.py cases bool_local`.
+
+The same happens to the answer of `any(...)` / `all(...)` as an element of a
+tuple (measured 2026-12-24): `return any(a == 3 for a in out), 2` is printed as
+`(1, 2)`, CPython `(True, 2)`.
