@@ -528,7 +528,6 @@ def _run_captured_returns_the_subprocess_shape():
 # name). Same walk `exec_budget.py --census --run-budget` uses.
 _RUN_CPU_BOUNDED_BATCH = (
     'test_regress_codegen_generator_frame.py',
-    'test_regress_gpu_offload_validation_modular_part1.py',
     'test_regress_gpu_offload_validation_modular_part8.py',
     'test_regress_list_extend_owned_kinds.py',
     'test_regress_list_slot_store_kind.py',

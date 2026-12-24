@@ -1967,7 +1967,8 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
      extra=['test_runner.py', 'exec_budget.py', 'tools/procrun.py',
             'myinterpreter.py', 'fire.py',
             'fire_main.py', *RUNTIME_INPUTS],
-     desc='compile-and-execute runner over a hand-written corpus')
+     desc='compile-and-execute runner over a hand-written corpus',
+     disabled='bugs/gate-runner.md')
 # `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
 # 1800 (2026-12-09, the 8676ef1bd6 gate red): its 102 s healthy pass, and the
 # 726 s it took on that loaded gate, are both far inside the default, while

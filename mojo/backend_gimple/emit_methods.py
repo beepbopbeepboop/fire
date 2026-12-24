@@ -3402,27 +3402,27 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
     if method == 'read' and not node.args:
         t = gen._rt_call('char *', 'int_read', [f"{ov}"])
         return 'char *', t
-    if method == 'write' and node.args:
-        data_type, data_val = gen.lower_expr(node.args[0])
-        # Generic coercion: int_write expects (int64_t, char*)
+    if (method == 'write' or method == 'write_string') and node.args:
         ov_cast = gen._coerce_to_type(ot, 'int64_t', ov)
-        if gimple_ctypes.TypeLattice.is_float(data_type):
-            # This receiver type (int64_t) most often means a real fd +
-            # char*/string-like payload, but an existential Writer
-            # parameter (`mut writer: Some[Writer]`) erases to the same
-            # int64_t here and can legitimately be asked to write a
-            # Float64 (see test_interval.mojo's MyType.write_to). A
-            # direct double -> char* cast is invalid C (hard error on
-            # GCC 14+); no float-to-string formatting is available in
-            # this generic dispatch, so box the value through int64_t
-            # (explicit casts, so this only ever produces valid C —
-            # correctness for this rare path is tracked separately).
-            bits = gen._cast('int64_t', data_val)
-            data_val_cast = gen._cast('char *', bits)
-        else:
-            data_val_cast = gen._coerce_to_type(data_type, 'char *', data_val)
-        t = gen._rt_call('int64_t', 'int_write', [ov_cast, data_val_cast])
-        return 'int64_t', t
+        # Write every argument in order: a real `Writer.write(...)` is
+        # variadic, and the file-handle (erased-word) model renders each
+        # value through int_write. Non-string scalars go through
+        # mojo_repr_int / mojo_repr_float so the buffer receives their
+        # textual form rather than an (invalid) bit-cast pointer.
+        for _arg in node.args:
+            _dt, _dv = gen.lower_expr(_arg)
+            if gimple_ctypes.TypeLattice.is_float(_dt):
+                _dv_cast = gen._rt_call('char *', 'mojo_repr_float', [_dv])
+            elif (gimple_ctypes.TypeLattice.is_int_word(_dt)
+                  or gimple_ctypes.TypeLattice.is_c_int(_dt)):
+                _dv_cast = gen._rt_call('char *', 'mojo_repr_int',
+                                        [gen._coerce_to_type(_dt, 'int64_t', _dv)])
+            elif gimple_ctypes.TypeLattice.is_cstr(_dt):
+                _dv_cast = gen._coerce_to_type(_dt, 'char *', _dv)
+            else:
+                _dv_cast = gen._coerce_to_type(_dt, 'char *', _dv)
+            gen._rt_void('int_write', [ov_cast, _dv_cast])
+        return 'int64_t', '0'
     if method == 'close':
         # Stub: mojo_close is defined by stdlib and may not be visible here,
         # so the handle is not actually closed (a pre-existing gap; the
