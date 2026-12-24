@@ -57,7 +57,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
+| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
 
 ### `formal/object_runtime` — 1 document, 0 claimed
 
