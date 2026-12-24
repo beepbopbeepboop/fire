@@ -188,24 +188,14 @@ class ExactProgram:
 
     def _scan_class(self, node) -> None:
         st: N.StructDef = N._as_structdef_node(node)
-        foreign = bool(st.keywords)
-        try:
-            import ast_rewriter as _ar
-            for d in (st.decorators or []):
-                if _ar._decorator_name(d) != 'dataclass':
-                    foreign = True
-        except Exception:
-            foreign = bool(st.decorators)
+        foreign = bool(st.decorators) or bool(st.keywords)
         for b in st.bases:
             if b != 'object' and b not in self.prog.classes:
                 foreign = True
         for f in st.fields:
             # A class attribute is the value a read finds before the first store.
-            # An annotated declaration's default is a modelled value flowing into the
-            # field (summarize._summarize_class_fields), not an unknown.
             if isinstance(f, N.AssignStmt) and isinstance(f.target, N.IdentExpr):
-                if not f.type_ann:
-                    self.open_field(f.target.name)
+                self.open_field(f.target.name)
             elif isinstance(f, N.VarDecl) and f.value is not None and not f.type_ann:
                 self.open_field(f.name)
         for c in self.classes_named.get(st.name, []):

@@ -249,47 +249,6 @@ b = 3
 print(a | b, a | 8, {1} | {2})
 '''
 
-_EXCEPTIONS = r'''
-class MyErr(ValueError):
-    pass
-
-def named():
-    try:
-        raise KeyError("k")
-    except Exception as e:
-        print(isinstance(e, KeyError), isinstance(e, LookupError), isinstance(e, Exception), isinstance(e, ValueError))
-        print(type(e) is KeyError, type(e) == KeyError, type(e) is ValueError, type(e) == str, type(e).__name__)
-        cls = KeyError
-        print(isinstance(e, cls), isinstance(e, (ValueError, KeyError)), isinstance(e, type(e)))
-
-def value():
-    x = ValueError("q")
-    print(isinstance(x, ValueError), isinstance(x, Exception), isinstance(x, LookupError))
-    print(type(x) is ValueError, type(x) == str, type(x).__name__, str(x), x)
-    try:
-        raise x
-    except RuntimeError:
-        print("wrong")
-    except ValueError as e:
-        print("caught", isinstance(e, ValueError), type(e) is ValueError, str(e))
-
-def derived():
-    try:
-        raise MyErr("m")
-    except ValueError as e:
-        print(isinstance(e, MyErr), isinstance(e, ValueError), isinstance(e, Exception), type(e) is MyErr)
-    x = MyErr("n")
-    print(isinstance(x, MyErr), isinstance(x, ValueError), type(x) is MyErr, str(x))
-    try:
-        raise x
-    except MyErr as e:
-        print("caught", isinstance(e, MyErr), type(e) is MyErr, str(e))
-
-named()
-value()
-derived()
-'''
-
 PROGRAMS = [('variables', _VARIABLES),
             ('operands', _OPERANDS),
             ('modules', _MODULES),
@@ -297,8 +256,7 @@ PROGRAMS = [('variables', _VARIABLES),
             ('defaults', _DEFAULTS),
             ('aliases', _ALIASES),
             ('large_integers', _LARGE_INTEGERS),
-            ('unions', _UNIONS),
-            ('exceptions', _EXCEPTIONS)]
+            ('unions', _UNIONS)]
 
 
 def _last_error(text):

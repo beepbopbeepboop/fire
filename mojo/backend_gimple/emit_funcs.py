@@ -2366,7 +2366,7 @@ def _fixed_param_ctypes(gen, params, node, self_struct=None) -> list:
         if i == 0 and pn == 'self' and self_struct:
             out.append(f"{_as_str(self_struct)} *")  # see _signature_ctypes
         else:
-            out.append(gen._param_ctype(pn, pt, node, self_struct=self_struct))
+            out.append(gen._param_ctype(pn, pt, node))
     return out
 
 
@@ -5317,7 +5317,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     gen._cur_func_is_coro = _is_coro_body
     gen._reset_func(node.body, node.params,
                     allow_lambda_reduction=not _is_coro_body,
-                    param_defaults=getattr(node, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, node, _as_str(node.name)),
                     none_default_params=ginf.param_none_default_word_names(
@@ -7220,7 +7219,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     scope and which this TU's materialization pass has declared.
     """
     gen._reset_func(node.body, node.params,
-                    param_defaults=getattr(node, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, node,
                         f"{struct_name}_{_as_str(node.name)}{overload_id}"),
@@ -7377,8 +7375,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 # S4 (FIRE_TSOLVE_PARAMS=1): the same solver decision the signature made.
                 ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
-                ctype = gen._param_ctype(pname, ptype, node,
-                                         self_struct=struct_name)
+                ctype = gen._param_ctype(pname, ptype, node)
             _var_put(gen, bare, ctype)
             if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype
@@ -7618,8 +7615,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 else:
                     ctype = gen._resolve_type(ptype)
             else:
-                ctype = gen._param_ctype(pname, ptype, node,
-                                         self_struct=struct_name)
+                ctype = gen._param_ctype(pname, ptype, node)
         # A callable-valued parameter is typed `std::function<...>` for C++
         # coroutine units, but a C-emitted method spells it as the runtime's
         # boxed word.

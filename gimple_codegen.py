@@ -143,7 +143,6 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_exc_msg_set':           'void',
     'mojo_exc_msg_get':           'char *',
     'mojo_exc_args':              'MojoList *',
-    'mojo_exc_text_type':        'int64_t',
     'mojo_exc_new':              'MojoExc *',
     # list
     'mojo_list_new':              'MojoList *',
@@ -6024,8 +6023,8 @@ class GimpleGen:
         return gfn._fixed_param_ctypes(self, params, node, self_struct)
     def _param_struct_name(self, ptype) -> str | None:
         return gfn._param_struct_name(self, ptype)
-    def _param_ctype(self, pname: str, ptype, node: FunctionDef, is_self: bool=False, self_struct=None) -> str:
-        return gfn._param_ctype(self, pname, ptype, node, is_self, self_struct)
+    def _param_ctype(self, pname: str, ptype, node: FunctionDef, is_self: bool=False) -> str:
+        return gfn._param_ctype(self, pname, ptype, node, is_self)
     @staticmethod
     def overload_suffix_for(c_param_types) -> str:
         return gfn.overload_suffix_for(c_param_types)
@@ -6895,12 +6894,10 @@ class GimpleGen:
                     default_none_params: set=None,
                     none_default_params: set=None,
                     mixed_field_params: set=None,
-                    bigint_params: set=None,
-                    param_defaults: dict=None):
+                    bigint_params: set=None):
         return ginf._reset_func(self, body, params, allow_lambda_reduction,
                                 default_none_params, none_default_params,
-                                mixed_field_params, bigint_params,
-                                param_defaults)
+                                mixed_field_params, bigint_params)
     def _record_sys_path_inserts(self, source: str, base_dir: str=None) -> None:
         return ginf._record_sys_path_inserts(self, source, base_dir)
     def _compile_link_inline_cpp_unit(self, cpp_code: str):

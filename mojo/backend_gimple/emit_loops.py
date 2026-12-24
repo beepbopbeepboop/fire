@@ -5429,7 +5429,6 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     # function's same-named rows (its `_callsite_tagged_params` evidence, its
     # `func_param_types` signature in `_plain_word_slot`) as this closure's.
     gen._reset_func(ci.inner_def.body, ci.inner_def.params,
-                    param_defaults=getattr(ci.inner_def, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, ci.inner_def, _as_str(ci.lifted_name)),
                     none_default_params=ginf.param_none_default_word_names(

@@ -3887,31 +3887,6 @@ def _exc_desc_add(descendants: dict, key: str, val: str) -> None:
     _cur.append(val)
 
 
-def _is_user_exception_class(gen, name: str) -> bool:
-    """Is the compiled struct `name` an exception class (a subclass, however
-    indirectly, of `Exception`/`BaseException` or of a known builtin
-    exception)? Walked over the compile's own `_struct_bases` table, so
-    `class LimitError(Exception)` and `class MyErr(LimitError)` both answer
-    True. `_exc_descendants` cannot be used here: it only keys an ancestor a
-    builtin exception declares as a parent (`OSError`, `LookupError`, ...) and
-    `Exception` itself has no such entry."""
-    _bases = getattr(gen, '_struct_bases', None) or {}
-    _known = getattr(gen, '_KNOWN_EXCEPTION_NAMES', ())
-    _todo = [name]
-    _seen: dict = {}
-    while _todo:
-        _cur = _as_str(_todo.pop())
-        if _cur in _seen:
-            continue
-        _seen[_cur] = True
-        for _b in (_bases.get(_cur) or []):
-            _b = _as_str(_b)
-            if _b in ('Exception', 'BaseException') or _b in _known:
-                return True
-            _todo.append(_b)
-    return False
-
-
 def _compute_exc_descendants(all_struct_defs: list) -> dict:
     """For each struct name, the sorted LIST of all struct names that transitively
     inherit from it (including itself) — used so a compiled `except

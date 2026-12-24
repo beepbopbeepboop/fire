@@ -610,8 +610,7 @@ def _register_closure_struct_inits(gen, stmts: list) -> None:
                     for _i, (_pn, _pt) in enumerate(m.params):
                         if _i == 0 and _pn == 'self':
                             continue
-                        _ctypes.append(gen._param_ctype(_pn, _pt, m,
-                                                        self_struct=s.name))
+                        _ctypes.append(gen._param_ctype(_pn, _pt, m))
                     gen.func_param_types[_mangled] = _ctypes
 
 
@@ -4111,47 +4110,10 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         # change, recorded rather than smuggled in here.
         _rsn = rat[:-2].strip() if gimple_ctypes.TypeLattice.ends_in_star(rat) else ''
         if _rsn:
-            # Writable fallback FIRST: a struct with write_to/write_repr_to
-            # but no __repr__ renders through a memory-backed writer word.
-            _wto = gen._struct_method_csym(_rsn, 'write_to', '')
-            _wrepr = gen._struct_method_csym(_rsn, 'write_repr_to', '')
-            _wmethod = ''
-            _fpt = getattr(gen, 'func_param_types', {}) or {}
-            _frt = getattr(gen, 'func_return_types', {}) or {}
-            if (_wrepr in _frt
-                    and len(_fpt.get(_wrepr, [])) == 2):
-                _wmethod = _wrepr
-            elif _wto in _frt:
-                _wmethod = _wto
-            if _wmethod:
-                _vp = gen._cast('void *', rav_local)
-                _fp = f"(void (*)(void *, int64_t)){_wmethod}"
-                return gen._call_expr('char *', 'mojo_repr_from_method',
-                                      [('void (*)(void *, int64_t)', _fp),
-                                       ('void *', _vp)])
             _rcall = ginf.struct_repr_owned_call(gen, _rsn, rat, rav_local,
                                                  ('__repr__',))
             if _rcall is not None:
                 return _rcall
-        # __repr__ can still render itself through a memory-backed writer
-        # word (mojo_repr_from_method). Prefer write_repr_to when its
-        # recorded arity is the (self, writer) shape.
-        _wto = gen._struct_method_csym(_rsn, 'write_to', '')
-        _wrepr = gen._struct_method_csym(_rsn, 'write_repr_to', '')
-        _wmethod = ''
-        _fpt = getattr(gen, 'func_param_types', {}) or {}
-        _frt = getattr(gen, 'func_return_types', {}) or {}
-        if (_wrepr in _frt
-                and len(_fpt.get(_wrepr, [])) == 2):
-            _wmethod = _wrepr
-        elif _wto in _frt:
-            _wmethod = _wto
-        if _wmethod:
-            _vp = gen._cast('void *', rav_local)
-            _fp = f"(void (*)(void *, int64_t)){_wmethod}"
-            return gen._call_expr('char *', 'mojo_repr_from_method',
-                                  [('void (*)(void *, int64_t)', _fp),
-                                   ('void *', _vp)])
         # Dispatch through the per-struct field-by-field reprs generated
         # in gen_module (see reflect_structs) when the runtime type tag
         # is one this program actually allocates — falls back to the

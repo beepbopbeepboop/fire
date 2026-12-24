@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_slot_float_or_none-part1, CODEGEN_slot_float_or_none-part2, CODEGEN_slot_float_or_none-part3, CODEGEN_slot_float_or_none-part4, CODEGEN_slot_float_or_none-part5, CODEGEN_slot_float_or_none-part6, CODEGEN_slot_float_or_none-part7
-
 # CODEGEN: a slot that holds a float and None, and the number slots nobody proves
 
 Found 2026-12-22. A slot that holds ints and floats is a tagged word now, in a whole-program and

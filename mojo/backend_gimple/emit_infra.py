@@ -146,8 +146,7 @@ def _reset_func(gen, body: list = None, params: list = None,
                 default_none_params: set = None,
                 none_default_params: set = None,
                 mixed_field_params: set = None,
-                bigint_params: set = None,
-                param_defaults: dict = None):
+                bigint_params: set = None):
     # The enclosing AST body, kept so a later pass can answer "how is this
     # local USED?" — specifically the lambda beta-reduction, which may only
     # inline a `lambda`'s body at its call sites when the local holding it
@@ -177,10 +176,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # cannot see. A body that stores a different kind is then a genuine mix,
     # not a same-kind rebind. Empty for an unannotated parameter.
     gen._cur_param_ann = {}
-    # The function's declared default expression per parameter: the implicit
-    # first binding `untyped_param_mixed_kinds` reads beside the body's own.
-    gen._cur_param_defaults = (param_defaults if param_defaults is not None
-                               else {})
     # The parameter's DECLARED annotation spelling (as written), beside the
     # resolved ctype above. The resolution erases None-ness (`Optional[Int]`
     # -> `int64_t`), so a reader deciding whether the VALUE can be None must
@@ -7017,11 +7012,10 @@ def boxed_param_names(gen) -> set:
             _conf = None
         if _conf == 'value' or _conf == 'scalar':
             out.add(_as_str(_pn))
-    _cur_pdefs = getattr(gen, '_cur_param_defaults', None)
     for _pn in (getattr(gen, '_cur_untyped_params', None) or ()):
         try:
-            _conf = untyped_param_mixed_kinds(
-                gen, _as_str(_pn), gen._cur_func_body, _cur_pdefs)
+            _conf = untyped_param_mixed_kinds(gen, _as_str(_pn),
+                                              gen._cur_func_body)
         except Exception:
             _conf = None
         if _conf is not None:
