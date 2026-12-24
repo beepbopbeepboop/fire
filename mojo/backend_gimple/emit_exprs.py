@@ -4652,6 +4652,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 and module_name not in gen.struct_field_types
                 and module_name not in gen.BUILTIN_VALUE_MAP
                 and module_name not in gen._imported_global_accessors
+                and not (module_name in getattr(gen, '_module_alias_names', ()))
                 and module_name[:1].isupper()):
             t = gen._new_temp('int')
             build.assign(gen, f'{t}', f'0', f'  /* class attr {module_name}.{node.member} — UNRESOLVED import, not yet inlined as a struct */')

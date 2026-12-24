@@ -3295,6 +3295,55 @@ try: raise Lower("x")
 except Low as e: print(repr(e))
 '''
 
+# Integers past 64 bits and `match` beside `json`, `heapq`, `bisect`, `re`, `functools` and `abc`.
+BIG_IN_LIBRARIES = r'''
+import json, heapq, bisect, re, functools, math
+from collections import ChainMap, namedtuple
+from abc import ABC, abstractmethod
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+B = 10 ** 30
+print(json.dumps({"a": B, "b": [-B, 2 ** 64, 1.5, 0.1], "c": None}), json.loads("[123456789012345678901234567890, -5, 18446744073709551616, 1e400, 1.7976931348623157e308]"))
+print(json.loads(json.dumps(B)) == B, json.dumps({B: 1}), json.dumps([B, 2], indent=2))
+h = [B, 3, -B, 2 ** 63, 2.5]
+heapq.heapify(h); heapq.heappush(h, B - 1); print([heapq.heappop(h) for _ in range(len(h))])
+print(heapq.nlargest(2, [1, B, B + 1, 1e30]), heapq.nsmallest(2, [B, -B, 0]), list(heapq.merge([1, B], [2, 2 ** 70])))
+xs = [-B, 0, 2 ** 62, 2 ** 64, B]
+print(bisect.bisect(xs, 2 ** 64), bisect.bisect_left(xs, 2 ** 64), bisect.bisect(xs, 1e30), bisect.bisect(xs, B - 1)); bisect.insort(xs, 2 ** 65); print(xs)
+@functools.total_ordering
+class V:
+    def __init__(self, n): self.n = n
+    def __eq__(self, o): return self.n == o.n
+    def __lt__(self, o): return self.n < o.n
+print(V(B) > V(1), V(B) >= V(B), V(-B) <= V(B), max(V(B), V(B + 1)).n)
+print(f"{B:,} {B:x} {B!r:>35} {B:e} {-B:_d} {B/3} {0.1+0.2} {1e22} {1e23} {float(B)} {2**64/3!r}")
+print(functools.reduce(lambda a, b: a * b, range(1, 30)), ChainMap({"a": B}, {"b": 1})["a"])
+@functools.lru_cache(maxsize=None)
+def fact(n): return n * fact(n - 1) if n else 1
+print(fact(40))
+class Shape(ABC):
+    @abstractmethod
+    def area(self): ...
+class Sq(Shape):
+    def __init__(self, s): self.s = s
+    def area(self): return self.s ** 2
+P = namedtuple("P", "x y")
+def tell(v):
+    match v:
+        case {"kind": "sq", "s": int(s)}: return Sq(s).area()
+        case [int(a), *rest]: return a, json.dumps(rest)
+        case str(t) if (m := re.fullmatch(r"(\d+)-(\w+)", t)): return int(m[1]) * B, m.group(2)
+        case Sq(s=s): return "sq", s
+        case (x, y) if isinstance(v, P): return "P"
+        case float(f): return f"{f}"
+        case None: return "null"
+for t in ('{"kind": "sq", "s": 1000000000000000000000}', "[7, 1, 2.50]", '"12-ab"', '"zz"', "1e16", "null", "0.1"): print(tell(json.loads(t)))
+print(tell(Sq(B)), re.sub(r"\d+", lambda m: str(int(m[0]) ** 9), "x 1234 y 9"), [int(x) for x in re.findall(r"\d+", "1 99999999999999999999 3")])
+try: Shape()
+except TypeError as e: print(e)
+print(5e-324, 1.7976931348623157e308, 123456789.123456789, 1e15, 1e16, float(2 ** 53 + 1), B * 1.0, round(2.675, 2), B % 7, 2 ** 0.5)
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3315,7 +3364,8 @@ MIXED += [("identity", IDENTITY),
           ("big_in_collections", BIG_IN_COLLECTIONS),
           ("big_random", BIG_RANDOM),
           ("numbers_parts", NUMBERS_PARTS),
-          ("enumerations_beside_modules", ENUMERATIONS_BESIDE_MODULES)]
+          ("enumerations_beside_modules", ENUMERATIONS_BESIDE_MODULES),
+          ("big_in_libraries", BIG_IN_LIBRARIES)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
@@ -3365,6 +3415,20 @@ STATEMENTS = [
     "assert [], 'text'", "del [1][4]", "for i in 5: pass",
     "if [1]:\n    print(late)\n    late = 1",
 ]
+
+# One statement each after the same line of output, and the whole of the last
+# line is CPython's: it has an integer past 64 bits in it.
+LAST_LINES = [
+    "class E(Exception): pass\nraise E(10 ** 30, 0.1)",
+    "raise ValueError(f'{-10 ** 40} is too large')", "{10 ** 30: 1}[10 ** 31]",
+    "float(10 ** 400)", "raise KeyError(2 ** 64)",
+    "import json\nmatch json.loads('[1, 2]'):\n"
+    "    case [a, b]: raise ValueError(a + 2 ** 70, b / 3)",
+]
+LAST_LINE = """\
+def same(x): return x
+print(same(1), same(2.5), same("a"), 10 ** 30)
+"""
 
 # `before` is not bound yet when the default is evaluated.
 TOO_EARLY = """\
@@ -3436,7 +3500,11 @@ def stopped_by(text):
     return names[-1] if names else ""
 
 
-def against_cpython(name, source, d, stops=False):
+def last_line(text):
+    return (text.splitlines() or [""])[-1]
+
+
+def against_cpython(name, source, d, stops=False, said=stopped_by):
     src = os.path.join(d, name + ".py")
     with open(src, "w") as f:
         f.write(source)
@@ -3458,9 +3526,9 @@ def against_cpython(name, source, d, stops=False):
                     return f"[{arch}] {a[:300]!r}, CPython {b[:300]!r}"
             return (f"[{arch}] exit {got.returncode}, CPython "
                     f"{want.returncode}: {got.stderr[-300:]}")
-        if stops and stopped_by(got.stderr) != stopped_by(want.stderr):
+        if stops and said(got.stderr) != said(want.stderr):
             return (f"[{arch}] {got.stderr[-200:]!r}, CPython "
-                    f"{stopped_by(want.stderr)}")
+                    f"{said(want.stderr)}")
     return ""
 
 
@@ -3608,6 +3676,9 @@ def main():
                       against_cpython(f"method_stop_{i}",
                                       "print([1, 'a'])\n" + b + "\n", d,
                                       stops=True)))
+    cases += [(f"last_line_{i}", lambda d, i=i, b=b: against_cpython(
+        f"last_line_{i}", LAST_LINE + b + "\n", d, stops=True, said=last_line))
+              for i, b in enumerate(LAST_LINES)]
     cases += [(n, lambda d, n=n, b=b: against_cpython(n, b, d, stops=True))
               for n, b in (("exceptions", EXCEPTIONS), ("handlers", HANDLERS),
                            ("generators", GENERATORS), ("named", NAMED),

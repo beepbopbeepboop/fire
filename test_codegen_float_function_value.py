@@ -134,6 +134,44 @@ print(t, parse(parts[1]), float(line[0:3]), [float(p) for p in parts])
 fs = [float, ord, len]
 print(fs[0]("1.5"), fs[1]("b"), fs[2]("abc"))
 '''}, '-296.25 2.25 1.5 [1.5, 2.25, -300.0]\n1.5 98 3\n'),
+    # The box of a call's result was converted by its address: a declared float, `g() + r`,
+    # a float field, and a parameter whose default is a function.
+    'declared_float': ({'main': '''\
+def main():
+    g = lambda: 1.5
+    r: float = g()
+    print(r)
+    h = lambda x: x / 2
+    s: float = h(3)
+    print(s + r)
+main()
+'''}, '1.5\n3.0\n'),
+    'float_slot_of_an_unknown_call': ({'main': '''\
+def half(x):
+    return x / 2
+
+class P:
+    def __init__(self, f):
+        self.f = f
+        self.v: float = 0.0
+    def go(self, x):
+        self.v = self.f(x)
+        return self.v
+
+def app(f, x):
+    r: float = f(x)
+    return r
+
+p = P(half)
+print(p.go(3), p.v + 1)
+print(app(half, 3))
+def twice(items, f=half):
+    out = []
+    for i in items:
+        out.append(f(i))
+    return out
+print(twice([1, 2]), twice([3], half))
+'''}, '1.5 2.5\n1.5\n[0.5, 1.0] [1.5]\n'),
     # `map` stored a `double` result as an integer.
     'map_double_result': ({'main': '''\
 xs = [0.9, 0.1]
@@ -152,6 +190,48 @@ def show(t):
 for t in [" 2 ", "-3e2", "1_000.5", "1__0", "1_", ".5", "5.", ".", "", "1e", "1e+5", "0x10", "inf", "-Infinity", "NaN", "zz", "1.5,2"]:
     show(t)
 '''}, "2.0\n-300.0\n1000.5\ncould not convert string to float: '1__0'\ncould not convert string to float: '1_'\n0.5\n5.0\ncould not convert string to float: '.'\ncould not convert string to float: ''\ncould not convert string to float: '1e'\n100000.0\ncould not convert string to float: '0x10'\ninf\n-inf\nnan\ncould not convert string to float: 'zz'\ncould not convert string to float: '1.5,2'\n"),
+    # The bound-method twin of the doc fixture (the bound-method double-
+    # forwarding bug): `m`'s unannotated
+    # parameter stays a word, `/` keeps its return a raw `double`, and the
+    # FORWARDING call inside `apply` went through the word family into the
+    # raw method — a double box on the argument side, xmm0 on the return side.
+    'bound_method_forwarded': ({'helper': '''\
+class B:
+    def m(self, x):
+        return x / 2
+def apply(f, x):
+    return f(x)
+''', 'main': '''\
+from helper import B, apply
+b = B()
+print(apply(b.m, 3.0))
+'''}, '1.5\n'),
+    # The same bound method through a local name: the one spelling that was
+    # already right (`_lower_bound_method_call_value`'s `_d` twin). Must stay
+    # right once the forwarding path moves to the word family.
+    'bound_method_local': ({'helper': '''\
+class B:
+    def m(self, x):
+        return x / 2
+''', 'main': '''\
+from helper import B
+b = B()
+f = b.m
+print(f(3.0))
+'''}, '1.5\n'),
+    # A bound method whose parameter is an ANNOTATED float: the parameter is
+    # a raw `double` (the annotation pins it), so the argument side differs.
+    'bound_method_double_param_forwarded': ({'helper': '''\
+class B:
+    def m(self, x: float):
+        return x * 2.0
+def apply(f, x):
+    return f(x)
+''', 'main': '''\
+from helper import B, apply
+b = B()
+print(apply(b.m, 3.0))
+'''}, '6.0\n'),
 }
 
 

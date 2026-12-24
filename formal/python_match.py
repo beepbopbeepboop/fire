@@ -10,7 +10,7 @@ is when CPython binds them."""
 import ast
 import copy
 
-from formal.python_source import Declined
+from formal.python_source import Declined, written_out
 
 #: The classes whose one positional pattern is for the object itself.
 _THEMSELVES = frozenset((
@@ -30,7 +30,8 @@ def without_match(source: str) -> str:
         return source
     if _PREFIX in source:
         raise Declined("a name of this module's")
-    return ast.unparse(ast.fix_missing_locations(_Rewritten(tree).visit(tree)))
+    return written_out(
+        ast.fix_missing_locations(_Rewritten(tree).visit(tree)), source)
 
 
 def looks_inside(source: str) -> bool:

@@ -36,11 +36,13 @@ a program that build declines, these still print something else than CPython
   the inference does not tell a `bytes` from a string: `print(s[0])` prints
   `104` there.
 
-Also wrong in the typed build, though not for that reason: 46 powers of two print
-17 digits where CPython has 16 (`2.0**-44` is `5.684341886080802e-14`). The
-helper both backends emit tries the nearest text of each length, and the
-shortest one that reads back is its neighbour. `P_float_text` of
-`formal/object_runtime.py` has the missing step.
+The last line on stderr of a Python program that ends with an error is CPython's
+(`formal/last_words.py`), except where the image does not know what a word is or
+has no text for it: a field of an object or an untyped parameter with a format
+in the message of a `raise`, a container in it, a `KeyError` whose text needs an
+escape, a sequence that may be a list or a tuple, and a call or a name in the
+place of the exception's class. The program ends with status 1 and writes
+nothing, or what the check that stopped it has always said.
 
 ## Refused by name
 

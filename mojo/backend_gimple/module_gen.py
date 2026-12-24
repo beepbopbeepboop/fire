@@ -2289,6 +2289,90 @@ def _names_identifier(text: str, name: str) -> bool:
     return False
 
 
+def _inside_literal_or_comment(text: str, at: int) -> bool:
+    """Whether offset `at` of generated C sits in a string or char literal, or
+    in a comment opened on the same line. A literal never spans lines there; a
+    comment that does answers False, which keeps a stub."""
+    i: int = text.rfind('\n', 0, at) + 1
+    quote: str = ''
+    while i < at:
+        ch: str = text[i:i + 1]
+        if quote != '':
+            if ch == '\\':
+                i = i + 1
+            elif ch == quote:
+                quote = ''
+        elif ch == '"' or ch == "'":
+            quote = ch
+        elif ch == '/' and text[i + 1:i + 2] == '/':
+            return True
+        elif ch == '/' and text[i + 1:i + 2] == '*':
+            end: int = text.find('*/', i + 2)
+            if end < 0:
+                return False
+            if end >= at:
+                return True
+            i = end + 1
+        i = i + 1
+    return quote != ''
+
+
+def _in_block_comment(text: str, at: int) -> bool:
+    """Whether offset `at` is inside a `/* */` comment opened on an earlier line."""
+    opened: int = text.rfind('/*', 0, at)
+    if opened < 0 or text.rfind('*/', 0, at) > opened:
+        return False
+    return not _inside_literal_or_comment(text, opened)
+
+
+def _is_member_or_declarator(text: str, at: int, n: int) -> bool:
+    """Whether the identifier at `at` names a struct member (`x->op`, `x.op`)
+    or is the name being declared by `<type> name;` -- neither refers to a
+    function of that name."""
+    if text[at - 2:at] == '->' or text[at - 1:at] == '.':
+        return True
+    if text[at + n:at + n + 1] != ';':
+        return False
+    head: str = text[text.rfind('\n', 0, at) + 1:at].strip()
+    if head == '' or head.startswith('return') or head.startswith('goto'):
+        return False
+    if '=' in head or '(' in head:
+        return False
+    return head[len(head) - 1:] == '*' or head[len(head) - 1:] in _IDENT_CHARS
+
+
+def _is_shadowed_by_local(text: str, at: int, name: str) -> bool:
+    """Whether the function holding offset `at` declares a local or parameter
+    `name`, so a mention there that is not a call means the variable."""
+    start: int = text.rfind('\n}', 0, at)
+    region: str = text[start + 1:at + len(name) + 1]
+    for prefix in ('* ', 'int64_t ', 'int ', 'double ', '_Bool ', 'char '):
+        for suffix in (';', ',', ')'):
+            if region.find(prefix + name + suffix) >= 0:
+                return True
+    return False
+
+
+def _calls_identifier(text: str, name: str) -> bool:
+    """`_names_identifier`, counting only occurrences in CODE. The compiler's own
+    tables spell builtin names in string literals, which kept sixty weak stubs
+    nothing calls in its self-build."""
+    n: int = len(name)
+    tlen: int = len(text)
+    at: int = text.find(name)
+    while at >= 0:
+        before_ok: bool = not (at > 0 and text[at - 1:at] in _IDENT_CHARS)
+        after_ok: bool = not (at + n < tlen and text[at + n:at + n + 1] in _IDENT_CHARS)
+        if (before_ok and after_ok and not _inside_literal_or_comment(text, at)
+                and not _in_block_comment(text, at)
+                and not _is_member_or_declarator(text, at, n)):
+            if (text[at + n:at + n + 2].lstrip()[:1] == '('
+                    or not _is_shadowed_by_local(text, at, name)):
+                return True
+        at = text.find(name, at + 1)
+    return False
+
+
 def _weak_unavailable_stub_name(part: str):
     """The name a weak 'unavailable in compiled mode' definition answers to, or None.
 
@@ -2387,7 +2471,7 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                     if _others <= 0:
                         dropped = True
         _weak_name = _weak_unavailable_stub_name(text)
-        if _weak_name is not None and not _names_identifier(_ref_text, _weak_name):
+        if _weak_name is not None and not _calls_identifier(_ref_text, _weak_name):
             dropped = True
         if not dropped:
             keep.append(part)
@@ -2998,7 +3082,13 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                             for _ct in param_ctypes]
             ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
             parts.append(f"{ret} {mangled_name} ({ptypes});")
-            if _float_attr_boxes and 'double' in [ret] + param_ctypes:
+            # Every double-carrying method is recorded, whatever the unit's
+            # attribute-dispatch mode: a bound-method VALUE of it is always the
+            # receiver-form word wrapper (`_word_entry`), and that wrapper is
+            # keyed on this table. The attribute-dispatch box decision reads
+            # the table too, so it keeps its own gate (the property arm in
+            # `_emit_reflection_dispatch`).
+            if 'double' in [ret] + param_ctypes:
                 self._float_method_sigs[_as_str(mangled_name)] = [ret] + param_ctypes
             # THE DECLARATION IS THE ABI FACT for every later call site in this
             # translation unit, so it must be visible in the same table the
@@ -3469,14 +3559,21 @@ def _float_value_word_entry(self, csym: str, target: str, parts: list) -> str:
     A generator's / compiled async function's `<base>_start` redirect
     (`target != csym`) is a coroutine constructor with its own ABI — never
     wrapped. A symbol `_lower_bound_method_value` registered as a BOUND
-    METHOD's `fn` (`_bound_method_fnptr_syms`) is never wrapped either: the
-    dispatch supplies the receiver as its own first argument, and this
-    wrapper has no receiver slot — the float-method value side is
-    `_word_entry`'s receiver-form wrapper instead."""
+    METHOD's `fn` (`_bound_method_fnptr_syms`) takes the RECEIVER-form
+    wrapper instead (`_word_entry`): the dispatch supplies the receiver as
+    its own first argument, and the free-function wrapper has no receiver
+    slot. The bound-method value and the free-function value now have the
+    same word ABI (the bound-method double-forwarding fix)."""
     if target != csym:
         return ''
     if _as_str(csym) in (getattr(self, '_bound_method_fnptr_syms', None) or ()):
-        return ''
+        # The receiver-form wrapper is keyed on the method's recorded
+        # signature (`_float_method_sigs`, `[ret] + [self, params...]`).
+        _msig = self._float_method_sigs.get(_as_str(csym))
+        if _msig is None or _narrow_float_sig(_msig):
+            return ''
+        _bw = _word_entry(self, _as_str(csym), parts)
+        return '' if _as_str(_bw) == _as_str(csym) else _bw
     sig = _value_func_sig(self, csym)
     if sig is None:
         return ''
@@ -3486,14 +3583,20 @@ def _float_value_word_entry(self, csym: str, target: str, parts: list) -> str:
                   or any(gimple_ctypes.TypeLattice.is_double(p) for p in params))
     if not has_double:
         return ''
-    narrow = (gimple_ctypes.TypeLattice.is_c_float(ret)
-              or gimple_ctypes.TypeLattice.is_narrow_float(ret)
-              or any(gimple_ctypes.TypeLattice.is_c_float(p)
-                     or gimple_ctypes.TypeLattice.is_narrow_float(p)
-                     for p in params))
-    if narrow:
+    if _narrow_float_sig(sig):
         return ''
     return _free_word_entry(self, csym, sig, parts)
+
+
+def _narrow_float_sig(sig) -> bool:
+    """True when a `[ret] + param_ctypes` C signature carries a NARROW float
+    (`float`/`__fp16`/`__bf16`): the word wrapper cannot carry those, and the
+    typed `mojo_fnptr_call_fN` twins with FP-register arguments serve them
+    (see `_float_value_word_entry`)."""
+    _tys = [_as_str(_t) for _t in sig]
+    return any(gimple_ctypes.TypeLattice.is_c_float(_t)
+               or gimple_ctypes.TypeLattice.is_narrow_float(_t)
+               for _t in _tys)
 
 
 def _emit_reflection_dispatch(self, parts):
@@ -3854,7 +3957,7 @@ def _emit_reflection_dispatch(self, parts):
             for _pp_attr0 in _pp_arms:
                 _pp_attr = _as_str(_pp_attr0)
                 _pp_call = _as_str(_pp_arms[_pp_attr]) + '(obj)'
-                if _as_str(_pp_arms[_pp_attr]) in self._float_method_sigs:
+                if _float_attr_boxes and _as_str(_pp_arms[_pp_attr]) in self._float_method_sigs:
                     _pp_call = 'mojo_box_from_double(' + _pp_call + ')'
                 get_lines.append(
                     f'  if (strcmp(attr, "{_pp_attr}") == 0) '
@@ -25486,6 +25589,114 @@ def _gmp_phase17_scan_globals(self, _module_struct_names: set, _none_init_global
             _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _scan_stmt.target, _scan_stmt.value, _scan_own)
 
 
+def _gmp_per_file_base_pool(self, _own_struct_stmts: list) -> list:
+    """The struct definitions of other files that a struct of this unit has as a base, each one declared in this unit."""
+    _base_pool: list = []
+    # Per file: the unit's own statements carry no StructDef for a base
+    # defined in another file, so `class Sub(Box)` lost every member of
+    # Box (CODEGEN_perfile_subclass_of_imported_class.md deleted with the
+    # fix; pin: test_codegen_perfile_subclass_of_imported_class.py). The
+    # pool is built from the defining modules' parsed source; `definers`
+    # records, per grafted method node, the home module and defining
+    # struct its BODY belongs to — the method emission loop forwards
+    # those to the definer's own symbol instead of recompiling them in
+    # the importer's scope (a body reads its home's globals, functions
+    # and classes, none of which are bound here).
+    import mojo.backend_gimple.emit_infra as _ginf_bp
+    _base_pool, self._per_file_base_definers, _pf_homes = \
+        _ginf_bp._per_file_base_structdefs(self, _own_struct_stmts)
+    # Every pooled base is MATERIALIZED into this TU — the same
+    # registration a directly-imported, constructed struct gets (real
+    # field layout, a queued typedef, `_imported_struct_home` for the
+    # definer's symbol qualification, and the method-signature and
+    # extern passes that then run over it) — because a forwarder's call
+    # to the definer's symbol needs that symbol DECLARED here, with the
+    # signatures the signature pass registers. A base whose
+    # materialization declines is dropped from the pool whole: its
+    # merge would graft methods this TU cannot call, and a call to an
+    # undeclared symbol is a hard error, so the honest answer for it is
+    # the pre-fix one (no merge, a loud AttributeError at the call).
+    _pf_keep: list = []
+    for _pf_sd in _base_pool:
+        _pf_home = _pf_homes.get(id(_pf_sd))
+        _pf_sname = _as_str(_pf_sd.name)
+        if _pf_home and _ggf_dup._materialize_imported_struct(
+                self, _pf_home, _pf_sname, _pf_sname):
+            _pf_keep.append(_pf_sd)
+        else:
+            for _pf_m in (getattr(_pf_sd, 'methods', None) or []):
+                self._per_file_base_definers.pop(id(_pf_m), None)
+    return _pf_keep
+
+
+def _gmp_find_inherited_method_homes(self, _inherited_method_src: dict, _own_method_ids: dict, all_struct_defs: list) -> None:
+    """Record in `_inherited_method_src` the home module of each method that a struct of this unit inherits from an imported one.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if _own_method_ids:
+        _decl_home: dict = {}
+        for _dh in all_struct_defs:
+            if not isinstance(_dh, StructDef):
+                continue
+            _dh = _as_structdef_node(_dh)
+            _hm = self._imported_struct_home.get(_as_str(_dh.name))
+            if not _hm:
+                continue
+            for _hmeth in _dh.methods:
+                _decl_home.setdefault(id(_as_funcdef_node(_hmeth)), _hm)
+        # The per-file base pool's entries (the bug doc
+        # CODEGEN_perfile_subclass_of_imported_class.md is deleted with the
+        # fix): a base from another file is grafted from a
+        # StructDef the unit's own statements never parsed, so the
+        # `_imported_struct_home` lookup above cannot see it — the pool's
+        # definer map (recorded at pool-build time, before the merge grafted
+        # anything) names each of its methods' home. Without this the
+        # grafted methods carry no `_inherited_method_src` entry, and the
+        # `#line` attribution beside the emission loop cannot name their
+        # home file.
+        for _pf_mid, _pf_src in list((getattr(self, '_per_file_base_definers',
+                                               None) or {}).items()):
+            _decl_home.setdefault(_pf_mid, _pf_src[0])
+        for _is in all_struct_defs:
+            if not isinstance(_is, StructDef):
+                continue
+            _is = _as_structdef_node(_is)
+            _own = _own_method_ids.get(id(_is), ())
+            for _im in _is.methods:
+                _imid = id(_as_funcdef_node(_im))
+                if _imid in _own:
+                    continue
+                _hm2 = _decl_home.get(_imid)
+                if _hm2:
+                    _inherited_method_src[_imid] = _hm2
+
+
+def _gmp_record_module_qualifier(self) -> None:
+    """Record which qualifier this module's file compiles under.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if self._current_filename:
+        # FIRST-WINS per FILE: the same source can be reached under two
+        # spellings (`p.sub` from `from p.sub import ...`, `.sub` from
+        # `from .sub import ...` inside `p/__init__.py`) and therefore
+        # compiled twice into one TU. Repointing the path at the second
+        # spelling made every later qualifier lookup resolve the basename
+        # (`sub_tri`) against a definition emitted as `p_sub_tri` —
+        # `implicit declaration of function 'sub_tri_...'` (the single-TU
+        # leg of `aliased_and_reexported_imports_resolve_to_the_defining_
+        # module`). The first spelling a file compiles under is its canonical
+        # name; `_gmp_pre_register_inline_module_names` seeds it before any
+        # compile so importers agree even when they run first.
+        self._inline_module_qualifiers.setdefault(
+            os.path.abspath(self._current_filename), self.module_name)
+        # The solver's early decision needs the qualifier -> file map before this
+        # modules imports compile (see emit_funcs._early_return_decision).
+        # Keyed by the sanitized qualifier the symbols and the store use
+        # (`module_qualifier`), and by the raw module name.
+        self._qualifier_paths[self.module_name] = os.path.abspath(self._current_filename)
+        self._qualifier_paths[gimple_exprtypes.module_qualifier(self.module_name)] = os.path.abspath(self._current_filename)
+
+
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -25635,26 +25846,7 @@ def gen_module_impl(self, stmts: list):
     _device_kernels_meta: dict = {}
     _gmp_device_kernel_meta(self, stmts, _device_explicit, _device_fallbacks, _device_kernels_meta, _device_kinds)
     self._actual_types['stmts'] = 'MojoList *'
-    if self._current_filename:
-        # FIRST-WINS per FILE: the same source can be reached under two
-        # spellings (`p.sub` from `from p.sub import ...`, `.sub` from
-        # `from .sub import ...` inside `p/__init__.py`) and therefore
-        # compiled twice into one TU. Repointing the path at the second
-        # spelling made every later qualifier lookup resolve the basename
-        # (`sub_tri`) against a definition emitted as `p_sub_tri` —
-        # `implicit declaration of function 'sub_tri_...'` (the single-TU
-        # leg of `aliased_and_reexported_imports_resolve_to_the_defining_
-        # module`). The first spelling a file compiles under is its canonical
-        # name; `_gmp_pre_register_inline_module_names` seeds it before any
-        # compile so importers agree even when they run first.
-        self._inline_module_qualifiers.setdefault(
-            os.path.abspath(self._current_filename), self.module_name)
-        # The solver's early decision needs the qualifier -> file map before this
-        # modules imports compile (see emit_funcs._early_return_decision).
-        # Keyed by the sanitized qualifier the symbols and the store use
-        # (`module_qualifier`), and by the raw module name.
-        self._qualifier_paths[self.module_name] = os.path.abspath(self._current_filename)
-        self._qualifier_paths[gimple_exprtypes.module_qualifier(self.module_name)] = os.path.abspath(self._current_filename)
+    _gmp_record_module_qualifier(self)
     self._toplevel_dep_init_modules: list[str] = []
     self._import_module_comptime_vals = {}  # module qualifier → {name: comptime value} for import X
     _gmi_prefold_toplevel_comptime(self, stmts)
@@ -26702,41 +26894,7 @@ def gen_module_impl(self, stmts: list):
                 if isinstance(_bps, StructDef):
                     _base_pool.append(_bps)
     else:
-        # Per file: the unit's own statements carry no StructDef for a base
-        # defined in another file, so `class Sub(Box)` lost every member of
-        # Box (CODEGEN_perfile_subclass_of_imported_class.md deleted with the
-        # fix; pin: test_codegen_perfile_subclass_of_imported_class.py). The
-        # pool is built from the defining modules' parsed source; `definers`
-        # records, per grafted method node, the home module and defining
-        # struct its BODY belongs to — the method emission loop forwards
-        # those to the definer's own symbol instead of recompiling them in
-        # the importer's scope (a body reads its home's globals, functions
-        # and classes, none of which are bound here).
-        import mojo.backend_gimple.emit_infra as _ginf_bp
-        _base_pool, self._per_file_base_definers, _pf_homes = \
-            _ginf_bp._per_file_base_structdefs(self, _own_struct_stmts)
-        # Every pooled base is MATERIALIZED into this TU — the same
-        # registration a directly-imported, constructed struct gets (real
-        # field layout, a queued typedef, `_imported_struct_home` for the
-        # definer's symbol qualification, and the method-signature and
-        # extern passes that then run over it) — because a forwarder's call
-        # to the definer's symbol needs that symbol DECLARED here, with the
-        # signatures the signature pass registers. A base whose
-        # materialization declines is dropped from the pool whole: its
-        # merge would graft methods this TU cannot call, and a call to an
-        # undeclared symbol is a hard error, so the honest answer for it is
-        # the pre-fix one (no merge, a loud AttributeError at the call).
-        _pf_keep: list = []
-        for _pf_sd in _base_pool:
-            _pf_home = _pf_homes.get(id(_pf_sd))
-            _pf_sname = _as_str(_pf_sd.name)
-            if _pf_home and _ggf_dup._materialize_imported_struct(
-                    self, _pf_home, _pf_sname, _pf_sname):
-                _pf_keep.append(_pf_sd)
-            else:
-                for _pf_m in (getattr(_pf_sd, 'methods', None) or []):
-                    self._per_file_base_definers.pop(id(_pf_m), None)
-        _base_pool = _pf_keep
+        _base_pool = _gmp_per_file_base_pool(self, _own_struct_stmts)
     _merge_struct_inheritance(all_struct_defs, _own_struct_names, _base_pool)
     # Cross-module half of the global-callable proof (contextlib inner
     # part11): `_prepare_analysis_funcs` ran pre-merge over THIS modules
@@ -26816,42 +26974,7 @@ def gen_module_impl(self, stmts: list):
     # id(inherited method node) -> home module name, resolved by finding
     # which struct ORIGINALLY declared it.
     _inherited_method_src: dict = {}
-    if _own_method_ids:
-        _decl_home: dict = {}
-        for _dh in all_struct_defs:
-            if not isinstance(_dh, StructDef):
-                continue
-            _dh = _as_structdef_node(_dh)
-            _hm = self._imported_struct_home.get(_as_str(_dh.name))
-            if not _hm:
-                continue
-            for _hmeth in _dh.methods:
-                _decl_home.setdefault(id(_as_funcdef_node(_hmeth)), _hm)
-        # The per-file base pool's entries (the bug doc
-        # CODEGEN_perfile_subclass_of_imported_class.md is deleted with the
-        # fix): a base from another file is grafted from a
-        # StructDef the unit's own statements never parsed, so the
-        # `_imported_struct_home` lookup above cannot see it — the pool's
-        # definer map (recorded at pool-build time, before the merge grafted
-        # anything) names each of its methods' home. Without this the
-        # grafted methods carry no `_inherited_method_src` entry, and the
-        # `#line` attribution beside the emission loop cannot name their
-        # home file.
-        for _pf_mid, _pf_src in list((getattr(self, '_per_file_base_definers',
-                                               None) or {}).items()):
-            _decl_home.setdefault(_pf_mid, _pf_src[0])
-        for _is in all_struct_defs:
-            if not isinstance(_is, StructDef):
-                continue
-            _is = _as_structdef_node(_is)
-            _own = _own_method_ids.get(id(_is), ())
-            for _im in _is.methods:
-                _imid = id(_as_funcdef_node(_im))
-                if _imid in _own:
-                    continue
-                _hm2 = _decl_home.get(_imid)
-                if _hm2:
-                    _inherited_method_src[_imid] = _hm2
+    _gmp_find_inherited_method_homes(self, _inherited_method_src, _own_method_ids, all_struct_defs)
     self._inherited_method_src = _inherited_method_src
     self._exc_descendants = _compute_exc_descendants(all_struct_defs)
     for _s in all_struct_defs:
@@ -27914,6 +28037,15 @@ def gen_module_impl(self, stmts: list):
             ret_type = gimple_ctypes.c_client_callable_ctype(ret_type)
             param_ctypes = [gimple_ctypes.c_client_callable_ctype(_ct)
                             for _ct in param_ctypes]
+            # The importer's bound-method VALUE of this method (`b.m`) is
+            # the receiver-form word wrapper when its signature carries a
+            # `double` — the same record the prototype walk makes for the
+            # struct it compiles (`_float_method_sigs`, see
+            # `_emit_struct_method_prototypes`). Recorded from the declaration
+            # THIS unit emits, so the wrapper and the extern cannot disagree.
+            if 'double' in [_as_str(ret_type)] + [_as_str(_p) for _p in param_ctypes]:
+                self._float_method_sigs[_as_str(mangled)] = (
+                    [_as_str(ret_type)] + [_as_str(_p) for _p in param_ctypes])
             if any('...' in p for p in param_ctypes):
                 params_str = '...'
             else:

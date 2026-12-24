@@ -40,7 +40,8 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PATH = os.path.join(ROOT, 'mojo', 'backend_gimple', 'module_gen.py')
 
-# (function, signature as spelled in the file, without `def`/`-> None:`).
+# (function, signature as spelled in the file, without `def`/`-> None:`;
+# a third item is another return type).
 # Each one is a pass of `gen_module_impl` extracted by `extract_arm.py
 # --phase`; the annotation is the C type the local had in the parent's own
 # compiled output (`int64_t` is the empty annotation).
@@ -180,7 +181,16 @@ ROUND_2026_12_23B = [
      '_pre_declared_globals: set'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23, ROUND_2026_12_23B]
+# 2026-12-23: the bases a unit takes from other files (5bb643f07) were written
+# inline; both of its blocks moved, and a third pass.
+ROUND_2026_12_23C = [
+    ('_gmp_per_file_base_pool', 'self, _own_struct_stmts: list', 'list'),
+    ('_gmp_find_inherited_method_homes',
+     'self, _inherited_method_src: dict, _own_method_ids: dict, all_struct_defs: list'),
+    ('_gmp_record_module_qualifier', 'self'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23, ROUND_2026_12_23B, ROUND_2026_12_23C]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured
@@ -196,7 +206,7 @@ ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_1
 # its `_gmh_record_param_box_names(..., stmts)` call over two lines in each of
 # this function's two call sites (+2), and the rest is call-site growth from
 # `4e2efdfee` and stage 5c (`ef2df0065`, `84dc1ba8e`, merged in `8f244354d`).
-PARENT_LINES = 8373  # (see ROUND_2026_12_23 for the 2026-12-23 move)
+PARENT_LINES = 8342  # (see ROUND_2026_12_23 for the 2026-12-23 move)
 
 
 def main() -> int:
@@ -259,8 +269,8 @@ def main() -> int:
                             f'gen_module_impl (line {n.lineno}); lift it')
 
     pinned = [row for rows in ROUNDS for row in rows]
-    for name, sig in pinned:
-        want = f'def {name}({sig}) -> None:'
+    for name, sig, *ret in pinned:
+        want = f"def {name}({sig}) -> {ret[0] if ret else 'None'}:"
         if not re.search(r'(?m)^' + re.escape(want) + r'$', src):
             failures.append(f'{name}: signature is not {want!r}')
         if calls.get(name) != 1:
