@@ -678,7 +678,7 @@ MEASURED_PEAK_GB = {
     # this row stays at the last measured value and the class stays `module`
     # until `--apply-peaks` reads a fresh suite log.
     'formal-x86-endtoend': (6.1, 'measured'),
-    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 408833 / list 308163, Linux ELF 405806 / 306165 with the priced maxHeartbeats line); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
+    'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 385818 / list 311393 as of 2026-12-23, Linux ELF 382632 / 309398); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -4122,11 +4122,12 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. No expect= marker: both pins are current and host-format-aware
-# (Mach-O: wide_expr 385659 chars, list_literal_index 311396; Linux ELF:
-# 382632 / 309398; all structural fields identical, e.g. 360 `x86_eff_addr`)
-# and the driver is green under them, so a pass here is a
-# pass rather than an expected failure to be absorbed. `tiny` from a
+# describes. No expect= marker: the pins are current and host-format-aware
+# (Mach-O: wide_expr 385818 chars, list_literal_index 311393, refreshed
+# 2026-12-23 after the Mach-O text moved with the x86-64 codegen churn and was
+# proved by Lean on arm64-darwin; Linux ELF: 382632 / 309398; all structural
+# fields identical, e.g. 360 `x86_eff_addr`) and the driver is green under
+# them, so a pass here is a pass rather than an expected failure to be absorbed. `tiny` from a
 # measurement: memcap peak
 # 0.2 GB, ~2 s (2026-12-14 suite-job run under memslot gb8; see the
 # MEASURED_PEAK_GB row for this job).
@@ -5750,7 +5751,7 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
      desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
-     disabled='bugs/gate-linked-list-copycounter-element.md')
+     disabled='bugs/mid/gate-linked-list-copycounter-element.md')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -6915,8 +6916,7 @@ BUCKETS['check'].append('gir-part8-vararg-slot-empty-pack')
 test('gir-part4-part3-part3-bool-valued',
      [PY, 'test_gir_selfhost_worklist_part4_part3_part3.py'], mem='tiny',
      desc='the _bool_valued record and lookup sides key by the name text '
-          '(modelled compiled path flips i->b; reference path unchanged)',
-     disabled='bugs/gate-gir-part4-part3-part3-bool-valued.md')
+          '(modelled compiled path flips i->b; reference path unchanged)')
 BUCKETS['check'].append('gir-part4-part3-part3-bool-valued')
 test('gir-closure-decline-dict-spread',
      [PY, 'test_gir_dict_spread_closure_decline_callsites.py'], mem='tiny',
