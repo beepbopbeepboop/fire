@@ -406,22 +406,13 @@ PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 6144,
     "list_literal_index": 6144,
     # Derived from the harness record (tools/measure_proof_peaks.py
-    # bigbody_proof, 2026-12-24: rc=0 under -M 8192, peak 7270 MB ->
-    # ceil_to_512(7270 * 1.25) = 9216; the 2026-12-13 record this
-    # replaced peaked at 6246 MB and derived the old 8192). The corpus
-    # default tripped the kernel mid-file: the retained proof environment
-    # of the 1.14 MB bridge proof crosses 6144 MB during the continuation
-    # chain, so every later declaration's kernel check reported excessive
-    # memory while the same text elaborates clean uncapped -- which is why
-    # the entry cannot simply be dropped when a peak outgrows the old
-    # 8192 fit line: the resolver would fall back to 6144, BELOW the
-    # measured peak. The disagreement that caused (bug
-    # FORMAL_bigbody_proof_peak_over_per_proof_ceiling) is fixed by the
-    # CEILING_MAX_MB raise below, so the policy's own arithmetic certifies
-    # the record. A launcher giving this proof its full ceiling must
-    # reserve >= 9 GB (the measured peak is 7270 MB); the 8 GB measurement
-    # wrapper still covers the proof's real footprint.
-    "bigbody_proof": 9216,
+    # bigbody_proof, 2026-12-13: rc=0 under -M 8192, peak 6246 MB ->
+    # ceil_to_512(6246 * 1.25) = 8192). The corpus default tripped the
+    # kernel mid-file: the retained proof environment of the 1.14 MB
+    # bridge proof crosses 6144 MB during the continuation chain, so
+    # every later declaration's kernel check reported excessive memory
+    # while the same text elaborates clean uncapped.
+    "bigbody_proof": 8192,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored
@@ -429,19 +420,7 @@ PROOF_MEMORY_MB: dict[str, int] = {
 #: the rounding are this part's own chosen numbers; they are named here so the
 #: doc and the code cannot drift apart, not inlined.
 CEILING_MARGIN = 1.25
-#: Raised 8192 -> 9216 on 2026-12-24 (bug
-#: FORMAL_bigbody_proof_peak_over_per_proof_ceiling): the fresh
-#: bigbody_proof record (rc 0, peak 7270 MB) derives
-#: ceil_to_512(7270 * 1.25) = 9216, which 8192 refused -- the table
-#: carried the entry and the policy said the stem must stay out, and the
-#: three table/policy tests went red. Dropping the entry was not the
-#: answer: the resolver falls back to LEAN_MEMORY_MB 6144, below the
-#: measured peak, and the proof is recorded breaching there. 9216 MB is
-#: two 512 MB steps up; the machine-wide arithmetic fits (the memslot
-#: budget is 96 GB, and no suite job launches bigbody_proof today -- the
-#: bridge typecheck sweep is unregistered), and the fit line moves
-#: 6554 -> 7373 (pinned by test_bigbody_registration_boundary).
-CEILING_MAX_MB = 9216
+CEILING_MAX_MB = 8192
 
 
 def ceil_to_512(mb: float | int) -> int:
