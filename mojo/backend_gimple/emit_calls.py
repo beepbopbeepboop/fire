@@ -8714,6 +8714,16 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if fname_raw == 'open'            and not gen._locally_binds_name('open'):
         return gen._lower_builtin_open(node)
     if fname_raw == 'Self':                                      return gen._lower_self_ctor(node)
+    # `object()` with no args: a fresh sentinel instance with a distinct
+    # identity (CPython idiom `marker = object()`). The GIMPLE path used
+    # to collapse the call to the word 0, so `bool(object())` answered
+    # False and every `object()` compared equal. A fresh 1-byte heap
+    # allocation's address preserves both truthiness and identity, mirroring
+    # cpp_core.py's `object` arm. Never freed, matching that path's
+    # convention (no explicit free anywhere in this model).
+    if (fname_raw == 'object' and not gen._locally_binds_name('object')
+            and len(node.args) == 0):
+        return 'int64_t', gen._new_val('int64_t', '(int64_t)(void *)malloc(1)')
     # iter(x) — the container is already iterable (for-loops consume it directly),
     # so model the builtin as identity rather than emitting an undefined `iter` call.
     if fname_raw == 'iter' and len(node.args) == 1 and 'iter' not in gen.func_return_types:
