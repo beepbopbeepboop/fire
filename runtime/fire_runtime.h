@@ -1120,6 +1120,9 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args);
  * that is not such a block. See the definition in fire_runtime.c. */
 void mojo_exc_free(char *text);
 MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args);
+/* The exception type tag of a `mojo_exc_text_new` block addressed by the word
+ * `w`, or 0 when `w` is not a registered exception text. */
+int64_t mojo_exc_text_type(int64_t w);
 MojoList *mojo_exc_args(void *obj);
 
 MojoList *mojo_list_new(void);
@@ -3208,6 +3211,7 @@ char *mojo_repr_str_or_none(char *s);
    points escaped, ASCII bytes copied through. See fire_runtime.c. */
 char *mojo_ascii_escape(char *s);
 char *mojo_repr_obj(int64_t addr);
+char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj);
 char *mojo_repr_float(double v);
 char *mojo_repr_list_doubles(MojoList *l);
 char *mojo_repr_list_ints(MojoList *l);

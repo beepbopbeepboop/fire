@@ -4400,7 +4400,14 @@ def _emit_reflection_dispatch(self, parts):
         # write_to (str semantics) is a safe, correct-enough partial step;
         # repr-specific formatting is a later, separate locus.
         _has_wto = _wto in (self.func_return_types or {})
-        _wmethod = _wto if _has_wto else ''
+        _wrepr_params = self.func_param_types.get(_wrepr, []) if hasattr(self, 'func_param_types') else []
+        # Only prefer write_repr_to when its recorded arity is exactly the
+        # (self, writer) shape (2 params). Hidden-parameter variants (e.g.
+        # Span) record a different count and must not be called as
+        # (obj, writer_word).
+        _has_wrepr = (_wrepr in (self.func_return_types or {})
+                      and len(_wrepr_params) == 2)
+        _wmethod = _wrepr if _has_wrepr else (_wto if _has_wto else '')
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
         # default `<module.Name object at 0x...>`; the reflective field dump
         # it used to print is dataclass-shaped text (`Plain(v=5)`) that only
@@ -10116,6 +10123,7 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
     """Emit a prototype for every top-level function this module defines.
 
     One pass of gen_module_impl, which calls this once."""
+    from mojo.middle.infra_infer import untyped_param_mixed_kinds
     for fdef in func_defs:
         if fdef.name == 'main':
             continue
@@ -10190,7 +10198,7 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                     # so this forward declaration agrees with the definition
                     # (which goes through _param_ctype's own bytes-default
                     # hook). Mismatch → "conflicting types for 'size'".
-                    param_ctypes.append('MojoBytes *')
+                    _proto_ct = 'MojoBytes *'
                 elif _ann_absent(pt) and pn in inferred_params:
                     # Usage inference only for an UNANNOTATED parameter: an
                     # annotation outranks it, and `_param_ctype` (what the
@@ -10208,15 +10216,24 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                     # solver's pointer, and gcc rejects the pair
                     # ("conflicting types for 'find_...'"). Measured on
                     # `min/none_print.py` + `params/14` with the flag on.
-                    param_ctypes.append(
-                        funcs_shared._solver_param_adoption(
-                            self, pn, fdef,
-                            _as_str(funcs_shared._default_literal_param_ctype(
-                                inferred_params[pn], pn, pt,
-                                getattr(fdef, 'param_defaults', None) or {},
-                                getattr(fdef, 'body', None)))))
+                    _proto_ct = funcs_shared._solver_param_adoption(
+                        self, pn, fdef,
+                        _as_str(funcs_shared._default_literal_param_ctype(
+                            inferred_params[pn], pn, pt,
+                            getattr(fdef, 'param_defaults', None) or {},
+                            getattr(fdef, 'body', None), gen=self)))
                 else:
-                    param_ctypes.append(self._param_ctype(pn, pt, fdef))
+                    _proto_ct = self._param_ctype(pn, pt, fdef)
+                # The DEFINITION's last word is the mixed-kind override
+                # (`_param_ctype`'s untyped_param_mixed_kinds arm): a
+                # container default beside a scalar body store is the boxed
+                # `int64_t` word, and a prototype built from the default or
+                # inferred row above must say so too.
+                if _ann_absent(pt) and untyped_param_mixed_kinds(
+                        self, pn, getattr(fdef, 'body', None),
+                        getattr(fdef, 'param_defaults', None)):
+                    _proto_ct = 'int64_t'
+                param_ctypes.append(_proto_ct)
             # This is a C translation unit: a callable-valued parameter is the
             # runtime's boxed `int64_t` word here, never the cpp coroutine
             # spelling. `emit_funcs` already maps the DEFINITION's parameter
@@ -12188,7 +12205,7 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                             ctypes.append(f"{s.name} *")
                         else:
                             self._tsolve_param_struct = _as_str(s.name)   # S4: the solver keys a method `Cls.m`
-                            ctypes.append(self._param_ctype(pn, pt, m))
+                            ctypes.append(self._param_ctype(pn, pt, m, self_struct=s.name))
                             self._tsolve_param_struct = ''
                     if mangled not in self.func_param_types:
                         self.func_param_types[mangled] = ctypes
@@ -15580,7 +15597,7 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
             self, _fs_pb) | ginf.param_default_int_tested_names(
             self, _fs_pb, _fk_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
-            _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
+            _fs_pb, self._param_box_names.get(_fk_pb, set()))
         ginf.record_none_defaults(self, _fk_pb, _fs_pb,
                                   self._param_box_defaults[_fk_pb])
     for s in all_structs_for_methods:
@@ -15625,7 +15642,7 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 # keyword-only (see `_lower_struct_method_call`).
                 self._func_kwonly[_pbk] = ginf.kwonly_param_names(_pm_pb)
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
-                    _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
+                    _pm_pb, self._param_box_names.get(_pbk, set()))
                 ginf.record_none_defaults(self, _pbk, _pm_pb,
                                           self._param_box_defaults[_pbk])
     # Nested defs (lifted closures): the two rows `_box_param_call_args`
@@ -23720,6 +23737,11 @@ def _gmp_emit_type_name_table_decl(self, parts: list[str]) -> None:
         # "str" instead of inheriting the integer fallback above.
         parts.append("static char * _mojo_type_name_word (int64_t word)")
         parts.append("{")
+        # An exception text block's class name comes from its header tag (the
+        # module constructor registered the name); check it before reading the
+        # struct tag, which rejects registered strings.
+        parts.append("  int64_t _et = mojo_exc_text_type ((int64_t)(intptr_t)word);")
+        parts.append("  if (_et) return mojo_exc_type_name (_et);")
         parts.append("  char *n = _mojo_type_name (mojo_read_type_tag_safe (word));")
         parts.append("  if (strcmp (n, \"int\") != 0) return n;")
         # The word's own kind: a bool box is "bool", the None box
@@ -27942,7 +27964,7 @@ def gen_module_impl(self, stmts: list):
                             else:
                                 self._tsolve_param_struct = _as_str(s.name)   # S4
                                 _var_put(self, pname, self._param_ctype(
-                                    pname, ptype, m))
+                                    pname, ptype, m, self_struct=s.name))
                                 self._tsolve_param_struct = ''
                         # Seed inferred LOCAL var types (see
                         # `gimple_ctypes._seedable_local_ctype` for the rule
@@ -28974,7 +28996,8 @@ def gen_module_impl(self, stmts: list):
                                 # emitted definition stayed `int64_t start`).
                                 self._tsolve_param_struct = _as_str(s.name)
                                 try:
-                                    param_ctypes.append(self._param_ctype(pname, ptype, m))
+                                    param_ctypes.append(self._param_ctype(
+                                        pname, ptype, m, self_struct=s.name))
                                 finally:
                                     self._tsolve_param_struct = ''
                     self.func_param_types[method_full_name] = param_ctypes

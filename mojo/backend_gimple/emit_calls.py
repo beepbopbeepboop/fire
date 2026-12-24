@@ -6976,7 +6976,7 @@ def _lc_type_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     `mojo_type_of` answers.
 
     One arm of `_lower_call`, which tests the condition and calls this."""
-    _, av = gen.lower_expr(node.args[0])
+    _at, av = gen.lower_expr(node.args[0])
     # Read the struct's real leading __mojo_type_id field (see
     # mojo_read_type_tag_safe) instead of mojo_type()'s always-0 stub —
     # `type(node).__name__` needs it to dispatch (see the __name__
@@ -6984,6 +6984,14 @@ def _lc_type_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # safe's own type); the old 'int' boxed the 64-bit tag into a 32-bit
     # temp, a hard gcc "invalid conversion in gimple call" error.
     av64 = gen._cast('int64_t', f"{av}")
+    if gimple_ctypes.TypeLattice.is_cstr(_at):
+        # A `char *` may be an exception text block whose header names its
+        # class (`type(e) is KeyError`, `type(ValueError("q")) is ValueError`);
+        # `mojo_type_of` answers that class word and falls back to the regular
+        # word-kind handle ("str") for every other string.
+        _tnw = gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
+        gen._type_tag_words[_as_str(_tnw)] = av64
+        return 'int64_t', _tnw
     # The answer is a WORD of builtin kind's type: a registered type
     # handle, one per kind (the `type()` half of the runtime-kinded
     # len/type bug -- the tag this arm used to answer printed `0` for
@@ -9289,6 +9297,15 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                      or _retn_ctor.startswith(_fname_ctor + '_'))):
             _fname_ctor = _retn_ctor
     if _fname_ctor in gen.struct_field_types:
+        # A user exception class with no fields of its own is carried as an
+        # exception text block (the same shape `_gen_stmt_RaiseStmt` builds for
+        # one, and the handler binds it as `char *`), so its constructor value
+        # must build that block too rather than an empty struct with no text.
+        if (len(gen.struct_field_types[_fname_ctor]) == 0
+                and gimple_ctypes._is_user_exception_class(gen, _fname_ctor)):
+            _exc_ctor = _lower_exception_ctor_value(gen, _fname_ctor, node)
+            if _exc_ctor is not None:
+                return _exc_ctor
         # `node.kwargs` (a direct CallExpr field read) NOT
         # `getattr(node, 'kwargs', None)` — the 3-arg getattr lowers to a
         # dynamic `_mojo_dispatch_getattr` on the self-hosted path, which
@@ -9342,6 +9359,24 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and fname_raw not in gen.BUILTIN_VALUE_MAP
             and not gen._locally_binds_name('List')):
         return _lower_bare_list_ctor(gen, node)
+
+    # A builtin exception class constructed as a VALUE (`x = ValueError("q")`):
+    # an exception text block whose header carries the class tag, so
+    # isinstance/type/raise x can recover its class. Builtin exception names
+    # are not emitted as C functions; the opaque-constructor path below would
+    # have returned the bare message string.
+    if (isinstance(node.func, gimple_ctypes.IdentExpr)
+            and fname_raw in gen._KNOWN_EXCEPTION_NAMES
+            and fname_raw not in gen.var_types
+            and fname_raw not in gen.func_param_types
+            and fname_raw not in gen.struct_field_types
+            and fname_raw not in gen.imported_symbols
+            and fname_raw not in gen.func_return_types
+            and not gex.bare_global_read_plan(gen, fname_raw)[0]
+            and not gen._locally_binds_name(fname_raw)):
+        _exc_ctor = _lower_exception_ctor_value(gen, fname_raw, node)
+        if _exc_ctor is not None:
+            return _exc_ctor
 
     # Opaque uppercase constructor (imported type not in any table).
     # `fname_raw in _STR_WRAPPER_CTORS` bypasses the `imported_symbols`
@@ -9828,6 +9863,15 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         res = gen._new_temp('int')
         gen._rt_into(res, 'mojo_isinstance_p', [iv, '8'])
         return gen._cast('_Bool', res)
+    if type_name in gen._KNOWN_EXCEPTION_NAMES:
+        # A builtin exception class: the object may be an exception text block
+        # (its class tag lives in the header) or a struct exception instance.
+        # Ask the runtime, which knows the exception hierarchy (KeyError is a
+        # LookupError) and answers safely for any other value.
+        cw = gen._new_val('int64_t', f"{gimple_exprtypes._struct_type_id(type_name)}LL")
+        r = gen._call_expr('int', 'mojo_isinstance_word', [
+            ('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw), ('int', '0')])
+        return gen._cast('_Bool', r)
     if type_name in gen.struct_field_types:
         # A real user-defined struct/dataclass type: compare the
         # object's runtime type tag (see mojo_read_type_tag in
@@ -9856,8 +9900,17 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         # SomeNodeType)` during `fire_compiler._scan_yield_bearing`'s
         # generic recursive walk) as well as a semantically wrong result
         # even when it happened not to fault. Statically false, no read.
-        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type) or gimple_ctypes.TypeLattice.is_cstr(obj_type) or gimple_ctypes.TypeLattice.is_list(obj_type)):
+        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type) or gimple_ctypes.TypeLattice.is_list(obj_type)):
             return gen._new_val('_Bool', '0')
+        if gimple_ctypes.TypeLattice.is_cstr(obj_type):
+            # A `char *` may be an exception text block (a user exception
+            # class derived from a builtin is carried as one). The runtime
+            # answers through the header's class tag and returns 0 for any
+            # ordinary string; never read the pointer as a struct address.
+            cw = gen._new_val('int64_t', f'{target_id}LL')
+            r = gen._call_expr('int', 'mojo_isinstance_word', [
+                ('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw), ('int', '0')])
+            return gen._cast('_Bool', r)
         if gimple_ctypes.TypeLattice.ends_in_star(obj_type):
             ov_local = gen._ensure_local(obj_type, obj_val)
             vp = gen._cast('void *', ov_local)
@@ -13482,6 +13535,54 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
         else:
             build.assign(gen, f'{t}', f'({ctype})0')
     return ctype, t
+
+
+def _build_exc_text(gen, exc_name: str, msg_v: str) -> str:
+    """Build the registered exception-text block for `exc_name` with message
+    text `msg_v`, and return the `char *` to its text.
+
+    The block is `mojo_exc_text_new`'s: the text with a header in front of it
+    holding the exception type tag and the args tuple, so the value is its own
+    text to every string consumer while `isinstance`, `type` and `raise x` can
+    ask the runtime for its class."""
+    mv = gen._call_expr('char *', 'mojo_str_dup_registered', [('char *', msg_v)])
+    args_list = gen._new_temp('MojoList *')
+    gen._rt_into(args_list, 'mojo_list_new', [])
+    gen._rt_void('mojo_list_append_str', [args_list, mv])
+    type_tag: str = "0"
+    if exc_name:
+        type_tag = f"{gen._exc_type_id(exc_name)}"
+    tag_val = gen._new_val('int64_t', type_tag)
+    return gen._call_expr('char *', 'mojo_exc_text_new',
+                          [('int64_t', tag_val), ('char *', mv),
+                           ('MojoList *', args_list)])
+
+
+def _lower_exception_ctor_value(gen, exc_name: str, node: gimple_ctypes.CallExpr):
+    """`ValueError("q")` as a VALUE: the exception text block carrying its class.
+
+    Before this the call fell into `_lower_opaque_ctor`, whose lone-string-arg
+    passthrough returned the bare message, so the result was indistinguishable
+    from `str` and carried no type tag for `isinstance`, `type(x)` or `raise x`.
+    Zero- and one-positional-argument constructors are the shapes a builtin
+    exception takes here; anything else keeps the ordinary lowering."""
+    kwargs = getattr(node, 'kwargs', None) or []
+    if kwargs or len(node.args) > 1:
+        return None
+    if len(node.args) == 0:
+        msg_v = gen._new_val('char *', gen._intern_string(''))
+        _orig_v = ''
+    else:
+        _orig_t, _orig_v = gen.lower_expr(node.args[0])
+        if gimple_ctypes.TypeLattice.is_cstr(_orig_t):
+            msg_v = _orig_v
+        else:
+            msg_v = gen._stringify_value(_orig_t, _orig_v, node.args[0])
+    exc_text = _build_exc_text(gen, exc_name, msg_v)
+    if (_orig_v == msg_v
+            and ginf.is_fresh_container_operand(gen, node.args[0], _orig_v)):
+        ginf.free_fresh_container(gen, _orig_v, 'char *')
+    return 'char *', exc_text
 
 
 def _lower_opaque_ctor(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
