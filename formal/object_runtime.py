@@ -1727,7 +1727,7 @@ def P_show(v: Int, depth: Int) -> Int:
         P_puts(b, _fire_num_word("<class '"))
         if k == 8 and not P_is_builtin_class(v):
             P_puts(b, P_cat(P_module_of(v), _fire_num_word(".")))
-        P_puts(b, P_name_of(v))
+        P_puts(b, P_qualname_of(v))
         P_puts(b, _fire_num_word("'>"))
         return P_built(b)
     if k == 11:
@@ -1853,13 +1853,7 @@ def P_issubclass(c: Int, t: Int) -> Bool:
         return i == j or i == 1 and j == 2
     if P_kind(t) != 8:
         P_error("TypeError", "issubclass() arg 2 must be a class, a tuple of classes, or a union")
-    if j != 8:
-        return False
-    while c != 0:
-        if c == t:
-            return True
-        c = P_get(c, 2)
-    return False
+    return j == 8 and P_in_order(c, t)
 
 def P_callable(v: Int) -> Bool:
     k: Int = P_kind(v)
@@ -1892,12 +1886,179 @@ def P_instance(c: Int) -> Int:
         i = i + 1
     return o
 
+def P_class_of(name: String, bases: Int) -> Int:
+    # What is behind a class of several bases is no class but the tuple of all
+    # that come after it in its `__mro__`. Each of them stands for itself there.
+    rows: Int = P_seq(6, 4)
+    i: Int = 0
+    j: Int = 0
+    while i < P_get(bases, 1):
+        j = 0
+        while j < i:
+            if P_item(bases, i) == P_item(bases, j):
+                P_raise(_fire_num_word("TypeError"), P_cat(_fire_num_word("duplicate base class "), P_name_of(P_item(bases, i))))
+            j = j + 1
+        P_push(rows, P_mro(P_item(bases, i)))
+        i = i + 1
+    P_push(rows, bases)
+    P_refuse_mixed(rows)
+    out: Int = P_seq(6, 4)
+    c: Int = P_first_of(rows, bases)
+    while c != 0:
+        P_push(out, c)
+        c = P_first_of(rows, bases)
+    return P_class(name, out)
+
+def P_mro(c: Int) -> Int:
+    out: Int = P_seq(6, 4)
+    while c != 0:
+        if P_kind(c) == 6:
+            P_extend(out, c)
+            return out
+        P_push(out, c)
+        c = P_get(c, 2)
+    return out
+
+def P_first_of(rows: Int, bases: Int) -> Int:
+    # The next class of an `__mro__`: the first that begins a row and is behind
+    # the beginning of none. It is taken from the rows; 0 when they are empty.
+    left: Bool = False
+    i: Int = 0
+    j: Int = 0
+    while i < P_get(rows, 1):
+        row: Int = P_item(rows, i)
+        if P_get(row, 1) > 0:
+            left = True
+            c: Int = P_item(row, 0)
+            j = 0
+            while j < P_get(rows, 1) and not P_is_behind(P_item(rows, j), c):
+                j = j + 1
+            if j == P_get(rows, 1):
+                j = 0
+                while j < P_get(rows, 1):
+                    P_leave_out(rows, j, c)
+                    j = j + 1
+                return c
+        i = i + 1
+    if left:
+        said: Int = P_name_of(P_item(bases, 0))
+        i = 1
+        while i < P_get(bases, 1):
+            said = P_cat(P_cat(said, _fire_num_word(", ")), P_name_of(P_item(bases, i)))
+            i = i + 1
+        P_raise(_fire_num_word("TypeError"), P_cat(_fire_num_word("Cannot create a consistent method resolution order (MRO) for bases "), said))
+    return 0
+
+def P_is_behind(row: Int, c: Int) -> Bool:
+    i: Int = 1
+    while i < P_get(row, 1):
+        if P_item(row, i) == c:
+            return True
+        i = i + 1
+    return False
+
+def P_leave_out(rows: Int, j: Int, c: Int) -> Int:
+    row: Int = P_item(rows, j)
+    if P_get(row, 1) > 0:
+        if P_item(row, 0) == c:
+            P_store(P_get(rows, 3), j, P_rest(P_get(row, 1), P_get(row, 3), 1))
+    return 0
+
+def P_refuse_mixed(rows: Int) -> Int:
+    # Two exceptions of the builtins, or two that hold a builtin, in one class.
+    n: Int = P_get(rows, 1) - 1
+    i: Int = 0
+    held: Int = 0
+    errors: Int = P_seq(6, 4)
+    while i < n:
+        row: Int = P_item(rows, i)
+        if P_builtin_base(P_item(row, 0)) != -1:
+            held = held + 1
+        j: Int = 0
+        while j < P_get(row, 1):
+            if P_is_builtin_class(P_item(row, j)):
+                P_push(errors, P_item(row, j))
+                j = P_get(row, 1)
+            j = j + 1
+        i = i + 1
+    if held > 1:
+        P_die("a class made of two that hold a builtin is not lowered on this path")
+    i = 0
+    while i < P_get(errors, 1):
+        held = 0
+        while held < P_get(errors, 1):
+            if not P_issubclass(P_item(errors, i), P_item(errors, held)) and not P_issubclass(P_item(errors, held), P_item(errors, i)):
+                P_refuse_layouts(P_item(errors, i))
+                P_refuse_layouts(P_item(errors, held))
+            held = held + 1
+        i = i + 1
+    return 0
+
+def P_refuse_layouts(c: Int) -> Int:
+    # These have attributes, or a text, of their own.
+    while c != 0:
+        if P_among_words(P_get(c, 1), " OSError SyntaxError ImportError StopIteration StopAsyncIteration SystemExit UnicodeError NameError AttributeError "):
+            P_die("a class made of these exceptions is not lowered on this path")
+        c = P_get(c, 2)
+    return 0
+
+def P_among_words(name: Int, names: String) -> Bool:
+    return external_call["strstr", Int](names, P_cat(P_cat(_fire_num_word(" "), name), _fire_num_word(" "))) != 0
+
+def P_base(v: Int) -> Int:
+    if P_kind(v) != 8:
+        P_die("a class made of a value that is no class of the program is not lowered on this path")
+    return v
+
+def P_in_order(c: Int, t: Int) -> Bool:
+    while c != 0:
+        if P_kind(c) == 6:
+            return P_get(c, 1) > 0 and (P_item(c, 0) == t or P_is_behind(c, t))
+        if c == t:
+            return True
+        c = P_get(c, 2)
+    return False
+
+def P_find_in_row(row: Int, i: Int, slot: Int) -> Int:
+    while i < P_get(row, 1):
+        v: Int = P_get(P_item(row, i), slot)
+        if v != UNBOUND:
+            return v
+        if slot < 6 and P_is_builtin_class(P_item(row, i)):
+            return UNBOUND      # an exception has them, before what follows
+        i = i + 1
+    return UNBOUND
+
+def P_find_by_super(o: Int, slot: Int) -> Int:
+    # Behind the class of the method, in the order of the object's class.
+    t: Int = P_get(o, 1)
+    c: Int = P_get(o, 2)
+    if P_kind(c) == 7:
+        c = P_get(c, 1)
+    elif P_kind(c) != 8:
+        c = 0
+    i: Int = 0
+    while c != 0 and c != t:
+        c = P_get(c, 2)
+        if c != 0 and P_kind(c) == 6:
+            while i < P_get(c, 1):
+                i = i + 1
+                if P_item(c, i - 1) == t:
+                    return P_find_in_row(c, i, slot)
+            c = 0
+    c = P_get(t, 2)
+    if c != 0 and P_kind(c) == 6:
+        return P_find_in_row(c, 0, slot)
+    return P_find_in_class(c, slot)
+
 def P_find_in_class(c: Int, slot: Int) -> Int:
     while c != 0:
         v: Int = P_get(c, slot)
         if v != UNBOUND:
             return v
         c = P_get(c, 2)
+        if c != 0 and P_kind(c) == 6:
+            return P_find_in_row(c, 0, slot)
     return UNBOUND
 
 def P_function(id: Int, name: String, defaults: Int, cells: Int) -> Int:
@@ -1991,7 +2152,7 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
         if v != UNBOUND:
             return P_bind(v, 0, o)
     elif k == 18:
-        v = P_find_in_class(P_get(P_get(o, 1), 2), slot)
+        v = P_find_by_super(o, slot)
         if v != UNBOUND:
             if P_kind(P_get(o, 2)) == 8:
                 return P_bind(v, 0, P_get(o, 2))
@@ -2031,7 +2192,7 @@ def P_no_attribute(o: Int, name: String) -> Int:
 def P_has_method(o: Int, slot: Int) -> Bool:
     k: Int = P_kind(o)
     if k == 18:
-        return P_find_in_class(P_get(P_get(o, 1), 2), slot) != UNBOUND
+        return P_find_by_super(o, slot) != UNBOUND
     if k == 7:
         o = P_get(o, 1)
     elif k != 8:
@@ -2319,7 +2480,7 @@ def P_call_attribute(o: Int, slot: Int, name: String, n: Int, args: Int, names: 
         f = P_error_method(o, slot, n, args, names)
         if f != UNBOUND:
             return f
-    if slot == 5 and k == 18 and n == 0 and names == 0 and P_find_in_class(P_get(P_get(o, 1), 2), 5) == UNBOUND:
+    if slot == 5 and k == 18 and n == 0 and names == 0 and P_find_by_super(o, 5) == UNBOUND:
         return NONE
     return P_call(P_attribute(o, slot, name, UNBOUND), n, args + 8, names)
 
@@ -5371,9 +5532,7 @@ def P_is_builtin_class(c: Int) -> Bool:
     return False
 
 def P_is_exception_class(c: Int) -> Bool:
-    while P_get(c, 2) != 0:
-        c = P_get(c, 2)
-    return c == P_load(P_state(), 3)
+    return P_in_order(c, P_load(P_state(), 3))
 
 def P_is_exception(o: Int) -> Bool:
     return P_kind(o) == 7 and P_is_exception_class(P_get(o, 1))
@@ -5480,18 +5639,22 @@ def P_error_method(o: Int, slot: Int, n: Int, args: Int, names: Int) -> Int:
     k: Int = P_kind(o)
     me: Int = o
     c: Int = 0
+    found: Int = UNBOUND
     args = args + 8
     if k == 7:
         c = P_get(o, 1)
     elif k == 18:
         me = P_get(o, 2)
-        c = P_get(P_get(o, 1), 2)
+        c = P_get(o, 1)
+        found = P_find_by_super(o, slot)
     elif k == 8 and n > 0:
         me = P_load(args, 0)
         c = o
         n = n - 1
         args = args + 8
-    if c == 0 or not P_is_exception(me) or P_find_in_class(c, slot) != UNBOUND:
+    if k != 18 and c != 0:
+        found = P_find_in_class(c, slot)
+    if c == 0 or not P_is_exception(me) or found != UNBOUND:
         return UNBOUND
     if names != 0:
         P_die("a keyword argument of an exception is not lowered on this path")
@@ -6450,6 +6613,22 @@ _NOT_SPECIAL = {
     for name, text in _SPECIAL_TEXTS.items()}
 
 
+#: How a name is found where no class has several bases: `super()` finds what is
+#: behind the class of the method, whatever the object is.
+_ONE_BASE = _functions("""
+def P_find_in_class(c: Int, slot: Int) -> Int:
+    while c != 0:
+        v: Int = P_get(c, slot)
+        if v != UNBOUND:
+            return v
+        c = P_get(c, 2)
+    return UNBOUND
+
+def P_find_by_super(o: Int, slot: Int) -> Int:
+    return P_find_in_class(P_get(P_get(o, 1), 2), slot)
+""")
+
+
 #: The arguments of an `OSError` are a tuple of two with the name of the file
 #: behind them (`error_of_file`): `args` does not show it and `filename` does.
 #: And what they call for exceptions, in a program that has none of its own.
@@ -6470,6 +6649,8 @@ def source_of(text: str) -> tuple:
         texts = {**texts, **_NOT_HASHED}
     if PREFIX + "special_slot(" not in text:
         texts = {**texts, **_NOT_SPECIAL}
+    if PREFIX + "class_of(" not in text:
+        texts = {**texts, **_ONE_BASE}
     if PREFIX + "state() ->" not in text:
         texts = {**texts, **_NOT_THROWN}
     if _MAKES_WIDE.search(text):

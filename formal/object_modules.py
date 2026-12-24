@@ -101,6 +101,9 @@ def P_qualname_of(v: Int) -> Int:
         return P_function_qualname(P_get(v, 1))
     if k == 7:
         P_wrong(_fire_num_word("'"), v, _fire_num_word("' object has no attribute '__qualname__'"), UNBOUND, _fire_num_word(""))
+    if k == 8 and P_qualname_slot() != 0:
+        if P_get(v, P_qualname_slot()) != UNBOUND:
+            return P_text(P_get(v, P_qualname_slot()))
     return P_name_of(v)
 
 def P_said_type(v: Int) -> Int:
@@ -112,12 +115,12 @@ def P_said_type(v: Int) -> Int:
     return n
 
 def P_dotted_name(c: Int) -> Int:
-    return P_cat(P_cat(P_module_of(c), _fire_num_word(".")), P_get(c, 1))
+    return P_cat(P_cat(P_module_of(c), _fire_num_word(".")), P_qualname_of(c))
 
 def P_shown_name(o: Int) -> Int:
     c: Int = P_get(o, 1)
     if P_is_builtin_class(c) or P_same_text(P_module_of(c), _fire_num_word("__main__")):
-        return P_get(c, 1)
+        return P_qualname_of(c)
     return P_dotted_name(c)
 
 def P_property(f: Int) -> Int:
@@ -218,7 +221,8 @@ def tables(functions, slots) -> list:
               f"    return {slots.get(key, 0)}\n" for name, key in (
                   ("module", "__module__"), ("base", BASE), ("held", HELD),
                   ("fields", "_fields"), ("abstract", ABSTRACT),
-                  ("keys", "keys"))),
+                  ("keys", "keys"),
+                  ("qualname", "__qualname__"))),
             text("function_module", [(i, m) for i, (m, _q) in
                                      functions.items()]),
             text("function_qualname", [(i, q) for i, (_m, q) in

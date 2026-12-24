@@ -3344,6 +3344,519 @@ except TypeError as e: print(e)
 print(5e-324, 1.7976931348623157e308, 123456789.123456789, 1e15, 1e16, float(2 ** 53 + 1), B * 1.0, round(2.675, 2), B % 7, 2 ** 0.5)
 '''
 
+# A class in a function is made anew by each call and sees its variables.
+CLASSES_IN_FUNCTIONS = r'''
+def make(n):
+    class P:
+        kind = n
+        def __init__(self, x):
+            self.x = x
+        def add(self, y):
+            return self.x + y + n
+        def me(self):
+            return P
+        def __repr__(self):
+            return f"P({self.x})"
+    class Q(P):
+        def __init__(self, x, y):
+            super().__init__(x)
+            self.y = y
+        def add(self, y):
+            return super().add(y) * 2 + self.y
+    return P, Q
+P1, Q1 = make(10)
+P2, Q2 = make(20)
+print(P1(1).add(2), Q1(1, 5).add(2), P2(1).add(2), Q2(1, 5).add(2))
+print(P1(3), Q2(3, 4), P1.kind, Q2.kind, isinstance(Q1(1, 2), P1), isinstance(Q1(1, 2), P2), P1 is P2)
+print(P1, Q2.__name__, Q2.__qualname__, P1.add.__qualname__, P1(1).me() is P1)
+def f():
+    class E(Exception):
+        pass
+    try:
+        raise E("inner")
+    except E as e:
+        print("got", e, type(e).__name__, repr(e))
+    return E
+E = f()
+try:
+    raise E("again")
+except Exception as e:
+    print(e, isinstance(e, E))
+def counter():
+    count = 0
+    class C:
+        def bump(self):
+            nonlocal count
+            count += 1
+            return count
+    return C()
+c = counter()
+print(c.bump(), c.bump(), counter().bump())
+def plug(Base):
+    class Plug(Base):
+        def hello(self):
+            return "plug " + super().hello()
+    return Plug
+class H:
+    def hello(self):
+        return "H"
+print(plug(H)().hello(), plug(plug(H))().hello())
+class Outer:
+    def build(self):
+        me = self
+        class Inner:
+            def __init__(self):
+                self.owner = me
+            def __eq__(self, o):
+                return self.owner is o.owner
+        return Inner()
+o = Outer()
+print(o.build().owner is o, o.build() == o.build(), o.build().__class__ is o.build().__class__)
+def many():
+    out = []
+    for i in range(3):
+        class K:
+            v = i
+            def get(self):
+                return self.v, i
+        out.append(K())
+    return [k.get() for k in out]
+print(many())
+def g():
+    class S:
+        def __iter__(self):
+            yield 1
+            yield 2
+        @staticmethod
+        def st(a):
+            return a + 1
+        @classmethod
+        def cl(cls):
+            return cls.__name__
+        @property
+        def pr(self):
+            return 9
+    yield S
+    yield list(S())
+    yield S.st(1), S.cl(), S().pr
+for x in g():
+    print(x if isinstance(x, (list, tuple)) else x.__name__)
+f2 = plug(H)
+'''
+
+# Classes in loops, handlers, generators and methods, and what they are called.
+CLASSES_IN_BLOCKS = r'''
+class Dup:
+    def who(self):
+        return "module"
+def f(flag, dflt=3):
+    if flag:
+        class Dup:
+            def __init__(self, v=dflt * 2):
+                self.__v = v
+            def who(self):
+                return "inner", self.__v, [self.__v + i + dflt for i in range(2)]
+            def deep(self):
+                def g(x):
+                    def h():
+                        return self.__v, x, dflt, Dup.__name__
+                    return h()
+                return g(1), (lambda q: q + dflt)(2)
+    else:
+        Dup = globals_dup
+    return Dup()
+globals_dup = Dup
+print(f(True).who(), f(False).who(), Dup().who(), f(True).deep())
+def tries():
+    try:
+        class T(ValueError):
+            def __init__(self, m):
+                super().__init__("T:" + m)
+        raise T("x")
+    except ValueError as e:
+        print(type(e).__name__, e)
+        class After:
+            e2 = str(e)
+            def get(self):
+                return self.e2, n
+        n = 4
+        r = After().get()
+    finally:
+        class Fin:
+            z = 1
+    print(r, Fin.z)
+    with Ctx() as c:
+        class W:
+            def m(self):
+                return c, dir2
+        dir2 = "d"
+        print(W().m())
+class Ctx:
+    def __enter__(self):
+        return "ctx"
+    def __exit__(self, *a):
+        return False
+tries()
+def gen(n):
+    for i in range(n):
+        class G:
+            def __init__(self):
+                self.i = i
+            def val(self):
+                return self.i, i
+        got = yield G()
+        if got:
+            class H(G):
+                def val(self):
+                    return ("H",) + G.val(self)
+            yield H()
+g = gen(3)
+a = next(g)
+print(a.val())
+b = g.send(True)
+print(b.val(), a.val(), type(b).__name__, isinstance(b, type(a)))
+print([x.val() for x in g])
+def glob():
+    global Made
+    class Made:
+        t = 5
+        def me(self):
+            return Made
+glob()
+print(Made.t, Made().me() is Made, Made.__qualname__, Made)
+class Outer:
+    limit = 3
+    def items(self):
+        outer = self
+        class It:
+            def __init__(self):
+                self.n = 0
+            def __iter__(self):
+                return self
+            def __next__(self):
+                if self.n >= outer.limit:
+                    raise StopIteration
+                self.n += 1
+                return self.n
+        return It()
+print(list(Outer().items()), sum(Outer().items()))
+def tree():
+    class Node:
+        def __init__(self, v, *kids):
+            self.v, self.kids = v, kids
+        def walk(self):
+            yield self.v
+            for k in self.kids:
+                yield from k.walk()
+        def copy(self):
+            return Node(self.v, *[k.copy() for k in self.kids])
+    class Leaf(Node):
+        def __init__(self, v):
+            super().__init__(v)
+        def copy(self):
+            return Leaf(self.v)
+    t = Node(1, Leaf(2), Node(3, Leaf(4)))
+    return list(t.walk()), list(t.copy().walk()), isinstance(t.kids[0], Node)
+print(tree())
+def deco(cls):
+    class Wrapped(cls):
+        def who(self):
+            return "w(" + str(super().who()) + ")"
+    Wrapped.__name__
+    return Wrapped
+print(deco(deco(Dup))().who())
+class Meta1:
+    def run(self):
+        class Impl(Mix, Dup):
+            pass
+        return Impl().who(), Impl().mix()
+class Mix:
+    def mix(self):
+        return "mix"
+print(Meta1().run())
+def recur(k):
+    class R:
+        def get(self):
+            return k
+    if k == 0:
+        return [R]
+    return recur(k - 1) + [R]
+rs = recur(3)
+print([r().get() for r in rs], rs[0] is rs[1], isinstance(rs[0](), rs[1]))
+def private():
+    class _A:
+        def __hid(self):
+            return "hid"
+        def show(self):
+            return self.__hid()
+    return _A().show()
+print(private())
+def ann():
+    class A:
+        x: int = 4
+        y: "str"
+        """doc"""
+        def f(self): pass
+    return A.x, A().f()
+print(ann())
+def f():
+    global g, K
+    def g():
+        class In: pass
+        return In
+    class K:
+        def m(self): pass
+f()
+print(g.__qualname__, g().__qualname__, K.m.__qualname__, K)
+'''
+
+# The order of the bases, by CPython's `__mro__`, and `super()` in it.
+SEVERAL_BASES = r'''
+class A:
+    x = "A"
+    def hi(self):
+        return "A"
+    def both(self):
+        return "A.both"
+class B(A):
+    def hi(self):
+        return "B>" + super().hi()
+class C(A):
+    x = "C"
+    def hi(self):
+        return "C>" + super().hi()
+    def both(self):
+        return "C.both"
+class D(B, C):
+    def hi(self):
+        return "D>" + super().hi()
+class E(D):
+    def hi(self):
+        return "E>" + super().hi()
+print(D().hi(), D().x, D().both(), E().hi(), E().x, B().hi())
+print(isinstance(D(), A), isinstance(E(), C), issubclass(D, C), issubclass(C, B), isinstance(C(), D), isinstance(E(), (B, int)))
+class JsonMixin:
+    def dump(self):
+        return "{" + ", ".join(f"{k}={v}" for k, v in self.pairs()) + "}"
+class EqMixin:
+    def __eq__(self, o):
+        return self.keys() == o.keys()
+    def __lt__(self, o):
+        return len(self.keys()) < len(o.keys())
+class Rec(JsonMixin, EqMixin):
+    def __init__(self, a, b):
+        self.a = a
+        self.b = b
+    def keys(self):
+        return ["a", "b"]
+    def pairs(self):
+        return [("a", self.a), ("b", self.b)]
+r = Rec(1, 2)
+print(r.dump(), r == Rec(3, 4), r < r, r != Rec(1, 2))
+try:
+    hash(r)
+except TypeError as e:
+    print(e)
+class Base:
+    def __init__(self, **kw):
+        self.rest = sorted(kw)
+        print("Base", self.rest)
+class M1(Base):
+    def __init__(self, a=1, **kw):
+        print("M1", a)
+        super().__init__(**kw)
+        self.a = a
+class M2(Base):
+    def __init__(self, b=2, **kw):
+        print("M2", b)
+        super().__init__(**kw)
+        self.b = b
+class M(M1, M2):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+m = M(a=5, b=6, z=0)
+print(m.a, m.b, m.rest)
+class AppError(Exception):
+    pass
+class NotFound(AppError, KeyError):
+    pass
+class Bad(AppError, ValueError):
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+for kind in (NotFound("k"), Bad(3, "bad")):
+    for t in (KeyError, ValueError, LookupError, AppError, Exception):
+        try:
+            raise kind
+        except t as e:
+            print(t.__name__, "takes", type(e).__name__, e, repr(e), e.args)
+        except Exception as e:
+            print("not", t.__name__)
+class Log:
+    def __init__(self, *a):
+        print("Log init", a)
+        self.log = a
+    def __str__(self):
+        return "Log str"
+class E1(Log, Exception):
+    pass
+class E2(Exception, Log):
+    pass
+print(E1("q").log, str(E1("q")), str(E2("q")), hasattr(E2("q"), "log"), repr(E2("q")), E1("q").args)
+def bad(k):
+    if k == 0:
+        class X(A, B):
+            pass
+    elif k == 1:
+        class X(A, A):
+            pass
+    elif k == 2:
+        class X(B, C, A):
+            pass
+    else:
+        class X(C, B):
+            pass
+    return X
+for k in range(4):
+    try:
+        print(bad(k)().hi())
+    except TypeError as e:
+        print(str(e).replace("\n", " "))
+class Count:
+    total = 0
+    def __init__(self):
+        Count.total += 1
+        super().__init__()
+class Named:
+    def __init__(self):
+        self.name = "n"
+        super().__init__()
+class Both(Count, Named):
+    pass
+print(Both().name, Count.total, Both.total)
+class S1:
+    @staticmethod
+    def s():
+        return "s1"
+    @classmethod
+    def c(cls):
+        return "S1 " + cls.__name__
+    @property
+    def p(self):
+        return "p1"
+class S2:
+    @classmethod
+    def c(cls):
+        return "S2 " + cls.__name__
+    @property
+    def q(self):
+        return "q2"
+    def __len__(self):
+        return 7
+    def __iter__(self):
+        return iter([1, 2])
+class S(S1, S2):
+    @classmethod
+    def c(cls):
+        return "S " + super().c()
+print(S.s(), S.c(), S().c(), S().p, S().q, len(S()), list(S()), bool(S()))
+class W(A, object):
+    pass
+print(W().hi())
+'''
+
+# An abstract method that a base before it, or behind it, has.
+ABSTRACT_OF_SEVERAL = r'''
+from abc import ABC, abstractmethod
+from functools import total_ordering
+class Shape(ABC):
+    @abstractmethod
+    def area(self): ...
+    @abstractmethod
+    def name(self): ...
+class Impl:
+    def area(self):
+        return 4
+class Named:
+    def name(self):
+        return "nm"
+class Sq(Impl, Named, Shape):
+    pass
+class Half(Shape, Impl, Named):
+    pass
+class One(Impl, Shape):
+    pass
+print(Sq().area(), Sq().name(), isinstance(Sq(), Shape))
+for k in (Half, One, Shape):
+    try:
+        k()
+        print("made")
+    except TypeError as e:
+        print(e)
+def local():
+    class Animal(ABC):
+        @abstractmethod
+        def noise(self): ...
+        def twice(self):
+            return self.noise() * 2
+    class Dog(Animal):
+        def noise(self):
+            return "wuf"
+    class Fish(Animal):
+        pass
+    print(Dog().twice())
+    try:
+        Fish()
+    except TypeError as e:
+        print(e)
+    @total_ordering
+    class V:
+        def __init__(self, v):
+            self.v = v
+        def __eq__(self, o):
+            return self.v == o.v
+        def __lt__(self, o):
+            return self.v < o.v
+    print(V(1) <= V(1), V(3) > V(2), max([V(1), V(9), V(4)], key=lambda v: v.v).v, sorted([V(3), V(1)])[0].v)
+local()
+def other():
+    class Animal:
+        pass
+    class Dog(Animal):
+        pass
+    return Dog()
+print(type(other()).__name__)
+'''
+
+# A class of a library's and one of the program.
+LIBRARY_AND_MIXIN = r'''
+import collections
+class Mixin:
+    def top(self):
+        return self.most_common(1)
+class MyC(Mixin, collections.Counter):
+    pass
+class MyD(collections.OrderedDict, Mixin):
+    pass
+c = MyC("abca")
+print(c.top(), c["a"], len(c), sorted(c), isinstance(c, dict), c == {"a": 2, "b": 1, "c": 1})
+d = MyD(a=1)
+d["b"] = 2
+print(list(d.items()), isinstance(d, Mixin), isinstance(d, collections.OrderedDict))
+from collections import namedtuple
+Pt = namedtuple("Pt", "x y")
+class Mx:
+    def norm(self):
+        return self.x + self.y
+class Q(Pt, Mx):
+    pass
+class R(Mx, Pt):
+    def __repr__(self):
+        return "R" + str(self.norm())
+q = Q(1, 2)
+print(q, q.norm(), tuple(q), R(3, 4), q == (1, 2), q._replace(x=5))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3365,7 +3878,11 @@ MIXED += [("identity", IDENTITY),
           ("big_random", BIG_RANDOM),
           ("numbers_parts", NUMBERS_PARTS),
           ("enumerations_beside_modules", ENUMERATIONS_BESIDE_MODULES),
-          ("big_in_libraries", BIG_IN_LIBRARIES)]
+          ("big_in_libraries", BIG_IN_LIBRARIES),
+          ("classes_in_functions", CLASSES_IN_FUNCTIONS),
+          ("classes_in_blocks", CLASSES_IN_BLOCKS),
+          ("several_bases", SEVERAL_BASES),
+          ("abstract_of_several", ABSTRACT_OF_SEVERAL)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
@@ -3377,7 +3894,8 @@ PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operator_method", OPERATOR_METHOD),
             ("paths_alone", PATHS_ALONE),
             ("big_loops", BIG_LOOPS),
-            ("big_literals", BIG_LITERALS)]
+            ("big_literals", BIG_LITERALS),
+            ("library_and_mixin", LIBRARY_AND_MIXIN)]
 
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.
@@ -3417,13 +3935,15 @@ STATEMENTS = [
 ]
 
 # One statement each after the same line of output, and the whole of the last
-# line is CPython's: it has an integer past 64 bits in it.
+# line is CPython's: it has an integer past 64 bits in it, or the name of a class
+# of a function.
 LAST_LINES = [
     "class E(Exception): pass\nraise E(10 ** 30, 0.1)",
     "raise ValueError(f'{-10 ** 40} is too large')", "{10 ** 30: 1}[10 ** 31]",
     "float(10 ** 400)", "raise KeyError(2 ** 64)",
     "import json\nmatch json.loads('[1, 2]'):\n"
     "    case [a, b]: raise ValueError(a + 2 ** 70, b / 3)",
+    "def f():\n    class E(Exception): pass\n    return E\nraise f()('last')",
 ]
 LAST_LINE = """\
 def same(x): return x
@@ -3482,6 +4002,13 @@ REFUSED = [
      "        return 'sum'\nprint(A().b, sorted([2, 1]))\n"),
     ("yield_order", "def g(xs):\n    print(xs.pop() + (yield 1), [2])\n"
      "print(list(g([1, 'a'])))\n"),
+    ("class_pattern_in_a_function", "def f(x):\n    class P:\n        a = 1\n"
+     "    match x:\n        case P(a=1):\n            return [1, 'a']\n"
+     "print(f(1))\n"),
+    ("super_of_a_class_in_a_loop", "def f():\n    out = [1, 'a']\n"
+     "    for i in out:\n        class K:\n            def __init__(self):\n"
+     "                super().__init__()\n        out = [K(), 'a']\n"
+     "    return out\nprint(len(f()))\n"),
 ]
 
 

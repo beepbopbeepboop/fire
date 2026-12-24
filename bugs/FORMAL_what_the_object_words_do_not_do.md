@@ -19,7 +19,10 @@ No program of `tools/pydiff_corpus` needs any of these, which are not lowered
   value and `register`; `random` without a seed or from one that is no integer;
 - in `re`: patterns of bytes, `\N{...}`, `re.DEBUG`, a condition on the group it
   is in, and `re.IGNORECASE` for text outside ASCII (each stops by name);
-- `async`, a class inside a function or of two bases, a metaclass, a
+- `async`; inside a function an `Enum`, a dataclass, a class a `case` names and
+  `super()` in a class made in a loop; a class of two builtin exceptions with
+  attributes or a text of their own, or of two classes that hold a builtin
+  (`class C(Counter, OrderedDict)`), which stop by name; a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
   `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments,
   an attribute set on a function (stops by name);

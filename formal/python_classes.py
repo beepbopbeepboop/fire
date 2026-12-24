@@ -9,6 +9,7 @@ class that has them all sets to None again. The names it does not know of these
 modules leave the import where it was, and the program is declined for it."""
 
 import ast
+import collections
 
 from formal.python_source import Declined, written_out
 
@@ -79,13 +80,64 @@ def _operators(cls, held) -> list:
     return ast.parse(text).body
 
 
+class _Class:
+    """What is known of a class: the names its body binds, those of them that
+    are abstract, the classes of its `__mro__` that the program makes, and
+    whether `abc` looks after it."""
+
+    def __init__(self):
+        self.own, self.abstract = set(), set()
+        self.order, self.looked_after = [self], False
+
+    def held(self) -> set:
+        return {n for c in self.order for n in c.own}
+
+    def missing(self) -> set:
+        """The names of the methods that are still abstract."""
+        first = {n: c for c in reversed(self.order) for n in c.own}
+        return {n for n, c in first.items() if n in c.abstract}
+
+
+def _merged(bases) -> list:
+    """The `__mro__` of a class of `bases` behind itself; None if there is none,
+    which CPython says when the class is made, and so does the runtime."""
+    rows, out = [*(list(b.order) for b in bases), list(bases)], []
+    while rows := [r for r in rows if r]:
+        c = next((r[0] for r in rows
+                  if not any(r[0] in other[1:] for other in rows)), None)
+        if c is None:
+            return None
+        out.append(c)
+        rows = [r[1:] if r[0] is c else r for r in rows]
+    return out
+
+
 class _Classes:
     def __init__(self, tree):
         self.names = _Names(tree)
         self.changed = False
-        #: Of each class: every name it or one it is made from binds, the names
-        #: of its abstract methods, and whether `abc` looks after it.
-        self.known: dict = {}
+        self.known = collections.ChainMap()     # `{name: _Class}`
+
+    def add_all(self, nodes):
+        """Every class among the statements `nodes`, and those in the functions
+        there, which see the ones around them."""
+        inside = []
+        for s in nodes:
+            if isinstance(s, ast.ClassDef):
+                self.add(s)
+                inside += [f for f in s.body if isinstance(f, ast.FunctionDef)]
+            elif isinstance(s, ast.FunctionDef):
+                self.known[s.name] = None
+                inside.append(s)
+            else:
+                self.add_all([n for n in ast.iter_child_nodes(s)
+                              if isinstance(n, (ast.stmt, ast.ExceptHandler))])
+        for f in inside:
+            self.known = self.known.new_child(
+                {a.arg: None for a in ast.walk(f.args)
+                 if isinstance(a, ast.arg)})
+            self.add_all(f.body)
+            self.known = self.known.parents
 
     def _without(self, nodes, *names) -> list:
         kept = [n for n in nodes if self.names.of(n) not in names]
@@ -101,20 +153,18 @@ class _Classes:
         cls.bases = self._without(bases, "abc.ABC")
         cls.keywords = [k for k in cls.keywords if not (
             k.arg == "metaclass" and of(k.value) == "abc.ABCMeta")]
-        held, abstract, inherited = set(), set(), ""
-        for b in cls.bases:
-            names, of_base, after = self.known.get(
-                getattr(b, "id", None), (set(), set(), False))
-            held |= names
-            abstract |= of_base
-            looked_after |= after
-        inherited = bool(abstract)
-        own = _binds(cls)
+        here = _Class()
+        above = [c for b in cls.bases
+                 if (c := self.known.get(getattr(b, "id", None)))]
+        here.order += _merged(above) or []
+        looked_after = looked_after or any(c.looked_after for c in above)
+        held = here.held()
+        inherited = any(c.missing() for c in above)
+        own = here.own
+        own |= _binds(cls)
         for s in cls.body:
             if isinstance(s, ast.FunctionDef):
-                self._method(s, abstract, own)
-        abstract -= own - {s.name for s in cls.body if getattr(
-            s, "is_abstract", False)}
+                self._method(s, here.abstract)
         decorators = [of(d.func if isinstance(d, ast.Call) else d)
                       for d in cls.decorator_list]
         if "functools.total_ordering" in decorators:
@@ -128,7 +178,9 @@ class _Classes:
             added = _operators(cls, held | own)
             cls.body += added
             own |= {f.name for f in added}
-        self.known[cls.name] = (held | own, abstract, looked_after)
+        here.looked_after = looked_after
+        self.known[cls.name] = here
+        abstract = here.missing()
         if not looked_after or not (abstract or inherited):
             return
         if "dataclasses.dataclass" in decorators and abstract & {
@@ -139,7 +191,7 @@ class _Classes:
         cls.body += ast.parse(f"{ABSTRACT} = {said!r}").body
         self.changed = True
 
-    def _method(self, fn, abstract, own):
+    def _method(self, fn, abstract):
         kept = self._without(fn.decorator_list, "abc.abstractmethod")
         if len(kept) != len(fn.decorator_list):
             fn.decorator_list = kept
@@ -158,9 +210,7 @@ def expanded(source) -> str:
         return source
     tree = ast.parse(source)
     classes = _Classes(tree)
-    for s in tree.body:
-        if isinstance(s, ast.ClassDef):
-            classes.add(s)
+    classes.add_all(tree.body)
     if not classes.changed and "abc" not in classes.names.modules.values() \
             and not any(m in ("abc", "functools")
                         for m, _name in classes.names.names.values()):

@@ -379,8 +379,11 @@ class _Program:
         self.closes = False
         self.module = _Scope(None, None)
         self.classes = {s.name: s for s in stmts if isinstance(s, F.StructDef)}
+        #: Those inside functions, `{id of one: the scope it is made in}`.
+        self.inner_classes: dict = {}
+        self.looped = _in_loops(stmts)
         #: The methods of these classes an operation calls (`R.SPECIAL`).
-        self.special = {m.name for c in self.classes.values()
+        self.special = {m.name for c in self._structs()
                         for m in c.methods if m.name in R.SPECIAL
                         and not getattr(m, "_synthesized", False)}
         self.raises = bool(self.special & {"__next__", "__getitem__"})
@@ -403,10 +406,13 @@ class _Program:
         if not hasattr(node, "__dataclass_fields__"):
             return
         if isinstance(node, F.StructDef):
-            if scope is not self.module:
-                raise _Declined("a class inside a function")
             scope.bind(node.name)
-            self._class_shape(node)
+            if scope is not self.module:
+                self.inner_classes[id(node)] = scope
+                if self._asks_super(node):
+                    if id(node) in self.looped:
+                        raise _Declined("super() in a class made in a loop")
+                    scope.bind(self._hidden_class(node))
             for f in node.fields:
                 self._declare(getattr(f, "value", None), scope)
             for m in node.methods:
@@ -577,6 +583,9 @@ class _Program:
         if not hasattr(node, "__dataclass_fields__"):
             return
         if isinstance(node, F.StructDef):
+            self._class_shape(node, scope)
+            for name in [node.name, *map(str, node.bases)]:
+                self._use(name, scope)
             for f in node.fields:
                 self._resolve(getattr(f, "value", None), scope)
             for m in node.methods:
@@ -636,6 +645,10 @@ class _Program:
                 scope.function().node, F.FunctionDef):
             for name in _parameters(scope.function().node).names[:1]:
                 self._use(name, scope)
+        if isinstance(node, F.CallExpr) and getattr(
+                node.func, "name", None) == "super" \
+                and id(scope.function().owner) in self.inner_classes:
+            self._use(self._hidden_class(scope.function().owner), scope)
         if isinstance(node, F.NonlocalStmt):
             for n in node.names:
                 self._use(n, scope)
@@ -1277,7 +1290,7 @@ class _Program:
             s = s.parent
         if s is not None and name.startswith("__") \
                 and not name.endswith("__"):
-            name = f"_{self._own_name(s.owner.name).lstrip('_')}{name}"
+            name = f"_{self._class_name(s.owner).lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
                 and name not in (*_OWN_SLOTS, S.POST_INIT, "__missing__") \
                 and name not in self.special:
@@ -1736,11 +1749,27 @@ class _Program:
         if node.args or node.kwargs or s.owner is None \
                 or not isinstance(s.node, F.FunctionDef):
             raise _Declined("super() with arguments, or outside a method")
+        first = self._read(_parameters(s.node).names[0], scope)
+        if id(s.owner) in self.inner_classes:
+            return _call("super", self._read(
+                self._hidden_class(s.owner), scope), first)
         if self._assigned(s.owner.name):
             raise _Declined("a class name that is bound again")
-        first = _parameters(s.node).names[0]
-        return _call("super", self._read(s.owner.name, self.module),
-                     self._read(first, scope))
+        return _call("super", self._read(s.owner.name, self.module), first)
+
+    def _hidden_class(self, st) -> str:
+        """The variable `super()` in a class inside a function has it in. No
+        Python name begins so."""
+        return f"0c{self._number(st)}"
+
+    def _asks_super(self, st) -> bool:
+        return any(isinstance(n, F.CallExpr) and getattr(
+            n.func, "name", None) == "super" for n in self._nodes(st.methods))
+
+    def _structs(self) -> list:
+        """Every class of the program, those inside functions too."""
+        return [n for n in self._nodes(self.stmts)
+                if isinstance(n, F.StructDef)]
 
     def _print(self, node, scope):
         kwargs = dict(node.kwargs)
@@ -1862,7 +1891,7 @@ class _Program:
         fid = self._number(node)
         if scope is self.module and inner.owner is None:
             name = self._own_name(name)
-        qualified = self._qualified(name, inner, scope)
+        qualified = self._qualified(name, inner.owner, scope)
         self.functions_of[fid] = (self._module_of(node, inner), qualified)
         self._compile(node, inner, fid, qualified)
         return _call("function", fid, _quoted(name),
@@ -1905,33 +1934,38 @@ class _Program:
         self._finish(fid, params, name, shape)
         self.fn = outer
 
-    def _qualified(self, name, inner, scope) -> str:
-        """The name of a function made in `scope` as its errors say it."""
-        if inner.owner is not None:
+    def _qualified(self, name, owner, scope) -> str:
+        """The name of a function made in `scope`, or in the class `owner`
+        there, as its errors say it."""
+        if owner is not None:
             if name == "__init__" and any(
                     getattr(getattr(f, "target", None), "name", "")
-                    == "_field_defaults" for f in inner.owner.fields):
+                    == "_field_defaults" for f in owner.fields):
                 name = "__new__"        # a named tuple's
-            name = f"{self._own_name(inner.owner.name)}.{name}"
+            name = f"{self._class_name(owner)}.{name}"
         s = scope.function()
-        while s.parent is not None:
-            around = getattr(s.node, "name", "<lambda>") if not isinstance(
-                s.node, F.Comprehension) else "<genexpr>"
-            if s.owner is not None:
-                around = f"{self._own_name(s.owner.name)}.{around}"
-            elif s.parent is self.module:
-                around = self._own_name(around)
-            name, s = f"{around}.<locals>.{name}", s.parent.function()
-        return name
+        if s is self.module or scope.home(
+                name.partition(".")[0]) is self.module:     # by `global`
+            return name
+        around = getattr(s.node, "name", "<lambda>") if not isinstance(
+            s.node, F.Comprehension) else "<genexpr>"
+        if s.owner is None and s.parent is self.module:
+            around = self._own_name(around)
+        return self._qualified(around, s.owner, s.parent) \
+            + f".<locals>.{name}"
 
     def _own_name(self, name) -> str:
         """What Python calls the module variable `name`."""
         return self.identities.get(name, (None, name))[1]
 
+    def _class_name(self, st) -> str:
+        return st.name if id(st) in self.inner_classes \
+            else self._own_name(st.name)
+
     def _module_of(self, node, inner):
         """The module a function is written in; None for one that no name of
         the module leads to, where there are several."""
-        while inner.parent is not self.module and inner.owner is None:
+        while inner.parent is not self.module:
             inner = inner.parent
         name = inner.owner.name if inner.owner is not None else getattr(
             inner.node, "name", None)
@@ -2683,12 +2717,24 @@ class _Program:
 
     # ── classes ──
 
-    def _class_shape(self, st):
-        bases = [str(b) for b in st.bases if str(b) != "object"]
-        if len(bases) > 1 or any(
-                b not in self.classes and b not in R.EXCEPTIONS
-                for b in bases) \
-                or st.decorators or st.keywords or st.nested_structs:
+    def _bases(self, st, scope) -> list:
+        """`[(name, whether only a run says that it is a class)]`."""
+        names = [str(b) for b in st.bases]
+        if names[-1:] == ["object"]:
+            names.pop()
+        out = []
+        for b in names:
+            home = scope.home(b)
+            known = b in self.classes if home is self.module \
+                else home is None and b in R.EXCEPTIONS
+            if not known and (home is None or scope is self.module):
+                raise _Declined("a class of this shape")
+            out.append((b, not known))
+        return out
+
+    def _class_shape(self, st, scope):
+        self._bases(st, scope)
+        if st.decorators or st.keywords or st.nested_structs:
             raise _Declined("a class of this shape")
         for m in st.methods:
             if m.name.startswith("__") and m.name.endswith("__") \
@@ -2705,20 +2751,33 @@ class _Program:
 
     def _comes_from(self, st, name) -> bool:
         """Whether the class `st` is `name` or made from it."""
-        while st is not None and st.name != name:
-            st = next((self.classes.get(str(b)) for b in st.bases), None)
-        return st is not None
+        return st is not None and (st.name == name or any(
+            self._comes_from(self.classes.get(str(b)), name)
+            for b in st.bases))
 
     def _StructDef(self, s, scope):
-        bases = [str(b) for b in s.bases if str(b) != "object"]
-        c = self.fn.temp(_call(
-            "class", _quoted(self._own_name(s.name)),
-            self._read(bases[0], scope) if bases else 0))
+        bases = [_call("base", self._read(b, scope)) if unknown
+                 else self._read(b, scope)
+                 for b, unknown in self._bases(s, scope)]
+        name = _quoted(self._class_name(s))
+        if len(bases) > 1:
+            row = _call("seq", R.TUPLE, len(bases))
+            for b in bases:
+                row = _call("push", row, b)
+            c = self.fn.temp(_call("class_of", name, row))
+        else:
+            c = self.fn.temp(_call("class", name, *(bases or [0])))
+        inside, module = id(s) in self.inner_classes, "__main__"
+        if inside:
+            self._say_of(c, "__qualname__",
+                         self._qualified(self._class_name(s), None, scope))
+            around = scope.function()
+            module = self._module_of(around.node, around)
         if self.identities:
-            self.fn.add(_call("set", c, self.slots.setdefault(
-                "__module__", _FIRST_SLOT + len(self.slots)), _call(
-                    "say", _quoted(self.identities.get(
-                        s.name, ("__main__",))[0]))))
+            self._say_of(c, "__module__", module if inside else
+                         self.identities.get(s.name, (module,))[0])
+        if inside and self._asks_super(s):
+            self._write(self._hidden_class(s), c, scope)
         own = _Scope(s, self.module)
         own.owner = s
         for f in s.fields:
@@ -2738,13 +2797,13 @@ class _Program:
             part = object_modules.property_part(m, properties)
             if part is not None:
                 self.fn.add(_call("set", *part, self._make_function(
-                    m, self.module, m.name)))
+                    m, scope, m.name)))
                 continue
             if m.name in own.names or self._reads(
                     list(m.param_defaults.values()), own.names):
                 raise _Declined("a method that uses a class variable")
             own.names[m.name] = None
-            code = self._make_function(m, self.module, m.name)
+            code = self._make_function(m, scope, m.name)
             if object_modules.is_cached(m):
                 code = _call("set", _call("property", code), 4,
                              self._slot(m.name, own))
@@ -2763,6 +2822,12 @@ class _Program:
             self.fn.add(_call("set", c, self._slot("__hash__", own),
                               _const(R.NONE)))
         self._write(s.name, c, scope)
+
+    def _say_of(self, c, what, text):
+        """Keep `text` in the class `c`, where the runtime asks for `what`."""
+        self.fn.add(_call("set", c, self.slots.setdefault(
+            what, _FIRST_SLOT + len(self.slots)), _call(
+                "say", _quoted(text))))
 
     def _reads(self, node, names) -> bool:
         return any(isinstance(n, F.IdentExpr) and n.name in names
@@ -2894,6 +2959,22 @@ def _yields(node) -> bool:
             F.FunctionDef, F.LambdaExpr, F.StructDef)):
         return False
     return any(map(_yields, _fields(node)))
+
+
+def _in_loops(stmts) -> set:
+    """The ids of the classes made in a loop of the function they are in."""
+    out, todo = set(), [(s, False) for s in stmts]
+    while todo:
+        n, looped = todo.pop()
+        if isinstance(n, (list, tuple)):
+            todo += [(x, looped) for x in n]
+        elif hasattr(n, "__dataclass_fields__"):
+            if looped and isinstance(n, F.StructDef):
+                out.add(id(n))
+            looped = isinstance(n, (F.ForStmt, F.WhileStmt)) or looped \
+                and not isinstance(n, (F.FunctionDef, F.StructDef))
+            todo += [(x, looped) for x in _fields(n)]
+    return out
 
 
 class _Lift:
