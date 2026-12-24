@@ -230,8 +230,13 @@ from the undeclared list).
 
 **Remaining:** imported `CopyCounter` (in-tree probe next, above);
 erased-Optional carrier (round-4 design); true `Some[Hasher]`
-monomorphization; Item 2 reflection (3-step plan above); interpreter
-iteration. Plus, upstream: the dylib `_colorize` load crash gating all
+monomorphization; interpreter iteration. Item 2 reflection steps (1)+(2)
+landed for plain (non-generic) structs (print + repr via write_to/
+write_repr_to through a memory-backed writer word; 2026-12-24 commits).
+Step (3) (FormatStruct builder lowering for `LinkedList.write_to`) is
+now unlocked but still owed, as is repr semantics for generic
+instantiations (Span etc., whose write_to/write_repr_to carry a hidden
+parameter). Plus, upstream: the dylib `_colorize` load crash gating all
 link-mode run pins.
 
 ### 2026-12-13 partial fix (struct elements link; prelude-lane re-measure; Optional carrier assessed)
