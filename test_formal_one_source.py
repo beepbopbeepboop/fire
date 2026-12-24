@@ -1057,6 +1057,8 @@ def main():
                 check(f"{name} {arch}", O.runs(arch, folder, "p.py", want))
     for name, files in IDENTITIES.items():
         with tempfile.TemporaryDirectory() as folder:
+            # `__file__` says where it is when no link is in the way.
+            folder = os.path.realpath(folder)
             code, want, err = run(written(folder, files))
             for arch in ("arm64", "x86_64"):
                 count += 1
