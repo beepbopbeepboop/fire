@@ -10664,6 +10664,12 @@ class Interpreter:
         if isinstance(value, BaseException) or (
                 isinstance(value, type) and issubclass(value, BaseException)):
             raise value
+        # A user's exception class (`raise E`, `class E(Exception): ...`) is
+        # instantiated with no arguments first, exactly as `raise E()` does:
+        # the handler matcher walks the raised value's class, which needs an
+        # instance. Raising the bare MojoClass left `except E` unable to match.
+        if isinstance(value, MojoClass):
+            value = value()
         self._raised_mojo_value = value
         raise MojoRaisedException()
 
@@ -10808,6 +10814,14 @@ class Interpreter:
                     raise
             else:
                 raise
+        else:
+            # The `else` clause: runs only when the body raised nothing (a
+            # `return`/`break`/`continue` out of the body skips it too, since
+            # those leave through the except above or past this clause). Its
+            # own exceptions are NOT caught by this statement's handlers, as
+            # in CPython; `finally` still runs after it.
+            for stmt in node.else_body or []:
+                self.execute(stmt)
         finally:
             if node.finally_body:
                 for stmt in node.finally_body:
