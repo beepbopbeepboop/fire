@@ -2289,6 +2289,90 @@ def _names_identifier(text: str, name: str) -> bool:
     return False
 
 
+def _inside_literal_or_comment(text: str, at: int) -> bool:
+    """Whether offset `at` of generated C sits in a string or char literal, or
+    in a comment opened on the same line. A literal never spans lines there; a
+    comment that does answers False, which keeps a stub."""
+    i: int = text.rfind('\n', 0, at) + 1
+    quote: str = ''
+    while i < at:
+        ch: str = text[i:i + 1]
+        if quote != '':
+            if ch == '\\':
+                i = i + 1
+            elif ch == quote:
+                quote = ''
+        elif ch == '"' or ch == "'":
+            quote = ch
+        elif ch == '/' and text[i + 1:i + 2] == '/':
+            return True
+        elif ch == '/' and text[i + 1:i + 2] == '*':
+            end: int = text.find('*/', i + 2)
+            if end < 0:
+                return False
+            if end >= at:
+                return True
+            i = end + 1
+        i = i + 1
+    return quote != ''
+
+
+def _in_block_comment(text: str, at: int) -> bool:
+    """Whether offset `at` is inside a `/* */` comment opened on an earlier line."""
+    opened: int = text.rfind('/*', 0, at)
+    if opened < 0 or text.rfind('*/', 0, at) > opened:
+        return False
+    return not _inside_literal_or_comment(text, opened)
+
+
+def _is_member_or_declarator(text: str, at: int, n: int) -> bool:
+    """Whether the identifier at `at` names a struct member (`x->op`, `x.op`)
+    or is the name being declared by `<type> name;` -- neither refers to a
+    function of that name."""
+    if text[at - 2:at] == '->' or text[at - 1:at] == '.':
+        return True
+    if text[at + n:at + n + 1] != ';':
+        return False
+    head: str = text[text.rfind('\n', 0, at) + 1:at].strip()
+    if head == '' or head.startswith('return') or head.startswith('goto'):
+        return False
+    if '=' in head or '(' in head:
+        return False
+    return head[len(head) - 1:] == '*' or head[len(head) - 1:] in _IDENT_CHARS
+
+
+def _is_shadowed_by_local(text: str, at: int, name: str) -> bool:
+    """Whether the function holding offset `at` declares a local or parameter
+    `name`, so a mention there that is not a call means the variable."""
+    start: int = text.rfind('\n}', 0, at)
+    region: str = text[start + 1:at + len(name) + 1]
+    for prefix in ('* ', 'int64_t ', 'int ', 'double ', '_Bool ', 'char '):
+        for suffix in (';', ',', ')'):
+            if region.find(prefix + name + suffix) >= 0:
+                return True
+    return False
+
+
+def _calls_identifier(text: str, name: str) -> bool:
+    """`_names_identifier`, counting only occurrences in CODE. The compiler's own
+    tables spell builtin names in string literals, which kept sixty weak stubs
+    nothing calls in its self-build."""
+    n: int = len(name)
+    tlen: int = len(text)
+    at: int = text.find(name)
+    while at >= 0:
+        before_ok: bool = not (at > 0 and text[at - 1:at] in _IDENT_CHARS)
+        after_ok: bool = not (at + n < tlen and text[at + n:at + n + 1] in _IDENT_CHARS)
+        if (before_ok and after_ok and not _inside_literal_or_comment(text, at)
+                and not _in_block_comment(text, at)
+                and not _is_member_or_declarator(text, at, n)):
+            if (text[at + n:at + n + 2].lstrip()[:1] == '('
+                    or not _is_shadowed_by_local(text, at, name)):
+                return True
+        at = text.find(name, at + 1)
+    return False
+
+
 def _weak_unavailable_stub_name(part: str):
     """The name a weak 'unavailable in compiled mode' definition answers to, or None.
 
@@ -2387,7 +2471,7 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                     if _others <= 0:
                         dropped = True
         _weak_name = _weak_unavailable_stub_name(text)
-        if _weak_name is not None and not _names_identifier(_ref_text, _weak_name):
+        if _weak_name is not None and not _calls_identifier(_ref_text, _weak_name):
             dropped = True
         if not dropped:
             keep.append(part)
