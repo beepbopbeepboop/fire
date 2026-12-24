@@ -2186,8 +2186,7 @@ test('uncompiled-marker-alias',
      [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
      desc='a call through `import a.b as alias` of a COMPILED module is not '
           'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)',
-     disabled='bugs/gate-uncompiled-marker-alias.md')
+          'compiler died on its first compile)')
 test('sys-maxsize-value',
      [PY, 'test_sys_maxsize_value.py'], mem='small',
      desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
