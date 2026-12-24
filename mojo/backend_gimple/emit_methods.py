@@ -4796,6 +4796,22 @@ def _lmc_native_future_api(gen, node: gimple_ctypes.CallExpr, func, method: str,
     return None
 
 
+def _is_struct_module_call(gen, func) -> bool:
+    """`struct.<fn>(...)` that `_lower_struct_module_call` claims: the bare
+    `struct` module name (not shadowed by a local) and one of the module's
+    own functions. The single predicate for that claim: `_lmc_name_receiver`
+    gates the static lowering on it, and the dynamic receiver split in
+    `_lower_method_call` must step aside for exactly the same calls. Were
+    they to disagree, the split would wrap the static call in a runtime tag
+    test and join its `MojoList *` result into an int64_t word, losing the
+    result's element type and per-slot kinds (`t[0]` read a float's bits)."""
+    return (isinstance(func, gimple_ctypes.MemberExpr)
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and func.obj.name == 'struct'
+            and func.member in gimple_ctypes._STRUCT_MODULE_FN_RETVALS
+            and func.obj.name not in gen.var_types)
+
+
 def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, str] | None:
     """`name.method(...)` where the receiver is a plain name: a module, a class, or a known variable.
 
@@ -4824,9 +4840,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
     # accepts and raises CPython's TypeError for the rest, which is both
     # correct and strictly better than letting the call fall through to
     # the generic receiver dispatch (that answered `0`).
-    if (module_name == 'struct'
-            and method_name in gimple_ctypes._STRUCT_MODULE_FN_RETVALS
-            and module_name not in gen.var_types):
+    if _is_struct_module_call(gen, func):
         return _lower_struct_module_call(gen, node, method_name)
 
     # Self-hosting bootstrap: a module-qualified call to one of this
@@ -7165,6 +7179,9 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # garbage in the consuming `for`. Same test as `is_class_ref`.
             and _as_str(func.obj.name) not in gen.struct_field_types
             and _as_str(func.obj.name) != 'cls'
+            # A `struct.<fn>` module call is a known static callee, not an
+            # unknown-kind word: see _is_struct_module_call.
+            and not _is_struct_module_call(gen, func)
             and not getattr(node, 'kwargs', None) and len(node.args) <= 8):
         _sp2_ot, _sp2_ov = gen.lower_expr(func.obj)
         if (gimple_ctypes.TypeLattice.is_int_word(_sp2_ot)
