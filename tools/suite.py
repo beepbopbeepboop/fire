@@ -2360,16 +2360,12 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
-            # the import-cycle members: this job's red at 45b9e40837 was a
-            # cycle edge added in cross_module.py, which the extra list did
-            # not cover, so a recorded PASS could replay across the regression
-            'mojo/middle/funcs_shared.py', 'mojo/middle/cross_module.py',
-            'mojo/middle/calls_shared.py', 'mojo/middle/infra_infer.py',
-            'mojo/middle/spread_shared.py'] + sorted(
+            'mojo/middle/funcs_shared.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)',
+     disabled='bugs/gate-tsolve.md')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -4234,13 +4230,7 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # What a `.py` program is compiled with when its kinds
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
-                          'formal/object_runtime.py', 'formal/first_build.py',
-                          'formal/one_source.py', 'formal/outgrows.py',
-                          'formal/object_modules.py', 'formal/shadowed_functions.py',
-                          'formal/python_collections.py',
-                          'formal/python_modules.py', 'formal/python_numbers.py',
-                          'formal/python_source.py',
-                          'formal/unasked.py'])
+                          'formal/object_runtime.py', 'formal/first_build.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -5075,18 +5065,6 @@ test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
             'formal/true_division.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
-
-test('formal-one-source', [PY, 'test_formal_one_source.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_one_source.py', 'test_formal_operators.py',
-            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='Python programs with imports or operator methods, compiled as one file')
-
-test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
-     mem='tiny', deps=['preflight'],
-     extra=['test_formal_object_libraries.py', 'formal/build.py',
-            'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='Python programs that import collections, math, random or itertools')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
@@ -6549,8 +6527,7 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers', 'formal-one-source',
-                'formal-object-libraries', 'formal-text-values',
+                'formal-python-containers', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',

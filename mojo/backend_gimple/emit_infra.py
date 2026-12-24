@@ -1272,7 +1272,6 @@ class FuncState:
         self.fs_dict_item_int_key_vars: set = set()
         self.fs_int_key_loop_vars: set = set()
         self.fs_tuple_slot_types: dict = {}
-        self.fs_tuple_bool_slots: dict = {}
         self.fs_dict_item_pair_vars: dict = {}
         self.fs_list_iter_cursor: dict = {}
         self.fs_span_mut_params: dict = {}
@@ -1412,7 +1411,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_dict_item_int_key_vars = gen._dict_item_int_key_vars
     st.fs_int_key_loop_vars = gen._int_key_loop_vars
     st.fs_tuple_slot_types = gen._tuple_slot_types
-    st.fs_tuple_bool_slots = gen._tuple_bool_slots
     st.fs_dict_item_pair_vars = gen._dict_item_pair_vars
     st.fs_list_iter_cursor = gen._list_iter_cursor
     st.fs_span_mut_params = gen._span_mut_params
@@ -1560,7 +1558,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dict_item_int_key_vars = st.fs_dict_item_int_key_vars
     gen._int_key_loop_vars = st.fs_int_key_loop_vars
     gen._tuple_slot_types = st.fs_tuple_slot_types
-    gen._tuple_bool_slots = st.fs_tuple_bool_slots
     gen._dict_item_pair_vars = st.fs_dict_item_pair_vars
     gen._list_iter_cursor = st.fs_list_iter_cursor
     gen._span_mut_params = st.fs_span_mut_params
