@@ -45,11 +45,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 
-### `formal/build` — 3 documents, 1 claimed
+### `formal/build` — 3 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_del_is_never_run.md` | `bug-formal-del-is-never-run-2` | a struct's `__del__` is never run |
+| `bugs/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
 | `bugs/mid/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
 
@@ -59,11 +59,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
 
-### `formal/last_words` — 1 document, 0 claimed
+### `formal/last_words` — 1 document, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
+| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | `bug-formal-a-word-does-not-say-what-it-i` | a printed word that does not say what it is |
 
 ### `formal/object_integers` — 1 document, 0 claimed
 

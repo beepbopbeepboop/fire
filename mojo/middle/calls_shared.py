@@ -778,7 +778,12 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
     # identity, which is the only handle a padding site has.
     _cell = (getattr(gen, '_dflt_cells', None) or {}).get(id(_dflt))
     if _cell is not None:
-        return _cell
+        if cxx:
+            return _cell
+        # Read by a statement of its own: a member of the globals' struct is no
+        # argument of a GIMPLE call, which every call in a method is.
+        _cell_ct: str = _as_str(_cell[0])
+        return _cell_ct, gen._new_val(_cell_ct, _as_str(_cell[1]))
     if isinstance(_dflt, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr, gimple_ctypes.DictExpr)):
         # part 4 (measured 2026-10-22, _progress's `_get_terminal_size()`):
         # a tuple-literal default padded into a call whose param is a

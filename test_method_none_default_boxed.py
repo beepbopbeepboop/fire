@@ -6,6 +6,10 @@ argument was padded with the bare 0, which the callee (`mojo_word_is_none`) read
 as the integer 0, so `if tag is not None` was true and `b.label()` printed
 `tag=0`. In the self-hosted compiler it was a crash: `self._infer_return_type(
 body)` handed `func_def=None` to its callee as 0 and the callee dereferenced it.
+
+And the method that omits a parameter with a CONTAINER default from inside
+another method: the one value all calls share was read in the argument itself,
+which gcc refuses there ("invalid argument to gimple call").
 """
 import os
 import subprocess
@@ -33,8 +37,19 @@ print(b.label(None))
 print(b.label(0))
 print(b.label("x"))
 print(b.size(), b.size(Box(9)))
+
+class Shared:
+    def down(self, n, opts={"a": 1}, s={3}, xs=[1], names=()):
+        if n == 0:
+            return opts["a"] + len(s) + len(xs) + len(names)
+        opts["a"] += 1
+        s.add(n)
+        xs.append(n)
+        return self.down(n - 1)
+
+print(Shared().down(4), Shared().down(0), Shared().down(0, {"a": 7}, set(), [], (1, 2)))
 '''
-WANT = 'no tag\nno tag\ntag=0\ntag=x\n0 9\n'
+WANT = 'no tag\nno tag\ntag=0\ntag=x\n0 9\n14 14 9\n'
 
 
 def main() -> int:
