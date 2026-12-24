@@ -6,6 +6,16 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-24 partial (2nd): repr() builtin now renders via write_repr_to/write_to too
+
+`_repr_value` (`mojo/backend_gimple/emit_resolve.py`, `ends_in_star` arm)
+now falls back to `mojo_repr_from_method` (new runtime helper in
+`runtime/fire_runtime.c`/`.h`) when a struct has `write_to`/`write_repr_to`
+but no `__repr__`, so `repr(p)` prints `Point(2, 7)` instead of
+`<... object at 0x...>`. A plain struct defining only `write_repr_to`
+now renders correctly through both `print()` and `repr()`. stdlib compile
+green (610/0), linked_list pins green.
+
 ### 2026-12-24 partial: Item 2 reflection step (1)+(2) for plain (non-generic) structs — `_mojo_repr_<S>` now renders via `write_to` through a memory-backed writer word
 
 `_lmc_file_handle` (`mojo/backend_gimple/emit_methods.py`) now answers
