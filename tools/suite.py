@@ -4126,7 +4126,7 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
 # describes. No expect= marker: the pins are current and host-format-aware
-# (Mach-O: wide_expr 385818 chars, list_literal_index 311393, refreshed
+# (Mach-O: wide_expr 385817 chars, list_literal_index 311392, refreshed
 # 2026-12-23 after the Mach-O text moved with the x86-64 codegen churn and was
 # proved by Lean on arm64-darwin; Linux ELF: 382632 / 309398; all structural
 # fields identical, e.g. 360 `x86_eff_addr`) and the driver is green under

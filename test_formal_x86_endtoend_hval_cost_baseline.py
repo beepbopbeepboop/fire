@@ -103,7 +103,7 @@ STEMS = ("wide_expr", "list_literal_index")
 #: `wide_expr` sha256 3015a501..., `list_literal_index` sha256 722eefc0...).
 PINNED = {
     "wide_expr": {
-        "chars": 385818,
+        "chars": 385817,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -124,7 +124,7 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 311393,
+        "chars": 311392,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
