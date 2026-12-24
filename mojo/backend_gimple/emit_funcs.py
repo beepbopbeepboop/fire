@@ -7688,7 +7688,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # knows. The candidates computed here replace the empty set
     # `reset_no_candidates` left above.
     gen._begin_function(node)
-    if forward is None:
+    if not forward:
         gen._frame_enter(node)
         gen._cattr_restore_begin(node.body)
     else:
@@ -7707,7 +7707,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         gen._in_custom_self_method = getattr(gen, '_in_custom_self_method', 0) + 1
     gen._in_struct_method_body = getattr(gen, '_in_struct_method_body', 0) + 1
     try:
-        if forward is None:
+        if not forward:
             for stmt in node.body:
                 gen.gen_stmt(stmt)
                 if getattr(gen, '_function_ended', False):
@@ -7760,7 +7760,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             gen._in_custom_self_method = getattr(gen, '_in_custom_self_method', 0) - 1
         if _suppress_inapplicable:
             gen._comptime_runtime_depth = getattr(gen, '_comptime_runtime_depth', 0) - 1
-    if forward is None:
+    if not forward:
         gen._emit_fallthrough_frees(node)
         gen._cattr_restore_fallthrough(node)
     gen._cattr_restore_end()
@@ -7772,7 +7772,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # carried that unit's epilogue decision into its body), so the epilogue
     # is the definer's alone — emitting it here would be dead C after the
     # forwarded `return`.
-    if (forward is None
+    if (not forward
             and gimple_ctypes.TypeLattice.is_word(ret_type)
             and gimple_exprtypes._nid(node.body) in gen._mixed_return_bodies
             and ginf.body_may_fall_off(node.body)):
