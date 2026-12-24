@@ -1747,6 +1747,8 @@ def P_isinstance(v: Int, t: Int) -> Bool:
         return False
     if j != 8 and j != 12:
         P_error("TypeError", "isinstance() arg 2 must be a type, a tuple of types, or a union")
+    if P_kind(v) == 14:
+        return j == 12 and P_get(t, 1) == 33
     return P_issubclass(P_type(v), t)
 
 def P_issubclass(c: Int, t: Int) -> Bool:
