@@ -16,6 +16,7 @@ import string
 import fire_compiler as F
 
 from formal import model as M
+from formal import python_files as PF
 from formal.python_source import Declined, parsed
 
 SOURCES = {
@@ -394,6 +395,7 @@ def groupby(iterable, key=None):
         "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits",
         "hexdigits", "octdigits", "punctuation", "printable", "whitespace")),
 }
+SOURCES.update(PF.SOURCES)
 #: The functions of the C library `math` has as they are, by their name there.
 LIBM = ("sqrt", "exp", "sin", "cos", "tan", "asin", "acos", "atan", "sinh",
         "cosh", "tanh", "asinh", "acosh", "atanh", "log2", "log10", "log1p",
@@ -408,6 +410,7 @@ NATIVE = {
              "_double": ("real_double", 1), "_index": ("whole_number", 1)},
     "functools": {"_named": ("named_as", 2)},
     "copy": {"copy": ("copied", 1), "deepcopy": ("deep_copied", 1)},
+    **PF.NATIVE,
 }
 #: What this module's functions do not have and CPython's do.
 _LACKING = {"functools": {"cache_info", "cache_clear", "cache_parameters",
@@ -427,18 +430,52 @@ def _exists(module, name) -> bool:
     return name in _defined(module) or name in NATIVE.get(module, ())
 
 
+#: `os.path`, by the name of the module it is.
+_INSIDE = {("os", "path"): "posixpath"}
+
+
 def _aliases(tree) -> dict:
     """`{name in the program: (module, name in it or None)}`."""
     out = {}
     for s in tree.body:
         if isinstance(s, ast.Import):
-            out.update({a.asname or a.name: (a.name, None) for a in s.names
-                        if a.name in SOURCES})
-        elif isinstance(s, ast.ImportFrom) and s.module in SOURCES \
-                and not s.level:
-            out.update({a.asname or a.name: (s.module, a.name)
-                        for a in s.names})
+            for a in s.names:
+                module, _dot, part = a.name.partition(".")
+                if a.name in SOURCES:
+                    out[a.asname or a.name] = a.name, None
+                elif (module, part) in _INSIDE:
+                    out[a.asname or module] = (
+                        _INSIDE[module, part] if a.asname else module, None)
+        elif isinstance(s, ast.ImportFrom) and not s.level:
+            module = _INSIDE.get(tuple((s.module or "").split(".")), s.module)
+            if module in SOURCES:
+                out.update({a.asname or a.name: (
+                    _INSIDE[module, a.name], None)
+                    if (module, a.name) in _INSIDE else (module, a.name)
+                    for a in s.names})
+    if _reads(tree, PF.BUILTIN):
+        out.update({name: at for name, at in PF.BUILTIN.items()
+                    if name not in _bound(tree) and name not in out})
     return out
+
+
+def _reads(tree, names) -> bool:
+    return any(isinstance(n, ast.Name) and n.id in names
+               for n in ast.walk(tree))
+
+
+def _module_of(node, aliases):
+    """The module of `SOURCES` the expression `node` is in a program, or
+    None. `os.path` is one."""
+    if isinstance(node, (ast.Name, F.IdentExpr)):
+        module, name = aliases.get(getattr(node, "id", None) or getattr(
+            node, "name", None), (None, ""))
+        return module if name is None else None
+    if isinstance(node, ast.Attribute):
+        return _INSIDE.get((_module_of(node.value, aliases), node.attr))
+    if isinstance(node, F.MemberExpr):
+        return _INSIDE.get((_module_of(node.obj, aliases), node.member))
+    return None
 
 
 def _bound(tree, inside=True) -> list:
@@ -506,11 +543,11 @@ def inlined(stmts, tree) -> tuple:
 
 def _is_inlined(s) -> bool:
     if isinstance(s, F.FromImportStmt):
-        return s.module in SOURCES
+        return s.module in SOURCES or tuple(s.module.split(".")) in _INSIDE
     if not isinstance(s, F.ImportStmt):
         return False
     left = [m for m in ((s.module, s.alias), *(s.extra or ()))
-            if m[0] not in SOURCES]
+            if m[0] not in SOURCES and tuple(m[0].split(".")) not in _INSIDE]
     if left:
         (s.module, s.alias), *s.extra = left
     return not left
@@ -543,10 +580,17 @@ def _dotted(tree, aliases) -> set:
     """The `(module, name)` pairs the program reads."""
     out, parts = set(), set()
     for n in ast.walk(tree):
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) \
-                and aliases.get(n.value.id, (0, 0))[1] is None:
+        module = _module_of(n.value, aliases) \
+            if isinstance(n, ast.Attribute) else None
+        if module is not None:
             parts.add(id(n.value))
-            module = aliases[n.value.id][0]
+            if (module, n.attr) in _INSIDE:
+                parts.add(id(n))
+                if not any(getattr(m, "value", None) is n
+                           and isinstance(m, ast.Attribute)
+                           for m in ast.walk(tree)):
+                    raise Declined("a module as a value")
+                continue
             if n.attr.startswith("_") or not _exists(module, n.attr):
                 raise Declined(f"{module}.{n.attr}")
             out.add((module, n.attr))
@@ -571,10 +615,11 @@ def _renamed(node, aliases):
         if name is not None:
             node.name = f"{module}.{name}"
         return node
-    if isinstance(node, F.MemberExpr) and isinstance(node.obj, F.IdentExpr) \
-            and aliases.get(node.obj.name, (0, 0))[1] is None:
-        return F.IdentExpr(name=f"{aliases[node.obj.name][0]}.{node.member}",
-                           line=node.line, col=node.col)
+    module = _module_of(node.obj, aliases) \
+        if isinstance(node, F.MemberExpr) else None
+    if module is not None:
+        return F.IdentExpr(name=f"{module}.{node.member}", line=node.line,
+                           col=node.col)
     for key in node.__dataclass_fields__:
         value = getattr(node, key)
         if key == "decorators" and value:

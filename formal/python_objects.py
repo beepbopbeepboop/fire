@@ -1724,7 +1724,8 @@ class _Program:
             values = self._kept(values)
         given = dict(zip(kwargs, values[1:]))
         of = [given.get(k, _const(R.NONE)) for k in ("sep", "end", "file")]
-        return _call("print_file", values[0], *of) if "file" in given \
+        return _call("print_file", values[0], *of,
+                     self._slot("write", scope)) if "file" in given \
             else _call("print", values[0], *of[:2])
 
     def _builtin_call(self, name, args, kwargs) -> str:
@@ -3372,7 +3373,17 @@ def _goes_first(source: str) -> bool:
     for another (`formal/mixed_kinds.py`)."""
     from formal import mixed_kinds                   # lazy — cycle
     stmts = S.parsed(source)
-    return _outgrows_or_is_early(stmts) or mixed_kinds.in_one_place(stmts)
+    return _outgrows_or_is_early(stmts) or _asks_the_system(stmts) \
+        or mixed_kinds.in_one_place(stmts)
+
+
+def _asks_the_system(stmts) -> bool:
+    """Whether the program imports `os`: the module of the first build answers
+    `os.path.exists` with a number and `os.getcwd` with an address."""
+    return any(name.split(".")[0] in ("os", "posixpath")
+               for s in stmts if isinstance(s, (F.ImportStmt, F.FromImportStmt))
+               for name in (s.module or "", *(
+                   m for m, _alias in getattr(s, "extra", None) or ())))
 
 
 def _outgrows_or_is_early(stmts) -> bool:

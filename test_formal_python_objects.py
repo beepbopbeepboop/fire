@@ -2857,6 +2857,86 @@ i = I()
 print([1, 2, 3, 4][i], "abcdef"[:i], [0] * i, i * "ab", "%d|%x" % (i, i), chr(i) == "\x03", range(i), hex(i), round(2.34567, i), bytes(i), "a".center(i, "-"), int(i), {3: 1}.get(i), float(i))
 '''
 
+# `os`, `os.path` and `open`.
+FILES_AND_PATHS = r'''
+import os
+import os.path as p
+from os import path, getcwd
+from os.path import join, basename
+def same(x): return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+for a in ("a/b.c", "/x//y/", "", "/", "a", ".b", "a/..b", "x.tar.gz", "//a", "a/./b/../../c", "/../a", "..", "a/"):
+    print(os.path.split(a), p.basename(a), path.dirname(a), os.path.splitext(a), os.path.normpath(a), os.path.isabs(a), join("d", a), join(a, "e", "f"))
+print(os.path.exists("/etc"), os.path.isdir("/etc"), os.path.isfile("/etc/hosts"), os.path.exists("/nope"), os.path.isfile("/etc"), os.path.islink("/etc"), os.path.lexists("/nope"))
+print(os.getcwd() == getcwd(), len(os.getcwd()) > 1, os.path.abspath("x") == join(os.getcwd(), "x"), os.path.relpath("/a/b/c", "/a/d"), os.sep, repr(os.linesep), os.name, os.curdir)
+print(os.getenv("NO_SUCH_THING"), os.getenv("NO_SUCH_THING", "d"), os.getenv("HOME") is not None, os.getpid() > 1)
+print(os.path.commonprefix(["abc", "abd"]), basename("q/r"))
+here = "pdir_for_a_test"
+if not os.path.exists(here):
+    os.mkdir(here)
+try: os.mkdir(here)
+except FileExistsError as e: print(e, e.errno, e.strerror, e.filename, e.args, repr(e))
+name = join(here, "f.txt")
+with open(name, "w") as f:
+    print(f.write("one\ntwo\n"), f.writable(), f.closed)
+    print("three", 3, file=f)
+    print("x", "y", sep="-", end="", file=f)
+print(f.closed, os.path.getsize(name))
+with open(name) as f:
+    for line in f: print(repr(line))
+with open(name, encoding="utf-8") as f:
+    print(repr(f.readline()), f.read(3), repr(f.read()), repr(f.read()))
+print(open(name).read().split(), open(name).readlines(), [l.strip() for l in open(name, "r")])
+with open(name, "a") as f: f.writelines(["\n", "é€\n"])
+print(open(name).read()[-5:], open(name, "rb").read()[-6:], len(open(name, "rb").read()))
+with open(name, "wb") as f: f.write(b"ab\r\ncd\re")
+print(repr(open(name).read()), open(name, "rb").readlines())
+try: open("/nonexistent")
+except FileNotFoundError as e: print(e, e.errno, e.filename, e.args, repr(e), isinstance(e, OSError))
+try: open("/etc")
+except OSError as e: print(type(e).__name__, e)
+try: open(name, "q")
+except ValueError as e: print(e)
+f = open(name)
+f.close()
+try: f.read()
+except ValueError as e: print(e)
+try:
+    with open(name, "w") as g: g.write(5)
+except TypeError as e: print(e)
+os.rename(name, name + "2")
+os.remove(name + "2")
+try: os.remove(name)
+except OSError as e: print(e)
+os.rmdir(here)
+print(os.path.exists(here))
+import os
+print(os.path.exists("u"), os.path.basename("é/日本"), os.path.splitext("é.ü"))
+print(os.getcwd() == os.path.abspath("."), os.path.isdir("dé"))
+with open("dé.txt", "w") as f: f.write("ñ\n")
+with open("dé.txt") as f: print(f.read())
+os.remove("dé.txt")
+'''
+
+# The arguments of an `OSError`, and an `open` that is not reached.
+SYSTEM_ERRORS = r'''
+def same(x): return x
+print(same(1), same(2.5), same("a"), same(True), same(None))
+class Mine(OSError): pass
+for e in (OSError("x"), OSError(), FileNotFoundError(2, "gone"), PermissionError(13, "no", "f"), FileNotFoundError(5), Mine("m"), TimeoutError(60, "slow", None)):
+    print(e, repr(e), e.args, e.errno, e.strerror, e.filename, len(e.args))
+def g():
+    print(open("/nope"))
+def unused():
+    return open("x", "r+")
+'''
+
+# Not mixed: the first build answered 1 and an address.
+PATHS_ALONE = r'''
+import os
+print(os.path.join("a", "b"), os.path.basename("a/b"), os.path.exists("/etc"))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -2864,7 +2944,9 @@ MIXED += [("identity", IDENTITY),
           ("iterators", ITERATORS),
           ("enumeration", ENUMERATION),
           ("identities", IDENTITIES),
-          ("integer_enumeration", INTEGER_ENUMERATION)]
+          ("integer_enumeration", INTEGER_ENUMERATION),
+          ("files_and_paths", FILES_AND_PATHS),
+          ("system_errors", SYSTEM_ERRORS)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
@@ -2873,7 +2955,8 @@ PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("language", LANGUAGE), ("values", VALUES), ("more", MORE),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT),
-            ("operator_method", OPERATOR_METHOD)]
+            ("operator_method", OPERATOR_METHOD),
+            ("paths_alone", PATHS_ALONE)]
 
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.

@@ -66,6 +66,7 @@ import fire_compiler as F
 from formal import model as M
 from formal import number_words as NW
 from formal import python_identity as PI
+from formal import python_files as PF
 from formal import python_modules as PM
 
 PREFIX = M.OBJECT_PREFIX
@@ -2284,7 +2285,23 @@ def P_print(vs: Int, sep: Int, end: Int) -> Int:
         i = i + 1
     return P_write(after)
 
-def P_print_file(vs: Int, sep: Int, end: Int, file: Int) -> Int:
+def P_print_piece(file: Int, slot: Int, s: Int) -> Int:
+    args: Int = P_block(2)
+    P_store(args, 1, P_lit(s))
+    return P_call_attribute(file, slot, "write", 1, args, 0)
+
+def P_print_file(vs: Int, sep: Int, end: Int, file: Int, slot: Int) -> Int:
+    if P_kind(file) == 7 and slot != 0:
+        sep = P_print_text(sep, _fire_num_word(" "), _fire_num_word("sep"))
+        end = P_print_text(end, _fire_num_word("\n"), _fire_num_word("end"))
+        j: Int = 0
+        while j < P_get(vs, 1):
+            if j > 0:
+                P_print_piece(file, slot, sep)
+            P_print_piece(file, slot, P_plain(P_item(vs, j)))
+            j = j + 1
+        P_print_piece(file, slot, end)
+        return NONE
     if file != NONE and P_kind(file) != 22:
         P_die("print to this object is not lowered on this path")
     if file == NONE or P_get(file, 1) == 1:
@@ -4558,7 +4575,7 @@ def P_print_named(vs: Int, d: Int) -> Int:
         known = known + 1
     if known != P_get(d, 1):
         P_inexact("TypeError", _fire_num_word("print() got an unexpected keyword argument"))
-    return P_print_file(vs, sep, end, file)
+    return P_print_file(vs, sep, end, file, 0)
 
 def P_dict_keys(d: Int) -> Int:
     return P_set(P_new(36, 1), 1, d)
@@ -5299,9 +5316,19 @@ def P_begin_error(o: Int, n: Int, args: Int, names: Int, init: Int) -> Bool:
     P_set(o, 6, P_rest(n, args, 0))
     if names != 0 and init == UNBOUND:
         P_die("a keyword argument of an exception is not lowered on this path")
-    if n > 1 and (P_is_a(o, "OSError") or P_is_a(o, "SyntaxError")) or P_is_a(o, "UnicodeEncodeError") or P_is_a(o, "UnicodeDecodeError") or P_is_a(o, "UnicodeTranslateError"):
+    if n > 1 and (P_is_a(o, "OSError") and (n > 3 or P_same_text(P_type_name(o), _fire_num_word("OSError"))) or P_is_a(o, "SyntaxError")) or P_is_a(o, "UnicodeEncodeError") or P_is_a(o, "UnicodeDecodeError") or P_is_a(o, "UnicodeTranslateError"):
         P_die("the arguments of this exception are not lowered on this path")
+    if n > 1 and P_is_a(o, "OSError"):
+        P_set(o, 6, P_error_of_file(P_get(o, 6)))
     return True
+
+def P_error_of_file(args: Int) -> Int:
+    t: Int = P_push(P_push(P_push(P_seq(6, 3), P_item(args, 0)), P_item(args, 1)), NONE)
+    if P_get(args, 1) == 3:
+        if P_item(args, 2) == NONE:
+            return t
+        P_store(P_get(t, 3), 2, P_item(args, 2))
+    return P_set(t, 1, 2)
 
 def P_error_args(o: Int) -> Int:
     if P_get(o, 2) != 0:
@@ -5319,6 +5346,11 @@ def P_error_text(o: Int) -> Int:
         return P_show(P_item(a, 0), 0)
     if n == 1:
         return P_plain(P_item(a, 0))
+    if n > 1 and P_is_a(o, "OSError"):
+        t: Int = P_cat(P_cat(P_cat(_fire_num_word("[Errno "), P_plain(P_item(a, 0))), _fire_num_word("] ")), P_plain(P_item(a, 1)))
+        if P_item(a, 2) != NONE:
+            t = P_cat(P_cat(t, _fire_num_word(": ")), P_show(P_item(a, 2), 0))
+        return t
     return P_show(a, 0)
 
 def P_error_repr(o: Int) -> Int:
@@ -5343,6 +5375,17 @@ def P_error_attribute(o: Int, name: String) -> Int:
         if P_get(a, 1) == 1 or P_among(name, " value "):
             return P_item(a, 0)
         return a
+    if P_among(name, " errno strerror filename ") and P_is_a(o, "OSError"):
+        a = P_get(o, 6)
+        if P_get(o, 2) != 0 or P_kind(a) != 6:
+            a = P_error_args(o)
+        if P_get(a, 1) < 2:
+            return NONE
+        if P_among(name, " errno "):
+            return P_item(a, 0)
+        if P_among(name, " strerror "):
+            return P_item(a, 1)
+        return P_item(a, 2)
     if P_among(name, " with_traceback add_note ") or P_among(name, " name obj msg path name_from ") and (P_is_a(o, "NameError") or P_is_a(o, "AttributeError") or P_is_a(o, "ImportError")) or P_among(name, " errno strerror filename filename2 characters_written ") and P_is_a(o, "OSError") or P_among(name, " msg filename lineno offset text end_lineno end_offset print_file_and_line ") and P_is_a(o, "SyntaxError"):
         P_die("this attribute of an exception is not lowered on this path")
     return UNBOUND
@@ -5367,6 +5410,8 @@ def P_error_method(o: Int, slot: Int, n: Int, args: Int, names: Int) -> Int:
     if names != 0:
         P_die("a keyword argument of an exception is not lowered on this path")
     if slot == 5:
+        if n > 1 and P_is_a(me, "OSError"):
+            P_die("the arguments of this exception are not lowered on this path")
         P_set(me, 2, 0)
         P_set(me, 6, P_rest(n, args, 0))
         return NONE
@@ -6271,7 +6316,7 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
         f"\\n{name} {base if base != 'object' else ''}"
         for name, base in _EXCEPTION_BASES.items()))))
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
-                       + _FORMAT + _TEXT + _LIST + _MODULES
+                       + _FORMAT + _TEXT + _LIST + _MODULES + PF.RUNTIME
                        + "".join(map(_of_the_c_library, PM.LIBM))),
           **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}
@@ -6279,9 +6324,9 @@ _WIDE_TEXTS, _BYTES_TEXTS = _functions(_WIDE), _functions(_BYTES)
 #: What in the text of a program can give it a character outside ASCII: a
 #: literal of it, `chr`, and a number that is formatted as one.
 _MAKES_WIDE = re.compile(
-    PREFIX + r"""(?:chr|literals|blob|to_bytes|str_encode)\(|%[^a-zA-Z"]*c|["{:][^a-zA-Z"{}]*c["}]""")
+    PREFIX + r"""(?:chr|literals|blob|to_bytes|str_encode|file_contents|working_directory|environment)\(|%[^a-zA-Z"]*c|["{:][^a-zA-Z"{}]*c["}]""")
 #: The calls that make bytes, and what the others are where there is none.
-_MAKES_BYTES = re.compile(PREFIX + r"(?:blob|to_bytes|str_encode)\(")
+_MAKES_BYTES = re.compile(PREFIX + r"(?:blob|to_bytes|str_encode|file_contents)\(")
 _NOT_BYTES = {
     name: re.sub(r":\n.*", ":\n    return %s\n" % (
         "False" if "-> Bool:" in text else "0"), text, count=1, flags=re.S)
@@ -6307,6 +6352,8 @@ _NOT_SPECIAL = {
     for name, text in _SPECIAL_TEXTS.items()}
 
 
+#: The arguments of an `OSError` are a tuple of two with the name of the file
+#: behind them (`error_of_file`): `args` does not show it and `filename` does.
 #: And what they call for exceptions, in a program that has none of its own.
 _NOT_THROWN = {
     name: re.sub(r":\n.*", ":\n    return %s\n" % (
