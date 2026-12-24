@@ -234,3 +234,10 @@ Remains (unchanged in kind, now better located):
 
 - `_emit_nvidia_asm` in `fire.py` now collects `compile_info[..., target=<NVIDIA>]` kernels separately and sorts them by source/mangled name before emission, while `@gpu` and `@export` functions keep source order. Measured: a three-kernel bundle (`zebra`, `yy`, `alpha`) emits entries in alpha/yy/zebra order (hashes `1a51…`, `7286…`, `1138…`); `test_gpu_offload_validation_nvidia_part4` passes (45 tests).
 - `test_gpu_offload_validation_nvidia_part2` still passes (6 tests): diagnostic refusals remain in mangled-name order.
+
+## Status (2026-12-24, follow-up 3): A100 offload is handled as an NVIDIA target
+
+- `runtime/host_shims/std_gpu_host_info.mojo` defines `A100 = GPUInfo("A100", "cuda", GPUTarget("nvidia", "sm_80"))`, and `mojo/middle/compile_info_target.py` maps it to `('nvidia', 'sm_80')`. A `compile_info[..., target=A100.target]` kernel is therefore validated and emitted through the same NVIDIA path as any other NVIDIA kernel.
+- Emission is PTX (`.visible .entry shared_kernel_<hash>`) and, for several kernels, in mangled-name order (verified above).
+- It runs on a CUDA device through the existing runtime (`mojo_cuda_*`), as demonstrated by `NvidiaRunOnCudaMachineTest`.
+- What is *not* implemented is a separate A100 offload-bundle serializer/metadata format beyond PTX text; that is outside this compiler's device pipeline.
