@@ -363,9 +363,33 @@ def g(k):
 print(g(0))
 g(1)
 ''',
+    "no_base": r'''class MyErr:
+    pass
+
+def main():
+    print("before")
+    raise MyErr()
+
+main()
+''',
+    "own_init_of_the_base": r'''class A(Exception):
+    def __init__(self, x):
+        print("init", x)
+        self.x = x
+
+class B(A):
+    pass
+
+def f(n):
+    raise B(n)
+
+print("before")
+f(4)
+''',
 }
 #: What one of the two refuses by name, which object words then answer.
-REFUSED = {("rng2", "arm64")}
+REFUSED = {("rng2", "arm64"), ("own_init_of_the_base", "arm64"),
+           ("own_init_of_the_base", "x86_64")}
 
 
 def floats() -> list:

@@ -101,11 +101,25 @@ def _base_of(name, structs):
 
 
 def _own_init(name, structs) -> bool:
-    while name in structs:
+    """Whether the class `name`, or one it is made from, has an `__init__`."""
+    seen, todo = set(), [name]
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in structs:
+            continue
+        seen.add(name)
         if any(m.name == "__init__" for m in structs[name].methods):
             return True
-        name = str(structs[name].bases[0])
+        todo += map(str, getattr(structs[name], "bases", ()))
     return False
+
+
+def _plain(name, structs) -> bool:
+    """Whether `name` is a class of the program that is made from nothing and
+    has nothing to run or to refuse when it is called."""
+    return name in structs and not getattr(structs[name], "bases", ()) \
+        and not structs[name].methods \
+        and not getattr(structs[name], "decorators", ())
 
 
 class Words:
@@ -206,7 +220,8 @@ class LastWords:
             return None
         base = _base_of(name, structs)
         if base is None:
-            return None
+            return "TypeError: exceptions must derive from BaseException" \
+                if not args and _plain(name, structs) else None
         known = [_constant(a) for a in args]
         if None not in known:
             args = [v[0] for v in known]
