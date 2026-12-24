@@ -1,4 +1,3 @@
-SPLIT: gate-linked-list-reversed-part1, gate-linked-list-reversed-part2, gate-linked-list-reversed-part3, gate-linked-list-reversed-part4
 # Gate: linked-list-reversed is red on master
 
 **Job:** `linked-list-reversed`. Filed by the full gate at `288caa85c6`.

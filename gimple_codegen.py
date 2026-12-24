@@ -4586,7 +4586,6 @@ class GimpleGen:
                                                'int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_isinstance_rtclass': ('int', ['int64_t', 'int64_t']),
         'mojo_isinstance_type': ('int', ['int64_t']),
-        'mojo_isinstance_word': ('int', ['int64_t', 'int64_t', 'int']),
         'mojo_is_classword':   ('int', ['int64_t']),
         'mojo_issubclass_rtclass': ('int', ['int64_t', 'int64_t']),
         'mojo_type_of':        ('int64_t', ['int64_t']),

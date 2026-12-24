@@ -9,7 +9,6 @@ the other where only the built-in will do (`P_held`, `formal/object_modules.py`)
 
 import ast
 import keyword
-import operator
 
 HELD, BASE = "_held_of_collections", "_base_of_collections"
 
@@ -159,122 +158,6 @@ class _SetView(_View):
         return self.held ^ _viewed(other)
     def __rxor__(self, other):
         return other ^ self.held
-class KeysView(_SetView):
-    def __init__(self, held):
-        self.of, self.held = held, dict.fromkeys(held).keys()
-    def __repr__(self):
-        return f"{self.__class__.__name__}({self.of!r})"
-class ItemsView(_SetView):
-    def __init__(self, held):
-        self.of, self.held = held, {k: held[k] for k in held}.items()
-    def __repr__(self):
-        return f"{self.__class__.__name__}({self.of!r})"
-class ValuesView(_View):
-    def __init__(self, held):
-        self.of, self.held = held, [held[k] for k in held]
-    def __repr__(self):
-        return f"{self.__class__.__name__}({self.of!r})"
-class ChainMap:
-    def __init__(self, *maps):
-        self.maps = list(maps) or [{}]
-    def __missing__(self, key):
-        raise KeyError(key)
-    def __getitem__(self, key):
-        for mapping in self.maps:
-            try:
-                return mapping[key]
-            except KeyError:
-                pass
-        return self.__missing__(key)
-    def get(self, key, default=None):
-        return self[key] if key in self else default
-    def __len__(self):
-        return len(self._all())
-    def __iter__(self):
-        return iter(self._all())
-    def _all(self):
-        out = {}
-        for mapping in reversed(self.maps):
-            for key in mapping:
-                out[key] = None
-        return out
-    def __contains__(self, key):
-        for mapping in self.maps:
-            if key in mapping:
-                return True
-        return False
-    def __bool__(self):
-        return any(self.maps)
-    def __repr__(self):
-        return f"{self.__class__.__name__}({', '.join(map(repr, self.maps))})"
-    @classmethod
-    def fromkeys(cls, iterable, value=None, /):
-        return cls(dict.fromkeys(iterable, value))
-    def copy(self):
-        return type(self)(self.maps[0].copy(), *self.maps[1:])
-    def new_child(self, m=None, **kwargs):
-        if m is None:
-            m = kwargs
-        elif kwargs:
-            m.update(kwargs)
-        return type(self)(m, *self.maps)
-    @property
-    def parents(self):
-        return type(self)(*self.maps[1:])
-    def __setitem__(self, key, value):
-        self.maps[0][key] = value
-    def _absent(self, key):
-        raise KeyError(f"Key not found in the first mapping: {key!r}")
-    def __delitem__(self, key):
-        if key not in self.maps[0]:
-            self._absent(key)
-        del self.maps[0][key]
-    def popitem(self):
-        if not self.maps[0]:
-            raise KeyError("No keys found in the first mapping.")
-        return self.maps[0].popitem()
-    def pop(self, key, *args):
-        if not args and key not in self.maps[0]:
-            self._absent(key)
-        return self.maps[0].pop(key, *args)
-    def clear(self):
-        self.maps[0].clear()
-    def update(self, other=(), /, **kwds):
-        for key, value in dict(other).items():
-            self[key] = value
-        for key, value in kwds.items():
-            self[key] = value
-    def setdefault(self, key, default=None):
-        if key not in self:
-            self[key] = default
-            return default
-        return self[key]
-    def keys(self):
-        return KeysView(self)
-    def items(self):
-        return ItemsView(self)
-    def values(self):
-        return ValuesView(self)
-    def __eq__(self, other):
-        if not isinstance(other, (dict, ChainMap)):
-            return NotImplemented
-        return dict(self) == dict(other)
-    def __ior__(self, other):
-        self.maps[0].update(other)
-        return self
-    def __or__(self, other):
-        if not isinstance(other, (dict, ChainMap)):
-            return NotImplemented
-        out = self.copy()
-        out.maps[0].update(other)
-        return out
-    def __ror__(self, other):
-        if not isinstance(other, dict):
-            return NotImplemented
-        out = dict(other)
-        for child in reversed(self.maps):
-            out.update(child)
-        return type(self)(out)
 class odict_keys(_SetView):
     pass
 class odict_values(_View):
@@ -647,16 +530,15 @@ class NAME:
 
 
 class Unknown(Exception):
-    """A named tuple whose fields only a run of the program says."""
+    """A named tuple whose fields the source does not say."""
 
 
 def _class(name, fields, defaults) -> list:
     """The class of a tuple with these fields; `{field: default expression}`."""
     if not all(f.isidentifier() and not keyword.iskeyword(f)
-               for f in fields) \
+               and not f.startswith("_") for f in fields) \
             or len(set(fields)) != len(fields) \
-            or set(fields) & {"self", "_make", "_replace", "_asdict",
-                              "_fields", "_field_defaults"} \
+            or set(fields) & {"count", "index", "self"} \
             or list(defaults) != fields[len(fields) - len(defaults):]:
         raise Unknown
     text = _TUPLE.replace("NAME", name, 1)
@@ -671,22 +553,15 @@ def _class(name, fields, defaults) -> list:
             ("SHOWN", ", ".join(f"{f}={{self.{HELD}[{i}]!r}}"
                                 for i, f in enumerate(fields)))):
         text = text.replace(old, new)
-    tree = ast.parse(text)
-    tree.body[0].body = [m for m in tree.body[0].body
-                         if getattr(m, "name", None) not in fields]
-    tree.body[0].body += ast.parse("".join(
-        f"@property\ndef {f}(self):\n    return self.{HELD}[{i}]\n"
+    return ast.parse(text + "".join(
+        f"    @property\n    def {f}(self):\n        return self.{HELD}[{i}]\n"
         for i, f in enumerate(fields))).body
-    return tree.body
 
 
 class _Names:
     """What the program calls `namedtuple` and `typing.NamedTuple`."""
 
     def __init__(self, tree):
-        self.constants = Constants(tree)
-        #: The statements that give the defaults of a named tuple a name.
-        self.before = []
         self.modules, self.names = {}, {}
         for s in ast.walk(tree):
             if isinstance(s, ast.Import):
@@ -713,181 +588,24 @@ class _Names:
         given = dict(zip(("typename", "field_names"), node.args))
         given.update(kwargs)
         defaults = given.pop("defaults", None)
-        rename = given.pop("rename", None)
         if len(node.args) > 2 or set(given) != {"typename", "field_names"}:
             raise Unknown
-        name, fields = (self.constants.of(given[k])
-                        for k in ("typename", "field_names"))
+        try:
+            name, fields = (ast.literal_eval(given[k])
+                            for k in ("typename", "field_names"))
+        except ValueError:
+            raise Unknown from None
         if isinstance(fields, str):
             fields = fields.replace(",", " ").split()
-        fields = [str(f) for f in fields]
-        if rename is not None and self.constants.of(rename):
-            fields = [f if f.isidentifier() and not keyword.iskeyword(f)
-                      and not f.startswith("_") and f not in fields[:i]
-                      else f"_{i}" for i, f in enumerate(fields)]
-        elif any(f.startswith("_") for f in fields):
-            raise Unknown
+        fields = list(fields)
         if defaults is None:
             return name, fields, {}
-        values = getattr(defaults, "elts", None)
         if not isinstance(defaults, (ast.List, ast.Tuple)) or any(
-                isinstance(v, ast.Starred) for v in values):
-            values = [ast.parse(repr(v), mode="eval").body
-                      for v in self.constants.of(defaults) or ()]
-        if len(values) > len(fields):
+                not isinstance(v, ast.Constant) for v in defaults.elts) \
+                or len(defaults.elts) > len(fields):
             raise Unknown
-        for i, v in enumerate(values):
-            if not isinstance(v, ast.Constant):
-                values[i] = ast.Name(f"_{name}_default_{i}_{len(self.before)}",
-                                     ast.Load())
-                self.before.append(ast.Assign(
-                    [ast.Name(values[i].id, ast.Store())], v, lineno=0))
         return name, fields, dict(zip(
-            fields[len(fields) - len(values):], values))
-
-
-class Constants:
-    """The values of expressions that are the same in every run: what is made of
-    constants and of variables of the module that are bound once, to such a
-    value, above it."""
-    _CALLS = {f.__name__: f for f in (
-        str, int, len, list, tuple, range, sorted, reversed, enumerate, zip,
-        chr, ord, min, max, sum, dict)}
-    _METHODS = {str: {"split", "join", "replace", "lower", "upper", "strip",
-                      "title", "format", "splitlines"},
-                dict: {"keys", "values", "items"}}
-    _OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub,
-                  ast.Mult: operator.mul, ast.Mod: operator.mod,
-                  ast.FloorDiv: operator.floordiv}
-
-    def __init__(self, tree):
-        self.tree, self.values, bound = tree, {}, []
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-                bound.append(n.id)
-            elif isinstance(n, (ast.FunctionDef, ast.ClassDef)):
-                bound.append(n.name)
-            elif isinstance(n, ast.arg):
-                bound.append(n.arg)
-            elif isinstance(n, ast.alias):
-                bound.append(n.asname or n.name)
-        self.bound = set(bound)
-        self.once = {s.targets[0].id: s for s in tree.body
-                     if isinstance(s, ast.Assign) and len(s.targets) == 1
-                     and isinstance(s.targets[0], ast.Name)
-                     and bound.count(s.targets[0].id) == 1}
-
-    def of(self, node, local=None):
-        """The value of `node`; `Unknown` if it is not known here."""
-        try:
-            return self._of(node, local or {})
-        except Unknown:
-            raise
-        except Exception:               # what the program itself would raise
-            raise Unknown from None
-
-    def _of(self, node, local):
-        def of(n):
-            return self._of(n, local)
-        if isinstance(node, ast.Constant):
-            return node.value
-        if isinstance(node, ast.Name):
-            if node.id in local:
-                return local[node.id]
-            s = self.once.get(node.id)
-            if s is None or (s.lineno, s.col_offset) >= (
-                    node.lineno, node.col_offset):
-                raise Unknown
-            value = self._of(s.value, {})
-            inside = value.values() if isinstance(value, dict) else value \
-                if isinstance(value, (list, tuple)) else ()
-            if any(isinstance(v, (list, dict)) for v in inside) or isinstance(
-                    value, (list, dict)) and not self._only_read(node.id):
-                raise Unknown
-            return value
-        if isinstance(node, (ast.List, ast.Tuple)):
-            out = []
-            for e in node.elts:
-                out += of(e.value) if isinstance(e, ast.Starred) else [of(e)]
-            return tuple(out) if isinstance(node, ast.Tuple) else out
-        if isinstance(node, ast.Dict) and None not in node.keys:
-            return {of(k): of(v) for k, v in zip(node.keys, node.values)}
-        if isinstance(node, ast.BinOp) and type(node.op) in self._OPERATORS:
-            return self._OPERATORS[type(node.op)](of(node.left),
-                                                  of(node.right))
-        if isinstance(node, ast.Subscript) \
-                and not isinstance(node.slice, ast.Slice):
-            return of(node.value)[of(node.slice)]
-        if isinstance(node, ast.JoinedStr):
-            return "".join(
-                p.value if isinstance(p, ast.Constant)
-                else format(of(p.value), of(p.format_spec) if p.format_spec
-                            else "") if p.conversion == -1 else self._no()
-                for p in node.values)
-        if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
-            return self._comprehension(node, local)
-        if isinstance(node, ast.Call) and not node.keywords and not any(
-                isinstance(a, ast.Starred) for a in node.args):
-            if isinstance(node.func, ast.Name) and node.func.id in self._CALLS \
-                    and node.func.id not in self.bound:
-                value = self._CALLS[node.func.id](*map(of, node.args))
-                return value if isinstance(value, (str, int, tuple, dict)) \
-                    else list(value)
-            if isinstance(node.func, ast.Attribute):
-                owner = of(node.func.value)
-                if node.func.attr in self._METHODS.get(type(owner), ()):
-                    value = getattr(owner, node.func.attr)(*map(of, node.args))
-                    return value if isinstance(value, str) else list(value)
-        raise Unknown
-
-    def _no(self):
-        raise Unknown
-
-    def _comprehension(self, node, local) -> list:
-        g = node.generators[0]
-        if len(node.generators) > 1 or g.is_async:
-            raise Unknown
-        names = [n.id for n in ast.walk(g.target) if isinstance(n, ast.Name)]
-        out = []
-        for value in self._of(g.iter, local):
-            if isinstance(g.target, ast.Name):
-                value = (value,)
-            elif not all(isinstance(e, ast.Name) for e in getattr(
-                    g.target, "elts", [None])) or len(names) != len(value):
-                raise Unknown
-            now = {**local, **dict(zip(names, value))}
-            if all(self._of(c, now) for c in g.ifs):
-                out.append(self._of(node.elt, now))
-        return out
-
-    def _only_read(self, name) -> bool:
-        """Whether nothing can change the list `name` is: it is gone through,
-        measured, compared and given to builtins that keep nothing."""
-        allowed = 0
-        for n in ast.walk(self.tree):
-            if isinstance(n, (ast.For, ast.comprehension)):
-                parts = [n.iter]
-            elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
-                parts = [n.value]
-            elif isinstance(n, ast.BinOp):
-                parts = [n.left, n.right]
-            elif isinstance(n, ast.Compare):
-                parts = [n.left, *n.comparators]
-            elif isinstance(n, ast.Call) and (
-                    getattr(n.func, "id", None) in {"print", *self._CALLS}
-                    or getattr(n.func, "id", getattr(n.func, "attr", None))
-                    in ("namedtuple", "join", "index", "count")):
-                parts = [*n.args, *(k.value for k in n.keywords)]
-                parts += [p.value for p in parts if isinstance(p, ast.Starred)]
-                if getattr(n.func, "attr", None) in ("index", "count"):
-                    parts.append(n.func.value)
-            else:
-                continue
-            allowed += sum(isinstance(p, ast.Name) and p.id == name
-                           for p in parts)
-        return allowed == sum(isinstance(n, ast.Name) and n.id == name
-                              and isinstance(n.ctx, ast.Load)
-                              for n in ast.walk(self.tree))
+            fields[len(fields) - len(defaults.elts):], defaults.elts))
 
 
 def expanded(source) -> str:
@@ -895,31 +613,22 @@ def expanded(source) -> str:
     none. `Unknown` for one that cannot be."""
     if "namedtuple" not in source and "NamedTuple" not in source:
         return source
-    from formal import object_modules                   # lazy — cycle
     tree = ast.parse(source)
     names, out = _Names(tree), []
-    said, comments = object_modules.identities(source), [
-        line + "\n" for line in source.splitlines() if line.startswith("#: ")]
     for s in tree.body:
         if isinstance(s, ast.Assign) and len(s.targets) == 1 \
                 and isinstance(s.targets[0], ast.Name):
             made = names.fields(s.value)
             if made is not None:
-                name = s.targets[0].id
-                module, own = said.get(name, ("__main__", name))
-                if own != made[0]:
-                    comments = [c for c in comments
-                                if not c.startswith(f"#: {name} is ")]
-                    comments.append(object_modules.line(name, made[0], module))
-                out += [*names.before, *_class(name, *made[1:])]
-                names.before = []
+                if made[0] != s.targets[0].id:
+                    raise Unknown
+                out += _class(*made)
                 continue
         if isinstance(s, ast.ClassDef) and len(s.bases) == 1:
             made = names.fields(s.bases[0])
             if made is not None:
                 base = f"_{s.name}_fields"
-                out += [*names.before, *_class(base, *made[1:])]
-                names.before = []
+                out += _class(base, *made[1:])
                 s.bases = [ast.Name(base, ast.Load())]
             elif names.is_made(s.bases[0], "typing", "NamedTuple"):
                 fields = [f for f in s.body if isinstance(f, ast.AnnAssign)]
@@ -944,4 +653,6 @@ def expanded(source) -> str:
     if any(names.is_made(n, *of) for n in ast.walk(tree) for of in (
             ("collections", "namedtuple"), ("typing", "NamedTuple"))):
         raise Unknown
-    return "".join(comments) + ast.unparse(tree) + "\n"
+    comments = "".join(line + "\n" for line in source.splitlines()
+                       if line.startswith("#: "))
+    return comments + ast.unparse(tree) + "\n"

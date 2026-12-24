@@ -16,9 +16,7 @@ import string
 import fire_compiler as F
 
 from formal import model as M
-from formal import (python_collections, python_json, python_library,
-                    python_numbers, python_re)
-from formal import python_files as PF
+from formal import python_collections, python_numbers
 from formal.python_source import Declined, parsed
 
 SOURCES = {
@@ -88,14 +86,14 @@ def isqrt(n):
     n = _index(n)
     if n < 0:
         raise ValueError("isqrt() argument must be nonnegative")
-    if n == 0:
-        return 0
-    root = 1 << (n.bit_length() + 1) // 2
-    while True:
-        lower = (root + n // root) // 2
-        if lower >= root:
-            return root
-        root = lower
+    low, high = 0, min(n, 3037000499)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if middle * middle <= n:
+            low = middle
+        else:
+            high = middle - 1
+    return low
 def comb(n, k):
     n, k = _index(n), _index(k)
     if n < 0:
@@ -428,11 +426,6 @@ def groupby(iterable, key=None):
 """,
     "collections": python_collections.SOURCE,
     "copy": "",
-    "heapq": python_library.HEAPQ,
-    "bisect": python_library.BISECT,
-    "time": python_library.TIME,
-    "json": python_json.SOURCE,
-    "re": python_re.SOURCE,
     "string": "".join(f"{name} = {getattr(string, name)!r}\n" for name in (
         "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits",
         "hexdigits", "octdigits", "punctuation", "printable", "whitespace"))
@@ -441,7 +434,6 @@ def capwords(s, sep=None):
     return (sep or " ").join([word.capitalize() for word in s.split(sep)])
 """,
 }
-SOURCES.update(PF.SOURCES)
 #: The functions of the C library `math` has as they are, by their name there.
 LIBM = ("sqrt", "exp", "sin", "cos", "tan", "asin", "acos", "atan", "sinh",
         "cosh", "tanh", "asinh", "acosh", "atanh", "log2", "log10", "log1p",
@@ -456,17 +448,9 @@ NATIVE = {
              "_double": ("real_double", 1), "_index": ("whole_number", 1),
              **python_numbers.NATIVE_MATH},
     "random": python_numbers.NATIVE_RANDOM,
-    "time": python_library.NATIVE_TIME,
-    "json": {"_stop": ("stopped", 1)},
-    "re": {"_stop": ("stopped", 1)},
     "functools": {"_named": ("named_as", 2)},
     "copy": {"copy": ("copied", 1), "deepcopy": ("deep_copied", 1)},
-    **PF.NATIVE,
 }
-#: What CPython has in another module than the one it is imported from.
-HOMES = {"json.JSONDecodeError": "json.decoder",
-         **{f"collections.{n}": "collections.abc"
-            for n in ("KeysView", "ValuesView", "ItemsView")}}
 #: What this module's functions do not have and CPython's do.
 _LACKING = {"functools": {"cache_info", "cache_clear", "cache_parameters",
                           "__wrapped__", "func", "keywords", "typed",
@@ -486,52 +470,18 @@ def _exists(module, name) -> bool:
     return name in _defined(module) or name in NATIVE.get(module, ())
 
 
-#: `os.path`, by the name of the module it is.
-_INSIDE = {("os", "path"): "posixpath"}
-
-
 def _aliases(tree) -> dict:
     """`{name in the program: (module, name in it or None)}`."""
     out = {}
     for s in tree.body:
         if isinstance(s, ast.Import):
-            for a in s.names:
-                module, _dot, part = a.name.partition(".")
-                if a.name in SOURCES:
-                    out[a.asname or a.name] = a.name, None
-                elif (module, part) in _INSIDE:
-                    out[a.asname or module] = (
-                        _INSIDE[module, part] if a.asname else module, None)
-        elif isinstance(s, ast.ImportFrom) and not s.level:
-            module = _INSIDE.get(tuple((s.module or "").split(".")), s.module)
-            if module in SOURCES:
-                out.update({a.asname or a.name: (
-                    _INSIDE[module, a.name], None)
-                    if (module, a.name) in _INSIDE else (module, a.name)
-                    for a in s.names})
-    if _reads(tree, PF.BUILTIN):
-        out.update({name: at for name, at in PF.BUILTIN.items()
-                    if name not in _bound(tree) and name not in out})
+            out.update({a.asname or a.name: (a.name, None) for a in s.names
+                        if a.name in SOURCES})
+        elif isinstance(s, ast.ImportFrom) and s.module in SOURCES \
+                and not s.level:
+            out.update({a.asname or a.name: (s.module, a.name)
+                        for a in s.names})
     return out
-
-
-def _reads(tree, names) -> bool:
-    return any(isinstance(n, ast.Name) and n.id in names
-               for n in ast.walk(tree))
-
-
-def _module_of(node, aliases):
-    """The module of `SOURCES` the expression `node` is in a program, or
-    None. `os.path` is one."""
-    if isinstance(node, (ast.Name, F.IdentExpr)):
-        module, name = aliases.get(getattr(node, "id", None) or getattr(
-            node, "name", None), (None, ""))
-        return module if name is None else None
-    if isinstance(node, ast.Attribute):
-        return _INSIDE.get((_module_of(node.value, aliases), node.attr))
-    if isinstance(node, F.MemberExpr):
-        return _INSIDE.get((_module_of(node.obj, aliases), node.member))
-    return None
 
 
 def _bound(tree, inside=True) -> list:
@@ -601,19 +551,17 @@ def _names(node):
     made from too."""
     for n in M.iter_nodes([node]):
         names = [n.name] if isinstance(n, F.IdentExpr) else map(
-            str, n.bases) if isinstance(n, F.StructDef) else (
-                [n.exc_type] if isinstance(n.exc_type, str)
-                else n.exc_type or ()) if isinstance(n, F.ExceptHandler) else ()
+            str, n.bases) if isinstance(n, F.StructDef) else ()
         yield from (x for x in names if "." in x)
 
 
 def _is_inlined(s) -> bool:
     if isinstance(s, F.FromImportStmt):
-        return s.module in SOURCES or tuple(s.module.split(".")) in _INSIDE
+        return s.module in SOURCES
     if not isinstance(s, F.ImportStmt):
         return False
     left = [m for m in ((s.module, s.alias), *(s.extra or ()))
-            if m[0] not in SOURCES and tuple(m[0].split(".")) not in _INSIDE]
+            if m[0] not in SOURCES]
     if left:
         (s.module, s.alias), *s.extra = left
     return not left
@@ -646,17 +594,10 @@ def _dotted(tree, aliases) -> set:
     """The `(module, name)` pairs the program reads."""
     out, parts, names = set(), set(), {}
     for n in ast.walk(tree):
-        module = _module_of(n.value, aliases) \
-            if isinstance(n, ast.Attribute) else None
-        if module is not None:
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) \
+                and aliases.get(n.value.id, (0, 0))[1] is None:
             parts.add(id(n.value))
-            if (module, n.attr) in _INSIDE:
-                parts.add(id(n))
-                if not any(getattr(m, "value", None) is n
-                           and isinstance(m, ast.Attribute)
-                           for m in ast.walk(tree)):
-                    raise Declined("a module as a value")
-                continue
+            module = aliases[n.value.id][0]
             if n.attr.startswith("_") or not _exists(module, n.attr):
                 raise Declined(f"{module}.{n.attr}")
             out.add((module, n.attr))
@@ -687,15 +628,6 @@ def _base_renamed(base, aliases) -> str:
     return name
 
 
-def _class_renamed(name, aliases) -> str:
-    """The class an `except` names, spelled `module.name` if it is one of
-    `aliases`."""
-    renamed = _base_renamed(name, aliases)
-    if "." in name and "." not in renamed:
-        raise Declined("a handler of an attribute that is no module's")
-    return renamed
-
-
 def _renamed(node, aliases):
     """`node` with the names of `aliases` spelled `module.name`."""
     if isinstance(node, (list, tuple)):
@@ -709,18 +641,13 @@ def _renamed(node, aliases):
         if name is not None:
             node.name = f"{module}.{name}"
         return node
-    if isinstance(node, F.ExceptHandler) and node.exc_type:
-        of = node.exc_type
-        node.exc_type = _class_renamed(of, aliases) if isinstance(of, str) \
-            else [_class_renamed(t, aliases) for t in of]
     if isinstance(node, F.StructDef) and node.bases:
         node.bases = [_base_renamed(str(b), aliases) for b in
                       (node.base_qualifiers or node.bases)]
-    module = _module_of(node.obj, aliases) \
-        if isinstance(node, F.MemberExpr) else None
-    if module is not None:
-        return F.IdentExpr(name=f"{module}.{node.member}", line=node.line,
-                           col=node.col)
+    if isinstance(node, F.MemberExpr) and isinstance(node.obj, F.IdentExpr) \
+            and aliases.get(node.obj.name, (0, 0))[1] is None:
+        return F.IdentExpr(name=f"{aliases[node.obj.name][0]}.{node.member}",
+                           line=node.line, col=node.col)
     for key in node.__dataclass_fields__:
         value = getattr(node, key)
         if key == "decorators" and value:

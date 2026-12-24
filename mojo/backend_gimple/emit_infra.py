@@ -3689,20 +3689,6 @@ def lower_dict_keys_view(gen, dv: str) -> str:
     return keys
 
 
-def lower_set_rows_view(gen, sv: str) -> str:
-    """The elements of set `sv` as a list, for a target that takes them apart
-    (`for a, b in s`). The iterator of a set hands out one word; the readers of a
-    list know how to unpack a row. Marked as `lower_dict_keys_view` marks its
-    list, and fresh in the same way: the caller frees it."""
-    sptr = sv
-    if sv in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, sv)):
-        sptr = gen._coerce_to_type('int64_t', 'MojoSet *', sv)
-    rows = gen._rt_call('MojoList *', 'mojo_set_to_list', [sptr])
-    _elem_put(gen, rows, 'int64_t')
-    gen._word_mark_slot_kinds(rows)
-    return rows
-
-
 def _dict_key_runtime_kinded(gen, name: str) -> bool:
     """True when the dict's key domain is only a RUNTIME fact (mixed stores, an
     untyped key word, a float, a tuple key). The list `keys()`/`items()` builds

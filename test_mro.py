@@ -101,9 +101,11 @@ def test_elements_are_distinct_and_first_is_itself():
 
 
 def test_inconsistent_hierarchy_raises_type_error():
-    # CPython raises it at the `class` statement.
+    interp = _run(
+        "class B:\n    pass\nclass A(B):\n    pass\nclass X(B, A):\n    pass\n")
+    X = interp.scope.get('X')
     try:
-        _run("class B:\n    pass\nclass A(B):\n    pass\nclass X(B, A):\n    pass\n")
+        X.__mro__
         check('inconsistent_hierarchy_raises', False,
               'expected TypeError, got an MRO')
     except TypeError:

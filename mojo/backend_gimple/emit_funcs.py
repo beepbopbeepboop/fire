@@ -43,7 +43,7 @@ import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import gimple_codegen
-from gimple_codegen import _merge_struct_inheritance, _selfhost_impl_py_files
+from gimple_codegen import _selfhost_impl_py_files
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_exprs as gex
@@ -6197,7 +6197,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # A subclass of a class of the same file: its definer copies the base's methods into
         # it (`helper_Sub_get`, `helper_Sub___init__`) and calls those. Without the same merge
         # here `Sub(1.5)` ran no `__init__` at all.
-        _merge_struct_inheritance(
+        gimple_codegen._merge_struct_inheritance(
             [_hs for _hs in (_imp_mod0 or []) if isinstance(_hs, gimple_ctypes.StructDef)])
     # Fixed-size-array fields (`var x: [ElemType; N]`, BUG-2026-008's own
     # shape) need the SAME "ElemCtype[N]" marker string the own-module

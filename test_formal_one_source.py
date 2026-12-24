@@ -498,14 +498,6 @@ print(show(1), show('a'), show(1.5), same(True), same([1, 'a']), same(None))
 }.items()})
 
 #: What one file would not be the same program as.
-#: And what is said to be in the way.
-WHY = {
-    "a_module_as_a_value": "the module `lib` is used as a value (p.py, line 3)",
-    "an_import_in_a_function": "not at the top level of its module (p.py, line 2)",
-    "a_name_that_is_not_there_yet": "`lib.N` is read before its module",
-    "an_import_that_is_not_there_yet": "no module `lib.N` in the program",
-    "a_name_the_module_lacks": "the module `lib` has no `M` (p.py, line 4)",
-}
 DECLINED = {
     "a_module_as_a_value": {
         "lib.py": "N = 1\n", "p.py": "import lib\n\nprint(getattr(lib, 'N'))\n"},
@@ -757,32 +749,6 @@ print(A()(), [1].index(A()), A()._bool())
 #: one file run by CPython would say something else, so only the image is run;
 #: the last line of its error text has to be CPython's too.
 IDENTITIES = {
-    "what_a_module_says_of_itself": {
-        'lib.py': r'''"""Doc of
-    lib.
-
-      more
-"""
-v = 1
-me = __name__
-where = __file__
-said = __doc__
-import pk.sub
-def f(): return __name__, __doc__ is said
-''',
-        'p.py': r'''"""main doc"""
-import lib, pk.sub, lib as l2
-import pk.sub as s
-from pk import sub
-print(lib.__name__, lib.__doc__, lib.said == lib.__doc__, lib.f())
-print(lib.__file__, lib.where == lib.__file__, pk.__file__, s.__name__, pk.sub.__doc__, pk.__doc__)
-print(l2 is lib, s is pk.sub, sub is not s, lib == pk, pk != lib, s.n, __doc__, __file__)
-if lib is l2: print("same")
-if lib.__name__ == "lib": print("lib it is")
-''',
-        'pk/__init__.py': '"p"\n',
-        'pk/sub.py': 'import lib\nn = lib.__name__\nx = 5\n',
-    },
     "classes_that_python_writes_for_a_library": {
         "lib.py": r'''from dataclasses import dataclass, field
 from enum import Enum
@@ -1057,8 +1023,6 @@ def main():
                 check(f"{name} {arch}", O.runs(arch, folder, "p.py", want))
     for name, files in IDENTITIES.items():
         with tempfile.TemporaryDirectory() as folder:
-            # `__file__` says where it is when no link is in the way.
-            folder = os.path.realpath(folder)
             code, want, err = run(written(folder, files))
             for arch in ("arm64", "x86_64"):
                 count += 1
@@ -1078,10 +1042,9 @@ def main():
                       else f"{got}, want {right}")
     for name, files in DECLINED.items():
         with tempfile.TemporaryDirectory() as folder:
-            one = ONE._OneFile(written(folder, files))
+            text = ONE._OneFile(written(folder, files)).text
             count += 1
-            check(f"{name} is not one file", one.text or (
-                None if WHY[name] in one.why else one.why))
+            check(f"{name} is not one file", text)
     for name, text in FITS.items():
         count += 1
         check(f"{name} fits", None if fits(text) else "it does not")

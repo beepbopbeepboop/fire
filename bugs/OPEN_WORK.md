@@ -49,9 +49,9 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_del_is_never_run.md` | `bug-mid-formal-del-is-never-run-2` | a struct's `__del__` is never run |
+| `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | `bug-mid-formal-a-structs-method-is-not-a` | a struct's method that nothing asks |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
-| `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
+| `bugs/mid/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
 
 ### `formal/imports` — 1 document, 0 claimed
 
@@ -59,17 +59,17 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
 
-### `formal/last_words` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
-
 ### `formal/lean` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/mid/FORMAL_bigbody_proof_peak_over_per_proof_ceiling.md` | **unclaimed** | FORMAL bridge lane: bigbody_proof's fresh peak exceeds the per-proof ceiling policy -- the table and the policy disagree |
+
+### `formal/mixed_kinds` — 1 document, 0 claimed
+
+| doc | claim | what it is (its own title) |
+|---|---|---|
+| `bugs/mid/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
 
 ### `formal/python_modules` — 1 document, 0 claimed
 

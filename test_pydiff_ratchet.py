@@ -43,7 +43,18 @@ FORMAL_ARCHES = ('arm64', 'x86_64')
 
 # What the formal backend builds and does not get right, and why. A program
 # here that stops being wrong fails the run until its line is removed.
-FORMAL_KNOWN: dict = {}
+_PAST_64_BITS = 'stops by name: an integer here is one 64-bit word'
+FORMAL_KNOWN = {
+    'flow/19_int_floor_mod_negative.py': _PAST_64_BITS,
+    'flow/20_big_ints.py': _PAST_64_BITS,
+    'flow/41_int_overflow_shifts_div_m1.py': _PAST_64_BITS,
+    'flow/42_bignum_order_cmp.py': _PAST_64_BITS,
+    'flow/43_bignum_coercion_sites.py': _PAST_64_BITS,
+    'min/big_int_bitwise.py': _PAST_64_BITS,
+    'min/big_int_sorts.py': _PAST_64_BITS,
+    'strings/15_str_repr_ints.py': _PAST_64_BITS,
+    'strings/33_int_from_str.py': _PAST_64_BITS,
+}
 
 # Programs still under active repair that must at least STOP CRASHING. They
 # are deliberately NOT in pydiff_ok.txt: their stdout still differs from

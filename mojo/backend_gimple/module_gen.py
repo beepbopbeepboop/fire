@@ -111,7 +111,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args, names_type_word
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape, ident_receiver_struct, expand_static_star_call_args
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -4378,36 +4378,6 @@ def _emit_reflection_dispatch(self, parts):
         # the shim free the user's result after copying it; see
         # `_repr_shim_tail`.
         _erep_owned = bool(self._repr_returns_fresh.get(f"{sn}___repr__", False))
-        # Item 2 (LinkedList reflection): a struct with NO `__repr__` but a
-        # `write_to` / `write_repr_to` (the Mojo `Writable` shape) can still
-        # render itself through the string-accumulating writer word: allocate a
-        # memory-backed FILE* (the erased word a `Some[Writer]` parameter
-        # collapses to in this backend), hand it to the method, and read the
-        # buffer back. Prefer `write_repr_to` when present (repr semantics).
-        _wrepr = self._struct_method_csym(sn, 'write_repr_to', '')
-        _wto = self._struct_method_csym(sn, 'write_to', '')
-        _wrepr_params = self.func_param_types.get(_wrepr, []) if hasattr(self, 'func_param_types') else []
-        _wto_params = self.func_param_types.get(_wto, []) if hasattr(self, 'func_param_types') else []
-        # Only use a method whose recorded arity matches the plain
-        # `write_to(self, mut writer)` shape (self + writer). Methods with
-        # an extra hidden parameter (e.g. Span.write_repr_to, which carries
-        # a format callback) cannot be called with just (obj, writer_word)
-        # and would fail to compile the whole module.
-        # Only `write_to` is called here. `write_repr_to` for some structs
-        # (e.g. Span) carries an extra hidden parameter (a format callback)
-        # whose arity is not captured in func_param_types, so calling it as
-        # (obj, writer_word) fails to compile the whole module. Using
-        # write_to (str semantics) is a safe, correct-enough partial step;
-        # repr-specific formatting is a later, separate locus.
-        _has_wto = _wto in (self.func_return_types or {})
-        _wrepr_params = self.func_param_types.get(_wrepr, []) if hasattr(self, 'func_param_types') else []
-        # Only prefer write_repr_to when its recorded arity is exactly the
-        # (self, writer) shape (2 params). Hidden-parameter variants (e.g.
-        # Span) record a different count and must not be called as
-        # (obj, writer_word).
-        _has_wrepr = (_wrepr in (self.func_return_types or {})
-                      and len(_wrepr_params) == 2)
-        _wmethod = _wrepr if _has_wrepr else (_wto if _has_wto else '')
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
         # default `<module.Name object at 0x...>`; the reflective field dump
         # it used to print is dataclass-shaped text (`Plain(v=5)`) that only
@@ -4418,31 +4388,7 @@ def _emit_reflection_dispatch(self, parts):
         # compiler's own `--dump`/`--dump-full` prints for its `@dataclass`
         # AST nodes, which is why the change is gated on the decorator rather
         # than applied to every undundered class. (Owner decision 2026-12-03.)
-        if _erep_ok:
-            repr_body = (f"  if (!obj) return strdup(\"None\");\n"
-                         + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
-        elif _struct_has_dataclass_decorator(self, sn):
-            pass  # repr_body already set to the field dump above
-        elif _wmethod and ('_1_T_' not in _as_str(sn)):
-            # Plain (non-generic) struct only: generic instantiations such as
-            # Span carry a hidden parameter on write_to/write_repr_to that
-            # func_param_types does not record, so calling them as
-            # (obj, writer_word) fails to compile the module. The plain
-            # local struct case (Item 2 step 1+2) is the target here.
-            repr_body = (
-                f"  if (!obj) return strdup(\"None\");\n"
-                f"  size_t _wsz = 0;\n"
-                f"  char *_wbuf = NULL;\n"
-                f"  FILE *_wf = open_memstream(&_wbuf, &_wsz);\n"
-                f"  if (!_wf) return strdup(\"\");\n"
-                f"  {_wmethod} (obj, (int64_t)(intptr_t)_wf);\n"
-                f"  fflush(_wf);\n"
-                f"  fclose(_wf);\n"
-                f"  if (!_wbuf) return strdup(\"\");\n"
-                f"  char *_wr = strdup(_wbuf);\n"
-                f"  free(_wbuf);\n"
-                f"  return _wr;\n")
-        else:
+        if not _erep_ok and not _struct_has_dataclass_decorator(self, sn):
             _modn = _as_str(self.module_name) if getattr(self, 'module_name', '') else '__main__'
             repr_body = (
                 f"  if (!obj) return strdup(\"None\");\n"
@@ -4450,6 +4396,9 @@ def _emit_reflection_dispatch(self, parts):
                 f"  snprintf(_b, sizeof _b, \"<{_modn}.{sn} object at 0x%llx>\",\n"
                 f"           (unsigned long long)(uintptr_t)obj);\n"
                 f"  return strdup(_b);\n")
+        if _erep_ok:
+            repr_body = (f"  if (!obj) return strdup(\"None\");\n"
+                         + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
         refl_parts.append(
             f"static char * _mojo_repr_{sn} ({sn} *obj) {{\n"
             + repr_body +
@@ -5439,11 +5388,6 @@ def _module_class_attr_global_ctype(gen, value):
     `_quick_type`'s estimate over the same overlay the rest of the module
     resolves names from; for a callee in `_module_class_attr_callee_typed`'s
     accepted set that estimate is the callee's own answer, not a guess."""
-    if names_type_word(gen, value):
-        return 'int64_t'
-    if (isinstance(value, TupleExpr) and len(value.elements) > 0
-            and all(names_type_word(gen, _e) for _e in value.elements)):
-        return 'MojoList *'
     _names = _used_idents_node(value)
     if not _names:
         return None
@@ -10220,8 +10164,7 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                             self, pn, fdef,
                             _as_str(funcs_shared._default_literal_param_ctype(
                                 inferred_params[pn], pn, pt,
-                                getattr(fdef, 'param_defaults', None) or {},
-                                getattr(fdef, 'body', None)))))
+                                getattr(fdef, 'param_defaults', None) or {}))))
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             # This is a C translation unit: a callable-valued parameter is the
@@ -21225,7 +21168,6 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'value': 'int64_t',
             'line': 'int64_t',
             'col': 'int64_t',
-            'cause': 'int64_t',
         }
         self.struct_field_types['TryStmt'] = {
             'body': 'MojoList *',
@@ -21581,7 +21523,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self.struct_boxed_fields['VarDecl'] = {'type_ann', 'value'}
         self.struct_boxed_fields['MultiAssignStmt'] = {'value'}
         self.struct_boxed_fields['AssertStmt'] = {'value', 'msg'}
-        self.struct_boxed_fields['RaiseStmt'] = {'value', 'cause'}
+        self.struct_boxed_fields['RaiseStmt'] = {'value'}
         self.struct_boxed_fields['ComptimeIfStmt'] = {'condition'}
         self.struct_boxed_fields['ComptimeForStmt'] = {'iterable'}
         self.struct_boxed_fields['ComptimeVarStmt'] = {'value'}
@@ -24899,7 +24841,7 @@ def _flatten_resolved_conditionals(self, _root_list: list) -> list:
     return _out
 
 
-def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, _device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], _emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list, _nvidia_ci_kernels: set, _device_exported: set) -> None:
+def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, _device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], _emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list) -> None:
     """The main per-statement emission loop of `gen_module_impl`.
 
     One pass of `gen_module_impl`, which calls this once. It binds nothing the
@@ -24951,11 +24893,9 @@ def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str],
                         _device_text = _device_emit.emit_kernel(stmt, kernel=True)
                     except (_gmi_emit_metal.MetalUnsupported,
                             _gmi_emit_nvidia.NvidiaUnsupported) as _me:
-                        if (_as_str(stmt.name) in _device_explicit
-                                or _as_str(stmt.name) in _nvidia_ci_kernels):
-            # EXPLICIT `@gpu` (or a `compile_info[target=<NVIDIA>]` name on
-            # an NVIDIA build, routed DEVICE above) that will not lower is
-            # a build error, not a silently-stubbed C function: the user
+                        if _as_str(stmt.name) in _device_explicit:
+            # EXPLICIT `@gpu` that will not lower is a build
+            # error, not a silently-stubbed C function: the user
             # asked for the GPU, the whole point of the path is
             # that the GPU runs the code they wrote, and quietly
             # running it on the CPU is a lie with exit 0.
@@ -24981,29 +24921,6 @@ def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str],
                     if _device_text is not None:
                         _device_parts.append(_device_text)
                         continue
-                # An `@export`ed function on an NVIDIA build ALSO becomes a
-                # device `.func` in the sidecar (round 12; the `--emit asm`
-                # shape), while still emitting as host C below. Additional,
-                # never instead: `@export` is ABI visibility, host callers
-                # and the C ABI need the C definition, and a `.func` in the
-                # PTX payload defines no C symbol a call could bind to. A
-                # kernel-shaped export never reaches here (the DEVICE branch
-                # above emitted its `.entry` and continued -- the kernel
-                # wins, as on `--emit asm`). Refusal FALLS BACK to host-only,
-                # recorded like an inferred kernel's: an `@export` in an
-                # imported module (stdlib's own `std.runtime` one) is a host
-                # ABI function nobody asked to lower for the device, and
-                # erroring here would make ordinary `--gpu-target nvidia`
-                # builds uncompilable for a function they merely imported.
-                # The set is empty unless the target is NVIDIA (see the
-                # classification pass), so other targets are unchanged.
-                if _as_str(stmt.name) in _device_exported:
-                    try:
-                        _device_parts.append(
-                            _gmi_emit_nvidia.emit_kernel(stmt, kernel=False))
-                    except _gmi_emit_nvidia.NvidiaUnsupported as _xe:
-                        _device_fallbacks.append(
-                            f'{_as_str(stmt.name)}: {_xe}')
                 _nested_pushed = []
                 _prefix = f"{stmt.name}::"
                 for _qn, _info in self._nested_async_api.items():
@@ -26048,33 +25965,6 @@ def _gmp_record_module_qualifier(self) -> None:
         self._qualifier_paths[gimple_exprtypes.module_qualifier(self.module_name)] = os.path.abspath(self._current_filename)
 
 
-def _gmp_record_local_defs(self, stmts: list) -> None:
-    """Record this module's plain functions: the first of each name, and all of them.
-
-    One pass of `gen_module_impl`, which calls this once."""
-    for _ldn_s in stmts:
-        if not isinstance(_ldn_s, FunctionDef):
-            continue
-        # A generic declaration is instantiated by the elaborator, not called
-        # through a fixed name-keyed signature; it is stripped from `stmts`
-        # further down and must not become the canonical `_local_def_nodes`
-        # entry (or an overload candidate) for a name that also has a plain
-        # sibling — `splat`'s generic declaration comes FIRST in mask.mojo.
-        if getattr(_ldn_s, 'comptime_params', None):
-            continue
-        _ldn_list = self._local_def_overloads.setdefault(_ldn_s.name, [])
-        _ldn_list.append(_ldn_s)
-        # FIRST declaration wins for every name-keyed reader (call-site
-        # suffix tier 1, the shared definition stores, forward declarations).
-        # The caller-side import snapshot records the first non-generic
-        # declaration, so a module that cannot type-dispatch names the
-        # overload this unit emits first; the two halves agree by
-        # construction. Per-node emitters pass the node's own signature
-        # explicitly instead of reading this.
-        if _ldn_s.name not in self._local_def_nodes:
-            self._local_def_nodes[_ldn_s.name] = _ldn_s
-
-
 def gen_module_impl(self, stmts: list):
     from mojo.middle.out_result import lower_pointer_out_results
     lower_pointer_out_results(stmts)
@@ -26182,45 +26072,6 @@ def gen_module_impl(self, stmts: list):
     if _synth_names:
         stmts = list(stmts) + list(_synth_names)
         _device_kinds = _gmi_device_select.classify_functions(stmts)
-
-    # NVIDIA build-path routing (GPU offload validation, round 12). The
-    # classifier above is deliberately target-agnostic (HOST/DEVICE), and a
-    # `compile_info[..., target=<NVIDIA descriptor>]` request names a VENDOR,
-    # so it cannot be folded into `classify_functions` without routing an
-    # A100 kernel to MSL on a Metal build (round 11 recorded that hazard for
-    # the `--emit asm` path). The consumer that knows the target is this
-    # build -- `self._gpu_target` -- so the same routing happens here, gated
-    # on `nvidia` only: a kernel named by such a `compile_info` becomes
-    # DEVICE (a PTX `.entry` in the sidecar, host calls through the launch
-    # wrapper machinery) exactly as `--emit asm` routes it. The refusals for
-    # these kernels already ran above (`validate_nvidia_compile_info`), on
-    # every target, so a refused kernel never reaches this routing.
-    # Deliberately NOT added to `_device_explicit` below: `@gpu` explicitness
-    # also makes the metadata pass demand a `len: Int` for the host launch
-    # wrapper, but a `compile_info` request is a request to COMPILE the
-    # kernel for the target (the bundle shape), not necessarily to launch it
-    # from this host program -- a no-`len` kernel emits its entry without a
-    # wrapper, and a direct host call to it is refused at the call site for
-    # want of recorded launch types. The DEVICE branch below does treat a
-    # `compile_info` name as explicit for EMITTER refusals (the user asked
-    # for this target by name; silently host-emitting instead would drop
-    # the kernel from the bundle with exit 0).
-    # `@export`ed functions are collected alongside: on an NVIDIA build each
-    # is ALSO emitted into the sidecar as a device `.func` (`kernel=False`,
-    # the `--emit asm` shape) in the body loop -- additional text, never a
-    # replacement for the host C definition, because an `@export` asks for
-    # ABI visibility, not for the device, and host callers (and the C ABI
-    # itself) still need the C symbol. On a Metal build neither set is
-    # computed and both stay empty, so Metal emission is byte-unchanged.
-    _nvidia_ci_kernels: set = set()
-    _device_exported: set = set()
-    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
-        _nvidia_ci_kernels = _gmi_device_select.nvidia_compile_info_kernels(stmts)
-        for _ci_stmt in stmts:
-            if (isinstance(_ci_stmt, FunctionDef)
-                    and _as_str(_ci_stmt.name) in _nvidia_ci_kernels):
-                _device_kinds[_as_str(_ci_stmt.name)] = _gmi_device_select.DEVICE
-        _device_exported = _gmi_device_select.exported_functions(stmts)
 
     _device_parts: list[str] = []
     # A shared SET, not a bool, because this has to be shared by REFERENCE
@@ -26849,7 +26700,27 @@ def gen_module_impl(self, stmts: list):
 
     self._local_def_nodes = {}
     self._local_def_overloads: dict = {}
-    _gmp_record_local_defs(self, stmts)
+    for _ldn_s in stmts:
+        if not isinstance(_ldn_s, FunctionDef):
+            continue
+        # A generic declaration is instantiated by the elaborator, not called
+        # through a fixed name-keyed signature; it is stripped from `stmts`
+        # further down and must not become the canonical `_local_def_nodes`
+        # entry (or an overload candidate) for a name that also has a plain
+        # sibling — `splat`'s generic declaration comes FIRST in mask.mojo.
+        if getattr(_ldn_s, 'comptime_params', None):
+            continue
+        _ldn_list = self._local_def_overloads.setdefault(_ldn_s.name, [])
+        _ldn_list.append(_ldn_s)
+        # FIRST declaration wins for every name-keyed reader (call-site
+        # suffix tier 1, the shared definition stores, forward declarations).
+        # The caller-side import snapshot records the first non-generic
+        # declaration, so a module that cannot type-dispatch names the
+        # overload this unit emits first; the two halves agree by
+        # construction. Per-node emitters pass the node's own signature
+        # explicitly instead of reading this.
+        if _ldn_s.name not in self._local_def_nodes:
+            self._local_def_nodes[_ldn_s.name] = _ldn_s
 
     _gmp_record_threaded_comptime_params(self, stmts, _gsrc)
 
@@ -32672,7 +32543,7 @@ def gen_module_impl(self, stmts: list):
         _def_sym_used.add(_ds_sym)
         self._def_sym_by_id[id(_ds_pre)] = _ds_sym
 
-    _gmp_emit_main_statement_loop(self, stmts, _device_explicit, _device_fallbacks, _device_kinds, _device_parts, _emitted_closures, _emitted_env_allocs, func_parts, toplevel_stmts, _nvidia_ci_kernels, _device_exported)
+    _gmp_emit_main_statement_loop(self, stmts, _device_explicit, _device_fallbacks, _device_kinds, _device_parts, _emitted_closures, _emitted_env_allocs, func_parts, toplevel_stmts)
 
     # `_as_funcdef_node`, not a bare `s`: `stmts` is a heterogeneous
     # statement list, so its self-hosted element type is opaque int64_t
@@ -32769,7 +32640,7 @@ def gen_module_impl(self, stmts: list):
            if getattr(self, '_gpu_target', 'metal') == 'metal'
            else (['#include <fire_cuda.h>',
                   _gmi_device_glue_nvidia.nvidia_emit_launch_prototypes(_device_kernels_meta)]
-                 if _device_kernels_meta or _device_parts
+                 if _device_kernels_meta
                  else [_gmi_device_glue_nvidia.nvidia_emit_introspection_prototypes()])),
         '#include <fire_sqlite3.h>',
         '#include <fire_zlib.h>',

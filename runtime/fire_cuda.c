@@ -216,7 +216,7 @@ static int mojo_cuda_dispatch_impl(const char *kernel_name,
                 _set_error("buffer %lld allocation failed", (long long)bi);
                 free(devbufs); free(kernel_params); return 0;
             }
-            kernel_params[bi] = &devbufs[bi];
+            kernel_params[bi] = &db;
             if (devbufs) devbufs[bi] = db;
         } else {
             /* Scalar parameter */

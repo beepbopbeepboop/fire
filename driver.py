@@ -115,7 +115,7 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
         # until those are made iterative.
         link += ['-Wl,-stack_size,0x20000000']
     else:
-        link += ['-ldl', '-Wl,--allow-shlib-undefined', '-Wl,-z,stacksize=536870912']
+        link += ['-ldl', '-Wl,-z,stacksize=536870912']
 
     r = subprocess.run(link, capture_output=True, text=True)
     if r.returncode != 0:

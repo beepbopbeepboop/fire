@@ -1,5 +1,3 @@
-SPLIT: gate-runtimedylib-part1
-
 # Gate: runtimedylib is red on master
 
 **Job:** `runtimedylib`. Filed by the full gate at `288caa85c6`.

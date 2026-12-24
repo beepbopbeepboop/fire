@@ -21,7 +21,7 @@ POST_INIT = "__post_init__"
 _DATACLASS_KEYWORDS = {"order"}
 #: Modules whose names only say something to a reader or a type checker, as
 #: long as they are not used as values.
-_SAID_ONLY = ("typing", "__future__", "collections.abc")
+_SAID_ONLY = ("typing", "__future__")
 
 
 class Declined(Exception):
@@ -30,13 +30,6 @@ class Declined(Exception):
 
 def parsed(source) -> list:
     return F.Parser(F.py_tokenize(source)).parse_module()
-
-
-def written_out(tree, source) -> str:
-    """The text of `tree`, which was made of `source`, with the comments of it
-    that say which module a name is from (`formal/object_modules.py`)."""
-    return "".join(line + "\n" for line in source.splitlines()
-                   if line.startswith("#: ")) + ast.unparse(tree) + "\n"
 
 
 def kept_whole(tree) -> bool:
@@ -57,8 +50,7 @@ def kept_whole(tree) -> bool:
             return False
         # A handler's class is left out if it is no name.
         if isinstance(node, ast.ExceptHandler) and not all(
-                isinstance(t, ast.Name) or isinstance(t, ast.Attribute)
-                and isinstance(t.value, ast.Name) for t in (
+                isinstance(t, ast.Name) for t in (
                     node.type.elts if isinstance(node.type, ast.Tuple)
                     else [node.type] if node.type else [])):
             return False
@@ -74,7 +66,7 @@ def completed(source) -> tuple:
     tree, stmts = ast.parse(source), parsed(source)
     _with_causes(stmts, tree, source)
     stmts = _with_dataclasses(stmts, tree, source)
-    stmts = _with_enums(stmts, tree, source, object_modules.identities(source))
+    stmts = _with_enums(stmts, tree, object_modules.identities(source))
     _without_annotations(stmts)
     return python_modules.inlined(stmts, tree)
 
@@ -306,96 +298,36 @@ def _methods(fields, order, hooked) -> str:
 
 #: The builtins that go through an enumeration as through a tuple of it.
 _GO_THROUGH = ("list", "tuple", "len", "sorted", "enumerate", "zip", "map",
-               "filter", "reversed", "iter", "any", "all", "max", "min", "sum",
-               "set")
+               "filter", "reversed", "iter", "any", "all")
 #: What of a class would say that an enumeration has a class of its own.
 _NOT_OF_ENUMS = {"__init__", "__new__", "__format__", "__call__", "__eq__",
                  "__hash__", "__bool__", "__getattribute__", "name", "value"}
-#: The class the ones that are integers are made from. An operator that is not
-#: one of numbers is `*`, which repeats.
-_INTEGERS = "_IntegerEnumeration"
-_OF_NUMBERS = (("add", "+"), ("sub", "-"), ("truediv", "/"),
-               ("floordiv", "//"), ("mod", "%"), ("pow", "**"),
-               ("lshift", "<<"), ("rshift", ">>"), ("and", "&"), ("or", "|"),
-               ("xor", "^"))
-_INTEGER_CLASS = f"""class {_INTEGERS}:
-    def __index__(self):
-        return self.value
-    def __int__(self):
-        return self.value
-    def __float__(self):
-        return float(self.value)
-    def __bool__(self):
-        return self.value != 0
-    def __hash__(self):
-        return hash(self.value)
-    def __str__(self):
-        return str(self.value)
-    def __format__(self, spec):
-        return format(self.value, spec)
-    def __neg__(self):
-        return -self.value
-    def __pos__(self):
-        return self.value
-    def __invert__(self):
-        return ~self.value
-    def __abs__(self):
-        return abs(self.value)
-    def __mul__(self, other):
-        return self.value * other
-    def __rmul__(self, other):
-        return other * self.value
-    def __eq__(self, other):
-        if isinstance(other, {_INTEGERS}):
-            return self.value == other.value
-        return self.value == other
-""" + "".join(f"""    def __{name}__(self, other):
-        if isinstance(other, {_INTEGERS}):
-            other = other.value
-        if not isinstance(other, (int, float)):
-            return NotImplemented
-        return self.value {op} other
-""" for name, op in (*_OF_NUMBERS, ("lt", "<"), ("le", "<="), ("gt", ">"),
-                     ("ge", ">="))) + "".join(
-    f"""    def __r{name}__(self, other):
-        if not isinstance(other, (int, float)):
-            return NotImplemented
-        return other {op} self.value
-""" for name, op in _OF_NUMBERS)
 
 
-def _with_enums(stmts, tree, source, identities) -> list:
+def _with_enums(stmts, tree, identities) -> list:
     """`stmts` with a class whose attributes are its own instances for each
     `Enum`, and a tuple of them where the class is gone through."""
-    called = _names_of_enum(tree)
-    if not called:
+    imports = [s for s in stmts if isinstance(s, F.FromImportStmt)
+               and s.module == "enum"]
+    if not imports:
         return stmts
-    if _INTEGERS in source:
-        raise Declined("a name of this module's")
+    if any(alias or name not in ("Enum", "auto")
+           for s in imports for name, alias in s.names) \
+            or any(s.wildcard or s.lazy for s in imports):
+        raise Declined("this import of enum")
     nodes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-    members, out, integers = {}, [], False
+    members, out = {}, []
     for s in stmts:
-        if not _imports_more_than(s, "enum"):
+        if s in imports:
             continue
         out.append(s)
-        # Not in `nodes`: one `_with_dataclasses` has made.
-        base = _enum_base(nodes[s.name], called) \
-            if isinstance(s, F.StructDef) and s.name in nodes else None
-        if base is None:
+        if not isinstance(s, F.StructDef) or "Enum" not in map(str, s.bases):
             continue
-        held = members[s.name] = _members(nodes[s.name], called)
-        if base == "IntEnum":
-            if any(type(v) is not int for v in held.values()):
-                raise Declined("an IntEnum of something else")
-            if not integers:
-                out[-1:-1] = parsed(_INTEGER_CLASS)
-            integers = True
-        s.fields, s.decorators = [], []
-        s.bases = [_INTEGERS] if base == "IntEnum" else []
-        s.base_qualifiers = []             # it has another base than written
-        cls, *more = parsed(_enum_class(
-            s.name, held, base == "IntEnum",
-            identities.get(s.name, (None, s.name))[1]))
+        held = members[s.name] = _members(nodes[s.name])
+        s.bases, s.fields = [], []
+        text = _enum_class(s.name, held,
+                           identities.get(s.name, (None, s.name))[1])
+        cls, *more = parsed(text)
         own = {m.name for m in s.methods}
         s.methods.extend(m for m in cls.methods if m.name not in own)
         more[-4].target = F.IdentExpr(name=f"enum.{s.name}")
@@ -405,60 +337,15 @@ def _with_enums(stmts, tree, source, identities) -> list:
             if isinstance(n, F.IdentExpr) and n.name == "_members":
                 n.name = f"enum.{s.name}"
         out += more
-    whole = {id(c) for n in tree.body if isinstance(n, ast.ClassDef)
-             and n.name in members for b in (*n.bases, *n.decorator_list,
-                                             *n.body) for c in ast.walk(b)}
-    if any(isinstance(n, ast.Name) and id(n) not in whole
-           and n.id in {c.split(".")[0] for c in called}
-           for n in ast.walk(tree)):
-        raise Declined("a use of the module `enum`")
-    _uses_of_enums(tree, members, integers)
+    _uses_of_enums(tree, members)
     return _through_enums(out, members)
 
 
-def _names_of_enum(tree) -> dict:
-    """`{how the program says it: name in the module enum}`."""
-    out = {}
-    for s in tree.body:
-        if isinstance(s, ast.ImportFrom) and s.module == "enum":
-            out.update({a.asname or a.name: a.name for a in s.names})
-        elif isinstance(s, ast.Import):
-            out.update({f"{a.asname or a.name}.{name}": name for a in s.names
-                        if a.name == "enum" for name in (
-                            "Enum", "IntEnum", "auto", "unique")})
-    if not set(out.values()) <= {"Enum", "IntEnum", "auto", "unique"}:
-        raise Declined("this import of enum")
-    return out
-
-
-def _imports_more_than(s, module) -> bool:
-    """Whether `s` is left when `module` is not imported; takes it out."""
-    if isinstance(s, F.FromImportStmt):
-        return s.module != module
-    if isinstance(s, F.ImportStmt):
-        left = [m for m in ((s.module, s.alias), *(s.extra or ()))
-                if m[0] != module]
-        if left:
-            (s.module, s.alias), *s.extra = left
-        return bool(left)
-    return True
-
-
-def _enum_base(node, called):
-    bases = [called.get(ast.unparse(b)) for b in node.bases]
-    if not any(bases):
-        return None
-    if len(bases) != 1 or bases[0] not in ("Enum", "IntEnum") \
-            or node.keywords or any(called.get(ast.unparse(d)) != "unique"
-                                    for d in node.decorator_list):
+def _members(node) -> dict:
+    """`{name: value as text}` of the enumeration `node`."""
+    out, values = {}, []
+    if len(node.bases) != 1 or node.keywords or node.decorator_list:
         raise Declined("an enumeration of this shape")
-    return bases[0]
-
-
-def _members(node, called) -> dict:
-    """`{name: value}` of the enumeration `node`. A name for a value that has
-    one already has that member's `_Alias`."""
-    out = {}
     for s in node.body:
         if isinstance(s, ast.FunctionDef):
             if s.name in _NOT_OF_ENUMS or any(
@@ -470,9 +357,7 @@ def _members(node, called) -> dict:
                     or s.targets[0].id.startswith("_") \
                     or s.targets[0].id in (*out, *_NOT_OF_ENUMS):
                 raise Declined("this member of an enumeration")
-            values = [v for v in out.values() if not isinstance(v, _Alias)]
-            if isinstance(s.value, ast.Call) and not s.value.args \
-                    and called.get(ast.unparse(s.value.func)) == "auto":
+            if ast.unparse(s.value) == "auto()":
                 if any(type(v) is not int for v in values):
                     raise Declined("auto() after a member that is no integer")
                 value = max(values, default=0) + 1
@@ -480,10 +365,10 @@ def _members(node, called) -> dict:
                 value = ast.literal_eval(s.value)
             else:
                 raise Declined("the value of a member of an enumeration")
-            same = [k for k, v in out.items() if v == value]
-            if same and node.decorator_list:
-                raise Declined("an enumeration that is not unique")
-            out[s.targets[0].id] = _Alias(same[0]) if same else value
+            if value in values:
+                raise Declined("two names of one member")
+            values.append(value)
+            out[s.targets[0].id] = repr(value)
         elif not isinstance(s, (ast.Expr, ast.Pass)):
             raise Declined("an enumeration of this shape")
     if not out or {s.name for s in node.body
@@ -492,33 +377,22 @@ def _members(node, called) -> dict:
     return out
 
 
-class _Alias:
-    def __init__(self, name):
-        self.name = name
-
-
-def _enum_class(name, members, integers, shown) -> str:
+def _enum_class(name, members, shown) -> str:
     """`shown` is what Python calls the class `name`."""
-    made = "".join(
-        f"{name}.{m} = {name}.{v.name}\n" if isinstance(v, _Alias)
-        else f"{name}.{m} = {name}({m!r}, {v!r})\n"
-        for m, v in members.items())
-    held = "".join(f"{name}.{m}, " for m, v in members.items()
-                   if not isinstance(v, _Alias))
-    others = "".join(f"    if name == {m!r}:\n        return {name}.{m}\n"
-                     for m, v in members.items() if isinstance(v, _Alias))
-    text = "" if integers else f"""    def __str__(self):
-        return "{shown}." + self.name
-    def __format__(self, spec):
-        return format(str(self), spec)
-"""
+    made = "".join(f"{name}.{m} = {name}({m!r}, {value})\n"
+                   for m, value in members.items())
+    held = "".join(f"{name}.{m}, " for m in members)
     return f"""class {name}:
     def __init__(self, name, value):
         self.name = name
         self.value = value
     def __repr__(self):
         return f"<{shown}.{{self.name}}: {{self.value!r}}>"
-{text}{made}_members = ({held})
+    def __str__(self):
+        return "{shown}." + self.name
+    def __format__(self, spec):
+        return format(str(self), spec)
+{made}_members = ({held})
 def by_value(value):
     for m in _members:
         if m.value == value:
@@ -533,11 +407,11 @@ def by_name(name):
     for m in _members:
         if m.name == name:
             return m
-{others}    raise KeyError(name)
+    raise KeyError(name)
 """
 
 
-def _uses_of_enums(tree, members, integers):
+def _uses_of_enums(tree, members):
     """Decline a program that asks more of the class than `_through_enums`
     answers, or asks what class a member's class is."""
     about = {id(n.value): n for n in ast.walk(tree)
@@ -554,91 +428,14 @@ def _uses_of_enums(tree, members, integers):
         if isinstance(n, ast.ClassDef) and any(
                 getattr(b, "id", "") in members for b in n.bases):
             raise Declined("a class of an enumeration")
-        if integers and isinstance(n, ast.Call) and getattr(
-                n.func, "id", "") in ("isinstance", "issubclass") and any(
-                isinstance(m, ast.Name) and m.id in ("int", "object")
-                for m in ast.walk(n)):
-            raise Declined("whether a member is an integer")
-    for n in _of_the_module(tree, set(members)):
+        if not isinstance(n, ast.Name) or n.id not in members:
+            continue
         use = about.get(id(n))
         if use is None and id(n) in shown \
                 or not isinstance(n.ctx, ast.Load) \
                 or use is not None and (use.attr not in members[n.id]
                                         or not isinstance(use.ctx, ast.Load)):
             raise Declined("this use of an enumeration")
-
-
-def _of_the_module(node, names):
-    """The `Name` nodes under `node` that are the module's `names`, and not a
-    function's own."""
-    if isinstance(node, ast.Name) and node.id in names:
-        yield node
-    if isinstance(node, (ast.FunctionDef, ast.Lambda)):
-        a = node.args
-        for x in (*getattr(node, "decorator_list", ()), *a.defaults,
-                  *(d for d in a.kw_defaults if d is not None)):
-            yield from _of_the_module(x, names)
-        names = names - _own_names(node)
-        for x in node.body if isinstance(node.body, list) else [node.body]:
-            yield from _of_the_module(x, names)
-        return
-    if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp,
-                         ast.GeneratorExp)) and names & {
-            t.id for g in node.generators for t in ast.walk(g.target)
-            if isinstance(t, ast.Name)}:
-        raise Declined("a comprehension that hides an enumeration")
-    for x in ast.iter_child_nodes(node):
-        yield from _of_the_module(x, names)
-
-
-def _own_names(fn) -> set:
-    """What the function `fn` binds for itself."""
-    a = fn.args
-    out = {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs,
-                           *filter(None, (a.vararg, a.kwarg)))}
-    shared = set()
-    todo = list(fn.body) if isinstance(fn.body, list) else [fn.body]
-    while todo:
-        n = todo.pop()
-        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-            out.add(n.id)
-        elif isinstance(n, (ast.Global, ast.Nonlocal)):
-            shared.update(n.names)
-        elif isinstance(n, ast.ExceptHandler) and n.name:
-            out.add(n.name)
-        elif isinstance(n, (ast.FunctionDef, ast.ClassDef)):
-            out.add(n.name)
-            continue
-        elif isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp,
-                            ast.DictComp, ast.GeneratorExp)):
-            continue
-        todo += ast.iter_child_nodes(n)
-    return out - shared
-
-
-def _bound_in(fn) -> set:
-    """What the function node `fn` binds for itself, as `_own_names`."""
-    from formal.python_objects import _Lift          # lazy — cycle
-    out, shared = set(_Lift._binds(fn)) - {getattr(fn, "name", None)}, set()
-    if isinstance(fn, F.LambdaExpr):
-        out.update(p[0].lstrip("*") for p in fn.params or [])
-    todo = list(fn.body) if isinstance(fn.body, list) else [fn.body]
-    while todo:
-        n = todo.pop()
-        if isinstance(n, (list, tuple)):
-            todo += n
-        elif hasattr(n, "__dataclass_fields__"):
-            if isinstance(n, (F.GlobalStmt, F.NonlocalStmt)):
-                shared.update(n.names)
-            elif isinstance(n, (F.FunctionDef, F.StructDef)):
-                out.add(n.name)
-                continue
-            elif isinstance(n, (F.LambdaExpr, F.Comprehension)):
-                continue
-            else:
-                out.update(_Lift._binds(n))
-            todo += [getattr(n, key) for key in n.__dataclass_fields__]
-    return out - shared
 
 
 def _through_enums(node, members):
@@ -658,14 +455,6 @@ def _through_enums(node, members):
         return node
     if held(node):
         raise Declined("an enumeration as a value")
-    if isinstance(node, (F.FunctionDef, F.LambdaExpr)):
-        own = _bound_in(node)
-        for key in ("param_defaults", "decorators", "params"):
-            if hasattr(node, key):
-                setattr(node, key, _through_enums(getattr(node, key), members))
-        node.body = _through_enums(node.body, {
-            k: v for k, v in members.items() if k not in own})
-        return node
     if isinstance(node, F.MemberExpr) and held(node.obj):
         return node
     if isinstance(node, F.SubscriptExpr) and held(node.obj):

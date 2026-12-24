@@ -89,7 +89,6 @@ from mojo.middle.stmts_shared import (
     _note_dict_read_src, _note_dict_rebind, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
 )
 from mojo.middle.types import _is_empty_container_literal
-from mojo.middle.infra_infer import _rebound_to_other_container
 from mojo.middle.calls_shared import _is_pointer_ctype
 from mojo.middle.calls_shared import FRAME_SETTABLE_IDS
 from mojo.middle.calls_shared import _py_box_expr
@@ -5153,16 +5152,6 @@ def _lower_return_brace_struct(gen, value):
     return gen._lower_struct_constructor(base, args, kwargs)
 
 
-def _word_param_holds_container(gen, value) -> bool:
-    """Is `value` a parameter without annotation that the body binds to a
-    container? Its slot is the bare word, whatever the caller handed in."""
-    if not isinstance(value, gimple_ctypes.IdentExpr):
-        return False
-    name: str = _as_str(value.name)
-    return (name in gen._cur_untyped_params
-            and _rebound_to_other_container(gen._cur_func_body or [], name, ''))
-
-
 def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -5466,11 +5455,6 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
             # is enough to lose it. A box the callee installs but does not
             # report is worse than no box: it reads as a wrong answer at the
             # call site instead of refusing at the store.
-            gen._multi_kind_return_funcs[_fk] = True
-        # A word parameter that the body binds to a container holds what the
-        # caller handed in on one path and the container on the other.
-        if (_fk and gimple_ctypes.TypeLattice.is_word(gen.func_ret_type)
-                and _word_param_holds_container(gen, node.value)):
             gen._multi_kind_return_funcs[_fk] = True
         # Same for a multi-value return's PER-SLOT types: `return cfg, Model(cfg)`
         # is a heterogeneous tuple (two different struct pointers) whose

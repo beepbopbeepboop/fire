@@ -73,7 +73,7 @@ from mojo.middle.types import _BOXED_CONTAINER_CTYPES
 # The one answer to "the function `f` as a bare C value". Re-exported through
 # emit_calls the way its other callers reach it, rather than imported here, so
 # there is exactly one spelling of it in the tree.
-from mojo.middle.calls_shared import _callable_value_symbol, names_type_word
+from mojo.middle.calls_shared import _callable_value_symbol
 # "Does the module `<alias>` holds define `<member>` as a class?" — the
 # class-as-value stub in `_lower_MemberExpr` asks the module, not the TU-wide
 # `struct_field_types`.
@@ -2165,18 +2165,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
             and name not in gen.var_types
             and not bare_global_read_plan(gen, name)[0]):
         return _lie_builtin_value_map_fastpath(gen, name)
-    # A builtin type with no constructor to take the address of: the runtime's
-    # handle, which `type(x)` answers for it (`object` is a class of the
-    # run-time class table, as in `issubclass`).
-    if (name in ('bytes', 'bytearray', 'frozenset', 'object')
-            and name not in gen.var_types
-            and not bare_global_read_plan(gen, name)[0]):
-        if name == 'object':
-            t = gen._new_temp('int64_t')
-            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(name)}LL', '  /* class object as value */')
-            return 'int64_t', t
-        _bl = gen._new_val('char *', gen._intern_string(_as_str(name)))
-        return 'int64_t', _as_str(gen._rt_call('int64_t', 'mojo_builtin_type_handle', [f"{_bl}"]))
     # C function name used as a value (e.g. tokenize, MojoParser passed to
     # Scope_define). Can't use a function name as rvalue in GIMPLE -- use the
     # pre-declared static void* this codegen uses for every such site.
@@ -5819,23 +5807,6 @@ def _homogeneous_literal_inner_elem(gen, elements) -> str:
     return _ct
 
 
-def _is_type_union(gen, node) -> bool:
-    """Whether `node` is `A | B` of names of types, one of which may be None."""
-    if isinstance(node, gimple_ctypes.BinaryOp) and _as_str(node.op) == '|':
-        if _is_none_name(node.left):
-            return _is_type_union(gen, node.right)
-        if not _is_type_union(gen, node.left):
-            return False
-        return _is_none_name(node.right) or _is_type_union(gen, node.right)
-    return names_type_word(gen, node)
-
-
-def _is_none_name(node) -> bool:
-    return isinstance(node, gimple_ctypes.NoneLiteral) or (
-        isinstance(node, gimple_ctypes.IdentExpr)
-        and gimple_ctypes.TypeLattice.is_none_type(_as_str(node.name)))
-
-
 def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     if node.op == ':=':
         vtype, vv = gen.lower_expr(node.right)
@@ -5916,14 +5887,6 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 # token"). `eq` is a `_Bool` temp by construction.
                 return '_Bool', gen._bool_not('_Bool', eq)
             return '_Bool', eq
-
-    # `Word = int | str`: a union of types as a value is the tuple of them, which
-    # `isinstance` takes for the same question (`mojo_isinstance_word`).
-    if node.op == '|' and _is_type_union(gen, node):
-        _alts: list = []
-        ggc._isinstance_alternatives(node, _alts)
-        _ut, _uv = gen.lower_expr(gimple_ctypes.TupleExpr(elements=_alts))
-        return 'int64_t', gen._to_int64(_ut, _uv)
 
     # BUG-2026-035: constant folding. `N - 1` over a comptime binding,
     # `5 + 3 * 2`, `2 ** 62` — every arithmetic expression whose operands
@@ -15620,11 +15583,6 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             ginf.free_fresh_container(gen, _keys_view, 'MojoList *')
         else:
             gen._compr_dict_loop(node, gen0, res, res_type, it_val)
-    elif (gimple_ctypes.TypeLattice.is_set(it_type)
-            and for_target_is_tuple(_as_str(gen0.target))):
-        _rows_view = ginf.lower_set_rows_view(gen, it_val)
-        gen._compr_list_loop(node, gen0, res, res_type, _rows_view)
-        ginf.free_fresh_container(gen, _rows_view, 'MojoList *')
     elif gimple_ctypes.TypeLattice.is_set(it_type):
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):

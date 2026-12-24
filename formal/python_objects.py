@@ -47,13 +47,9 @@ from formal import model as M
 from formal import number_words as NW
 from formal import object_modules
 from formal import object_runtime as R
-from formal import python_classes
 from formal import python_collections as PC
-from formal import python_identity as PI
-from formal import python_match
 from formal import python_modules as PM
 from formal import python_source as S
-from formal import wide_integers as WI
 from formal.python_source import Declined as _Declined
 
 P = R.PREFIX
@@ -62,11 +58,6 @@ _BINARY = {"+": "add", "-": "sub", "*": "mul", "/": "truediv",
            ">>": "rshift", "@": "matmul"}
 _BITS = {"&": 0, "|": 1, "^": 2}
 _NAMES_OF_BITS = {"&": "and", "|": "or", "^": "xor"}
-#: The methods of a string that answer with it where nothing is to be done.
-_UNCHANGED = frozenset((
-    "strip", "lstrip", "rstrip", "replace", "ljust", "rjust", "center",
-    "zfill", "removeprefix", "removesuffix", "expandtabs", "split", "rsplit",
-    "splitlines", "partition", "rpartition"))
 #: What `slice` and `range` objects keep, by the word they keep it in.
 _PARTS = {"start": 1, "stop": 2, "step": 3}
 _ORDER = {"<": 0, "<=": 1, ">": 2, ">=": 3}
@@ -124,16 +115,6 @@ _METHODS = {
               ((13,), "range_count", [("", None)])],
     "is_integer": [((1, 2, 3), "is_integer", [])],
     "bit_length": [(_WHOLE, "bit_length", [])],
-    "bit_count": [(_WHOLE, "bit_count", [])],
-    "conjugate": [((1, 2, 3), "pos", [])],
-    "as_integer_ratio": [(_WHOLE, "int_ratio", []),
-                         ((3,), "float_ratio", [])],
-    "to_bytes": [(_WHOLE, "int_to_bytes", [
-        ("length", f"{P}int(1)"), ("byteorder", f'{P}say("big")'),
-        ("signed", str(R.FALSE))])],
-    "from_bytes": [((R.TYPE,), "int_from_bytes", [
-        ("bytes", None), ("byteorder", f'{P}say("big")'),
-        ("signed", str(R.FALSE))])],
     "append": [((R.LIST,), "list_append", [("", None)])],
     "extend": [((R.LIST,), "list_extend", [("", None)])],
     "insert": [((R.LIST,), "list_insert", [("", None), ("", None)])],
@@ -185,7 +166,7 @@ _MAKES_HASHED = re.compile(
     rf"{P}(?:(?:dict|set_new|set_from|rest_keywords)\(|type_of_kind\("
     rf"(?:{R.DICT}|{R.SET}|{R.FROZENSET})\))")
 #: Keyword-only parameters of the methods above.
-_BY_KEYWORD = {"sort": 2, "to_bytes": 1, "from_bytes": 1}
+_BY_KEYWORD = {"sort": 2}
 
 
 def _const(n) -> str:
@@ -331,29 +312,19 @@ class _Function:
 class _Program:
     def __init__(self, stmts, source="", first=False, renamed=lambda e: e):
         self.stmts = stmts = _Lift(stmts).stmts
-        self.origins: dict = {}             # of a function, for `is`
-        #: Whether it matters that CPython answers `s.strip()` with `s` itself
-        #: where nothing is to be done.
-        self.asks_identity = any(
-            isinstance(n, F.BinaryOp) and n.op in ("is", "is not")
-            and not any(M.is_none_expr(x) or isinstance(x, F.BoolLiteral)
-                        for x in (n.left, n.right))
-            or isinstance(n, F.CompareChain)
-            and set(n.ops) & {"is", "is not"} for n in M.iter_nodes(stmts))
         #: `{name: (its module, its name there)}` of a library's variables.
         self.identities = {
             **object_modules.identities(source),
-            **{s.name: (PM.HOMES.get(s.name) or s.name.rpartition(".")[0],
-                        s.name.rpartition(".")[2])
+            **{s.name: (s.name.rpartition(".")[0], s.name.rpartition(".")[2])
                for s in stmts if "." in (getattr(s, "name", None) or "")}}
         #: `{number of a function: (its module, its qualified name)}`.
         self.functions_of: dict = {}
         self.source = source
         self.renamed = renamed              # for the expressions in f-strings
-        #: What says `is` of two equal numbers where `python_identity` does not
-        #: know. The build that has the kinds from the source says whether they
-        #: are one word, so a program that comes here instead of it (`first`)
-        #: hears that and is not stopped.
+        #: What says `is` of two equal numbers or strings, which are one object
+        #: or two as CPython's caches have it. The build that has the kinds
+        #: from the source says whether they are one word, so a program that
+        #: comes here instead of it (`first`) hears that and is not stopped.
         self.same = "same_word" if first else "same"
         self.sys: set = set()               # the names of the module `sys`
         self.functions: list = []
@@ -363,7 +334,6 @@ class _Program:
         self.methods: dict = {}             # method name -> function name
         self.builtins: dict = {}            # builtin used as a value -> id
         self.literals: dict = {}            # text outside ASCII -> its place
-        self.integers: dict = {}            # one past 64 bits -> its number
         self.types: set = set()             # types used as values
         self.enter: list = []
         self.blocks: list = []              # what enters each guarded block
@@ -379,11 +349,8 @@ class _Program:
         self.closes = False
         self.module = _Scope(None, None)
         self.classes = {s.name: s for s in stmts if isinstance(s, F.StructDef)}
-        #: Those inside functions, `{id of one: the scope it is made in}`.
-        self.inner_classes: dict = {}
-        self.looped = _in_loops(stmts)
         #: The methods of these classes an operation calls (`R.SPECIAL`).
-        self.special = {m.name for c in self._structs()
+        self.special = {m.name for c in self.classes.values()
                         for m in c.methods if m.name in R.SPECIAL
                         and not getattr(m, "_synthesized", False)}
         self.raises = bool(self.special & {"__next__", "__getitem__"})
@@ -406,13 +373,10 @@ class _Program:
         if not hasattr(node, "__dataclass_fields__"):
             return
         if isinstance(node, F.StructDef):
-            scope.bind(node.name)
             if scope is not self.module:
-                self.inner_classes[id(node)] = scope
-                if self._asks_super(node):
-                    if id(node) in self.looped:
-                        raise _Declined("super() in a class made in a loop")
-                    scope.bind(self._hidden_class(node))
+                raise _Declined("a class inside a function")
+            scope.bind(node.name)
+            self._class_shape(node)
             for f in node.fields:
                 self._declare(getattr(f, "value", None), scope)
             for m in node.methods:
@@ -583,9 +547,6 @@ class _Program:
         if not hasattr(node, "__dataclass_fields__"):
             return
         if isinstance(node, F.StructDef):
-            self._class_shape(node, scope)
-            for name in [node.name, *map(str, node.bases)]:
-                self._use(name, scope)
             for f in node.fields:
                 self._resolve(getattr(f, "value", None), scope)
             for m in node.methods:
@@ -645,10 +606,6 @@ class _Program:
                 scope.function().node, F.FunctionDef):
             for name in _parameters(scope.function().node).names[:1]:
                 self._use(name, scope)
-        if isinstance(node, F.CallExpr) and getattr(
-                node.func, "name", None) == "super" \
-                and id(scope.function().owner) in self.inner_classes:
-            self._use(self._hidden_class(scope.function().owner), scope)
         if isinstance(node, F.NonlocalStmt):
             for n in node.names:
                 self._use(n, scope)
@@ -836,7 +793,7 @@ class _Program:
         value = int(text, 0) if text[:2].lower() in ("0x", "0o", "0b") \
             else int(text)
         if value >= 1 << 63:
-            return _call(f"big_{self.integers.setdefault(value, len(self.integers))}")
+            raise _Declined("an integer outside 64 bits")
         word = NW.small_word(value)
         return _const(word) if word is not None else _call("int", value)
 
@@ -877,8 +834,6 @@ class _Program:
     def _composed(self, pieces, scope) -> str:
         words = self.operands([p for p in pieces if not isinstance(p, str)],
                               scope, self._field)
-        if len(words) == len(pieces) == 1:
-            return _call("lit", words[0])
         code = f"{P}builder()"
         for p in pieces:
             code = _call("puts", code, self._written(p)
@@ -898,11 +853,7 @@ class _Program:
             if isinstance(x, list) else self.expr(x, s))
         if conv:
             word = _call(_CONVERSIONS[conv], word)
-        if self.asks_identity:
-            word, given = self._kept([word, given])
-        code = _call("formatted", word, _call("text", given))
-        return _call("text", self._unchanged([word], _call("lit", code))) \
-            if self.asks_identity else code
+        return _call("formatted", word, _call("text", given))
 
     def _unformatted(self, word, conv=None) -> str:
         """The address of the text of a field with no format of its own."""
@@ -1052,22 +1003,13 @@ class _Program:
             name = _BINARY.get(op) or _NAMES_OF_BITS.get(op)
             if name is None:
                 raise _Declined(op)
-            return self._unchanged(
-                [a, b], _call("onto", R.SPECIAL[f"__{name}__"], a, b), op)
+            return _call("onto", R.SPECIAL[f"__{name}__"], a, b)
         if op in _BITS:
             return _call("bits_to" if onto else "bits", _BITS[op], a, b)
         if op not in _BINARY:
             raise _Declined(op)
-        return self._unchanged([a, b], _call(
-            _BINARY[op] + ("_to" if onto and op in "+*-" else ""), a, b), op)
-
-    def _unchanged(self, words, code, op="+") -> str:
-        """`code`, or the one of `words` that is equal to what it makes."""
-        for w in words if self.asks_identity and op in "+*%" else ():
-            if not _atom(w):
-                raise _Declined("an operand that is evaluated twice")
-            code = _call("unchanged", w, code)
-        return code
+        return _call(_BINARY[op] + ("_to" if onto and op in "+*-" else ""),
+                     a, b)
 
     def _short_circuit(self, node, scope):
         t = self.fn.temp(self.expr(node.left, scope))
@@ -1111,40 +1053,10 @@ class _Program:
             return _call("truth", self._answer(op, a, b))
         if op in _ORDER:
             return _call("truth", _call("less", a, b, _ORDER[op]))
-        name = {"==": "equal", "!=": "equal", "is": self.same,
-                "is not": self.same, "is one": "same_one",
-                "is other": "same_other", "is not one": "same_one",
-                "is not other": "same_other",
+        name = {"==": "equal", "!=": "equal", "is": self.same, "is not": self.same,
                 "in": "in", "not in": "in"}[op]
-        return ("not " if op in ("!=", "not in") or op[:6] == "is not"
-                else "") \
+        return ("not " if op in ("!=", "is not", "not in") else "") \
             + _call(name, a, b)
-
-    def _which(self, op, a, b, scope) -> str:
-        """The comparison `op`, of `is` the one that knows what `a` and `b`
-        are."""
-        if op not in ("is", "is not"):
-            return op
-        if isinstance(a, F.IdentExpr) and isinstance(b, F.IdentExpr) \
-                and a.name == b.name:
-            return op + " one"
-        around = scope.function()
-        for n in M.iter_nodes([a, b]):
-            if isinstance(n, F.IdentExpr) and scope.home(n.name) \
-                    not in (None, around):
-                return op
-        if around not in self.origins:
-            node = around.node
-            # A comprehension has no statements, only what it makes.
-            body = self.stmts if node is None else \
-                getattr(node, "body", node)
-            body = body if isinstance(body, list) else [body]
-            shared = [n for other in (self.module, *self.scopes.values())
-                      for n in (*other.globals, *other.nonlocals)]
-            self.origins[around] = PI.Origins(body, [
-                n for n, how in around.names.items() if how == "parameter"],
-                shared, _Lift._binds)
-        return f"{op} {self.origins[around].relation(a, b)}".strip()
 
     def cond(self, node, scope) -> str:
         """`node` as a condition of the dialect."""
@@ -1152,9 +1064,8 @@ class _Program:
             inner = self.cond(node.operand, scope)
             return inner[4:] if inner.startswith("not ") else "not " + inner
         if isinstance(node, F.BinaryOp) and node.op in _COMPARE:
-            op = self._which(node.op, node.left, node.right, scope)
             a, b = self.operands([node.left, node.right], scope)
-            return self._compare(op, a, b)
+            return self._compare(node.op, a, b)
         return _call("truth", self.expr(node, scope))
 
     def _CompareChain(self, node, scope):
@@ -1273,10 +1184,7 @@ class _Program:
         return _call("at", *self.operands([node.obj, node.index], scope))
 
     def _SliceExpr(self, node, scope):
-        words = self._slice_words(node, scope)
-        if self.asks_identity:
-            words = self._kept(words)
-        return self._unchanged(words[:1], _call("slice", *words))
+        return _call("slice", *self._slice_words(node, scope))
 
     def _slice_words(self, node, scope) -> list:
         nothing = F.NoneLiteral()
@@ -1290,9 +1198,9 @@ class _Program:
             s = s.parent
         if s is not None and name.startswith("__") \
                 and not name.endswith("__"):
-            name = f"_{self._class_name(s.owner).lstrip('_')}{name}"
+            name = f"_{self._own_name(s.owner.name).lstrip('_')}{name}"
         if name.startswith("__") and name.endswith("__") \
-                and name not in (*_OWN_SLOTS, S.POST_INIT, "__missing__") \
+                and name not in (*_OWN_SLOTS, S.POST_INIT) \
                 and name not in self.special:
             raise _Declined(f"the attribute {name}")
         return self.slots.setdefault(name, _FIRST_SLOT + len(self.slots))
@@ -1370,7 +1278,7 @@ class _Program:
         words = self.operands([node.args[0], *node.args[2:]], scope)
         if name == "setattr":
             return _call("set_attribute", words[0],
-                         self._slot(text, self.module), words[1], _quoted(text))
+                         self._slot(text, self.module), words[1])
         if name == "hasattr":
             return _call("bool", f"{self._attribute(words[0], text, self.module, _const(R.SKIP))} != {_const(R.SKIP)}")
         return self._attribute(words[0], text, self.module, words[1]
@@ -1415,7 +1323,7 @@ class _Program:
         if source.startswith(f"{P}range("):
             # Nothing else sees this range or its iterator.
             r = fn.temp(source)
-            at, wide = (fn.temp(_call("get", r, i)) for i in (1, 4))
+            at = fn.temp(_call("get", r, 1))
             left, by = fn.temp(_call("range_len", r)), fn.temp(
                 _call("get", r, 3))
             fn.add("while True:")
@@ -1426,9 +1334,6 @@ class _Program:
                     fn.add(before)
                 fn.add("break")
             self._element = fn.temp(_call("int", at))
-            fn.add(f"if {wide} != 0:")
-            fn.add(f"    {self._element} = "
-                   + _call("range_element", r, self._element))
             fn.add(f"{left} = {left} - 1")
             fn.add(f"if {left} > 0:")
             fn.add(f"    {at} = {at} + {by}")
@@ -1642,11 +1547,10 @@ class _Program:
                 "bytes_index", "o", self._method(
                     name.replace("index", "find")) + "(o, n, args, names)")]
         elif name in _OF_BYTES:
-            out += [f"    if k == {R.BYTES}:", "        return " + self._method_word(
-                name, _call(
-                    "bytes_result", f"{code}({_call('bytes_latin', 'o')}, n, "
-                    + _call("bytes_arguments", "args", "n", "names",
-                            name == "join") + ", names)"), _call("load", "args", 1))]
+            out += [f"    if k == {R.BYTES}:", "        return " + _call(
+                "bytes_result", f"{code}({_call('bytes_latin', 'o')}, n, "
+                + _call("bytes_arguments", "args", "n", "names",
+                        name == "join") + ", names)")]
         for kinds, callee, params in _METHODS.get(name, ()):
             if callee.startswith(("dict_", "set_")) and not hashed:
                 continue
@@ -1663,7 +1567,7 @@ class _Program:
                 "check_call", _quoted(name), "n", "names",
                 len(params) - keywords, _quoted(known)))
             for i, (key, default) in enumerate(params):
-                at = i if i < len(params) - keywords else -1
+                at = -1 if keywords else i
                 out.append(f"        a{i}: Int = " + _call(
                     "named", _quoted(name), "n", "args + 8", "names", at,
                     _quoted(key), _const(R.UNBOUND) if default is None
@@ -1672,8 +1576,8 @@ class _Program:
                     out += [f"        if a{i} == {_const(R.UNBOUND)}:",
                             "            " + _call("count_wrong",
                                                    _quoted(name))]
-            out.append("        return " + self._method_word(name, _call(
-                callee, "o", *(f"a{i}" for i in range(len(params)))), "a0"))
+            out.append("        return " + _call(
+                callee, "o", *(f"a{i}" for i in range(len(params)))))
         if name in _METHODS or name in _UNSUPPORTED_METHODS:
             out += [f"    if {_call('kind', 'o')} == {R.BYTES}:",
                     "        " + _call("die", _quoted(
@@ -1687,13 +1591,6 @@ class _Program:
             if not name.startswith("format") else
             _call("no_method", "o", _quoted(name))))
         return "\n".join(out) + "\n"
-
-    def _method_word(self, name, code, first) -> str:
-        """What the method `name` of `o` makes, or `o` where it is that."""
-        if not self.asks_identity or name not in (*_UNCHANGED, "join"):
-            return code
-        return _call("unchanged_joined", first, code) if name == "join" \
-            else _call("unchanged", "o", code)
 
     def _direct_call(self, node, fdef, scope):
         """A call whose function is known: its arguments go where they go."""
@@ -1749,27 +1646,11 @@ class _Program:
         if node.args or node.kwargs or s.owner is None \
                 or not isinstance(s.node, F.FunctionDef):
             raise _Declined("super() with arguments, or outside a method")
-        first = self._read(_parameters(s.node).names[0], scope)
-        if id(s.owner) in self.inner_classes:
-            return _call("super", self._read(
-                self._hidden_class(s.owner), scope), first)
         if self._assigned(s.owner.name):
             raise _Declined("a class name that is bound again")
-        return _call("super", self._read(s.owner.name, self.module), first)
-
-    def _hidden_class(self, st) -> str:
-        """The variable `super()` in a class inside a function has it in. No
-        Python name begins so."""
-        return f"0c{self._number(st)}"
-
-    def _asks_super(self, st) -> bool:
-        return any(isinstance(n, F.CallExpr) and getattr(
-            n.func, "name", None) == "super" for n in self._nodes(st.methods))
-
-    def _structs(self) -> list:
-        """Every class of the program, those inside functions too."""
-        return [n for n in self._nodes(self.stmts)
-                if isinstance(n, F.StructDef)]
+        first = _parameters(s.node).names[0]
+        return _call("super", self._read(s.owner.name, self.module),
+                     self._read(first, scope))
 
     def _print(self, node, scope):
         kwargs = dict(node.kwargs)
@@ -1786,18 +1667,15 @@ class _Program:
             values = self._kept(values)
         given = dict(zip(kwargs, values[1:]))
         of = [given.get(k, _const(R.NONE)) for k in ("sep", "end", "file")]
-        return _call("print_file", values[0], *of,
-                     self._slot("write", scope)) if "file" in given \
+        return _call("print_file", values[0], *of) if "file" in given \
             else _call("print", values[0], *of[:2])
 
     def _builtin_call(self, name, args, kwargs) -> str:
-        if name == "tuple" and self.asks_identity and args:
-            args = self._kept(args)
         code = _BUILTINS[name](args, dict(kwargs)) if name in _BUILTINS \
             else None
         if code is None:
             raise _Declined(f"this call of {name}")
-        return self._unchanged(args[:1], code) if name == "tuple" else code
+        return code
 
     def _str_format(self, node, f, scope, spread=()):
         """`"…{}…".format(…)`: the fields are known when it is compiled. The
@@ -1869,8 +1747,7 @@ class _Program:
                 code = _call("puts", code, _call("formatted", w, compose(
                     spec, depth + 1)) if spec else self._unformatted(w, conv))
             return _call("built", code)
-        code = _call("lit", compose(text, 0))
-        return self._unchanged(words[:1], code) if text == "{}" else code
+        return _call("lit", compose(text, 0))
 
     # ── functions ──
 
@@ -1891,7 +1768,7 @@ class _Program:
         fid = self._number(node)
         if scope is self.module and inner.owner is None:
             name = self._own_name(name)
-        qualified = self._qualified(name, inner.owner, scope)
+        qualified = self._qualified(name, inner, scope)
         self.functions_of[fid] = (self._module_of(node, inner), qualified)
         self._compile(node, inner, fid, qualified)
         return _call("function", fid, _quoted(name),
@@ -1934,38 +1811,33 @@ class _Program:
         self._finish(fid, params, name, shape)
         self.fn = outer
 
-    def _qualified(self, name, owner, scope) -> str:
-        """The name of a function made in `scope`, or in the class `owner`
-        there, as its errors say it."""
-        if owner is not None:
+    def _qualified(self, name, inner, scope) -> str:
+        """The name of a function made in `scope` as its errors say it."""
+        if inner.owner is not None:
             if name == "__init__" and any(
                     getattr(getattr(f, "target", None), "name", "")
-                    == "_field_defaults" for f in owner.fields):
+                    == "_field_defaults" for f in inner.owner.fields):
                 name = "__new__"        # a named tuple's
-            name = f"{self._class_name(owner)}.{name}"
+            name = f"{self._own_name(inner.owner.name)}.{name}"
         s = scope.function()
-        if s is self.module or scope.home(
-                name.partition(".")[0]) is self.module:     # by `global`
-            return name
-        around = getattr(s.node, "name", "<lambda>") if not isinstance(
-            s.node, F.Comprehension) else "<genexpr>"
-        if s.owner is None and s.parent is self.module:
-            around = self._own_name(around)
-        return self._qualified(around, s.owner, s.parent) \
-            + f".<locals>.{name}"
+        while s.parent is not None:
+            around = getattr(s.node, "name", "<lambda>") if not isinstance(
+                s.node, F.Comprehension) else "<genexpr>"
+            if s.owner is not None:
+                around = f"{self._own_name(s.owner.name)}.{around}"
+            elif s.parent is self.module:
+                around = self._own_name(around)
+            name, s = f"{around}.<locals>.{name}", s.parent.function()
+        return name
 
     def _own_name(self, name) -> str:
         """What Python calls the module variable `name`."""
         return self.identities.get(name, (None, name))[1]
 
-    def _class_name(self, st) -> str:
-        return st.name if id(st) in self.inner_classes \
-            else self._own_name(st.name)
-
     def _module_of(self, node, inner):
         """The module a function is written in; None for one that no name of
         the module leads to, where there are several."""
-        while inner.parent is not self.module:
+        while inner.parent is not self.module and inner.owner is None:
             inner = inner.parent
         name = inner.owner.name if inner.owner is not None else getattr(
             inner.node, "name", None)
@@ -2116,8 +1988,7 @@ class _Program:
                             fn.temp(_call("load", block, i)), scope)
         elif isinstance(target, F.MemberExpr):
             fn.add(_call("set_attribute", self.expr(target.obj, scope),
-                         self._stored_slot(target, scope), word,
-                         _quoted(target.member)))
+                         self._stored_slot(target, scope), word))
         elif isinstance(target, F.SubscriptExpr):
             fn.add(_call("set_at", *self.operands(
                 [target.obj, target.index], scope), word))
@@ -2164,7 +2035,7 @@ class _Program:
             old = self.fn.temp(_call("attribute", obj, slot, _quoted(
                 t.member), _const(R.UNBOUND)))
             self.fn.add(_call("set_attribute", obj, slot, self._operate(
-                op, old, self.expr(s.value, scope), True), _quoted(t.member)))
+                op, old, self.expr(s.value, scope), True)))
         elif isinstance(t, F.SubscriptExpr) and not t.attrs:
             obj, at = [self.fn.temp(w) for w in self.operands(
                 [t.obj, t.index], scope)]
@@ -2717,31 +2588,17 @@ class _Program:
 
     # ── classes ──
 
-    def _bases(self, st, scope) -> list:
-        """`[(name, whether only a run says that it is a class)]`."""
-        names = [str(b) for b in st.bases]
-        if names[-1:] == ["object"]:
-            names.pop()
-        out = []
-        for b in names:
-            home = scope.home(b)
-            known = b in self.classes if home is self.module \
-                else home is None and b in R.EXCEPTIONS
-            if not known and (home is None or scope is self.module):
-                raise _Declined("a class of this shape")
-            out.append((b, not known))
-        return out
-
-    def _class_shape(self, st, scope):
-        self._bases(st, scope)
-        if st.decorators or st.keywords or st.nested_structs:
+    def _class_shape(self, st):
+        bases = [str(b) for b in st.bases if str(b) != "object"]
+        if len(bases) > 1 or any(
+                b not in self.classes and b not in R.EXCEPTIONS
+                for b in bases) \
+                or st.decorators or st.keywords or st.nested_structs:
             raise _Declined("a class of this shape")
         for m in st.methods:
             if m.name.startswith("__") and m.name.endswith("__") \
                     and m.name not in (*_OWN_SLOTS, *R.SPECIAL,
-                                       S.POST_INIT) \
-                    and not (m.name == "__missing__"
-                             and self._comes_from(st, "collections.ChainMap")):
+                                       S.POST_INIT):
                 raise _Declined(f"the method {m.name}")
         for f in st.fields:
             name = f.name if isinstance(f, F.VarDecl) else getattr(
@@ -2749,35 +2606,16 @@ class _Program:
             if name.startswith("__") and name.endswith("__"):
                 raise _Declined(f"the class variable {name}")
 
-    def _comes_from(self, st, name) -> bool:
-        """Whether the class `st` is `name` or made from it."""
-        return st is not None and (st.name == name or any(
-            self._comes_from(self.classes.get(str(b)), name)
-            for b in st.bases))
-
     def _StructDef(self, s, scope):
-        bases = [_call("base", self._read(b, scope)) if unknown
-                 else self._read(b, scope)
-                 for b, unknown in self._bases(s, scope)]
-        name = _quoted(self._class_name(s))
-        if len(bases) > 1:
-            row = _call("seq", R.TUPLE, len(bases))
-            for b in bases:
-                row = _call("push", row, b)
-            c = self.fn.temp(_call("class_of", name, row))
-        else:
-            c = self.fn.temp(_call("class", name, *(bases or [0])))
-        inside, module = id(s) in self.inner_classes, "__main__"
-        if inside:
-            self._say_of(c, "__qualname__",
-                         self._qualified(self._class_name(s), None, scope))
-            around = scope.function()
-            module = self._module_of(around.node, around)
+        bases = [str(b) for b in s.bases if str(b) != "object"]
+        c = self.fn.temp(_call(
+            "class", _quoted(self._own_name(s.name)),
+            self._read(bases[0], scope) if bases else 0))
         if self.identities:
-            self._say_of(c, "__module__", module if inside else
-                         self.identities.get(s.name, (module,))[0])
-        if inside and self._asks_super(s):
-            self._write(self._hidden_class(s), c, scope)
+            self.fn.add(_call("set", c, self.slots.setdefault(
+                "__module__", _FIRST_SLOT + len(self.slots)), _call(
+                    "say", _quoted(self.identities.get(
+                        s.name, ("__main__",))[0]))))
         own = _Scope(s, self.module)
         own.owner = s
         for f in s.fields:
@@ -2790,29 +2628,16 @@ class _Program:
             own.names[name] = None
             self.fn.add(_call("set", c, self._slot(name, own),
                               self.expr(f.value, scope)))
-        properties = {}
         for m in s.methods:
             if getattr(m, "_synthesized", False):
-                continue
-            part = object_modules.property_part(m, properties)
-            if part is not None:
-                self.fn.add(_call("set", *part, self._make_function(
-                    m, scope, m.name)))
                 continue
             if m.name in own.names or self._reads(
                     list(m.param_defaults.values()), own.names):
                 raise _Declined("a method that uses a class variable")
             own.names[m.name] = None
-            code = self._make_function(m, scope, m.name)
-            if object_modules.is_cached(m):
-                code = _call("set", _call("property", code), 4,
-                             self._slot(m.name, own))
-            elif [str(d) for d in m.decorators] == ["property"]:
-                code = properties[m.name] = self.fn.temp(
-                    _call("property", code))
-            for d in m.decorators if m.name not in properties \
-                    and not object_modules.is_cached(m) else ():
-                kind = {"staticmethod": R.STATIC,
+            code = self._make_function(m, self.module, m.name)
+            for d in m.decorators:
+                kind = {"property": R.PROPERTY, "staticmethod": R.STATIC,
                         "classmethod": R.CLASSMETHOD}.get(str(d))
                 if kind is None or len(m.decorators) > 1:
                     raise _Declined("a method decorator")
@@ -2822,12 +2647,6 @@ class _Program:
             self.fn.add(_call("set", c, self._slot("__hash__", own),
                               _const(R.NONE)))
         self._write(s.name, c, scope)
-
-    def _say_of(self, c, what, text):
-        """Keep `text` in the class `c`, where the runtime asks for `what`."""
-        self.fn.add(_call("set", c, self.slots.setdefault(
-            what, _FIRST_SLOT + len(self.slots)), _call(
-                "say", _quoted(text))))
 
     def _reads(self, node, names) -> bool:
         return any(isinstance(n, F.IdentExpr) and n.name in names
@@ -2869,14 +2688,6 @@ class _Program:
                 + _call("literals", f'{NW.PREFIX}word("{held}")',
                         len(self.literals))
                 + f"\n    return {_call('load', P + 'literals_held', 'i')}\n"]
-        for value, i in self.integers.items():
-            digits = f'{NW.PREFIX}word("{value:x}")'
-            self.functions += [
-                f"{P}big_{i}_held = 0\n",
-                f"def {P}big_{i}() -> Int:\n    global {P}big_{i}_held\n"
-                f"    if {P}big_{i}_held == 0:\n        {P}big_{i}_held = "
-                + _call("big_parsed", digits, 0, 16, "False")
-                + f"\n    return {P}big_{i}_held\n"]
         hashed = any(_MAKES_HASHED.search(f) for f in self.functions)
         out = [f"{P}held = 0\n",
                f"def {P}globals() -> Int:\n    return {P}held\n",
@@ -2959,22 +2770,6 @@ def _yields(node) -> bool:
             F.FunctionDef, F.LambdaExpr, F.StructDef)):
         return False
     return any(map(_yields, _fields(node)))
-
-
-def _in_loops(stmts) -> set:
-    """The ids of the classes made in a loop of the function they are in."""
-    out, todo = set(), [(s, False) for s in stmts]
-    while todo:
-        n, looped = todo.pop()
-        if isinstance(n, (list, tuple)):
-            todo += [(x, looped) for x in n]
-        elif hasattr(n, "__dataclass_fields__"):
-            if looped and isinstance(n, F.StructDef):
-                out.add(id(n))
-            looped = isinstance(n, (F.ForStmt, F.WhileStmt)) or looped \
-                and not isinstance(n, (F.FunctionDef, F.StructDef))
-            todo += [(x, looped) for x in _fields(n)]
-    return out
 
 
 class _Lift:
@@ -3206,8 +3001,7 @@ def _caught(handler) -> list:
     """The names of the classes a handler is for."""
     held = handler.exc_type
     names = [held] if isinstance(held, str) else list(held or [])
-    if not all(isinstance(n, str) and n.replace(".", "_").isidentifier()
-               for n in names):
+    if not all(isinstance(n, str) and n.isidentifier() for n in names):
         raise _Declined("a handler of this shape")
     return names
 
@@ -3532,29 +3326,16 @@ def lowered(source: str, first=False):
     """The program `source` as the text of one in the words above, or None.
     `first` is whether it is compiled so before anything else was tried."""
     try:
-        return _lowered(source, first)
-    except (PC.Unknown, _Declined, SyntaxError):
+        source = PC.expanded(source)
+    except (PC.Unknown, SyntaxError):
         return None
-
-
-def declined(source: str):
-    """What `lowered` has no words for in `source`, None if it has all."""
-    try:
-        _lowered(source, False)
-    except PC.Unknown:
-        return "a named tuple whose fields only a run of the program says"
-    except (_Declined, SyntaxError) as e:
-        return str(e)
-    return None
-
-
-def _lowered(source, first):
-    source = python_classes.expanded(PC.expanded(
-        python_match.without_match(source)))
     if not _reads_as_python(source):
-        raise _Declined("a statement the parser reads otherwise than Python")
-    stmts, renamed = S.completed(source)
-    text = _Program(stmts, source, first, renamed).text()
+        return None
+    try:
+        stmts, renamed = S.completed(source)
+        text = _Program(stmts, source, first, renamed).text()
+    except (_Declined, SyntaxError):
+        return None
     runtime, numbers = R.source_of(text)
     return f"{NW.source_of(numbers | {NW.WORD})}\n{runtime}\n{text}\n" \
            f"{P}program()\n"
@@ -3565,18 +3346,7 @@ def _goes_first(source: str) -> bool:
     for another (`formal/mixed_kinds.py`)."""
     from formal import mixed_kinds                   # lazy — cycle
     stmts = S.parsed(source)
-    return WI.leaves_a_word(source) or python_match.looks_inside(source) \
-        or _outgrows_or_is_early(stmts) or _asks_the_system(stmts) \
-        or mixed_kinds.in_one_place(stmts)
-
-
-def _asks_the_system(stmts) -> bool:
-    """Whether the program imports `os`: the module of the first build answers
-    `os.path.exists` with a number and `os.getcwd` with an address."""
-    return any(name.split(".")[0] in ("os", "posixpath")
-               for s in stmts if isinstance(s, (F.ImportStmt, F.FromImportStmt))
-               for name in (s.module or "", *(
-                   m for m, _alias in getattr(s, "extra", None) or ())))
+    return _outgrows_or_is_early(stmts) or mixed_kinds.in_one_place(stmts)
 
 
 def _outgrows_or_is_early(stmts) -> bool:
@@ -3624,17 +3394,9 @@ def retrying_with_objects(build):
                     source = f.read()
             except (OSError, ValueError):
                 pass
-        def with_kinds():
-            if source is not None and WI.wraps_a_literal(source):
-                raise FormalBuildError(
-                    f"{source_path}: an integer literal past 64 bits in a "
-                    "program that formal/python_objects.py cannot take: this "
-                    "build keeps an integer in one word, where the literal "
-                    "is another number")
-            return build(source_path, output, *args, **kwargs)
         text = lowered(source) if source is not None else None
         if text is None:
-            return with_kinds()
+            return build(source_path, output, *args, **kwargs)
         tried = _goes_first(source)
         if tried:
             text = lowered(source, first=True)
@@ -3658,7 +3420,7 @@ def retrying_with_objects(build):
             except refusals:
                 pass
         if tried:
-            return with_kinds()
+            return build(source_path, output, **kwargs)
         try:
             with M.other_build() as other:
                 return build(source_path, output, **kwargs)

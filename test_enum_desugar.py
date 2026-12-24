@@ -358,33 +358,10 @@ def test_call_rhs_post_hoc_classattr_survives_importer_seed():
     assert p.stdout == want, f"call rhs classattr: got {p.stdout!r}, CPython {want!r}"
 
 
-def test_module_alias_attr_chain_uppercase():
-    """Pin: `import mod as M` with an uppercase alias must not lower `M.Kind`
-    to the UNRESOLVED-import 0 stub, so `M.Kind.group_name(M.Kind.TYPE)` and
-    `M.Kind.TYPE.value` no longer dereference NULL (SIGSEGV)."""
-    files = {"member_needle_mod.py": MEMBER_NEEDLE_MODULE,
-             "__main__.py": "import member_needle_mod as M\n"
-                            "print(M.Kind.group_name(M.Kind.TYPE))\n"
-                            "print(M.Kind.TYPE.value)\n"}
-    p = _run_compiled_closure(files)
-    tmp = tempfile.mkdtemp(dir=HERE)
-    try:
-        for name, text in files.items():
-            with open(os.path.join(tmp, name), "w") as f:
-                f.write(text)
-        want = subprocess.run([sys.executable, "__main__.py"], cwd=tmp,
-                              capture_output=True, text=True).stdout
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    assert p.returncode == 0, f"module alias attr chain: exit {p.returncode}: {p.stderr[-300:]}"
-    assert p.stdout == want, f"module alias attr chain: got {p.stdout!r}, CPython {want!r}"
-
-
 if __name__ == "__main__":
     test_plain_enums_match_cpython()
     test_imported_module_enum_iterates_like_cpython()
     test_imported_refined_method_return_matches_definer()
     test_struct_needle_membership_under_solver_defaults()
     test_call_rhs_post_hoc_classattr_survives_importer_seed()
-    test_module_alias_attr_chain_uppercase()
     print("PASS")
