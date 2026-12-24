@@ -88,7 +88,8 @@ def _tree(source):
 
 #: What ends the following of a program without an answer.
 _NO_VALUE = _ERRORS + (_Unknown,)
-_NOT_FOLLOWED = _NO_VALUE + (RecursionError, MemoryError, _Return, _Break,
+#: A RuntimeError is also what a container says that changes in its own loop.
+_NOT_FOLLOWED = _NO_VALUE + (RuntimeError, MemoryError, _Return, _Break,
                              _Continue)
 
 

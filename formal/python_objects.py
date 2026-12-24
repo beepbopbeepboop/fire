@@ -1120,8 +1120,10 @@ class _Program:
                 return op
         if around not in self.origins:
             node = around.node
-            body = self.stmts if node is None else node.body \
-                if isinstance(node.body, list) else [node.body]
+            # A comprehension has no statements, only what it makes.
+            body = self.stmts if node is None else \
+                getattr(node, "body", node)
+            body = body if isinstance(body, list) else [body]
             shared = [n for other in (self.module, *self.scopes.values())
                       for n in (*other.globals, *other.nonlocals)]
             self.origins[around] = PI.Origins(body, [

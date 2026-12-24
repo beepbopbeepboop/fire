@@ -3266,6 +3266,16 @@ t(lambda: random.randint(1, 2 ** 64))
 random.seed(10 ** 30); t(lambda: random.random())
 '''
 
+# The parts of a number asked for by a format, and `is` in a comprehension.
+NUMBERS_PARTS = r'''
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+print("{o.real}".format(o=5), "{0.real} {0.imag}".format(2.5))
+print("{o.real} {o.numerator}".format(o=10**30))
+xs = [1, 2, None]
+print(any(x is xs[1] for x in xs), [x is None or x is xs[0] for x in xs], (lambda a, b: a is b)(xs, xs))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3284,7 +3294,8 @@ MIXED += [("identity", IDENTITY),
           ("match_classes", MATCH_CLASSES),
           ("environment", ENVIRONMENT),
           ("big_in_collections", BIG_IN_COLLECTIONS),
-          ("big_random", BIG_RANDOM)]
+          ("big_random", BIG_RANDOM),
+          ("numbers_parts", NUMBERS_PARTS)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),
@@ -3345,7 +3356,7 @@ print(sorted([first()]))
 """
 
 # Built by neither, and the reason given is the typed path's own.
-BUILT_WITHOUT = {"try", "big_literal"}      # by the typed path, on x86_64
+BUILT_WITHOUT = {"try"}      # by the typed path, on x86_64
 # The same, of a method an operation calls.
 METHOD_STOPS = [
     "class A:\n    def __len__(self): return -1\nlen(A())",
@@ -3387,7 +3398,6 @@ REFUSED = [
      "        return 'sum'\nprint(A().b, sorted([2, 1]))\n"),
     ("yield_order", "def g(xs):\n    print(xs.pop() + (yield 1), [2])\n"
      "print(list(g([1, 'a'])))\n"),
-    ("big_literal", "print([1, 99999999999999999999])\n"),
 ]
 
 

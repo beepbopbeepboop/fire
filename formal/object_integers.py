@@ -891,17 +891,6 @@ def P_int_to_bytes(w: Int, length: Int, order: Int, signed: Int) -> Int:
         i = i + 1
     return v
 
-def P_number_part(w: Int, k: Int, name: String) -> Int:
-    if P_among(name, " real ") or k < 3 and P_among(name, " numerator "):
-        return P_pos(w)
-    if P_among(name, " imag "):
-        if k == 3:
-            return P_float(0.0)
-        return ZERO
-    if k < 3 and P_among(name, " denominator "):
-        return ZERO + 1
-    return UNBOUND
-
 def P_int_from_bytes(o: Int, given: Int, order: Int, signed: Int) -> Int:
     if P_kind(o) == 12 and P_get(o, 1) != 2:
         P_no_method(o, "from_bytes")

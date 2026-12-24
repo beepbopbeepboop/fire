@@ -370,8 +370,9 @@ def _with_enums(stmts, tree, source, identities) -> list:
         if not _imports_more_than(s, "enum"):
             continue
         out.append(s)
+        # Not in `nodes`: one `_with_dataclasses` has made.
         base = _enum_base(nodes[s.name], called) \
-            if isinstance(s, F.StructDef) else None
+            if isinstance(s, F.StructDef) and s.name in nodes else None
         if base is None:
             continue
         held = members[s.name] = _members(nodes[s.name], called)
