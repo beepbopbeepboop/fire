@@ -891,7 +891,20 @@ def P_int_to_bytes(w: Int, length: Int, order: Int, signed: Int) -> Int:
         i = i + 1
     return v
 
-def P_int_from_bytes(given: Int, order: Int, signed: Int) -> Int:
+def P_number_part(w: Int, k: Int, name: String) -> Int:
+    if P_among(name, " real ") or k < 3 and P_among(name, " numerator "):
+        return P_pos(w)
+    if P_among(name, " imag "):
+        if k == 3:
+            return P_float(0.0)
+        return ZERO
+    if k < 3 and P_among(name, " denominator "):
+        return ZERO + 1
+    return UNBOUND
+
+def P_int_from_bytes(o: Int, given: Int, order: Int, signed: Int) -> Int:
+    if P_kind(o) == 12 and P_get(o, 1) != 2:
+        P_no_method(o, "from_bytes")
     little: Bool = P_is_little(order)
     if P_kind(given) == 4:
         P_error("TypeError", "cannot convert 'str' object to bytes")
@@ -922,6 +935,90 @@ def P_int_from_bytes(given: Int, order: Int, signed: Int) -> Int:
     if P_truth(signed) and b > 127:
         return P_whole_sub(w, P_whole_lshift(ZERO + 1, 8 * n))
     return w
+
+def P_wide_range(start: Int, stop: Int, step: Int) -> Int:
+    n: Int = ZERO
+    if P_whole_order(step, ZERO) > 0:
+        if P_whole_order(start, stop) < 0:
+            n = P_whole_add(P_whole_div(P_whole_sub(P_whole_sub(stop, start), ZERO + 1), step, 0), ZERO + 1)
+    elif P_whole_order(start, stop) > 0:
+        n = P_whole_add(P_whole_div(P_whole_sub(P_whole_sub(start, stop), ZERO + 1), P_whole_sub(ZERO, step), 0), ZERO + 1)
+    r: Int = P_new(13, 4)
+    P_set(r, 1, 0)
+    P_set(r, 2, 4611686018427387904)
+    if P_whole_order(n, P_int(4611686018427387904)) < 0:
+        P_set(r, 2, P_num(n))
+    P_set(r, 3, 1)
+    return P_set(r, 4, P_push(P_push(P_push(P_push(P_seq(6, 4), start), stop), step), n))
+
+def P_range_word(r: Int, i: Int) -> Int:
+    t: Int = P_get(r, 4)
+    if t != 0:
+        return P_item(t, i)
+    if i == 3:
+        return P_int(P_range_len(r))
+    return P_int(P_get(r, i + 1))
+
+def P_range_size(r: Int) -> Int:
+    if P_get(r, 4) != 0 and P_whole_order(P_range_word(r, 3), P_int(9223372036854775807)) > 0:
+        P_error("OverflowError", "Python int too large to convert to C ssize_t")
+    return P_num(P_range_word(r, 3))
+
+def P_range_element(r: Int, i: Int) -> Int:
+    return P_whole_add(P_range_word(r, 0), P_whole_mul(i, P_range_word(r, 2)))
+
+def P_wide_at(r: Int, i: Int) -> Int:
+    i = P_index_word(i)
+    if not P_is_whole(P_kind(i)):
+        P_place(r, i, 1, _fire_num_word(""))
+    if P_whole_order(i, ZERO) < 0:
+        i = P_whole_add(i, P_range_word(r, 3))
+    if P_whole_order(i, ZERO) < 0 or P_whole_order(i, P_range_word(r, 3)) >= 0:
+        P_error("IndexError", "range object index out of range")
+    return P_range_element(r, i)
+
+def P_wide_in(e: Int, r: Int) -> Bool:
+    if P_range_word(r, 3) == ZERO:
+        return False
+    apart: Int = P_whole_sub(e, P_range_word(r, 0))
+    if P_whole_div(apart, P_range_word(r, 2), 1) != ZERO:
+        return False
+    i: Int = P_whole_div(apart, P_range_word(r, 2), 0)
+    return P_whole_order(i, ZERO) >= 0 and P_whole_order(i, P_range_word(r, 3)) < 0
+
+def P_wide_equal(a: Int, b: Int) -> Bool:
+    n: Int = P_range_word(a, 3)
+    if not P_equal(n, P_range_word(b, 3)):
+        return False
+    if n == ZERO:
+        return True
+    return P_equal(P_range_word(a, 0), P_range_word(b, 0)) and (n == ZERO + 1 or P_equal(P_range_word(a, 2), P_range_word(b, 2)))
+
+def P_wide_next(it: Int) -> Int:
+    n: Int = P_get(it, 3)
+    if n <= 0:
+        return STOP
+    P_set(it, 3, n - 1)
+    a: Int = P_get(it, 2)
+    P_set(it, 2, P_whole_add(a, P_get(it, 4)))
+    return a
+
+def P_float_ratio(w: Int) -> Int:
+    x: Float64 = _fire_float_word(w)
+    if x != x:
+        P_error("ValueError", "cannot convert NaN to integer ratio")
+    if x - x != 0.0:
+        P_error("OverflowError", "cannot convert Infinity to integer ratio")
+    e: Int = 0
+    while x != P_floor_of(x):
+        x = x * 2.0
+        e = e + 1
+    return P_push(P_push(P_seq(6, 2), P_whole_word(x)), P_whole_lshift(ZERO + 1, e))
+
+def P_floor_of(x: Float64) -> Float64:
+    if P_size(x) >= 4503599627370496.0:
+        return x
+    return Float64(Int(x))
 
 def P_int_ratio(w: Int) -> Int:
     return P_push(P_push(P_seq(6, 2), P_pos(w)), ZERO + 1)

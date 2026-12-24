@@ -394,6 +394,8 @@ def P_index_of(w: Int) -> Int:
     w = P_index_word(w)
     if not P_is_whole(P_kind(w)):
         return P_wrong(_fire_num_word("'"), w, _fire_num_word("' object cannot be interpreted as an integer"), UNBOUND, _fire_num_word(""))
+    if P_is_big(w):
+        P_inexact("OverflowError", _fire_num_word("cannot fit 'int' into an index-sized integer"))
     return P_num(w)
 
 def P_seq(kind: Int, cap: Int) -> Int:
@@ -453,6 +455,8 @@ def P_extend(out: Int, v: Int) -> Int:
             P_push(out, P_item(v, i))
             i = i + 1
         return NONE
+    if k == 13:
+        P_range_size(v)
     it: Int = P_iter(v)
     e: Int = P_next(it)
     while e != STOP:
@@ -467,13 +471,31 @@ def P_as_seq(v: Int) -> Int:
     return P_seq_of(5, v)
 
 def P_range(start: Int, stop: Int, step: Int) -> Int:
-    r: Int = P_new(13, 3)
+    start = P_index_word(start)
+    stop = P_index_word(stop)
+    step = P_index_word(step)
+    if P_is_far(start) or P_is_far(stop) or P_is_far(step):
+        P_index_of(P_step_of(start))
+        P_index_of(P_step_of(stop))
+        if P_index_of(P_step_of(step)) == 0:
+            P_error("ValueError", "range() arg 3 must not be zero")
+        return P_wide_range(P_pos(start), P_pos(stop), P_pos(step))
+    r: Int = P_new(13, 4)
+    P_set(r, 4, 0)
     P_set(r, 1, P_index_of(start))
     P_set(r, 2, P_index_of(stop))
     P_set(r, 3, P_index_of(step))
     if P_get(r, 3) == 0:
         P_error("ValueError", "range() arg 3 must not be zero")
     return r
+
+def P_is_far(w: Int) -> Bool:
+    return P_kind(w) == 2 and not P_is_small(w)
+
+def P_step_of(w: Int) -> Int:
+    if P_is_big(w):
+        return ZERO + 1
+    return w
 
 def P_span(start: Int, stop: Int, step: Int) -> Int:
     if step > 0:
@@ -508,6 +530,8 @@ def P_iter(v: Int) -> Int:
         return P_iterator(0, v, 0, 0, 0)
     if k == 4:
         return P_iterator(1, P_text(v), 0, 0, 0)
+    if k == 13 and P_get(v, 4) != 0:
+        return P_iterator(22, P_range_word(v, 0), P_range_len(v), P_range_word(v, 2), 0)
     if k == 13:
         return P_iterator(2, P_get(v, 1), P_range_len(v), P_get(v, 3), 0)
     if k == 23:
@@ -545,10 +569,12 @@ def P_next_at(p: UnsafePointer[Int64], it: Int) -> Int:
     return P_next_other(it, which, a, b)
 
 def P_enumerate(v: Int, start: Int) -> Int:
-    return P_iterator(3, P_iter(v), P_index_of(start), 0, 0)
+    return P_iterator(3, P_iter(v), P_whole_number(start), 0, 0)
 
 def P_reversed(v: Int) -> Int:
     k: Int = P_kind(v)
+    if k == 13 and P_get(v, 4) != 0:
+        return P_iterator(22, P_range_element(v, P_whole_sub(P_range_word(v, 3), ZERO + 1)), P_range_len(v), P_whole_sub(ZERO, P_range_word(v, 2)), 0)
     if k == 13:
         n: Int = P_range_len(v)
         step: Int = P_get(v, 3)
@@ -607,6 +633,8 @@ def P_call_one(f: Int, a: Int) -> Int:
     return P_call(f, 1, P_store(P_block(1), 0, a), 0)
 
 def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
+    if which == 22:
+        return P_wide_next(it)
     if which < 0 or which >= 20:
         return P_next_by(it, which, a, b)
     if which >= 10:
@@ -617,8 +645,8 @@ def P_next_other(it: Int, which: Int, a: Int, b: Int) -> Int:
         e = P_next(a)
         if e == STOP:
             return STOP
-        P_set(it, 3, b + 1)
-        return P_push(P_push(P_seq(6, 2), P_int(b)), e)
+        P_set(it, 3, P_add(b, ZERO + 1))
+        return P_push(P_push(P_seq(6, 2), b), e)
     if which == 4:
         if b < 0 or b >= P_get(a, 1):
             P_set(it, 3, -1)
@@ -718,7 +746,7 @@ def P_len(v: Int) -> Int:
     if k == 5 or k == 6:
         return P_int(P_get(v, 1))
     if k == 13:
-        return P_int(P_range_len(v))
+        return P_int(P_range_size(v))
     if k == 23:
         return P_int(P_get(v, 1))
     if k >= 30:
@@ -1145,6 +1173,8 @@ def P_equal(a: Int, b: Int) -> Bool:
         return P_get(a, 1) == P_get(b, 1)
     if j == 20:
         return P_equal(P_get(a, 1), P_get(b, 1)) and P_equal(P_get(a, 2), P_get(b, 2)) and P_equal(P_get(a, 3), P_get(b, 3))
+    if j == 13 and (P_get(a, 4) != 0 or P_get(b, 4) != 0):
+        return P_wide_equal(a, b)
     if j == 13:
         n = P_range_len(a)
         if n != P_range_len(b):
@@ -1298,8 +1328,8 @@ def P_in(e: Int, v: Int) -> Bool:
         return external_call["strstr", Int](P_text(v), P_text(e)) != 0
     if k == 23:
         return P_bytes_in(e, v)
-    if k == 13 and P_is_big(e):
-        return False
+    if k == 13 and P_is_whole(P_kind(e)) and (P_is_big(e) or P_get(v, 4) != 0):
+        return P_wide_in(e, v)
     if k == 13 and P_is_whole(P_kind(e)):
         n: Int = P_num(e) - P_get(v, 1)
         step: Int = P_get(v, 3)
@@ -1350,6 +1380,8 @@ def P_at(v: Int, at: Int) -> Int:
         i = P_place(v, at, P_chars(P_text(v)), _fire_num_word(" index out of range"))
         i = P_offset(P_text(v), i)
         return P_lit(P_part(P_text(v), i, P_after(P_text(v), i)))
+    if k == 13 and P_get(v, 4) != 0:
+        return P_wide_at(v, at)
     if k == 13:
         i = P_place(v, at, P_range_len(v), _fire_num_word(" object index out of range"))
         return P_int(P_get(v, 1) + i * P_get(v, 3))
@@ -1430,6 +1462,8 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
     elif k == 5 or k == 6 or k == 23:
         n = P_get(v, 1)
     elif k == 13:
+        if P_get(v, 4) != 0:
+            P_die("a part of a range past 64 bits is not lowered on this path")
         n = P_range_len(v)
     elif P_find_special(v, 60) != UNBOUND:
         return P_by(v, 60, 1, P_slice_object(start, stop, by), 0)
@@ -1437,6 +1471,9 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object is not subscriptable"), UNBOUND, _fire_num_word(""))
     step: Int = 1
     if by != NONE:
+        by = P_index_word(by)
+        if P_is_big(by):
+            by = P_int((1 - 2 * P_get(by, 1)) * 1125899906842624)
         step = P_index_of(by)
     if step == 0:
         P_error("ValueError", "slice step cannot be zero")
@@ -1693,12 +1730,12 @@ def P_show(v: Int, depth: Int) -> Int:
         return P_built(b)
     if k == 13:
         P_puts(b, _fire_num_word("range("))
-        P_puts(b, P_int_text(P_get(v, 1)))
+        P_puts(b, P_whole_text(P_range_word(v, 0)))
         P_puts(b, _fire_num_word(", "))
-        P_puts(b, P_int_text(P_get(v, 2)))
-        if P_get(v, 3) != 1:
+        P_puts(b, P_whole_text(P_range_word(v, 1)))
+        if P_range_word(v, 2) != ZERO + 1:
             P_puts(b, _fire_num_word(", "))
-            P_puts(b, P_int_text(P_get(v, 3)))
+            P_puts(b, P_whole_text(P_range_word(v, 2)))
         P_puts(b, _fire_num_word(")"))
         return P_built(b)
     P_no_repr(v)
@@ -1911,7 +1948,7 @@ def P_number_part(o: Int, k: Int, name: String) -> Int:
 def P_part_attribute(o: Int, slot: Int, name: String, missing: Int, i: Int) -> Int:
     k: Int = P_kind(o)
     if k == 13:
-        return P_int(P_get(o, i))
+        return P_range_word(o, i - 1)
     if k == 20:
         return P_get(o, i)
     return P_attribute(o, slot, name, missing)
@@ -1941,6 +1978,10 @@ def P_attribute(o: Int, slot: Int, name: String, missing: Int) -> Int:
             return P_bind(v, P_get(o, 2), P_get(P_get(o, 2), 1))
     if k == 7:
         v = P_error_attribute(o, name)
+        if v != UNBOUND:
+            return v
+    elif k > 0 and k < 4:
+        v = P_number_part(o, k, name)
         if v != UNBOUND:
             return v
     if slot < 6:
@@ -2806,6 +2847,8 @@ def P_digits(n: Int, base: Int) -> Int:
     return t + i
 
 def P_chr(w: Int) -> Int:
+    if P_is_big(w):
+        w = P_int(-1)
     n: Int = P_index_of(w)
     if n < 0 or n > 1114111:
         P_error("ValueError", "chr() arg not in range(0x110000)")
@@ -3778,10 +3821,12 @@ def P_list_index(v: Int, e: Int, start: Int, stop: Int) -> Int:
 def P_range_index(v: Int, e: Int) -> Int:
     if not P_in(e, v):
         P_error("ValueError", "range.index(x): x not in range")
-    return P_list_index(P_seq_of(5, v), e, NONE, NONE)
+    return P_to_int(P_floordiv(P_sub(e, P_range_word(v, 0)), P_range_word(v, 2)))
 
 def P_range_count(v: Int, e: Int) -> Int:
-    return P_list_count(P_seq_of(5, v), e)
+    if P_in(e, v):
+        return ZERO + 1
+    return ZERO
 
 def P_list_count(v: Int, e: Int) -> Int:
     n: Int = 0
@@ -3860,6 +3905,8 @@ def P_hash(w: Int) -> Int:
     if k == 34:
         return P_hash_frozen(w)
     if k == 13:
+        if P_get(w, 4) != 0:
+            P_die("the hash of a range past 64 bits is not lowered on this path")
         n: Int = P_range_len(w)
         if n == 0:
             return 0
@@ -3876,6 +3923,8 @@ def P_hash(w: Int) -> Int:
         n = P_by(w, 67, 0, 0, 0)
         if not P_is_whole(P_kind(n)):
             P_inexact("TypeError", _fire_num_word("__hash__ method should return an integer"))
+        if P_is_big(n):
+            return P_big_hash(n)
         n = P_num(n)
         if n == -1:
             return -2
@@ -5602,6 +5651,8 @@ def P_write(s: String) -> Int:
     return NONE
 
 def P_chr(w: Int) -> Int:
+    if P_is_big(w):
+        w = P_int(-1)
     n: Int = P_index_of(w)
     if n < 0 or n > 1114111:
         P_error("ValueError", "chr() arg not in range(0x110000)")
@@ -6139,6 +6190,9 @@ def P_real_double(w: Int) -> Int:
     return P_float(P_double(P_real_number(w)))
 
 def P_whole_number(w: Int) -> Int:
+    w = P_index_word(w)
+    if P_is_big(w):
+        return w
     return P_int(P_index_of(w))
 
 def P_math_trunc(w: Int) -> Int:
@@ -6305,7 +6359,11 @@ def _of_the_c_library(name) -> str:
         except ValueError as e:
             whole = f'''
     if P_is_whole(P_kind(w)) and P_whole_order(w, ZERO) <= 0:
-        P_error("ValueError", "{e}")'''
+        P_error("ValueError", "{e}")
+    if P_is_big(w) and P_mag_bits(P_get(w, 3), P_get(w, 2)) > 1023:
+        by: Int = P_mag_bits(P_get(w, 3), P_get(w, 2))
+        m: Float64 = P_scaled(Float64(P_big_leading(w, by - 56)), -56)
+        return P_float(external_call["{name}", Float64](m) + external_call["{name}", Float64](2.0) * Float64(by))'''
     return f'''
 def P_math_{name}(w: Int) -> Int:{whole}
     x: Float64 = P_double(P_real_number(w))
@@ -6329,7 +6387,7 @@ _WIDE_TEXTS, _BYTES_TEXTS = _functions(_WIDE), _functions(_BYTES)
 _MAKES_WIDE = re.compile(
     PREFIX + r"""(?:chr|literals|blob|to_bytes|str_encode|file_contents|working_directory|environment)\(|%[^a-zA-Z"]*c|["{:][^a-zA-Z"{}]*c["}]""")
 #: The calls that make bytes, and what the others are where there is none.
-_MAKES_BYTES = re.compile(PREFIX + r"(?:blob|to_bytes|str_encode|file_contents)\(")
+_MAKES_BYTES = re.compile(PREFIX + r"(?:blob|to_bytes|int_to_bytes|int_from_bytes|str_encode|file_contents)\(")
 _NOT_BYTES = {
     name: re.sub(r":\n.*", ":\n    return %s\n" % (
         "False" if "-> Bool:" in text else "0"), text, count=1, flags=re.S)

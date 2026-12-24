@@ -2953,6 +2953,90 @@ print(pow(3, 1000, 10**20), pow(7, -1, 10**18 + 9), {2**70: 1}[2**70], len(str(3
 '''
 
 
+# Ranges past 64 bits, and the methods of an integer.
+BIG_RANGES_AND_BYTES = r'''
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+B = 2 ** 100
+r = range(B)
+print(r, r[0], r[-1], r[B - 1], len(range(B, B + 5)), bool(r), bool(range(B, B)), range(B, B + 9, 2)[1], range(5, B, B // 3))
+def show(f):
+    try: return f()
+    except (OverflowError, IndexError, ValueError, TypeError) as e: return type(e).__name__ + ": " + str(e)
+print(show(lambda: len(r)), show(lambda: r[B]), show(lambda: list(r)), show(lambda: chr(B)), show(lambda: [1][B]), show(lambda: range(B, "a")), show(lambda: range(1, B, 0)))
+print(list(range(B, B + 3)), list(reversed(range(B, B + 3))), list(range(B, B - 9, -4)), list(range(2**63 - 2, 2**63 + 2)), list(range(-2**63, -2**63 + 2)), [x for x in range(-2**64, -2**64 + 3)])
+for i in range(B, B + 4, 3): print(i)
+for i in range(10**20):
+    if i > 2: break
+    print(i)
+for i, j in zip(range(B, B * 2, B // 2), "ab"): print(i, j)
+print(B in r, B - 1 in r, -1 in r, 5 in r, B in range(10), B + 2 in range(B, B * 2, 2), range(B) == range(B), range(B, B) == range(0), r.start, r.stop, r.step, range(B, B + 5).index(B + 3), range(3, 30, 4).index(11), range(3, 30, 4).count(11), range(B, B + 5).count(B + 5), "abc"[:B], [1, 2, 3][-B:B], range(10)[B:], sum(range(B, B + 3)), max(range(B, B + 3)), -2**63 in range(-2**63, 2**63 - 1), len(range(-2**62, 2**61)))
+print((255).to_bytes(2, "big"), (B + 1).to_bytes(16, "little"), int.from_bytes(b"\x01\x02", "big"), int.from_bytes((B * 3).to_bytes(20, "big"), "big") == B * 3, (-B).to_bytes(14, "little", signed=True), int.from_bytes((-B).to_bytes(14, "little", signed=True), "little", signed=True) == -B, (B - 1).bit_count(), (-7).bit_count(), (5).conjugate(), B.as_integer_ratio(), show(lambda: (256).to_bytes(1, "big")), show(lambda: (-1).to_bytes(1, "big")), show(lambda: (200).to_bytes(1, "big", signed=True)), (5).to_bytes(), int.from_bytes([1, 0]), (0).to_bytes(0, "big"), show(lambda: (5).to_bytes(2, "middle")), B.numerator, B.denominator, (7).real, (7).imag, (2.5).as_integer_ratio(), (1e-300).as_integer_ratio()[1].bit_length(), (1e300).as_integer_ratio()[1], (2.5).real, True.numerator)
+'''
+
+# `math`, limits and errors of big integers.
+BIG_MATHEMATICS = r'''
+import math
+from math import comb, factorial, gcd, isqrt
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+B = 10 ** 50
+def show(f):
+    try: return f()
+    except (OverflowError, ValueError, TypeError, ZeroDivisionError) as e: return type(e).__name__ + ": " + str(e)
+print(factorial(50), factorial(0), len(str(factorial(1000))), comb(200, 100), math.perm(60, 30), gcd(B, 6 ** 80), math.lcm(B, 7 ** 30), isqrt(B), isqrt(B - 1), isqrt(2 ** 200 - 1), isqrt(10 ** 401), isqrt(17), isqrt(0), isqrt(2**63), isqrt(2**64 - 1), isqrt(3037000500**2 - 1))
+print(math.prod(range(1, 30)), math.sqrt(B), math.floor(1e25), math.ceil(-1e25), math.trunc(1e25), math.pow(B, 2), show(lambda: math.sqrt(10 ** 400)), show(lambda: math.exp(B)), math.log(10 ** 400), math.log2(2 ** 2000), math.log10(10 ** 500), math.log(B), math.log(10 ** 400, 10), show(lambda: math.log(-B ** 9)))
+print(show(lambda: float(10 ** 400)), show(lambda: 10 ** 400 / 3), show(lambda: 10 ** 400 * 1.0), 10 ** 400 / 10 ** 399, 10 ** 400 // 10 ** 398, 10 ** 400 == 1e300, 10 ** 400 > float("inf"), show(lambda: int(float("inf"))), show(lambda: B // 0), show(lambda: B % 0), show(lambda: 1 << -1), show(lambda: B >> -1), show(lambda: pow(B, 2, 0)), show(lambda: pow(4, -1, 6)))
+print(show(lambda: len(str(10 ** 4299))), show(lambda: str(10 ** 4300)), show(lambda: int("1" * 4300) % 97), show(lambda: int("1" * 4301)), show(lambda: int("12x" + "1" * 30)), len(hex(10 ** 5000)), show(lambda: f"{10 ** 4300}"), show(lambda: "%d" % 10 ** 4300), show(lambda: int("f" * 5000, 16) % 97), show(lambda: int("1_" * 20 + "1")), show(lambda: int("1__" * 20 + "1")), int("z" * 40, 36), show(lambda: int("9" * 25, 8)))
+print(math.isclose(B, B + 1), B.is_integer(), abs(-B), sum([B, 1, 2.5]), divmod(-B, 7), divmod(B, -B), min(B, -B, 1.5), sorted([B, -B, 0, 1e60, -1e60, B + 1]), B in [1, B], [B].index(10 ** 50), len({B, B + 1, 10 ** 50}), {1e22: "f"}[10 ** 22], hash(10 ** 22) == hash(1e22), -B % 10 ** 9, isinstance(B, int), type(B), bool(B), B and 1, not B)
+fib = [0, 1]
+for i in range(300): fib.append(fib[-1] + fib[-2])
+print(fib[-1], fib[100], sum(int(c) for c in str(2 ** 1000)))
+x = 1
+for i in range(70): x *= 7; x += i; x -= 1
+x //= 3; x |= 1; x ^= B; x <<= 5; x >>= 3; x &= ~(1 << 60); x %= B; x **= 2
+print(x)
+def f(n): return 1 if n < 2 else n * f(n - 1)
+print(f(60), f"{B:e} {B:.3f} {B:g} {B:%} {2**70:#x} {2**70:,}", str(B)[::-1][:5], repr(B), [B], (B,), {B: B})
+print(1 if B else 0, "%s %r %i" % (B, B, B), "{:>60}".format(B), "{0:,}".format(B), round(B, -48), round(1.5 * B), int(-1.5e30), 7 * B // B, B * True, True + B, B - False, complex if False else 0)
+'''
+
+# Big integers where a word is asked for: hashes, starts, steps, operators.
+BIG_WORDS = r'''
+def same(x): return x
+print(same(1), same(2.5), same("a"))
+class H:
+    def __init__(self, a, b): self.a, self.b = a, b
+    def __hash__(self): return hash((self.a, self.b)) * 1000003 ^ hash("k") * 0
+    def __eq__(self, o): return self.a == o.a and self.b == o.b
+print(len({H(1, 2), H(1, 2), H(2, 1)}), hash(H(1, 2)) == hash(hash((1, 2)) * 1000003))
+print(list(enumerate("ab", 10 ** 20)), list(enumerate("ab")), list(enumerate("ab", 2 ** 49 - 2)), [1, 2, 3, 4][::10 ** 20], [1, 2, 3][::-10 ** 20], "abc"[-10 ** 20::2])
+try: print([1] * 10 ** 20)
+except OverflowError as e: print(type(e).__name__)
+class V:
+    def __init__(self, n): self.n = n
+    def __mul__(self, o): return V(self.n * o)
+    def __rmul__(self, o): return V(o * self.n)
+    def __lt__(self, o): return self.n < o
+    def __index__(self): return self.n
+print((V(10 ** 30) * 3).n, (10 ** 30 * V(2)).n, V(3) < 10 ** 30, 10 ** 30 > V(3), hex(V(2 ** 70)))
+def digits(n, b):
+    out = []
+    while n: n, r = divmod(n, b); out.append(r)
+    return out[::-1]
+print(digits(3 ** 90, 7))
+def h(s):
+    x = 14695981039346656037
+    for c in s: x = ((x ^ ord(c)) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return x
+print(h("hello"), h("hello") >> 33, h("world") % 1000)
+def lcg(s): return (s * 6364136223846793005 + 1442695040888963407) % 2 ** 64
+s = 1
+for _ in range(5): s = lcg(s); print(s, s / 2 ** 64)
+def inv(a, m): return pow(a, m - 2, m)
+print(inv(12345, 2 ** 61 - 1), inv(3, 2 ** 127 - 1))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -2963,7 +3047,10 @@ MIXED += [("identity", IDENTITY),
           ("integer_enumeration", INTEGER_ENUMERATION),
           ("files_and_paths", FILES_AND_PATHS),
           ("system_errors", SYSTEM_ERRORS),
-          ("big_integers", BIG_INTEGERS)]
+          ("big_integers", BIG_INTEGERS),
+          ("big_ranges_and_bytes", BIG_RANGES_AND_BYTES),
+          ("big_mathematics", BIG_MATHEMATICS),
+          ("big_words", BIG_WORDS)]
 PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("operators", OPERATORS), ("messages", messages()),
             ("operators_inherited", OPERATORS_INHERITED),

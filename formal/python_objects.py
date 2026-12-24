@@ -119,6 +119,16 @@ _METHODS = {
               ((13,), "range_count", [("", None)])],
     "is_integer": [((1, 2, 3), "is_integer", [])],
     "bit_length": [(_WHOLE, "bit_length", [])],
+    "bit_count": [(_WHOLE, "bit_count", [])],
+    "conjugate": [((1, 2, 3), "pos", [])],
+    "as_integer_ratio": [(_WHOLE, "int_ratio", []),
+                         ((3,), "float_ratio", [])],
+    "to_bytes": [(_WHOLE, "int_to_bytes", [
+        ("length", f"{P}int(1)"), ("byteorder", f'{P}say("big")'),
+        ("signed", str(R.FALSE))])],
+    "from_bytes": [((R.TYPE,), "int_from_bytes", [
+        ("bytes", None), ("byteorder", f'{P}say("big")'),
+        ("signed", str(R.FALSE))])],
     "append": [((R.LIST,), "list_append", [("", None)])],
     "extend": [((R.LIST,), "list_extend", [("", None)])],
     "insert": [((R.LIST,), "list_insert", [("", None), ("", None)])],
@@ -170,7 +180,7 @@ _MAKES_HASHED = re.compile(
     rf"{P}(?:(?:dict|set_new|set_from|rest_keywords)\(|type_of_kind\("
     rf"(?:{R.DICT}|{R.SET}|{R.FROZENSET})\))")
 #: Keyword-only parameters of the methods above.
-_BY_KEYWORD = {"sort": 2}
+_BY_KEYWORD = {"sort": 2, "to_bytes": 1, "from_bytes": 1}
 
 
 def _const(n) -> str:
@@ -1373,7 +1383,7 @@ class _Program:
         if source.startswith(f"{P}range("):
             # Nothing else sees this range or its iterator.
             r = fn.temp(source)
-            at = fn.temp(_call("get", r, 1))
+            at, wide = (fn.temp(_call("get", r, i)) for i in (1, 4))
             left, by = fn.temp(_call("range_len", r)), fn.temp(
                 _call("get", r, 3))
             fn.add("while True:")
@@ -1384,6 +1394,9 @@ class _Program:
                     fn.add(before)
                 fn.add("break")
             self._element = fn.temp(_call("int", at))
+            fn.add(f"if {wide} != 0:")
+            fn.add(f"    {self._element} = "
+                   + _call("range_element", r, self._element))
             fn.add(f"{left} = {left} - 1")
             fn.add(f"if {left} > 0:")
             fn.add(f"    {at} = {at} + {by}")
@@ -1618,7 +1631,7 @@ class _Program:
                 "check_call", _quoted(name), "n", "names",
                 len(params) - keywords, _quoted(known)))
             for i, (key, default) in enumerate(params):
-                at = -1 if keywords else i
+                at = i if i < len(params) - keywords else -1
                 out.append(f"        a{i}: Int = " + _call(
                     "named", _quoted(name), "n", "args + 8", "names", at,
                     _quoted(key), _const(R.UNBOUND) if default is None

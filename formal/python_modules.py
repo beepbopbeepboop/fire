@@ -86,14 +86,14 @@ def isqrt(n):
     n = _index(n)
     if n < 0:
         raise ValueError("isqrt() argument must be nonnegative")
-    low, high = 0, min(n, 3037000499)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if middle * middle <= n:
-            low = middle
-        else:
-            high = middle - 1
-    return low
+    if n == 0:
+        return 0
+    root = 1 << (n.bit_length() + 1) // 2
+    while True:
+        lower = (root + n // root) // 2
+        if lower >= root:
+            return root
+        root = lower
 def comb(n, k):
     n, k = _index(n), _index(k)
     if n < 0:
