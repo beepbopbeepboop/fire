@@ -1416,8 +1416,6 @@ int64_t     mojo_box_int(int64_t v);
  * plain int stays, bare/boxed string parses, double box truncates, None or
  * a container raises TypeError. */
 int64_t     mojo_int_of_word(int64_t w);
-/* `float(x)` on a word of unknown kind. */
-double      mojo_float_of_word(int64_t w);
 /* Python's `int(float)`: truncation toward zero while the value fits int64_t,
  * and an EXACT kind-'I' box past ±2^63 (the double decomposed into its
  * integer mantissa and exponent, never saturated — a C `(int64_t)` cast of an
