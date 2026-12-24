@@ -679,6 +679,10 @@ MEASURED_PEAK_GB = {
     # until `--apply-peaks` reads a fresh suite log.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 385818 / list 311393 as of 2026-12-23, Linux ELF 382632 / 309398); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
+    # 2026-12-24 registration measurement under `tools/memslot.py --gb 8`:
+    # memcap peak 0.3 GB across up to 3 procs, ~6-8 s, 27 unittest cases
+    # (14 expected failures, no Lean process started).
+    'formal-lean-proof-memory-ceiling': (0.3, 'measured'),
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -4141,6 +4145,33 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
      extra=['test_formal_x86_endtoend_hval_cost_baseline.py',
             'formal/x86_64_endtoend_test.py', 'formal/x86_64_codegen.py'],
      desc='x86-64 end-to-end cost baseline char pins (text-only measurement)')
+# The proof peak-record freshness check and the per-proof `-M` table, registered
+# 2026-12-24 (bug: gate-formal-lean-proof-memory-ceiling-unregistered). It runs
+# NO Lean: the mechanism tests monkeypatch `run_lean` off, and the freshness
+# tests only regenerate proof texts through clang. Measured on this tree under
+# `tools/memslot.py --gb 8`: 27 unittest cases, ~6 s, 0.3 GB peak (`tiny`).
+# It is the ONLY check of `formal/proof_memory_peaks.json` record freshness in
+# the tree, and it sat outside the registry under the `test_formal_*` family
+# rule's blanket excuse while RED -- proof texts moved under emitter churn, the
+# records went stale, and the gate stayed green because no job ran it. In
+# `check` so every gate observes the staleness, and in `proofs`/`x86` beside
+# `formal-x86-endtoend`, whose stems it watches.
+#
+# RED at registration (14 of 27): 11 failures are stale `text_sha256`
+# fingerprints after emitter churn (all four committed records: wide_expr,
+# wide_recv, list_literal_index and bigbody_proof), and 3 are the bigbody
+# table/policy trio. The re-measure and the bigbody ceiling decision are their
+# own docs; the marker's count is the anti-rot that forces it off when they
+# land.
+test('formal-lean-proof-memory-ceiling',
+     [PY, 'test_formal_lean_proof_memory_ceiling.py'],
+     deps=['preflight'], mem='tiny',
+     expect='14 of 27: 11 stale proof-record fingerprints after emitter churn '
+            '(wide_expr, wide_recv, list_literal_index, bigbody_proof) plus '
+            'the 3 bigbody table/policy cases (docs: '
+            'bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md, '
+            'bugs/mid/FORMAL_bigbody_proof_peak_over_per_proof_ceiling.md)',
+     desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
      desc='every byte the x86-64 emitter can produce is a step the model can step')
@@ -6411,6 +6442,11 @@ BUCKETS = {
               # bucket, and in `check` for `formal-sys`'s reason: no Lean, four
               # seconds.
               'formal-reproducible',
+              # …and `formal-lean-proof-memory-ceiling`, registered 2026-12-24:
+              # 27 unittest cases, ~6 s / 0.3 GB, no Lean — the only check that
+              # compares the committed proof peak records against the current
+              # emitter, and the one that was RED with no job running it.
+              'formal-lean-proof-memory-ceiling',
               # …and `selfhost-struct-layout-map`: a pure source-text reader
               # (0.0 GB, sub-second, no build) in the everyday loop rather
               # than in `regressions` because GATE registration is exactly
@@ -6492,6 +6528,7 @@ BUCKETS = {
                'refusal-taxonomy', 'comptime-parity',
                'returned-frame-layout', 'formal-x86',
                'formal-x86-cost-baseline',
+               'formal-lean-proof-memory-ceiling',
                'formal-x86-endtoend', 'formal-x86-model',
                'formal-x86-machine-model',
                # The eight host-module suites registered above. The four in
@@ -6656,7 +6693,8 @@ BUCKETS = {
                 # BYTES, so `proofs` is where the rest of the formal picture
                 # lives and it belongs beside it.
                 'formal-reproducible'],
-    'x86': ['formal-x86', 'formal-x86-cost-baseline', 'formal-x86-endtoend', 'formal-x86-model',
+    'x86': ['formal-x86', 'formal-x86-cost-baseline', 'formal-lean-proof-memory-ceiling',
+            'formal-x86-endtoend', 'formal-x86-model',
             'formal-x86-machine-model',
             # The decoder, which is x86-64 coverage with no image in it: half a
             # second and one round-trip check, and registered with no bucket,
@@ -8057,16 +8095,18 @@ _MARKER_FAILURES = re.compile(
     r'(?P<n>\d+)\s+(?:of\s+(?P<total>\d+)|failing)\b', re.I)
 
 # …and the count the run actually produced, from the summary line the test
-# files in this tree print. Three shapes, because three families of harness
-# print three: `Results: 9 passed, 3 failed`, `[x86_64] PASS=59 FAIL=1 of 60`,
-# and `146/148 checks passed` (total minus passed). The LARGEST count any
-# summary line reports is the one used, so a harness that prints an interim
-# tally cannot be under-counted, and one that prints only a final line is read
-# exactly.
+# files in this tree print. Four shapes, because four families of harness print
+# four: `Results: 9 passed, 3 failed`, `[x86_64] PASS=59 FAIL=1 of 60`,
+# `146/148 checks passed` (total minus passed), and unittest's own
+# `FAILED (failures=14)` (which prints no passed count at all). The LARGEST
+# count any summary line reports is the one used, so a harness that prints an
+# interim tally cannot be under-counted, and one that prints only a final line
+# is read exactly.
 _SUMMARY_FAILURES = (
-    re.compile(r'\b(\d+)\s+passed,\s*(\d+)\s+failed\b'),
-    re.compile(r'\bPASS=(\d+)\s+FAIL=(\d+)\b'),
-    re.compile(r'\b(\d+)/(\d+)\s+checks passed\b'),
+    (re.compile(r'\b(\d+)\s+passed,\s*(\d+)\s+failed\b'), False),
+    (re.compile(r'\bPASS=(\d+)\s+FAIL=(\d+)\b'), False),
+    (re.compile(r'\b(\d+)/(\d+)\s+checks passed\b'), True),
+    (re.compile(r'\bFAILED\s*\([^)]*\bfailures=(\d+)[^)]*\)'), False),
 )
 
 
@@ -8093,12 +8133,10 @@ def observed_failures(output: str):
     whose count cannot be checked is not a checked marker.
     """
     best = None
-    for rx, subtract in ((_SUMMARY_FAILURES[0], False),
-                         (_SUMMARY_FAILURES[1], False),
-                         (_SUMMARY_FAILURES[2], True)):
+    for rx, subtract in _SUMMARY_FAILURES:
         for m in rx.finditer(output or ''):
             groups = m.groups()
-            n = (int(groups[1]) - int(groups[0])) if subtract else int(groups[1])
+            n = int(groups[-1]) - (int(groups[0]) if subtract else 0)
             best = n if best is None else max(best, n)
     return best
 
@@ -8150,7 +8188,8 @@ def _expect_count_drift(spec, reason, results):
                 f'but the run printed no failure count this runner can read, '
                 f'so that count is UNCHECKED — print one of '
                 f'"N passed, M failed" / "PASS=N FAIL=M" / "N/M checks '
-                f'passed", or drop the number from the marker')
+                f'passed" / "FAILED (failures=N)", or drop the number from '
+                f'the marker')
     if got != claimed:
         return (f'marked expect={reason!r} for {claimed} failing case(s), but '
                 f'the run produced {got} — a NEW failure inside an '
