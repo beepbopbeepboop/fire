@@ -39,7 +39,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_set, _ann_absent, _as_funcdef_node
+from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_list, _as_set, _ann_absent, _as_funcdef_node
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
@@ -3151,10 +3151,8 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'set'
     if gimple_ctypes.TypeLattice.is_bytes(_t):
         return 'bytes'
-    # A `char *` is NOT statically a str: it is also the representation of an
-    # exception value, whose class lives in its header (`type(e) is KeyError`,
-    # `type(ValueError("q")) == str` is False). The runtime word helper (or
-    # `mojo_type_of`) answers that question; see `_lc_type_arm`.
+    if gimple_ctypes.TypeLattice.is_cstr(_t):
+        return 'str'
     # ONLY the plain `int` C type names a Python int. An `int64_t` is this
     # backend's word: it is also every erased pointer and every MIXED return
     # (`describe(True)` yields 42 or "forty-two"), so answering 'int' for it
@@ -3546,14 +3544,6 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
         _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
         return 'char *', gen._new_val(
             'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
-    if gimple_ctypes.TypeLattice.is_cstr(_at):
-        # A char* variable may be an exception text block whose header names
-        # its class (`type(x).__name__` for `x = ValueError("q")`). Ask the
-        # runtime word helper, which checks the exception header before
-        # falling back to the word's regular kind ("str").
-        gen._needs_type_name_table = True
-        _w = gen._cast('int64_t', _av)
-        return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
     _tn = _static_type_name(gen, arg)
     if _tn:
         return 'char *', gen._new_val('char *', gen._intern_string(_tn))
@@ -13112,7 +13102,7 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
     _dsub_in = gen._dict_subclass_of(rt)
     if _dsub_in and not gen._struct_defines_method(_dsub_in, '__contains__'):
         _dsub_dp = gen._new_val('MojoDict *', f"{rv}->_data")
-        xt, xv = gen._char_to_cstr(xt, xv, True, True, left_node)
+        xt, xv = gen._char_to_cstr(xt, xv, True, True)
         gen._emit_call('int', ti, 'mojo_dict_contains',
                        [('MojoDict *', _dsub_dp), (xt, xv)])
     elif gimple_ctypes.TypeLattice.is_list(rt):
@@ -13756,6 +13746,11 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
+    # The per-slot tuple record's OWN invalidation flag (see the propagation
+    # arm below): `_nested_invalid` guards the JOINED element type, which a
+    # mixed tuple has none of; the per-slot record is the other question —
+    # one type PER SLOT, which mixing does not corrupt — so it gets its own.
+    _slots_invalid = False
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for el, et, ev in lowered:
         if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
@@ -13842,8 +13837,36 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
-            if not _nested_invalid and ev in gen._tuple_slot_types:
-                gen._tuple_slot_types.setdefault(t, gen._tuple_slot_types[ev])
+            # The per-slot tuple record rides ALONGSIDE the nested element
+            # type, not behind it: `_nested_invalid` above guards the JOINED
+            # type a mixed tuple's slots have none of, while the record IS
+            # the per-slot answer — and a heterogeneous tuple list is exactly
+            # the shape that needs it. Gating the record on `_nested_invalid`
+            # left every keyed sort of one (`sorted(ts, key=lambda t: t[1])`
+            # over `[("a", 2.5), ("b", 0.5), ...]`) with no record at all:
+            # the lambda's slot read came back the slot's BOX and the key was
+            # appended by its ADDRESS, ordering the sort by the heap (min and
+            # max alike). Propagated only while every tuple element's record
+            # AGREES — the `_list_literal_tuple_slots` rule, one type per
+            # slot across the elements; a disagreement describes no single
+            # slot layout and gets no record, the same answer the joined type
+            # gives itself. The record is also the one `_build_sort_keys`
+            # binds to the key lambda's parameter, so a list built here feeds
+            # the slot-key path with no name in between.
+            if ev in gen._tuple_slot_types and not _slots_invalid:
+                _ev_slots = _as_list(gen._tuple_slot_types[ev])
+                if t not in gen._tuple_slot_types:
+                    gen._tuple_slot_types[t] = _ev_slots
+                else:
+                    _prev_slots = _as_list(gen._tuple_slot_types[t])
+                    _agree = len(_prev_slots) == len(_ev_slots)
+                    for _si in range(len(_ev_slots)):
+                        if _agree and not _str_eq(_as_str(_prev_slots[_si]),
+                                                  _as_str(_ev_slots[_si])):
+                            _agree = False
+                    if not _agree:
+                        _slots_invalid = True
+                        gen._tuple_slot_types.pop(t, None)
         # Propagate dict value type from appended dict elements to the
         # list temp, so subsequent list[0]["key"] knows the dict value
         # type (char * vs int64_t vs double) — see BUG-2026-044.

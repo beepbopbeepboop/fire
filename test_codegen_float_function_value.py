@@ -69,34 +69,6 @@ from helper import half
 fs = [half]
 print(fs[0](3.0))
 '''}, '1.5\n'),
-    # (CODEGEN_function_value_result_kind_is_guessed) A list of functions
-    # with DIFFERENT results: the list recorded its FIRST function's result
-    # type (`half`'s `double`) and every call through it was read as a
-    # double — `fs[1](-3)` printed 3.0 for `abs(-3)`. `abs` as a value has
-    # no recorded result type (a builtin read as a value goes through
-    # `_lie_builtin_value_map_fastpath`, which notes the name in
-    # `_func_value_names` but records no return type), so the container-wide
-    # unanimity join never saw it. An unknown-typed element now POISONS the
-    # container's entry (`note_container_callable_ret`), and the call keeps
-    # the box and its runtime kind. `fs[0](3.0)` is the control: the typed
-    # element still reads right in the poisoned list.
-    'mixed_ret_list': ({'main': '''\
-def half(x):
-    return x / 2
-fs = [half, abs]
-print(fs[1](-3))
-print(fs[0](3.0))
-'''}, '3\n1.5\n'),
-    # The same join in the OTHER store order: an unknown-typed element that
-    # arrives FIRST must poison too — the container-wide answer may not be
-    # recorded just because a typed element arrives afterwards.
-    'mixed_ret_list_reversed': ({'main': '''\
-def half(x):
-    return x / 2
-fs = [abs, half]
-print(fs[0](-3))
-print(fs[1](3.0))
-'''}, '3\n1.5\n'),
     # The same value through a local name.
     'local_value': ({'helper': '''\
 def half(x):
@@ -148,6 +120,38 @@ print(sorted(ws, key=lambda w: w / 2), sorted(ws, key=lambda w: -w / 2))
 xs.sort(key=lambda x: -x)
 print(xs)
 '''}, '[0.1, 0.5, 0.9] [0.9, 0.5, 0.1]\n0.9 0.1\n[1, 2, 3] [3, 2, 1]\n[0.9, 0.5, 0.1]\n'),
+    # A float a NAMED key function returns: `neg`'s unannotated parameter is
+    # the word of a double-returning function, whose body reads it box-aware
+    # (the float/word boundary contract), so the synthesized key call passes
+    # the double element as its BOX. Cast straight to the int64_t slot it
+    # truncated instead: every key was `(int64_t)0.9 == 0` and the sort
+    # returned the input order (min and max alike), exit 0.
+    'named_function_float_key': ({'main': '''\
+def neg(x): return -x * 1.0
+xs = [0.9, 0.1, 0.5]
+print(sorted(xs, key=neg))
+print(min(xs, key=neg), max(xs, key=neg))
+ys = [0.9, 0.1, 0.5]
+ys.sort(key=neg)
+print(ys)
+'''}, '[0.9, 0.5, 0.1]\n0.9 0.1\n[0.9, 0.5, 0.1]\n'),
+    # A float a key lambda reads out of a TUPLE SLOT: the slot the tuple
+    # records as a double comes back from the runtime's boxed read as its
+    # 'd' BOX (a double has no int64_t spelling), and the key had to be
+    # unboxed and appended under 'd' — not appended as the box's ADDRESS,
+    # which ordered the sort by the heap: the input order for `sorted`, the
+    # allocation order for min/max, exit 0.
+    'tuple_slot_float_key': ({'main': '''\
+ts = [("a", 2.5), ("b", 0.5), ("c", 1.5)]
+print(sorted(ts, key=lambda t: t[1]))
+print(min(ts, key=lambda t: t[1]), max(ts, key=lambda t: t[1]))
+'''}, "[('b', 0.5), ('c', 1.5), ('a', 2.5)]\n('b', 0.5) ('a', 2.5)\n"),
+    # The same slot key over an INLINE literal — the list never takes a name,
+    # so the per-slot record has to ride the literal's own propagation, not
+    # a named local's pre-pass record.
+    'tuple_slot_float_key_inline': ({'main': '''\
+print(sorted([("a", 2.5), ("b", 0.5), ("c", 1.5)], key=lambda t: t[1]))
+'''}, "[('b', 0.5), ('c', 1.5), ('a', 2.5)]\n"),
     # A direct call of `float` takes a `char *`; the word wrapper of `f = float` read
     # a string of the heap as a number: its address.
     'float_of_a_string': ({'main': '''\

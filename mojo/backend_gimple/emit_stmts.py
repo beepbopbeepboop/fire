@@ -3562,36 +3562,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # (`__init__` / `go` pattern), so the first `os.path.join`
                 # ran on the box's bytes.
                 v, vtype = '0', 'int64_t'
-            # Stage 5c (field-to-field): `x.f = y.g` copies the word verbatim,
-            # and the two fields may spell `None` differently -- `g`'s None the
-            # bare 0 (a refs field, rule 1) and `f`'s the shared box (a word
-            # field with None evidence) -- so the stored word is None under the
-            # source's convention and the integer 0 under the destination's,
-            # and every later reader of `f` misreads it
-            # (CODEGEN_field_to_field_store_mixes_none_conventions, doc
-            # deleted with the fix).
-            # Convert at the store, and only where the two conventions are
-            # PROVEN to differ (`field_store_none_conversion` asks both fields'
-            # `field_value_class` / `field_may_hold_none`): the source's bare 0
-            # becomes the box in the destination, and the mirror turns a None
-            # box back into the bare 0. Fields that keep one convention end to
-            # end (the classes/12 refs-none family) answer '' and keep the
-            # verbatim copy. The conversion is a WORD operation: a float/double
-            # word has no int64_t spelling that survives `_to_int64` (it
-            # truncates), and a float field read is not a None-convention
-            # question anyway, so it is skipped.
-            _f2f = ginf.field_store_none_conversion(
-                gen, struct_name, node.target.member, node.value)
-            if _f2f and (gimple_ctypes.TypeLattice.is_int_word(vtype)
-                         or gimple_ctypes.TypeLattice.ends_in_star(vtype)):
-                _f2f_w = gen._to_int64(vtype, v)
-                if _f2f == 'refs_to_box':
-                    v = gen._call_expr('int64_t', 'mojo_box_none_if_null',
-                                       [('int64_t', _f2f_w)])
-                else:
-                    v = gen._call_expr('int64_t', 'mojo_none_box_to_null',
-                                       [('int64_t', _f2f_w)])
-                vtype = 'int64_t'
             vtype, v = ginf.number_field_store(gen, struct_name, node.target.member, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
@@ -8624,7 +8594,12 @@ def _gen_stmt_ExprStmt(gen, node):
         # and the same tagged-word rule (see `_box_param_call_args`): a bare
         # `f(None)` / `f(True)` whose parameter is the tagged word must box its
         # argument by kind, or the callee reads the bare word it was given.
-        arg_pairs = ginf._box_float_call_args(gen, raw_name, arg_pairs)
+        # The contract row is asked with THIS call's resolved signature (the
+        # same record-first rule the padding above uses), for the same
+        # overload-set reason as `_lower_named_call`'s call.
+        arg_pairs = ginf._box_float_call_args(gen, raw_name, arg_pairs,
+                                              ret_type=_adopted_ret,
+                                              param_ctypes=expected_params)
         arg_pairs = ginf._box_param_call_args(gen, raw_name, arg_pairs,
                                               getattr(node.value, 'args', None),
                                               getattr(node.value, 'kwargs', None))
@@ -8874,6 +8849,31 @@ def _gen_stmt_AssertStmt(gen, node):
     gen._emit_label(bb_ok)
 
 
+def _is_user_exception_class(gen, name: str) -> bool:
+    """Is the compiled struct `name` an exception class (a subclass, however
+    indirectly, of `Exception`/`BaseException` or of a known builtin
+    exception)? Walked over the compile's own `_struct_bases` table, so
+    `class LimitError(Exception)` and `class MyErr(LimitError)` both answer
+    True. `_exc_descendants` cannot be used here: it only keys an ancestor a
+    builtin exception declares as a parent (`OSError`, `LookupError`, ...) and
+    `Exception` itself has no such entry."""
+    _bases = getattr(gen, '_struct_bases', None) or {}
+    _known = getattr(gen, '_KNOWN_EXCEPTION_NAMES', ())
+    _todo = [name]
+    _seen: dict = {}
+    while _todo:
+        _cur = _as_str(_todo.pop())
+        if _cur in _seen:
+            continue
+        _seen[_cur] = True
+        for _b in (_bases.get(_cur) or []):
+            _b = _as_str(_b)
+            if _b in ('Exception', 'BaseException') or _b in _known:
+                return True
+            _todo.append(_b)
+    return False
+
+
 def _gen_stmt_RaiseStmt(gen, node):
     # Bare `raise` (re-raise): the currently-live exception's type tag,
     # message, and object were already set when it was first raised (or
@@ -8897,7 +8897,7 @@ def _gen_stmt_RaiseStmt(gen, node):
         if gimple_ctypes.TypeLattice.ends_in_star(_rv_t):
             _rv_sn = gimple_exprtypes._struct_name_of(_rv_t)
             if (_rv_sn and _rv_sn in gen.struct_field_types
-                    and gimple_ctypes._is_user_exception_class(gen, _rv_sn)):
+                    and _is_user_exception_class(gen, _rv_sn)):
                 _rv_vt, _rv_vv = gen.lower_expr(val)
                 gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_rv_sn)}"])
                 gen._rt_void('mojo_exc_obj_set', [gen._cast('void *', f"{_rv_vv}")])
@@ -8924,7 +8924,7 @@ def _gen_stmt_RaiseStmt(gen, node):
         _ie_name = _as_str(val.func.name)
         if (_ie_name in gen.struct_field_types
                 and len(gen.struct_field_types[_ie_name]) > 0
-                and gimple_ctypes._is_user_exception_class(gen, _ie_name)
+                and _is_user_exception_class(gen, _ie_name)
                 and not gen._locally_binds_name(_ie_name)):
             _ie_t, _ie_v = gen.lower_expr(val)
             gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_ie_name)}"])
@@ -8963,39 +8963,7 @@ def _gen_stmt_RaiseStmt(gen, node):
         exc_name = val.name
     # else: `raise e` re-raising a bound variable — the type tag set
     # when `e` was originally raised (and copied onto it in the handler
-    # below) is still live in the runtime slot; leave it alone. A variable
-    # holding an exception VALUE (`x = ValueError("q"); raise x`) carries its
-    # class in the text block's header, which the live slot does not know:
-    # ask the runtime for the tag and restore the type/object/message slots
-    # from x before raising. A word that is not a registered exception text
-    # keeps the existing re-raise behaviour (its slots are untouched).
-    if exc_name is None and isinstance(val, gimple_ctypes.IdentExpr):
-        _rv_t, _rv_v = gen.lower_expr(val)
-        _rv_ts = _as_str(_rv_t)
-        if (gimple_ctypes.TypeLattice.is_cstr(_rv_ts)
-                or gimple_ctypes.TypeLattice.is_word(_rv_ts)
-                or gimple_ctypes.TypeLattice.ends_in_star(_rv_ts)):
-            _rv_word = gen._to_int64(_rv_ts, _rv_v)
-            _exc_tag = gen._new_temp('int64_t')
-            gen._rt_into(_exc_tag, 'mojo_exc_text_type', [_rv_word])
-            _exc_zero = gen._new_val('int64_t', '0')
-            _is_exc_val = gen._cmp(_exc_tag, '!=', _exc_zero)
-            _bb_from_val = gen._new_bb()
-            _bb_raise_val = gen._new_bb()
-            gen._cond_goto(_is_exc_val, _bb_from_val, _bb_raise_val)
-            gen._emit_label(_bb_from_val)
-            gen._rt_void('mojo_exc_type_set', [_exc_tag])
-            _exc_vp = gen._cast('void *', _rv_v)
-            gen._rt_void('mojo_exc_obj_set', [_exc_vp])
-            if gimple_ctypes.TypeLattice.is_cstr(_rv_ts):
-                _exc_mp = _rv_v
-            else:
-                _exc_mp = gen._cast('char *', _rv_v)
-            gen._rt_void('mojo_exc_msg_set', [_exc_mp])
-            gen._goto(_bb_raise_val)
-            gen._emit_label(_bb_raise_val)
-            gen._rt_void('mojo_raise', [])
-            return
+    # below) is still live in the runtime slot; leave it alone.
 
     # Evaluate the message argument ONCE, before tagging the exception:
     # CPython evaluates the constructor argument first, so a call message
@@ -9092,11 +9060,23 @@ def _gen_stmt_RaiseStmt(gen, node):
         # registered copy. Any expression is handled, not just a literal or
         # a name: `raise X(f"...")` and `raise X(a + b)` carried no message
         # at all before.
-        # Build exception object with args list (root cause: args must travel
-        # with object). The object is the message text with the args list in a
-        # header before it (`mojo_exc_text_new`), so the handler's bound `e` is
-        # the string every consumer expects and `e.args` is still reachable.
-        exc_text = ggc._build_exc_text(gen, exc_name if exc_name else '', _msg_v)
+        mv = gen._call_expr('char *', 'mojo_str_dup_registered', [('char *', _msg_v)])
+        # Build exception object with args list (root cause: args must travel with object)
+        args_list = gen._new_temp('MojoList *')
+        gen._rt_into(args_list, 'mojo_list_new', [])
+        gen._rt_void('mojo_list_append_str', [args_list, mv])
+        # A STRING in both arms: `_exc_type_id` is an int and "0" is a str,
+        # which the compiled compiler joins into one slot, so `str(type_tag)`
+        # below read a number as text and crashed in `new_val`.
+        type_tag: str = "0"
+        if exc_name:
+            type_tag = f"{gen._exc_type_id(exc_name)}"
+        # The object is the message text with the args list in a header
+        # before it (`mojo_exc_text_new`), so the handler's bound `e` is the
+        # string every consumer expects and `e.args` is still reachable.
+        exc_text = gen._call_expr('char *', 'mojo_exc_text_new',
+                                  [('int64_t', gen._new_val('int64_t', type_tag)), ('char *', mv),
+                                   ('MojoList *', args_list)])
         gen._rt_void('mojo_exc_obj_set', [exc_text])
         gen._rt_void('mojo_exc_msg_set', [exc_text])
         # The exception keeps only the registered dup `mv` above, never the

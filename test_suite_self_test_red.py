@@ -40,6 +40,7 @@ class SuiteSelfTestRedRegression(unittest.TestCase):
             'test_codegen_simd_exp_statictuple.py',
             'test_codegen_yield_from_walk_ast_memo.py',
             'test_function_body_alias_class_import.py',
+            'test_gpu_offload_validation_part3.py',
             'test_mojoc_implicit_default_conformance.py',
             'test_mojoc_import_conformance.py',
             'test_mojoc_module_import_ambiguous.py',

@@ -337,52 +337,6 @@ def next_slot():
     return max(used, default=0) + 1
 
 
-def claim_family(c):
-    """Strip a trailing -partN suffix so split parts of one bug share a family."""
-    c = c.rstrip("/")
-    m = re.search(r"-part\d+$", c)
-    return c[:m.start()] if m else c
-
-
-def family_blocker(name, claims, tasks):
-    """Throttle plain bug tasks so only one worker per bug family runs at a time.
-    Fix/merge/proof/landed/rescue/orch tasks are finishing work and are exempt."""
-    if not name.startswith("bug-"):
-        return None
-    fams = {claim_family(c) for c in claims if c.startswith("bug:")}
-    if not fams:
-        return None
-    for other, t in tasks.items():
-        if not holds_claims(t):
-            continue
-        for oc in t.get("claims", []):
-            if oc.startswith("bug:") and claim_family(oc) in fams:
-                return "same bug family as running task %s (%s)" % (other, oc)
-    return None
-
-
-def machine_busy():
-    """A cheap 'don't start more heavy work now' guard. Memslot gates actual test memory;
-    this guards CPU saturation from too many concurrent workers."""
-    try:
-        load1 = os.getloadavg()[0]
-        cpus = os.cpu_count() or 8
-        if load1 > cpus * 2.5:
-            return "load %.1f too high for %d cpus" % (load1, cpus)
-    except OSError:
-        pass
-    try:
-        import memslot
-        with memslot.Ledger() as L:
-            used = sum(h.get("gb", 0) for h in L.data.get("holders", []))
-            budget = memslot.budget_gb()
-        if budget > 0 and used >= budget * 0.95:
-            return "memslot %.0f/%.0f GB used" % (used, budget)
-    except Exception:
-        pass
-    return None
-
-
 def claim_blocker(claims, tasks):
     """Why a task claiming CLAIMS may not start now, or None. The one place both spawn and refill ask it: refill must
     know before it reserves a slot (a refused spawn that kept its slot starved the whole pool, 2026-11-10: five
@@ -427,9 +381,6 @@ def cmd_spawn(a):
         blocked = claim_blocker(a.claim, tasks)
         if blocked:
             sys.exit(blocked)
-        fblocked = family_blocker(a.name, a.claim, tasks)
-        if fblocked:
-            sys.exit(fblocked)
         n = next_slot()
         wt = os.path.join(PARENT, "work-%d" % n)
         # A branch named work/<name> can already exist: an earlier attempt of the same task left it behind with
@@ -1522,16 +1473,11 @@ def cmd_refill(a):
     items = sorted(items_all, key=refill_key)
     started = 0
     items = [i for i in items if i["name"].startswith(tuple(a.prefix.split(",")))]
-    busy_reason = machine_busy()
-    if busy_reason:
-        print("%s refill: machine busy (%s); only finish-work tasks will start" % (time.strftime("%T"), busy_reason), flush=True)
     # The FORMAL lane is the owner's: its local Inkling runs formal* tasks by hand, and the swarm never starts one, on any slot
     # (2026-10-31: queued formal tasks were started on haiku, which is paid and not for the formal lane).
     for it in items:
         if live + started >= a.target and not it["name"].startswith("fix-landed"):
             continue                      # a red master is repaired at once, whatever the slot count
-        if busy_reason and (it["name"].startswith("bug-") or it["name"].startswith("fix-gate-")):
-            continue                      # machine loaded: don't start new bug/gate work; finish/repair work can still start
         unmet = [n for n in it["needs"] if not (n in tasks and state_of(tasks[n]) == "integrated")]
         if unmet:
             continue                      # waiting on a task: `control.py queue` says what it waits on
@@ -1554,9 +1500,6 @@ def cmd_refill(a):
         blocked = claim_blocker(it["claims"], tasks)
         if blocked:
             continue                      # a claim held elsewhere: the task waits, and takes no slot (see `queue`)
-        fblocked = family_blocker(it["name"], it["claims"], tasks)
-        if fblocked:
-            continue                      # same bug family already running: spread workers across different bugs
         sl = pick_slot(it, busy)
         if sl is None:
             continue                      # every slot is full or banned: the task waits
@@ -1651,13 +1594,10 @@ def cmd_queue(a):
         i = json.load(open(os.path.join(qdir(), f)))
         unmet = [n for n in i["needs"] if not (n in tasks and state_of(tasks[n]) == "integrated")]
         blocked = claim_blocker(i["claims"], tasks)
-        fblocked = family_blocker(i["name"], i.get("claims", []), tasks)
         if unmet:
             why = "needs %s integrated" % ", ".join(unmet)
         elif blocked:
             why = blocked
-        elif fblocked:
-            why = fblocked
         elif pick_slot(i, busy) is None:
             why = "no free slot (%s)" % ", ".join(sl["name"] for sl in pool["slots"] if accepts(sl, i.get("cls") or "easy"))
         else:

@@ -146,8 +146,7 @@ def _reset_func(gen, body: list = None, params: list = None,
                 default_none_params: set = None,
                 none_default_params: set = None,
                 mixed_field_params: set = None,
-                bigint_params: set = None,
-                param_defaults: dict = None):
+                bigint_params: set = None):
     # The enclosing AST body, kept so a later pass can answer "how is this
     # local USED?" — specifically the lambda beta-reduction, which may only
     # inline a `lambda`'s body at its call sites when the local holding it
@@ -177,10 +176,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # cannot see. A body that stores a different kind is then a genuine mix,
     # not a same-kind rebind. Empty for an unannotated parameter.
     gen._cur_param_ann = {}
-    # The function's declared default expression per parameter: the implicit
-    # first binding `untyped_param_mixed_kinds` reads beside the body's own.
-    gen._cur_param_defaults = (param_defaults if param_defaults is not None
-                               else {})
     # The parameter's DECLARED annotation spelling (as written), beside the
     # resolved ctype above. The resolution erases None-ness (`Optional[Int]`
     # -> `int64_t`), so a reader deciding whether the VALUE can be None must
@@ -7017,11 +7012,10 @@ def boxed_param_names(gen) -> set:
             _conf = None
         if _conf == 'value' or _conf == 'scalar':
             out.add(_as_str(_pn))
-    _cur_pdefs = getattr(gen, '_cur_param_defaults', None)
     for _pn in (getattr(gen, '_cur_untyped_params', None) or ()):
         try:
-            _conf = untyped_param_mixed_kinds(
-                gen, _as_str(_pn), gen._cur_func_body, _cur_pdefs)
+            _conf = untyped_param_mixed_kinds(gen, _as_str(_pn),
+                                              gen._cur_func_body)
         except Exception:
             _conf = None
         if _conf is not None:
@@ -7606,81 +7600,6 @@ def field_may_hold_none(gen, struct_name, field_name) -> bool:
     if _ans != 0:
         _rc.add(_rk + '|none')
     return (_rk + '|none') in _rc
-
-
-def _field_read_owner_struct(gen, recv_name) -> str:
-    """The struct a field-read receiver (`y` in `y.g`) denotes, as a bare
-    name: `self` is the struct being lowered, any other name is its recorded
-    type (a parameter, or a local bound to a struct). '' when nothing proves
-    it -- the caller then has no source convention to consult."""
-    _rn = _as_str(recv_name)
-    if not _rn:
-        return ''
-    _t = _as_str(_elem_name((getattr(gen, 'var_types', None) or {}).get(_rn)))
-    if not gimple_ctypes.TypeLattice.ends_in_star(_t):
-        # A local bound from a struct FIELD (`cur = self.head`) is typed
-        # `int64_t` by the word-inference but its STRUCT is recorded in
-        # `_pv_local_structs` -- the same fallback `value_class_of` uses for
-        # the receiver of a `cur.value` read.
-        _t = _as_str(_pv_var_type(gen,
-                                  _as_str(getattr(gen, 'current_func_name', '') or ''),
-                                  _rn))
-    if gimple_ctypes.TypeLattice.ends_in_star(_t):
-        return gimple_exprtypes._struct_name_of(_t)
-    if _rn == 'self':
-        # `self` is the struct being lowered even when the var table lost it.
-        return _as_str(getattr(gen, '_current_struct_name', '') or '')
-    return ''
-
-
-def field_store_none_conversion(gen, dst_struct, dst_field, value_node) -> str:
-    """The None-convention conversion a FIELD-TO-FIELD store needs: '',
-    `'refs_to_box'` or `'box_to_refs'`.
-
-    `x.f = y.g` copies the word verbatim. When the two fields spell `None`
-    differently -- `g`'s None is the bare 0 (a refs field, stage 5c rule 1)
-    and `f`'s None is the shared box (a word field with None evidence) -- the
-    stored word is "None" under the source's convention and the integer 0
-    under the destination's, so every later reader of `f` misreads it
-    (CODEGEN_field_to_field_store_mixes_none_conventions, fixed 2026-12-24 --
-    the doc is deleted with the fix). The conversion happens at the store:
-    the source's bare 0 becomes the box in
-    the destination (`refs_to_box`), and the mirror turns a None box back
-    into the bare 0 (`box_to_refs`).
-
-    The conventions are the per-field facts the read side already uses:
-    `field_value_class` ('refs' -> the bare 0) and `field_may_hold_none` (a
-    store gives `None` to the field, so a word field's None is the box).
-    Both sides must be structs THIS module defines: `field_value_class`
-    answers 'unknown' for an imported struct -- silence, not evidence that
-    its None is the box -- so an imported side gets no conversion (today's
-    verbatim copy), and a conversion driven by a wrong convention fact would
-    store a word the destination's readers cannot read. `value_node` is the
-    store's RHS; only a read of another struct field (`y.g`, receiver struct
-    known) has a source convention to consult -- anything else answers ''.
-
-    Fields that keep ONE convention end to end (the classes/12 refs-none
-    family: a refs field stored into another refs field) answer '' and keep
-    the verbatim copy."""
-    if not isinstance(value_node, MemberExpr) \
-            or not isinstance(value_node.obj, IdentExpr):
-        return ''
-    _structs = getattr(gen, '_pv_structs', None) or {}
-    _dst_s = _as_str(dst_struct)
-    _src_s = _field_read_owner_struct(gen, _as_str(value_node.obj.name))
-    if _dst_s not in _structs or _src_s not in _structs:
-        return ''
-    _src_m = _as_str(value_node.member)
-    _dst_m = _as_str(dst_field)
-    _src_fvc = _as_str(field_value_class(gen, _src_s, _src_m, 0))
-    _dst_fvc = _as_str(field_value_class(gen, _dst_s, _dst_m, 0))
-    if _src_fvc == 'refs' and _dst_fvc != 'refs' \
-            and field_may_hold_none(gen, _dst_s, _dst_m):
-        return 'refs_to_box'
-    if _src_fvc != 'refs' and field_may_hold_none(gen, _src_s, _src_m) \
-            and _dst_fvc == 'refs':
-        return 'box_to_refs'
-    return ''
 
 
 def member_may_be_none_box(gen, field_name) -> bool:
@@ -12899,10 +12818,7 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     subscript can be a CALLEE. Called from every store of an int64 slot into
     any container this codegen tracks; a non-callable value matches none of
     the three sources below and is a no-op, which is what keeps this off the
-    hot path. A callable whose result type NO source knows (a builtin read as
-    a value) does not record either, but it POISONS the container's entry --
-    the container-wide answer is only sound when every callable in it agrees,
-    and an unknown-typed element is disagreement (see the `if not _rt` arm).
+    hot path.
 
     CONTAINER, not dict: the table is keyed by the container's lowered name
     and its consumer is the subscript-callee gate in `_lower_call`, which
@@ -12963,24 +12879,6 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     if not _rt and gimple_ctypes.TypeLattice.is_bound_method(value_ctype):
         _rt = 'int64_t'
     if not _rt:
-        # A FUNCTION VALUE whose result type is UNKNOWN. Every materialization
-        # site notes the value in `_func_value_names`, but only the sites that
-        # know the callee's return type record one in `_callable_ret_types` /
-        # `_bound_method_ret_types` -- a builtin read as a value (`abs` in
-        # `fs = [half, abs]`) is in the former and not the latter. The
-        # container-wide answer is only sound when EVERY callable in the
-        # container agrees on it, so an element whose type is unknown makes
-        # the container ambiguous -- the same sticky '' a second disagreeing
-        # type writes, and sticky in BOTH store orders (an unknown-typed
-        # element arriving first poisons, and the `_cur and ...` rule below
-        # never re-records over a '') -- and a call through the container then
-        # keeps the box and its runtime kind (`fs[1](-3)` printed 3.0 for
-        # `abs(-3)` off the list's recorded `double`; the mixed-result
-        # function-list bug, fixed 2026-12-24). The test is the POSITIVE one
-        # -- this value text was materialized as a function value -- so a
-        # non-callable store stays the no-op it was.
-        if value_text in getattr(gen, '_func_value_names', ()):
-            gen._container_callable_ret[container_val] = ''
         return
     # Stage 5c: a stored callable whose lifted body returns a scalar beside
     # None makes the CONTAINER a tagged-callable source; the subscript-callee
@@ -14452,16 +14350,81 @@ def _is_float_param_arith(gen, node) -> bool:
     return False
 
 
+def float_ret_word_param(ret_type, param_ctype) -> bool:
+    """ONE predicate for the float/word boundary contract, asked from BOTH
+    sides so the two cannot drift.
+
+    A function whose C return type keeps a raw `double` (`/` and the other
+    true-division / float ops make it one whatever the evidence says) while
+    an unannotated parameter stays an `int64_t` word is on this contract:
+    the word ABI carries a float as its box, so the word a call hands such a
+    parameter is a double BOX, and the callee-side mark
+    (`emit_funcs._mark_float_ret_word_param`) makes every body read dispatch
+    on the box (`mojo_box_double`). The caller-side half is
+    `_box_float_call_args`: a `double` argument must travel as that box
+    (`mojo_box_from_double`), because a direct call that cast it straight to
+    the word slot truncated it to the integer its bits happen to name --
+    `sorted(xs, key=neg)` over `[0.9, 0.1, 0.5]` with
+    `def neg(x): return -x * 1.0` keyed every element on `(int64_t)0.9 == 0`
+    and returned the input order, min and max alike.
+
+    An annotated `float` parameter answers False: its ctype is `double`, not
+    a word, and the call passes the raw double the signature keeps. A plain
+    integer argument is not this predicate's business -- the box reader
+    promotes it, and the unboxed word already is the value."""
+    return (gimple_ctypes.TypeLattice.is_double(_as_str(ret_type) or '')
+            and gimple_ctypes.TypeLattice.is_word(_as_str(param_ctype) or ''))
+
+
+def _float_ret_word_param_boxing(gen, callee: str) -> tuple:
+    """(`callee`'s C return type, its positional parameter ctypes) when the
+    return is a raw `double` -- the parameters `float_ret_word_param` marks --
+    and `('', [])` when it is not, or this compile has no signature on record.
+
+    Read from the two tables the emission itself fills (`func_return_types` /
+    `func_param_types`, keyed by the callee's name): a definition commits its
+    return type to `func_return_types` under its own name, so a call site
+    lowered after the definition asks the SAME question the callee-side mark
+    answered while emitting it. A synthesized call the evidence walk never
+    sees (`sorted(xs, key=neg)`) has no `_int64_may_hold_float` row -- that
+    table is filled from OBSERVED call sites -- and this is the caller-side
+    answer for it. Presence tests then indexed reads, never
+    `.get(...) + is None`: a `.get` miss on the self-hosted path is a truthy
+    box."""
+    _cbare = _as_str(callee)
+    _rets = _as_dict(getattr(gen, 'func_return_types', None) or {})
+    if _cbare not in _rets:
+        return '', []
+    _ret = _as_str(_rets[_cbare])
+    if not gimple_ctypes.TypeLattice.is_double(_ret):
+        return '', []
+    _pts = _as_dict(getattr(gen, 'func_param_types', None) or {})
+    if _cbare not in _pts:
+        return _ret, []
+    return _ret, _as_list(_pts[_cbare])
+
+
 def _box_float_call_args(gen, callee: str, arg_pairs: list,
-                         pnames: list = None) -> list:
-    """Box each `double` argument bound for a float-possible parameter of
-    `callee` (`_int64_may_hold_float`), so the int64_t slot receives a box
-    rather than the float's bits truncated to the integer they happen to name
-    (`f(2.5)` printed `2`).
+                         pnames: list = None, ret_type=None,
+                         param_ctypes=None) -> list:
+    """Box each `double` argument bound for a parameter that takes a float as
+    a BOX, so the int64_t slot receives the box rather than the float's bits
+    truncated to the integer they happen to name (`f(2.5)` printed `2`).
+
+    TWO rows put a parameter here, and a `double` argument boxes for either:
+
+    * `_int64_may_hold_float` (`callee`'s call sites OBSERVED a double beside
+      an integer, so the slot holds a float at one site and an int at another);
+    * the float/word boundary contract (`float_ret_word_param`): the callee's
+      C return is a raw `double` and the parameter is its unannotated word --
+      the callee-side mark already promises the body reads that word box-aware,
+      so a synthesized call the evidence walk never sees (`sorted(xs, key=neg)`)
+      must honour the same promise instead of truncating.
 
     `arg_pairs` is POSITIONAL and already padded to the callee's arity, so
-    position `i` is parameter `_func_param_names[callee][i]`. Every other pair
-    passes through unchanged, and a callee with no such slot returns the list
+    position `i` is parameter `_func_param_names[callee][i]` and the contract
+    row's ctype is `func_param_types[callee][i]`. Every other pair
+    passes through unchanged, and a callee with neither row returns the list
     as it came in.
 
     `pnames` overrides the name lookup for a callee with NO
@@ -14469,6 +14432,17 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     function table (`emit_calls._box_lifted_closure_call_args` passes
     `_closure_param_names(ci)`); the same override `_box_param_call_args`
     takes for the same reason.
+
+    `ret_type` / `param_ctypes` override the contract's TWO table lookups
+    with the CALL's own resolved signature, where the caller has it (the two
+    sites that lower a named call both do). For an OVERLOAD SET the
+    name-keyed tables answer the canonical / last-overload definition, which
+    is not necessarily the one this call resolved to -- and boxing a double
+    for a parameter the RESOLVED definition spells `double` would hand it a
+    box word C then converts to the address's decimal, silent garbage where
+    the plain call passed the raw double correctly. A caller without the
+    record (a lifted closure, a generator start -- names unique to one
+    definition) keeps the table answer.
 
     Every temp this pass builds is recorded in `gen._float_boxed_call_vals`:
     the param boxer runs right after this one at every entry point (the
@@ -14488,18 +14462,28 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
         gen._float_boxed_call_vals = _fb
     else:
         _fb.clear()
+    _callee = _as_str(callee)
     _all_names = _as_dict(gen._int64_may_hold_float)
-    if _as_str(callee) not in _all_names:
+    _frw_ret, _frw_cts = _float_ret_word_param_boxing(gen, _callee)
+    if ret_type is not None:
+        _frw_ret = _as_str(ret_type)
+    if param_ctypes is not None and len(param_ctypes) > 0:
+        _frw_cts = []
+        for _pc in param_ctypes:
+            _frw_cts.append(_as_str(_pc))
+    if _callee not in _all_names and not _frw_cts:
         return arg_pairs
-    _names = _as_set(_all_names[_as_str(callee)])
-    if not _names:
-        return arg_pairs
+    _names = _as_set(_all_names[_callee]) if _callee in _all_names else set()
     _pnames = (pnames if pnames is not None
-               else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
+               else getattr(gen, '_func_param_names', {}).get(_callee) or [])
     out = []
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
-        if _pn is not None and _pn in _names and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
+        _may_hold_float = _pn is not None and _pn in _names
+        _contract = (_i < len(_frw_cts)
+                     and float_ret_word_param(_frw_ret, _frw_cts[_i]))
+        if (_may_hold_float or _contract) \
+                and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
             _bv = gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])
             _fb.add(_bv)
             out.append(('int64_t', _bv))

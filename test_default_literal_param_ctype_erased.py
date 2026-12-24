@@ -76,26 +76,6 @@ def test_annotated_parameter_is_not_overridden():
             f"evidence ({got!r})")
 
 
-def test_container_default_rebound_to_scalar_keeps_the_word():
-    """(c2) A container default beside a body binding of another kind (a
-    string) is the boxed word, not the container pointer: the one slot holds
-    both values and needs a runtime tag. The helper must not answer the
-    default's container type there."""
-    import fire_compiler
-    stmts = fire_compiler.Parser(fire_compiler.py_tokenize(
-        'def g(r=()):\n    r = "a"\n    return r\n'
-        'def k(r={}):\n    r = [1]\n')).parse_module()
-    fns = [s for s in stmts if isinstance(s, fire_compiler.FunctionDef)]
-    got_g = funcs_shared._default_literal_param_ctype(
-        'int64_t', 'r', None, fns[0].param_defaults, fns[0].body)
-    got_k = funcs_shared._default_literal_param_ctype(
-        'int64_t', 'r', None, fns[1].param_defaults, fns[1].body)
-    assert got_g == 'int64_t', (
-        f"string rebound beside a tuple default -> {got_g!r}, want 'int64_t'")
-    assert got_k == 'int64_t', (
-        f"list rebound beside a dict default -> {got_k!r}, want 'int64_t'")
-
-
 def test_reference_declares_default_string_param_char_star():
     """(d) On the reference path both halves of the signature agree: the
     prototype and the definition declare the default-string parameter
@@ -120,6 +100,5 @@ if __name__ == '__main__':
     test_erased_absent_annotation_fires_default_evidence()
     test_reference_none_still_fires()
     test_annotated_parameter_is_not_overridden()
-    test_container_default_rebound_to_scalar_keeps_the_word()
     test_reference_declares_default_string_param_char_star()
     print("PASS: default-literal param evidence fires for an erased absent annotation")

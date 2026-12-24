@@ -1,5 +1,3 @@
-SPLIT: gate-linked-list-copycounter-element-part1, gate-linked-list-copycounter-element-part2, gate-linked-list-copycounter-element-part3
-
 # Gate: linked-list-copycounter-element is red on master
 
 **Job:** `linked-list-copycounter-element`. Filed by the full gate at `e6fe6d42c8`.
