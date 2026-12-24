@@ -2176,6 +2176,7 @@ def _local_value_type(gen, value) -> str:
     if isinstance(value, gimple_ctypes.MemberExpr):
         _obj = value.obj
         _sn = getattr(gen, '_current_struct_name', None)
+        # `self.field`: look up in the current struct's field table.
         if (isinstance(_obj, gimple_ctypes.IdentExpr)
                 and _as_str(_obj.name) == 'self'
                 and _sn
@@ -2185,6 +2186,23 @@ def _local_value_type(gen, value) -> str:
                 _ft = _fields[value.member]
                 if isinstance(_ft, str) and _ft:
                     return _ft
+        # `x.field` for a parameter/local x of a known struct type: look
+        # up the field type in that struct's field table (the struct name
+        # is the C type without the trailing ` *`).
+        if (isinstance(_obj, gimple_ctypes.IdentExpr)
+                and isinstance(getattr(gen, 'struct_field_types', None), dict)):
+            _ot = None
+            try:
+                _ot = gen.var_types.get(_as_str(_obj.name)) if hasattr(gen, 'var_types') else None
+            except Exception:
+                _ot = None
+            if isinstance(_ot, str) and _ot.endswith(' *'):
+                _sn2 = _ot[:-2].strip()
+                _fields2 = gen.struct_field_types.get(_sn2)
+                if isinstance(_fields2, dict) and value.member in _fields2:
+                    _ft2 = _fields2[value.member]
+                    if isinstance(_ft2, str) and _ft2:
+                        return _ft2
     if isinstance(value, gimple_ctypes.IntLiteral):
         return 'int64_t'
     # `None` is recorded under its own marker rather than as the `int64_t`
