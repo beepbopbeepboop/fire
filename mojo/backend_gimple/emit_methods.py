@@ -826,8 +826,9 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
         _gmm_as_str(mangled), gen.func_return_types.get(f"{struct_name}_{method}", 'int64_t'))
     gen._funcptr_builtins_needed.add(mangled)
     # This static feeds `mojo_bound_method_new` — the bound-method dispatch
-    # supplies the receiver itself, so the symbol is excluded from the free
-    # function's word-entry redirect (see `_bound_method_fnptr_syms`).
+    # supplies the receiver itself, so the symbol takes the RECEIVER-form word
+    # entry (`module_gen._word_entry`), not the free function's (see
+    # `_bound_method_fnptr_syms`).
     gen._bound_method_fnptr_syms.add(mangled)
     static_name = f'_funcptr_{mangled}'
     fn_ptr = gen._new_val('void *', static_name)
@@ -1515,14 +1516,19 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
             return _mutator_none_value(gen)
         t = gen._cast(ret_type, raw_t)
         return ret_type, t
-    # A `double`-returning bound method must go through the `dN` twin
-    # (same ABI fix as `mojo_fnptr_call_dN`): calling through the `int64_t`
-    # helper reads the wrong register and truncates.
+    # A `double`-returning bound method has NO `dN` twin any more, the same
+    # as a double-returning function value (`_lower_fnptr_call_value`): the
+    # VALUE's `fn` is the receiver-form word wrapper
+    # (`module_gen._float_value_word_entry` -> `_word_entry`), which boxes the
+    # double return into the word, so the word family reads it in the
+    # general-purpose register. The box is unboxed here. The `_d` twin read
+    # the raw method's xmm0 and passed a double-box-unaware word argument, so
+    # a forwarded or local call disagreed with the value it was handed.
     if gimple_ctypes.TypeLattice.is_double(ret_type):
-        helper = f'mojo_bound_method_call_d{min(n, 8)}'
-        raw_t = gen._call_expr('double', helper, [('MojoBoundMethod *', bm)] +
+        helper = f'mojo_bound_method_call_{min(n, 8)}'
+        raw_t = gen._call_expr('int64_t', helper, [('MojoBoundMethod *', bm)] +
                               [('int64_t', w) for w in widened[:8]])
-        return ret_type, raw_t
+        return ret_type, gen._rt_call('double', 'mojo_box_double', [raw_t])
     helper = f'mojo_bound_method_call_{min(n, 8)}'
     raw_t = gen._call_expr('int64_t', helper, [('MojoBoundMethod *', bm)] +
                              [('int64_t', w) for w in widened[:8]])

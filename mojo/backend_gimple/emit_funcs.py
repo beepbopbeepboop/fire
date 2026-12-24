@@ -5262,6 +5262,49 @@ def _module_main_symbol(module_name: str) -> str:
     return f"_{module_qualifier(_m)}_main"
 
 
+def _mark_float_ret_word_param(gen, pname: str, bare: str, safe_bare: str, ctype: str) -> None:
+    """The float/word boundary mark for ONE parameter of a function or method
+    whose C return type is a raw `double`.
+
+    `/` (and every other true-division / float op) makes such a return a
+    `double` whatever the evidence says, while an unannotated parameter that
+    ESCAPES AS A VALUE stays an int64_t word (`exact.open_params` for
+    `value_fns`) — the fnptr call convention passes words. The word a value
+    call hands that parameter is then a double BOX (the word ABI carries a
+    float as its box; see `mojo_box_double`), so every body read must dispatch
+    on the box: a bare `(double)` cast of the word reads the box's ADDRESS
+    (`def half(x): return x / 2` called through a value printed 2186332472.0
+    for 1.5 — the float-function-called-through-a-value bug).
+
+    The method twin (`_gen_struct_method`) and the free-function body
+    (`gen_func`) both call this, so a bound method's forwarded call
+    (`apply(b.m, 3.0)`, the bound-method double-forwarding bug)
+    gets the same read as a free function's. A plain integer word still
+    promotes (`mojo_box_double` answers a non-box as its own value), so the
+    direct call, which passes the truncated plain word, is unaffected.
+
+    Marked under every spelling a read can arrive as — the bare name, the
+    safe C name, and the by-reference-capture C name — exactly as the
+    `_reset_func` param marks do (the bigint arm there is the same shape:
+    boxed, NOT tagged, NOT dyn)."""
+    if not gimple_ctypes.TypeLattice.is_double(
+            _as_str(getattr(gen, 'func_ret_type', '') or '')):
+        return
+    if pname.startswith('*') or not gimple_ctypes.TypeLattice.is_word(ctype):
+        return
+    gen._word_mark_boxed(bare)
+    if safe_bare != bare:
+        gen._word_mark_boxed(safe_bare)
+    try:
+        _mcb = _as_str(gen._cname(bare))
+    except Exception:
+        _mcb = ''
+    if _mcb and _mcb != bare:
+        gen._word_mark_boxed(_mcb)
+    if bare in gen._mut_boxed_param_c:
+        gen._word_mark_boxed(_as_str(gen._mut_boxed_param_c[bare]))
+
+
 def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # A COROUTINE BODY is lowered by a dedicated pass whose body model is
     # scalar-only, so the lambda beta-reduction must not inline a capturing
@@ -5596,8 +5639,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # answer over the box; a plain integer word still promotes
     # (`mojo_box_double` answers a non-box as its own value), so the direct
     # call — which passes the truncated plain word — is unaffected.
-    _mark_word_params = gimple_ctypes.TypeLattice.is_double(
-        _as_str(getattr(gen, 'func_ret_type', '') or ''))
     # Plain `for pname, ptype in node.params:` — NOT indexed. Unlike a
     # tuple-of-tuples built ad hoc at runtime (see analyze_param_usage's
     # `==`/`+` operand scans), a for-loop unpack over `node.params`
@@ -5642,20 +5683,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         # as — the bare name, the safe C name, and the by-reference-capture
         # C name — exactly as the `_reset_func` param marks do (the bigint
         # arm there is the same shape: boxed, NOT tagged, NOT dyn).
-        if (_mark_word_params
-                and not pname.startswith('*')
-                and gimple_ctypes.TypeLattice.is_word(ctype)):
-            gen._word_mark_boxed(bare)
-            if safe_bare != bare:
-                gen._word_mark_boxed(safe_bare)
-            try:
-                _mcb = _as_str(gen._cname(bare))
-            except Exception:
-                _mcb = ''
-            if _mcb and _mcb != bare:
-                gen._word_mark_boxed(_mcb)
-            if bare in gen._mut_boxed_param_c:
-                gen._word_mark_boxed(_as_str(gen._mut_boxed_param_c[bare]))
+        _mark_float_ret_word_param(gen, pname, bare, safe_bare, ctype)
         # A parameter some nested closure captures BY REFERENCE is declared
         # under a SECOND C name: the heap box (`_boxed_mut_locals`, seeded
         # from `_plan_mut_captured_params`) has to carry the source-level
@@ -7610,6 +7638,11 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         if safe_bare != bare:
             gen._c_names[bare] = safe_bare
             _var_put(gen, safe_bare, ctype)
+        # The method twin of gen_func's float/word mark: a method whose
+        # return is a `double` is called through its bound-method wrapper
+        # with the word ABI (see `module_gen._word_entry`), so its word
+        # parameters are boxes on the way in.
+        _mark_float_ret_word_param(gen, pname, bare, safe_bare, ctype)
         # See the free-function path's identical branch: a by-reference
         # capture target is declared under a second C name so its heap box
         # can carry the source-level one.
