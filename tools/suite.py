@@ -4626,6 +4626,11 @@ test('formal-small-hosts', [PY, 'test_formal_small_hosts.py'], mem='tiny',
 # fix had just changed. Measured, not assumed — the refusals this file pins are
 # raised from `_emit_call` in those two files, and `formal/build.py` +
 # `formal/model.py` were the only two of the four it named.
+test('formal-template-overloads', [PY, 'test_formal_template_overloads.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_template_overloads.py', 'formal/monomorph.py',
+            'formal/build.py'] + FORMAL_BUILD_INPUTS,
+     desc='two templates of one name, told apart by the kind of a bracket parameter')
 test('formal-specialization', [PY, 'test_formal_specialization.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_specialization.py', 'formal/arm64_codegen.py',
@@ -6544,7 +6549,7 @@ BUCKETS = {
                # bodies of test in the tree, so the gap was not marginal.
 'formal-external-call', 'formal-json', 'formal-pathlib',
                 'formal-method-param-field', 'formal-receiver-position',
-                'formal-small-hosts', 'formal-specialization',
+                'formal-small-hosts', 'formal-specialization', 'formal-template-overloads',
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',

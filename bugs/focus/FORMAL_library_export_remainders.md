@@ -25,16 +25,18 @@ folded statements.
 
 ## 2. Two templates of one name
 
-`formal/monomorph.py` instantiates by NAME and takes the first template
-(`_fn_template_source`). `formal/overloads.py::_Resolver._template_call` refuses
-a call the first cannot take. A call that fits the first AND another is still
-given the first body, as before. In the stdlib that is 77 call sites
-(`size_of[T]` beside `size_of[dtype]`, `abort`, `alloc`, `get_defined_string`,
-…). None is known to be wrong; none has been shown right either.
+`formal/monomorph.py::_fn_template_source` now skips a declaration whose
+bracket parameters cannot take the arguments (`pick[Int]` beside `pick[7]`;
+`test_formal_template_overloads.py`). Left:
 
-Next step: make the demand key `(name, overload)`, with the overload chosen from
-the bracket parameters' kinds as well as the arguments, and mangle it into the
-instantiation's symbol. `std/algorithm/backend/tile.mojo` needs the same.
+- A VALUE specialization of a function is not instantiated: `pick[7](x)` binds
+  by name to the module's last definition. Declared value-template first, it is
+  refused (`build._refuse_value_bracket_on_type_template`) where it ran the
+  wrong body. Next step: rename same-name templates per overload, as concrete
+  overloads are.
+- Two templates the argument KINDS do not separate (two trait bounds, or a
+  non-literal argument) still take the first.
+  `std/algorithm/backend/tile.mojo` needs the constraint read.
 
 ## 3. What a caller cannot do with a struct an imported function returns
 
