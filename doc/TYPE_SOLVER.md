@@ -474,12 +474,15 @@ until then each stage has its own acceptance, in order:
     nothing reads (`Program.discarded_var`), so it is always evaluated; the solve-time resolution key moved from
     (flow, method) to (call-site term, method) so a term read by both its sink flow and a real flow flows its
     arguments exactly once. §2.3 step 3 updated to match.
-  - **Report fix — the backend's `_safe_name` rename.** The backend emits a C keyword or reserved C function as
-    `mojo_<name>` (`_func_csym`/`_struct_method_csym` call `mojo.middle.types._safe_name`): a method `open` is
-    `Cls_mojo_open`, a free function `double` is `mojo_double` (+ overload id). The matcher tried only the plain
+  - **Report fix — the backend's `_safe_name` rename.** The backend emits a C keyword or reserved C function under a
+    `mojo_`-prefixed name (`_func_csym`/`_struct_method_csym` call `mojo.middle.types._safe_name`): a method `remove` is
+    `Cls_mojo_remove`, a free function `double` is `mojo_double` (+ overload id). The matcher tried only the plain
     spelling, so every such row was SOLVER ONLY — all 8 corpus rows were this class (`Connection.open`,
     `Inventory.remove`, `double`, `remainder`, `rename`, ...). `symbol_variants` now offers the renamed spelling
-    too, importing the backend's own `_safe_name` (the one source of truth, not a copy of its frozensets).
+    too, importing the backend's own `_safe_name` (the one source of truth, not a copy of its frozensets) — which is
+    what lets the matcher follow later renames with no code change: when the five names whose `mojo_<name>` the
+    runtime itself owns (`read`/`write`/`open`/`close`/`strlen`, fire_runtime.c) moved to `mojo_fn_<name>`
+    (84f36c73e), only the tsolve tests' expected symbols needed updating.
   - **Parser fix — a weak collision stub is not an emitted return type.** The `#ifndef _MOJO_STUB_<name>` preamble
     declares `T name(...);` for names the program does NOT define (a collision guard; 83% of the corpus's old
     BACKEND ONLY rows). The parser recorded it, which could FALSE-match a solver row for a module the dump never
