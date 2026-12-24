@@ -16,6 +16,7 @@ must equal CPython's on the same text.
 Run under `python3 tools/memslot.py --gb 8 --label x --`.
 """
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -48,6 +49,9 @@ V = ('class V:\n'
      '        print(len(args))\n\n')
 W = ('class W:\n'
      '    def __init__(self, *args):\n'
+     '        print(args)\n\n')
+M = ('class M:\n'
+     '    def m(self, *args):\n'
      '        print(args)\n\n')
 
 
@@ -125,11 +129,39 @@ PROGRAMS = {
     'free_varargs_bool_var_read_back': prog(
         'def f(*args):\n    print(args[0], args[0] + 1)\n\n',
         ['b = True', 'f(b)']),
+    # A float32 element in a `*args` pack: the shared appender had no float
+    # arm, so `1.5` went into the int64 slot as 1 (CPython: `(1.5,)`). The
+    # variable and the literal spellings, free function and method, plus the
+    # constructor pack, all go through `_append_vararg_element`.
+    'free_varargs_float32_var': prog(
+        'def f(*args):\n    print(args)\n\n',
+        ['var x = Scalar[DType.float32](1.5)', 'f(x)']),
+    'free_varargs_float32_literal': prog(
+        'def f(*args):\n    print(args)\n\n',
+        ['f(Scalar[DType.float32](1.5))']),
+    'method_varargs_float32_var': prog(
+        M, ['o = M()', 'var x = Scalar[DType.float32](1.5)', 'o.m(x)']),
+    'ctor_varargs_float32_var': prog(
+        W, ['var x = Scalar[DType.float32](1.5)', 'W(x)']),
 }
 
 
+# CPython has no Mojo `Scalar`/`DType`; the oracle run gets this shim in front
+# of the program (the compiled run does not — it is Mojo source). It maps
+# `Scalar[DType.float32](x)` to `float(x)`, which is exact for the literals
+# used here, so CPython's `(1.5,)` is the reference answer.
+CPYTHON_SHIM = ('class DType:\n'
+                '    float32 = "float32"\n'
+                'class Scalar:\n'
+                '    def __class_getitem__(cls, dtype):\n'
+                '        return float\n')
+
+
 def cpython_stdout(src: str) -> tuple:
-    py = subprocess.run([sys.executable, '-c', src], capture_output=True, text=True, timeout=60)
+    # Mojo's `var x = ...` declaration is a plain assignment in Python.
+    py_src = re.sub(r'^(\s*)var ', r'\1', src, flags=re.M)
+    py = subprocess.run([sys.executable, '-c', CPYTHON_SHIM + py_src],
+                        capture_output=True, text=True, timeout=60)
     return py.returncode, py.stdout
 
 
