@@ -3037,6 +3037,40 @@ def inv(a, m): return pow(a, m - 2, m)
 print(inv(12345, 2 ** 61 - 1), inv(3, 2 ** 127 - 1))
 '''
 
+# Not mixed: seen to leave 64 bits when it is followed.
+BIG_LOOPS = r'''
+def fact(n):
+    r = 1
+    for i in range(2, n + 1):
+        r *= i
+    return r
+
+
+def fib(n):
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+
+
+print(fact(30))
+print(fib(150))
+'''
+
+# Not mixed: literals past 64 bits, and a mask.
+BIG_LITERALS = r'''
+x = 99999999999999999999
+print(x, x % 10, x // 3)
+print(-9223372036854775808, 9223372036854775808)
+
+
+def low(n):
+    return n & 0xFFFFFFFFFFFFFFFF
+
+
+print(low(5), low(2 ** 63 - 1), low(-1))
+'''
+
 MIXED += [("identity", IDENTITY),
           ("said_only", SAID_ONLY),
           ("data_classes", DATACLASSES),
@@ -3060,7 +3094,9 @@ PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("fields", FIELDS), ("table", TABLE),
             ("deep_recursion", DEEP), ("module_level", NO_PRINT),
             ("operator_method", OPERATOR_METHOD),
-            ("paths_alone", PATHS_ALONE)]
+            ("paths_alone", PATHS_ALONE),
+            ("big_loops", BIG_LOOPS),
+            ("big_literals", BIG_LITERALS)]
 
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.

@@ -49,6 +49,7 @@ from formal import object_runtime as R
 from formal import python_identity as PI
 from formal import python_modules as PM
 from formal import python_source as S
+from formal import wide_integers as WI
 from formal.python_source import Declined as _Declined
 
 P = R.PREFIX
@@ -3395,7 +3396,7 @@ def _goes_first(source: str) -> bool:
     for another (`formal/mixed_kinds.py`)."""
     from formal import mixed_kinds                   # lazy — cycle
     stmts = S.parsed(source)
-    return _outgrows_or_is_early(stmts) or _asks_the_system(stmts) \
+    return WI.leaves_a_word(source) or _outgrows_or_is_early(stmts) or _asks_the_system(stmts) \
         or mixed_kinds.in_one_place(stmts)
 
 
@@ -3453,9 +3454,17 @@ def retrying_with_objects(build):
                     source = f.read()
             except (OSError, ValueError):
                 pass
+        def with_kinds():
+            if source is not None and WI.wraps_a_literal(source):
+                raise FormalBuildError(
+                    f"{source_path}: an integer literal past 64 bits in a "
+                    "program that formal/python_objects.py cannot take: this "
+                    "build keeps an integer in one word, where the literal "
+                    "is another number")
+            return build(source_path, output, *args, **kwargs)
         text = lowered(source) if source is not None else None
         if text is None:
-            return build(source_path, output, *args, **kwargs)
+            return with_kinds()
         tried = _goes_first(source)
         if tried:
             text = lowered(source, first=True)
@@ -3479,7 +3488,7 @@ def retrying_with_objects(build):
             except refusals:
                 pass
         if tried:
-            return build(source_path, output, **kwargs)
+            return with_kinds()
         try:
             with M.other_build() as other:
                 return build(source_path, output, **kwargs)

@@ -3,24 +3,22 @@
 `formal/python_objects.py` compiles a refused `.py` program again with values
 that carry their kind, over the runtime in `formal/object_runtime.py`. What it
 does not lower leaves the first refusal standing (`_Declined`), or stops the
-running program by name. Largest first, with the programs of
-`tools/pydiff_corpus` that need it (2026-12-23):
+running program by name.
 
-| missing | programs |
-|---|---|
-| integers past 64 bits (stop when they are made) | 9 |
-
-No program of the corpus needs any of these, which are not lowered either:
+No program of `tools/pydiff_corpus` needs any of these, which are not lowered
+(2026-12-23):
 
 - modules other than `sys` (`stdout`, `stderr`, `maxsize`, `exit`,
-  `setrecursionlimit`), `typing`, `dataclasses`, `Enum` and `auto`, and those of
-  `formal/python_modules.py`: `IntEnum`, `collections`, `random`, `os`, `abc`,
-  `time`, `re`, `json`;
+  `setrecursionlimit`), `typing`, `dataclasses`, `enum` (`Enum`,
+  `IntEnum`, `auto`, `unique`), and those of `formal/python_modules.py` and
+  `formal/python_files.py`: `collections`, `random`, `abc`, `time`, `re`,
+  `json`; of `os` the directories, `environ` and processes; files that are read
+  and written, and `tell` and `seek`;
 - `match`, `async`, a class inside a function or of two bases, a metaclass, a
   subclass of a builtin type, statements in a class body, `__getattr__`,
   `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments;
 - a generator expression with two `for`s, a deleted slice, an assignment to a
-  slice with a step, `.format` of a string that is no literal, `open`, `input`,
+  slice with a step, `.format` of a string that is no literal, `input`,
   `id`, `vars`, `bytearray`, complex numbers, `%` and `splitlines` of bytes;
 - names outside ASCII, and encodings other than UTF-8, ASCII and Latin-1.
 
@@ -33,28 +31,56 @@ it and can print a wrong answer, because the same shape is sometimes right there
 and may not be refused. The same holds for a build with proofs and for a `.mojo`
 file. A program with imports of its own is made one file first
 (`formal/one_source.py`). Closing a gap above closes this for the programs that need it. Seen to be
-wrong for this reason: `IntEnum`, `random`, `os.path`, an integer literal past 64
-bits, and a function that has `open` in it, each in a program that also passes
-values of several kinds to one parameter.
+wrong for this reason: `random`, in a program that also passes values of
+several kinds to one parameter.
 
 Whether two equal numbers or strings are one object is up to CPython's caches.
-A program compiled with object words first has the first build's answer (equal
-numbers are one, equal strings if they are one literal); one that was refused
-stops at such an `is`.
+`formal/python_identity.py` reads from the source what it can: a copied
+variable, equal constants, what an operator makes, the small integers of the
+Python that builds. Two equal numbers of other origin (two parameters, two
+elements) are not known: a program compiled with object words first takes them
+for one object, and one that was refused stops at such an `is`.
 
 What `formal/python_modules.py` has is written in Python, so a wrong argument is
 reported in the words of a Python function, later than CPython does where the
 original is a class, and the text of the object itself is another one.
 
+## Integers past 64 bits
+
+`formal/object_integers.py` has them, and everything an integer does with them;
+the hash and the parts of a range past 64 bits, `sys.set_int_max_str_digits`,
+and what `P_num` is still asked of stop by name. The first build has one word
+for an integer. It stops by name at an overflow, when the program runs, and it
+is the faster of the two, so which one a program gets is decided before
+(`formal/wide_integers.py`):
+
+- a constant expression past 64 bits anywhere, or a product or shift under a
+  mask of 64 bits, goes to the object words first;
+- so does a program that makes such a value within 60,000 steps when it is
+  followed from its first statement, over numbers, strings, containers and
+  functions of the module. `fact(30)` is found and `fact(10)` is not;
+- the rest keep the first build and its stop. That is a value that depends on
+  input, on an instance of a class, on an import that is not a file of the
+  program, or that comes later than those steps.
+
+Of 3,117 programs (the corpus and what the batches before were tested with)
+this moves 20 that do leave the range, and no other.
+
+A build with proofs has only the first way, and a literal past 64 bits still
+wraps there: `FORMAL_a_literal_past_64_bits_wraps.md`.
+
+**The rest, if it is wanted.** The image could hold both programs: the first
+one, with its stop replaced by a jump to the second from the start. That is
+right only while nothing has left the program, so output would be held back
+until the end or until a limit, and a program that has written past it, read
+input, or called the system keeps the stop. It costs the size and the build
+time of two programs for each one that has unbounded arithmetic. Not begun.
+
 ## Where each would go
 
-- **Large integers.** A kind for a sign and a block of digits. Every arithmetic
-  function of the runtime already asks for the kinds of its operands, and the
-  typed `+ - *` it uses for two small ones stop on overflow; they have to ask
-  before (`P_add`, `P_sub`, `P_mul`, `P_int_pow`, `P_lshift`, `P_neg`).
 - **What an exception still lacks.** The texts that are not known to be
   CPython's (`P_inexact`) stop a program that asks for one; so do keyword
-  arguments, `errno` and the like, `add_note` and `__cause__` (a cause is
+  arguments, `add_note` and `__cause__` (a cause is
   evaluated and checked, and not kept). A recursion too
   deep crashes as before, so a handler of `RecursionError` is refused, and the
   typed operations' own stop on an overflow cannot be caught.

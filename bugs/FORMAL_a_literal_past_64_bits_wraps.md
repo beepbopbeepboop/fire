@@ -1,29 +1,25 @@
-# FORMAL: a Python integer literal past 64 bits wraps silently
+# FORMAL: a Python integer literal past 64 bits wraps in a build with proofs
 
-On the formal path a `.py` program keeps an integer in one 64-bit word, and
-arithmetic that leaves that range stops the program by name. A literal that
-starts outside it does not: the parser wraps the value (`IntLiteral.raw` still
-has the digits) and the program prints the wrapped word and exits 0, on both
-architectures.
+The build that reads kinds from the source keeps an integer in one 64-bit word,
+and the parser wraps a literal that starts outside it (`IntLiteral.raw` still
+has the digits). `fire.py build --formal` of
 
     x = 99999999999999999999
-    print(x)                        # 7766279631452241919
+    print(x)                        # CPython prints it; this 7766279631452241919
 
-A plain refusal of such a literal would take programs that are right today: a
-mask such as `n & 0xFFFFFFFFFFFFFFFF` is right although the literal is -1 here,
-for every `n` that is not negative.
+exits 0 with the wrapped word.
 
-`formal/python_objects.py` declines these programs, so one that reaches it
-keeps its first refusal; the hole is in what the typed path takes.
+With `--no-prove` this is closed (2026-12-23): the program is built with
+integers of any size (`formal/object_integers.py`), and one that
+`formal/python_objects.py` cannot take is refused by name
+(`wide_integers.wraps_a_literal` in `retrying_with_objects`). A build with
+proofs has only the first way and does neither, and neither does a `.mojo`
+file, where the literal is out of range of `Int`.
 
 ## What a fix needs
 
-- Refuse the literal where its value can be seen: printed, compared, divided,
-  shifted right, converted, stored where the reader is not known. Let it
-  through as an operand of `&` whose other side is known not to be negative.
-  `formal/true_division.py` already walks each use of a value with its kind.
-- Or integers of any size in `formal/object_runtime.py` (see
-  `FORMAL_what_the_object_words_do_not_do.md`), and then a refusal here loses
-  nothing.
-- Tests: the program above, `-9223372036854775808` (in range), the mask, both
-  architectures.
+Refuse the literal by name in a build of a `.py` file with proofs, under the
+same test. A mask such as `n & 0xFFFFFFFFFFFFFFFF` is right in one word and has
+to stay (`_is_mask`). The refusal changes the verdict of a program that has
+such a literal from a proof of the wrapped word to none, so the proof suites
+(`proofs`, `x86`) have to be compared before and after.
