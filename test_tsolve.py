@@ -2578,6 +2578,38 @@ class ExactNumbers(unittest.TestCase):
             self._fields('def f(k, v):\n    return k(v)\nBox(1.5)\nf(Box, "s")\n').get('w'),
             'float')
 
+    def _dataclass_fields(self, body):
+        src = ('from dataclasses import dataclass\n'
+               '@dataclass\n'
+               'class D:\n'
+               '    x: int\n'
+               '    y: float = 2\n' + body)
+        solved = _exact({'main': src})
+        return solved.field_kinds([c for c in solved.class_list if c.name == 'D'][0])
+
+    def test_a_dataclass_float_field_with_an_int_default_is_num(self):
+        self.assertEqual(self._dataclass_fields('D(1)\n'), {'y': 'num'})
+
+    def test_a_dataclass_float_field_with_a_float_default_is_float(self):
+        solved = _exact({'main': 'from dataclasses import dataclass\n'
+                                 '@dataclass\n'
+                                 'class D:\n'
+                                 '    x: int\n'
+                                 '    y: float = 2.5\n'
+                                 'D(1)\n'})
+        kinds = solved.field_kinds([c for c in solved.class_list if c.name == 'D'][0])
+        self.assertEqual(kinds, {'y': 'float'})
+
+    def test_a_dataclass_float_field_given_an_int_by_the_constructor_is_num(self):
+        solved = _exact({'main': 'from dataclasses import dataclass\n'
+                                 '@dataclass\n'
+                                 'class D:\n'
+                                 '    x: int\n'
+                                 '    y: float = 2.5\n'
+                                 'D(1, 2)\n'})
+        kinds = solved.field_kinds([c for c in solved.class_list if c.name == 'D'][0])
+        self.assertEqual(kinds, {'y': 'num'})
+
 
 if __name__ == '__main__':
     sys.exit(main())

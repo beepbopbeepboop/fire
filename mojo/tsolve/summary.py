@@ -128,6 +128,8 @@ class ClassSummary:
         self.field_vars: dict[str, int] = {}          # field name -> TVar (typed: an untyped dict stores/reads BOXED ints, and the compiled solver then indexed `vars` with a box)
         self.method_fns: dict = {}         # method name -> FnSummary
         self.unique: bool = True        # False: another class of this name exists
+        self.dataclass: bool = False    # decorated `@dataclass`
+        self.dc_fields: list = []       # own field names the synthesized dataclass `__init__` takes
 
 
 SEP = '\x1f'
