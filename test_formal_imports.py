@@ -6146,9 +6146,13 @@ def main():
                       "not_shown.py": "from mixed import keeps\n"
                                       "keeps(8 / 2)\n"})
     for arch in ("arm64", "x86_64"):
-        def make(name, ext="py"):
+        def make(name, ext="py", first=False):
             out = os.path.join(root, f"{name}.{arch}")
-            r = run_fire(
+            r = subprocess.run(
+                [sys.executable, "-m", "formal.first_build", arch, out,
+                 os.path.join(root, f"{name}.{ext}")],
+                cwd=os.path.dirname(os.path.abspath(__file__)),
+                capture_output=True, text=True) if first else run_fire(
                 ["build", "--formal", "--no-prove", "-o", out,
                  f"--backend={arch}", os.path.join(root, f"{name}.{ext}")],
                 cwd=root)
@@ -6166,12 +6170,19 @@ def main():
         check(got == (0, want), f"[{arch}] unit printed {got[1]!r}, not {want!r}")
         # A function that keeps something in its own unit is not copied here,
         # and takes integers. A float that is none, or one it would print as an
-        # integer, stops the call and nothing else.
+        # integer, stops the call and nothing else. (The two Python programs
+        # are then compiled as one file, and answer as CPython does.)
         for name, ext, needle in (
                 ("not_whole", "py", "not a whole number"),
                 ("fraction", "mojo", "not a whole number"),
                 ("not_shown", "py", "prints it or asks its type")):
-            got = run_captured([make(name, ext)])
+            if ext == "py":
+                want = run_captured([sys.executable, "-B", os.path.join(
+                    root, f"{name}.py")], cwd=root).stdout
+                got = run(make(name))
+                check(got == (0, want), f"[{arch}] {name} printed "
+                      f"{got[1]!r}, CPython {want!r}")
+            got = run_captured([make(name, ext, first=ext == "py")])
             check(got.returncode == 1 and got.stdout == ""
                   and needle in got.stderr,
                   f"[{arch}] {name}: wanted a stop saying {needle!r}, got "

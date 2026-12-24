@@ -1,3 +1,5 @@
+SPLIT: CODEGEN_module_alias_attr_chain_null_der-part1, CODEGEN_module_alias_attr_chain_null_der-part2
+
 # CODEGEN: `import mod as M` + `M.Class.<attr>` binds the class to 0 and the binary segfaults
 
 **Area:** attribute resolution for an uppercase module alias used as the

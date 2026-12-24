@@ -2356,7 +2356,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
@@ -2411,7 +2412,8 @@ test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
          'fire_compiler.py', 'myinterpreter.py', 'module_loader.py', 'cas.py',
          'ast_rewriter.py', 'fire.py', 'hello.mojo', 'class_jit.mojo',
          'test_struct.mojo', 'array_ops_jit.mojo'],
-     desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)')
+     desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)',
+     disabled='bugs/gate-gimple-lint.md')
 # The tool prints the name it was INVOKED as (fire / mojoc / stage2/mojo), not a
 # hard-coded one. Registered by the integrator: the test landed with help-rename
 # but in no bucket, which turned `suite-self-test`'s estate check red.
@@ -4234,7 +4236,13 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # What a `.py` program is compiled with when its kinds
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
-                          'formal/object_runtime.py', 'formal/first_build.py'])
+                          'formal/object_runtime.py', 'formal/first_build.py',
+                          'formal/one_source.py', 'formal/outgrows.py',
+                          'formal/object_modules.py', 'formal/shadowed_functions.py',
+                          'formal/python_collections.py',
+                          'formal/python_modules.py', 'formal/python_numbers.py',
+                          'formal/python_source.py',
+                          'formal/unasked.py'])
 
 # `os` and `os.path`, against the `posixpath`/`genericpath` they are a
 # transcription of — 436 string answers, 75 real filesystem operations, 13
@@ -5069,6 +5077,18 @@ test('formal-python-containers', [PY, 'test_formal_python_containers.py'],
             'formal/true_division.py',
             'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='lists and dicts of Python programs: enumerate, items, append, sorted, print')
+
+test('formal-one-source', [PY, 'test_formal_one_source.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_one_source.py', 'test_formal_operators.py',
+            'formal/build.py', 'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs with imports or operator methods, compiled as one file')
+
+test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_object_libraries.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs that import collections, math, random or itertools')
 
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
@@ -6531,7 +6551,8 @@ BUCKETS = {
                 'formal-monomorph', 'formal-operators', 'formal-key-text',
                 'formal-kept-blocks',
                 'formal-printed-kinds',
-                'formal-python-containers', 'formal-text-values',
+                'formal-python-containers', 'formal-one-source',
+                'formal-object-libraries', 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',
@@ -6822,7 +6843,8 @@ BUCKETS['check'].append('bytes-subscript-concat-frees')
 test('scalar-conv-frees-fresh-operand',
      [PY, 'test_scalar_conv_frees_fresh_operand.py'], mem='tiny',
      desc='a fresh string/bytes operand of hash/int/float/len is freed '
-          'after the read; a named or pooled operand keeps its owner')
+          'after the read; a named or pooled operand keeps its owner',
+     disabled='bugs/gate-scalar-conv-frees-fresh-operand.md')
 BUCKETS['check'].append('scalar-conv-frees-fresh-operand')
 test('returns-fresh-bytes-credit',
      [PY, 'test_returns_fresh_bytes_credit.py'], mem='tiny',

@@ -279,9 +279,54 @@ def _state_defaults(stmts: list) -> None:
         fn.param_defaults[param] = copy.deepcopy(value)
 
 
+def _name_default_lambdas(stmts: list) -> None:
+    """`def f(x, g=lambda k: k + 1)`, with the lambda a function of the module.
+
+    It is made where the `def` stands, once, and a caller that leaves `g` out
+    needs a function it can name. In place."""
+    taken = None
+    out = []
+    for s in stmts:
+        for fn in M.struct_methods(s) if isinstance(s, F.StructDef) else (
+                [s] if isinstance(s, F.FunctionDef) else []):
+            for param, value in list((fn.param_defaults or {}).items()):
+                if not isinstance(value, F.LambdaExpr) \
+                        or isinstance(value.body, list):
+                    continue
+                if isinstance(s, F.StructDef) and M.free_names_in_lambda(
+                        value) & {getattr(x, "name", None) for x in s.fields}:
+                    continue            # a name of the class body
+                if taken is None:
+                    taken = {n.name for n in M.iter_nodes(stmts)
+                             if isinstance(n, (F.IdentExpr, F.FunctionDef,
+                                               F.StructDef))}
+                name = f"{fn.name.strip('_')}_{param}_default"
+                while name in taken:
+                    name += "_"
+                taken.add(name)
+                made = F.Parser(F.py_tokenize("def f():\n    return 0\n")) \
+                    .parse_module()[0]
+                given = list(getattr(value, "param_types", None) or ())
+                made.name, made.line, made.col = name, value.line, value.col
+                for i, (p, default) in enumerate(value.params or ()):
+                    made.params.append((p, given[i] if i < len(given)
+                                        else None))
+                    if default is not None:
+                        made.param_has_default[p] = True
+                        made.param_defaults[p] = default
+                made.body[0].value = value.body
+                made.body[0].line, made.body[0].col = value.line, value.col
+                out.append(made)
+                fn.param_defaults[param] = F.IdentExpr(
+                    name=name, line=value.line, col=value.col)
+        out.append(s)
+    stmts[:] = out
+
+
 def lower_named_results(stmts: list) -> list:
     """`stmts`, with every named result an ordinary return. In place."""
     _state_defaults(stmts)
+    _name_default_lambdas(stmts)
     for node in list(M.iter_nodes(stmts)):
         if isinstance(node, F.FunctionDef):
             _lower_named_result(node)

@@ -44,6 +44,33 @@ TIMEOUT = 120
 # the only reason the dict form can exist at all. The sources are therefore
 # annotation-free: `def f(v):` is a Mojo parameter list and a Python one.
 CORPUS = {
+    # An `except`, `else` or `finally` after a body on the line before it.
+    'one_line_try': '''
+class E(Exception): pass
+def f(n):
+    try: raise E()
+    except E: print("e")
+    try: x = 1
+    except E: print("no")
+    finally: print("fin")
+    try: n / 0
+    except ZeroDivisionError: pass
+    finally: print("f2"); print("f3")
+def main():
+    if f(1): pass
+    elif 0: pass
+    else: pass
+    print("end")
+
+main()
+''',
+    # Octal digits are an escape in bytes too, and a line end after a backslash
+    # is none of them: both were kept as they are written.
+    'bytes_escapes': r'''
+def main():
+    print(b"\101\0\12a\x41\377", len(b"a\
+b"))
+''',
     # A body on the line of its header is every statement of that line: what
     # followed an expression statement ran after the loop, or not at all.
     'one_line_bodies': '''

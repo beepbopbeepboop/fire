@@ -49,7 +49,9 @@ from formal.comptime_runner import make_call_hook
 from formal import dataclass_transform as DC
 from formal import operators as OPS
 from formal import paths as PATHS
+from formal import one_source as OS
 from formal import optional_cells as OC
+from formal import outgrows as OG
 from formal import python_objects as PO
 from formal import uncompiled as UC
 from formal import kept_blocks as KB
@@ -57,11 +59,13 @@ from formal import key_text as KT
 from formal import printed_kinds as PK
 from formal import dict_walks as DW
 from formal import list_methods as LM
+from formal import shadowed_functions as SF
 from formal import spelled_out as SO
 from formal import text_items as TI
 from formal import text_values as TV
 from formal import module_variables as MV
 from formal import true_division as TD
+from formal import unasked as UA
 from formal.named_results import lower_named_results
 
 
@@ -2598,6 +2602,7 @@ def _with_compile_lock(fn):
 
 
 @_with_compile_lock
+@OS.retrying_as_one
 @PO.retrying_with_objects
 @OC.retrying_with_cells
 def compile_formal(source_path: str, output: str = None,
@@ -20529,6 +20534,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # where the statements are still the source's own: a module-level value is
     # folded or given a slot next, and nested functions, classes and call sites
     # are all in place for the one inference the rewrite is made from.
+    if str(source_path or "").endswith(".py"):
+        SF.lower(stmts, _function_locals)
     # An operation on a struct is its method's, and has to be that call first: a
     # `/` between two objects is no division of numbers.
     OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
@@ -20539,6 +20546,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
                      _import_module_bindings(stmts), extra_module_functions,
                      extra_structs)
     TD.spell_defaults(whole)
+    OG.gives_way(stmts, whole)
+    UA.gives_way(stmts, whole, _unit_structs(stmts, extra_structs))
     TD.bring_texts_in(whole)
     for _ in range(8):               # each may give the other something to do
         spelled = SO.write(stmts, whole)
@@ -24205,7 +24214,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1264 entry points, 624 of them word-shaped,
+    §3.1 for the word-shaped surface (1271 entry points, 630 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

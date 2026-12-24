@@ -2,8 +2,13 @@
 
 A value here is one 64-bit word. `formal/printed_kinds.py` says what `print`,
 `str` and an f-string field write for it from the whole unit's inference, and
-`formal/text_items.py` what a character of a string is. These still build and
-print something else than CPython (Python source, both architectures):
+`formal/text_items.py` what a character of a string is.
+
+A Python program built without proofs goes to the build with object words where
+one of these is seen (`formal/mixed_kinds.py`, `formal/one_source.py`), whose
+values say what they are. In a build with proofs, a library built by itself, and
+a program that build declines, these still print something else than CPython
+(both architectures):
 
 * A library's function that answers a string for one call and a number for
   another: `def pick(a, b): return a if b else 4` prints an address for
@@ -18,8 +23,6 @@ print something else than CPython (Python source, both architectures):
   `WORDS = ["a"]; def use(s): return s + WORDS[0]` adds two addresses.
 * `from m import *` brings no declarations in (`imports.imported_function_defs`
   reads the names an import spells), so nothing above is found for its functions.
-* `def f(x, g=lambda k: k + 1)` of a library: a call that leaves `g` out calls
-  address 0 and dies.
 * `a == b` of two parameters that are lists in one call and numbers in another:
   the lists are compared by address (`f([1], [1])` prints `False`). Called with
   lists alone it is right.
@@ -32,6 +35,12 @@ print something else than CPython (Python source, both architectures):
 * A unit that names `bytes` anywhere keeps a character as an integer, because
   the inference does not tell a `bytes` from a string: `print(s[0])` prints
   `104` there.
+
+Also wrong in the typed build, though not for that reason: 46 powers of two print
+17 digits where CPython has 16 (`2.0**-44` is `5.684341886080802e-14`). The
+helper both backends emit tries the nearest text of each length, and the
+shortest one that reads back is its neighbour. `P_float_text` of
+`formal/object_runtime.py` has the missing step.
 
 ## Refused by name
 
