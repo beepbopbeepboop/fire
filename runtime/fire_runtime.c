@@ -32489,3 +32489,22 @@ __attribute__((constructor)) static void _mojo_csv_reader_init(void)
     mojo_csv_reader_w = (void *)_csv_reader_vfn;
 }
 #endif
+
+/* Render a struct value through its `write_to`/`write_repr_to` method by
+ * handing it a memory-backed writer word. Used by the compiled repr path
+ * for plain structs that define a Writable method but no `__repr__`. */
+char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj) {
+    if (!obj) return strdup("None");
+    if (!fn) return mojo_repr_obj((int64_t)(intptr_t)obj);
+    size_t sz = 0;
+    char *buf = NULL;
+    FILE *f = open_memstream(&buf, &sz);
+    if (!f) return strdup("");
+    fn(obj, (int64_t)(intptr_t)f);
+    fflush(f);
+    fclose(f);
+    if (!buf) return strdup("");
+    char *r = strdup(buf);
+    free(buf);
+    return r;
+}

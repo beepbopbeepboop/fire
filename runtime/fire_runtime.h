@@ -3208,6 +3208,7 @@ char *mojo_repr_str_or_none(char *s);
    points escaped, ASCII bytes copied through. See fire_runtime.c. */
 char *mojo_ascii_escape(char *s);
 char *mojo_repr_obj(int64_t addr);
+char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj);
 char *mojo_repr_float(double v);
 char *mojo_repr_list_doubles(MojoList *l);
 char *mojo_repr_list_ints(MojoList *l);
