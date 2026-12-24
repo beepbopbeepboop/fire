@@ -926,6 +926,7 @@ class RaiseStmt:
     value: object  # None if bare
     line: int = 0
     col: int = 0
+    cause: object = None  # what `from` is followed by, None without one
 
 @dataclass
 class BreakStmt:
@@ -7541,12 +7542,13 @@ class Parser:
         if self._peek().kind in ("NEWLINE","EOF","DEDENT"):
             return RaiseStmt(value=None)
         val = self._parse_expr(0)
-        # `raise X from Y` / `raise X from None` — exception-chaining
-        # suppression. The cause is not modeled by our tag-based exception
-        # runtime, but must be consumed so parsing continues past it.
+        # `raise X from Y` / `raise X from None`: the interpreter sets the
+        # cause. The compilers' tag-based exceptions have none and drop it.
+        cause = None
         if self._is_kw("from"):
-            self._advance(); self._parse_expr(0)
-        return RaiseStmt(value=val)
+            self._advance()
+            cause = self._parse_expr(0)
+        return RaiseStmt(value=val, cause=cause)
 
     def _parse_break(self):
         t = self._peek()

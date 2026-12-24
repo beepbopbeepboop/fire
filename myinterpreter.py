@@ -663,11 +663,14 @@ def _safe_dir(obj):
     matcher — obj.__dir__(), with CPython's `type(obj).__dir__(obj)` fallback
     for the TypeError case (obj is a class), strings only, sorted. Shared by
     the AttributeError branch (`_attr_candidates`) and the ImportError
-    branch (`import_error_suggestion`)."""
+    branch (`import_error_suggestion`). An object that does not tell its names
+    has none to suggest, and the error itself is still to be reported."""
     try:
         names = obj.__dir__()
     except TypeError:
         names = type(obj).__dir__(obj)
+    except AttributeError:
+        return []
     return sorted(n for n in names if isinstance(n, str))
 
 
@@ -2504,6 +2507,77 @@ class MojoRaisedException(Exception):
     module that the interpreters of all imported modules share — see
     execute_RaiseStmt/_matches_exc_type."""
     pass
+
+
+# The exceptions that are being handled, the innermost last, as their handlers
+# have them bound; all interpreters of the program share it.
+_HANDLED: list = []
+
+_CHAIN_NAMES = ('__cause__', '__context__', '__suppress_context__')
+
+
+def _chain_fields(value: object) -> dict:
+    """The dict that holds `__cause__` and `__context__` of the exception
+    `value`. The host's own attributes take no exception that is an instance of
+    a class of the program, so a host exception has a dict of its own for it."""
+    if isinstance(value, _BoundExceptionText):
+        value = value.__dict__['_mojo_exc_orig']
+    if isinstance(value, MojoInstance):
+        return value.__dict__
+    held = getattr(value, '__dict__', None)
+    if not isinstance(held, dict):
+        # An exception of the self-hosted interpreter is its text, and has none.
+        return {}
+    if '_mojo_chain' not in held:
+        held['_mojo_chain'] = {}
+    return held['_mojo_chain']
+
+
+def _chain_member(value: object, name: str):
+    """`value.name` for one of `_CHAIN_NAMES`. An assignment to `__cause__`, by
+    `raise .. from` too, is what makes `__suppress_context__` true."""
+    fields = _chain_fields(value)
+    if name in fields:
+        return fields[name]
+    if name == '__suppress_context__':
+        return '__cause__' in fields
+    return None
+
+
+def _set_context(value: object, context: object):
+    if not _same_exception(value, context):
+        _chain_fields(value)['__context__'] = context
+
+
+def _note_context(raised: object, handled: object):
+    """`handled` as the context of what the host raised, if it has none yet."""
+    if _is_exception_value(handled) and '__context__' not in _chain_fields(raised):
+        _set_context(raised, handled)
+
+
+def _same_exception(one: object, other: object) -> bool:
+    return one is other or _chain_fields(one) is _chain_fields(other)
+
+
+def _cause_of_raise(cause: object):
+    """The exception `raise .. from cause` names, made of a class of one."""
+    if isinstance(cause, MojoClass) or isinstance(cause, type) \
+            and _host_is_subclass(cause, BaseException):
+        cause = cause()
+    if cause is None or _is_exception_value(cause):
+        return cause
+    raise TypeError("exception causes must derive from BaseException")
+
+
+def _has_chain(value: object) -> bool:
+    """Whether the program finds `__cause__` and the like in `value`."""
+    if isinstance(value, MojoInstance):
+        return id(value._mojo_class) in _EXCEPTION_BASES
+    return isinstance(value, (BaseException, _BoundExceptionText))
+
+
+def _is_exception_value(value: object) -> bool:
+    return isinstance(value, (BaseException, MojoInstance, _BoundExceptionText))
 
 
 class _BoundExceptionText(str):
@@ -11105,6 +11179,15 @@ class Interpreter:
         if node.value is None:
             raise
         value = self.eval_expr(node.value)
+        cause = self.eval_expr(node.cause)
+        if isinstance(value, MojoClass) or isinstance(value, type) \
+                and _host_is_subclass(value, BaseException):
+            value = value()
+        if _is_exception_value(value):
+            if node.cause is not None:
+                _chain_fields(value)['__cause__'] = _cause_of_raise(cause)
+            if _HANDLED:
+                _set_context(value, _HANDLED[-1])
         # Re-raising a handler-bound name (`except E as e: ... raise e`)
         # raises the ORIGINAL exception instance the binding was made
         # from, not its message-text wrapper, so an outer handler still
@@ -11112,15 +11195,11 @@ class Interpreter:
         # the type tag `mojo_exc_type_get` still holds for the same reason.
         if isinstance(value, _BoundExceptionText):
             raise value._mojo_exc_orig
-        # A real exception CLASS (`raise StopIteration`) is raised the way
-        # Python raises it — instantiated and propagated — not stashed as a
-        # Mojo value, which left `raise StopIteration` unable to end a
-        # user-defined `__next__` (the iterator protocol's exhaustion signal).
-        if isinstance(value, BaseException) or (
-                isinstance(value, type) and issubclass(value, BaseException)):
+        # A real exception is propagated, not stashed as a Mojo value, which
+        # left `raise StopIteration` unable to end a user-defined `__next__`
+        # (the iterator protocol's exhaustion signal).
+        if isinstance(value, BaseException):
             raise value
-        if isinstance(value, MojoClass):
-            value = value()
         _RAISED_VALUE[0] = value
         raise MojoRaisedException()
 
@@ -11288,8 +11367,7 @@ class Interpreter:
                             old_val = self.scope.vars[handler.name]
                         self.scope.define(handler.name, bound_value)
 
-                    for stmt in handler_body:
-                        self.execute(stmt)
+                    self._run_handler_body(handler_body, bound_value)
 
                     # Restore old value if it existed
                     if handler.name:
@@ -11304,6 +11382,24 @@ class Interpreter:
                 raise
         else:
             raise
+
+    def _run_handler_body(self, body, handled):
+        """The statements of a handler for the exception `handled`, which is the
+        `__context__` of one the host raises in them."""
+        chained = _is_exception_value(handled)
+        if chained:
+            _HANDLED.append(handled)
+        try:
+            for stmt in body:
+                self.execute(stmt)
+        except (ReturnValue, BreakException, ContinueException, MojoRaisedException):
+            raise
+        except BaseException as e:
+            _note_context(e, handled)
+            raise
+        finally:
+            if chained:
+                _HANDLED.pop()
 
     # Expression evaluation
 
@@ -12585,6 +12681,8 @@ class Interpreter:
     def _eval_member_of(self, expr: N.MemberExpr, obj) -> object:
         """Resolve `expr.member` against an already-evaluated `obj`.
         Factored out of eval_MemberExpr as its own named step."""
+        if expr.member in _CHAIN_NAMES and _has_chain(obj):
+            return _chain_member(obj, expr.member)
         if isinstance(obj, MojoInstance):
             if expr.member in obj.__dict__:
                 return obj.__dict__[expr.member]

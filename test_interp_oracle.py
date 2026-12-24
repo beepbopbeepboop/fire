@@ -44,6 +44,111 @@ TIMEOUT = 120
 # the only reason the dict form can exist at all. The sources are therefore
 # annotation-free: `def f(v):` is a Mojo parameter list and a Python one.
 CORPUS = {
+    # What `from` names is the cause, what is being handled is the context.
+    'raise_from_and_the_context': """
+        class E(Exception):
+            pass
+        class V(ValueError):
+            def __init__(self, code):
+                super().__init__(code)
+                self.code = code
+        def low():
+            raise ValueError("low")
+        def mid(kind):
+            try:
+                low()
+            except ValueError as e:
+                if kind == 0:
+                    raise E("mid") from e
+                if kind == 1:
+                    raise RuntimeError("real") from e
+                if kind == 2:
+                    raise E("none") from None
+                if kind == 3:
+                    raise E("plain")
+                if kind == 4:
+                    raise KeyError("k") from V(7)
+                if kind == 5:
+                    raise E("cls") from KeyError
+                if kind == 6:
+                    raise E from V(3)
+                if kind == 7:
+                    raise RuntimeError("ctx")
+        def main():
+            for kind in range(8):
+                try:
+                    mid(kind)
+                except Exception as x:
+                    c = x.__cause__
+                    print(kind, type(x).__name__, x, "|", c is None, type(c).__name__, str(c), isinstance(c, ValueError), x.__suppress_context__)
+                    print(x.__context__ is None, type(x.__context__).__name__, str(x.__context__))
+            try:
+                try:
+                    mid(0)
+                except E as x:
+                    raise V(1) from x
+            except V as y:
+                print(y.code, y.__cause__, y.__cause__.__cause__, y.__cause__.__cause__.__cause__)
+                chain = []
+                while y is not None:
+                    chain.append(type(y).__name__)
+                    y = y.__cause__
+                print(chain)
+            a = E("a")
+            print(a.__cause__, a.__context__, a.__suppress_context__)
+            a.__cause__ = ValueError("set")
+            print(a.__cause__, a.__suppress_context__)
+            try:
+                raise ValueError("x") from 5
+            except TypeError as t:
+                print(t)
+            try:
+                raise E("x") from "s"
+            except TypeError as t:
+                print(t)
+    """,
+    # The directory of the program is the first that is searched.
+    'python_modules_beside_the_program': {
+        'prog': """
+            import sys, os
+            import helper
+            import helpers.deep
+            from helper import Thing, greet
+            from helpers.deep import f
+
+            def main():
+                print(helper.N, helper.Thing(3).twice(), Thing(4).twice(), greet("a"), greet())
+                print(f(), helpers.deep.V, helper.deep.V, helper.__name__)
+                print(sys.path[0] == os.path.dirname(os.path.realpath(sys.argv[0])))
+                try:
+                    import not_there
+                except ImportError as e:
+                    print(e)
+        """,
+        'helper.py': """
+            import sub_helper
+            from helpers import deep
+            N = 7
+            class Thing:
+                def __init__(self, n):
+                    self.n = n
+                def twice(self):
+                    return self.n * 2 + sub_helper.K
+            def greet(name="x"):
+                return "hi " + name
+        """,
+        'sub_helper.py': """
+            K = 100
+        """,
+        'helpers/__init__.py': """
+            from . import deep
+        """,
+        'helpers/deep.py': """
+            V = "deep"
+            def f():
+                return V
+        """,
+    },
     # `super().__init__` in an exception class, `raise` of a class, `finally`.
     'exceptions_of_a_program': '''
 class AppErr(Exception):
@@ -1407,11 +1512,17 @@ def check(name, source):
     """Run one program through both engines; return (ok, detail).
 
     `source` is either the program's text or a `{stem: text}` dict of a
-    program plus its imported siblings. `prog` is the program either way.
+    program plus its imported siblings. `prog` is the program either way. A
+    name that ends in `.py` is a module the interpreter has only as Python.
     """
     files = {'prog': source} if isinstance(source, str) else dict(source)
     with tempfile.TemporaryDirectory(prefix='mojo_oracle_') as wd:
         for stem, text in files.items():
+            if stem.endswith('.py'):
+                os.makedirs(os.path.dirname(os.path.join(wd, stem)), exist_ok=True)
+                with open(os.path.join(wd, stem), 'w') as f:
+                    f.write(text)
+                continue
             # Only the PROGRAM gets the appended `main()` call: a library that
             # defines no `main` must not grow one, and one that does would have
             # its entry point invoked by the sibling-module loader.

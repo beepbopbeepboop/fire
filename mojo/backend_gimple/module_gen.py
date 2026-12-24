@@ -21012,6 +21012,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'value': 'int64_t',
             'line': 'int64_t',
             'col': 'int64_t',
+            'cause': 'int64_t',
         }
         self.struct_field_types['TryStmt'] = {
             'body': 'MojoList *',
@@ -21367,7 +21368,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self.struct_boxed_fields['VarDecl'] = {'type_ann', 'value'}
         self.struct_boxed_fields['MultiAssignStmt'] = {'value'}
         self.struct_boxed_fields['AssertStmt'] = {'value', 'msg'}
-        self.struct_boxed_fields['RaiseStmt'] = {'value'}
+        self.struct_boxed_fields['RaiseStmt'] = {'value', 'cause'}
         self.struct_boxed_fields['ComptimeIfStmt'] = {'condition'}
         self.struct_boxed_fields['ComptimeForStmt'] = {'iterable'}
         self.struct_boxed_fields['ComptimeVarStmt'] = {'value'}

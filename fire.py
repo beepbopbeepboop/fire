@@ -1115,6 +1115,10 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
             if static_errors:
                 exit_code.append(1)
                 return
+            if filename:
+                # Where CPython looks first for what the program imports. Not
+                # earlier: this tree's own modules are loaded by now.
+                sys.path.insert(0, os.path.dirname(os.path.realpath(filename)))
             for stmt in stmts:
                 interpreter.execute(stmt)
 
