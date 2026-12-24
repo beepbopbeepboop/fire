@@ -292,6 +292,32 @@ ROWS = [
     ("slash_is_a_float", "print(8 / 2)", ("value", 4.0)),
     ("slash_zero", "print(7 / 0)", ("trapped", TRAP)),
     ("slash_zero_var", "d = n - n\nprint(7 / d)", ("trapped", TRAP)),
+
+    # ── an integer literal outside 64 bits (`formal/wide_literals.py`). The
+    # parser keeps the value wrapped to one word, so a literal that is read as
+    # itself would print the word: `99999999999999999999` printed
+    # 7766279631452241919 and exited 0. Only a bitwise `&` may take one, and
+    # `n & L` is right for a non-negative `n` (the bits above 63 never meet it)
+    # and stops by name for a negative one, where no word holds the answer.
+    ("wide_literal_printed_refused", "x = 99999999999999999999\nprint(x)",
+     ("refuse", "99999999999999999999")),
+    ("wide_literal_compared_refused", "print(9223372036854775808 > 0)",
+     ("refuse", "9223372036854775808")),
+    ("wide_mask_nonneg", "m = 5\nprint(m & 0xFFFFFFFFFFFFFFFF)",
+     ("value", 5)),
+    ("wide_mask_left", "m = 6\nprint(0xFFFFFFFFFFFFFFFF & m)",
+     ("value", 6)),
+    # CPython: -3 & (2**64 - 1) == 18446744073709551613, which no word holds
+    ("wide_mask_negative_stops", "k = 0 - 3\nprint(k & 0xFFFFFFFFFFFFFFFF)",
+     ("trapped", 1)),
+    # A declared unsigned type that does not hold the literal is still a refusal
+    ("wide_uint64_too_big_refused",
+     "a: UInt64 = 18446744073709551616\nprint(a)",
+     ("refuse", "18446744073709551616")),
+    # In range, so an ordinary literal: the `-` is part of it, and CPython
+    # prints the same -9223372036854775808
+    ("int64_min_literal", "print(-9223372036854775808)",
+     ("value", -9223372036854775808)),
 ]
 
 # ── the rows that PIN the still-wrong answers ───────────────────────────────

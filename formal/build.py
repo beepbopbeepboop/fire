@@ -67,6 +67,7 @@ from formal import text_values as TV
 from formal import module_variables as MV
 from formal import true_division as TD
 from formal import unasked as UA
+from formal import wide_literals as WL
 from formal.named_results import lower_named_results
 
 
@@ -20538,6 +20539,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
+    WL.lower(stmts, source_path)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
         TV.order_sets(stmts)
@@ -20599,6 +20601,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     TD.lower(stmts, source_path, as_dylib, extra_functions,
              _import_module_bindings(stmts), extra_module_functions,
              extra_structs)
+    WL.finish(stmts)
     # The unit's STRING TEXT facts, published here for the same reason and in the
     # same place as the two lines above: the consumers are a per-function walk
     # inside a backend and a refusal asked before any emitter runs, and neither
