@@ -1292,9 +1292,48 @@ def _kind_of(src: str, name: str) -> str:
         f"template, and only a top-level one is instantiable")
 
 
-def _fn_template_source(src: str, name: str):
+_VALUE_PARAM_TYPES = frozenset((
+    "Int", "UInt", "Bool", "String", "StringLiteral", "StaticString", "DType"))
+_TYPE_PARAM_BOUNDS = frozenset((
+    "AnyType", "Copyable", "Movable", "Stringable", "Writable", "Intable",
+    "Hashable", "Comparable"))
+_BUILTIN_TYPE_ARGS = frozenset((
+    "Int", "UInt", "Bool", "String", "Float32", "Float64", "Int8", "Int16",
+    "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"))
+
+
+def _bracket_arg_kind(arg: str) -> str:
+    """'value', 'type', or '' when the spelling alone does not say."""
+    if (arg in ("True", "False") or arg[:1] in "\"'" and arg
+            or arg.lstrip("-").isdigit() or arg.startswith("DType.")):
+        return "value"
+    return "type" if arg in _BUILTIN_TYPE_ARGS else ""
+
+
+def _brackets_contradict(text: str, name: str, args) -> bool:
+    """Whether some bracket argument is certainly of the wrong kind (a type for
+    a value parameter, or a value for a type parameter) for the template
+    declared by `text`."""
+    parsed = F.Parser(F.py_tokenize(textwrap.dedent(text))).parse_module()
+    for s in parsed:
+        if isinstance(s, F.FunctionDef) and s.name == name:
+            annotations = getattr(s, "comptime_param_annotations", None) or {}
+            for param, arg in zip(getattr(s, "comptime_params", None) or [], args):
+                bound = str(annotations.get(param, ""))
+                want = ("value" if bound in _VALUE_PARAM_TYPES
+                        else "type" if bound in _TYPE_PARAM_BOUNDS else "")
+                got = _bracket_arg_kind(arg)
+                if want and got and want != got:
+                    return True
+    return False
+
+
+def _fn_template_source(src: str, name: str, args=()):
     """The declaration of the function template `name`: the FIRST module-level
-    definition of that name that is a template.
+    definition of that name that is a template and whose bracket parameters can
+    take `args` -- `pick[Int]` and `pick[7]` mean different declarations of a
+    `pick[n: Int]` / `pick[T: AnyType]` pair, and the instantiation is keyed by
+    the arguments already.
 
     `elaborate.extract_fn_source` answers with the first definition of any
     kind, which for `def f()` beside `def f[n: Int]()` is the concrete one, and
@@ -1306,6 +1345,9 @@ def _fn_template_source(src: str, name: str):
     if len(candidates) < 2:
         return candidates[0] if candidates else None
     top = [c for c in candidates if not c[:1].isspace()] or candidates
+    if args:
+        fitting = [c for c in top if not _brackets_contradict(c, name, args)]
+        top = fitting or top
     for text in top:
         parsed = F.Parser(F.py_tokenize(textwrap.dedent(text))).parse_module()
         if any(isinstance(s, F.FunctionDef) and s.name == name
@@ -1314,7 +1356,7 @@ def _fn_template_source(src: str, name: str):
     return top[0]
 
 
-def _template_source(src: str, name: str, kind: str) -> str:
+def _template_source(src: str, name: str, kind: str, args=()) -> str:
     """`name`'s own declaration text, read out of `src`.
 
     The SECOND reader of the extractors `template_kind` above just used, for
@@ -1329,8 +1371,8 @@ def _template_source(src: str, name: str, kind: str) -> str:
         "_template_source", src,
         lambda: (elaborate.extract_struct_source(src, name)
                  if kind == KIND_STRUCT
-                 else _fn_template_source(src, name)),
-        subkey=(name, kind))
+                 else _fn_template_source(src, name, args)),
+        subkey=(name, kind, args))
     if got is None:
         raise MonomorphError(f"no {kind} template {name!r} in this module")
     return got
@@ -1787,7 +1829,7 @@ def _instantiate(src: str, name: str, args, bare_inferred: bool,
                                        expect_trailing=_trailing_tag)
         return mangled, concrete
     kind = template_kind(src, name)
-    template_src = _template_source(src, name, kind)
+    template_src = _template_source(src, name, kind, args)
     params = elaborate.type_param_names(template_src)
     if not params:
         raise MonomorphError(
