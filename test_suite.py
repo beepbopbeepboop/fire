@@ -1219,6 +1219,13 @@ def test_an_expect_marker_count_is_checked_against_the_run():
           and suite.observed_failures('\n146/148 checks passed') == 2,
           'Results:/PASS=FAIL=/checks-passed are the three families of harness '
           'in this tree')
+    check('expect count: ...and reads unittest\'s FAILED (failures=N) too',
+          suite.observed_failures(
+              'Ran 27 tests in 7.4s\n\nFAILED (failures=14)') == 14
+          and suite.observed_failures(
+              'FAILED (errors=2, failures=1)') == 1,
+          'unittest prints failures=N and no passed count; a marker on a '
+          'unittest file would otherwise be reported UNCHECKED')
     check('expect count: ...and reports no count as no count, not as zero',
           suite.observed_failures('a fanout item with nothing to say') is None,
           'a missing count read as 0 would make every marker agree')
@@ -1445,6 +1452,10 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
+                     # 2026-12-24 registration: 11 stale proof-record
+                     # fingerprints (wide_expr, wide_recv, list_literal_index,
+                     # bigbody_proof) plus the bigbody table/policy trio.
+                     'formal-lean-proof-memory-ceiling': 14,
                      # 2026-12-11: the second bootstrap's `use` phase; every module of
                      # the 93-module closure diverges until the stage-A binary can dump.
                      'bootstrap-dylib-use': 93,
@@ -1466,7 +1477,7 @@ def test_an_expect_marker_count_is_checked_against_the_run():
           f'interpreted one, and its count was checkable at all only because '
           f'`formal/x86_64_endtoend_test.py` prints a `PASS=n FAIL=m of N` '
           f'line: its previous summary (`failing    : N`) is none of '
-          f'`_SUMMARY_FAILURES`\'s three shapes, so a marker claiming a '
+          f'`_SUMMARY_FAILURES`\'s shapes then, so a marker claiming a '
           f'count against it was reported UNCHECKED, which this file '
           f'treats as a failure; it left this census 2026-12-21 when the '
           f'corpus went green and its marker was removed. `formal-toplevel`, '
@@ -1835,6 +1846,45 @@ def test_formal_sys_is_registered_to_run():
           not suite.is_disabled(spec),
           f"formal-sys is still disabled={getattr(spec, 'disabled', '')!r}, "
           f'so the gate never runs it')
+
+
+def test_formal_lean_proof_memory_ceiling_is_registered_to_run():
+    """`test_formal_lean_proof_memory_ceiling.py` must be registered and GATED.
+
+    Bug: gate-formal-lean-proof-memory-ceiling-unregistered. The file was the
+    ONLY check of `formal/proof_memory_peaks.json` record freshness, and it was
+    named by no spec: the estate check stayed green only because it was
+    absorbed by the `test_formal_*` family rule's blanket excuse, while the
+    file was red (stale fingerprints after emitter churn) and nothing ran it.
+    This pins the registration, its bucket reachability into `gate`, and the
+    measured class so the job cannot quietly fall back to the family excuse.
+    """
+    name = 'formal-lean-proof-memory-ceiling'
+    path = 'test_formal_lean_proof_memory_ceiling.py'
+    spec = suite.REGISTRY.get(name)
+    files = ({os.path.basename(str(c)) for c in spec.cmd}
+             if spec is not None else set())
+    check('proof memory ceiling: the job is registered', spec is not None,
+          f'{name} is not in tools/suite.py, so no gate job runs {path}')
+    if spec is None:
+        return
+    check('proof memory ceiling: it runs its own test file',
+          path in files, f'cmd={sorted(files)}')
+    check('proof memory ceiling: it is in check, so `gate` runs it',
+          name in suite.expand_bucket('check')
+          and name in suite.expand_bucket('gate'),
+          f'buckets holding it: '
+          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
+    check('proof memory ceiling: it sits beside formal-x86-endtoend in proofs/x86',
+          name in suite.expand_bucket('proofs')
+          and name in suite.expand_bucket('x86'),
+          f'buckets holding it: '
+          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
+    check('proof memory ceiling: sized tiny from a measured peak',
+          suite.memclass_for(spec) == 'tiny'
+          and suite.measured_peak(name) is not None,
+          f'mem={suite.memclass_for(spec)}, '
+          f'peak={suite.measured_peak(name)}')
 
 
 def test_dylib_generic_instances_is_registered_to_run():
@@ -8349,6 +8399,7 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
+               test_formal_lean_proof_memory_ceiling_is_registered_to_run,
                test_dylib_generic_instances_is_registered_to_run,
                test_the_seq2_nested_merge_witness_is_registered):
         fn()

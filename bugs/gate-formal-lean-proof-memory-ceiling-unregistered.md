@@ -84,6 +84,16 @@ doc's Next step) is what turns the file green. Registration is what keeps it
 honest afterwards: a future emitter change that re-stales a record fails a
 gate job instead of going unnoticed.
 
+## Done when
+
+`python3 tools/suite.py --list` shows `formal-lean-proof-memory-ceiling` (in
+`check`, `proofs` and `x86`), and `python3 test_suite.py`'s
+`test_formal_lean_proof_memory_ceiling_is_registered_to_run` passes: the
+registered job names `test_formal_lean_proof_memory_ceiling.py`, is reachable
+from `gate`, is sized `tiny` from its measured 0.3 GB peak, and carries the
+`expect=` marker whose leading count matches the run's failure count (14 of 27
+at registration). This doc is deleted in the commit where that test passes.
+
 ## Status
 
 2026-12-23: first filed by the part-7 rescue round. Not fixed there: that
