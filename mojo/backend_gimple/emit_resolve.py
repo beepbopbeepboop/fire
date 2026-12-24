@@ -3275,13 +3275,27 @@ def _widen_operand(gen, want: str, v: str) -> str:
     return v
 
 
+def _literal_as(ctype: str, text: str) -> str:
+    """`text`, with the suffix of a 64-bit constant if it is a bare integer
+    literal, for a comparison with a variable of `ctype`: a literal without one
+    is an `int`, and GIMPLE wants the two sides to have one type."""
+    if not text.lstrip('-').isdigit():
+        return text
+    if ctype == 'int64_t':
+        return text + 'LL'
+    if ctype == 'uint64_t':
+        return text + 'ULL'
+    return text
+
+
 def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
     """The two operand spellings of `a op b`, converted as GIMPLE requires.
 
     Arithmetic: both operands must have the result's type, so a narrower or
     differently-classed variable is widened to `ctype`.  Comparison: the two
     operands must have each other's type, so the narrower is widened to the
-    wider (and an integer to a `double`); `ctype` (`_Bool`) is not consulted.
+    wider (and an integer to a `double`), and a bare literal gets the suffix of
+    a 64-bit variable's type (`_literal_as`); `ctype` (`_Bool`) is not consulted.
 
     Returned as a list rather than joined text so the builder can make the
     operation a statement shape; `_binop_text` is the joined form for the
@@ -3299,6 +3313,10 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
                 a = gen._cast(bts, a)
             elif _side == 2:
                 b = gen._cast(ats, b)
+        elif at is not None:
+            b = _literal_as(_as_str(at), b)
+        elif bt is not None:
+            a = _literal_as(_as_str(bt), a)
     elif ctype != '':
         a = _widen_operand(gen, ctype, a)
         b = _widen_operand(gen, ctype, b)

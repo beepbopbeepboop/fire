@@ -21,6 +21,10 @@ Two measured shapes on `bootstrap-stage2-cc`:
   at the top of two modules, only the first of which compiles `mod`) is the
   same bug in `_register_sym` and must print both values.
 
+* A class of a module that is NOT compiled with the program (`fire.py --dump` of
+  one module) is made by its tag, and the `int64_t` that answers was compared
+  with a bare `0`, an `int`: "mismatching comparison operand types".
+
 Fix: `_note_struct_import_alias` (mojo/middle/funcs_shared.py) treats the
 UNALIASED spelling as a class binding too, confirming it against the named
 module's own source and publishing the defining module's REAL parsed
@@ -134,6 +138,38 @@ CASES = [
 ]
 
 
+#: Classes of a module that is not compiled with the program: made by the tag of
+#: the class, which is compared with 0, and so is what `__init__` is looked up as.
+UNCOMPILED = (
+    'import ast\n'
+    'import collections\n'
+    'class Made:\n'          # gcc checks the types in methods only
+    '    def none(self):\n'
+    '        return ast.Pow()\n'
+    '    def some(self):\n'
+    '        return ast.Name("a", ast.Load())\n'
+    '    def named(self):\n'
+    '        return ast.Constant(value=3)\n'
+    '    def counter(self):\n'
+    '        return collections.Counter(), collections.Counter({"a": 1})\n'
+    'print(3)\n'
+)
+
+
+def uncompiled_module(work):
+    """What gcc says of the C of `UNCOMPILED` by itself, '' for nothing."""
+    path = os.path.join(work, 'alone.py')
+    c_file = os.path.join(work, 'alone.c')
+    c_src = compile_to_gimple(UNCOMPILED, do_imports=False, filename=path)
+    with open(c_file, 'w') as f:
+        f.write(c_src)
+    if 'mojo_struct_alloc_by_tag' not in c_src:
+        return 'no class is made by its tag, so this case checks nothing'
+    return subprocess.run(
+        [find_gcc(), '-fgimple', '-fsyntax-only', f'-I{RUNTIME}', c_file],
+        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S).stderr
+
+
 def build_and_run(name, files, entry, work):
     """Compile `entry` (importing the sibling `files`) and run it.
     Returns (generated C, stdout, gcc stderr)."""
@@ -182,6 +218,9 @@ def main():
             if re.search(r'^\s*_\w+ = C \(\d', c_src, re.M):
                 failures.append(f'{name}: class name lowered as a function '
                                 'call')
+        said = uncompiled_module(work)
+        if 'error' in said or 'no class' in said:
+            failures.append(f'uncompiled_module: {said.strip()[-800:]}')
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
