@@ -17,7 +17,7 @@ import fire_compiler as F
 
 from formal import model as M
 from formal import (python_collections, python_json, python_library,
-                    python_numbers)
+                    python_numbers, python_re)
 from formal.python_source import Declined, parsed
 
 SOURCES = {
@@ -431,6 +431,7 @@ def groupby(iterable, key=None):
     "bisect": python_library.BISECT,
     "time": python_library.TIME,
     "json": python_json.SOURCE,
+    "re": python_re.SOURCE,
     "string": "".join(f"{name} = {getattr(string, name)!r}\n" for name in (
         "ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits",
         "hexdigits", "octdigits", "punctuation", "printable", "whitespace"))
@@ -455,6 +456,7 @@ NATIVE = {
     "random": python_numbers.NATIVE_RANDOM,
     "time": python_library.NATIVE_TIME,
     "json": {"_stop": ("stopped", 1)},
+    "re": {"_stop": ("stopped", 1)},
     "functools": {"_named": ("named_as", 2)},
     "copy": {"copy": ("copied", 1), "deepcopy": ("deep_copied", 1)},
 }

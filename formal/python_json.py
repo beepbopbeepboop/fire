@@ -133,19 +133,20 @@ def dumps(obj, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_
     return "".join(encoder.out)
 class _Decoder:
     def __init__(self, s, object_hook, parse_float, parse_int, parse_constant, object_pairs_hook):
-        self.s, self.at, self.size = s, 0, len(s)
+        self.text, self.s, self.at = s, list(s), 0
+        self.size = len(self.s)
         self.object_hook, self.object_pairs_hook = object_hook, object_pairs_hook
         self.parse_float, self.parse_int = parse_float, parse_int
         self.parse_constant = parse_constant
         self.known = {}
     def fail(self, msg, at):
-        raise JSONDecodeError(msg, self.s, at)
+        raise JSONDecodeError(msg, self.text, at)
     def peek(self):
         while self.at < self.size and self.s[self.at] in " \t\n\r":
             self.at += 1
         return self.s[self.at] if self.at < self.size else ""
     def hexadecimal(self, at):
-        digits = self.s[at + 1:at + 5]
+        digits = "".join(self.s[at + 1:at + 5])
         n = 0
         if len(digits) == 4:
             for c in digits.lower():
@@ -166,15 +167,15 @@ class _Decoder:
             if c == '"':
                 self.at = i + 1
                 if start == begin + 1:
-                    return s[start:i]
-                out.append(s[start:i])
+                    return "".join(s[start:i])
+                out += s[start:i]
                 return "".join(out)
             if c < " ":
                 self.fail("Invalid control character at", i)
             if c != "\\":
                 i += 1
                 continue
-            out.append(s[start:i])
+            out += s[start:i]
             i += 1
             if i >= self.size:
                 self.fail("Unterminated string starting at", begin)
@@ -187,7 +188,7 @@ class _Decoder:
             else:
                 n = self.hexadecimal(i)
                 i += 5
-                if 55296 <= n < 56320 and s[i:i + 2] == "\\u":
+                if 55296 <= n < 56320 and s[i:i + 2] == ["\\", "u"]:
                     low = self.hexadecimal(i + 1)
                     if 56320 <= low < 57344:
                         n = 65536 + (n - 55296 << 10 | low - 56320)
@@ -204,40 +205,45 @@ class _Decoder:
         if c == "[":
             return self.array()
         for text, value in (("null", None), ("true", True), ("false", False)):
-            if s.startswith(text, at):
+            if c == text[0] and self.starts(text):
                 self.at = at + len(text)
                 return value
         found = self.number()
         if found is not None:
             return found
         for text in ("NaN", "Infinity", "-Infinity"):
-            if s.startswith(text, at):
+            if c == text[0] and self.starts(text):
                 self.at = at + len(text)
                 return float(text) if self.parse_constant is None else self.parse_constant(text)
         self.fail("Expecting value", at)
+    def starts(self, text):
+        return "".join(self.s[self.at:self.at + len(text)]) == text
+    def one_of(self, letters, i):
+        return i < self.size and self.s[i] in letters
     def digits(self, i):
         while i < self.size and "0" <= self.s[i] <= "9":
             i += 1
         return i
     def number(self):
         s, at = self.s, self.at
-        i = at + 1 if s.startswith("-", at) else at
-        end = i + 1 if s.startswith("0", i) else self.digits(i)
+        i = at + 1 if self.one_of("-", at) else at
+        end = i + 1 if self.one_of("0", i) else self.digits(i)
         if end == i:
             return None
         whole = end
-        if s.startswith(".", end) and self.digits(end + 1) > end + 1:
+        if self.one_of(".", end) and self.digits(end + 1) > end + 1:
             end = self.digits(end + 1)
-        if s.startswith("e", end) or s.startswith("E", end):
+        if self.one_of("eE", end):
             i = end + 1
-            if s.startswith("+", i) or s.startswith("-", i):
+            if self.one_of("+-", i):
                 i += 1
             if self.digits(i) > i:
                 end = self.digits(i)
         self.at = end
+        text = "".join(s[at:end])
         if end == whole:
-            return int(s[at:end]) if self.parse_int is None else self.parse_int(s[at:end])
-        return float(s[at:end]) if self.parse_float is None else self.parse_float(s[at:end])
+            return int(text) if self.parse_int is None else self.parse_int(text)
+        return float(text) if self.parse_float is None else self.parse_float(text)
     def object(self):
         pairs = []
         self.at += 1
