@@ -64,7 +64,7 @@ from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from fire_compiler import _as_dict
+from fire_compiler import _as_dict, _as_set
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
@@ -1634,6 +1634,14 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
         _bnames = ginf.param_boxed_names(gen, _fn, fname_raw)
     except Exception:
         _bnames = set()
+    # The module's call-site row for the SOURCE name (`_gmh_record_param_box_names`): a
+    # parameter the mixed-value-class rule boxes (a float AND a str passed at the
+    # construction sites) is in `_param_box_names[g]`, and the ordinary call path boxes it
+    # from that row by its kind. This path bypasses that row, so the union is what lets
+    # the construction site box it too, the same way the plain twin's call does.
+    _pbn_row = _as_set((_as_dict(getattr(gen, '_param_box_names', None) or {})).get(
+        _as_str(fname_raw)) or set())
+    _bnames = set(_bnames) | {_as_str(_pbx) for _pbx in _pbn_row}
     # Call-site bool/None LITERAL evidence for this generator's SOURCE name
     # (`g(True)`): `param_default_none_names` deliberately skips the
     # call-site source for coroutine functions (its docstring: a generator's

@@ -23148,7 +23148,15 @@ def _gmp_collect_param_value_obs(self, all_functions: list, all_structs_for_meth
     circular-import reason given at the other function-local `emit_infra`
     import in this file."""
     import mojo.backend_gimple.emit_infra as _pv_ein
-    _pv_ein.collect_param_value_obs(self, all_functions,
+    # The stack-switch generators' SOURCE defs go in as extra functions: the coro pre-pass
+    # replaced each one's FunctionDef with its `__mgco_<g>_body`, so `all_functions` cannot
+    # name `g`, and a construction call `g(1.5)` would be invisible to the value-class walk.
+    # Without the row, a generator's float-and-str parameter is never marked mixed, the
+    # construction site never boxes it by kind, and the body prints the truncated float
+    # (a generator with a float-and-str parameter printed the float truncated). The plain twin gets
+    # the same row from its own FunctionDef.
+    _pv_fns = list(all_functions) + list(_gmp_module_generator_defs(self).values())
+    _pv_ein.collect_param_value_obs(self, _pv_fns,
                                     [_as_structdef_node(_pv_s) for _pv_s in all_structs_for_methods
                                      if isinstance(_pv_s, StructDef)],
                                     _method_caller_bodies,
