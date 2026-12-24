@@ -1022,8 +1022,11 @@ def _format_error_message(e):
     '.append'?` exactly as CPython 3.15 prints it; an exception caught in
     user code never goes through here and stays plain, the same
     caught-plain/uncaught-suggested split CPython measures."""
+    from myinterpreter import error_suggestion_suffix, raised_value_text
+    raised = raised_value_text(e)
+    if raised is not None:
+        return raised
     msg = str(e)
-    from myinterpreter import error_suggestion_suffix
     suffix = error_suggestion_suffix(e)
     if suffix:
         msg = msg + suffix
