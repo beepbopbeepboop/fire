@@ -86,6 +86,12 @@ def _tree(source):
         return None
 
 
+#: What ends the following of a program without an answer.
+_NO_VALUE = _ERRORS + (_Unknown,)
+_NOT_FOLLOWED = _NO_VALUE + (RecursionError, MemoryError, _Return, _Break,
+                             _Continue)
+
+
 def leaves_a_word(source: str) -> bool:
     """Whether the program `source` makes an integer outside 64 bits."""
     tree = _tree(source)
@@ -97,8 +103,7 @@ def leaves_a_word(source: str) -> bool:
         _Followed(tree).run()
     except _Leaves:
         return True
-    except (_Unknown, *_ERRORS, RecursionError, MemoryError, _Return, _Break,
-            _Continue):
+    except _NOT_FOLLOWED:
         pass
     return False
 
@@ -169,7 +174,7 @@ def _constant(node):
     if isinstance(node, (ast.BinOp, ast.UnaryOp)):
         try:
             _folded(node)
-        except (_Unknown, *_ERRORS):
+        except _NO_VALUE:
             pass
 
 

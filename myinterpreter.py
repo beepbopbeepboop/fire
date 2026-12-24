@@ -4626,13 +4626,32 @@ def _mojo_is_instance(value, cls):
                 return True
         return False
     if isinstance(value, _BoundExceptionText):
-        value = value._mojo_exc_orig
+        # The exception, and the text a handler in Mojo is given.
+        return isinstance(value, cls) or isinstance(value._mojo_exc_orig, cls)
     if isinstance(cls, MojoClass):
         return isinstance(value, MojoInstance) and _mojo_derives(value._mojo_class, cls)
     if isinstance(value, MojoInstance) and isinstance(cls, type):
         base = _EXCEPTION_BASES.get(id(value._mojo_class), object)
         return issubclass(base, cls)
     return isinstance(value, cls)
+
+
+def _mojo_is_subclass(cls, base):
+    """`issubclass()` where either may be a class of the program."""
+    if isinstance(base, tuple):
+        for b in base:
+            if _mojo_is_subclass(cls, b):
+                return True
+        return False
+    if isinstance(cls, MojoClass):
+        if isinstance(base, MojoClass):
+            return _mojo_derives(cls, base)
+        return issubclass(_EXCEPTION_BASES.get(id(cls), object), base)
+    if isinstance(base, MojoClass):
+        if not isinstance(cls, type):
+            raise TypeError("issubclass() arg 1 must be a class")
+        return False
+    return issubclass(cls, base)
 
 
 def _mojo_type_of(value):
@@ -6980,6 +6999,8 @@ def _mojo_own_builtin(func):
     """This file's version of a builtin that has to know its classes."""
     if func is isinstance:
         return _mojo_is_instance
+    if func is issubclass:
+        return _mojo_is_subclass
     if func is type:
         return _mojo_type_of
     if func is hasattr:
@@ -8497,6 +8518,7 @@ class Interpreter:
         self.scope.define('open', open)
         self.scope.define('input', input)
         self.scope.define('isinstance', isinstance)
+        self.scope.define('issubclass', issubclass)
         self.scope.define('hasattr', hasattr)
         self.scope.define('getattr', getattr)
         self.scope.define('setattr', setattr)

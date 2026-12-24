@@ -297,6 +297,7 @@ print(hasattr(Plain(), "__len__"), hasattr(Empty(), "__len__"), hasattr(Plain(),
 for bad in (lambda: list(Plain()), lambda: 1 in Plain(), lambda: [*Plain()]):
     try: bad()
     except TypeError as e: print("TypeError")
+print(issubclass(D, O), issubclass(O, D), issubclass(int, O), issubclass(D, (int, B)), issubclass(bool, int))
 print(isinstance(D(), O), isinstance(D(), (int, B)), isinstance([], list), type(3) is int, type("a" + "b") is str, type(D()) is D, type(D()) == A)
 class Chain:
     def __iter__(self):
