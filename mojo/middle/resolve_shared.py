@@ -872,6 +872,9 @@ def _quick_type_raw(gen, node) -> str:
             if _lcm_q and _fname_ctor in _lcm_q:
                 _fname_ctor = _lcm_q[_fname_ctor]
         if _fname_ctor in gen.struct_field_types:
+            if (not gen.struct_field_types[_fname_ctor]
+                    and gimple_ctypes._is_user_exception_class(gen, _fname_ctor)):
+                return 'char *'
             return f'{_fname_ctor} *'
         # A bare call to a KNOWN COMPILED GENERATOR function (Milestone
         # B/C, self._generator_api) returns an opaque MojoGenerator* —

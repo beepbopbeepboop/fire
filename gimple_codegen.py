@@ -143,6 +143,7 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_exc_msg_set':           'void',
     'mojo_exc_msg_get':           'char *',
     'mojo_exc_args':              'MojoList *',
+    'mojo_exc_text_type':        'int64_t',
     'mojo_exc_new':              'MojoExc *',
     # list
     'mojo_list_new':              'MojoList *',
