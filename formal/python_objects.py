@@ -340,6 +340,7 @@ class _Program:
         self.methods: dict = {}             # method name -> function name
         self.builtins: dict = {}            # builtin used as a value -> id
         self.literals: dict = {}            # text outside ASCII -> its place
+        self.integers: dict = {}            # one past 64 bits -> its number
         self.types: set = set()             # types used as values
         self.enter: list = []
         self.blocks: list = []              # what enters each guarded block
@@ -798,7 +799,7 @@ class _Program:
         value = int(text, 0) if text[:2].lower() in ("0x", "0o", "0b") \
             else int(text)
         if value >= 1 << 63:
-            raise _Declined("an integer outside 64 bits")
+            return _call(f"big_{self.integers.setdefault(value, len(self.integers))}")
         word = NW.small_word(value)
         return _const(word) if word is not None else _call("int", value)
 
@@ -2706,6 +2707,14 @@ class _Program:
                 + _call("literals", f'{NW.PREFIX}word("{held}")',
                         len(self.literals))
                 + f"\n    return {_call('load', P + 'literals_held', 'i')}\n"]
+        for value, i in self.integers.items():
+            digits = f'{NW.PREFIX}word("{value:x}")'
+            self.functions += [
+                f"{P}big_{i}_held = 0\n",
+                f"def {P}big_{i}() -> Int:\n    global {P}big_{i}_held\n"
+                f"    if {P}big_{i}_held == 0:\n        {P}big_{i}_held = "
+                + _call("big_parsed", digits, 0, 16, "False")
+                + f"\n    return {P}big_{i}_held\n"]
         hashed = any(_MAKES_HASHED.search(f) for f in self.functions)
         out = [f"{P}held = 0\n",
                f"def {P}globals() -> Int:\n    return {P}held\n",

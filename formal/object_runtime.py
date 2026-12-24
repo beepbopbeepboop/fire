@@ -66,6 +66,7 @@ import fire_compiler as F
 from formal import model as M
 from formal import number_words as NW
 from formal import python_identity as PI
+from formal import object_integers as OI
 from formal import python_files as PF
 from formal import python_modules as PM
 
@@ -278,6 +279,8 @@ def P_float(x: Float64) -> Int:
 def P_num(w: Int) -> Int:
     if w >= SMALLEST and w <= LARGEST:
         return w - ZERO
+    if w >= OBJECT and w < OBJECT_END:
+        P_die("an integer past 64 bits is not lowered on this path in this place")
     return _fire_num_int(w)
 
 def P_is_object(w: Int) -> Bool:
@@ -324,6 +327,8 @@ def P_are_floats(a: Int, b: Int) -> Bool:
     return (a >= 0 or a < NONE) and (b >= 0 or b < NONE)
 
 def P_double(w: Int) -> Float64:
+    if P_is_big(w):
+        return P_big_double(w)
     return _fire_num_to_float(w)
 
 {KIND_NAMES}
@@ -430,7 +435,7 @@ def P_extend_list(out: Int, v: Int) -> Int:
     if P_kind(v) == 7:
         it = P_iter(v)
         n: Int = P_by(v, 58, 0, 0, 0)
-        if n != UNBOUND and P_is_whole(P_kind(n)) and P_num(n) < 0:
+        if n != UNBOUND and P_is_whole(P_kind(n)) and P_whole_order(n, ZERO) < 0:
             P_error("ValueError", "__len__() should return >= 0")
     return P_extend(out, it)
 
@@ -726,7 +731,7 @@ def P_len(v: Int) -> Int:
 def P_truth(v: Int) -> Bool:
     k: Int = P_kind(v)
     if k <= 2:
-        return v == TRUE or k == 2 and P_num(v) != 0
+        return v == TRUE or k == 2 and v != ZERO
     if k == 3:
         return _fire_float_word(v) != 0.0
     if k == 4:
@@ -747,7 +752,7 @@ def P_not(v: Int) -> Int:
     return P_bool(not P_truth(v))
 
 def P_repeat(v: Int, times: Int) -> Int:
-    n: Int = P_num(times)
+    n: Int = P_index_of(times)
     k: Int = P_kind(v)
     if k == 23:
         return P_bytes_repeat(v, n)
@@ -777,10 +782,12 @@ def P_extend_by(out: Int, v: Int, n: Int) -> Int:
 def P_add(a: Int, b: Int) -> Int:
     if P_are_floats(a, b):
         return P_float(_fire_float_word(a) + _fire_float_word(b))
+    if P_is_small(a) and P_is_small(b):
+        return P_int((a - ZERO) + (b - ZERO))
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
-        return P_int(P_num(a) + P_num(b))
+        return P_whole_add(a, b)
     if P_is_number(j) and P_is_number(k):
         return P_float(P_double(a) + P_double(b))
     if j == k and j == 4:
@@ -867,10 +874,12 @@ def P_add_to(a: Int, b: Int) -> Int:
 def P_sub(a: Int, b: Int) -> Int:
     if P_are_floats(a, b):
         return P_float(_fire_float_word(a) - _fire_float_word(b))
+    if P_is_small(a) and P_is_small(b):
+        return P_int(a - b)
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
-        return P_int(P_num(a) - P_num(b))
+        return P_whole_sub(a, b)
     if P_is_number(j) and P_is_number(k):
         return P_float(P_double(a) - P_double(b))
     if j >= 30 or k >= 30:
@@ -883,7 +892,7 @@ def P_mul(a: Int, b: Int) -> Int:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_whole(j) and P_is_whole(k):
-        return P_int(P_num(a) * P_num(b))
+        return P_whole_mul(a, b)
     if P_is_number(j) and P_is_number(k):
         return P_float(P_double(a) * P_double(b))
     if (j >= 4 and j <= 6 or j == 23) and P_is_whole(k):
@@ -910,7 +919,7 @@ def P_mul_to(a: Int, b: Int) -> Int:
     if P_kind(a) != 5 or not P_is_whole(P_kind(b)):
         return P_mul(a, b)
     n: Int = P_get(a, 1)
-    i: Int = P_num(b)
+    i: Int = P_index_of(b)
     if i <= 0:
         P_set(a, 1, 0)
     while i > 1:
@@ -918,7 +927,9 @@ def P_mul_to(a: Int, b: Int) -> Int:
         i = i - 1
     return a
 
-def P_divides(b: Int) -> Int:
+def P_divides(a: Int, b: Int) -> Int:
+    if P_is_big(a) and P_kind(b) == 3:
+        P_big_double(a)
     if not P_truth(b):
         P_error("ZeroDivisionError", "division by zero")
     return 0
@@ -928,9 +939,9 @@ def P_truediv(a: Int, b: Int) -> Int:
     k: Int = P_kind(b)
     if not P_is_number(j) or not P_is_number(k):
         return P_operate_by(3, _fire_num_word("/"), a, b)
-    P_divides(b)
+    P_divides(a, b)
     if P_is_whole(j) and P_is_whole(k):
-        return P_float(_fire_int_truediv(P_num(a), P_num(b)))
+        return P_float(P_whole_truediv(a, b))
     return P_float(P_double(a) / P_double(b))
 
 def P_floordiv(a: Int, b: Int) -> Int:
@@ -938,11 +949,9 @@ def P_floordiv(a: Int, b: Int) -> Int:
     k: Int = P_kind(b)
     if not P_is_number(j) or not P_is_number(k):
         return P_operate_by(4, _fire_num_word("//"), a, b)
-    P_divides(b)
+    P_divides(a, b)
     if P_is_whole(j) and P_is_whole(k):
-        if P_num(b) == -1:
-            return P_int(0 - P_num(a))
-        return P_int(P_num(a) // P_num(b))
+        return P_whole_div(a, b, 0)
     return P_float(_fire_num_float_floordiv(P_double(a), P_double(b)))
 
 def P_mod(a: Int, b: Int) -> Int:
@@ -954,11 +963,9 @@ def P_mod(a: Int, b: Int) -> Int:
         P_die("% with bytes is not lowered on this path")
     if not P_is_number(j) or not P_is_number(k):
         return P_operate_by(5, _fire_num_word("%"), a, b)
-    P_divides(b)
+    P_divides(a, b)
     if P_is_whole(j) and P_is_whole(k):
-        if P_num(b) == -1:
-            return P_int(0)
-        return P_int(P_num(a) % P_num(b))
+        return P_whole_div(a, b, 1)
     return P_float(_fire_num_float_mod(P_double(a), P_double(b)))
 
 def P_divmod(a: Int, b: Int) -> Int:
@@ -971,34 +978,25 @@ def P_pow(a: Int, b: Int) -> Int:
     k: Int = P_kind(b)
     if not P_is_number(j) or not P_is_number(k):
         return P_operate_by(6, _fire_num_word("** or pow()"), a, b)
-    if P_is_whole(j) and P_is_whole(k) and P_num(b) >= 0:
-        return P_int(P_int_pow(P_num(a), P_num(b)))
+    if P_is_whole(j) and P_is_whole(k) and P_whole_order(b, ZERO) >= 0:
+        return P_whole_pow(a, b)
     if not P_truth(a) and P_double(b) < 0.0:
         P_error("ZeroDivisionError", "zero to a negative power")
     return P_float(_fire_num_float_pow(P_double(a), P_double(b)))
 
-def P_int_pow(a: Int, n: Int) -> Int:
-    if a == 0 or a == 1:
-        if n == 0:
-            return 1
-        return a
-    if a == -1:
-        return 1 - 2 * (n & 1)
-    r: Int = 1
-    while n > 0:
-        r = r * a
-        n = n - 1
-    return r
-
 def P_pow_mod(a: Int, b: Int, m: Int) -> Int:
-    n: Int = P_index_of(b)
-    by: Int = P_index_of(m)
-    if by == 0:
+    if not P_is_whole(P_kind(a)) or not P_is_whole(P_kind(b)) or not P_is_whole(P_kind(m)):
+        if P_is_number(P_kind(a)) and P_is_number(P_kind(b)) and P_is_number(P_kind(m)):
+            P_error("TypeError", "pow() 3rd argument not allowed unless all arguments are integers")
+        P_die("pow() of this and a modulus is not lowered on this path")
+    if not P_truth(m):
         P_error("ValueError", "pow() 3rd argument cannot be 0")
-    if n < 0:
-        P_die("a negative power to a modulus is not lowered on this path")
+    if P_is_big(a) or P_is_big(b) or P_is_big(m) or not P_is_half(P_num(m)) or P_num(b) < 0:
+        return P_whole_pow_mod(a, b, m)
+    n: Int = P_num(b)
+    by: Int = P_num(m)
     r: Int = 1 % by
-    x: Int = P_index_of(a) % by
+    x: Int = P_num(a) % by
     while n > 0:
         if n & 1:
             r = (r * x) % by
@@ -1012,6 +1010,8 @@ def P_bits(op: Int, a: Int, b: Int) -> Int:
     k: Int = P_kind(b)
     if not P_is_whole(j) or not P_is_whole(k):
         return P_set_operator(op, a, b, False)
+    if P_is_big(a) or P_is_big(b):
+        return P_whole_bits(op, a, b)
     m: Int = P_num(a)
     n: Int = P_num(b)
     r: Int = 0
@@ -1051,31 +1051,25 @@ def P_sub_to(a: Int, b: Int) -> Int:
 def P_lshift(a: Int, b: Int) -> Int:
     if not P_is_whole(P_kind(a)) or not P_is_whole(P_kind(b)):
         return P_operate_by(7, _fire_num_word("<<"), a, b)
-    m: Int = P_num(a)
-    n: Int = P_num(b)
+    n: Int = P_shift_count(b)
     if n < 0:
         P_error("ValueError", "negative shift count")
-    if m == 0:
-        return P_int(0)
-    while n > 0:
-        m = m + m
-        n = n - 1
-    return P_int(m)
+    if not P_truth(a):
+        return ZERO
+    return P_whole_lshift(a, n)
 
 def P_rshift(a: Int, b: Int) -> Int:
     if not P_is_whole(P_kind(a)) or not P_is_whole(P_kind(b)):
         return P_operate_by(8, _fire_num_word(">>"), a, b)
-    n: Int = P_num(b)
+    n: Int = P_shift_count(b)
     if n < 0:
         P_error("ValueError", "negative shift count")
-    if n > 63:
-        n = 63
-    return P_int(P_num(a) >> n)
+    return P_whole_rshift(a, n)
 
 def P_neg(a: Int) -> Int:
     k: Int = P_kind(a)
     if P_is_whole(k):
-        return P_int(0 - P_num(a))
+        return P_whole_sub(ZERO, a)
     if k == 3:
         return P_float(-_fire_float_word(a))
     if P_find_special(a, 54) != UNBOUND:
@@ -1084,7 +1078,9 @@ def P_neg(a: Int) -> Int:
 
 def P_pos(a: Int) -> Int:
     k: Int = P_kind(a)
-    if P_is_whole(k):
+    if k == 2:
+        return a
+    if k == 1:
         return P_int(P_num(a))
     if k == 3:
         return a
@@ -1094,7 +1090,7 @@ def P_pos(a: Int) -> Int:
 
 def P_invert(a: Int) -> Int:
     if P_is_whole(P_kind(a)):
-        return P_int(-1 - P_num(a))
+        return P_whole_not(a)
     if P_find_special(a, 56) != UNBOUND:
         return P_by(a, 56, 0, 0, 0)
     return P_wrong(_fire_num_word("bad operand type for unary ~: '"), a, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
@@ -1102,10 +1098,7 @@ def P_invert(a: Int) -> Int:
 def P_abs(a: Int) -> Int:
     k: Int = P_kind(a)
     if P_is_whole(k):
-        n: Int = P_num(a)
-        if n < 0:
-            n = 0 - n
-        return P_int(n)
+        return P_whole_abs(a)
     if k == 3:
         if a < 0:
             return P_float(-_fire_float_word(a))
@@ -1118,7 +1111,7 @@ def P_equal(a: Int, b: Int) -> Bool:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_number(j) and P_is_number(k):
-        return _fire_num_cmp(a, b) == 0.0
+        return P_order(a, b) == 0.0
     if j >= 30 and k >= 30:
         return P_hashed_equal(a, b)
     if j == 7 or k == 7:
@@ -1231,13 +1224,13 @@ def P_same_one(a: Int, b: Int) -> Bool:
 def P_same_other(a: Int, b: Int) -> Bool:
     if P_kind(a) == 3 and P_kind(b) == 3:
         return False
-    return P_same_word(a, b) and (P_kind(a) != 2 or P_num(a) >= SMALL_FROM and P_num(a) <= SMALL_TO)
+    return P_same_word(a, b) and (P_kind(a) != 2 or not P_is_big(a) and P_num(a) >= SMALL_FROM and P_num(a) <= SMALL_TO)
 
 def P_less(a: Int, b: Int, op: Int) -> Int:
     j: Int = P_kind(a)
     k: Int = P_kind(b)
     if P_is_number(j) and P_is_number(k):
-        x: Float64 = _fire_num_cmp(a, b)
+        x: Float64 = P_order(a, b)
         if op == 0:
             return P_bool(x < 0.0)
         if op == 1:
@@ -1305,6 +1298,8 @@ def P_in(e: Int, v: Int) -> Bool:
         return external_call["strstr", Int](P_text(v), P_text(e)) != 0
     if k == 23:
         return P_bytes_in(e, v)
+    if k == 13 and P_is_big(e):
+        return False
     if k == 13 and P_is_whole(P_kind(e)):
         n: Int = P_num(e) - P_get(v, 1)
         step: Int = P_get(v, 3)
@@ -1329,6 +1324,8 @@ def P_place(v: Int, at: Int, n: Int, why: Int) -> Int:
         if P_kind(v) == 23:
             return P_wrong(_fire_num_word("byte indices must be integers or slices, not "), at, _fire_num_word(""), UNBOUND, _fire_num_word(""))
         return P_wrong(P_cat(P_type_name(v), _fire_num_word(" indices must be integers or slices, not ")), at, _fire_num_word(""), UNBOUND, _fire_num_word(""))
+    if P_is_big(at):
+        P_error("IndexError", "cannot fit 'int' into an index-sized integer")
     i: Int = P_num(at)
     if i < 0:
         i = i + n
@@ -1401,7 +1398,12 @@ def P_bound_of(w: Int, n: Int, step: Int, missing: Int) -> Int:
     w = P_index_word(w)
     if not P_is_whole(P_kind(w)):
         P_error("TypeError", "slice indices must be integers or have an __index__ method")
-    i: Int = P_num(w)
+    i: Int = n
+    if P_is_big(w):
+        if P_get(w, 1) == 1:
+            i = -1 - n
+    else:
+        i = P_num(w)
     if i < 0:
         i = i + n
         if i < 0:
@@ -1652,7 +1654,7 @@ def P_show(v: Int, depth: Int) -> Int:
             return _fire_num_word("True")
         return _fire_num_word("False")
     if k == 2:
-        return P_int_text(P_num(v))
+        return P_whole_text(v)
     if k == 3:
         return P_float_text(_fire_float_word(v))
     if k == 4:
@@ -2568,6 +2570,11 @@ def P_parse_int(w: Int, base: Int) -> Int:
     n: Int = 0
     if P_byte(s, i) == 0:
         return P_no_int(w, asked)
+    if P_length(s) - i > 11:
+        n = P_big_parsed(s, i, base, negative)
+        if n == UNBOUND:
+            return P_no_int(w, asked)
+        return n
     wants: Bool = True
     while P_byte(s, i) != 0:
         d: Int = P_digit_value(P_byte(s, i))
@@ -2588,16 +2595,16 @@ def P_parse_int(w: Int, base: Int) -> Int:
 def P_to_int(w: Int) -> Int:
     k: Int = P_kind(w)
     if P_is_whole(k):
-        return P_int(P_num(w))
+        return P_pos(w)
     if k == 4 or k == 23:
         return P_parse_int(w, 10)
     if P_find_special(w, 68) != UNBOUND:
         r: Int = P_by(w, 68, 0, 0, 0)
         if not P_is_whole(P_kind(r)):
             P_wrong_result(w, _fire_num_word("__int__"), "an int", r)
-        return P_int(P_num(r))
+        return P_pos(r)
     if P_index_word(w) != w:
-        return P_int(P_num(P_index_word(w)))
+        return P_pos(P_index_word(w))
     if k != 3:
         return P_wrong(_fire_num_word("int() argument must be a string, a bytes-like object or a real number, not '"), w, _fire_num_word("'"), UNBOUND, _fire_num_word(""))
     x: Float64 = _fire_float_word(w)
@@ -2605,7 +2612,7 @@ def P_to_int(w: Int) -> Int:
         P_error("ValueError", "cannot convert float NaN to integer")
     if x - x != 0.0:
         P_error("OverflowError", "cannot convert float infinity to integer")
-    return P_int(P_whole(x))
+    return P_whole_word(x)
 
 def P_whole(x: Float64) -> Int:
     if x >= 9223372036854775808.0 or x < -9223372036854775808.0:
@@ -2672,7 +2679,7 @@ def P_to_float(w: Int) -> Int:
 def P_round(w: Int) -> Int:
     k: Int = P_kind(w)
     if P_is_whole(k):
-        return P_int(P_num(w))
+        return P_pos(w)
     if P_find_special(w, 70) != UNBOUND:
         return P_by(w, 70, 0, 0, 0)
     if k != 3:
@@ -2682,9 +2689,9 @@ def P_round(w: Int) -> Int:
         P_error("ValueError", "cannot convert float NaN to integer")
     if x - x != 0.0:
         P_error("OverflowError", "cannot convert float infinity to integer")
-    n: Int = P_whole(x)
     if P_size(x) >= 4503599627370496.0:
-        return P_int(n)
+        return P_whole_word(x)
+    n: Int = P_whole(x)
     rest: Float64 = P_size(x - Float64(n))
     if rest > 0.5 or rest == 0.5 and (n & 1) == 1:
         if x < 0.0:
@@ -2702,8 +2709,8 @@ def P_round_to(w: Int, places: Int) -> Int:
     k: Int = P_kind(w)
     if P_is_whole(k):
         if n >= 0:
-            return P_int(P_num(w))
-        return P_int(P_round_int(P_num(w), 0 - n))
+            return P_pos(w)
+        return P_whole_round(w, 0 - n)
     if k != 3:
         return P_round(w)
     x: Float64 = _fire_float_word(w)
@@ -2759,29 +2766,21 @@ def P_next_up(s: Int) -> Int:
     P_set_byte(s, i, P_byte(s, i) + 1)
     return s
 
-def P_round_int(v: Int, places: Int) -> Int:
-    if places > 18:
-        return 0
-    p: Int = P_int_pow(10, places)
-    r: Int = v % p
-    v = v - r
-    if r > p - r or r == p - r and ((v // p) & 1) == 1:
-        v = v + p
-    return v
-
 def P_fixed(x: Float64, places: Int) -> Int:
     t: Int = P_bytes(places + 400)
     external_call["snprintf", Int32](t, places + 400, "%.*f", places, x)
     return t
 
 def P_radix(w: Int, base: Int, mark: Int) -> Int:
-    n: Int = P_index_of(w)
+    w = P_index_word(w)
+    if not P_is_whole(P_kind(w)):
+        P_index_of(w)
     b: Int = P_builder()
-    if n < 0:
+    if P_whole_order(w, ZERO) < 0:
         P_put(b, 45)
     P_put(b, 48)
     P_put(b, mark)
-    P_puts(b, P_digits(n, base))
+    P_puts(b, P_whole_digits(w, base))
     return P_lit(P_built(b))
 
 def P_digits(n: Int, base: Int) -> Int:
@@ -2837,6 +2836,8 @@ def P_is_integer(w: Int) -> Int:
     return P_bool(Float64(Int(x)) == x)
 
 def P_bit_length(w: Int) -> Int:
+    if P_is_big(w):
+        return P_int(P_mag_bits(P_get(w, 3), P_get(w, 2)))
     n: Int = P_num(w)
     if n == -9223372036854775807 - 1:
         return P_int(64)
@@ -3054,9 +3055,8 @@ def P_format_number(w: Int, c: Int, align: Int, fill: Int, width: Int, places: I
     if k != 3 and base != 0:
         if places >= 0:
             P_error("ValueError", "Precision not allowed in integer format specifier")
-        n: Int = P_num(w)
-        negative = n < 0
-        body = P_digits(n, base)
+        negative = P_whole_order(w, ZERO) < 0
+        body = P_whole_digits(w, base)
         if group == 44 and base != 10:
             P_inexact("ValueError", _fire_num_word("Cannot specify ',' with this format code"))
         if group != 0:
@@ -3846,6 +3846,8 @@ def P_hash(w: Int) -> Int:
     if k == 0:
         return 4238894112
     if k <= 2:
+        if P_is_big(w):
+            return P_big_hash(w)
         return P_hash_int(P_num(w))
     if k == 3:
         return P_hash_float(_fire_float_word(w))
@@ -6302,7 +6304,7 @@ def _of_the_c_library(name) -> str:
             getattr(math, name)(0)
         except ValueError as e:
             whole = f'''
-    if P_is_whole(P_kind(w)) and P_num(w) <= 0:
+    if P_is_whole(P_kind(w)) and P_whole_order(w, ZERO) <= 0:
         P_error("ValueError", "{e}")'''
     return f'''
 def P_math_{name}(w: Int) -> Int:{whole}
@@ -6317,6 +6319,7 @@ _HASHED_TEXTS, _SPECIAL_TEXTS, _THROWN_TEXTS = map(_functions, (
         for name, base in _EXCEPTION_BASES.items()))))
 _TEXTS = {**_functions(_SOURCE.replace("{KIND_NAMES}", _KIND_NAMES) + _NUMBERS
                        + _FORMAT + _TEXT + _LIST + _MODULES + PF.RUNTIME
+                       + OI.RUNTIME
                        + "".join(map(_of_the_c_library, PM.LIBM))),
           **_HASHED_TEXTS,
           **_SPECIAL_TEXTS, **_THROWN_TEXTS}
