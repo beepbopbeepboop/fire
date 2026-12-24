@@ -138,6 +138,54 @@ def main():
 
 print(main())
 ''',
+    # A `try`'s `else` runs when the body raised nothing, and `raise` of a
+    # user's class instantiates it before raising, as `raise E()` does. The
+    # interpreter dropped the `else` body entirely, and handed a MojoClass to
+    # the handler matcher where an instance is needed, so `except E` missed it.
+    'try_else_and_raised_class': '''
+class E(Exception):
+    pass
+
+
+def f():
+    try:
+        raise E
+    except E:
+        print("caught class")
+
+
+def g():
+    try:
+        pass
+    except ValueError:
+        print("no")
+    else:
+        print("try else")
+    try:
+        raise ValueError("v")
+    except ValueError:
+        print("handled")
+    else:
+        print("no else")
+    try:
+        try:
+            pass
+        except ValueError:
+            print("not the else's handler")
+        else:
+            raise ValueError("from else")
+    except ValueError:
+        print("outer caught the else's raise")
+    print("after")
+
+
+def main():
+    f()
+    g()
+    print("end")
+
+main()
+''',
     # `@classmethod` binds the CLASS. The interpreter had no classmethod
     # support at all: `Paths.who()` returned the raw unbound function, so the
     # call bound the first real ARGUMENT to `cls` — `Paths.gen(5)` made

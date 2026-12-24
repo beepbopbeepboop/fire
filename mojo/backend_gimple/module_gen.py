@@ -15961,6 +15961,98 @@ def _gmh_reconcile_augmented_param_types(self, all_functions,
                     self, _m, f"{_as_str(_sd.name)}_{_as_str(_m.name)}")
 
 
+def _gmh_record_scalar_obs(_scalar_obs, callee, pname, a, st):
+    """Record the scalar observation ONE call argument contributes to
+    `callee`'s parameter `pname`, shared by the positional and the keyword
+    halves of the call-site walk in `gen_module_impl` (`st` is
+    `_gmh_arg_scalar_type`'s answer for `a`).
+
+    A keyword argument names its parameter directly, so `g(a=1.5)` is the
+    same evidence as `g(1.5)`; before this helper the keyword loop recorded
+    the container/elem/dict-value/kind observations and never this one, so
+    `g(a=1.5); g(2)` plain-cast the float into the `int64_t` slot and the
+    generator twin printed `1` for CPython's `1.5`.
+    """
+    if not st:
+        # An int/bool/None literal contributes NOTHING above, and
+        # that silence is the bug this records against: `f(1)`
+        # alongside `f("s")` yielded `_scalar_obs['f']['x'] ==
+        # {'char *'}` — one OBSERVING call site, vacuously
+        # unanimous, resolved to `char *`, while the int call site
+        # contributed absence that counted as agreement. The
+        # parameter then declared `char * f(char *)`, and
+        # `mojo_print((char *)1)` strlen'd a small integer:
+        # SIGSEGV (exit -11) for a program CPython prints
+        # `1` / `s`. Silence is asymmetric by construction here:
+        # `g(1.5)` and `g("s")` are typed correctly, and `g(1)`
+        # lands on `int64_t` only because `{'int64_t'}` fails the
+        # `_has_dbl or _has_cs` whitelist below — nobody observed
+        # it as one.
+        #
+        # LOCAL to this walk, deliberately NOT in
+        # `_arg_scalar_type`: its other four consumers (the
+        # struct-pointer observer, the struct-METHOD contract and
+        # the two constructor observers) each whitelist its
+        # answers differently, so widening what it returns changes
+        # all four. That is a separate decision, deliberately not
+        # taken here.
+        if isinstance(a, (gimple_ctypes.IntLiteral,
+                           gimple_ctypes.BoolLiteral,
+                           gimple_ctypes.NoneLiteral)):
+            st = 'int64_t'
+        elif isinstance(a, (gimple_ctypes.ListExpr,
+                            gimple_ctypes.DictExpr,
+                            gimple_ctypes.SetExpr,
+                            gimple_ctypes.TupleExpr,
+                            gimple_ctypes.Comprehension)):
+            # A CONTAINER literal is the one argument shape that
+            # is provably a POINTER and still contributes nothing
+            # above, so a slot reached from `f(2.5)` and
+            # `f([1, 2])` observed only `{'double'}` — unanimous,
+            # and the parameter declared `double f(double)` while
+            # the list's `MojoList *` went to a `double` formal:
+            # "pointer value used where a floating-point was
+            # expected", a hard GCC error and no binary at all.
+            # The same hole with `char *` instead of `double` is
+            # worse, because it is silent: `char * f(char *)` plus
+            # a list argument is `mojo_print` over the list
+            # HEADER's bytes.
+            #
+            # `void *` is the shape that makes both vetoes, and it
+            # is deliberately a string this pass's own whitelist
+            # (`len(types) != 1 or not (_has_dbl or _has_cs)`)
+            # already rejects: one non-scalar member in the set
+            # drops the slot to the `int64_t` box, which is the
+            # same answer every other disagreeing pair gets and
+            # the one the `_tagged_dyn_` machinery is built for.
+            # Recorded HERE rather than in `_arg_scalar_type` for
+            # the reason the IntLiteral arm above gives: that
+            # functions four other consumers each whitelist its
+            # answers differently.
+            #
+            # The pointer is real information and is NOT
+            # discarded: `mojo_list_set_kinds`/`_elem_types`
+            # already record the container's element type for the
+            # call-site walk, and the printed value being a
+            # pointer decimal here is the same class this doc's
+            # remaining rows describe.
+            st = 'void *'
+    if st:
+        # Split the chained `_scalar_obs.setdefault(callee, {})
+        # .setdefault(pname, set()).add(st)` into typed
+        # locals: the chained form's INTERMEDIATE results have
+        # no static type on the self-hosted path, so `.add(st)`
+        # lowered as `mojo_set_add_int` on the inner DICT
+        # pointer (`_set_slot_int` SIGSEGV in
+        # `./mojoc fire.py --dump-full`, gimple_module_gen.py's
+        # gen_module_impl). Named locals get the chokepoint's
+        # container-kind preservation (`_lower_dict_method`'s
+        # "Preserve a container/pointer default's static type").
+        _so_inner = _scalar_obs.setdefault(callee, {})
+        _so_set = _so_inner.setdefault(pname, set())
+        _so_set.add(_gmi_as_str(st))
+
+
 def _gmh_arg_scalar_type(self, caller_name, a, deep_str=False,
                      prefer_refined_param=False, caller_struct=None):
     """Observed scalar C type of one call argument, or None.
@@ -25414,6 +25506,30 @@ def _phase17_scan_global_reassignments(self, _phase17_stmts: list) -> dict[str, 
                         _known.append(_qt)
     return out
 
+
+def _msobs_record(_msobs: dict, _msobs_groups: list, _msobs_params: dict,
+                  rstruct, member, pname, st):
+    """Record one method-call argument's scalar observation into the
+    `_collect_method_scalar_obs` tables. Shared by the positional and the
+    keyword halves of that walk, so a keyword argument (`obj.m(a=1.5)`)
+    is the same evidence as the positional spelling."""
+    if st:
+        _msg = _as_str(rstruct) + '\x1f' + _as_str(member)
+        if _msg not in _msobs_params:
+            _msobs_groups.append(_msg)
+            _msobs_params[_msg] = ''
+        _msk = _msg + '\x1f' + _as_str(pname)
+        if _msk not in _msobs:
+            _msobs[_msk] = 0
+            _msobs_params[_msg] = _as_str(_msobs_params[_msg]) + '\x1f' + _as_str(pname)
+        _msbit = 4
+        if gimple_ctypes.TypeLattice.is_double(st):
+            _msbit = 1
+        elif gimple_ctypes.TypeLattice.is_cstr(st):
+            _msbit = 2
+        _msobs[_msk] = int(_msobs[_msk]) | _msbit
+
+
 def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar_ann: dict, _msobs: dict, _msobs_groups: list, _msobs_params: dict):
     _msobs.clear()
     _msobs_groups.clear()
@@ -25488,21 +25604,23 @@ def _collect_method_scalar_obs(self, _method_caller_bodies: list, _method_scalar
                                       prefer_refined_param=True)
                 if st and _via_class_name and not isinstance(a, FloatLiteral):
                     st = 'int64_t'
-                if st:
-                    _msg = _as_str(rstruct) + '\x1f' + _as_str(call.func.member)
-                    if _msg not in _msobs_params:
-                        _msobs_groups.append(_msg)
-                        _msobs_params[_msg] = ''
-                    _msk = _msg + '\x1f' + _as_str(pnames[i])
-                    if _msk not in _msobs:
-                        _msobs[_msk] = 0
-                        _msobs_params[_msg] = _as_str(_msobs_params[_msg]) + '\x1f' + _as_str(pnames[i])
-                    _msbit = 4
-                    if gimple_ctypes.TypeLattice.is_double(st):
-                        _msbit = 1
-                    elif gimple_ctypes.TypeLattice.is_cstr(st):
-                        _msbit = 2
-                    _msobs[_msk] = int(_msobs[_msk]) | _msbit
+                _msobs_record(_msobs, _msobs_groups, _msobs_params,
+                              rstruct, call.func.member, pnames[i], st)
+            # Keyword arguments name their parameter directly, so `obj.m(a=1.5)`
+            # is the same evidence as `obj.m(1.5)`. The class-name rule above
+            # applies to them too.
+            for _kw in (getattr(call, 'kwargs', None) or []):
+                _kwn = _as_str(_kw[0])
+                for _ki in range(len(pnames)):
+                    if _as_str(pnames[_ki]) == _kwn:
+                        st = _gmh_arg_scalar_type(self, caller_name, _kw[1], deep_str=True,
+                                                  prefer_refined_param=True)
+                        if st and _via_class_name and not isinstance(_kw[1], FloatLiteral):
+                            st = 'int64_t'
+                        if st:
+                            _msobs_record(_msobs, _msobs_groups, _msobs_params,
+                                          rstruct, call.func.member, _kwn, st)
+                        break
 
 def _apply_method_scalar_obs(self, _method_scalar_ann: dict, _msobs: dict, _msobs_groups: list, _msobs_params: dict):
     changed = False
@@ -29611,84 +29729,7 @@ def gen_module_impl(self, stmts: list):
                         and (_gmh_is_noncontainer_arg(self, a, caller_name, st)
                              or _unpack_from_scalar_slot(a, caller_name))):
                     _gmh_record_param_noncontainer(self, callee, pname)
-                if not st:
-                    # An int/bool/None literal contributes NOTHING above, and
-                    # that silence is the bug this records against: `f(1)`
-                    # alongside `f("s")` yielded `_scalar_obs['f']['x'] ==
-                    # {'char *'}` — one OBSERVING call site, vacuously
-                    # unanimous, resolved to `char *`, while the int call site
-                    # contributed absence that counted as agreement. The
-                    # parameter then declared `char * f(char *)`, and
-                    # `mojo_print((char *)1)` strlen'd a small integer:
-                    # SIGSEGV (exit -11) for a program CPython prints
-                    # `1` / `s`. Silence is asymmetric by construction here:
-                    # `g(1.5)` and `g("s")` are typed correctly, and `g(1)`
-                    # lands on `int64_t` only because `{'int64_t'}` fails the
-                    # `_has_dbl or _has_cs` whitelist below — nobody observed
-                    # it as one.
-                    #
-                    # LOCAL to this walk, deliberately NOT in
-                    # `_arg_scalar_type`: its other four consumers (the
-                    # struct-pointer observer, the struct-METHOD contract and
-                    # the two constructor observers) each whitelist its
-                    # answers differently, so widening what it returns changes
-                    # all four. That is a separate decision, deliberately not
-                    # taken here.
-                    if isinstance(a, (gimple_ctypes.IntLiteral,
-                                       gimple_ctypes.BoolLiteral,
-                                       gimple_ctypes.NoneLiteral)):
-                        st = 'int64_t'
-                    elif isinstance(a, (gimple_ctypes.ListExpr,
-                                        gimple_ctypes.DictExpr,
-                                        gimple_ctypes.SetExpr,
-                                        gimple_ctypes.TupleExpr,
-                                        gimple_ctypes.Comprehension)):
-                        # A CONTAINER literal is the one argument shape that
-                        # is provably a POINTER and still contributes nothing
-                        # above, so a slot reached from `f(2.5)` and
-                        # `f([1, 2])` observed only `{'double'}` — unanimous,
-                        # and the parameter declared `double f(double)` while
-                        # the list's `MojoList *` went to a `double` formal:
-                        # "pointer value used where a floating-point was
-                        # expected", a hard GCC error and no binary at all.
-                        # The same hole with `char *` instead of `double` is
-                        # worse, because it is silent: `char * f(char *)` plus
-                        # a list argument is `mojo_print` over the list
-                        # HEADER's bytes.
-                        #
-                        # `void *` is the shape that makes both vetoes, and it
-                        # is deliberately a string this pass's own whitelist
-                        # (`len(types) != 1 or not (_has_dbl or _has_cs)`)
-                        # already rejects: one non-scalar member in the set
-                        # drops the slot to the `int64_t` box, which is the
-                        # same answer every other disagreeing pair gets and
-                        # the one the `_tagged_dyn_` machinery is built for.
-                        # Recorded HERE rather than in `_arg_scalar_type` for
-                        # the reason the IntLiteral arm above gives: that
-                        # functions four other consumers each whitelist its
-                        # answers differently.
-                        #
-                        # The pointer is real information and is NOT
-                        # discarded: `mojo_list_set_kinds`/`_elem_types`
-                        # already record the container's element type for the
-                        # call-site walk, and the printed value being a
-                        # pointer decimal here is the same class this doc's
-                        # remaining rows describe.
-                        st = 'void *'
-                if st:
-                    # Split the chained `_scalar_obs.setdefault(callee, {})
-                    # .setdefault(pname, set()).add(st)` into typed
-                    # locals: the chained form's INTERMEDIATE results have
-                    # no static type on the self-hosted path, so `.add(st)`
-                    # lowered as `mojo_set_add_int` on the inner DICT
-                    # pointer (`_set_slot_int` SIGSEGV in
-                    # `./mojoc fire.py --dump-full`, gimple_module_gen.py's
-                    # gen_module_impl). Named locals get the chokepoint's
-                    # container-kind preservation (`_lower_dict_method`'s
-                    # "Preserve a container/pointer default's static type").
-                    _so_inner = _scalar_obs.setdefault(callee, {})
-                    _so_set = _so_inner.setdefault(pname, set())
-                    _so_set.add(_gmi_as_str(st))
+                _gmh_record_scalar_obs(_scalar_obs, callee, pname, a, st)
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
                 # A bare identifier of unknown type is "not known YET", not
@@ -29756,6 +29797,8 @@ def gen_module_impl(self, stmts: list):
                         if _kwpc is None and not _unpack_from_container_slot(_kw[1], caller_name):
                             _note_arg_kind(callee, _kwn, _kw[1], caller_name,
                                            _gmh_arg_scalar_type(self, caller_name, _kw[1]))
+                        _gmh_record_scalar_obs(_scalar_obs, callee, _kwn, _kw[1],
+                                               _gmh_arg_scalar_type(self, caller_name, _kw[1]))
                         break
 
     # A CONSTRUCTOR call is a `CallExpr` whose callee is a bare `IdentExpr`

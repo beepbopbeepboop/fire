@@ -2755,6 +2755,12 @@ def dict_value_kind(gen, node):
         return 'double'
     if TypeLattice.is_cstr(_vt):
         return 'char *'
+    # A bool-typed EXPRESSION (`o = n > 100`, `{"k": o}`) is the same kind as
+    # a `True`/`False` literal: without this it answered None (unknown), so a
+    # literal mixing it with a str value was typed `char *` and `d["k"]` read
+    # the bool slot as a string (None).
+    if TypeLattice.is_bool(_vt):
+        return '_Bool'
     # A CONTAINER value kind (`{'a': [1]}`, `{'a': {'n': 1}}`) is its own
     # answer: the dict stores the pointer and a `.get`/`d[k]` read must know
     # the reader (len/subscript/repr), not treat it as an int64 word.

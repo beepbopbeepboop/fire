@@ -11829,7 +11829,8 @@ def _lower_compare_chain(gen, node: gimple_ctypes.CompareChain) -> tuple[str, st
             cmp_type, cmp_val = gen._lower_in_dispatch(
                 lt, lv, rt, rv, negate=(op == 'not in'),
                 x_is_none=_in_needle_is_none(gen, node.operands[i], lv),
-                x_is_word=ginf.is_box_word_expr(gen, node.operands[i], lv))
+                x_is_word=ginf.is_box_word_expr(gen, node.operands[i], lv),
+                left_node=node.operands[i])
         else:
             cmp_type, cmp_val = gen._lower_binary_tail(op, left_node, lt, lv, right_node, rt, rv)
         cond = gen._ensure_bool_cond(cmp_type, cmp_val)
@@ -12898,7 +12899,7 @@ def _lower_in_impl_values(gen, xt: str, xv: str, right_node, negate: bool,
 
     rt, rv = gen.lower_expr(right_node)
     res = gen._lower_in_dispatch(xt, xv, rt, rv, negate, x_is_none=x_is_none,
-                                 x_is_word=x_is_word)
+                                 x_is_word=x_is_word, left_node=left_node)
     # The test has read both operands and its result is already in `res`, so
     # a fresh operand is released here, after the read. A tuple literal lowers
     # to a fresh heap list on every path and is never in `_fresh_vals`, so it
@@ -12956,7 +12957,8 @@ def _in_defines_contains(gen, sn: str):
 
 def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
                        x_is_none: bool = False,
-                       x_is_word: bool = False) -> tuple[str, str]:
+                       x_is_word: bool = False,
+                       left_node=None) -> tuple[str, str]:
     """Container-type dispatch (list/dict/set/str) for `in`/`not in`,
     given both operands already lowered. Split out of
     _lower_in_impl_values so _lower_compare_chain's 'in'/'not in' links
@@ -13180,8 +13182,10 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             gen._emit_call('int', ti, 'mojo_dict_contains_none',
                            [('MojoDict *', rv)])
             return 'int', ti
-        # Ensure key is char * for dict operations (all dict keys are strings in runtime)
-        xt, xv = gen._char_to_cstr(xt, xv, True, True)
+        # Ensure key is char * for dict operations (all dict keys are strings in runtime).
+        # The needle's expression is passed for the one bool decision the word
+        # cannot carry: `o in d` with a bool `o` is the bool-marked key.
+        xt, xv = gen._char_to_cstr(xt, xv, True, True, left_node)
         gen._emit_call('int', ti, 'mojo_dict_contains', [('MojoDict *', rv), (xt, xv)])
     elif gimple_ctypes.TypeLattice.is_set(rt):
         # Route through _emit_call so global/_slit_ args are loaded into locals

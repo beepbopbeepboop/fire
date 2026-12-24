@@ -22510,7 +22510,7 @@ def _ls_dict(gen, idx_type, iv, ov, key_node=None) -> tuple[str, str]:
         _mark_unknown_dict_value(gen, ov, t, iv, 'bytes')
         return 'int64_t', t
     # Ensure index is char * for dict subscript access (all dict keys are strings in runtime)
-    idx_type, iv = gen._char_to_cstr(idx_type, iv, True, True)
+    idx_type, iv = gen._char_to_cstr(idx_type, iv, True, True, key_node)
     val_ctype = gen._dict_val_of(ov)
     _mixed = gen._dict_val_mixed(ov)   # a dict of disagreeing values: only the boxed read keeps each slot's kind
     if gimple_ctypes.TypeLattice.is_double(val_ctype) and not _mixed:

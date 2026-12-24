@@ -5172,18 +5172,22 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
     without the node behave exactly as before."""
     if gimple_ctypes.TypeLattice.is_char(typ):
         return 'char *', gen._call_expr('char *', 'mojo_char_to_str', [('char', val)])
+    # A Python BOOL key: the same 0/1 word an integer key is, so the
+    # expression is the last place the OBJECT survives — spell it through
+    # the bool-marked constructor (`_key_word_text`) before either the
+    # dyn-word or the untracked-word arm below can hand it back as a plain
+    # decimal or as a raw `_kw` word (`m[True] = 10` printed `{1: 10}`).
+    # The typ test takes `_Bool` too: a local bound to a comparison
+    # (`o = n > 100; d[o]`) is typed `_Bool`, and the int-only gate let it
+    # fall to the `(char *)` cast below, a NULL key (KeyError: None).
+    if (gimple_ctypes.TypeLattice.is_int_word_or_bool(typ)
+            and transient and word_ok and key_node is not None
+            and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
+        _bv = gen._cast('int64_t', val)
+        _bk = _key_word_text(gen, _bv, key_node)
+        gen._cstr_key_src[_bk] = val
+        return 'char *', _bk
     if gimple_ctypes.TypeLattice.is_int_word(typ):
-        # A Python BOOL key: the same 0/1 word an integer key is, so the
-        # expression is the last place the OBJECT survives — spell it through
-        # the bool-marked constructor (`_key_word_text`) before either the
-        # dyn-word or the untracked-word arm below can hand it back as a plain
-        # decimal or as a raw `_kw` word (`m[True] = 10` printed `{1: 10}`).
-        if (transient and word_ok and key_node is not None
-                and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
-            _bv = gen._cast('int64_t', val)
-            _bk = _key_word_text(gen, _bv, key_node)
-            gen._cstr_key_src[_bk] = val
-            return 'char *', _bk
         # A word whose kind only the runtime knows (a boxed mixed-kind name,
         # a dict-slot read): render it BY KIND before it becomes a key. A
         # str box is a registered `MojoBox`, which the dict layer's
