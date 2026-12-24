@@ -2,6 +2,22 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-24 (partial code change, this lane):** `_local_value_type`
+in `mojo/middle/resolve_shared.py` now seeds the container kind for a local
+bound from a field read (`payload = self._payload`) from the field's own C
+type in `gen.struct_field_types` (instead of the declared `int64_t`
+fallback), so a `payload` local bound from a `MojoBytes *` field is typed
+`MojoBytes *` in the module-pass scratch. This is the bpayload
+declaration-agreement fix: the declaration-feeding pass and the emit-time
+container kind now agree for field-sourced locals. Verified:
+`compile_stdlib.py` 610/0 (0 unexpected), `build_stdlib_dylib.py` rc0 (254
+modules, 0 skipped). The email module is not in this checkout's stdlib,
+so the bpayload refusal itself cannot be re-measured here; the U count
+did not increase. Remaining bpayload work: field-read locals whose struct
+scope is not active at `_infer_local_var_types` time (free functions reading
+a field of a parameter), and the `tokenlist` polymorphic-struct-param
+locus.
+
 **Status 2026-12-24 (investigation, this lane):** the `_lmc_file_handle`
 `write_string` fix landed in the linked_list round (commit 1fa1a3e6a)
 benefits stdlib writers too. For the bpayload locus: the refusal is
