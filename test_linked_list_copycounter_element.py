@@ -32,7 +32,7 @@ cannot run at all on master because every linked binary dies at load in
 the stdlib dylib's `_colorize` toplevel (`__dataclass_fields__`, the
 a20n58 partial landing) -- pre-existing and unrelated to this pin.
 
-Run: `python3 test_linked_list_copycounter_element.py`
+Run: `python3 test_linked_list_copycounter_element.py [both|local|imported]`
 """
 import os
 import re
@@ -198,29 +198,36 @@ def _check_program(source, module_name, src_path, expected, label) -> bool:
 
 
 def main() -> int:
-    # Local half: the struct is defined in the TU itself, source file in a
-    # scratch dir (the original pin's shape).
-    os.makedirs(SCRATCH, exist_ok=True)
-    local_tmp = tempfile.mkdtemp(dir=SCRATCH)
-    try:
-        local_src = os.path.join(local_tmp, f'{MODULE_NAME}.mojo')
-        with open(local_src, 'w') as f:
-            f.write(SOURCE)
-        if not _check_program(SOURCE, MODULE_NAME, local_src, EXPECTED, 'local'):
-            return 1
-    finally:
-        shutil.rmtree(local_tmp, ignore_errors=True)
+    selection = sys.argv[1] if len(sys.argv) > 1 else 'both'
+    if selection not in ('both', 'local', 'imported'):
+        print(f'usage: {sys.argv[0]} [both|local|imported]', file=sys.stderr)
+        return 2
 
-    # Imported half: `from test_utils import CopyCounter` resolves only with
-    # the compiled file anchored in the stdlib test tree (the
-    # `compile_stdlib.py` context). The anchor is a path string; no file is
-    # created in the stdlib tree (resolution walks up from the path).
-    from module_loader import STDLIB_PATH
-    anchor = os.path.join(STDLIB_PATH, 'test', 'collections',
-                          'a20n474_probe_imported.mojo')
-    if not _check_program(IMPORTED_SOURCE, IMPORTED_MODULE_NAME, anchor,
-                           EXPECTED, 'imported'):
-        return 1
+    if selection in ('both', 'local'):
+        # Local half: the struct is defined in the TU itself, source file in a
+        # scratch dir (the original pin's shape).
+        os.makedirs(SCRATCH, exist_ok=True)
+        local_tmp = tempfile.mkdtemp(dir=SCRATCH)
+        try:
+            local_src = os.path.join(local_tmp, f'{MODULE_NAME}.mojo')
+            with open(local_src, 'w') as f:
+                f.write(SOURCE)
+            if not _check_program(SOURCE, MODULE_NAME, local_src, EXPECTED, 'local'):
+                return 1
+        finally:
+            shutil.rmtree(local_tmp, ignore_errors=True)
+
+    if selection in ('both', 'imported'):
+        # Imported half: `from test_utils import CopyCounter` resolves only with
+        # the compiled file anchored in the stdlib test tree (the
+        # `compile_stdlib.py` context). The anchor is a path string; no file is
+        # created in the stdlib tree (resolution walks up from the path).
+        from module_loader import STDLIB_PATH
+        anchor = os.path.join(STDLIB_PATH, 'test', 'collections',
+                              'a20n474_probe_imported.mojo')
+        if not _check_program(IMPORTED_SOURCE, IMPORTED_MODULE_NAME, anchor,
+                               EXPECTED, 'imported'):
+            return 1
     return 0
 
 

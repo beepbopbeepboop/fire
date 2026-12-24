@@ -6,6 +6,37 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-24 partial: Item 2 reflection step (1)+(2) for plain (non-generic) structs — `_mojo_repr_<S>` now renders via `write_to` through a memory-backed writer word
+
+`_lmc_file_handle` (`mojo/backend_gimple/emit_methods.py`) now answers
+`write_string(...)` the same way it answers `write(...)` (route to
+`int_write`), so an erased `Some[Writer]` word can accept both spellings.
+`_mojo_repr_<S>` (`mojo/backend_gimple/module_gen.py`) for a plain
+(non-generic, `_1_T_`-free) struct with no user `__repr__` and no
+`@dataclass` but a `write_to` now allocates an `open_memstream` FILE*
+(the erased writer word), calls `write_to(obj, word)`, and returns the
+accumulated buffer as an owned string — instead of `<... object at 0x...>`.
+Multi-argument `writer.write(a, b, ...)` is now lowered argument-by-argument
+(int/float scalars go through `mojo_repr_int`/`mojo_repr_float`), so a
+compiled struct with `write_to(self, mut w): w.write("Point(", self.x, ", ", self.y, ")")`
+prints `Point(2, 7)` (single-TU compiled path verified). Generic
+instantiations (e.g. `Span`) are deliberately excluded: their
+`write_to`/`write_repr_to` carry a hidden parameter that `func_param_types`
+does not record, so calling them as `(obj, writer_word)` would fail to
+compile the module. `write_repr_to`-specific rendering (repr semantics,
+quotes) is NOT yet wired — `write_to` (str semantics) is used for both —
+because `write_repr_to`'s hidden-parameter arity is not yet verified
+against the generated C signature. Blast radius verified: `compile_stdlib.py`
+PASSED 610 / FAILED 0 (0 unexpected), `build_stdlib_dylib.py` rc0 (254
+modules, 0 skipped), linked_list pins green, and the single-TU compiled
+binary prints `Point(2, 7)`.
+
+Remaining for Item 2: (a) verify `write_repr_to` arity and wire it for
+repr semantics; (b) handle generic instantiations (Span etc.) — likely
+needs the FormatStruct builder (step 3) or a per-struct generated shim with
+the correct signature; (c) the erased-Optional carrier, true `Some[Hasher]`
+monomorphization, and the interpreter path remain open.
+
 ### 2026-12-15 locus 1 (a20n474): imported CopyCounter pinned in-tree; inference/materialization verified, location is in-tree-only by design
 
 `test_linked_list_copycounter_element.py` extended with the imported half
