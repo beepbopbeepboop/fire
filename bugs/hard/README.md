@@ -35,3 +35,4 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_slot_float_or_none.md` | see doc | workers |
 | `gate-linked-list-copycounter-element.md` | see doc | workers |
 | `gate-import-class-name-collision.md` | see doc | workers |
+| `FORMAL_a_structs_method_is_not_asked.md` | see doc | workers |
