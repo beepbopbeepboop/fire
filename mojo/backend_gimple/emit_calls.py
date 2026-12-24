@@ -11076,6 +11076,12 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
         gen._emit_label(bb_no)
     elif gimple_ctypes.TypeLattice.is_cstr(kret_t):
         gen._void_call('mojo_list_append_str', [('MojoList *', res), ('char *', kret_v)])
+    elif gimple_ctypes.TypeLattice.is_double(kret_t):
+        gen._void_call('mojo_list_append_double', [('MojoList *', res), ('double', kret_v)])
+    elif gimple_ctypes.TypeLattice.is_word(kret_t) and gen._word_may_be_box(_as_str(kret_v)):
+        # A lambda with a `double` result answers through its word entry with a box.
+        gen._void_call('mojo_list_append_word', [('MojoList *', res), ('int64_t', kret_v)])
+        ginf.mark_runtime_kinded_container(gen, res)
     else:
         _kret = gen._to_int64(kret_t, kret_v)
         gen._void_call('mojo_list_append_int', [('MojoList *', res), ('int64_t', _kret)])
@@ -21064,10 +21070,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if gimple_ctypes.TypeLattice.is_int_word_or_bool(at) and gimple_ctypes.TypeLattice.is_cstr(gen._actual_types.get(av)):
             cp = gen._cast('char *', f"{av}")
             return 'double', gen._call_expr('double', 'mojo_make_float', [('char *', cp)])
-        # A tagged/boxed word: `mojo_box_double` returns the double a 'd' box
-        # holds, promotes an int/None/bool box's word to double, and is a
-        # no-op cast for a plain int. Without this, float(x) of a boxed 2.5
-        # read the box pointer's bits as a double.
+        # A word of unknown kind: `mojo_float_of_word` reads the double of a 'd'
+        # box, parses a boxed or bare string and promotes an integer. A plain
+        # cast made the address of any of them the number.
+        if (gimple_ctypes.TypeLattice.is_word(at)
+                and (gen._word_may_be_box(av) or not gen._word_is_int_word(av))):
+            return 'double', gen._call_expr('double', 'mojo_float_of_word', [('int64_t', av)])
         if gimple_ctypes.TypeLattice.is_int_word_or_bool(at) and gen._word_may_be_box(av):
             return 'double', gen._call_expr('double', 'mojo_box_double', [('int64_t', av)])
         if gimple_ctypes.TypeLattice.is_int_word_or_bool(at): return 'double', gen._cast('double', f"{av}")
@@ -21164,6 +21172,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             return _arm_r
     if fname_raw in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
+    if fname_raw in gen._return_bool_slots:
+        gen._tuple_bool_slots[t] = gen._return_bool_slots[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):
         # the callee returns a list that carries its own per-slot kinds
         ginf.mark_runtime_kinded_container(gen, t)

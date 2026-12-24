@@ -24680,8 +24680,17 @@ def _gmp_emit_main_statement_loop(self, stmts: list, _device_explicit: set[str],
                     _prev_sn = getattr(self, '_current_struct_name', None)
                     self._current_struct_type_params = getattr(stmt, 'type_param_names', None)
                     self._current_struct_name = _as_str(stmt.name)
+                    # A method the per-file base pool grafted in from a base
+                    # class of ANOTHER file forwards to the definer's own
+                    # symbol instead of being recompiled in this unit's scope
+                    # (CODEGEN_perfile_subclass_of_imported_class.md deleted
+                    # with the fix; design B). Same-unit inherited methods
+                    # keep the body copy: their body IS this unit's scope.
+                    _pf_def = (getattr(self, '_per_file_base_definers', None)
+                               or {}).get(id(m))
                     try:
-                        func_parts.append(self._gen_struct_method(stmt.name, m, overload_id))
+                        func_parts.append(self._gen_struct_method(
+                            stmt.name, m, overload_id, _pf_def))
                         func_parts.append('')
                     except RuntimeError as _me_err:
                         if not str(_me_err).startswith('cannot compile module'):
@@ -25475,6 +25484,88 @@ def _gmp_phase17_scan_globals(self, _module_struct_names: set, _none_init_global
             if _scan_stmt.target not in self._global_to_module and _scan_own:
                 self._global_to_module[_scan_stmt.target] = _phase17_mod
             _phase17_infer_global_type(self, _none_init_globals, _phase17_deferred_globals, _phase17_deferred_names, _phase17_dict_read_binds, _phase17_dict_read_names, _phase17_stmts, _scan_stmt.target, _scan_stmt.value, _scan_own)
+
+
+def _gmp_per_file_base_pool(self, _own_struct_stmts: list) -> list:
+    """The struct definitions of other files that a struct of this unit has as a base, each one declared in this unit."""
+    _base_pool: list = []
+    # Per file: the unit's own statements carry no StructDef for a base
+    # defined in another file, so `class Sub(Box)` lost every member of
+    # Box (CODEGEN_perfile_subclass_of_imported_class.md deleted with the
+    # fix; pin: test_codegen_perfile_subclass_of_imported_class.py). The
+    # pool is built from the defining modules' parsed source; `definers`
+    # records, per grafted method node, the home module and defining
+    # struct its BODY belongs to — the method emission loop forwards
+    # those to the definer's own symbol instead of recompiling them in
+    # the importer's scope (a body reads its home's globals, functions
+    # and classes, none of which are bound here).
+    import mojo.backend_gimple.emit_infra as _ginf_bp
+    _base_pool, self._per_file_base_definers, _pf_homes = \
+        _ginf_bp._per_file_base_structdefs(self, _own_struct_stmts)
+    # Every pooled base is MATERIALIZED into this TU — the same
+    # registration a directly-imported, constructed struct gets (real
+    # field layout, a queued typedef, `_imported_struct_home` for the
+    # definer's symbol qualification, and the method-signature and
+    # extern passes that then run over it) — because a forwarder's call
+    # to the definer's symbol needs that symbol DECLARED here, with the
+    # signatures the signature pass registers. A base whose
+    # materialization declines is dropped from the pool whole: its
+    # merge would graft methods this TU cannot call, and a call to an
+    # undeclared symbol is a hard error, so the honest answer for it is
+    # the pre-fix one (no merge, a loud AttributeError at the call).
+    _pf_keep: list = []
+    for _pf_sd in _base_pool:
+        _pf_home = _pf_homes.get(id(_pf_sd))
+        _pf_sname = _as_str(_pf_sd.name)
+        if _pf_home and _ggf_dup._materialize_imported_struct(
+                self, _pf_home, _pf_sname, _pf_sname):
+            _pf_keep.append(_pf_sd)
+        else:
+            for _pf_m in (getattr(_pf_sd, 'methods', None) or []):
+                self._per_file_base_definers.pop(id(_pf_m), None)
+    return _pf_keep
+
+
+def _gmp_find_inherited_method_homes(self, _inherited_method_src: dict, _own_method_ids: dict, all_struct_defs: list) -> None:
+    """Record in `_inherited_method_src` the home module of each method that a struct of this unit inherits from an imported one.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if _own_method_ids:
+        _decl_home: dict = {}
+        for _dh in all_struct_defs:
+            if not isinstance(_dh, StructDef):
+                continue
+            _dh = _as_structdef_node(_dh)
+            _hm = self._imported_struct_home.get(_as_str(_dh.name))
+            if not _hm:
+                continue
+            for _hmeth in _dh.methods:
+                _decl_home.setdefault(id(_as_funcdef_node(_hmeth)), _hm)
+        # The per-file base pool's entries (the bug doc
+        # CODEGEN_perfile_subclass_of_imported_class.md is deleted with the
+        # fix): a base from another file is grafted from a
+        # StructDef the unit's own statements never parsed, so the
+        # `_imported_struct_home` lookup above cannot see it — the pool's
+        # definer map (recorded at pool-build time, before the merge grafted
+        # anything) names each of its methods' home. Without this the
+        # grafted methods carry no `_inherited_method_src` entry, and the
+        # `#line` attribution beside the emission loop cannot name their
+        # home file.
+        for _pf_mid, _pf_src in list((getattr(self, '_per_file_base_definers',
+                                               None) or {}).items()):
+            _decl_home.setdefault(_pf_mid, _pf_src[0])
+        for _is in all_struct_defs:
+            if not isinstance(_is, StructDef):
+                continue
+            _is = _as_structdef_node(_is)
+            _own = _own_method_ids.get(id(_is), ())
+            for _im in _is.methods:
+                _imid = id(_as_funcdef_node(_im))
+                if _imid in _own:
+                    continue
+                _hm2 = _decl_home.get(_imid)
+                if _hm2:
+                    _inherited_method_src[_imid] = _hm2
 
 
 def gen_module_impl(self, stmts: list):
@@ -26692,6 +26783,8 @@ def gen_module_impl(self, stmts: list):
             for _bps in self._module_stmts[_bpm]:
                 if isinstance(_bps, StructDef):
                     _base_pool.append(_bps)
+    else:
+        _base_pool = _gmp_per_file_base_pool(self, _own_struct_stmts)
     _merge_struct_inheritance(all_struct_defs, _own_struct_names, _base_pool)
     # Cross-module half of the global-callable proof (contextlib inner
     # part11): `_prepare_analysis_funcs` ran pre-merge over THIS modules
@@ -26771,29 +26864,7 @@ def gen_module_impl(self, stmts: list):
     # id(inherited method node) -> home module name, resolved by finding
     # which struct ORIGINALLY declared it.
     _inherited_method_src: dict = {}
-    if _own_method_ids:
-        _decl_home: dict = {}
-        for _dh in all_struct_defs:
-            if not isinstance(_dh, StructDef):
-                continue
-            _dh = _as_structdef_node(_dh)
-            _hm = self._imported_struct_home.get(_as_str(_dh.name))
-            if not _hm:
-                continue
-            for _hmeth in _dh.methods:
-                _decl_home.setdefault(id(_as_funcdef_node(_hmeth)), _hm)
-        for _is in all_struct_defs:
-            if not isinstance(_is, StructDef):
-                continue
-            _is = _as_structdef_node(_is)
-            _own = _own_method_ids.get(id(_is), ())
-            for _im in _is.methods:
-                _imid = id(_as_funcdef_node(_im))
-                if _imid in _own:
-                    continue
-                _hm2 = _decl_home.get(_imid)
-                if _hm2:
-                    _inherited_method_src[_imid] = _hm2
+    _gmp_find_inherited_method_homes(self, _inherited_method_src, _own_method_ids, all_struct_defs)
     self._inherited_method_src = _inherited_method_src
     self._exc_descendants = _compute_exc_descendants(all_struct_defs)
     for _s in all_struct_defs:

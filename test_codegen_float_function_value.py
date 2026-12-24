@@ -120,6 +120,38 @@ print(sorted(ws, key=lambda w: w / 2), sorted(ws, key=lambda w: -w / 2))
 xs.sort(key=lambda x: -x)
 print(xs)
 '''}, '[0.1, 0.5, 0.9] [0.9, 0.5, 0.1]\n0.9 0.1\n[1, 2, 3] [3, 2, 1]\n[0.9, 0.5, 0.1]\n'),
+    # A direct call of `float` takes a `char *`; the word wrapper of `f = float` read
+    # a string of the heap as a number: its address.
+    'float_of_a_string': ({'main': '''\
+def parse(s):
+    return float(s)
+line = "1.5,2.25,-3e2"
+parts = line.split(",")
+t = 0.0
+for p in parts:
+    t += float(p)
+print(t, parse(parts[1]), float(line[0:3]), [float(p) for p in parts])
+fs = [float, ord, len]
+print(fs[0]("1.5"), fs[1]("b"), fs[2]("abc"))
+'''}, '-296.25 2.25 1.5 [1.5, 2.25, -300.0]\n1.5 98 3\n'),
+    # `map` stored a `double` result as an integer.
+    'map_double_result': ({'main': '''\
+xs = [0.9, 0.1]
+ys = list(map(lambda x: x * 2.0, xs))
+print(ys, ys[0] + 1, sum(ys), list(map(float, ["1", "2.5"])), list(map(float, [3, 1])))
+for v in map(lambda w: w / 2, [3, 1]):
+    print(v, v + 1)
+'''}, '[1.8, 0.2] 2.8 2.0 [1.0, 2.5] [3.0, 1.0]\n1.5 2.5\n0.5 1.5\n'),
+    # `atof` answered 0.0 for "zz" and 1.5 for "1.5,2".
+    'float_text': ({'main': '''\
+def show(t):
+    try:
+        print(float(t))
+    except ValueError as e:
+        print(e)
+for t in [" 2 ", "-3e2", "1_000.5", "1__0", "1_", ".5", "5.", ".", "", "1e", "1e+5", "0x10", "inf", "-Infinity", "NaN", "zz", "1.5,2"]:
+    show(t)
+'''}, "2.0\n-300.0\n1000.5\ncould not convert string to float: '1__0'\ncould not convert string to float: '1_'\n0.5\n5.0\ncould not convert string to float: '.'\ncould not convert string to float: ''\ncould not convert string to float: '1e'\n100000.0\ncould not convert string to float: '0x10'\ninf\n-inf\nnan\ncould not convert string to float: 'zz'\ncould not convert string to float: '1.5,2'\n"),
 }
 
 

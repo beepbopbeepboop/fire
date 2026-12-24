@@ -16,7 +16,7 @@ import regex_compile
 import mlir
 import ownership_destruct
 from ownership_check import _block_terminates
-from mojo.middle.calls_shared import expand_static_star_call_args
+from mojo.middle.spread_shared import expand_static_star_call_args
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.types import _struct_value_codes  # underscore name: `import *` won't carry it
 from mojo.middle.types import _FOREIGN_CALLABLES  # underscore name: `import *` won't carry it
@@ -564,6 +564,12 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
     # misidentified by adding it here, because `called_methods` (below) keeps
     # every method name out of the accessed-field struct match.
     DICT_ONLY_METHODS = {'items', 'keys', 'values', 'setdefault', 'get'}
+    # Of DICT_ONLY_METHODS, the ones whose dict builtin REQUIRES at least
+    # one argument: a call of such a method with zero arguments (e.g.
+    # param.get()) is a Python TypeError on a real dict, so it is evidence
+    # the receiver is NOT a dict (the zero-arg call names a struct
+    # method, or the program is broken).
+    _DICT_ONLY_METHODS_REQUIRING_ARG = {'setdefault', 'get'}
 
     # Builtins that ITERATE their arguments. A param handed to one of these
     # is a container, and that is as much evidence as `for x in param:` or
@@ -1096,8 +1102,17 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                         _F['is_string_method'] = True
                     # param.<dict-only-method>(...) — same unambiguous
                     # "param is a dict" evidence (see DICT_ONLY_METHODS).
+                    # dict.get/setdefault/pop each require at least one
+                    # argument, so a zero-arg call like param.get() is
+                    # evidence the receiver is NOT a dict (dict.get() with
+                    # no key is a Python TypeError). Only treat the call as
+                    # dict evidence when an argument is present;
+                    # items/keys/values/update may legally be called with no
+                    # args and remain unambiguous dict evidence.
                     if _efunc_obj_name == param_name:
-                        if _efunc.member in DICT_ONLY_METHODS:
+                        if (_efunc.member in DICT_ONLY_METHODS
+                                and (_efunc.member not in _DICT_ONLY_METHODS_REQUIRING_ARG
+                                     or len(expr.args) > 0)):
                             _F['is_dict_method'] = True
                         # EVERY method called on the param is recorded as
                         # method dispatch, not as a FIELD read — not just the
