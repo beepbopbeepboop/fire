@@ -229,7 +229,12 @@ refs, formal doc index) -- the new registration is recognized
 from the undeclared list).
 
 **Remaining:** imported `CopyCounter` (in-tree probe next, above);
-erased-Optional carrier (round-4 design); true `Some[Hasher]`
+erased-Optional carrier (round-4 design; 2026-12-24 experiment: removing
+`Optional`/`OptionalReg` from `ERASED_WORD_STRUCTS` alone breaks stdlib
+compile — `cannot synthesize move constructor because field '_inner' has
+non-movable and non-implicitly-copyable type` in `test_optional.mojo` and
+`test_device_passable.mojo` — confirming the 6-step design is required as a
+unit, not piecemeal; reverted); true `Some[Hasher]`
 monomorphization; interpreter iteration. Item 2 reflection steps (1)+(2)
 landed for plain (non-generic) structs (print + repr via write_to/
 write_repr_to through a memory-backed writer word; 2026-12-24 commits).
