@@ -1104,22 +1104,6 @@ class GimpleGen:
         'bin': 'mojo_bin',
         'divmod': 'mojo_divmod',
     }
-    # A direct call of a builtin whose value above is a word-ABI wrapper:
-    # `float("2.5")` passes a `char *`, which `mojo_float_w` does not take.
-    BUILTIN_CALL_MAP: dict[str, str] = {
-        'len': 'mojo_len',
-        'float': 'mojo_make_float',
-        'bool': 'mojo_make_bool',
-        'list': 'mojo_make_list',
-    }
-
-    def _builtin_call_symbol(self, name: str, default: str) -> str:
-        """The C function a direct call of the builtin `name` calls, or `default`."""
-        if name in GimpleGen.BUILTIN_CALL_MAP:
-            return GimpleGen.BUILTIN_CALL_MAP[name]
-        if name in self.BUILTIN_VALUE_MAP:
-            return self.BUILTIN_VALUE_MAP[name]
-        return default
 
     # `arch` and `emit_registration_functions` are deliberately UNANNOTATED:
     # both default to the `None` sentinel the body tests (`X is None` ->

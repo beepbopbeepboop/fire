@@ -8250,10 +8250,10 @@ def _gen_stmt_ExprStmt(gen, node):
                     # a hard error).
                     fname = gen._func_csym(raw_name)
                 else:
-                    fname = gen._builtin_call_symbol(raw_name, raw_name)
+                    fname = gen.BUILTIN_VALUE_MAP.get(raw_name, raw_name)
             else:
                 # _func_csym applies the overload suffix to match the definition.
-                fname = gen._builtin_call_symbol(raw_name, gen._func_csym(raw_name))
+                fname = gen.BUILTIN_VALUE_MAP.get(raw_name, gen._func_csym(raw_name))
             if fname == 'main' and raw_name in gen._unresolved_import_aliases:
                 # See _lower_named_call's identical branch and
                 # bugs/hard/CODEGEN_aliased_external_import_no_backing_

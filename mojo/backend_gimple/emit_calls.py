@@ -20357,7 +20357,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # for math, so consult it first. Every other name still routes to
         # the stub, which is the entire point of the branch.
         if fname_raw in gen.BUILTIN_VALUE_MAP:
-            fname = gen._builtin_call_symbol(fname_raw, fname_raw)
+            fname = gen.BUILTIN_VALUE_MAP[fname_raw]
         elif fname_raw in gen._unresolved_import_aliases:
             # A relative/external import this compile could never resolve
             # (`from .os_helper import unlink` at module scope — the name
@@ -20371,10 +20371,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             # for Lib/test/support/import_helper.py's forget().
             fname = gen._func_csym(fname_raw)
         else:
-            fname = gen._builtin_call_symbol(fname_raw, fname_raw)
+            fname = gen.BUILTIN_VALUE_MAP.get(fname_raw, fname_raw)
     else:
         # _func_csym applies the same overload suffix the definition used.
-        fname = gen._builtin_call_symbol(fname_raw, gen._func_csym(fname_raw))
+        fname = gen.BUILTIN_VALUE_MAP.get(fname_raw, gen._func_csym(fname_raw))
     if _as_str(fname_raw) == 'main' and fname == 'main':
         # A function whose REAL name is `main`, defined in an imported module:
         # `gen_func` emits it under `_<module>_main` (see
