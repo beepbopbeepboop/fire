@@ -4231,8 +4231,11 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                           'formal/last_words.py', 'formal/one_source.py',
                           'formal/outgrows.py',
                           'formal/object_modules.py', 'formal/shadowed_functions.py',
+                          'formal/python_classes.py',
                           'formal/python_collections.py',
+                          'formal/python_json.py', 'formal/python_library.py',
                           'formal/python_modules.py', 'formal/python_numbers.py',
+                          'formal/python_re.py',
                           'formal/python_source.py',
                           'formal/unasked.py'])
 
@@ -5081,6 +5084,14 @@ test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
      extra=['test_formal_object_libraries.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='Python programs that import collections, math, random or itertools')
+
+test('formal-library-modules', [PY, 'test_formal_library_modules.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_library_modules.py',
+            'test_formal_object_libraries.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs that import heapq, bisect, time, json, re or abc, '
+          'and the texts of these modules against CPython')
 
 test('formal-last-words', [PY, 'test_formal_last_words.py'],
      mem='tiny', deps=['preflight'],
@@ -6551,7 +6562,8 @@ BUCKETS = {
                 'formal-kept-blocks',
                 'formal-printed-kinds',
                 'formal-python-containers', 'formal-one-source',
-                'formal-object-libraries', 'formal-last-words',
+                'formal-object-libraries', 'formal-library-modules',
+                'formal-last-words',
                 'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',

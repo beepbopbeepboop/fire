@@ -437,9 +437,10 @@ print(list(itertools.zip_longest([1, 2], "a", fillvalue="-")), len(list(itertool
 REFUSED = {
     "random_numbers_without_a_seed":
         "import random\n\nprint(random.choices('abc', k=2))\n",
-    "a_named_tuple_with_fields_of_a_variable":
-        "from collections import namedtuple\n\nfields = ['a', 'b']\n"
-        "P = namedtuple('P', fields)\nprint(P(1, 2))\n",
+    "a_named_tuple_with_fields_of_a_run":
+        "from collections import namedtuple\n\ndef fields():\n"
+        "    return ['a', 'b']\nP = namedtuple('P', fields())\n"
+        "print(P(1, 2))\n",
 }
 
 
