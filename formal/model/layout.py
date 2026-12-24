@@ -586,10 +586,6 @@ def other_build():
         _OTHER_BUILD["there"] = held["there"]
 
 
-def other_is_there() -> bool:
-    return _OTHER_BUILD["there"]
-
-
 def give_way() -> None:
     """What was just lowered has bounds: a list that a loop fills has room for
     256 elements. `formal/python_objects.py` has none, and compiles a program of
@@ -3604,14 +3600,7 @@ EXTERN_RETURN_DOUBLE = "double"
 #: `double pow(double, double)`. Every parameter and the result is a `double`,
 #: which both ABIs pass in the floating-point registers in order. They are in
 #: the C library on macOS and in a library of their own (`elf.LIBM`) on Linux.
-C_DOUBLE_FUNCTIONS = {
-    **{name: 1 for name in (
-        "sqrt", "cbrt", "exp", "expm1", "log", "log2", "log10", "log1p",
-        "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
-        "asinh", "acosh", "atanh", "exp2", "erf", "erfc")},
-    **{name: 2 for name in (
-        "pow", "fmod", "atan2", "copysign", "nextafter", "remainder")},
-    "fma": 3}
+C_DOUBLE_FUNCTIONS = {"pow": 2}
 
 
 def double_call_refusal(symbol, kinds) -> str:

@@ -1899,31 +1899,6 @@ def _lie_imported_alias_global_accessor(gen, name: str, ctype: str, accessor_csy
     return _lie_imported_global_accessor_body(gen, name, ctype, accessor_csym, _mangled)
 
 
-def _builtin_word_value(name: str) -> str:
-    """The runtime function behind a builtin used as a VALUE (`map(ord, s)`,
-    `f = float`), taking and returning a tagged word; '' when
-    `BUILTIN_VALUE_MAP` already names the right one.
-
-    Separate from that table because the table also names the target of a
-    direct call, which passes the argument's own C type (`float(s)` hands
-    `mojo_make_float` a `char *`)."""
-    if name == 'len':
-        return 'mojo_len_word'
-    if name == 'float':
-        return 'mojo_float_w'
-    if name == 'bool':
-        return 'mojo_bool_w'
-    if name == 'list':
-        return 'mojo_list_w'
-    if name == 'ord':
-        return 'mojo_ord_w'
-    if name == 'chr':
-        return 'mojo_chr_w'
-    if name == 'repr':
-        return 'mojo_repr_w'
-    return ''
-
-
 def _lie_builtin_value_map_fastpath(gen, name: str) -> tuple[str, str]:
     """`name` of a Python builtin used as a value, with no shadowing global: the pre-declared function-pointer word (or a direct cast), plus the repr name.
 
@@ -1931,7 +1906,7 @@ def _lie_builtin_value_map_fastpath(gen, name: str) -> tuple[str, str]:
     `bare_global_read_plan` says no module global wins); this is the body.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
-    c_name = _builtin_word_value(name) or gen.BUILTIN_VALUE_MAP[name]
+    c_name = gen.BUILTIN_VALUE_MAP[name]
     # Use a pre-declared static void* (emitted in non-GIMPLE context) to avoid
     # the invalid `&func_name` syntax that GIMPLE strict mode rejects.
     # Only add if c_name is a valid C identifier (skip casts like
@@ -2153,8 +2128,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `_global_var_types` superset: a sibling module's same-named global must
     # not disable this module's real builtin, so the superset test (a plain
     # `name in gen._global_var_types`) is deliberately NOT the gate here.
-    if ((name in gen.BUILTIN_VALUE_MAP or _builtin_word_value(name))
-            and name not in gen.var_types
+    if (name in gen.BUILTIN_VALUE_MAP and name not in gen.var_types
             and not bare_global_read_plan(gen, name)[0]):
         return _lie_builtin_value_map_fastpath(gen, name)
     # C function name used as a value (e.g. tokenize, MojoParser passed to
@@ -4652,6 +4626,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 and module_name not in gen.struct_field_types
                 and module_name not in gen.BUILTIN_VALUE_MAP
                 and module_name not in gen._imported_global_accessors
+                and not (module_name in getattr(gen, '_module_alias_names', ()))
                 and module_name[:1].isupper()):
             t = gen._new_temp('int')
             build.assign(gen, f'{t}', f'0', f'  /* class attr {module_name}.{node.member} — UNRESOLVED import, not yet inlined as a struct */')
