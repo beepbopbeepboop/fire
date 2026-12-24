@@ -5462,6 +5462,22 @@ class _MojoOptionalType:
 
 _MojoOptionalType = _MojoOptionalType()
 
+class _MojoLinkedListType:
+    """`LinkedList[T]` (subscript ignored - no generic-type system).
+
+    Backed by a plain Python list, mirroring `_MojoListType`. LinkedList's
+    Node-based implementation is beyond this parser; backing by a Python list
+    makes iteration, len, append, indexing work via Python's own semantics.
+
+    Linked_list interpreter lane.
+    """
+    def __getitem__(self, item):
+        return self
+    def __call__(self, *args, **kwargs):
+        return list(args)
+
+_MojoLinkedListType = _MojoLinkedListType()
+
 class _MojoListType:
     """`List[T]` (subscript ignored - no generic-type system).
 
@@ -8488,7 +8504,8 @@ class Interpreter:
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(List=self.scope.get('List'),
-                                            Optional=self.scope.get('Optional'))
+                                            Optional=self.scope.get('Optional'),
+                                            LinkedList=_MojoLinkedListType)
             cache[module_name] = namespace
             return namespace
 
@@ -8899,6 +8916,14 @@ class Interpreter:
         self.scope.define('MutUnsafePointer', unsafe_pointer_type)
         self.scope.define('ImmutUnsafePointer', unsafe_pointer_type)
         self.scope.define('DeviceBuffer', unsafe_pointer_type)
+        # Safe `Pointer[T]` (linked_list interpreter lane): back it by the
+        # same buffer-based _MojoPointer machinery as UnsafePointer, since the
+        # interpreter has no separate memory model for safe pointers. This
+        # lets LinkedList's `Pointer[Node]` fields (`_head`, `_tail`, `src`,
+        # `curr`) and `Pointer(to=x)` / `ptr[]` / `ptr.value()` lower to
+        # real operations instead of auto-stubbing to 0.
+        self.scope.define('Pointer', unsafe_pointer_type)
+        self.scope.define('MutPointer', unsafe_pointer_type)
         self.scope.define('List', _MojoListType())
         self.scope.define('Optional', _MojoOptionalType)
 
