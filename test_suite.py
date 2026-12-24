@@ -6459,6 +6459,7 @@ _SUITE_SELF_TEST_REGISTRATIONS = (
     ('stdlib-syntax-variant', 'test_stdlib_syntax_variant.py'),
     ('function-body-alias-class-import',
      'test_function_body_alias_class_import.py'),
+    ('gpu-offload-validation-part3', 'test_gpu_offload_validation_part3.py'),
     ('mojoc-import-conformance', 'test_mojoc_import_conformance.py'),
     ('mojoc-synthetic-signature-default',
      'test_mojoc_synthetic_signature_default.py'),
