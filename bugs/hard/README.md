@@ -32,3 +32,4 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_module_alias_attr_chain_null_deref.md` | see doc | workers |
 | `gate-runtimedylib.md` | see doc | workers |
 | `CODEGEN_dataclass_defaults_remainder.md` | see doc | workers |
+| `CODEGEN_slot_float_or_none.md` | see doc | workers |
