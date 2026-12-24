@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2 land?
+# Land: should finished branch bug-mid-codegen-method-call-keyword-bind land?
 
-**Branch:** `work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2` (task `fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-23, first unlanded commit 2026-12-23; 2 commit(s) ahead of master, 21 behind it; task started 2026-12-23 07:58:43
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-par-12 carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/
-**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
+**Branch:** `work/bug-mid-codegen-method-call-keyword-bind` (task `bug-mid-codegen-method-call-keyword-bind`; its tip is also saved as `refs/archive/work/bug-mid-codegen-method-call-keyword-bind`, so dropping it loses nothing).
+**Age:** last commit 2026-12-23, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 305 behind it; task started 2026-12-23 18:27:13
+**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-mid-codegen-method-call-keyword-bind-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:CODEGEN_method_call_keyword_binding_unjudged
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-23 11:21:27: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-23, first unlanded commit 2026-12-23; 2 commit(s) ahead of master, 21 behind it; task started 2026-12-23 07:58:43)
-  Branch: work/fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-2
+- 2026-12-23 18:41:58: conflicts with master (last commit 2026-12-23, first unlanded commit 2026-12-22; 2 commit(s) ahead of master, 305 behind it; task started 2026-12-23 18:27:13)
+  Branch: work/bug-mid-codegen-method-call-keyword-bind
+  Conflicting files: mojo/backend_gimple/emit_methods.py

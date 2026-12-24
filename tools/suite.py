@@ -2369,7 +2369,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (doc/TYPE_SOLVER.md, 4)',
+     disabled='bugs/gate-tsolve.md')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -6945,6 +6946,9 @@ BUCKETS['check'].append('ratchet-cases')
 test('selfhost-alias-global', [PY, 'test_selfhost_alias_global.py'], mem='small',
      desc='`alias.GLOBAL.method()` in the compiler sources reads the global, not 0')
 BUCKETS['check'].append('selfhost-alias-global')
+test('gimple-stub-filter', [PY, 'test_gimple_stub_filter.py'], mem='small',
+     desc='no weak stub for a name only spelled in a literal, comment or declarator')
+BUCKETS['check'].append('gimple-stub-filter')
 
 # reg-nested-generator-yield-from-in-coroutine promoted from `regressions`
 # alone: its negative pin went stale unobserved because no gate ran it

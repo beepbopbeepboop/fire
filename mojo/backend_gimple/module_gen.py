@@ -2289,6 +2289,90 @@ def _names_identifier(text: str, name: str) -> bool:
     return False
 
 
+def _inside_literal_or_comment(text: str, at: int) -> bool:
+    """Whether offset `at` of generated C sits in a string or char literal, or
+    in a comment opened on the same line. A literal never spans lines there; a
+    comment that does answers False, which keeps a stub."""
+    i: int = text.rfind('\n', 0, at) + 1
+    quote: str = ''
+    while i < at:
+        ch: str = text[i:i + 1]
+        if quote != '':
+            if ch == '\\':
+                i = i + 1
+            elif ch == quote:
+                quote = ''
+        elif ch == '"' or ch == "'":
+            quote = ch
+        elif ch == '/' and text[i + 1:i + 2] == '/':
+            return True
+        elif ch == '/' and text[i + 1:i + 2] == '*':
+            end: int = text.find('*/', i + 2)
+            if end < 0:
+                return False
+            if end >= at:
+                return True
+            i = end + 1
+        i = i + 1
+    return quote != ''
+
+
+def _in_block_comment(text: str, at: int) -> bool:
+    """Whether offset `at` is inside a `/* */` comment opened on an earlier line."""
+    opened: int = text.rfind('/*', 0, at)
+    if opened < 0 or text.rfind('*/', 0, at) > opened:
+        return False
+    return not _inside_literal_or_comment(text, opened)
+
+
+def _is_member_or_declarator(text: str, at: int, n: int) -> bool:
+    """Whether the identifier at `at` names a struct member (`x->op`, `x.op`)
+    or is the name being declared by `<type> name;` -- neither refers to a
+    function of that name."""
+    if text[at - 2:at] == '->' or text[at - 1:at] == '.':
+        return True
+    if text[at + n:at + n + 1] != ';':
+        return False
+    head: str = text[text.rfind('\n', 0, at) + 1:at].strip()
+    if head == '' or head.startswith('return') or head.startswith('goto'):
+        return False
+    if '=' in head or '(' in head:
+        return False
+    return head[len(head) - 1:] == '*' or head[len(head) - 1:] in _IDENT_CHARS
+
+
+def _is_shadowed_by_local(text: str, at: int, name: str) -> bool:
+    """Whether the function holding offset `at` declares a local or parameter
+    `name`, so a mention there that is not a call means the variable."""
+    start: int = text.rfind('\n}', 0, at)
+    region: str = text[start + 1:at + len(name) + 1]
+    for prefix in ('* ', 'int64_t ', 'int ', 'double ', '_Bool ', 'char '):
+        for suffix in (';', ',', ')'):
+            if region.find(prefix + name + suffix) >= 0:
+                return True
+    return False
+
+
+def _calls_identifier(text: str, name: str) -> bool:
+    """`_names_identifier`, counting only occurrences in CODE. The compiler's own
+    tables spell builtin names in string literals, which kept sixty weak stubs
+    nothing calls in its self-build."""
+    n: int = len(name)
+    tlen: int = len(text)
+    at: int = text.find(name)
+    while at >= 0:
+        before_ok: bool = not (at > 0 and text[at - 1:at] in _IDENT_CHARS)
+        after_ok: bool = not (at + n < tlen and text[at + n:at + n + 1] in _IDENT_CHARS)
+        if (before_ok and after_ok and not _inside_literal_or_comment(text, at)
+                and not _in_block_comment(text, at)
+                and not _is_member_or_declarator(text, at, n)):
+            if (text[at + n:at + n + 2].lstrip()[:1] == '('
+                    or not _is_shadowed_by_local(text, at, name)):
+                return True
+        at = text.find(name, at + 1)
+    return False
+
+
 def _weak_unavailable_stub_name(part: str):
     """The name a weak 'unavailable in compiled mode' definition answers to, or None.
 
@@ -2387,7 +2471,7 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
                     if _others <= 0:
                         dropped = True
         _weak_name = _weak_unavailable_stub_name(text)
-        if _weak_name is not None and not _names_identifier(_ref_text, _weak_name):
+        if _weak_name is not None and not _calls_identifier(_ref_text, _weak_name):
             dropped = True
         if not dropped:
             keep.append(part)
@@ -2998,7 +3082,13 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                             for _ct in param_ctypes]
             ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
             parts.append(f"{ret} {mangled_name} ({ptypes});")
-            if _float_attr_boxes and 'double' in [ret] + param_ctypes:
+            # Every double-carrying method is recorded, whatever the unit's
+            # attribute-dispatch mode: a bound-method VALUE of it is always the
+            # receiver-form word wrapper (`_word_entry`), and that wrapper is
+            # keyed on this table. The attribute-dispatch box decision reads
+            # the table too, so it keeps its own gate (the property arm in
+            # `_emit_reflection_dispatch`).
+            if 'double' in [ret] + param_ctypes:
                 self._float_method_sigs[_as_str(mangled_name)] = [ret] + param_ctypes
             # THE DECLARATION IS THE ABI FACT for every later call site in this
             # translation unit, so it must be visible in the same table the
@@ -3469,14 +3559,21 @@ def _float_value_word_entry(self, csym: str, target: str, parts: list) -> str:
     A generator's / compiled async function's `<base>_start` redirect
     (`target != csym`) is a coroutine constructor with its own ABI — never
     wrapped. A symbol `_lower_bound_method_value` registered as a BOUND
-    METHOD's `fn` (`_bound_method_fnptr_syms`) is never wrapped either: the
-    dispatch supplies the receiver as its own first argument, and this
-    wrapper has no receiver slot — the float-method value side is
-    `_word_entry`'s receiver-form wrapper instead."""
+    METHOD's `fn` (`_bound_method_fnptr_syms`) takes the RECEIVER-form
+    wrapper instead (`_word_entry`): the dispatch supplies the receiver as
+    its own first argument, and the free-function wrapper has no receiver
+    slot. The bound-method value and the free-function value now have the
+    same word ABI (the bound-method double-forwarding fix)."""
     if target != csym:
         return ''
     if _as_str(csym) in (getattr(self, '_bound_method_fnptr_syms', None) or ()):
-        return ''
+        # The receiver-form wrapper is keyed on the method's recorded
+        # signature (`_float_method_sigs`, `[ret] + [self, params...]`).
+        _msig = self._float_method_sigs.get(_as_str(csym))
+        if _msig is None or _narrow_float_sig(_msig):
+            return ''
+        _bw = _word_entry(self, _as_str(csym), parts)
+        return '' if _as_str(_bw) == _as_str(csym) else _bw
     sig = _value_func_sig(self, csym)
     if sig is None:
         return ''
@@ -3486,14 +3583,20 @@ def _float_value_word_entry(self, csym: str, target: str, parts: list) -> str:
                   or any(gimple_ctypes.TypeLattice.is_double(p) for p in params))
     if not has_double:
         return ''
-    narrow = (gimple_ctypes.TypeLattice.is_c_float(ret)
-              or gimple_ctypes.TypeLattice.is_narrow_float(ret)
-              or any(gimple_ctypes.TypeLattice.is_c_float(p)
-                     or gimple_ctypes.TypeLattice.is_narrow_float(p)
-                     for p in params))
-    if narrow:
+    if _narrow_float_sig(sig):
         return ''
     return _free_word_entry(self, csym, sig, parts)
+
+
+def _narrow_float_sig(sig) -> bool:
+    """True when a `[ret] + param_ctypes` C signature carries a NARROW float
+    (`float`/`__fp16`/`__bf16`): the word wrapper cannot carry those, and the
+    typed `mojo_fnptr_call_fN` twins with FP-register arguments serve them
+    (see `_float_value_word_entry`)."""
+    _tys = [_as_str(_t) for _t in sig]
+    return any(gimple_ctypes.TypeLattice.is_c_float(_t)
+               or gimple_ctypes.TypeLattice.is_narrow_float(_t)
+               for _t in _tys)
 
 
 def _emit_reflection_dispatch(self, parts):
@@ -3854,7 +3957,7 @@ def _emit_reflection_dispatch(self, parts):
             for _pp_attr0 in _pp_arms:
                 _pp_attr = _as_str(_pp_attr0)
                 _pp_call = _as_str(_pp_arms[_pp_attr]) + '(obj)'
-                if _as_str(_pp_arms[_pp_attr]) in self._float_method_sigs:
+                if _float_attr_boxes and _as_str(_pp_arms[_pp_attr]) in self._float_method_sigs:
                     _pp_call = 'mojo_box_from_double(' + _pp_call + ')'
                 get_lines.append(
                     f'  if (strcmp(attr, "{_pp_attr}") == 0) '
@@ -27927,6 +28030,15 @@ def gen_module_impl(self, stmts: list):
             ret_type = gimple_ctypes.c_client_callable_ctype(ret_type)
             param_ctypes = [gimple_ctypes.c_client_callable_ctype(_ct)
                             for _ct in param_ctypes]
+            # The importer's bound-method VALUE of this method (`b.m`) is
+            # the receiver-form word wrapper when its signature carries a
+            # `double` — the same record the prototype walk makes for the
+            # struct it compiles (`_float_method_sigs`, see
+            # `_emit_struct_method_prototypes`). Recorded from the declaration
+            # THIS unit emits, so the wrapper and the extern cannot disagree.
+            if 'double' in [_as_str(ret_type)] + [_as_str(_p) for _p in param_ctypes]:
+                self._float_method_sigs[_as_str(mangled)] = (
+                    [_as_str(ret_type)] + [_as_str(_p) for _p in param_ctypes])
             if any('...' in p for p in param_ctypes):
                 params_str = '...'
             else:

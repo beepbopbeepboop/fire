@@ -3473,11 +3473,11 @@ class GimpleGen:
         # `_funcptr_builtins_needed` AS A BOUND METHOD's `fn`: their
         # `_funcptr_<sym>` static feeds `mojo_bound_method_new`, whose dispatch
         # calls `bm->fn(self, args...)` — the receiver is the dispatch's own
-        # first argument, so these symbols must NOT be redirected to a free
-        # function's word entry (which has no receiver slot and would treat
-        # the receiver as an ordinary parameter). The float-method value side
-        # is `_word_entry`'s receiver-form wrapper, recorded in
-        # `_float_method_sigs`; everything else keeps the raw symbol.
+        # first argument, so these symbols take the RECEIVER-form word entry
+        # (`_word_entry`, keyed on `_float_method_sigs`), never a free
+        # function's (which has no receiver slot and would treat the receiver
+        # as an ordinary parameter). Everything else keeps the raw symbol or
+        # the free-function wrapper.
         self._bound_method_fnptr_syms: set[str] = set()
         # Value name -> the source-level function name, for the values that
         # are FUNCTION OBJECTS rather than any other `void *`. A function
