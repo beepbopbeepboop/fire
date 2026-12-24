@@ -143,6 +143,17 @@ PROGRAMS = {
         M, ['o = M()', 'var x = Scalar[DType.float32](1.5)', 'o.m(x)']),
     'ctor_varargs_float32_var': prog(
         W, ['var x = Scalar[DType.float32](1.5)', 'W(x)']),
+    # The BARE `x = Scalar[DType.float32](...)` spelling: the pre-pass hinted
+    # the local `int64_t` and the store truncated it, so the pack, the print
+    # and the arithmetic all saw `1` where `var` gives `1.5`. Every reader of
+    # the local must see the float, not just the `*args` packer.
+    'free_varargs_float32_bare': prog(
+        'def f(*args):\n    print(args)\n\n',
+        ['x = Scalar[DType.float32](1.5)', 'f(x)']),
+    'float32_bare_print': prog(
+        '', ['x = Scalar[DType.float32](1.5)', 'print(x)']),
+    'float32_bare_arithmetic': prog(
+        '', ['x = Scalar[DType.float32](1.5)', 'print(x + 1.0)']),
 }
 
 
