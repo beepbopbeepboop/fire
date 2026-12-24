@@ -3,18 +3,17 @@
     python3 -m formal.first_build ARCH OUT SOURCE
 
 A Python program that this refuses is built again by `formal/python_objects.py`
-or, with imports, by `formal/one_source.py`, and may then be answered. What this
-one says of it is still what a `.mojo` file, a build with proofs or a library
-gets, so the tests of a refusal ask here.
+and may then be answered. What this one says of it is still what a `.mojo` file,
+a build with proofs or a program with imports gets, so the tests of a refusal
+ask here.
 """
 
 import sys
 
 from formal.build import CodegenError, FormalBuildError, compile_formal
 
-#: Inside the compile lock (`build.py`), the build of a program with imports as
-#: one file and the build with object words.
-_first = compile_formal.__wrapped__.__wrapped__.__wrapped__
+#: Inside the compile lock (`build.py`) and the second build.
+_first = compile_formal.__wrapped__.__wrapped__
 
 
 def main(arch, out, source) -> int:
