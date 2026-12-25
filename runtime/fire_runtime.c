@@ -2504,6 +2504,51 @@ int64_t mojo_contextvar_reset(void *self, int64_t token)
     if (cv) cv->value = token;
     return 0;
 }
+
+/* ── `object()` sentinel ────────────────────────────────────────────────
+ *
+ * CPython's no-argument builtin `object()` — the unique-identity
+ * sentinel/marker idiom (`marker = object()`, later compared via `is`;
+ * real occurrence: c_common/__init__.py's `NOT_SET = object()`). The
+ * compiled path has no Python-object representation, so the only
+ * properties real code actually depends on are truthiness (True) and
+ * identity (each call distinct from every other still-live one).
+ *
+ * The value is a REGISTERED handle, not a bare allocation:
+ * `mojo_boxed_is_str` answers "live heap block => string" for any
+ * unregistered pointer-shaped block, so a bare `malloc(1)` word was
+ * classified as a string slot ('p') in a list, read back as a str box,
+ * and truth-tested by reading its first byte — a fresh block is
+ * zero-filled, so `bool(object())` through any list answered False (and
+ * `str()`/repr printed garbage bytes). The registration (`_reg_object`,
+ * the discipline locks/contextvars follow) excludes the sentinel from
+ * that rule: truthiness then falls through `mojo_truthy_word`'s "any
+ * other word is true exactly when it is not 0" arm, and identity is the
+ * address itself. The magic is > 0x7fffffff so `mojo_read_type_tag_safe`
+ * answers 0, and the block is a full int64 so `_mojo_tagged_addr_ok`'s
+ * 8-byte read guard passes. Never explicitly freed; the registry is weak,
+ * so a sentinel no word references is collectable like any other handle's
+ * block (the machine stack, the __DATA segments and scanned containers
+ * keep a live one reachable). */
+typedef struct { int64_t magic; } MojoObjectSentinel;
+#define MOJO_OBJECT_SENTINEL_MAGIC 0x4d4f424a31LL   /* "MOBJ1" */
+static _PtrReg _reg_object;
+
+int64_t mojo_object_new(void)
+{
+    MojoObjectSentinel *os = (MojoObjectSentinel *)malloc(sizeof *os);
+    if (!os) return 0;
+    os->magic = MOJO_OBJECT_SENTINEL_MAGIC;
+    _pr_add(&_reg_object, (uint64_t)(uintptr_t)os);
+    return (int64_t)(intptr_t)os;
+}
+
+int mojo_is_object_sentinel(int64_t w)
+{
+    if ((uint64_t)w <= 65536) return 0;
+    return _pr_has(&_reg_object, (uint64_t)w);
+}
+
 /* Store a backing dict into a by-tag-allocated struct at a word offset --
  * the importing TU's `Counter({...})` construction, whose home `__init__`
  * overload selection is not visible cross-TU (the dispatcher's `__init__`
@@ -5702,6 +5747,12 @@ int mojo_boxed_is_str(int64_t v) {
     if (mojo_is_lock(v)) return 0;
     /* `_contextvars` handles too. */
     if (mojo_is_contextvar(v)) return 0;
+    /* `object()` sentinels too: a registered opaque handle, never text.
+     * Without this the live-block half below answers "string" for one, a
+     * list stores it as a 'p' slot, and truthiness/repr read its bytes as
+     * a C string -- `bool(object())` through a list answered False on the
+     * zero-filled fresh block. */
+    if (mojo_is_object_sentinel(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`

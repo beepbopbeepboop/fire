@@ -8725,13 +8725,24 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `object()` with no args: a fresh sentinel instance with a distinct
     # identity (CPython idiom `marker = object()`). The GIMPLE path used
     # to collapse the call to the word 0, so `bool(object())` answered
-    # False and every `object()` compared equal. A fresh 1-byte heap
-    # allocation's address preserves both truthiness and identity, mirroring
-    # cpp_core.py's `object` arm. Never freed, matching that path's
-    # convention (no explicit free anywhere in this model).
+    # False and every `object()` compared equal. The value is a REGISTERED
+    # sentinel handle (`mojo_object_new`), not a bare allocation: the
+    # runtime's kind system answers "live heap block => string" for any
+    # unregistered pointer-shaped word, so a bare `malloc(1)` was stored
+    # in a list as a 'p' slot, read back as a str box, and truth-tested by
+    # reading its zero-filled first byte -- `bool(object())` through any
+    # list still answered False. Registration excludes it from that rule
+    # (the `_reg_object` discipline locks/contextvars follow), so
+    # truthiness falls through `mojo_truthy_word`'s nonzero arm and
+    # identity is the address itself. Never freed. The dyn mark says the
+    # word's kind is a runtime fact, so `bool()`/`if` ask the runtime
+    # instead of reading the word's bits (a static int64 read would
+    # truncate a pointer-shaped word through `mojo_make_bool((int)...)`).
     if (fname_raw == 'object' and not gen._locally_binds_name('object')
             and len(node.args) == 0):
-        return 'int64_t', gen._new_val('int64_t', '(int64_t)(void *)malloc(1)')
+        _os_t = gen._rt_call('int64_t', 'mojo_object_new', [])
+        gen._word_mark_dyn(_os_t)
+        return 'int64_t', _os_t
     # iter(x) — the container is already iterable (for-loops consume it directly),
     # so model the builtin as identity rather than emitting an undefined `iter` call.
     if fname_raw == 'iter' and len(node.args) == 1 and 'iter' not in gen.func_return_types:
@@ -20716,29 +20727,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if fname in gimple_codegen._SELFHOST_HARDCODED_FUNCS:
         ret_type = gen._selfhost_func_return_type(fname)
 
-    # `object()` — the bare base-object constructor: this model has no
-    # Python-object representation, so lower to a quiet null placeholder.
-    # Before this, `object()` fell through to the unknown-name weak stub,
-    # which PRINTS "object: unavailable in compiled mode" on every call —
-    # and module-init code calls it eagerly (`c_common/__init__.py`'s
-    # `NOT_SET = object()`, the compiler's own `funcs_shared._PARSE_FAILED`),
-    # polluting stdout once per process for any program whose transitive
-    # closure contains that idiom. Mirrors the coroutine-body emitter's own
-    # existing `object()` case (which returns an opaque allocation, same "no
-    # representation, stay quiet" intent).
-    #
-    # This MUST precede the `_is_unknown` test below. That test is true for
-    # `object` (no definition, no import entry), and `_lnc_unknown` emits a
-    # weak "unavailable in compiled mode" DEFINITION for it before this arm
-    # can return the real lowering. The definition is then dead — the call
-    # site below emits the constant 0 — but it is still a stub in the
-    # dumped `.ci`, which is exactly what `bootstrap-stage1-transitive`'s
-    # closure-completeness half counts. Only the construction is claimed;
-    # `object` as a bare value of a user-visible name is left alone.
-    if (fname_raw == 'object' and not node.args
-            and not gen._locally_binds_name('object')
-            and 'object' not in gen.func_return_types):
-        return 'int64_t', gen._new_val('int64_t', '0')
+    # (`object()`'s lowering lives in `_lower_call`'s builtin arms, ahead of
+    # this dispatch: a bare no-arg `object()` call is intercepted there and
+    # never reaches the `_is_unknown` test below, so no weak
+    # "unavailable in compiled mode" stub is emitted for it. The quiet-null
+    # placeholder that used to sit here -- kept ahead of `_is_unknown` for
+    # exactly that stub-suppression reason -- returned the word 0, which
+    # made `bool(object())` False and every `object()` compare equal; the
+    # registered sentinel `mojo_object_new` now lowers to instead.)
 
     # Auto-stub completely unknown names (e.g. bracket params like `cmp_fn: fn(T,T)->Bool`
     # that the parser skips). Without a declaration GCC gives "implicit function declaration".
@@ -21689,46 +21685,11 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
         gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
 
 
-def _call_own_method(gen, struct_name: str, obj: str, method: str,
-                     arg_pairs=None) -> None:
-    """`obj.method(...)` for the object `obj` a constructor is building.
-
-    `arg_pairs` are already-lowered `(ctype, temp)` values (each a temp name
-    registered in `gen.var_types`), re-read as bare identifiers so the normal
-    method-call lowering does the coercion and binding."""
+def _call_own_method(gen, struct_name: str, obj: str, method: str) -> None:
+    """`obj.method()` for the object `obj` a constructor is building."""
     func = gimple_ctypes.MemberExpr(obj=gimple_ctypes.IdentExpr(name=obj), member=method)
-    args = []
-    if arg_pairs:
-        for _ap in arg_pairs:
-            args.append(gimple_ctypes.IdentExpr(name=_as_str(_ap[1])))
     gen._lower_struct_method_call(obj, struct_name + ' *', method,
-                                  gimple_ctypes.CallExpr(func=func, args=args, kwargs=[]))
-
-
-def _hold_ctor_arg(gen, at, av) -> tuple:
-    """Keep a lowered constructor argument in a fresh temp variable so a later
-    `__post_init__` call can name it as a bare identifier."""
-    _ct = _as_str(at)
-    _t = gen._new_temp(_ct)
-    gen._copy(_t, _as_str(av))
-    return _ct, _t
-
-
-def _record_ctor_arg(pairs: list, name: str, pair) -> None:
-    """Record `name -> pair` in `pairs`, later values replacing earlier ones
-    (a keyword overrides the same positional argument, as in Python)."""
-    for _i in range(len(pairs)):
-        if pairs[_i][0] == name:
-            pairs[_i] = [name, _as_str(pair[0]), _as_str(pair[1])]
-            return
-    pairs.append([name, _as_str(pair[0]), _as_str(pair[1])])
-
-
-def _find_ctor_arg(pairs: list, name: str):
-    for _p in pairs:
-        if _p[0] == name:
-            return _p
-    return None
+                                  gimple_ctypes.CallExpr(func=func, args=[], kwargs=[]))
 
 
 def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
@@ -22035,14 +21996,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         if gimple_ctypes.TypeLattice.is_list(gen._get_actual_type(_sat, _sav)):
             _span_list = _sav
     _given: list = []       # the fields this call states
-    _dc_sdef = _gfs.dataclass_def(gen, struct_name)
-    _initvars = []          # [(name, field_node)] InitVar pseudo-fields
-    if _dc_sdef is not None:
-        _initvars = ast_rewriter.dataclass_initvars(_dc_sdef)
-    _has_initvars = len(_initvars) > 0
-    _initvar_given: list = []   # [[name, ctype, temp], ...]
-    if (not _did_init_call) and (_span_list is None) and (
-            _n_kw > 0 or _n_args > 0 or _has_initvars):
+    if (not _did_init_call) and (_span_list is None) and (_n_kw > 0 or _n_args > 0):
         # Positional args + keyword args — assign fields by position then by
         # name. Iterate `gen.struct_field_types[struct_name]` (a real dict)
         # directly rather than `list(... .items())` / `dict(...)` — on the
@@ -22087,89 +22041,34 @@ def _lower_struct_constructor(gen, struct_name: str,
                     if _fn not in _excl_set:
                         _fnames2.append(_fn)
                 _fnames = _fnames2
-        # The constructor parameter order: ordinary stored fields and `InitVar`
-        # pseudo-fields in class declaration order (base first, merged).  When
-        # there are no InitVars keep the historical field-table order exactly.
-        _ctor_params: list = []
-        if _has_initvars:
-            _seen_ctor: set = set()
-            for _pf in (_dc_sdef.fields or []):
-                _pn = ast_rewriter._field_decl_name(_pf)
-                if not _pn or _pn in _seen_ctor:
-                    continue
-                if ast_rewriter.is_initvar_field(_pf):
-                    _ctor_params.append([_pn, 'initvar', _pf])
-                    _seen_ctor.add(_pn)
-                elif _pn in _fnames:
-                    _ctor_params.append([_pn, 'field', None])
-                    _seen_ctor.add(_pn)
-            for _fn in _fnames:
-                if _fn not in _seen_ctor:
-                    _ctor_params.append([_fn, 'field', None])
-                    _seen_ctor.add(_fn)
-        else:
-            for _fn in _fnames:
-                _ctor_params.append([_fn, 'field', None])
-        # Assign positional args first (by parameter declaration order)
+        # Assign positional args first (by field declaration order)
         for i, arg in enumerate(args):
-            if i < len(_ctor_params):
-                _cp = _ctor_params[i]
-                if _cp[1] == 'initvar':
-                    at, av = gen.lower_expr(arg)
-                    _record_ctor_arg(_initvar_given, _cp[0],
-                                     _hold_ctor_arg(gen, at, av))
-                else:
-                    _fnm = _cp[0]
-                    _given.append(_fnm)
-                    _ft = _sft[_fnm]
-                    at, av = gen.lower_expr(arg)
-                    at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
-                    gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
-                    # BUG CODEGEN_fw_provenance_struct_fields: the constructor
-                    # field-store hook — the exact field this argument lands in,
-                    # so a bignum argument (`S(2 ** 100)`) demotes its field here
-                    # even though the census's static mapping is best-effort.
-                    gex._fw_note_field_store(gen, struct_name, _fnm, arg, av)
+            if i < len(_fnames):
+                _fnm = _fnames[i]
+                _given.append(_fnm)
+                _ft = _sft[_fnm]
+                at, av = gen.lower_expr(arg)
+                at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
+                gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
+                # BUG CODEGEN_fw_provenance_struct_fields: the constructor
+                # field-store hook — the exact field this argument lands in,
+                # so a bignum argument (`S(2 ** 100)`) demotes its field here
+                # even though the census's static mapping is best-effort.
+                gex._fw_note_field_store(gen, struct_name, _fnm, arg, av)
         # Then assign kwargs by name (may override positional, as in Python)
         for kname, kexpr in (kwargs or []):
             _kn = _as_str(kname)
             if _kn in _sft:
-                # An InitVar is never a stored field (`_sft` excludes it above),
-                # so this arm only sees ordinary fields.
                 _given.append(_kn)
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
                 at, av = ginf.number_field_store(gen, struct_name, _kn, at, av, kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
-            else:
-                _iv_cp = None
-                for _cp2 in _ctor_params:
-                    if _cp2[1] == 'initvar' and _cp2[0] == _kn:
-                        _iv_cp = _cp2
-                        break
-                if _iv_cp is not None:
-                    at, av = gen.lower_expr(kexpr)
-                    _record_ctor_arg(_initvar_given, _kn, _hold_ctor_arg(gen, at, av))
     if not _did_init_call:
         _store_dataclass_defaults(gen, struct_name, t, _given)
-        if _dc_sdef is not None and _gfs.has_post_init(gen, struct_name):
-            _post_args: list = []
-            if _has_initvars:
-                for _iv in _initvars:
-                    _ivn = _iv[0]
-                    _ivf = _iv[1]
-                    _found = _find_ctor_arg(_initvar_given, _ivn)
-                    if _found is not None:
-                        _post_args.append((_found[1], _found[2]))
-                    else:
-                        _dflt = getattr(_ivf, 'value', None)
-                        if _dflt is not None:
-                            _dt, _dv = gen.lower_expr(_dflt)
-                        else:
-                            _dt, _dv = _default_expr_to_pair(gen, None)
-                        _post_args.append(_hold_ctor_arg(gen, _dt, _dv))
-            _call_own_method(gen, struct_name, t, '__post_init__', _post_args)
+        if _gfs.dataclass_def(gen, struct_name) is not None and _gfs.has_post_init(gen, struct_name):
+            _call_own_method(gen, struct_name, t, '__post_init__')
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types
@@ -23138,105 +23037,36 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     return 'int64_t', t
 
 
-def _stable_missing_key(gen, kt: str, kv):
-    """Resolve a dict-key conversion for the dict-subclass `__missing__` arm
-    of `_ls_dict_subclass`, where the key outlives ONE consuming call.
-
-    The transient-key protocol (`_char_to_cstr`'s `transient`) releases a key
-    after its one consuming call, but that arm's key is probed by
-    `mojo_dict_contains` and then used AGAIN by the slot read or by the
-    `__missing__` method itself -- and the runtime's contract for a
-    `__missing__` argument is an UNRELEASED conversion (the method receives
-    the key and may keep it; see `mojo_cstr_or_int_release` in
-    runtime/fire_runtime.c).
-
-    Returns `(word, kt, kv, hit_orig)`:
-
-    - a `_kw` marker (an untracked-int or container word): `word` is the raw
-      word and the registration is popped. The arm's LOOKUPS must go through
-      the `_kw` twins (`mojo_dict_contains_kw` / `mojo_dict_slot_boxed_kw`),
-      the same key domain the store wrote -- a container's CONTENT key
-      (`mojo_dict_key_for`), an integer its integer slot -- which a
-      materialised string cannot carry: `mojo_cstr_or_int_str` renders a
-      container as its DISPLAY repr, a different string from the content key.
-      The method call gets the word's display string, materialised in the
-      miss branch where only the miss path pays for it.
-    - a registered transient string: the block stays (a pool block IS the
-      stable form once nothing may release it) and the registration is
-      dropped; `hit_orig` is the registration's original word, so the hit
-      branch can re-register it and have the slot read's release hook return
-      the block to its pool.
-    - a key that was never registered (a str/char key, already stable and
-      owned elsewhere): `hit_orig` is None and nothing is released.
-    """
-    _k = _as_str(kv)
-    _kw_reg = getattr(gen, '_kw_key_src', None)
-    if _kw_reg is not None and _k in _kw_reg:
-        return _kw_reg.pop(_k), None, None, None
-    _cks = getattr(gen, '_cstr_key_src', None)
-    _orig = _cks.pop(_k, None) if _cks is not None else None
-    return None, kt, kv, _orig
-
-
 def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tuple[str, str]:
     """`x[k]` where `x` is a dict subclass instance: a present key reads the boxed slot, and an absent key calls the subclass's own `__missing__`.
 
-    `key_node` is the key's expression, for the same reason as `_ls_dict`'s:
-    a bool key (`o = n > 100; d[o]`) is the integer 1/0 at runtime, and only
-    the expression says the key OBJECT is a bool (`_char_to_cstr`'s bool-key
-    arm needs it, or the key falls to the `(char *)` cast -- a NULL key for
-    `o = False`, a segfault for `o = True`). One arm of `_lower_subscript`,
-    which tests the condition and calls this."""
+    One arm of `_lower_subscript`, which tests the condition and calls this."""
     dp = gen._new_val('MojoDict *', f"{ov}->_data")
     kt, kv = gen._char_to_cstr(idx_type, iv, True, True, key_node)
     if gen._struct_defines_method(_dsub_r, '__missing__'):
-        # This arm's key outlives one consuming call (see
-        # `_stable_missing_key`): resolve it before ANY call can release it
-        # mid-arm.
-        _word, kt, kv, _hit_orig = _stable_missing_key(gen, kt, kv)
-        if _word is not None:
-            has = gen._call_expr('int', 'mojo_dict_contains_kw',
-                                 [('MojoDict *', dp), ('int64_t', _word)])
-        else:
-            has = gen._call_expr('int', 'mojo_dict_contains',
-                                 [('MojoDict *', dp), (kt, kv)])
+        # `mojo_dict_contains` is a consuming call too: `_emit_call` would
+        # release the transient bool key right after it, leaving `kv`
+        # dangling for the `mojo_dict_slot_boxed` / `__missing__` calls
+        # below. Pop the key from the transient registry around this call so
+        # it survives; the later consuming call releases it instead.
+        _saved_transient = gen._cstr_key_src.pop(kv, None) if hasattr(gen, '_cstr_key_src') else None
+        has = gen._call_expr('int', 'mojo_dict_contains',
+                             [('MojoDict *', dp), (kt, kv)])
+        if _saved_transient is not None and hasattr(gen, '_cstr_key_src'):
+            gen._cstr_key_src[kv] = _saved_transient
         res = gen._new_temp('int64_t')
         bb_hit = gen._new_bb()
         bb_miss = gen._new_bb()
         bb_done = gen._new_bb()
         gen._cond_goto(f"{has} != 0", bb_hit, bb_miss)
         gen._emit_label(bb_hit)
-        if _word is not None:
-            hv = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
-                                [('MojoDict *', dp), ('int64_t', _word)])
-        else:
-            if _hit_orig is not None:
-                # The slot read is the key's LAST use on the hit path:
-                # re-register so THIS call's release hook returns the block to
-                # its pool -- an unregistered pool block is lost to the free
-                # list for the life of the program. The miss branch below
-                # deliberately stays unregistered: `__missing__` receives the
-                # key and may keep it. (The registries are compile-time state
-                # consumed in emission order: the contains call above saw no
-                # registration, this one consumes it, and the miss call below
-                # sees none again.)
-                gen._cstr_key_src[_as_str(kv)] = _hit_orig
-            hv = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
-                                [('MojoDict *', dp), (kt, kv)])
+        hv = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
+                            [('MojoDict *', dp), (kt, kv)])
         gen._copy(res, hv)
         gen._goto(bb_done)
         gen._emit_label(bb_miss)
         miss_mangled = gen._struct_method_csym(_dsub_r, '__missing__', '')
-        if _word is not None:
-            # The method receives the key as TEXT: the word's display string,
-            # the spelling `str(k)` gives in CPython (a tuple's repr, an
-            # integer's decimal, a boxed string itself). Unregistered on
-            # purpose -- the method may keep it.
-            _disp = gen._call_expr('char *', 'mojo_cstr_or_int_str',
-                                   [('int64_t', _word)])
-            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), ('char *', _disp)])
-        else:
-            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), (kt, kv)])
+        mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), (kt, kv)])
         gen._copy(res, mv)
         gen._goto(bb_done)
         gen._emit_label(bb_done)
@@ -23247,26 +23077,9 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
         if dp not in gen._dict_val_types:
             gen._word_mark_dyn(res)
         return 'int64_t', res
-    # Keep the key alive for the record below -- the same pop `_ls_dict`'s
-    # boxed read does: the release hook would otherwise free it after this one
-    # call, and the record names it for later slot-repr/boxing re-reads.
-    if gimple_ctypes.TypeLattice.is_cstr(kt):
-        _cks = getattr(gen, '_cstr_key_src', None)
-        if _cks is not None:
-            _cks.pop(_as_str(kv), None)
-    # A word key's registration is consumed by THIS call's `_kw` twin rename
-    # (`_apply_kw_keys` deletes the entry); capture the word first so the
-    # record below carries it with an 'int64_t' key type and its consumers
-    # emit the `_kw` twin instead of casting the word to `char *` -- exactly
-    # as `_ls_dict` does. (The `_dsr` record stays skipped for word keys on
-    # purpose, for the same reason: the boxed word the subscript returned
-    # already carries the kind.)
-    _word_key = gen._kw_key_src.get(_as_str(kv))
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed',
                        [('MojoDict *', dp), (kt, kv)])
-    if _word_key is not None:
-        _record_dict_read_src(gen, t, dp, _word_key, 'int64_t')
-    elif key_node is not None and gimple_ctypes.TypeLattice.is_cstr(kt) \
+    if key_node is not None and gimple_ctypes.TypeLattice.is_cstr(kt) \
             and ginf.is_fresh_container_operand(gen, key_node, kv):
         # Same as `_ls_dict`: a fresh key is freed behind the lookup, and the
         # record names the dict-owned copy. (A `__missing__` shape above is
@@ -23277,7 +23090,7 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
         _mark_unknown_dict_value(gen, dp, t, _owned, 'str')
         return 'int64_t', t
     _record_dict_read_src(gen, t, dp, kv, kt)
-    _mark_unknown_dict_value(gen, dp, t, kv, 'str' if gimple_ctypes.TypeLattice.is_cstr(kt) else None)
+    _mark_unknown_dict_value(gen, dp, t, kv, 'str')
     return 'int64_t', t
 
 

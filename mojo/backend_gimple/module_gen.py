@@ -10711,8 +10711,6 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
                 parts.append(f"  int64_t __mojo_type_id;")
                 emitted_fields = set()
                 for _field_any in sd.fields:
-                    if ast_rewriter.is_initvar_field(_field_any):
-                        continue      # InitVar pseudo-field: no instance storage
                     if isinstance(_field_any, VarDecl):
                         # A typed view of the loop element: `field.name` read off
                         # the boxed loop variable came back as the integer 0 once
@@ -12633,8 +12631,6 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
             if s.name not in self.struct_field_types:
                 self.struct_field_types[s.name] = {}
             for field in (s.fields if hasattr(s, 'fields') else []):
-                if ast_rewriter.is_initvar_field(field):
-                    continue
                 if isinstance(field, VarDecl) and field.name and field.name != 'self':
                     if not field.type_ann and field.name not in self.struct_field_types[s.name]:
                         # A per-execution cell attribute (a non-constant value
@@ -12899,8 +12895,6 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                         self._field_dict_val_types.setdefault(
                             s.name, {})[aname] = _dv_cls_early
             for field in s.fields:
-                if ast_rewriter.is_initvar_field(field):
-                    continue          # InitVar pseudo-field: constructor arg, not storage
                 _is_typed_assign = (isinstance(field, AssignStmt)
                                      and isinstance(field.target, IdentExpr)
                                      and field.type_ann is not None)
