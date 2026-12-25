@@ -18856,6 +18856,14 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
             _tb = ginf.struct_instance_truthiness(gen, _sn, _bt, _bv)
             if _tb is not None:
                 return '_Bool', _tb
+    if gimple_ctypes.TypeLattice.is_word(_bt):
+        # A plain int64_t word (not a dyn/maybe-none word, which the arm
+        # above already routed through _ensure_bool_cond): compare the FULL
+        # 64-bit value, exactly as `if x:` does. The generic
+        # `mojo_make_bool((int)v)` fallback truncates to 32 bits, so a word
+        # whose low 32 bits are zero (2**32, or a heap address on a 4 GiB
+        # boundary) reads as False.
+        return '_Bool', gen._ensure_bool_cond(_bt, _bv)
     return None
 
 
