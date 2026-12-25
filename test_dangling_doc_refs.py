@@ -500,6 +500,41 @@ class RatchetFailsOnBareOnlyGain(unittest.TestCase):
         self.assertIn('no file gained a citation', text)
 
 
+class SkipArgIsAccepted(unittest.TestCase):
+    """--skip is repeatable and must not crash argparse (regression)."""
+
+    def _run(self, extra):
+        with mock.patch.object(d, 'find',
+                               return_value=({}, {}, {})), \
+             mock.patch.object(d, 'bare_find',
+                               return_value=({}, {})), \
+             mock.patch.object(d, 'stale_baseline_entries', return_value={}), \
+             mock.patch('sys.argv',
+                        ['dangling_doc_refs.py', '--ratchet'] + extra), \
+             mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            rc = d.main()
+        return rc, out.getvalue()
+
+    def test_skip_arg_does_not_crash_argparse(self):
+        # default=() + action='append' made this raise AttributeError.
+        rc, _ = self._run(['--skip', 'nonexistent.txt'])
+        self.assertEqual(rc, 0)
+
+    def test_skip_arg_is_forwarded_to_find(self):
+        with mock.patch.object(d, 'find',
+                               return_value=({}, {}, {})) as find, \
+             mock.patch.object(d, 'bare_find',
+                               return_value=({}, {})), \
+             mock.patch.object(d, 'stale_baseline_entries', return_value={}), \
+             mock.patch('sys.argv',
+                        ['dangling_doc_refs.py', '--ratchet',
+                         '--skip', 'a.txt', '--skip', 'b.txt']), \
+             mock.patch('sys.stdout', new_callable=io.StringIO):
+            rc = d.main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(find.call_args.kwargs['skip'], {'a.txt', 'b.txt'})
+
+
 # The gate doc for this file's job claims the job is red on master and says to
 # delete itself when the job is green there. It ran that cycle twice in one
 # day: master 8f7e64375 (2026-11-19) deleted it with the index sync, the job
