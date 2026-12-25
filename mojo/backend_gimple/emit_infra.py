@@ -14452,16 +14452,81 @@ def _is_float_param_arith(gen, node) -> bool:
     return False
 
 
+def float_ret_word_param(ret_type, param_ctype) -> bool:
+    """ONE predicate for the float/word boundary contract, asked from BOTH
+    sides so the two cannot drift.
+
+    A function whose C return type keeps a raw `double` (`/` and the other
+    true-division / float ops make it one whatever the evidence says) while
+    an unannotated parameter stays an `int64_t` word is on this contract:
+    the word ABI carries a float as its box, so the word a call hands such a
+    parameter is a double BOX, and the callee-side mark
+    (`emit_funcs._mark_float_ret_word_param`) makes every body read dispatch
+    on the box (`mojo_box_double`). The caller-side half is
+    `_box_float_call_args`: a `double` argument must travel as that box
+    (`mojo_box_from_double`), because a direct call that cast it straight to
+    the word slot truncated it to the integer its bits happen to name --
+    `sorted(xs, key=neg)` over `[0.9, 0.1, 0.5]` with
+    `def neg(x): return -x * 1.0` keyed every element on `(int64_t)0.9 == 0`
+    and returned the input order, min and max alike.
+
+    An annotated `float` parameter answers False: its ctype is `double`, not
+    a word, and the call passes the raw double the signature keeps. A plain
+    integer argument is not this predicate's business -- the box reader
+    promotes it, and the unboxed word already is the value."""
+    return (gimple_ctypes.TypeLattice.is_double(_as_str(ret_type) or '')
+            and gimple_ctypes.TypeLattice.is_word(_as_str(param_ctype) or ''))
+
+
+def _float_ret_word_param_boxing(gen, callee: str) -> tuple:
+    """(`callee`'s C return type, its positional parameter ctypes) when the
+    return is a raw `double` -- the parameters `float_ret_word_param` marks --
+    and `('', [])` when it is not, or this compile has no signature on record.
+
+    Read from the two tables the emission itself fills (`func_return_types` /
+    `func_param_types`, keyed by the callee's name): a definition commits its
+    return type to `func_return_types` under its own name, so a call site
+    lowered after the definition asks the SAME question the callee-side mark
+    answered while emitting it. A synthesized call the evidence walk never
+    sees (`sorted(xs, key=neg)`) has no `_int64_may_hold_float` row -- that
+    table is filled from OBSERVED call sites -- and this is the caller-side
+    answer for it. Presence tests then indexed reads, never
+    `.get(...) + is None`: a `.get` miss on the self-hosted path is a truthy
+    box."""
+    _cbare = _as_str(callee)
+    _rets = _as_dict(getattr(gen, 'func_return_types', None) or {})
+    if _cbare not in _rets:
+        return '', []
+    _ret = _as_str(_rets[_cbare])
+    if not gimple_ctypes.TypeLattice.is_double(_ret):
+        return '', []
+    _pts = _as_dict(getattr(gen, 'func_param_types', None) or {})
+    if _cbare not in _pts:
+        return _ret, []
+    return _ret, _as_list(_pts[_cbare])
+
+
 def _box_float_call_args(gen, callee: str, arg_pairs: list,
-                         pnames: list = None) -> list:
-    """Box each `double` argument bound for a float-possible parameter of
-    `callee` (`_int64_may_hold_float`), so the int64_t slot receives a box
-    rather than the float's bits truncated to the integer they happen to name
-    (`f(2.5)` printed `2`).
+                         pnames: list = None, ret_type=None,
+                         param_ctypes=None) -> list:
+    """Box each `double` argument bound for a parameter that takes a float as
+    a BOX, so the int64_t slot receives the box rather than the float's bits
+    truncated to the integer they happen to name (`f(2.5)` printed `2`).
+
+    TWO rows put a parameter here, and a `double` argument boxes for either:
+
+    * `_int64_may_hold_float` (`callee`'s call sites OBSERVED a double beside
+      an integer, so the slot holds a float at one site and an int at another);
+    * the float/word boundary contract (`float_ret_word_param`): the callee's
+      C return is a raw `double` and the parameter is its unannotated word --
+      the callee-side mark already promises the body reads that word box-aware,
+      so a synthesized call the evidence walk never sees (`sorted(xs, key=neg)`)
+      must honour the same promise instead of truncating.
 
     `arg_pairs` is POSITIONAL and already padded to the callee's arity, so
-    position `i` is parameter `_func_param_names[callee][i]`. Every other pair
-    passes through unchanged, and a callee with no such slot returns the list
+    position `i` is parameter `_func_param_names[callee][i]` and the contract
+    row's ctype is `func_param_types[callee][i]`. Every other pair
+    passes through unchanged, and a callee with neither row returns the list
     as it came in.
 
     `pnames` overrides the name lookup for a callee with NO
@@ -14469,6 +14534,17 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     function table (`emit_calls._box_lifted_closure_call_args` passes
     `_closure_param_names(ci)`); the same override `_box_param_call_args`
     takes for the same reason.
+
+    `ret_type` / `param_ctypes` override the contract's TWO table lookups
+    with the CALL's own resolved signature, where the caller has it (the two
+    sites that lower a named call both do). For an OVERLOAD SET the
+    name-keyed tables answer the canonical / last-overload definition, which
+    is not necessarily the one this call resolved to -- and boxing a double
+    for a parameter the RESOLVED definition spells `double` would hand it a
+    box word C then converts to the address's decimal, silent garbage where
+    the plain call passed the raw double correctly. A caller without the
+    record (a lifted closure, a generator start -- names unique to one
+    definition) keeps the table answer.
 
     Every temp this pass builds is recorded in `gen._float_boxed_call_vals`:
     the param boxer runs right after this one at every entry point (the
@@ -14488,18 +14564,28 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
         gen._float_boxed_call_vals = _fb
     else:
         _fb.clear()
+    _callee = _as_str(callee)
     _all_names = _as_dict(gen._int64_may_hold_float)
-    if _as_str(callee) not in _all_names:
+    _frw_ret, _frw_cts = _float_ret_word_param_boxing(gen, _callee)
+    if ret_type is not None:
+        _frw_ret = _as_str(ret_type)
+    if param_ctypes is not None and len(param_ctypes) > 0:
+        _frw_cts = []
+        for _pc in param_ctypes:
+            _frw_cts.append(_as_str(_pc))
+    if _callee not in _all_names and not _frw_cts:
         return arg_pairs
-    _names = _as_set(_all_names[_as_str(callee)])
-    if not _names:
-        return arg_pairs
+    _names = _as_set(_all_names[_callee]) if _callee in _all_names else set()
     _pnames = (pnames if pnames is not None
-               else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
+               else getattr(gen, '_func_param_names', {}).get(_callee) or [])
     out = []
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
-        if _pn is not None and _pn in _names and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
+        _may_hold_float = _pn is not None and _pn in _names
+        _contract = (_i < len(_frw_cts)
+                     and float_ret_word_param(_frw_ret, _frw_cts[_i]))
+        if (_may_hold_float or _contract) \
+                and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
             _bv = gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])
             _fb.add(_bv)
             out.append(('int64_t', _bv))

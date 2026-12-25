@@ -11092,13 +11092,25 @@ def _carry_elem_types(gen, src: str, dst: str) -> None:
     accessor. The two tables are a property of the VALUE, so a pure re-typing
     of it must carry them (the same carry `_note_global_store_types` does
     for a store into the globals struct).
-    """
+
+    The per-slot tuple record rides the same carry, and so does its tagged
+    twin: the global-store and global-read-back hops both carry them onto the
+    value they mint (`_note_global_store_types`, `_lower_IdentExpr`'s
+    read-back arm), and dropping them HERE made a coerced module-level list
+    of tuples arrive with no slots at all —
+    `ts = [("a", 2.5), ...]; sorted(ts, key=lambda t: t[1])` keyed on the
+    slot's BOX address, because `_build_sort_keys` found no record on the
+    operand and could not tell the key lambda what its parameter's slots
+    held."""
     if src == dst:
         return
     if src in gen._elem_types:
         _elem_put(gen, dst, gen._elem_types[src])
     if src in gen._nested_elem_types:
         gen._nested_elem_types[dst] = gen._nested_elem_types[src]
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+        if src in _tbl:
+            _tbl[dst] = _tbl[src]
 
 
 def _is_dyn_word_operand(gen, node, val: str) -> bool:
@@ -11589,6 +11601,25 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
             else:
                 kret_v = gen._coerce_to_type(kret_t, 'char *', kret_v)
             kret_t = 'char *'
+        elif (isinstance(key_expr, gimple_ctypes.LambdaExpr)
+                and gimple_ctypes.TypeLattice.is_word(kret_t)
+                and gimple_ctypes.TypeLattice.is_double(gen._quick_type(key_expr.body))):
+            # The str branch's twin, for a DOUBLE slot: the lambda's `t[1]`
+            # reads a slot the tuple records as a double, and the runtime's
+            # boxed read hands a 'd' slot back as its BOX (a double has no
+            # int64_t spelling — the box IS the answer). Appended as an int,
+            # the key was the box's ADDRESS and the sort ordered the heap:
+            # `sorted(ts, key=lambda t: t[1])` over `[("a", 2.5), ...]`
+            # returned the input order, min and max alike, exit 0 (the same
+            # defect the str branch above was added for). `mojo_box_double`
+            # answers the box's double and promotes a plain word, so the key
+            # is the double itself — appended under 'd' by the float branch
+            # below, the way a string key is appended under 'p' above. The
+            # bindings are still in effect here, so `_quick_type` sees the
+            # same slot record the call was just made with.
+            kret_v = gen._call_expr('double', 'mojo_box_double',
+                                    [('int64_t', kret_v)])
+            kret_t = 'double'
     finally:
         _unbind_callable_element_param(gen, key_expr, _saved_param_types)
         if _slot_param:
@@ -21112,8 +21143,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
 
     # A double bound for a parameter whose call sites also passed integers is
     # a box, not its bits (see `_box_float_call_args`). After the padding, so
-    # position `i` is parameter `i`, and before the emission below.
-    arg_pairs = ginf._box_float_call_args(gen, fname_raw, arg_pairs)
+    # position `i` is parameter `i`, and before the emission below. The
+    # contract row is asked with THIS call's resolved signature (`ret_type`
+    # above, `expected_params` below): an overload set's name-keyed tables can
+    # answer a different definition than the one this call resolved to.
+    arg_pairs = ginf._box_float_call_args(gen, fname_raw, arg_pairs,
+                                          ret_type=ret_type,
+                                          param_ctypes=expected_params)
     arg_pairs = ginf._box_param_call_args(gen, fname_raw, arg_pairs,
                                           getattr(node, 'args', None),
                                           getattr(node, 'kwargs', None))

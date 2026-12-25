@@ -8671,7 +8671,12 @@ def _gen_stmt_ExprStmt(gen, node):
         # and the same tagged-word rule (see `_box_param_call_args`): a bare
         # `f(None)` / `f(True)` whose parameter is the tagged word must box its
         # argument by kind, or the callee reads the bare word it was given.
-        arg_pairs = ginf._box_float_call_args(gen, raw_name, arg_pairs)
+        # The contract row is asked with THIS call's resolved signature (the
+        # same record-first rule the padding above uses), for the same
+        # overload-set reason as `_lower_named_call`'s call.
+        arg_pairs = ginf._box_float_call_args(gen, raw_name, arg_pairs,
+                                              ret_type=_adopted_ret,
+                                              param_ctypes=expected_params)
         arg_pairs = ginf._box_param_call_args(gen, raw_name, arg_pairs,
                                               getattr(node.value, 'args', None),
                                               getattr(node.value, 'kwargs', None))

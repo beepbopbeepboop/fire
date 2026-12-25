@@ -5290,18 +5290,21 @@ def _mark_float_ret_word_param(gen, pname: str, bare: str, safe_bare: str, ctype
     The method twin (`_gen_struct_method`) and the free-function body
     (`gen_func`) both call this, so a bound method's forwarded call
     (`apply(b.m, 3.0)`, the bound-method double-forwarding bug)
-    gets the same read as a free function's. A plain integer word still
-    promotes (`mojo_box_double` answers a non-box as its own value), so the
-    direct call, which passes the truncated plain word, is unaffected.
+    gets the same read as a free function's. The CALLER's half of the same
+    contract is `emit_infra.float_ret_word_param`, asked by
+    `_box_float_call_args`: a `double` argument to one of these word
+    parameters travels as its box (`mojo_box_from_double`) instead of being
+    cast to the slot, where its bits truncated to the integer they happen to
+    name (`sorted(xs, key=neg)` keyed every element on `(int64_t)0.9 == 0`).
+    A plain integer word still passes unboxed and still promotes
+    (`mojo_box_double` answers a non-box as its own value).
 
     Marked under every spelling a read can arrive as — the bare name, the
     safe C name, and the by-reference-capture C name — exactly as the
     `_reset_func` param marks do (the bigint arm there is the same shape:
     boxed, NOT tagged, NOT dyn)."""
-    if not gimple_ctypes.TypeLattice.is_double(
-            _as_str(getattr(gen, 'func_ret_type', '') or '')):
-        return
-    if pname.startswith('*') or not gimple_ctypes.TypeLattice.is_word(ctype):
+    if pname.startswith('*') or not ginf.float_ret_word_param(
+            getattr(gen, 'func_ret_type', '') or '', ctype):
         return
     gen._word_mark_boxed(bare)
     if safe_bare != bare:
