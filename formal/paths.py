@@ -318,6 +318,8 @@ class _Look:
         if isinstance(node, F.IdentExpr):
             self.need_name(scope.home(node.name), node.name)
             return F.IdentExpr(_KIND + node.name)
+        if isinstance(node, F.MemberExpr):
+            return self.need_field(scope, node)
         if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
                 and isinstance(scope.of(node.obj), OPS.Items):
             return F.SubscriptExpr(self.kind(scope, node.obj),
@@ -360,6 +362,117 @@ class _Look:
             raise _Unknown
         self.need(("name", id(scope.fn), name),
                   lambda writes: self.name_writes(scope, name, writes))
+
+    def need_field(self, scope, node):
+        """Keep a number beside `<var>.<field>` for the value it holds.
+
+        Only a field of a variable whose struct is known from a construction
+        can be followed: its number is set by the construction's argument for
+        the parameter `__init__` stores there, and by every store the variable
+        itself makes to the field. Anything that could change the field
+        through another name or expression is the unknown direction and leaves
+        the operation as it was."""
+        obj = node.obj
+        if not isinstance(obj, F.IdentExpr):
+            raise _Unknown
+        base = obj.name
+        home = scope.home(base)
+        if home is None or base in home.params:
+            raise _Unknown
+        held = scope.of(obj)
+        if not isinstance(held, OPS.Obj) or len(held.structs) != 1 \
+                or held.none:
+            raise _Unknown
+        st = held.structs[0]
+        if M.init_field_parameter(st, node.member) is None \
+                or node.member in M.struct_fields_written_outside_init(st) \
+                or node.member in self.unit.unsupported_field_stores:
+            raise _Unknown
+        places = self.field_places(home, base)
+        if not self.field_stores_are_ours(places, base, node.member, st):
+            raise _Unknown
+        var_key = ("fieldvar", id(home), base, node.member)
+        name = self.known.get(var_key)
+        if name is None:
+            name = self.fresh("kind_" + base + "_" + node.member)
+            self.known[var_key] = name
+        self.need(("field", id(home.fn), base, node.member),
+                  lambda writes: self.field_writes(
+                      home, base, node.member, st, name, writes))
+        return F.IdentExpr(name)
+
+    def field_places(self, home, base):
+        """The scopes whose statements bind `base`: its home and any function
+        that declares `global base` and assigns it."""
+        places = [home]
+        for how in home._bound.get(base, ()):
+            if isinstance(how, tuple) and how[0] == "soft" \
+                    and all(p is not how[1] for p in places):
+                places.append(how[1])
+        return places
+
+    def field_stores_are_ours(self, places, base, member, st):
+        """Whether every store to `<st>.<member>` in the unit is one this
+        variable's own statements make (or `__init__`'s parameter store, which
+        the construction's argument already accounts for)."""
+        for scope, node in self.unit.field_stores.get(member, ()):
+            if getattr(scope.owner, "name", None) == st.name \
+                    and scope.fn is not None \
+                    and scope.fn.name == "__init__":
+                continue
+            target = node.target
+            obj = target.obj if isinstance(target, F.MemberExpr) else None
+            if isinstance(obj, F.IdentExpr) and obj.name == base \
+                    and any(scope is place for place in places):
+                continue
+            held = scope.of(obj) if obj is not None else None
+            if isinstance(held, OPS.Obj) and not any(
+                    s.name == st.name for s in held.structs):
+                continue
+            return False
+        return True
+
+    def field_writes(self, home, base, member, st, kept, writes):
+        """The writes that keep `kept`, the number of `<base>.<member>`."""
+        places = self.field_places(home, base)
+        bound = len(home._bound.get(base, ()))
+        seen = 0
+        for place in places:
+            for node in place.own_nodes():
+                if isinstance(node, F.AssignStmt) \
+                        and _names(node.target, base):
+                    seen += 1
+                    if not isinstance(node.value, F.CallExpr) \
+                            or not isinstance(node.value.func, F.IdentExpr) \
+                            or self.unit.structs.get(
+                                node.value.func.name) is not st \
+                            or place.bound_anywhere(node.value.func.name):
+                        raise _Unknown
+                    arg = M.init_field_argument(st, member, node.value)
+                    if arg is None:
+                        raise _Unknown
+                    number = self.kind(place, arg)
+                    writes.append(lambda place=place, node=node, number=number:
+                                  self.after(place.body, node, F.AssignStmt(
+                                      F.IdentExpr(kept), number)))
+                elif isinstance(node, F.AssignStmt) \
+                        and isinstance(node.target, F.MemberExpr) \
+                        and _names(node.target.obj, base) \
+                        and node.target.member == member:
+                    number = self.kind(place, node.value)
+                    writes.append(lambda place=place, node=node, number=number:
+                                  self.after(place.body, node, F.AssignStmt(
+                                      F.IdentExpr(kept), number)))
+                elif isinstance(node, F.AugAssignStmt) \
+                        and isinstance(node.target, F.MemberExpr) \
+                        and _names(node.target.obj, base) \
+                        and node.target.member == member:
+                    raise _Unknown
+            if place is not home:
+                writes.append(lambda body=place.body: body.insert(
+                    0, F.GlobalStmt([kept])))
+        if seen != bound:
+            raise _Unknown
 
     def postpone(self, stmt, node):
         """Have `stmt` spelled out for `node`, and the operation wait for it."""

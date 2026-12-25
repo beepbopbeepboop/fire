@@ -138,6 +138,10 @@ class Unit:
                  modules=None, skip_compare=(), local=()):
         self.local = frozenset(local)
         self.stored: dict = {}          # name -> [(scope, value put in it)]
+        self.constructions: dict = {}   # struct name -> [(scope, call)]
+        self.field_stores: dict = {}    # field name -> [(scope, assign)]
+        self.unsupported_field_stores: set = set()
+        self._fields_reading: set = set()
         self.structs = structs_by_name
         self.python = python
         self.foreign = foreign or {}
@@ -211,6 +215,25 @@ class Unit:
             if isinstance(node, F.CallExpr) and isinstance(
                     node.func, F.IdentExpr):
                 self.calls.setdefault(node.func.name, []).append((scope, node))
+                if node.func.name in self.structs \
+                        and not scope.bound_anywhere(node.func.name):
+                    self.constructions.setdefault(
+                        node.func.name, []).append((scope, node))
+            elif isinstance(node, F.AssignStmt):
+                target = node.target
+                if isinstance(target, F.MemberExpr):
+                    self.field_stores.setdefault(
+                        target.member, []).append((scope, node))
+                else:
+                    self.unsupported_field_stores.update(
+                        m.member for m in M.iter_nodes(target)
+                        if isinstance(m, F.MemberExpr))
+            elif isinstance(node, (F.AugAssignStmt, F.MultiAssignStmt)):
+                targets = [node.target] if isinstance(
+                    node, F.AugAssignStmt) else node.targets
+                self.unsupported_field_stores.update(
+                    m.member for t in targets for m in M.iter_nodes(t)
+                    if isinstance(m, F.MemberExpr))
 
     def escapes(self, nodes):
         """A function that is a value somewhere has callers nothing lists."""
@@ -699,8 +722,64 @@ class Scope:
             inner = M.init_stores_a_parameter_struct(st, name, unit.structs)
         out = unit.obj(inner) if inner is not None \
             else unit.declared(base) if base else None
+        if out is None:
+            out = self._field_from_values(st, name)
         return Obj(out.structs, out.none, out.exact, True) \
             if held.soft and isinstance(out, Obj) else out
+
+    def _field_from_values(self, st, name):
+        """The type of `st.<name>` read from the values stored there.
+
+        A field an undeclared `__init__` parameter fills (`self.r = r`) has no
+        declared type and no `struct_init_field_types` row: the parameter's
+        annotation is the only static statement of its type and it has none.
+        What every construction `H(arg)` passes for that parameter and every
+        explicit store `<obj>.<name> = value` do state is the field's value,
+        so joining those is the same lattice answer `Scope.name` gives names.
+        The join of a construction's argument type and a store's word is a
+        `Mixed`, which `formal/paths.py` dispatches per value at run time.
+        """
+        if M.init_field_parameter(st, name) is None \
+                or name in M.struct_fields_written_outside_init(st):
+            return None
+        unit = self.unit
+        calls = unit.constructions.get(st.name, ())
+        if not calls:
+            return None
+        key = (st.name, name)
+        if key in unit._fields_reading:
+            return None
+        unit._fields_reading.add(key)
+        try:
+            out = BOTTOM
+            for scope, call in calls:
+                arg = M.init_field_argument(st, name, call)
+                if arg is None:
+                    return None
+                held = scope.of(arg)
+                if held is None or held is BOTTOM:
+                    return None
+                out = _join(out, held)
+                if out is None:
+                    return None
+            for scope, node in unit.field_stores.get(name, ()):
+                if getattr(scope.owner, "name", None) == st.name \
+                        and scope.fn is not None \
+                        and scope.fn.name == "__init__":
+                    continue                 # the constructor's own store
+                base = scope.of(node.target.obj)
+                if not isinstance(base, Obj) or st.name not in {
+                        s.name for s in base.structs}:
+                    continue
+                value = scope.of(node.value)
+                if value is None or value is BOTTOM:
+                    return None
+                out = _join(out, value)
+                if out is None:
+                    return None
+            return None if out is BOTTOM else out
+        finally:
+            unit._fields_reading.discard(key)
 
 
 class Held(Scope):
