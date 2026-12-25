@@ -10026,9 +10026,17 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     """
     _decs = []
     _sd = (getattr(self, '_struct_name_owner', None) or {}).get(_as_str(sn))
+    if _sd is None:
+        _sd = (getattr(self, '_imported_dataclass_defs', None) or {}).get(_as_str(sn))
     if _sd is not None:
         _decs = [ast_rewriter._decorator_name(_d)
                  for _d in (getattr(_sd, 'decorators', None) or [])]
+    # An imported @dataclass carries its decorator on the imported StructDef
+    # stored in `_imported_dataclass_defs` (its own `_struct_name_owner` entry
+    # is absent in the importing unit), so a struct found there is a dataclass
+    # by construction.
+    if 'dataclass' not in _decs and _as_str(sn) in (getattr(self, '_imported_dataclass_defs', None) or {}):
+        _decs = ['dataclass']
     if 'dataclass' not in _decs:
         for _attr in ('_struct_decorators', 'struct_decorators'):
             _dmap = getattr(self, _attr, None) or {}
@@ -10070,6 +10078,8 @@ def _dc_field_names(self, sn: str) -> list:
     _owners = getattr(self, '_struct_name_owner', None) or {}
     _sd = _owners.get(_as_str(sn))
     if _sd is None:
+        _sd = (getattr(self, '_imported_dataclass_defs', None) or {}).get(_as_str(sn))
+    if _sd is None:
         return out
     _bases = _as_list(getattr(_sd, 'bases', None))
     _own_start = 0
@@ -10098,7 +10108,13 @@ def _dc_field_names(self, sn: str) -> list:
             continue
         if _fn in ('__mojo_type_id', '__mojo_present', '__dataclass_fields__'):
             continue
-        if not _as_str(_ann.get(_as_str(sn) + '.' + _fn)):
+        _has_ann = _as_str(_ann.get(_as_str(sn) + '.' + _fn))
+        if not _has_ann and _as_str(sn) in (getattr(self, '_imported_dataclass_defs', None) or {}):
+            # Imported dataclasses never got a `_field_annotations` entry in
+            # this unit, but their fields carry annotations on the imported
+            # StructDef; treat any non-pseudo field as annotated.
+            _has_ann = True
+        if not _has_ann:
             continue
         if _fn not in out:
             out.append(_fn)

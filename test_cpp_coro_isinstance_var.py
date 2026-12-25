@@ -3,7 +3,8 @@
 Inside a coroutine compiled with MOJO_CORO=cpp, `isinstance(x, cls)` where
 `cls` is a variable holding a class must lower to the runtime word question
 (mojo_isinstance_word), not to a spelling-based static check that folds to
-constant false. (bugs/mid/CODEGEN_cpp_coro_isinstance_takes_class_by_spelling.md)
+constant false (spelling-based static check took the class by name and
+folded to constant false for a class held in a variable).
 """
 import os
 import sys

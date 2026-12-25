@@ -6257,6 +6257,23 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         _decl_fields = py_class_init_fields(sdef) or []
     if _py_home and ast_rewriter._struct_is_dataclass(sdef):
         gen._imported_dataclass_defs[local] = sdef
+        # Synthesize the dataclass's `__eq__` on the imported StructDef so the
+        # importer's method-signature/extern pass declares the definer's
+        # symbol (`<home>_D___eq__`) and `_struct_method_names` records
+        # `__eq__` for this struct -- the same fact the defining unit's
+        # `ast_rewriter.add_dataclass_eq_methods` establishes there. Without it
+        # the importer treats the imported class as having no `__eq__` and
+        # `==` falls back to pointer identity (False for two distinct instances).
+        # Respect `eq=False` and a user-defined `__eq__` (already in methods).
+        _dc_opts = ast_rewriter._dataclass_options(sdef) or {}
+        _dc_eq = _dc_opts.get('eq', True)
+        if _dc_eq and not any(_as_str(getattr(_m, 'name', '')) == '__eq__'
+                              for _m in (sdef.methods or [])):
+            _dc_fields = ast_rewriter._dc_field_names(sdef)
+            _dc_eq_method = ast_rewriter._dc_eq_method(
+                local, _dc_fields, getattr(sdef, 'line', 0) or 0)
+            sdef.methods = list(sdef.methods or []) + [_dc_eq_method]
+            gen._struct_method_names.setdefault(local, set()).add('__eq__')
         for _dd in dataclass_defaults(sdef):
             if _dd[1] == 'class':
                 # Its definer's allocator copies the value from the class attribute.
