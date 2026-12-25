@@ -592,7 +592,8 @@ def _displays(stmts, name, whole=True, kind=F.DictExpr) -> list:
     `whole` none if it is bound to anything else."""
     out = []
     for part in [_module_level(stmts), *(
-            [f] for f in _functions(stmts) if name in globals_of([f]))]:
+            [f] for f in _functions(stmts) if name in globals_of([f])
+            and not is_accessor(f.name))]:
         found = _bound_displays(part, name, whole, kind)
         if found is None:
             return []
