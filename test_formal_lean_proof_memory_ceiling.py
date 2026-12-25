@@ -764,9 +764,11 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         """Census: no x86 endtoend stem's committed peak record is stale.
 
         Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB (the x86 stem
-        family; the record-staleness mechanism, and the one stem still
-        pending, are tracked in
-        bugs/hard/FORMAL_x86_endtoend_stale_peak_records_other_stems.md).
+        family; the record-staleness mechanism, and the stems still
+        pending, are tracked per stem in
+        bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md
+        and bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part3.md;
+        the hard parent doc was deleted with its bigbody_proof fix).
         Each per-stem freshness test pins its own stem together with that
         stem's extra rules (the `list_literal_index` ran_at gate, the
         verdict rule, the `wide_expr` schema check). This is the family
@@ -778,8 +780,8 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         ever weakened. It fails on the pre-re-measurement records (their
         fingerprints predate the emitter's current text) and passes on the
         re-measured ones. `bigbody_proof` is deliberately NOT in this
-        census: its record is stale pending a heavy re-measure (~50 min /
-        6.2 GB), which the tracked doc's Next step names.
+        census: it is the arm64 bridge stem rather than an x86 one, and
+        its record is fresh (re-measured with the bigbody fix).
         """
         record = self._record()
         for stem in ("wide_expr", "wide_recv", "list_literal_index"):

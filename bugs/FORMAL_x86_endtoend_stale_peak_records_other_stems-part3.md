@@ -1,7 +1,8 @@
 # FORMAL x86 endtoend: list_literal_index's peak record is stale (part 3)
 
-Split from `bugs/hard/FORMAL_x86_endtoend_stale_peak_records_other_stems.md`
-(hard — no slot: opus).
+Split from the FORMAL_x86_endtoend_stale_peak_records_other_stems family (the
+hard parent doc was deleted with its bigbody_proof re-measure fix; hard — no
+slot: opus).
 
 ## Goal
 
