@@ -2517,6 +2517,12 @@ def _build_imports(source_path: str, stmts: list, arch: str) -> list:
                 [path for _mod, path in resolved], closure=closure,
                 project_root=source_path,
                 clones=(_clones[0], _clones[1][0], _clones[2][0]))
+        # Fold GPU-target-only comptime branches before the exempt-edge
+        # check reads the bodies: a CPU image never compiles them, so a call
+        # inside one (e.g. is_amd_gpu() guarded) must not trigger a
+        # library-free refusal. (build.drop_gpu_target_branches is also applied
+        # later to the emitted image; folding here is idempotent.)
+        drop_gpu_target_branches([stmts])
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -16223,11 +16229,11 @@ def _scalar_cast_replacement(node, fn, fields: dict):
 def _scalar_annotation(ann) -> str | None:
     """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
     base = M.annotation_base_name(ann)
-    if base == "Scalar":
+    if base in ("Scalar", "SIMD"):
         args = M._split_type_args(ann)
         name = args[0].strip().removeprefix("DType").lstrip(".") \
-            if len(args) == 1 else ""
-        return _CAST_CONSTRUCTORS.get(name)
+            if args else ""
+        return _CAST_CONSTRUCTORS.get(name.lower()) if name else None
     return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
 
 
@@ -16255,8 +16261,16 @@ def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
                 or isinstance(e.index, (F.SliceExpr, F.TupleExpr)):
             return None
         ann = _declared_annotations(fn).get(e.obj.name)
-        if not isinstance(ann, str) \
-                or M.annotation_base_name(ann) not in _SCALAR_SEQUENCES:
+        if not isinstance(ann, str):
+            return None
+        base = M.annotation_base_name(ann)
+        if base == 'SIMD':
+            args = M._split_type_args(ann)
+            if args:
+                name = args[0].strip().removeprefix('DType').lstrip('.')
+                return _CAST_CONSTRUCTORS.get(name.lower())
+            return None
+        if base not in _SCALAR_SEQUENCES:
             return None
         args = M._split_type_args(ann)
         return _scalar_annotation(args[0]) if args else None

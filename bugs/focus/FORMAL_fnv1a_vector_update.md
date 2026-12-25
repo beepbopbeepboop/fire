@@ -42,5 +42,10 @@ so the method is a template and the compiled copy has neither.
 3. Teach `_scalar_type_of` that a subscript of a bound `SIMD[D, n]` is a
    `Scalar[D]`. The cast then lowers as the first one does.
 
+### 2026-12-24 partial (uncommitted)
+- `formal/build.py::_scalar_annotation` now recognizes `SIMD[...]` dtype arg;
+  `_scalar_type_of` now returns element scalar type for a subscript of a
+  SIMD-typed name. Syntax-checked only; no end-to-end fnv1a proof/run verified yet.
+
 Test: hash `SIMD[.uint32, 4](1, 2, 3, 4)` on arm64 and x86_64 and compare with
 the value computed by the same loop in CPython.
