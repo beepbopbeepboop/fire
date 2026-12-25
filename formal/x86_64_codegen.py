@@ -2062,6 +2062,9 @@ class X86_64Codegen(X8664LastWords):
         # list literal needs for `append`. Whole-function properties, so they
         # are computed once here rather than guessed at each use site.
         self._vkinds = self._scan_value_kinds(f)
+        # A parameter that call sites pass a set to is a set — but it has no
+        # binding in the body, so `_note_binding` never marks it.
+        self._seed_set_like_params(f)
         # The same whole-function property as `_vkinds`, for the same reason:
         # `{name: DictExpr}` for the locals whose only binding is a dict
         # literal, so a `**d` spread is un-spread exactly like a literal.
@@ -7387,10 +7390,20 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if how == "list_append":
             self._emit_list_append(e)
         elif how == "set_add":
-            if not self._expr_is_set_like(obj):
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
                 raise CodegenError(M.set_add_receiver_refusal(
                     _dotted(e.func), M.receiver_shape(obj)))
             self._emit_list_append(e, distinct=True)
+        elif how == "set_remove":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_remove_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=False)
+        elif how == "set_discard":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_discard_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=True)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -8235,6 +8248,86 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
         self.asm.emit(encode_mov_r64_imm64(Reg.RAX, 0))       # count = 0
         self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.RAX))
+
+    def _emit_set_remove(self, e, *, discard: bool = False) -> None:
+        """`s.remove(x)` / `s.discard(x)` — find the element and shift-delete it.
+
+        The x86-64 twin of arm64's `_emit_set_remove`: a linear scan with the
+        same word/text comparison `_emit_set_contains` uses, then a left shift
+        of the tail by one 8-byte slot and a count decrement.  Missing element:
+        `discard` is a no-op; `remove` stops with a KeyError diagnostic, as
+        CPython does.  Returns 0, this model's `None`.
+        """
+        name = "discard" if discard else "remove"
+        args = list(e.args)
+        if len(args) != 1:
+            raise CodegenError(
+                f"set.{name}() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        recv = e.func.obj
+        self._require_set_word_element(args[0], recv)
+        base_name = recv.name if isinstance(recv, F.IdentExpr) else "<set>"
+        self._push_slot(Reg.RAX)                      # scratch
+        self._emit_expr(recv)                         # RAX = base
+        self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
+        self._push_slot(Reg.R11)                      # base
+        self._emit_expr(args[0])                      # RAX = needle
+        self._push_slot(Reg.RAX)                      # [rsp] = needle
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))    # needle
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))   # base
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.R11, 0))    # count
+        self._emit_mov_imm(Reg.RDX, 0)                              # i = 0
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop = f"{fn}_srm{sid}"
+        miss = f"{fn}_srm{sid}_miss"
+        found = f"{fn}_srm{sid}_found"
+        shift = f"{fn}_srm{sid}_shift"
+        shd = f"{fn}_srm{sid}_shd"
+        end = f"{fn}_srm{sid}_end"
+        text = self._key_is_compared_by_text(recv, args[0])
+        self.asm.label(loop)
+        self.asm.emit(encode_cmp_r64_r64(Reg.RDX, Reg.RCX))
+        self._emit_jcc(COND_AE, miss)                 # i >= count -> miss
+        self._emit_elem_addr(Reg.R11, Reg.RDX, Reg.R9, 8, 3)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))      # elem
+        if text:
+            self._emit_same_text(Reg.R9, Reg.R10, found)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
+            self._emit_jcc(COND_E, found)
+        self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
+        self._emit_jmp(loop)
+        self.asm.label(found)
+        # j = i + 1; shift [j, count) -> [j-1, count-1)
+        self.asm.emit(encode_mov_r64_r64(Reg.R8, Reg.RDX))
+        self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
+        self.asm.label(shift)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R8, Reg.RCX))
+        self._emit_jcc(COND_AE, shd)
+        self._emit_elem_addr(Reg.R11, Reg.R8, Reg.R9, 8, 3)        # &elem[j]
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))     # tmp = elem[j]
+        self.asm.emit(encode_sub_r64_imm8(Reg.R9, 8))              # &elem[j-1]
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RAX))     # elem[j-1] = tmp
+        self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
+        self._emit_jmp(shift)
+        self.asm.label(shd)
+        self.asm.emit(encode_sub_r64_imm8(Reg.RCX, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.RCX))    # count--
+        # pop needle, base, scratch
+        self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+        self._emit_jmp(end)
+        self.asm.label(miss)
+        if discard:
+            self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+        else:
+            self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+            self._emit_stop_diagnostic(M.set_remove_missing_message(
+                base_name, M.spelled(args[0])))
+            self._emit_call_exit(1)
+        self.asm.label(end)
+        self._emit_mov_imm(Reg.RAX, 0)                              # None
 
     def _emit_list_append(self, e, *, distinct: bool = False) -> None:
         """`xs.append(v)` — store v at the blob's count and bump the count.
@@ -15120,6 +15213,80 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._range_vars.add(name)
         else:
             self._range_vars.discard(name)
+
+    def _seed_set_like_params(self, fn) -> None:
+        """Mark params that call sites pass a set to as set-like.
+
+        A parameter has no binding in the body, so `_note_binding` never marks
+        it; but when a visible call site passes a set literal / set
+        comprehension for a position, the parameter is a set.  Conservative:
+        any clearly-non-set container arg at that position opts out.
+        """
+        params = list(getattr(fn, "params", None) or [])
+        if not params:
+            return
+        fn_name = getattr(fn, "name", None)
+        if not fn_name:
+            return
+        candidates = {}
+        for i, p in enumerate(params):
+            name = p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+            if isinstance(name, str) and name not in self._set_vars:
+                candidates[i] = name
+        if not candidates:
+            return
+        saw = {i: False for i in candidates}
+        bad = set()
+        for other in (self._functions or {}).values():
+            for node in M.iter_nodes(getattr(other, "body", None) or []):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = node.func
+                if isinstance(func, F.IdentExpr):
+                    callee = func.name
+                else:
+                    continue
+                if callee != fn_name:
+                    continue
+                for i, name in list(candidates.items()):
+                    if i in bad or i >= len(node.args):
+                        continue
+                    arg = node.args[i]
+                    if M.is_set_expr(arg):
+                        saw[i] = True
+                    elif isinstance(arg, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+                        bad.add(i)
+                    elif isinstance(arg, F.Comprehension) and getattr(arg, "kind", "list") != "set":
+                        bad.add(i)
+        for i, name in candidates.items():
+            if saw[i] and i not in bad:
+                self._set_vars.add(name)
+
+    def _set_like_param_fallback(self, e) -> bool:
+        """Conservative fallback: a list-kind param with no local list/tuple
+        binding may be a set passed from another module (cross-module call
+        sites are not visible to `_seed_set_like_params`)."""
+        if not isinstance(e, F.IdentExpr):
+            return False
+        fn = self._cur_fn
+        if fn is None:
+            return False
+        params = {p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+                  for p in getattr(fn, "params", [])}
+        if e.name not in params:
+            return False
+        if e.name in self._tuple_vars:
+            return False
+        if not M.is_list_kind(self._vkinds.name_kind(e.name)):
+            return False
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)):
+                tgt = getattr(node, "target", None)
+                if isinstance(tgt, F.IdentExpr) and tgt.name == e.name:
+                    val = getattr(node, "value", None)
+                    if isinstance(val, (F.ListExpr, F.TupleExpr)):
+                        return False
+        return True
 
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this

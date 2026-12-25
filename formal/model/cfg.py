@@ -4137,6 +4137,14 @@ BUILTIN_VALUE_METHODS = {
     # backend; the value model cannot tell a set from a list), which is what
     # keeps a struct's own `add` method and a list's missing one out of here.
     "add": "set_add",
+    # `set.remove(x)`: drop the matching word from the set blob by a word scan
+    # and a shift-delete, decrementing the count.  The receiver must be a SET
+    # (the same gate as `add`), and a missing element is a KeyError in CPython
+    # — so the miss stops with a diagnostic rather than mutating nothing.
+    "remove": "set_remove",
+    # `set.discard(x)`: the same removal, but a missing element is a no-op
+    # (CPython's `discard` never raises).
+    "discard": "set_discard",
     # `list.clear()`: the count word is the blob's header, so emptying a list is
     # ONE store of zero at offset 0 of it. `std/collections/binary_heap.mojo`'s
     # `clear`, and it is the whole of that method:
