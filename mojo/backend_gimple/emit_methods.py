@@ -3361,12 +3361,59 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
             gen._void_call('int_write', [('int64_t', _wlocal), _cstr(']')])
             return ot, ov_local
         gen._void_call('int_write', [('int64_t', _wlocal), _cstr('(')])
-        for _pi, _pa in enumerate(node.args):
-            if _pi:
-                gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
-            _pt, _pv = gen.lower_expr(_pa)
-            _pstr = gen._stringify_value(_pt, _pv)
-            gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+        # Callback form: fields(write_fields) where write_fields is a closure
+        # or callable value that takes (mut w: Some[Writer]). The LinkedList
+        # repr/write_repr_to path uses this (see stdlib collections/linked_list.mojo).
+        _cb_handled = False
+        if len(node.args) == 1:
+            _a0 = node.args[0]
+            if isinstance(_a0, gimple_ctypes.IdentExpr):
+                _cb = _as_str(_a0.name)
+                _closures = (getattr(gen, '_all_closures', {}).get(getattr(gen, 'current_func_name', ''), {}) or {})
+                _ci = _closures.get(_cb)
+                _env_var = (getattr(gen, '_closure_envs', {}) or {}).get(_cb)
+                if _ci is not None and _env_var is not None:
+                    _lifted = _as_str(_ci.lifted_name)
+                    _fname_c = gimple_ctypes._safe_name(_lifted)
+                    _arg_pairs = [('int64_t', _wlocal)]
+                    if len(_env_var) > 0:
+                        _env_base = _env_var[1:]
+                        _env_type = (getattr(gen, 'func_param_types', {}).get(_lifted) or [f"{_env_base} *" if '_env_' in _env_var else 'void *'])[0]
+                        _full = [(_env_type, _env_var)] + _arg_pairs
+                    else:
+                        _full = _arg_pairs
+                    _ret = (getattr(gen, 'func_return_types', {}) or {}).get(_lifted, 'void')
+                    gen._emit_call(_ret, None, _fname_c, _full)
+                    _cb_handled = True
+            if not _cb_handled:
+                # Callable value (bound method / fnptr) passed as arg.
+                _pt, _pv = gen.lower_expr(node.args[0])
+                _pv_local = gen._ensure_local(_pt, _pv)
+                if _pt == 'MojoBoundMethod *':
+                    # Callback takes (writer_word) as int64_t.
+                    gen._rt_void('mojo_bound_method_call_1', [('MojoBoundMethod *', _pv_local), ('int64_t', _wlocal)])
+                    _cb_handled = True
+                elif _pt == 'MojoVarargFn *':
+                    # Vararg callable: route through generic fnptr call with 1 arg.
+                    # Bind writer to a temp so the synthetic CallExpr can reference it.
+                    _wtmp = gen._ensure_local('int64_t', _wlocal)
+                    # Build a synthetic call; _lower_fnptr_call_value lowers args itself.
+                    # We pass an arg expr that lowers to the writer word.
+                    # Use an IntLiteral placeholder is wrong; instead emit directly.
+                    gen._rt_void('mojo_fnptr_call_1', [('void *', _pv_local), ('int64_t', _wtmp)])
+                    _cb_handled = True
+                else:
+                    # Normal single value: stringify.
+                    _pstr = gen._stringify_value(_pt, _pv)
+                    gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+                    _cb_handled = True
+        if not _cb_handled:
+            for _pi, _pa in enumerate(node.args):
+                if _pi:
+                    gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
+                _pt, _pv = gen.lower_expr(_pa)
+                _pstr = gen._stringify_value(_pt, _pv)
+                gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
         gen._void_call('int_write', [('int64_t', _wlocal), _cstr(')')])
         return 'void', '0'
     # Other scalar methods: pass the receiver through unchanged
