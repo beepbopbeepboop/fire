@@ -765,6 +765,7 @@ def clang_module_flags(arch: str = '') -> tuple:
     return (('-std=gnu17', '-fPIC', '-D__MOJO_STDLIB_MODE__', '-D__GIMPLE=',
              f'-I{RUNTIME}',
              '-Werror=int-conversion', '-Werror=incompatible-pointer-types',
+             '-Werror=int-to-pointer-cast', '-Werror=pointer-to-int-cast',
              '-Werror=implicit-function-declaration') + arch_flags(arch))
 
 
