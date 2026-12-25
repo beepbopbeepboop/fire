@@ -2419,10 +2419,6 @@ int64_t mojo_type_of(int64_t w);
  * statically. A handle prints as CPython's `<class 'NAME'>` and compares
  * by identity -- one handle per kind. */
 int64_t mojo_builtin_type_handle(char *name);
-/* CPython's `<class 'NAME'>` text for a class word (builtin type handle,
- * run-time class handle, or static class tag): a fresh block the caller owns,
- * NULL when the word is not a class. */
-char *mojo_type_word_repr(int64_t w);
 int64_t mojo_classobj_tag(int64_t w);
 void    mojo_classobj_setattr(int64_t cls, char *name, int64_t word);
 void    mojo_type_fill_from_dict(int64_t cls, MojoDict *ns);
