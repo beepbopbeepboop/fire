@@ -10129,6 +10129,127 @@ def _dc_construct_setters(self, sn: str) -> str:
     return _txt
 
 
+def _struct_method_call_decl(self, sn: str, method: str):
+    """`(def_sn, csym, proto, arg)` for the no-argument method `method` of
+    `sn` (own or inherited), or None when no such method exists.
+
+    Used by the raw-C `_mojo_dc_construct_<S>` builder, which runs ahead of
+    `_emit_struct_method_prototypes` and therefore needs its own declaration
+    of any method symbol it calls. `arg` is `_p` (or a cast to the defining
+    base struct)."""
+    _seen: list = []
+    _todo: list = [sn]
+    _def_sd = None
+    _def_m = None
+    _owners = getattr(self, '_struct_name_owner', None) or {}
+    _imported = getattr(self, '_imported_dataclass_defs', None) or {}
+    _bases = getattr(self, '_struct_bases', None) or {}
+    while _todo and _def_m is None:
+        _name = _as_str(_todo.pop(0))
+        if _name in _seen:
+            continue
+        _seen.append(_name)
+        _sd2 = _imported.get(_name)
+        if _sd2 is None:
+            _sd2 = _owners.get(_name)
+        if _sd2 is not None:
+            for _m in (_sd2.methods or []):
+                if _as_str(_m.name) == _as_str(method):
+                    _def_sd = _sd2
+                    _def_m = _m
+                    break
+        if _def_m is None:
+            for _bn in (_bases.get(_name) or []):
+                _todo.append(_as_str(_bn))
+    if _def_m is None or _def_sd is None:
+        return None
+    _def_sn = _as_str(_def_sd.name)
+    _meth = _as_str(method)
+    _oids = self._struct_method_overload_ids(_def_sd)
+    _oid = ''
+    _methods = _def_sd.methods or []
+    for _mi in range(len(_methods)):
+        if _methods[_mi] is _def_m:
+            _oid = _as_str(_oids[_mi]) if _mi < len(_oids) else ''
+            break
+    _csym = _as_str(self._struct_method_csym(_def_sn, _meth, _oid))
+    _key = f"{_def_sn}_{_meth}"
+    _ret = _as_str(self.func_return_types.get(f"{_key}{_oid}")
+                   or self.func_return_types.get(_key)
+                   or self._resolve_type(getattr(_def_m, 'return_type', None)))
+    _proto = f"{_ret} {_csym} ({_def_sn} *);"
+    _arg = '_p' if _def_sn == _as_str(sn) else f"({_def_sn} *)_p"
+    return _def_sn, _csym, _proto, _arg
+
+
+def _dataclass_post_init_call(self, sn: str) -> tuple[str, str]:
+    """Prototype and call for the dataclass `sn`'s `__post_init__(self)`, or
+    `('', '')` when it has none (or is in a library dylib, which skips the
+    call, see `funcs_shared.has_post_init`)."""
+    import mojo.middle.funcs_shared as _gfs_dc
+    if not _gfs_dc.has_post_init(self, sn):
+        return '', ''
+    _mi = _struct_method_call_decl(self, sn, '__post_init__')
+    if _mi is None:
+        return '', ''
+    _def_sn, _csym, _proto, _arg = _mi
+    return _proto, f"  {_csym} ({_arg});\n"
+
+
+def _dc_construct_defaults(self, sn: str) -> tuple[str, str]:
+    """Prototype lines and C statements for the dataclass `sn` defaults that
+    `_init_<S>` does not seed: `default_factory` containers and `make` methods
+    (a factory method the defining unit synthesized). Mirrors
+    `emit_calls._store_dataclass_defaults`'s skip rules; each store runs only
+    when the constructor call did not supply that field."""
+    sdef = funcs_shared.dataclass_def(self, sn)
+    if sdef is None:
+        return '', ''
+    fmap = self.struct_field_types.get(sn, {}) or {}
+    field_idx: dict = {}
+    _idx = 0
+    for _fn0 in _dc_field_names(self, sn):
+        _fn = _as_str(_fn0)
+        if _fn not in field_idx:
+            field_idx[_fn] = _idx
+        _idx += 1
+    protos = []
+    out = ''
+    imported = sn in (getattr(self, '_imported_dataclass_defs', None) or {})
+    for row in funcs_shared.dataclass_defaults(sdef):
+        name = _as_str(row[0])
+        kind = _as_str(row[1])
+        value = row[2]
+        plain = row[3]
+        if name not in fmap or name not in field_idx or kind == 'class':
+            continue
+        ftype = _as_str(fmap[name])
+        _gi = field_idx[name]
+        _esc = _c_escape(name)
+        _dst = f"_p->{_safe_field(name)}"
+        _cond = (f"!((_args && mojo_list_len(_args) > {_gi}) || "
+                 f"(_kw && mojo_dict_contains(_kw, \"{_esc}\")))")
+        if kind == 'make':
+            _mi = _struct_method_call_decl(self, sn, _as_str(value))
+            if _mi is None:
+                continue
+            _def_sn, _csym, _proto, _arg = _mi
+            if _proto not in protos:
+                protos.append(_proto)
+            out += f"  if ({_cond}) {_csym} ({_arg});\n"
+            continue
+        if not imported and plain and _gmi_emit_calls.class_attr_seeds_default(
+                self, sn, name, kind, value, ftype):
+            continue
+        if kind == 'list':
+            out += f"  if ({_cond}) {_dst} = ({ftype})(intptr_t)mojo_list_new();\n"
+        elif kind == 'dict':
+            out += f"  if ({_cond}) {_dst} = ({ftype})(intptr_t)mojo_dict_new();\n"
+        elif kind == 'set':
+            out += f"  if ({_cond}) {_dst} = ({ftype})(intptr_t)mojo_set_new();\n"
+    return '\n'.join(protos) + ('\n' if protos else ''), out
+
+
 def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_def_names: set) -> None:
     """Emit a prototype for every top-level function this module defines.
 
@@ -10527,10 +10648,18 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
         # `_init_<sn>` first, so omitted fields keep their declared
         # defaults exactly as CPython's generated `__init__` leaves them.
         if _dcf_on:
+            _dc_def_protos, _dc_def_code = _dc_construct_defaults(self, sn)
+            _dc_pi_proto, _dc_pi_call = _dataclass_post_init_call(self, sn)
+            if _dc_def_protos:
+                parts.append(_dc_def_protos.rstrip('\n'))
+            if _dc_pi_proto:
+                parts.append(_dc_pi_proto)
             parts.append(
                 f"static int64_t _mojo_dc_construct_{sn} (MojoList *_args, MojoDict *_kw) {{\n"
                 f"  {sn} *_p = _alloc_{sn} ();\n"
                 f"{_dc_construct_setters(self, sn)}"
+                f"{_dc_def_code}"
+                f"{_dc_pi_call}"
                 f"  return (int64_t)(intptr_t)_p;\n"
                 f"}}\n"
                 f"__attribute__((constructor)) static void _mojo_reg_dc_construct_{sn} (void) "

@@ -2709,13 +2709,41 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                                      [('int64_t', _fac)])
             return 'int64_t', _dd_res
         if method[:1].isupper() and len(_widened) <= 8:
+            _tag = str(gimple_exprtypes._struct_type_id(method))
+            _res = gen._new_temp('int64_t')
+            _bb_dc = gen._new_bb()
+            _bb_alloc = gen._new_bb()
+            _bb_done = gen._new_bb()
+            # A dataclass has no emitted `__init__`: its home TU registers a
+            # tag builder that allocates through `_init_<S>`/`_alloc_<S>` and
+            # runs the same field/default/post-init construction a local
+            # `D(...)` call does. Consult it before the `__init__` lookup;
+            # ordinary classes have no builder and keep the old path.
+            _dc_has = gen._call_expr(
+                'int', 'mojo_dc_construct_registered', [('int64_t', _tag)])
+            _dc_nz = gen._new_temp('_Bool')
+            gen._binop_into(_dc_nz, _dc_has, '!=', '0')
+            gen._cond_goto(_dc_nz, _bb_dc, _bb_alloc)
+            gen._emit_label(_bb_dc)
+            _dc_pairs = [('int64_t', _tag), ('int64_t', str(len(_widened)))]
+            for _w in _widened:
+                _dc_pairs.append(('int64_t', _w))
+            for _pi in range(8 - len(_widened)):
+                _dc_pairs.append(('int64_t', '0'))
+            if _kwv is not None:
+                _dc_pairs.append(('void *', gen._cast('void *', f"{_kwv}")))
+            else:
+                _dc_pairs.append(('void *', '0'))
+            _dc_obj = gen._call_expr(
+                'int64_t', 'mojo_dc_construct_words', _dc_pairs)
+            build.assign(gen, f'{_res}', f'{_dc_obj}')
+            gen._goto(_bb_done)
+            gen._emit_label(_bb_alloc)
             _alloc_v = gen._call_expr(
                 'int64_t', 'mojo_struct_alloc_by_tag',
-                [('int64_t', str(gimple_exprtypes._struct_type_id(method)))])
-            _res = gen._new_temp('int64_t')
+                [('int64_t', _tag)])
             _bb_ok = gen._new_bb()
             _bb_raise = gen._new_bb()
-            _bb_done = gen._new_bb()
             _nz = gen._new_temp('_Bool')
             gen._binop_into(_nz, _alloc_v, '!=', '0')
             gen._cond_goto(_nz, _bb_ok, _bb_raise)
