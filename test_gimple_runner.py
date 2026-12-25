@@ -20634,6 +20634,48 @@ main()
 """)
 
 
+def test_dict_subclass_standalone_tests_are_invoked_by_the_driver():
+    """The three dict-subclass regression pins below are standalone module
+    functions, not `run_tests()` cases: the only thing that executes them is
+    the driver (`main()`'s late list or the `if __name__ == '__main__':`
+    block). A `def` that no driver calls is dead coverage, so pin the wiring
+    itself with an AST check rather than trusting a grep."""
+    import ast
+    pinned = (
+        'test_dict_subclass_missing_value_not_reread_as_zero',
+        'test_dict_subclass_bool_key_iteration_preserves_boolness',
+        'test_dict_subclass_missing_receives_bool_key_as_text',
+    )
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=__file__)
+    defs = {n.name for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name in pinned}
+    missing = sorted(set(pinned) - defs)
+    assert not missing, f"missing standalone test definitions: {missing}"
+
+    driver_refs = set()
+
+    def collect(statements):
+        for stmt in statements:
+            for node in ast.walk(stmt):
+                if (isinstance(node, ast.Name)
+                        and isinstance(node.ctx, ast.Load)):
+                    driver_refs.add(node.id)
+
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.If)
+                and isinstance(stmt.test, ast.Compare)
+                and any(isinstance(c, ast.Constant)
+                        and c.value == '__main__' for c in stmt.test.comparators)):
+            collect(stmt.body)
+        elif isinstance(stmt, ast.FunctionDef) and stmt.name == 'main':
+            collect(stmt.body)
+    unwired = sorted(set(pinned) - driver_refs)
+    assert not unwired, (
+        f"dict-subclass standalone tests are defined but never invoked by the "
+        f"driver: {unwired}")
+
+
 def test_list_subclass_container_backing_store():
     """A builtin-`list` subclass gets the same hidden `_data: MojoList *`
     backing store a `dict`/`bytes` subclass gets: `append`/`len`/repr operate
@@ -22828,6 +22870,22 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_list_subclass_opaque_word_ops()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_missing_value_not_reread_as_zero()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_bool_key_iteration_preserves_boolness()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_missing_receives_bool_key_as_text()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_standalone_tests_are_invoked_by_the_driver()
     except Exception as e:
         print(f"ERR: {e}")
     main()
