@@ -20634,46 +20634,56 @@ main()
 """)
 
 
-def test_dict_subclass_standalone_tests_are_invoked_by_the_driver():
-    """The three dict-subclass regression pins below are standalone module
-    functions, not `run_tests()` cases: the only thing that executes them is
-    the driver (`main()`'s late list or the `if __name__ == '__main__':`
-    block). A `def` that no driver calls is dead coverage, so pin the wiring
-    itself with an AST check rather than trusting a grep."""
+def test_standalone_tests_are_invoked_by_the_driver():
+    """Every zero-argument top-level `test_*` function is a standalone
+    regression pin, not a `run_tests()` case: the only thing that executes it
+    is the driver (`main()`'s late list, the `if __name__ == '__main__':`
+    block, or a function reachable from them). A `def` that nothing reachable
+    from the driver calls is dead coverage, so pin the wiring itself with an
+    AST reachability check rather than trusting a grep. Parameterized helpers
+    (e.g. `test_gimple_diagnostic(name, ...)`) are not standalone tests and are
+    excluded by the zero-argument filter."""
     import ast
-    pinned = (
-        'test_dict_subclass_missing_value_not_reread_as_zero',
-        'test_dict_subclass_bool_key_iteration_preserves_boolness',
-        'test_dict_subclass_missing_receives_bool_key_as_text',
-    )
     with open(os.path.abspath(__file__), encoding='utf-8') as f:
         tree = ast.parse(f.read(), filename=__file__)
-    defs = {n.name for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name in pinned}
-    missing = sorted(set(pinned) - defs)
-    assert not missing, f"missing standalone test definitions: {missing}"
+    funcs = {n.name: n for n in tree.body
+             if isinstance(n, ast.FunctionDef)}
+    standalone = sorted(
+        name for name, fn in funcs.items()
+        if name.startswith('test_')
+        and not (fn.args.posonlyargs or fn.args.args or fn.args.vararg
+                 or fn.args.kwonlyargs or fn.args.kwarg))
 
-    driver_refs = set()
+    def loaded_names(node):
+        return {n.id for n in ast.walk(node)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
 
-    def collect(statements):
-        for stmt in statements:
-            for node in ast.walk(stmt):
-                if (isinstance(node, ast.Name)
-                        and isinstance(node.ctx, ast.Load)):
-                    driver_refs.add(node.id)
-
+    reachable = set()
     for stmt in tree.body:
         if (isinstance(stmt, ast.If)
                 and isinstance(stmt.test, ast.Compare)
                 and any(isinstance(c, ast.Constant)
                         and c.value == '__main__' for c in stmt.test.comparators)):
-            collect(stmt.body)
+            reachable |= loaded_names(stmt)
         elif isinstance(stmt, ast.FunctionDef) and stmt.name == 'main':
-            collect(stmt.body)
-    unwired = sorted(set(pinned) - driver_refs)
+            reachable |= loaded_names(stmt)
+
+    visited = set()
+    changed = True
+    while changed:
+        changed = False
+        for name in list(reachable):
+            fn = funcs.get(name)
+            if fn is not None and name not in visited:
+                visited.add(name)
+                before = len(reachable)
+                reachable |= loaded_names(fn)
+                changed = changed or len(reachable) != before
+
+    unwired = sorted(set(standalone) - reachable)
     assert not unwired, (
-        f"dict-subclass standalone tests are defined but never invoked by the "
-        f"driver: {unwired}")
+        f"standalone zero-argument tests are defined but never invoked "
+        f"reachably from the driver: {unwired}")
 
 
 def test_list_subclass_container_backing_store():
@@ -22885,7 +22895,51 @@ if __name__ == '__main__':
     except Exception as e:
         print(f"ERR: {e}")
     try:
-        test_dict_subclass_standalone_tests_are_invoked_by_the_driver()
+        test_module_class_attr_call_value_regression()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_none_held_beside_an_unproven_binding_is_a_needle_by_value()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_init_zeroes_storage_before_setting_type_id()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_equality_by_value_for_integer_keys()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_for_loop_is_lazy()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_fresh_string_is_not_leaked_per_element()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_fresh_single_value_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_field_dump_fresh_repr_field_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_str_and_repr_of_fresh_repr_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_mixed_return_shapes_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_bytes_set_element_repr_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_standalone_tests_are_invoked_by_the_driver()
     except Exception as e:
         print(f"ERR: {e}")
     main()
