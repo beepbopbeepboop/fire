@@ -15,11 +15,12 @@ struct its calls give it, and those calls name the copy. An imported function's
 copy is compiled here, since its library cannot see this file's structs and was
 built without them; what its body names is imported beside it.
 
-A name that holds one of several structs gets a second name that says which: a
-number set wherever the first is bound, by the path that binds it. The number
-follows the value through copies, lists, parameters and results. An operation on
-the value then calls a function that reads the number and does the operation on
-the one struct it stands for.
+A name that holds one of several structs, or a struct beside a word, gets a
+second name that says which: a number set wherever the first is bound, by the
+path that binds it. The number follows the value through copies, lists,
+parameters and results. An operation on the value then calls a function that
+reads the number and does the operation on the one struct it stands for, or the
+word's own when the number names no struct.
 
 All of it is source written into the source, before anything is lowered. What it
 cannot follow is left as it was, and `formal/operators.py` refuses it by name.
@@ -293,16 +294,19 @@ class _Look:
 
     def kind(self, scope, node):
         """An expression for the number of the struct `node` holds, read after
-        `node` is evaluated; 0 is None. For a list, the list of its elements'."""
+        `node` is evaluated; 0 is None, and a word's too. For a list, the list
+        of its elements'."""
         held = scope._held(node) if isinstance(node, F.AugAssignStmt) \
             else scope.of(node)
-        if held is OPS.NONE:
+        if held is OPS.NONE or held is OPS.WORD:
             return _number(0)
         if isinstance(held, OPS.Items):
             if isinstance(node, OPS._LISTS):
                 return F.ListExpr([self.kind(scope, e) for e in node.elements])
             if held.item is OPS.WORD or held.item is None:
                 raise _Unknown
+        elif isinstance(held, OPS.Mixed):
+            pass                    # a name's number is kept beside it below
         elif not isinstance(held, OPS.Obj):
             raise _Unknown
         elif len(held.structs) == 1 and not held.none:
@@ -703,8 +707,9 @@ class _Look:
         """A call that does `text` on `operands`, by the struct each one is; or
         None. `text` spells them `{0}`, `{1}`, and `methods` answer it."""
         held = [scope.of(o) for o in operands]
-        mixed = [isinstance(h, OPS.Obj) and (len(h.structs) > 1
-                                             or truth and h.none) for h in held]
+        mixed = [(isinstance(h, OPS.Obj) and (
+            len(h.structs) > 1 or truth and h.none))
+            or isinstance(h, OPS.Mixed) for h in held]
         self.plan, self.waits = {}, False
         split = dict(self.split)
         try:
@@ -740,9 +745,15 @@ class _Look:
                              + f"if k{at} == {self.numbers[st.name]}:")
                 choose(at + 1, {**picked, at: st})
         choose(0, {})
-        # None is false, and has no other operation.
-        lines.append("    return False" if truth else
-                     "    raise TypeError('unsupported operand type')")
+        if truth:
+            # What the numbers do not name is a word or None, whose truth is
+            # whether it is 0 — None's word is 0 too.
+            lines.append("    return %s != 0" % names[0]
+                         if any(isinstance(h, OPS.Mixed) for h in held)
+                         else "    return False")
+        else:
+            # None is false, and has no other operation.
+            lines.append("    raise TypeError('unsupported operand type')")
         for leaf, picked in leaves:
             typed = [f"{n}: {picked[i].name}" if i in picked else n
                      for i, n in enumerate(names)]
@@ -786,6 +797,15 @@ class _Look:
 
     def truth_chooses(self, held) -> bool:
         """Whether `if x:` is another test for each thing `x` can be."""
+        if isinstance(held, OPS.Mixed):
+            # The struct side asks its method, or is true without one; the
+            # word side asks whether it is 0. Another test unless every
+            # struct's truth is the word's own.
+            found = [M.truth_method(st, self.unit.structs)
+                     for st in held.structs]
+            return any(f is None or self.unit.framed(st)
+                       or not M.is_word_truth(f[1], False)
+                       for st, f in zip(held.structs, found))
         if not isinstance(held, OPS.Obj):
             return False
         found = [M.truth_method(st, self.unit.structs) for st in held.structs]
