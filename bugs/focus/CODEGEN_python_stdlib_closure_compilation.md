@@ -2,6 +2,35 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-24 (investigation, this lane; no code landed):** reproduced
+the tokenlist/polymorphic-struct-param locus on this checkout with the system
+Python `email._header_value_parser` (`compile_to_gimple_with_cpp(src,
+do_imports=False)`). Exact refusal (pre): `RuntimeError polymorphic struct
+parameter 'tokenlist' in '_find_mime_parameters' used as method receiver:
+types ContentDisposition *, ContentType * have no single C signature` (raised
+at `mojo/backend_gimple/module_gen.py::_gmp_struct_params_from_observations`).
+Tried the smallest box-the-param slice (stop raising, leave param as default
+int64_t boxed word, record in `_polymorphic_struct_params`): this clears the
+polymorphic refusal and the module advances to the next refusal
+(`params`: `sorted(..., key=...) is only supported for a list-typed iterable
+in a compiled generator/coroutine body (got 'int64_t')` — `parts` is typed
+int64_t). But the naive boxing is NOT safe as-is: a minimal polymorphic
+dispatch repro (`use(x)` receiving `A`/`B` structs, both defining `get()`)
+compiled but ran wrong (`print(use(a)); print(use(b))` produced `0, 20`
+instead of `10, 20`; same-shape with B first produced `0, 10`). The change was
+reverted (no code landed). Root cause of the miscompile is in the boxed-param
+dynamic method dispatch path (the generated `use` takes `int64_t`, routes
+through `mojo_is_struct_instance` + `_mojo_dispatch_getattr`/`mojo_maybe_bound_call_0`),
+not in this refusal site; fixing the refusal safely requires making that
+dispatch correct for polymorphic struct receivers. Separately confirmed: the
+`params` generator's `parts`-typed-as-int64_t is triggered by name collision
+(`def params` shadows local `params = {}`) — renaming the function to `g`
+makes `parts` infer as `MojoList *` and the sorted+key compiles (isolated
+minimal repro). Verification while the experiment was applied (then reverted):
+`compile_stdlib.py -j8` 610/0 (0 unexpected), `build_stdlib_dylib.py` rc0,
+254 modules, 0 skipped, export 1351/1352 (1 lazy undefined
+`HelpFormatter._iter_indented_subactions`). No code change remains in tree.
+
 **Status 2026-12-24 (partial code change, this lane):** `_local_value_type`
 in `mojo/middle/resolve_shared.py` now seeds the container kind for a local
 bound from a field read (`payload = self._payload`) from the field's own C
