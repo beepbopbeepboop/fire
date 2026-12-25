@@ -5969,9 +5969,12 @@ def _kind_of_nested_elements(elems, resolve=None) -> str | None:
         k = _pair_value_kind(el)
         if k is None and resolve is not None and isinstance(el, F.IdentExpr):
             k = resolve(el.name)
-        if k is not None:
-            kinds.add(k)
-    kinds.discard(None)
+        if k is None:
+            # One element says nothing, so no single element kind is stated
+            # for the container: the earlier elements' kinds are not evidence
+            # about the word this one wrote.
+            return None
+        kinds.add(k)
     if not kinds:
         return None
     return kinds.pop() if len(kinds) == 1 else None

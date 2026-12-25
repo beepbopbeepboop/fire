@@ -67,6 +67,21 @@ class Items:
         self.item = item
 
 
+class Tuple:
+    """A tuple display whose elements are `items`, by position.
+
+    What an unpacking reads: `(a, b), c = three()` asks the tuple `three()`
+    answers for the type of each name, the way `a, b = x, y` reads the display
+    beside the target. It is a value of `of` and of `Unit.returned` and nothing
+    else: no operation is spelled on a tuple, so everywhere else it is the None
+    it was before."""
+
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = tuple(items)
+
+
 def _join(a, b):
     if a is BOTTOM:
         return b
@@ -84,6 +99,9 @@ def _join(a, b):
                    a.none or b.none, a.exact and b.exact, a.soft or b.soft)
     if isinstance(a, Items) and isinstance(b, Items):
         return Items(_join(a.item, b.item))
+    if isinstance(a, Tuple) and isinstance(b, Tuple):
+        return Tuple([_join(x, y) for x, y in zip(a.items, b.items)]) \
+            if len(a.items) == len(b.items) else None
     return a if a is b else None
 
 
@@ -389,6 +407,15 @@ class Scope:
         elif self.unit.python and unpacks(target, value):
             for elem, item in zip(target.elements, value.elements):
                 self._add(elem.name, ("soft", self, item))
+        elif self.unit.python and isinstance(target, (*_TUPLES, *_LISTS)) \
+                and any(isinstance(el, (*_TUPLES, *_LISTS))
+                        for el in target.elements) \
+                and _target_paths(target) is not None:
+            # A nested group in the target: each name reads the element at its
+            # path out of the tuple the value answers, resolved when the name
+            # is read because the callee's own scope is not built yet.
+            for name, path in _target_paths(target):
+                self._add(name, ("split", self, value, path))
         elif isinstance(target, str):
             self._add(target, value)
         elif isinstance(target, (*_TUPLES, *_LISTS)):
@@ -487,6 +514,17 @@ class Scope:
                 held = how[1]._held(how[2])
                 return Obj(held.structs, held.none, held.exact, True) \
                     if isinstance(held, Obj) else held
+            if how[0] == "split":
+                # An unpacked name: the element at `how[3]`'s path out of the
+                # tuple the value answers, soft as the display's own names are.
+                held = how[1]._held(how[2])
+                for index in how[3]:
+                    if not isinstance(held, Tuple) \
+                            or index >= len(held.items):
+                        return None
+                    held = held.items[index]
+                return Obj(held.structs, held.none, held.exact, True) \
+                    if isinstance(held, Obj) else held
             held = self.of(as_list(how[1]))
             return held.item if isinstance(held, Items) else (
                 BOTTOM if held is BOTTOM else None)
@@ -556,6 +594,8 @@ class Scope:
             for elem in node.elements:
                 out = _join(out, self.of(elem))
             return Items(out)
+        if isinstance(node, _TUPLES):
+            return Tuple([self.of(elem) for elem in node.elements])
         return None
 
     def _call(self, node):
@@ -631,6 +671,24 @@ class Held(Scope):
         known = super().name(name)
         return Obj(kept, not isinstance(known, Obj) or known.none,
                    isinstance(known, Obj) and known.exact)
+
+
+def _target_paths(target):
+    """`(name, path)` for each name of a tuple/list target, None otherwise.
+
+    A path is the sequence of element indices from the value's root to the
+    name; only a target every leaf of which is a plain name has one."""
+    if isinstance(target, F.IdentExpr):
+        return [(target.name, ())]
+    if isinstance(target, (*_TUPLES, *_LISTS)):
+        out = []
+        for index, elem in enumerate(target.elements):
+            sub = _target_paths(elem)
+            if sub is None:
+                return None
+            out.extend((name, (index,) + path) for name, path in sub)
+        return out
+    return None
 
 
 def unpacks(target, value) -> bool:
