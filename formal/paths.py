@@ -547,7 +547,10 @@ class _Look:
             elif isinstance(node, F.AugAssignStmt) \
                     and _names(node.target, name):
                 bound += 1
-                follow(node, node)
+                if isinstance(scope.name(name), OPS.Items):
+                    self.list_aug_writes(scope, node, kept, writes)
+                else:
+                    follow(node, node)
             elif isinstance(node, F.Generator) and _names(node.target, name):
                 bound += 1
                 self.indexed(scope, node)
@@ -643,6 +646,18 @@ class _Look:
                 F.IdentExpr(kept), "append"), [number], []))
         writes.append(lambda: self.after(scope.body, stmt, done))
 
+    def list_aug_writes(self, scope, node, kept, writes):
+        """`xs += v` on a list appends the kinds `v` holds to the list's kinds.
+
+        `v` must be a list whose kinds are already written (a display or a list
+        name); anything else is left for the unknown direction."""
+        if node.op != "+=" or not isinstance(scope.of(node.value), OPS.Items):
+            raise _Unknown
+        added = self.kind(scope, node.value)
+        writes.append(lambda: self.after(scope.body, node, F.AssignStmt(
+            F.IdentExpr(kept), F.BinaryOp(
+                "+", F.IdentExpr(kept), added))))
+
     def check_list(self, scope, name):
         """The numbers of a list are right while every change to it is seen: it
         is read, stored into, or given to a function here that does the same."""
@@ -650,8 +665,15 @@ class _Look:
         for node in M.iter_nodes(scope.body):
             own += isinstance(node, F.IdentExpr) and node.name == name
         for node in scope.own_nodes():
-            if isinstance(node, F.AssignStmt) and _names(node.target, name):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)) \
+                    and _names(node.target, name):
                 seen += 1
+                if isinstance(node, F.AugAssignStmt) \
+                        and _names(node.value, name):
+                    seen += 1                  # `xs += xs` reads it too
+            elif isinstance(node, F.AugAssignStmt) \
+                    and _names(node.value, name):
+                seen += 1                      # `xs += ys` reads `ys`
             elif isinstance(node, (F.ForStmt, F.Generator)) \
                     and _names(node.iterable, name):
                 seen += 1
