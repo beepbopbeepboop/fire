@@ -2062,10 +2062,20 @@ def _needs(s, source, calls=_COPIED_CALLS):
     return needs
 
 
-def _strings_given(unit, call, scope) -> str:
-    """Which parameters `call` hands a string to, as the end of a name, where
-    the function is another Python unit's, declares none of them and reads one.
-    "" for any other call."""
+def _given_kind(held) -> str:
+    """One digit for what a caller hands an untyped parameter: a string (`1`),
+    a container (`2`), or anything else (`0`, which is not copied for)."""
+    if held - _N and held - _N <= _S | _C | _BY:
+        return "1"
+    if any(isinstance(a, tuple) and a[0] == "box" for a in held):
+        return "2"
+    return "0"
+
+
+def _typed_given(unit, call, scope) -> str:
+    """Which parameters `call` hands a string or a container to, as the end of a
+    name, where the function is another Python unit's, declares none of them and
+    reads one. "" for any other call."""
     fn = unit.callee(call, scope)
     if not isinstance(fn, F.FunctionDef) or fn.name == "__init__" \
             or getattr(fn, "_home_path", None) is None or any(
@@ -2076,18 +2086,20 @@ def _strings_given(unit, call, scope) -> str:
     given = [*zip(shape.fixed, call.args),
              *((p, v) for k, v in call.kwargs for p in shape.fixed
                if p[0] == k)]
-    names = {name for (name, ann), v in given if ann is None
-             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C | _BY}
+    kinds = {name: _given_kind(unit.of(v)) for (name, ann), v in given
+             if ann is None}
+    names = {name for name, kind in kinds.items() if kind != "0"}
     if not any(isinstance(n, F.IdentExpr) and n.name in names
                for n in _everything(fn.body)):
         return ""
-    return "_text_" + "".join(str(int(name in names))
-                              for name, _ann in shape.fixed)
+    return "_given_" + "".join(kinds.get(name, "0")
+                               for name, _ann in shape.fixed)
 
 
 def bring_texts_in(whole) -> None:
-    """A library's `def f(a, b): return a + b` adds two words. A call that hands
-    it strings is made to a copy of it here, where they are known to be some."""
+    """A library's `def f(a, b): return a + b` adds two words, and its
+    `a == b` compares them. A call that hands it strings or containers is made
+    to a copy of it here, where their kinds are known."""
     tried = {}
     while whole.python and whole.foreign():
         if not _bring_in(whole.unit(), tried, early=True):
@@ -2099,7 +2111,7 @@ def _bring_in(unit, tried, early=False) -> bool:
     """A library takes integers, so a call that hands one of its functions a
     float is made to a copy of that function here, where it is read as any other
     of this unit. The same for a class one is constructed with. `early`: a
-    string, and functions alone."""
+    string or a container, and functions alone."""
     wanted = []
     for scope in [unit.module, *unit.scopes.values()]:
         if isinstance(scope.node, F.LambdaExpr):
@@ -2109,7 +2121,7 @@ def _bring_in(unit, tried, early=False) -> bool:
             holder = None
             if early:
                 told = isinstance(n, F.CallExpr) \
-                    and _strings_given(unit, n, scope)
+                    and _typed_given(unit, n, scope)
                 if told:
                     fn = unit.callee(n, scope)
                     if not MV.is_accessor(fn.name) \
