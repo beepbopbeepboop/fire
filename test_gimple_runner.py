@@ -9727,6 +9727,54 @@ def main():
         print(k)
 """, "override\n1\nx\ny\n")
 
+    # Dict-subclass `del d[k]` -- see
+    # bug:CODEGEN_del_on_dict_subclass_is_noop. The struct type matched none
+    # of `_gen_stmt_DelStmt`'s container arms, so the delete fell to the
+    # unsupported-container fallback and was a SILENT NO-OP (`len` stayed 1),
+    # and `del d["missing"]` raised nothing where CPython raises a catchable
+    # KeyError. The store/read arms already routed to the hidden `_data`
+    # backing store; the delete now mirrors them, with the subclass's own
+    # (or inherited) `__delitem__` winning as protocol dispatch -- CPython's
+    # item deletion never consults `__missing__` (that is the read's
+    # protocol), so a miss is a KeyError, not a `"miss"` answer.
+    test_gimple_stdout("gimple_dict_subclass_del_item", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss"
+
+def main():
+    d = D()
+    d["x"] = 1
+    del d["x"]
+    print(len(d))
+""", "0\n")
+
+    test_gimple_stdout("gimple_dict_subclass_del_missing_raises", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss"
+
+def main():
+    d = D()
+    d["x"] = 1
+    try:
+        del d["missing"]
+    except KeyError:
+        print("keyerror")
+    print(len(d))
+""", "keyerror\n1\n")
+
+    test_gimple_stdout("gimple_dict_subclass_del_item_override", """\
+class D(dict):
+    def __delitem__(self, k):
+        print("custom del", k)
+
+def main():
+    d = D()
+    d["x"] = 1
+    del d["x"]
+""", "custom del x\n")
+
     # 21e. A dict-subclass instance subscripted behind an opaque (untyped)
     # parameter word -- CODEGEN_dict_subclass_opaque_word_subscript_crashes.
     # The receiver is a D struct pointer passed as an int64_t word, so the
