@@ -8393,6 +8393,23 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
                 and not gen._struct_defines_method(_bsub_m, method)):
             _bsub_bp = gen._new_val('MojoBytes *', f"{ov}->_data")
             return gen._lower_bytes_method(_bsub_bp, method, node.args, node.kwargs)
+        # ── Builtin-`list` subclass method delegation ──────────────────
+        # An inherited list method (`.append`/`.extend`/`.insert`/`.pop`/
+        # `.remove`/`.sort`/`.reverse`/`.index`/`.count`/`.clear`/`.copy`/
+        # `.popleft`/`.appendleft`) on a `class B(list)` instance routes to
+        # the backing MojoList, unless the subclass defines its own override
+        # (the MRO walk is the dict arm's `_dict_subclass_defines`, which is
+        # kind-agnostic). Without this arm the call fell to the dynamic
+        # dispatch stub, which answers 0 — `b.append(x)` was a silent no-op
+        # (the CODEGEN_list_subclass_has_no_container_backing_store bug).
+        _lsub_m = gen._list_subclass_of(ot)
+        if (_lsub_m
+                and method in ('append', 'extend', 'insert', 'pop', 'remove',
+                               'sort', 'reverse', 'index', 'count', 'clear',
+                               'copy', 'popleft', 'appendleft')
+                and not gen._dict_subclass_defines(_lsub_m, method)):
+            _lsub_dp = gen._new_val('MojoList *', f"{ov}->_data")
+            return gen._lower_list_method(_lsub_dp, method, node.args, node.kwargs)
 
     # ── UNBOUND BUILTIN-TYPE method call: `str.lower(s)`, `list.append(l, x)` ──
     # Python's `TypeName.method` is a plain function whose first parameter is

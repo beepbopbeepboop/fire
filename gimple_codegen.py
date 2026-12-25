@@ -2370,6 +2370,14 @@ class GimpleGen:
         # inherited container ops route to it. See
         # bug:COMPILE_FAIL_collections___init__ (3-arg type() refusal; feature open).
         self._dict_subclass_structs: set = set()
+        # Names of user structs that subclass the builtin `list` (directly
+        # or transitively) — populated by gen_module_impl's
+        # `_gmp_register_list_subclass_backing_store`. Such a struct gets
+        # a synthesized `_data: MojoList *` backing field, and inherited
+        # container ops route to it. Fixed the CODEGEN_list_subclass_has_
+        # no_container_backing_store bug (a `class B(list)` had no
+        # container storage: append/len/repr were no-ops).
+        self._list_subclass_structs: set = set()
         # Names of user structs that subclass the builtin `bytes` (directly
         # or transitively) — populated by gen_module_impl. Such a struct
         # gets a synthesized `_data: MojoBytes *` payload field populated
@@ -5972,6 +5980,9 @@ class GimpleGen:
 
     def _dict_subclass_of(self, ctype: str) -> str:
         return ggc._dict_subclass_of(self, ctype)
+
+    def _list_subclass_of(self, ctype: str) -> str:
+        return ggc._list_subclass_of(self, ctype)
 
     def _bytes_subclass_of(self, ctype: str) -> str:
         return ggc._bytes_subclass_of(self, ctype)

@@ -4440,6 +4440,16 @@ def _emit_reflection_dispatch(self, parts):
                 f"  if (!obj) return strdup(\"None\");\n"
                 f"  if (!obj->_data) return strdup(\"b''\");\n"
                 f"  return mojo_bytes_repr(obj->_data);\n")
+        elif sn in getattr(self, '_list_subclass_structs', ()):
+            # A builtin-list subclass inherits list's repr, not the generic
+            # `<module.Name object at 0x...>` object repr (CPython prints
+            # `[...]` for a `class B(list)` with no __repr__ of its own).
+            # Render the backing `_data` MojoList directly; a user __repr__
+            # is already handled by the _erep_ok branch above.
+            repr_body = (
+                f"  if (!obj) return strdup(\"None\");\n"
+                f"  if (!obj->_data) return strdup(\"[]\");\n"
+                f"  return _mojo_repr_list(obj->_data);\n")
         elif _wmethod and ('_1_T_' not in _as_str(sn)):
             # Plain (non-generic) struct only: generic instantiations such as
             # Span carry a hidden parameter on write_to/write_repr_to that
@@ -10499,19 +10509,29 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
                 else:
                     _ai_parts.append(f"  _p->{_safe_field(_aname)} = {_gname};\n")
         attr_inits = ''.join(_ai_parts)
-        # A builtin-`dict` subclass gets its hidden `_data` backing
-        # MojoDict allocated here so inherited container ops have real
-        # storage to route to (see gen_module_impl's dict-subclass block).
+        # A builtin-`dict`/`list` subclass gets its hidden `_data` backing
+        # container allocated here so inherited container ops have real
+        # storage to route to (see gen_module_impl's dict-subclass block
+        # and `_gmp_register_list_subclass_backing_store`). A struct is
+        # never both (the list pass skips a dict subclass), so the two
+        # `_dd` initializations cannot collide.
         _is_dict_sub = sn in getattr(self, '_dict_subclass_structs', ())
-        _dsub_decls = "  void * _dd;\n" if _is_dict_sub else ""
+        _is_list_sub = sn in getattr(self, '_list_subclass_structs', ())
+        _dsub_decls = "  void * _dd;\n" if (_is_dict_sub or _is_list_sub) else ""
         # DESIGN.html R3 exception, NOT routed through the chokepoint: raw
         # C source text for a struct allocator function (no `gen`, no
         # per-call-site codegen). Safe by construction, not a guess -
-        # `_dd` is the value `mojo_dict_new()` on the line directly above
-        # just returned, so its real kind is trivially proven, not
-        # inferred.
-        _dsub_init = ("  _dd = mojo_dict_new ();\n"
-                      f"  _p->_data = (MojoDict *) _dd;\n") if _is_dict_sub else ""
+        # `_dd` is the value `mojo_dict_new()`/`mojo_list_new()` on the
+        # line directly above just returned, so its real kind is trivially
+        # proven, not inferred.
+        if _is_dict_sub:
+            _dsub_init = ("  _dd = mojo_dict_new ();\n"
+                          f"  _p->_data = (MojoDict *) _dd;\n")
+        elif _is_list_sub:
+            _dsub_init = ("  _dd = mojo_list_new ();\n"
+                          f"  _p->_data = (MojoList *) _dd;\n")
+        else:
+            _dsub_init = ""
         # `_init_S` puts a block of `sizeof(S)` bytes into the state a fresh
         # instance starts in (zeroed, type tag, class attributes); `_alloc_S`
         # is a heap block plus that; a stack-homed instance (an owned local
@@ -22700,6 +22720,76 @@ def _gmp_register_bytes_subclass_payloads(self, _bytes_subclass: set[str], all_s
         self._bytes_subclass_payload_argidx[_bsc_name] = _bsc_idx
 
 
+def _gmp_register_list_subclass_backing_store(self, _struct_bases_map: dict, all_struct_defs: list) -> None:
+    """Synthesize the hidden `_data: MojoList *` backing field for every
+    builtin-`list` subclass.
+
+    The list twin of the dict-subclass block in gen_module_impl (inline
+    there; this one is its own pass because of the gen_module_impl line
+    ratchet in test_gimple_module_passes.py). A user struct whose
+    transitive base list bottoms out at the builtin `list` has no
+    container storage of its own — the compiled struct is just its
+    `__mojo_type_id` header plus whatever scalar fields its methods
+    assign — so `b.append(x)` fell to the dynamic-dispatch stub (a silent
+    no-op that also minted a phantom `int append` field), `len(b)`
+    answered 0, `for x in b` was dropped, and the repr was the generic
+    `<module.B object at 0x...>`. Synthesize a hidden `_data` field of
+    type `MojoList *` (allocated by `_alloc_<struct>` through
+    `_gmp_emit_struct_accessors`); inherited container operations
+    (`.append`/`.extend`/`.insert`/`.pop`/`.remove`/`.sort`/`.reverse`/
+    `.index`/`.count`/`.clear`/`.copy`, `b[i]`, `b[i] = v`, `len(b)`,
+    `x in b`, `for x in b`) route to it unless the subclass overrides the
+    corresponding method/dunder. Fixes the CODEGEN_list_subclass_has_
+    no_container_backing_store bug (doc deleted with the fix).
+
+    One pass of gen_module_impl, which calls this once."""
+    _BUILTIN_LIST_BASES = ('list',)
+    _list_subclass: set = set()
+    _lsc_changed = True
+    while _lsc_changed:
+        _lsc_changed = False
+        for _lsc_k in _struct_bases_map:
+            _lsc_name = _as_str(_lsc_k)
+            if _lsc_name in _list_subclass:
+                continue
+            _lsc_hit = False
+            for _lsc_bk in _struct_bases_map.get(_lsc_name) or ():
+                _lsc_b = _as_str(_lsc_bk)
+                if _lsc_b in _BUILTIN_LIST_BASES or _lsc_b in _list_subclass:
+                    _lsc_hit = True
+                    break
+            if _lsc_hit:
+                _list_subclass.add(_lsc_name)
+                _lsc_changed = True
+    self._list_subclass_structs = _list_subclass
+    for _s in all_struct_defs:
+        if not isinstance(_s, StructDef):
+            continue
+        _lsc_name = _as_str(_s.name)
+        if _lsc_name not in _list_subclass:
+            continue
+        if _lsc_name in getattr(self, '_dict_subclass_structs', ()):
+            # A multiple-inheritance `class X(dict, list)` has ONE hidden
+            # `_data` slot in this backend's model; the dict block in
+            # gen_module_impl already claimed it. (CPython gives such a
+            # class both dict and list storage — that shape is out of
+            # scope here.)
+            continue
+        _lsc_fm = self.struct_field_types.get(_lsc_name)
+        if _lsc_fm is None:
+            _lsc_fm = {}
+            self.struct_field_types[_lsc_name] = _lsc_fm
+        _lsc_fm['_data'] = 'MojoList *'
+        _lsc_has = False
+        for _f in _s.fields:
+            if _as_str(getattr(_f, 'name', '')) == '_data':
+                _lsc_has = True
+                break
+        if not _lsc_has:
+            _s.fields.insert(0, VarDecl(name='_data', type_ann=None, value=None))
+            _walk_ast_invalidate(_s)
+
+
 def _gmp_collect_ctor_init_params(self, _ctor_init_methods: dict, _ctor_init_params: dict, all_struct_defs: list) -> None:
     """Collect each struct's `__init__` node and its parameter names.
 
@@ -24102,6 +24192,24 @@ def _scan_body_for_local_field_access(self, _struct_by_name: dict, body, own_str
                        'pop', 'setdefault', 'clear')
                     and target_struct in getattr(
                         self, '_dict_subclass_structs', ())
+                    and not any(m.name == fn for m in
+                                (target_def.methods if target_def else ()))):
+                continue
+            # The list twin of the rule above: a builtin-`list` subclass
+            # instance's `.append`/`.extend`/`.insert`/... are inherited
+            # container methods delegated to the hidden `_data` backing
+            # store (see gimple_gen_methods.py's list-subclass delegation)
+            # — NOT phantom scalar fields. Minting an `int` field named
+            # `append` here would make `b.append(x)` lower as a
+            # function-pointer field call and grow the struct's repr with
+            # a dead field (the measured `class B(list)` repro: `int
+            # append` + a `__mojo_present` bit for a class that declares
+            # nothing).
+            if (fn in ('append', 'extend', 'insert', 'pop', 'remove',
+                       'sort', 'reverse', 'index', 'count', 'clear',
+                       'copy', 'popleft', 'appendleft')
+                    and target_struct in getattr(
+                        self, '_list_subclass_structs', ())
                     and not any(m.name == fn for m in
                                 (target_def.methods if target_def else ()))):
                 continue
@@ -27659,6 +27767,16 @@ def gen_module_impl(self, stmts: list):
         if not _dsc_has:
             _s.fields.insert(0, VarDecl(name='_data', type_ann=None, value=None))
             _walk_ast_invalidate(_s)
+
+    # --- builtin `list` subclassing: `class B(list)` ---
+    # The list twin of the dict block above, as its own pass (the
+    # gen_module_impl line ratchet): synthesize the hidden
+    # `_data: MojoList *` backing field for every transitive
+    # builtin-`list` subclass. Must run after the dict block (a
+    # `class X(dict, list)` keeps the dict's `_data`) and before the
+    # phantom-field scan below. See
+    # _gmp_register_list_subclass_backing_store's docstring.
+    _gmp_register_list_subclass_backing_store(self, _struct_bases_map, all_struct_defs)
 
     # --- builtin `bytes` subclassing: `class _Extra(bytes)` (zipfile) ---
     # A user struct whose transitive base list bottoms out at the builtin

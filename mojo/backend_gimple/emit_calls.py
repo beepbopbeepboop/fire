@@ -9749,6 +9749,14 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if _bsub_len and not gen._struct_defines_method(_bsub_len, '__len__'):
         bp = gen._new_val('MojoBytes *', f"{av}->_data")
         return 'int64_t', gen._call_expr('int64_t', 'mojo_bytes_len', [('MojoBytes *', bp)])
+    _lsub_len = gen._list_subclass_of(at)
+    if _lsub_len and not gen._struct_defines_method(_lsub_len, '__len__'):
+        # `len(b)` on a builtin-`list` subclass with no `__len__` override:
+        # the length of the backing MojoList (same shape as the dict/bytes
+        # branches above — without it the call fell to the final
+        # "unsupported type" fallback and silently answered 0).
+        lp = gen._new_val('MojoList *', f"{av}->_data")
+        return 'int64_t', gen._rt_call('int64_t', 'mojo_list_len', [lp])
     if gimple_ctypes.TypeLattice.ends_in_star(at) and at[:-2] in gen.struct_field_types:
         _sn = at[:-2]
         if '_len' in gen.struct_field_types[_sn]:
@@ -22320,6 +22328,12 @@ def _struct_data_field(gen, ctype: str):
         # payload, NOT a Span/List raw element buffer — inherited ops route
         # through the bytes-subclass path, not `_mojo_at_` arithmetic.
         return None, None
+    if sn in getattr(gen, '_list_subclass_structs', ()):
+        # A builtin-`list` subclass's `_data` is a synthesized MojoList *
+        # backing store, NOT a Span/List raw element buffer — subscript ops
+        # on it route through the list-subclass path, not `_mojo_at_`
+        # pointer arithmetic.
+        return None, None
     sft = gen.struct_field_types.get(sn, {})
     for fname in ('_data', 'data'):
         ft = sft.get(fname, '')
@@ -22352,6 +22366,19 @@ def _dict_subclass_of(gen, ctype: str) -> str:
     return ''
 
 
+def _list_subclass_of(gen, ctype: str) -> str:
+    """If `ctype` is a pointer to a user struct that subclasses builtin
+    `list` (see gen_module_impl's `_gmp_register_list_subclass_backing_store`),
+    return the struct name, else ''."""
+    if not gimple_ctypes.TypeLattice.ends_in_star(ctype):
+        return ''
+    sn = gimple_exprtypes._struct_name_of(ctype)
+    lsc = getattr(gen, '_list_subclass_structs', None)
+    if lsc is not None and sn in lsc:
+        return sn
+    return ''
+
+
 def _struct_defines_method(gen, sn: str, mname: str) -> bool:
     if not sn:
         return False
@@ -22361,9 +22388,13 @@ def _struct_defines_method(gen, sn: str, mname: str) -> bool:
 
 def _dict_subclass_defines(gen, sn: str, method: str) -> bool:
     """True if `sn` OR a local base up its inheritance chain defines its
-    own `method` — an override that must win over builtin-`dict`
+    own `method` — an override that must win over builtin-`dict`/`list`
     delegation through the hidden `_data` backing store. The builtin
-    terminal base (`dict`) contributes no method bodies of its own."""
+    terminal bases (`dict`/`list`) contribute no method bodies of their
+    own. The name says dict because the dict delegation came first; the
+    walk is over `_struct_bases` and is container-kind-agnostic, so the
+    list-subclass delegation arm reuses it rather than keeping a second
+    copy of the same MRO walk."""
     if not sn:
         return False
     seen = set()
@@ -23627,6 +23658,17 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     if _dsub_r:
         return _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, node.index)
 
+    # `b[i]` on a builtin-`list` subclass with no `__getitem__` override:
+    # the element read runs against the backing MojoList — rewrite the
+    # receiver to it and let the plain-list arm below take it. The element
+    # kind is a runtime fact there (the `_data` temp is unrecorded, so
+    # `_ls_list` reads the slot boxed, exactly as an untyped list parameter
+    # does), which is what the runtime's per-slot kinds row answers.
+    _lsub_r = gen._list_subclass_of(ot)
+    if _lsub_r and not gen._struct_defines_method(_lsub_r, '__getitem__'):
+        ot = 'MojoList *'
+        ov = gen._new_val('MojoList *', f"{ov}->_data")
+
     # `x[i]` on a builtin-`bytes` subclass with no `__getitem__` override:
     # a single-byte read (int) against the backing MojoBytes. See
     # COMPILE_FAIL_zipfile___init__.
@@ -23929,6 +23971,15 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
             gen._bytes_subclass_of(ot), '__getitem__'):
         ov = gen._new_val('MojoBytes *', f"{ov}->_data")
         ot = 'MojoBytes *'
+
+    # `b[a:b]` on a builtin-`list` subclass instance -> a plain list slice
+    # of its backing payload (CPython returns `list`, not the subclass).
+    # Same shape as the bytes redirect above; falls through to the
+    # `is_list(ot)` arm.
+    _lsub_sl = gen._list_subclass_of(ot)
+    if _lsub_sl and not gen._struct_defines_method(_lsub_sl, '__getitem__'):
+        ov = gen._new_val('MojoList *', f"{ov}->_data")
+        ot = 'MojoList *'
 
     if gimple_ctypes.TypeLattice.is_str(ot):
         t = gen._rt_call('MojoStr *', 'mojo_str_slice', [f"{ov}", f"{start_v}", f"{stop_v}"])

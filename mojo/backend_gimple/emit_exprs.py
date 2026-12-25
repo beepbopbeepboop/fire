@@ -13109,6 +13109,16 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
         rv = gen._new_val('MojoBytes *', f"{rv}->_data")
         rt = 'MojoBytes *'
 
+    # `x in <list-subclass instance>`: membership against the backing
+    # MojoList — rewrite the receiver to it and fall through to the
+    # plain-list arm below (same shape as the bytes redirect above). The
+    # element kind is a runtime fact there, so the needle-type arms pick
+    # the per-slot compare exactly as they do for an untyped list.
+    _lsub_in = gen._list_subclass_of(rt)
+    if _lsub_in and not gen._struct_defines_method(_lsub_in, '__contains__'):
+        rv = gen._new_val('MojoList *', f"{rv}->_data")
+        rt = 'MojoList *'
+
     _dsub_in = gen._dict_subclass_of(rt)
     if _dsub_in and not gen._struct_defines_method(_dsub_in, '__contains__'):
         _dsub_dp = gen._new_val('MojoDict *', f"{rv}->_data")

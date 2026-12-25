@@ -20569,6 +20569,71 @@ main()
 """)
 
 
+def test_list_subclass_container_backing_store():
+    """A builtin-`list` subclass gets the same hidden `_data: MojoList *`
+    backing store a `dict`/`bytes` subclass gets: `append`/`len`/repr operate
+    on list storage instead of falling to the dynamic-dispatch stub (a silent
+    no-op), the zero answer, and the generic `<module.B object at 0x...>`
+    object repr. The doc's quick test (CODEGEN_list_subclass_has_no_container_
+    backing_store): CPython prints `2` then `[1, 2]`."""
+    test_gimple_matches_cpython("gimple_list_subclass_container_backing_store", """\
+class B(list):
+    pass
+
+def main():
+    b = B()
+    b.append(1)
+    b.append(2)
+    print(len(b))
+    print(b)
+
+main()
+""")
+
+
+def test_list_subclass_inherited_ops_route_to_backing_store():
+    """The rest of the list-subclass wiring: extend/insert/index reads/
+    subscript store/iteration/`in`/index()/count() all route through the
+    hidden `_data` backing store, and a subclass's own method override still
+    beats the delegation. Compared against CPython on the same source, so
+    the expected values cannot rot."""
+    test_gimple_matches_cpython("gimple_list_subclass_inherited_ops", """\
+class B(list):
+    pass
+
+class O(list):
+    def append(self, x):
+        return "OVR"
+
+def main():
+    b = B()
+    b.append(1)
+    b.extend([2, 3])
+    b.insert(0, 0)
+    print(len(b))
+    print(b)
+    print(b[1])
+    print(b[-1])
+    b[1] = 100
+    print(b[1])
+    total = 0
+    for x in b:
+        total += x
+    print(total)
+    if 100 in b:
+        print("has 100")
+    if 7 not in b:
+        print("no 7")
+    print(b.index(3))
+    print(b.count(2))
+    o = O()
+    o.append(5)
+    print(o)
+
+main()
+""")
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the
@@ -22630,6 +22695,14 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_genexp_over_range_next_shapes_match_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_container_backing_store()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_inherited_ops_route_to_backing_store()
     except Exception as e:
         print(f"ERR: {e}")
     main()
