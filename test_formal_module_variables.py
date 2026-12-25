@@ -38,6 +38,7 @@ sys.path.insert(0, HERE)
 
 import fire_compiler as F                                # noqa: E402
 from formal import module_variables as MV                # noqa: E402
+from formal import truth_only as TRUTH                   # noqa: E402
 
 #: The library shape the end-to-end case builds: a module dict, and a function
 #: that could be copied and replaces the dict with its own literal.
@@ -90,6 +91,45 @@ class TestDisplaysSurviveTheSetter(unittest.TestCase):
         # made the whole=True scan give up); one would mean the user's own
         # rebinding was filtered out too.
         self.assertEqual(sorted(len(d.pairs) for d in displays), [1, 2])
+
+
+class TestATruthOnlyModuleVariable(unittest.TestCase):
+    """A parameter stored in a module variable whose every use is a truth
+    test is all that is asked of it, so the caller may hand over the truth."""
+
+    LIB = '''LAST = None
+
+
+def keep(x):
+    global LAST
+    LAST = x
+
+
+def kept():
+    return 1 if LAST else 0
+'''
+
+    def _asked(self, text):
+        made = MV.extended("lib.py", text.encode()).decode()
+        stmts = F.Parser(F.py_tokenize(made)).with_filename(
+            "lib.py").parse_module()
+        keep = next(f for f in stmts
+                    if isinstance(f, F.FunctionDef) and f.name == "keep")
+        return TRUTH.is_all_that_is_asked(keep, "x", stmts)
+
+    def test_stored_in_truth_tested_variable_is_asked(self):
+        self.assertTrue(self._asked(self.LIB))
+
+    def test_returned_variable_is_a_value_use(self):
+        text = self.LIB + "\ndef get():\n    return LAST\n"
+        self.assertFalse(self._asked(text))
+
+    def test_variable_storing_a_struct_is_not_told(self):
+        text = ("class T:\n    def __init__(self, n):\n        self.n = n\n"
+                "    def __bool__(self):\n        return self.n > 3\n\n"
+                + self.LIB + "\ndef put():\n    global LAST\n"
+                "    LAST = T(1)\n")
+        self.assertFalse(self._asked(text))
 
 
 def main():

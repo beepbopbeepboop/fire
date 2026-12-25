@@ -24,66 +24,147 @@ def is_all_that_is_asked(fn, name, stmts, seen=None) -> bool:
     if (fn.name, name) in seen:
         return True
     seen.add((fn.name, name))
-    functions = {s.name: s for s in stmts if isinstance(s, F.FunctionDef)}
-    here = {n for n in M.function_param_shape(fn).names if n}
+    return _Asked(name, stmts, seen, fn=fn).value(fn.body)
 
-    def test(node) -> bool:
+
+def _param_names(fn) -> set:
+    shape = M.function_param_shape(fn)
+    return {n for n in shape.names if n} | {
+        n for n in (shape.vararg, shape.kwarg) if n}
+
+
+def _plain_word(node) -> bool:
+    """Whether `node` is written out of literals and words alone, so no
+    struct can be what it holds or is made by it."""
+    if node is None or isinstance(node, (
+            F.IntLiteral, F.FloatLiteral, F.BoolLiteral, F.NoneLiteral)) \
+            or M.is_none_expression(node) \
+            or isinstance(node, F.IdentExpr) and node.name in ("True", "False"):
+        return True
+    if isinstance(node, F.UnaryOp) and node.op in ("+", "-", "not", "~"):
+        return _plain_word(node.operand)
+    if isinstance(node, F.BinaryOp) and node.op in (
+            "+", "-", "*", "//", "%", "**", "&", "|", "^", "<<", ">>",
+            "and", "or", "==", "!=", "<", "<=", ">", ">=", "is", "is not"):
+        return _plain_word(node.left) and _plain_word(node.right)
+    return False
+
+
+class _Asked:
+    """Whether every use of one name is a truth test.
+
+    `name` is a parameter of `fn`, or with `var` a module variable: every use
+    of a module variable in the module is then a truth test too, and the only
+    values stored in it are words, or parameters asked the same of."""
+
+    def __init__(self, name, stmts, seen, fn=None, var=False):
+        self.name, self.stmts, self.seen = name, stmts, seen
+        self.var, self.current_fn = var, None
+        self.functions = {s.name: s for s in stmts
+                          if isinstance(s, F.FunctionDef)}
+        self.here = _param_names(fn) if fn is not None else set()
+        if not var:
+            from formal import module_variables as MV  # lazy — cycle
+            self.module_vars = MV.module_variable_names(stmts)
+
+    def named(self, node) -> bool:
+        return isinstance(node, F.IdentExpr) and node.name == self.name
+
+    def variable_ok(self, var) -> bool:
+        return _variable_truth_only(var, self.stmts, self.seen)
+
+    def test(self, node) -> bool:
         if isinstance(node, F.IdentExpr):
             return True
         if isinstance(node, F.UnaryOp) and node.op == "not":
-            return test(node.operand)
+            return self.test(node.operand)
         if isinstance(node, F.BinaryOp) and node.op in ("and", "or"):
-            return test(node.left) and test(node.right)
-        return value(node)
+            return self.test(node.left) and self.test(node.right)
+        return self.value(node)
 
-    def handed(call) -> bool:
+    def handed(self, call) -> bool:
         """`helper(x)`, which asks no more of it."""
-        to = functions.get(call.func.name)
-        if to is None or call.func.name in here or to.decorators:
+        to = self.functions.get(call.func.name)
+        if to is None or call.func.name in self.here or to.decorators:
             return False
         fixed = M.function_param_shape(to).fixed
         for i, arg in enumerate(call.args):
-            if named(arg):
+            if self.named(arg):
                 if i >= len(fixed) or fixed[i][1] is not None \
-                        or not is_all_that_is_asked(to, fixed[i][0], stmts,
-                                                    seen):
+                        or not is_all_that_is_asked(to, fixed[i][0], self.stmts,
+                                                    self.seen):
                     return False
-            elif not value(arg):
+            elif not self.value(arg):
                 return False
-        return all(value(v) for _k, v in call.kwargs)
+        return all(self.value(v) for _k, v in call.kwargs)
 
-    def named(node) -> bool:
-        return isinstance(node, F.IdentExpr) and node.name == name
+    def _param_handoff(self, name) -> bool:
+        fn = self.current_fn
+        return fn is not None and name in _param_names(fn) \
+            and is_all_that_is_asked(fn, name, self.stmts, self.seen)
 
-    def value(node) -> bool:
+    def write_ok(self, rhs) -> bool:
+        """Whether storing `rhs` in a truth-only module variable is a word or
+        hands over a parameter that is itself only asked for its truth."""
+        if _plain_word(rhs):
+            return True
+        if isinstance(rhs, F.IdentExpr):
+            return self._param_handoff(rhs.name)
+        names = {n.name for n in M.iter_nodes([rhs])
+                 if isinstance(n, F.IdentExpr)}
+        builtins = {"bool", "True", "False", "None"}
+        params = _param_names(self.current_fn) if self.current_fn else set()
+        if not names or not (names - builtins) <= params:
+            return False
+        return all(n in builtins or self._param_handoff(n) for n in names)
+
+    def value(self, node) -> bool:
         if isinstance(node, (list, tuple)):
-            return all(map(value, node))
+            return all(map(self.value, node))
         if isinstance(node, dict):
-            return all(map(value, node.values()))
+            return all(map(self.value, node.values()))
         if isinstance(node, str) or not hasattr(node, "__dataclass_fields__"):
             return True
-        if named(node):
+        if self.named(node):
             return False
         if isinstance(node, F.StringLiteral):
             return not node.is_interpolated or not re.search(
-                rf"\b{re.escape(name)}\b", node.value)
+                rf"\b{re.escape(self.name)}\b", node.value)
         if isinstance(node, (F.FunctionDef, F.LambdaExpr, F.StructDef)):
-            return not any(map(named, M.iter_nodes([node])))
+            return not any(map(self.named, M.iter_nodes([node])))
         if isinstance(node, (F.GlobalStmt, F.NonlocalStmt)):
-            return name not in node.names
+            return True if self.var else self.name not in node.names
         if isinstance(node, (F.WalrusExpr, F.VarDecl, F.ExceptHandler)) \
-                and node.name == name:
+                and node.name == self.name:
             return False
         for target in ("target", "alias"):
             bound = getattr(node, target, None)
-            if isinstance(bound, str) and name in re.findall(r"\w+", bound):
+            if isinstance(bound, str) and self.name in re.findall(r"\w+", bound):
                 return False
+        if isinstance(node, F.AssignStmt):
+            if self.var and isinstance(node.target, F.IdentExpr) \
+                    and node.target.name == self.name:
+                rhs = node.value
+                if isinstance(rhs, F.IdentExpr) \
+                        and self._param_handoff(rhs.name):
+                    return True
+                return self.write_ok(rhs) and self.value(rhs)
+            if not self.var and isinstance(node.target, F.IdentExpr) \
+                    and node.target.name != self.name \
+                    and node.target.name in self.module_vars \
+                    and any(map(self.named, M.iter_nodes([node.value]))):
+                if not self.variable_ok(node.target.name):
+                    return False
+                if isinstance(node.value, F.IdentExpr) \
+                        and self.named(node.value):
+                    return True
+                return self.value(node.value)
         tests = ()
         if isinstance(node, (F.IfStmt, F.WhileStmt, F.TernaryExpr)):
             tests = [node.condition]
             if isinstance(node, F.IfStmt):
                 tests += [c for c, _body in node.elifs]
-                if not all(value(body) for _c, body in node.elifs):
+                if not all(self.value(body) for _c, body in node.elifs):
                     return False
         elif isinstance(node, F.AssertStmt):
             tests = [node.value]
@@ -93,20 +174,66 @@ def is_all_that_is_asked(fn, name, stmts, seen=None) -> bool:
             tests = [node.operand]
         elif isinstance(node, F.CallExpr) and isinstance(
                 node.func, F.IdentExpr):
-            if node.func.name == "bool" and "bool" not in functions \
+            if node.func.name == "bool" and "bool" not in self.functions \
                     and len(node.args) == 1 and not node.kwargs:
                 tests = node.args
-            elif any(map(named, node.args)):
-                return handed(node)
+            elif any(map(self.named, node.args)):
+                return self.handed(node)
         done = {id(t) for t in tests}
-        return all(map(test, tests)) and all(
-            value([v for v in held if id(v) not in done]
-                  if isinstance(held, list) else held)
+        return all(map(self.test, tests)) and all(
+            self.value([v for v in held if id(v) not in done]
+                       if isinstance(held, list) else held)
             for field in M._node_subtree_fields(node)
             if field != "elifs" or not isinstance(node, F.IfStmt)
             for held in [getattr(node, field)] if id(held) not in done)
 
-    return value(fn.body)
+
+def _shadows(fn, var) -> bool:
+    """Whether `fn` binds `var` itself, so its uses are not the module's."""
+    from formal import module_variables as MV        # lazy — cycle
+    from formal import operators as OPS              # lazy — cycle
+    if var in _param_names(fn):
+        return True
+    if var in MV.globals_of([fn]):
+        return False
+    return any(var in MV._bound_by(node) or (
+        isinstance(node, (F.FunctionDef, F.StructDef))
+        and node.name == var) for node in OPS._own_nodes(fn.body))
+
+
+def _variable_in_function(fn, check) -> bool:
+    from formal import module_variables as MV        # lazy — cycle
+    if MV.is_added(getattr(fn, "name", "")) or _shadows(fn, check.name):
+        return True
+    check.current_fn = fn
+    try:
+        return check.value(fn.body)
+    finally:
+        check.current_fn = None
+
+
+def _variable_truth_only(var, stmts, seen) -> bool:
+    """Whether every use of the module variable `var` in `stmts` is a truth
+    test, and every value stored in it is a word or a parameter asked this."""
+    key = ("variable", var)
+    if key in seen:
+        return True
+    seen.add(key)
+    check = _Asked(var, stmts, seen, var=True)
+    for s in stmts:
+        if isinstance(s, F.FunctionDef):
+            if not _variable_in_function(s, check):
+                return False
+        elif isinstance(s, F.StructDef):
+            for method in M.struct_methods(s):
+                if not _variable_in_function(method, check):
+                    return False
+            for field in M._node_subtree_fields(s):
+                if field != "methods" and not check.value(getattr(s, field)):
+                    return False
+        elif not check.value(s):
+            return False
+    return True
 
 
 def field_asked(fn, name, held, by_name):

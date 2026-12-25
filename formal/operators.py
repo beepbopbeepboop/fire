@@ -124,6 +124,7 @@ class Unit:
         self.library = False            # and others may call it
         self._trials: dict = {}
         self.homes = lambda fn: {}      # the functions beside an imported one
+        self.statements_of = lambda fn: None  # and their module's statements
         self._overloads: dict = {}
         self.enter_function = None      # takes one more function of the unit
         self.source = (), None          # its statements, and their file
@@ -279,8 +280,23 @@ class Unit:
             if isinstance(held, Obj) and held.soft \
                     and self.functions.get(fn.name) is not fn:
                 continue
-            if isinstance(held, Obj) and self.answers(fn, name, held, through):
+            if isinstance(held, Obj) and (
+                    self.answers(fn, name, held, through)
+                    or through and self.asks_truth_through_variable(
+                        fn, name, held)):
                 yield fn, index, name, arg, held
+
+    def asks_truth_through_variable(self, fn, name, held) -> bool:
+        """Whether `fn`'s only use of its undeclared parameter `name` is a
+        module variable every use of asks only for its truth."""
+        if not self.python:
+            return False
+        stmts = self.statements_of(fn)
+        if stmts is None:
+            return False
+        from formal import truth_only as TRUTH            # lazy — cycle
+        return TRUTH.is_all_that_is_asked(fn, name, stmts) and TRUTH.stays(
+            held.structs, self.structs, self.source[0], stmts)
 
     def like_none(self, fn, ann, held):
         """What an imported function is given for a parameter that declares a

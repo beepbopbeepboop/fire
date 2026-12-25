@@ -63,6 +63,7 @@ def settle(stmts, structs, source_path, foreign=None, modules=None,
             return
         unit, scopes = found
         unit.homes = carried.beside
+        unit.statements_of = carried.statements_of
         imports = len(carried.added)
         look = _Look(unit, scopes, stmts, counter, known, carried)
         if not look.run():
@@ -1135,6 +1136,14 @@ class Carried:
         for s in out.values():
             self._homes.setdefault(id(s), (path, stmts))
         return out
+
+    def statements_of(self, fn):
+        """The statements of the module that defines `fn`, or None when this
+        file's own statements are what define it."""
+        if id(fn) not in self._homes:
+            self.beside(fn)
+        found = self._homes.get(id(fn))
+        return found[1] if found is not None else None
 
     def note(self, fn, path):
         """Remember the module that defines `fn`, which `path` reaches."""
