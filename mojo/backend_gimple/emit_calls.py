@@ -21689,11 +21689,46 @@ def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> N
         gen._safe_coerce_emit(at, ftype, av, f"{obj}->{gimple_ctypes._safe_field(name)}")
 
 
-def _call_own_method(gen, struct_name: str, obj: str, method: str) -> None:
-    """`obj.method()` for the object `obj` a constructor is building."""
+def _call_own_method(gen, struct_name: str, obj: str, method: str,
+                     arg_pairs=None) -> None:
+    """`obj.method(...)` for the object `obj` a constructor is building.
+
+    `arg_pairs` are already-lowered `(ctype, temp)` values (each a temp name
+    registered in `gen.var_types`), re-read as bare identifiers so the normal
+    method-call lowering does the coercion and binding."""
     func = gimple_ctypes.MemberExpr(obj=gimple_ctypes.IdentExpr(name=obj), member=method)
+    args = []
+    if arg_pairs:
+        for _ap in arg_pairs:
+            args.append(gimple_ctypes.IdentExpr(name=_as_str(_ap[1])))
     gen._lower_struct_method_call(obj, struct_name + ' *', method,
-                                  gimple_ctypes.CallExpr(func=func, args=[], kwargs=[]))
+                                  gimple_ctypes.CallExpr(func=func, args=args, kwargs=[]))
+
+
+def _hold_ctor_arg(gen, at, av) -> tuple:
+    """Keep a lowered constructor argument in a fresh temp variable so a later
+    `__post_init__` call can name it as a bare identifier."""
+    _ct = _as_str(at)
+    _t = gen._new_temp(_ct)
+    gen._copy(_t, _as_str(av))
+    return _ct, _t
+
+
+def _record_ctor_arg(pairs: list, name: str, pair) -> None:
+    """Record `name -> pair` in `pairs`, later values replacing earlier ones
+    (a keyword overrides the same positional argument, as in Python)."""
+    for _i in range(len(pairs)):
+        if pairs[_i][0] == name:
+            pairs[_i] = [name, _as_str(pair[0]), _as_str(pair[1])]
+            return
+    pairs.append([name, _as_str(pair[0]), _as_str(pair[1])])
+
+
+def _find_ctor_arg(pairs: list, name: str):
+    for _p in pairs:
+        if _p[0] == name:
+            return _p
+    return None
 
 
 def class_attr_seeds_default(gen, struct_name: str, name: str, kind: str, value, ftype: str) -> bool:
@@ -22000,7 +22035,14 @@ def _lower_struct_constructor(gen, struct_name: str,
         if gimple_ctypes.TypeLattice.is_list(gen._get_actual_type(_sat, _sav)):
             _span_list = _sav
     _given: list = []       # the fields this call states
-    if (not _did_init_call) and (_span_list is None) and (_n_kw > 0 or _n_args > 0):
+    _dc_sdef = _gfs.dataclass_def(gen, struct_name)
+    _initvars = []          # [(name, field_node)] InitVar pseudo-fields
+    if _dc_sdef is not None:
+        _initvars = ast_rewriter.dataclass_initvars(_dc_sdef)
+    _has_initvars = len(_initvars) > 0
+    _initvar_given: list = []   # [[name, ctype, temp], ...]
+    if (not _did_init_call) and (_span_list is None) and (
+            _n_kw > 0 or _n_args > 0 or _has_initvars):
         # Positional args + keyword args — assign fields by position then by
         # name. Iterate `gen.struct_field_types[struct_name]` (a real dict)
         # directly rather than `list(... .items())` / `dict(...)` — on the
@@ -22045,34 +22087,89 @@ def _lower_struct_constructor(gen, struct_name: str,
                     if _fn not in _excl_set:
                         _fnames2.append(_fn)
                 _fnames = _fnames2
-        # Assign positional args first (by field declaration order)
+        # The constructor parameter order: ordinary stored fields and `InitVar`
+        # pseudo-fields in class declaration order (base first, merged).  When
+        # there are no InitVars keep the historical field-table order exactly.
+        _ctor_params: list = []
+        if _has_initvars:
+            _seen_ctor: set = set()
+            for _pf in (_dc_sdef.fields or []):
+                _pn = ast_rewriter._field_decl_name(_pf)
+                if not _pn or _pn in _seen_ctor:
+                    continue
+                if ast_rewriter.is_initvar_field(_pf):
+                    _ctor_params.append([_pn, 'initvar', _pf])
+                    _seen_ctor.add(_pn)
+                elif _pn in _fnames:
+                    _ctor_params.append([_pn, 'field', None])
+                    _seen_ctor.add(_pn)
+            for _fn in _fnames:
+                if _fn not in _seen_ctor:
+                    _ctor_params.append([_fn, 'field', None])
+                    _seen_ctor.add(_fn)
+        else:
+            for _fn in _fnames:
+                _ctor_params.append([_fn, 'field', None])
+        # Assign positional args first (by parameter declaration order)
         for i, arg in enumerate(args):
-            if i < len(_fnames):
-                _fnm = _fnames[i]
-                _given.append(_fnm)
-                _ft = _sft[_fnm]
-                at, av = gen.lower_expr(arg)
-                at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
-                gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
-                # BUG CODEGEN_fw_provenance_struct_fields: the constructor
-                # field-store hook — the exact field this argument lands in,
-                # so a bignum argument (`S(2 ** 100)`) demotes its field here
-                # even though the census's static mapping is best-effort.
-                gex._fw_note_field_store(gen, struct_name, _fnm, arg, av)
+            if i < len(_ctor_params):
+                _cp = _ctor_params[i]
+                if _cp[1] == 'initvar':
+                    at, av = gen.lower_expr(arg)
+                    _record_ctor_arg(_initvar_given, _cp[0],
+                                     _hold_ctor_arg(gen, at, av))
+                else:
+                    _fnm = _cp[0]
+                    _given.append(_fnm)
+                    _ft = _sft[_fnm]
+                    at, av = gen.lower_expr(arg)
+                    at, av = ginf.number_field_store(gen, struct_name, _fnm, at, av, arg)
+                    gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
+                    # BUG CODEGEN_fw_provenance_struct_fields: the constructor
+                    # field-store hook — the exact field this argument lands in,
+                    # so a bignum argument (`S(2 ** 100)`) demotes its field here
+                    # even though the census's static mapping is best-effort.
+                    gex._fw_note_field_store(gen, struct_name, _fnm, arg, av)
         # Then assign kwargs by name (may override positional, as in Python)
         for kname, kexpr in (kwargs or []):
             _kn = _as_str(kname)
             if _kn in _sft:
+                # An InitVar is never a stored field (`_sft` excludes it above),
+                # so this arm only sees ordinary fields.
                 _given.append(_kn)
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
                 at, av = ginf.number_field_store(gen, struct_name, _kn, at, av, kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
                 gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
+            else:
+                _iv_cp = None
+                for _cp2 in _ctor_params:
+                    if _cp2[1] == 'initvar' and _cp2[0] == _kn:
+                        _iv_cp = _cp2
+                        break
+                if _iv_cp is not None:
+                    at, av = gen.lower_expr(kexpr)
+                    _record_ctor_arg(_initvar_given, _kn, _hold_ctor_arg(gen, at, av))
     if not _did_init_call:
         _store_dataclass_defaults(gen, struct_name, t, _given)
-        if _gfs.dataclass_def(gen, struct_name) is not None and _gfs.has_post_init(gen, struct_name):
-            _call_own_method(gen, struct_name, t, '__post_init__')
+        if _dc_sdef is not None and _gfs.has_post_init(gen, struct_name):
+            _post_args: list = []
+            if _has_initvars:
+                for _iv in _initvars:
+                    _ivn = _iv[0]
+                    _ivf = _iv[1]
+                    _found = _find_ctor_arg(_initvar_given, _ivn)
+                    if _found is not None:
+                        _post_args.append((_found[1], _found[2]))
+                    else:
+                        _dflt = getattr(_ivf, 'value', None)
+                        if _dflt is not None:
+                            _dt, _dv = gen.lower_expr(_dflt)
+                        else:
+                            _dt, _dv = _default_expr_to_pair(gen, None)
+                        _post_args.append(_hold_ctor_arg(gen, _dt, _dv))
+            _call_own_method(gen, struct_name, t, '__post_init__', _post_args)
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types
