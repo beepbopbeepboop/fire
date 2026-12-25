@@ -32,5 +32,5 @@ deleted in the same commit, as for any bug.
 | `gate-import-class-name-collision.md` | see doc | workers |
 | `FORMAL_a_structs_method_is_not_asked.md` | see doc | workers |
 | `FORMAL_a_word_does_not_say_what_it_is.md` | see doc | workers |
-| `FORMAL_x86_endtoend_stale_peak_records_other_stems.md` | see doc | workers |
+(FORMAL_x86_endtoend_stale_peak_records_other_stems row removed: closed - bigbody_proof re-measured with 911c5a60d; the wide_recv and list_literal_index staleness is carried by their part2/part3 docs)
 | `TSTRING_what_differs_from_the_languages.md` | see doc | workers |
