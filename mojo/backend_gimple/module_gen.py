@@ -25055,6 +25055,14 @@ def _gmp_seed_constant_bindings_from_stmts(self, stmts: list) -> None:
                 continue
             _tlv = self._eval_const(_tls.value)
             if _tlv is not None:
+                # A mutable container is never a comptime constant binding:
+                # its elements change through subscript stores and mutating
+                # method calls that the seeding does not track, so folding it
+                # answers every read with the stale initial value (the
+                # `N = [0]` / `N[0] += 1` miscompile). Leave the reads on the
+                # dynamic path instead.
+                if isinstance(_tlv, (list, dict, set)):
+                    continue
                 self._comptime_vals[_tl_name] = _tlv
 
 
