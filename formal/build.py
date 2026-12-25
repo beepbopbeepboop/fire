@@ -3742,12 +3742,35 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     # the body is lowered here like any other function and the library carries a
     # `__init_offsets` section (Mach-O) or `.init_array` (ELF) entry pointing at
     # it.
+    # The functions this library imports, read the same way `compile_formal`
+    # reads them: `PATHS.settle` makes a copy of an imported function for a
+    # struct this file OWNS — it has to see the declaration to copy it, exactly
+    # as it does for a same-image function, or a call giving the struct to an
+    # imported callee is treated as a word parameter and `if x:` inside the
+    # library answers the word's truth instead of asking `T.__bool__`.
+    # `_prepare_functions` gets the same tables so the imported callee's own
+    # declaration is visible to the rest of the analysis, again as on the
+    # executable path (`extra_functions` / `extra_module_functions`).
+    def imported_definitions():
+        if not fmt_wants_macho(arch):
+            return {}, {}
+        from formal.imports import (imported_function_defs,
+                                    imported_module_function_defs)
+        return (imported_function_defs(source_path, stmts,
+                                       project_root=source_path),
+                imported_module_function_defs(source_path, stmts,
+                                              project_root=source_path))
+
+    imported_functions, imported_module_functions = imported_definitions()
     PATHS.settle(stmts, _unit_structs(stmts, extra_structs), source_path,
-                 skip_compare=_compared_by_field(stmts, extra_structs),
-                 library=True)
+                 imported_functions, imported_module_functions,
+                 _compared_by_field(stmts, extra_structs),
+                 library=True, reload=imported_definitions)
     functions, structs, symbols, slots = _prepare_functions(
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
         source_path=source_path,
+        extra_functions=imported_functions,
+        extra_module_functions=imported_module_functions,
         link=(link_manifests or [],
               _linked_import_aliases(stmts, source_path, link_manifests)),
         left_out=left_out)
