@@ -82,6 +82,21 @@ class Tuple:
         self.items = tuple(items)
 
 
+class Mixed:
+    """A value that is one of `structs` on some paths and a word on others.
+
+    A name bound to a struct in one place and a number in another: `if v:`
+    asks the struct's method on one path and the word's truth on the other,
+    and no compile-time fact says which. `formal/paths.py` keeps a number per
+    binding and an operation calls a function that reads it. Everywhere else
+    a `Mixed` is the None it replaces: no operation is spelled on one."""
+
+    __slots__ = ("structs",)
+
+    def __init__(self, structs):
+        self.structs = tuple(structs)
+
+
 def _join(a, b):
     if a is BOTTOM:
         return b
@@ -93,10 +108,21 @@ def _join(a, b):
         other = b if a is NONE else a
         if isinstance(other, Obj):
             return Obj(other.structs, True, other.exact, other.soft)
+        if isinstance(other, Mixed):
+            return other              # None's word is 0, on Mixed's word side
         return NONE if other is NONE else None
     if isinstance(a, Obj) and isinstance(b, Obj):
         return Obj({s.name: s for s in (*a.structs, *b.structs)}.values(),
                    a.none or b.none, a.exact and b.exact, a.soft or b.soft)
+    if isinstance(a, Mixed) or isinstance(b, Mixed) \
+            or isinstance(a, Obj) and b is WORD \
+            or isinstance(b, Obj) and a is WORD:
+        # A struct on one side and a word on the other, or two sides that
+        # each mix the two: an operation has to choose at run time, which
+        # the numbers `formal/paths.py` keeps beside a name do.
+        structs = {s.name: s for side in (a, b)
+                   if isinstance(side, (Obj, Mixed)) for s in side.structs}
+        return Mixed(structs.values()) if structs else None
     if isinstance(a, Items) and isinstance(b, Items):
         return Items(_join(a.item, b.item))
     if isinstance(a, Tuple) and isinstance(b, Tuple):
