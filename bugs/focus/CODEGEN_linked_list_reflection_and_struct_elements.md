@@ -1138,3 +1138,20 @@ emitted, returning the writer word and emitting the name write. Then handle
 unrelated int64_t method stubs). Also handle the callback form
 `fields(self._write_self_to[...])` (function pointer / partially-bound method)
 via the existing fnptr call path. Reverted the broken probe; no code landed.
+
+### 2026-12-24 partial: FormatStruct simple fields form lowers (args form)
+
+Intercepted `FormatStruct(writer, name)` at the top of `emit_calls._lower_call`
+(IdentExpr callee, >=2 args): emits `int_write(writer, name)` and returns the
+writer word, tracked in `gen._format_struct_words`. In
+`emit_methods._lmc_scalar_receiver`, tracked-handle `.params(*args)`/`.fields(*args)`
+write `[...]`/`(...)` by stringifying each arg (no stub). Verified: a plain
+struct with `FormatStruct(writer, "P").fields(self.x)` compiles and prints
+`P(2)` (built+run). `compile_stdlib.py` 610/0, `build_stdlib_dylib.py` rc0 (254
+modules, 0 skipped), `test_generic_struct_local_linked_list.py` PASS.
+
+Remaining: callback-form `fields(cb)` (LinkedList uses
+`self._write_self_to[f=fmt.write_to[Self.Element]](writer)`) is not handled —
+current code stringifies the arg; LinkedList/Span-style formatting still not
+end-to-end. SubscriptExpr callee `FormatStruct[T](...)` not intercepted.
+No regression pin added (would need suite registration).

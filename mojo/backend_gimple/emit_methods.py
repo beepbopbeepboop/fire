@@ -3343,6 +3343,32 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         gen._emit_call(ot, _fraw, _fsym,
                        [(ot, ov_local), (ot, av_local), (ot, _fbv_local)])
         return ot, _fraw
+    # FormatStruct handle (erased writer word): support params/fields.
+    if (method in ('params', 'fields')
+            and gimple_ctypes.TypeLattice.is_int_word(ot)
+            and ov_local in getattr(gen, '_format_struct_words', set())):
+        _wlocal = gen._ensure_local('int64_t', ov_local)
+        def _cstr(s):
+            return ('char *', gen._emit_string_literal(s))
+        if method == 'params':
+            gen._void_call('int_write', [('int64_t', _wlocal), _cstr('[')])
+            for _pi, _pa in enumerate(node.args):
+                if _pi:
+                    gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
+                _pt, _pv = gen.lower_expr(_pa)
+                _pstr = gen._stringify_value(_pt, _pv)
+                gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+            gen._void_call('int_write', [('int64_t', _wlocal), _cstr(']')])
+            return ot, ov_local
+        gen._void_call('int_write', [('int64_t', _wlocal), _cstr('(')])
+        for _pi, _pa in enumerate(node.args):
+            if _pi:
+                gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
+            _pt, _pv = gen.lower_expr(_pa)
+            _pstr = gen._stringify_value(_pt, _pv)
+            gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+        gen._void_call('int_write', [('int64_t', _wlocal), _cstr(')')])
+        return 'void', '0'
     # Other scalar methods: pass the receiver through unchanged
     for ea in node.args[1:]: gen.lower_expr(ea)
     return gen._stub_result(ot, ov_local, f'{ot}.{method}() stubbed')

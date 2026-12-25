@@ -7373,6 +7373,24 @@ def _lc_format_builtin(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | N
 
 
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    # FormatStruct(writer, name): imported generic helper. Write the name
+    # into the erased writer word and return that word as the handle so
+    # `.params()`/`.fields()` can be lowered (they're stubbed on int64_t).
+    if (isinstance(node.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.name) == 'FormatStruct'
+            and len(node.args or []) >= 2):
+        _wt, _wv = gen.lower_expr(node.args[0])
+        _nt, _nv = gen.lower_expr(node.args[1])
+        _wlocal = gen._ensure_local('int64_t', gen._to_int64(_wt, _wv))
+        _name = gen._ensure_local('char *', _nv if gimple_ctypes.TypeLattice.is_str(_nt) else gen._coerce_to_type(_nt, 'char *', _nv))
+        gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _name)])
+        t = gen._new_temp('int64_t')
+        gen._cast_into(t, 'int64_t', _wlocal)
+        if not hasattr(gen, '_format_struct_words'):
+            gen._format_struct_words = set()
+        gen._format_struct_words.add(t)
+        return 'int64_t', t
+
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
     # (the caller then unpacked it: "expected 2, got 0").
