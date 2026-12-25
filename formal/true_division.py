@@ -57,8 +57,14 @@ INT, FLOAT, STR, NONE, TOP = "int", "float", "str", "none", "top"
 BOOL = "bool"
 #: One character of a string, whose word is the byte it is.
 CHARACTER = "character"
-_I, _FL, _S, _N, _T, _B, _C = (frozenset({a}) for a in (
-    INT, FLOAT, STR, NONE, TOP, BOOL, CHARACTER))
+#: A `bytes`, whose word is a `str`'s and whose elements are integers. The
+#: atom that tells the two apart per value: the inference used to answer the
+#: question from whether the whole unit named `bytes` anywhere, and one
+#: literal far away turned every character of a string into the integer its
+#: word is.
+BYTES = "bytes"
+_I, _FL, _S, _N, _T, _B, _C, _BY = (frozenset({a}) for a in (
+    INT, FLOAT, STR, NONE, TOP, BOOL, CHARACTER, BYTES))
 _EMPTY = frozenset()
 
 _INT_ANN = frozenset(
@@ -66,8 +72,6 @@ _INT_ANN = frozenset(
     if signed is not None and n not in ("Float64", "Float32")
 ) | {"int", "Int", "bool", "Bool"}
 _ARITH = ("+", "-", "*", "/")
-_BYTES_NAMES = frozenset({"bytes", "bytearray", "memoryview", "encode",
-                          "read", "readline", "recv", "to_bytes"})
 _BOOL_ANN = frozenset({"bool", "Bool"})
 _COMPARE = ("==", "!=", "<", "<=", ">", ">=", "is", "is not", "in", "not in")
 #: The comparison that says the same with its operands exchanged.
@@ -141,8 +145,9 @@ def _is_node(x) -> bool:
 
 
 def _words(types) -> str:
-    names = {INT: "an int", FLOAT: "a float", STR: "a str", NONE: "None"}
-    out = [names[a] for a in (INT, FLOAT, STR, NONE) if a in types]
+    names = {INT: "an int", FLOAT: "a float", STR: "a str", NONE: "None",
+             BYTES: "a bytes"}
+    out = [names[a] for a in (INT, FLOAT, STR, NONE, BYTES) if a in types]
     if any(isinstance(a, tuple) for a in types):
         out.append("an object")
     if TOP in types:
@@ -213,24 +218,6 @@ class _Watched(dict):
         return super().__getitem__(key)
 
 
-def _has_bytes(*parts) -> bool:
-    """Whether any of this code names or writes a `bytes`."""
-    for part in parts:
-        for n in _everything(list(part)):
-            if isinstance(n, F.StringLiteral) and n.is_bytes:
-                return True
-            named = getattr(n, "member", None) if isinstance(
-                n, F.MemberExpr) else getattr(n, "name", None) if isinstance(
-                n, F.IdentExpr) else None
-            if named in _BYTES_NAMES:
-                return True
-            if isinstance(n, F.FunctionDef) and any(
-                    "bytes" in str(t) or "bytearray" in str(t)
-                    for t in [n.return_type, *(p[1] for p in n.params)]):
-                return True
-    return False
-
-
 def _literal_truth(node):
     """Whether CPython takes a literal expression as true; None if it is not
     one this reads."""
@@ -275,14 +262,14 @@ class _Unit:
         self.stmts, self.library = stmts, library
         #: Ask another unit about each container, and not only those with a
         #: float in them, and tell a bool and a character of a string from the
-        #: integers their words are. Where the unit has `bytes` too, a string
-        #: may be one, whose elements are integers.
+        #: integers their words are. A `bytes` is told from a `str` per value,
+        #: by its own atom: a byte of a `bytes` is an integer, and
+        #: `_subscript` and `_elements` answer that from the receiver's atom,
+        #: so a character of a string is one here even where the unit has
+        #: `bytes` too.
         self.every = every
         self.truth = _B if every else _I
-        self.character = _S if not every else _I if _has_bytes(
-            stmts, (imported or {}).values(), *(
-                held.values() for held in (module_functions or {}).values())) \
-            else _C
+        self.character = _S if not every else _C
         #: False for a `.mojo` unit, whose own `/` divides integers as integers.
         self.python = python
         #: Each opened parameter also carries an atom of its own, so that what
@@ -562,6 +549,8 @@ class _Unit:
         for a in types:
             if a == STR:
                 out |= self.character
+            elif a == BYTES:
+                out |= _I
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 self._whole(a[1])
@@ -611,6 +600,8 @@ class _Unit:
             return _T
         if text in ("str", "String"):
             return _S
+        if text in ("bytes", "Bytes"):
+            return _BY
         if text == "None":
             return _N
         if text in self.structs:
@@ -981,7 +972,7 @@ class _Unit:
         if isinstance(node, F.FloatLiteral):
             return _FL
         if isinstance(node, F.StringLiteral):
-            return _S
+            return _BY if getattr(node, "is_bytes", False) else _S
         if M.is_none_expr(node):
             return _N
         if isinstance(node, F.IdentExpr):
@@ -1065,7 +1056,7 @@ class _Unit:
                          for a in types)
 
     def _copy(self, node, types):
-        out = frozenset(a for a in types if a in (STR, TOP))
+        out = frozenset(a for a in types if a in (STR, BYTES, TOP))
         if any(isinstance(a, tuple) for a in types):
             out |= self._joined(node, types, "copy")
         return out
@@ -1153,6 +1144,8 @@ class _Unit:
             if a == STR:
                 out |= _S if isinstance(node.index, F.SliceExpr) \
                     else self.character
+            elif a == BYTES:
+                out |= _BY if isinstance(node.index, F.SliceExpr) else _I
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 if isinstance(node.index, F.SliceExpr):
@@ -1286,6 +1279,10 @@ class _Unit:
                          or op == "*" and b in (INT, BOOL)) \
                 or a in (INT, BOOL) and b == STR and op == "*":
             return _S
+        if a == BYTES and (op == "%" or op == "+" and b == BYTES
+                           or op == "*" and b in (INT, BOOL)) \
+                or a in (INT, BOOL) and b == BYTES and op == "*":
+            return _BY
         return _T
 
     # ── calls ──
@@ -1483,7 +1480,7 @@ class _Unit:
             elif isinstance(n, F.IntLiteral):
                 out |= _I
             elif isinstance(n, F.StringLiteral):
-                out |= _S
+                out |= _BY if getattr(n, "is_bytes", False) else _S
             elif n is None or M.is_none_expr(n):
                 out |= _N
             else:
@@ -1563,9 +1560,16 @@ class _Unit:
                 out |= self._box_method(node, a, name, args)
             elif a == STR:
                 self._escape([v for v in values if v & _T])
-                out |= (_I if name in _STR_TO_NUMBER else self.truth
-                        if name in _STR_TO_INT else self._made(
-                    node, _S) if name in _STR_TO_BOX else _S)
+                out |= _BY if name == "encode" else (
+                    _I if name in _STR_TO_NUMBER else self.truth
+                    if name in _STR_TO_INT else self._made(
+                        node, _S) if name in _STR_TO_BOX else _S)
+            elif a == BYTES:
+                self._escape([v for v in values if v & _T])
+                out |= _S if name == "decode" else (
+                    _I if name in _STR_TO_NUMBER else self.truth
+                    if name in _STR_TO_INT else self._made(
+                        node, _BY) if name in _STR_TO_BOX else _BY)
             elif a == FLOAT and name == "is_integer":
                 out |= self.truth
             elif kind == "ext":
@@ -2073,7 +2077,7 @@ def _strings_given(unit, call, scope) -> str:
              *((p, v) for k, v in call.kwargs for p in shape.fixed
                if p[0] == k)]
     names = {name for (name, ann), v in given if ann is None
-             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C}
+             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C | _BY}
     if not any(isinstance(n, F.IdentExpr) and n.name in names
                for n in _everything(fn.body)):
         return ""
@@ -2635,16 +2639,17 @@ class _Abi:
 
 def answer(fn):
     """What a call of another Python unit's `fn` answers, where every call
-    answers one kind of value and `fn` declares none: `STR` (or None, which is
-    the word 0), `BOOL`, `NONE`, or `("box", whether it is a dict, what a loop
-    over it binds, whether each place is known by itself)`."""
+    answers one kind of value and `fn` declares none: `STR` (a `bytes` too,
+    which the model classifies as text and whose word is the same, or None,
+    which is the word 0), `BOOL`, `NONE`, or `("box", whether it is a dict,
+    what a loop over it binds, whether each place is known by itself)`."""
     if fn is None or getattr(fn, "return_type", None) \
             or not getattr(fn, "_home_name", None) \
             or getattr(fn, "is_generator", False) \
             or getattr(fn, "is_async", False) or fn.decorators:
         return None
     held = _abi_of(fn).result(fn, every=True)[0]
-    if STR in held and held <= _S | _N:
+    if held and held <= _S | _N | _BY and (STR in held or BYTES in held):
         return STR
     boxes = [a for a in held if isinstance(a, tuple) and a[0] == "box"]
     if boxes and len(boxes) == len(held) \

@@ -4291,7 +4291,7 @@ def imported_callee_kind(entry, declaration, int_names=(), string_names=(),
     if isinstance(found, tuple):
         held = found[2]
         return list_kind(
-            STR_KIND if held == TD._S else FLOAT_KIND if held == TD._FL
+            STR_KIND if held in (TD._S, TD._BY) else FLOAT_KIND if held == TD._FL
             # A word of no known type is a number, as an undeclared result is.
             # One from its own place in a tuple the inference knows by itself
             # (`formal/printed_kinds.py`).
