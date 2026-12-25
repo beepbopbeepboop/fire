@@ -79,6 +79,14 @@ PROGRAMS = {
         "p.py": R + "\ndef many():\n    return [R(1), R(9), R(2)]\n"
                     "x, *rest = many()\nprint(1 if x else 0, len(rest))\n",
     }, "p.py"),
+    # part4: the same unpack from a returned tuple, and a fixed name after the
+    # star — both select the right element kinds and tail.
+    "unpack_starred_tuple_middle": ({
+        "p.py": R + "\ndef pair():\n    return R(1), R(9), R(2)\n"
+                    "y, *tail = pair()\n"
+                    "a, *mid, b = [1, 2, 3, 4]\n"
+                    "print(1 if y else 0, len(tail), a, len(mid), b)\n",
+    }, "p.py"),
     # part5: an object kept by a library in a module variable.
     "library_keeps_object": ({
         "lib.py": "LAST = None\n\n\ndef keep(x):\n    global LAST\n"

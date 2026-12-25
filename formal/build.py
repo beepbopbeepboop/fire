@@ -2692,6 +2692,10 @@ def compile_formal(source_path: str, output: str = None,
     except SyntaxError as e:
         raise FormalBuildError(f"parse error: {e}")
     drop_gpu_target_branches([stmts])
+    if str(source_path or "").endswith(".py"):
+        # Lower starred assignment targets before any pass reads the target's
+        # bound names; see `_lower_starred_unpack_targets`.
+        _lower_starred_unpack_targets(stmts)
 
     # The target this image is FOR, published BEFORE anything that can build a
     # module — `_imported_structs` below compiles each imported module into a
@@ -3693,6 +3697,10 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
             stmts = parse_module(source, filename=source_path)
         except SyntaxError as e:
             raise FormalBuildError(f"{source_path}: parse error: {e}")
+    if str(source_path or "").endswith(".py") and stmts:
+        # The same lowering the executable front end applies, before the
+        # template filter or any binding-reading pass sees the target.
+        _lower_starred_unpack_targets(stmts)
     # The module's own GENERIC TEMPLATE bodies leave here, and this is the
     # module path's half of the same rule `compile_formal` applies to an
     # executable: a template's own body is in no image, its instantiated bodies
@@ -20634,6 +20642,14 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # backend's `compile()` because that is handed the prepared FUNCTION list
     # and never sees the module statements, and here rather than at either
     # front end because this is the one pipeline both of them go through.
+    # A starred assignment target in Python is lowered to the ordinary
+    # subscript/slice assignments the value model and both backends already
+    # know, before any pass reads a binding target: `x, *rest = many()` must
+    # bind `rest` to the tail list, not leave a star a name walk cannot place
+    # (`'rest' has no home`).  Idempotent, so the front ends' earlier call and
+    # this fallback for a direct `_prepare_functions` caller cannot disagree.
+    if str(source_path or "").endswith(".py"):
+        _lower_starred_unpack_targets(stmts)
     M.refuse_module_level_mlir_templates(stmts)
     # An f-string/t-string LITERAL, asked HERE for the same reason and in the
     # same place as the line above: the parser keeps an interpolated literal's
@@ -22850,6 +22866,213 @@ def _rewrite_stmt_lists(stmts: list, visit) -> list:
         pieces = visit(stmt)
         out.extend(pieces if isinstance(pieces, list) else [pieces])
     return out
+
+
+def _starred_target(target) -> bool:
+    """Whether an assignment target contains a `*name` starred element."""
+    if isinstance(target, F.UnaryOp) and target.op == "*":
+        return True
+    if isinstance(target, (F.TupleExpr, F.ListExpr)):
+        return any(_starred_target(el) for el in target.elements)
+    return False
+
+
+def _all_spelled_names(tree) -> set:
+    """Every identifier-like string in `tree`, for a collision-free temp.
+
+    Over-collecting is harmless and exactly the safe direction: a name this
+    misses could be shadowed by a generated temporary, while a name it
+    includes only costs one more number in the fresh-name search."""
+    out = set()
+
+    def walk(node):
+        if isinstance(node, str):
+            text = node.strip()
+            if text.startswith("*"):
+                text = text[1:].strip()
+            if text.isidentifier():
+                out.add(text)
+            return
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(key)
+                walk(value)
+            return
+        if hasattr(node, "__dataclass_fields__"):
+            for field in M._node_subtree_fields(node):
+                walk(getattr(node, field, None))
+
+    walk(tree)
+    return out
+
+
+def _lower_starred_unpack_targets(stmts: list) -> None:
+    """Lower Python `x, *rest = value` into subscripts and slices, in place.
+
+    The typed path's register allocator and name check read targets as plain
+    names through `bound_names_in_order` / `for_target_names`, and neither
+    knows a `UnaryOp('*', …)` assignment target: the starred name got no home
+    and the build refused `'rest' has no home`. Both backends' tuple-assignment
+    paths also had no starred-target arm. The value language already has
+    everything a starred unpack means: one field by subscript, and the tail as
+    a slice (a fresh list blob). Lowering here, once, before any pass reads a
+    binding, gives both architectures the same semantics without a second
+    implementation in either emitter.
+
+    The RHS is evaluated once into a fresh local. A tuple target without a
+    top-level star (only a nested group contains one) is first unpacked with
+    an ordinary all-name tuple target, so the existing exact-arity check still
+    fires before its children are lowered. A starred element at the top level
+    takes the slice `tmp[star_i : len(tmp) - n_after]` and fixed elements after
+    it read from the end with `tmp[len(tmp) - k]`.
+    """
+    if not stmts:
+        return
+    # Only Python sources reach this pass, and a tree with no starred target is
+    # left byte-identical and costs one walk.
+    has_star = any(
+        (isinstance(node, F.AssignStmt) and _starred_target(node.target))
+        or (isinstance(node, F.MultiAssignStmt)
+            and any(_starred_target(t) for t in (node.targets or [])))
+        for node in M.iter_nodes(stmts))
+    if not has_star:
+        return
+    used = _all_spelled_names(stmts)
+    counter = [0]
+
+    def fresh() -> str:
+        while True:
+            counter[0] += 1
+            name = f"_unpack_star{counter[0]}"
+            if name not in used:
+                used.add(name)
+                return name
+
+    def ident(name, line, col):
+        return F.IdentExpr(name=name, line=line, col=col)
+
+    def subscript(obj, index, line, col):
+        return F.SubscriptExpr(obj=obj, index=index, line=line, col=col)
+
+    def length_of(obj, line, col):
+        return F.CallExpr(func=ident("len", line, col), args=[obj],
+                          kwargs=[], line=line, col=col)
+
+    def lower(target, value, line, col, out):
+        if not _starred_target(target):
+            out.append(F.AssignStmt(target=target, value=value,
+                                    line=line, col=col))
+            return
+        if not isinstance(target, (F.TupleExpr, F.ListExpr)):
+            raise CodegenError(
+                "a starred assignment target must be a tuple or list of "
+                f"targets (got {type(target).__name__})")
+        elements = list(target.elements)
+        stars = [i for i, el in enumerate(elements)
+                 if isinstance(el, F.UnaryOp) and el.op == "*"]
+        if len(stars) > 1:
+            raise CodegenError(
+                "a starred assignment target may contain only one `*name`")
+        if not stars:
+            # A nested group holds the star. When the value is a display of
+            # the same arity, take its elements directly — no container value
+            # this heterogeneous tuple has to be classified as a whole for the
+            # nested group's own value to stay a container.
+            if isinstance(value, (F.TupleExpr, F.ListExpr)) \
+                    and len(value.elements) == len(elements):
+                for elem, sub in zip(elements, value.elements):
+                    if _starred_target(elem):
+                        lower(elem, sub, line, col, out)
+                    else:
+                        out.append(F.AssignStmt(target=elem, value=sub,
+                                                line=line, col=col))
+                return
+            tmp_name = fresh()
+            tmp = ident(tmp_name, line, col)
+            out.append(F.AssignStmt(target=tmp, value=value,
+                                    line=line, col=col))
+            # Select each outer element by position (the same subscript path a
+            # top-level star uses) and lower the groups that contain a star.
+            for i, elem in enumerate(elements):
+                picked = subscript(
+                    tmp, F.IntLiteral(value=i, line=line, col=col),
+                    line, col)
+                if _starred_target(elem):
+                    lower(elem, picked, line, col, out)
+                else:
+                    out.append(F.AssignStmt(target=elem, value=picked,
+                                            line=line, col=col))
+            return
+        tmp_name = fresh()
+        tmp = ident(tmp_name, line, col)
+        out.append(F.AssignStmt(target=tmp, value=value, line=line, col=col))
+        star_i = stars[0]
+        n_after = len(elements) - star_i - 1
+        for i, elem in enumerate(elements):
+            if i == star_i:
+                inner = elem.operand if isinstance(elem, F.UnaryOp) else elem
+                stop = None if n_after == 0 else F.BinaryOp(
+                    op="-", left=length_of(tmp, line, col),
+                    right=F.IntLiteral(value=n_after, line=line, col=col),
+                    line=line, col=col)
+                start = None if star_i == 0 else F.IntLiteral(
+                    value=star_i, line=line, col=col)
+                rest = F.SliceExpr(obj=tmp, start=start, stop=stop,
+                                   step=None, line=line, col=col)
+                if _starred_target(inner):
+                    lower(inner, rest, line, col, out)
+                else:
+                    out.append(F.AssignStmt(target=inner, value=rest,
+                                            line=line, col=col))
+                continue
+            if i < star_i:
+                idx = F.IntLiteral(value=i, line=line, col=col)
+            else:
+                idx = F.BinaryOp(
+                    op="-", left=length_of(tmp, line, col),
+                    right=F.IntLiteral(value=len(elements) - i,
+                                       line=line, col=col),
+                    line=line, col=col)
+            picked = subscript(tmp, idx, line, col)
+            if _starred_target(elem):
+                lower(elem, picked, line, col, out)
+            else:
+                out.append(F.AssignStmt(target=elem, value=picked,
+                                        line=line, col=col))
+
+    def visit(stmt):
+        line = getattr(stmt, "line", 0)
+        col = getattr(stmt, "col", 0)
+        if isinstance(stmt, F.AssignStmt) and _starred_target(stmt.target):
+            out = []
+            lower(stmt.target, stmt.value, line, col, out)
+            return out
+        if isinstance(stmt, F.MultiAssignStmt) and any(
+                _starred_target(t) for t in (stmt.targets or [])):
+            tmp_name = fresh()
+            tmp = ident(tmp_name, line, col)
+            out = [F.AssignStmt(target=tmp, value=stmt.value,
+                                line=line, col=col)]
+            for target in (stmt.targets or []):
+                if _starred_target(target):
+                    lower(target, ident(tmp_name, line, col),
+                          line, col, out)
+                else:
+                    out.append(F.AssignStmt(
+                        target=target, value=ident(tmp_name, line, col),
+                        line=line, col=col))
+            return out
+        return stmt
+
+    functions = [node for node in M.iter_nodes(stmts)
+                 if isinstance(node, F.FunctionDef)]
+    stmts[:] = _rewrite_stmt_lists(stmts, visit)
+    for fn in functions:
+        fn.body = _rewrite_stmt_lists(fn.body, visit)
 
 
 def _fn_spelled_names(fn) -> set:
