@@ -17705,7 +17705,13 @@ def _vetted_struct_ctor_name(gen, value) -> str:
         return ''
     sname = _struct_import_alias(gen, _as_str(value.func.name))
     if sname in gen._analysis_structs and sname in gen.struct_field_types \
-            and sname not in gen._dict_subclass_structs:
+            and sname not in gen._dict_subclass_structs \
+            and sname not in gen._list_subclass_structs:
+        # The dict/list-subclass exclusions: their hidden `_data` backing
+        # container is allocated by `_alloc_<S>` (heap), which the frame-
+        # storage reservation below bypasses — a stack-homed subclass
+        # instance would carry a NULL (or leaked) backing store. Keep them
+        # on the ordinary heap-ctor path, exactly as dict subclasses are.
         return sname
     return ''
 

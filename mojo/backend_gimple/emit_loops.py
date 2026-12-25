@@ -1669,6 +1669,18 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                                                 or _kdom == ginf._DICT_KEY_INT_MARKER),
                                       mixed_keys=(_kdom == ginf._DICT_KEY_MIXED_MARKER
                                                   or _kdom == ''))
+            elif (gen._list_subclass_of(it_type)
+                    and has_next not in gen.func_return_types
+                    and nxt not in gen.func_return_types
+                    and f"{base}___iter__" not in gen.func_return_types):
+                # A builtin-`list` subclass instance with no iterator-protocol
+                # override: `for x in b` iterates the backing `_data`
+                # MojoList's elements, exactly like a plain list. The element
+                # kind is a runtime fact (the `_data` temp is unrecorded, so
+                # `_gen_for_list` reads each slot boxed). A subclass defining
+                # its own `__iter__`/`__next__` keeps the protocol path below.
+                _lsub_lp = gen._new_val('MojoList *', f"{it_val}->_data")
+                gen._gen_for_list(var, _lsub_lp, node.body, shadow_name=shadow_name)
             elif (has_next in gen.func_return_types
                     or nxt in gen.func_return_types or _has_iter_sms):
                 gen._gen_for_struct_iter(var, it_type, it_val, node.body,

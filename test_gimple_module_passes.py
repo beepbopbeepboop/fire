@@ -191,7 +191,18 @@ ROUND_2026_12_23C = [
     ('_gmp_record_local_defs', 'self, stmts: list'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23, ROUND_2026_12_23B, ROUND_2026_12_23C]
+# 2026-12-24: the builtin-`list` subclass backing-store registration, written
+# as its own pass from the start (the parent's line ratchet below leaves no
+# room for an inline block): the list twin of the inline dict-subclass block
+# in gen_module_impl. Its annotations match how the parent builds the two
+# arguments (`_struct_bases_map` is the parent's own `dict` of bases,
+# `all_struct_defs` the struct-def list every other subclass pass takes).
+ROUND_2026_12_24 = [
+    ('_gmp_register_list_subclass_backing_store',
+     'self, _struct_bases_map: dict, all_struct_defs: list'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11, ROUND_2026_12_22, ROUND_2026_12_23, ROUND_2026_12_23B, ROUND_2026_12_23C, ROUND_2026_12_24]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured
