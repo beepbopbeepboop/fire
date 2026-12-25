@@ -8115,6 +8115,67 @@ class _AutoStubNamespace:
         return _AutoStubValue(_AUTO_STUB_VALUE)
 
 
+class _OffloadCompileRefuser:
+    """A named `std.compile` API that REFUSES at first use instead of
+    fabricating a value.
+
+    `std.compile` (also spelled `std.sys.compile` in the new-modular stdlib)
+    is Modular's offload-compilation query API (`compile_info`,
+    `compile_offload`, ...). This compiler has no GPU/offload backend, so
+    there is no value any of those names could hold that would give a
+    correct answer. The catch-all `std.*` auto-stub below used to hand them
+    out as `_AutoStubValue`s, which let a program that offload-compiles a
+    kernel run to a fabricated `0` — modular's own
+    `mojo-integration/compile_offload/compile_offload_missing_symbol_error`
+    case (invalid code the upstream compiler rejects with a diagnostic)
+    printed `0` and exited 0 here, silently accepted: the exact
+    "compiles successfully / produces wrong code" failure bugs/GPU_offload_
+    validation_modular.md records for the category C set.
+
+    The import itself still succeeds — the module genuinely exists in the
+    upstream compiler, and the error there is at the point of use — but the
+    first USE of a bound name (a call, a subscript such as
+    `compile_info[fn]`, or an attribute read) raises the diagnostic below,
+    so the program fails loudly at the line that depends on the missing
+    backend rather than computing with 0."""
+    def __init__(self, name='compile_info'):
+        self._name = name
+
+    def _refuse(self, how):
+        raise RuntimeError(
+            "error: offload compilation is not available in this compiler: "
+            "using `std.compile." + self._name + "` (" + how + ") requires a "
+            "GPU/offload backend that this compiler does not implement, so "
+            "the value cannot be stubbed (see bugs/GPU_offload_validation_"
+            "modular.md)")
+
+    def __call__(self, *args, **kwargs):
+        self._refuse('call')
+
+    def __getitem__(self, key):
+        self._refuse('subscript')
+
+    def __getattr__(self, name):
+        # Only reached for names not on the instance (self._name goes through
+        # the normal lookup); an attribute read is itself a use of the value.
+        self._refuse('attribute `' + name + '`')
+
+
+class _OffloadCompileNamespace:
+    """Module facade for `std.compile`/`std.sys.compile`: every user-facing
+    name on it is an _OffloadCompileRefuser, so `from std.compile import
+    compile_info` binds a refuser and `std.compile.compile_info` answers
+    through the same path."""
+    def __getattr__(self, name):
+        if name.startswith('__'):
+            # Dunders (`__all__` in the from-import wildcard path, protocol
+            # probes) are not user-facing names: answer AttributeError the
+            # way a genuinely empty module would, so `from std.compile
+            # import *` binds nothing instead of iterating a refuser.
+            raise AttributeError(name)
+        return _OffloadCompileRefuser(name)
+
+
 def _c_printf_text(fmt, args):
     """The text a C `printf(fmt, *args)` writes, for the conversions the stdlib's comptime
     formats use: `%%`, `%d %i %u` (an integer), `%s` (a string) and `%c` (a character
@@ -8571,13 +8632,20 @@ class Interpreter:
                            'std.sys.compile', 'std.sys.compile.compile'):
             # `std.sys.compile` is the new-modular spelling of the same
             # offload-compile query module (re-exporting `compile_info` from
-            # `std.sys.compile.compile`). It must reach this shim rather than
-            # the catch-all `std.*` auto-stub below, whose values are all 0:
-            # that would silently accept a computed-kernel `compile_info`
-            # request instead of refusing it with the canonical diagnostic.
+            # `std.sys.compile.compile`). Unlike the catch-all `std.*`
+            # auto-stub below, whose values are all 0, this must NOT fabricate
+            # values: a program that offload-compiles a kernel would otherwise
+            # run to a fabricated 0 and exit 0 — silently accepting invalid code
+            # where the upstream compiler emits a diagnostic
+            # (bugs/GPU_offload_validation_modular.md, category C). Every
+            # user-facing name on the namespace is an _OffloadCompileRefuser,
+            # so `from std.compile import compile_info` binds a refuser and
+            # `std.compile.compile_info` answers through the same path; the
+            # first USE (call/subscript/attribute read) raises the honest
+            # offload-unavailable diagnostic.
             if module_name in cache:
                 return cache[module_name]
-            namespace = types.SimpleNamespace(compile_info=_MojoCompileInfo(self))
+            namespace = _OffloadCompileNamespace()
             cache[module_name] = namespace
             return namespace
 
