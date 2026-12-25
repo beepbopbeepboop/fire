@@ -3910,6 +3910,18 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # `d[k] = v` on a builtin-`dict` subclass with no
                 # `__setitem__` override: store into the backing MojoDict.
                 _dsw_dp = gen._new_val('MojoDict *', f"{obj_v}->_data")
+                # Record the value type and KEY DOMAIN under the instance name,
+                # mirroring the plain-dict arm above: the domain is keyed off
+                # the instance (the name the for-loop/keys() lookup resolves),
+                # not the backing _data temp, and must be recorded before the
+                # cstr conversion below turns the key into a `char *`. Without
+                # the key join a `for k in d` over the subclass takes the
+                # untracked text path and loses a bool key's boolness.
+                if obj_v not in getattr(gen, '_opaque_container_locals', ()):
+                    _joined_vt = _join_dict_store(gen, obj_v, node.value, vtype)
+                    if _joined_vt is not None:
+                        _note_global_dict_store(gen, node.target.obj, _joined_vt)
+                    gen._join_dict_key(obj_v, node.target.index, it, idx_v)
                 _dsw_kt, _dsw_kv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
                 # The ONE store, like the two arms above (this one had its own
                 # `char *` line and its own `mojo_dict_set_int` for everything
