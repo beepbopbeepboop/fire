@@ -121,6 +121,36 @@ PROGRAMS = {
                 "    for i in range(300):\n        D[i] = i\n    return len(D)\n"
                 "print(go())\n",
     }, "p.py"),
+    # a module dict's room for computed-key stores made through a call inside a
+    # bounded loop: the loops around the CALL bound how often the store in the
+    # callee runs, so the room follows the callers' loops, multiplied down a
+    # chain of calls.
+    "module_dict_key_through_call": ({
+        "p.py": "D = {}\n\n\ndef put(i):\n    global D\n    D[i] = i\n\n"
+                "for i in range(300):\n    put(i)\nprint(len(D))\n",
+    }, "p.py"),
+    "module_dict_key_through_call_in_function": ({
+        "p.py": "D = {}\n\n\ndef put(i):\n    global D\n    D[i] = i\n\n"
+                "def go():\n    for i in range(300):\n        put(i)\n\n"
+                "go()\nprint(len(D))\n",
+    }, "p.py"),
+    "module_dict_key_through_nested_call": ({
+        "p.py": "D = {}\n\n\ndef go():\n    def put(i):\n        global D\n"
+                "        D[i] = i\n    for i in range(300):\n        put(i)\n\n"
+                "go()\nprint(len(D))\n",
+    }, "p.py"),
+    "module_dict_key_through_chained_calls": ({
+        "p.py": "D = {}\n\n\ndef put(i):\n    global D\n    D[i] = i\n\n"
+                "def mid(base):\n    for i in range(50):\n        put(base + i)\n\n"
+                "for j in range(6):\n    mid(j * 50)\nprint(len(D))\n",
+    }, "p.py"),
+    # a function that calls itself runs an unbounded number of times: the room
+    # cannot follow the calls, and the run-time store check is the net — the
+    # build still finishes and the small program still runs.
+    "module_dict_key_recursive_helper": ({
+        "p.py": "D = {}\n\n\ndef f(n):\n    global D\n    D[n] = n\n"
+                "    if n > 0:\n        f(n - 1)\n\nf(3)\nprint(len(D))\n",
+    }, "p.py"),
     # part13: a dict handed to a library function declaring neither parameter.
     "library_dict_param_key_text": ({
         "lib.py": "def given(d, k):\n    return 1 if k in d else 0\n\n\n"

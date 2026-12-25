@@ -455,18 +455,25 @@ def _for_trips(node) -> int | None:
                             _static_int(step))
 
 
-def _walk_loop_trips(node, mult, into) -> None:
+def _walk_loop_trips(node, mult, into, sites=None, fn=None) -> None:
     """Record, for every store site under `node`, the product of the trip counts
-    of the loops enclosing it (or None if any enclosing loop is unbounded)."""
+    of the loops enclosing it (or None if any enclosing loop is unbounded).
+
+    `sites`, when given, also collects the call sites: one `(caller, mult)` pair
+    per `name(...)` under `node` — the innermost `FunctionDef` the call is
+    written in (None at module level), and the trip count of the loops enclosing
+    the call. `_call_needs` turns those pairs into how often each function's
+    body runs; `fn` is what tells the pairs apart, and is None at module
+    level."""
     if isinstance(node, list):
         for child in node:
-            _walk_loop_trips(child, mult, into)
+            _walk_loop_trips(child, mult, into, sites, fn)
         return
     if not hasattr(node, "__dataclass_fields__"):
         return
     if isinstance(node, F.FunctionDef):
         # A function is its own scope: module-level loops do not carry in.
-        _walk_loop_trips(node.body, 1, into)
+        _walk_loop_trips(node.body, 1, into, sites, node)
         return
     if isinstance(node, F.ForStmt):
         t = _for_trips(node)
@@ -474,13 +481,18 @@ def _walk_loop_trips(node, mult, into) -> None:
             new_mult = None
         else:
             new_mult = mult * t
-        _walk_loop_trips(node.body, new_mult, into)
-        _walk_loop_trips(getattr(node, "else_body", None), new_mult, into)
+        _walk_loop_trips(node.body, new_mult, into, sites, fn)
+        _walk_loop_trips(getattr(node, "else_body", None), new_mult, into,
+                         sites, fn)
         return
     if isinstance(node, F.WhileStmt):
-        _walk_loop_trips(node.body, None, into)
-        _walk_loop_trips(getattr(node, "else_body", None), None, into)
+        _walk_loop_trips(node.body, None, into, sites, fn)
+        _walk_loop_trips(getattr(node, "else_body", None), None, into, sites, fn)
         return
+    if sites is not None and isinstance(node, F.CallExpr) \
+            and isinstance(node.func, F.IdentExpr):
+        sites.setdefault(node.func.name, []).append(
+            (fn.name if fn is not None else None, mult))
     if isinstance(node, F.AssignStmt) and isinstance(node.target, F.SubscriptExpr):
         into[id(node.target)] = mult
     for fname in node.__dataclass_fields__:
@@ -489,9 +501,54 @@ def _walk_loop_trips(node, mult, into) -> None:
         val = getattr(node, fname, None)
         if isinstance(val, (list, tuple)):
             for x in val:
-                _walk_loop_trips(x, mult, into)
+                _walk_loop_trips(x, mult, into, sites, fn)
         elif hasattr(val, "__dataclass_fields__"):
-            _walk_loop_trips(val, mult, into)
+            _walk_loop_trips(val, mult, into, sites, fn)
+
+
+def _call_needs(sites, names):
+    """How many times each of `names` runs its body, from its call sites.
+
+    One function's count is the sum over the sites that name it: the trip count
+    at the site times the count of the function the call is written in — a loop
+    inside a called function runs once per CALL, so the counts multiply down a
+    chain, and a site at module level contributes its own trip count alone. The
+    answer is None when no finite number bounds the runs: a site inside an
+    unbounded loop, or a cycle in the call graph — a function that calls itself,
+    directly or through others, runs an unbounded number of times however
+    bounded its callers are, and so does everything a cycle can reach. A
+    function no call names still runs its body once, the count the store walk
+    gives it anyway."""
+    called_by: dict = {}
+    callees: dict = {}
+    for name, calls in sites.items():
+        callers = {caller for caller, _mult in calls if caller is not None}
+        called_by[name] = callers
+        for caller in callers:
+            callees.setdefault(caller, set()).add(name)
+    waiting = {n: len(called_by.get(n, ())) for n in names}
+    need: dict = {}
+    queue = [n for n in names if not waiting[n]]
+    while queue:
+        n = queue.pop()
+        total = 0
+        for caller, mult in sites.get(n, ()):
+            if caller is not None:
+                mult = None if (mult is None or need[caller] is None) \
+                    else need[caller] * mult
+            if mult is None:
+                total = None
+            elif total is not None:
+                total += mult
+        need[n] = None if total is None else max(1, total)
+        for callee in callees.get(n, ()):
+            if callee in waiting:
+                waiting[callee] -= 1
+                if not waiting[callee]:
+                    queue.append(callee)
+    for n in names:                      # in, or downstream of, a call cycle
+        need.setdefault(n, None)
+    return need
 
 
 def note_room(stmts) -> None:
@@ -502,7 +559,26 @@ def note_room(stmts) -> None:
     what is left. Only for a variable that every binding gives a display: a
     block made elsewhere has no such room."""
     trips_map: dict = {}
-    _walk_loop_trips(stmts, 1, trips_map)
+    sites: dict = {}
+    _walk_loop_trips(stmts, 1, trips_map, sites)
+    # A function is its own scope, so the loops around a CALL do not carry into
+    # the store in the callee: the walk above gives a store inside a function
+    # only the trip count of the loops inside that function, and a helper called
+    # from a bounded loop looks like it ran once — the room stops at 256 pairs
+    # and the program overflows at run time. The call sites heard through
+    # `sites` say how often each function's body runs, so every function with a
+    # finite count is walked again with it: a store reached through a bounded
+    # call gets the callers' loops too, multiplied down a chain. A call through
+    # anything but a bare name (a method, an alias) is not a site here, and the
+    # run-time store check is the net for it, as it is for every unbounded
+    # loop. Parents before children, so an enclosing function's walk runs
+    # before a nested function's own.
+    funcs = [n for n in M.iter_nodes(stmts) if isinstance(n, F.FunctionDef)]
+    needs = _call_needs(sites, {fn.name for fn in funcs})
+    for fn in funcs:
+        t = needs.get(fn.name)
+        if isinstance(t, int):
+            _walk_loop_trips(fn.body, t, trips_map)
     names = {s.obj.name for n in M.iter_nodes(stmts)
              if isinstance(n, F.AssignStmt) for s in [n.target]
              if isinstance(s, F.SubscriptExpr)
