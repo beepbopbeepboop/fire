@@ -20699,6 +20699,62 @@ main()
 """)
 
 
+def test_list_subclass_opaque_word_ops():
+    """A builtin-`list` subclass instance passed through an untyped (opaque
+    word) parameter: len/subscript/iteration/membership must unwrap the hidden
+    `_data` backing list through the runtime registry instead of raising
+    "object of type 'B' has no len()" (CODEGEN_list_subclass_opaque_word_ops_
+    raise). The doc's quick test prints `2`; the variant pins the rest against
+    CPython."""
+    test_gimple_stdout("gimple_list_subclass_opaque_word_len", """\
+class B(list):
+    pass
+
+def f(x):
+    return len(x)
+
+def main():
+    b = B()
+    b.append(1)
+    b.append(2)
+    print(f(b))
+
+main()
+""", "2\n")
+    test_gimple_matches_cpython("gimple_list_subclass_opaque_word_ops", """\
+class B(list):
+    pass
+
+def f_len(x):
+    return len(x)
+
+def f_get(x, i):
+    return x[i]
+
+def f_iter(x):
+    total = 0
+    for v in x:
+        total += v
+    return total
+
+def f_in(x, v):
+    return v in x
+
+def main():
+    b = B()
+    b.append(1)
+    b.append(2)
+    print(f_len(b))
+    print(f_get(b, 0))
+    print(f_get(b, 1))
+    print(f_iter(b))
+    print(f_in(b, 2))
+    print(f_in(b, 9))
+
+main()
+""")
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the
@@ -22768,6 +22824,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_list_subclass_inherited_ops_route_to_backing_store()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_opaque_word_ops()
     except Exception as e:
         print(f"ERR: {e}")
     main()

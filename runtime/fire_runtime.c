@@ -12390,6 +12390,60 @@ static int _dictsub_is_subclass_word(int64_t w)
     return tag == 475000284LL || tag == 1650139555LL || tag == 1711004023LL;
 }
 
+/* List-subclass backing-store registry: the list twin of the dict-subclass
+ * table above. A builtin-`list` subclass instance carries its elements in the
+ * hidden `_data: MojoList *` field the home TU synthesized; when it crosses an
+ * untyped boundary it arrives as a tagged struct word, not a `MojoList *`.
+ * The home TU registers a typed getter by tag at load (module_gen's
+ * `mojo_register_listsub_data` constructor), and the word-dispatch entry
+ * points below unwrap through it before answering len/subscript/iteration/
+ * membership. No registration -> the word is used as-is, exactly as before. */
+typedef MojoList *(*_ListsubDataFn)(void *);
+static struct { int64_t tag; _ListsubDataFn fn; } *_listsub_tab;
+static int64_t _n_listsub, _cap_listsub;
+
+void mojo_register_listsub_data(int64_t tag, void *getter)
+{
+    if (tag <= 0 || !getter) return;
+    for (int64_t i = 0; i < _n_listsub; i++)
+        if (_listsub_tab[i].tag == tag) { _listsub_tab[i].fn = (_ListsubDataFn)getter; return; }
+    if (_n_listsub == _cap_listsub) {
+        _cap_listsub = _cap_listsub ? _cap_listsub * 2 : 16;
+        _listsub_tab = realloc(_listsub_tab,
+            (size_t)_cap_listsub * sizeof *_listsub_tab);
+    }
+    _listsub_tab[_n_listsub].tag = tag;
+    _listsub_tab[_n_listsub].fn = (_ListsubDataFn)getter;
+    _n_listsub++;
+}
+
+static MojoList *_listsub_unwrap(MojoList *l)
+{
+    if (!l || mojo_is_registered_list((int64_t)(intptr_t)l)) return l;
+    int64_t w = (int64_t)(intptr_t)l;
+    if (!_mojo_is_struct_word(w)) return l;
+    int64_t obj = _mojo_unbox_o_word(w);
+    if (!_mojo_tagged_addr_ok(obj)) return l;
+    int64_t tag = *(int64_t *)(intptr_t)obj;
+    for (int64_t i = 0; i < _n_listsub; i++)
+        if (_listsub_tab[i].tag == tag) {
+            MojoList *inner = _listsub_tab[i].fn((void *)(intptr_t)obj);
+            return inner ? inner : l;
+        }
+    return l;
+}
+
+static int _listsub_is_subclass_word(int64_t w)
+{
+    if (!_mojo_is_struct_word(w)) return 0;
+    int64_t obj = _mojo_unbox_o_word(w);
+    if (!_mojo_tagged_addr_ok(obj)) return 0;
+    int64_t tag = *(int64_t *)(intptr_t)obj;
+    for (int64_t i = 0; i < _n_listsub; i++)
+        if (_listsub_tab[i].tag == tag) return 1;
+    return 0;
+}
+
 /* `collections.defaultdict` backing (a20n467): no TU in the dylib
  * defines defaultdict (the Mojo stdlib collections port has no such
  * class and the CPython Lib one is not compiled in), so the codegen
@@ -15611,6 +15665,10 @@ int mojo_in_dispatch_str(int64_t container, char *needle)
      * from the backing dict (a20n467). */
     if (_dictsub_is_subclass_word(container))
         return mojo_dict_contains((MojoDict *)(intptr_t)container, needle);
+    /* A list-subclass instance in an untyped word: membership answers
+     * from the backing list. */
+    if (_listsub_is_subclass_word(container))
+        return mojo_list_contains_str(_listsub_unwrap((MojoList *)(intptr_t)container), needle);
     if (mojo_boxed_is_str(container)) {
         return mojo_str_contains((char *)(intptr_t)container, needle);
     }
@@ -15720,6 +15778,16 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
     if (mojo_is_registered_dict(container))
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
+    /* A list-subclass instance in an untyped word: membership answers
+     * from the backing list, with the same container-needle rule as a
+     * registered list. */
+    if (_listsub_is_subclass_word(container)) {
+        MojoList *_ll = _listsub_unwrap((MojoList *)(intptr_t)container);
+        if (mojo_is_registered_list(needle) || mojo_is_registered_dict(needle)
+            || mojo_is_registered_set(needle))
+            return mojo_list_contains_value(_ll, needle);
+        return mojo_list_contains_int(_ll, needle);
+    }
     if (mojo_is_registered_list(container)) {
         /* A container needle is compared BY VALUE, as CPython's `==` does;
          * the int view would compare the two container pointers. */
@@ -16195,6 +16263,8 @@ int64_t mojo_word_slice(int64_t w, int64_t start, int64_t stop)
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
+    if (_listsub_is_subclass_word(w))
+        return (int64_t)(intptr_t)mojo_list_slice(_listsub_unwrap((MojoList *)(intptr_t)w), start, stop);
     if (mojo_is_registered_bytes(w))
         return (int64_t)(intptr_t)mojo_bytes_slice((MojoBytes *)(intptr_t)w, start, stop, 1);
     if (mojo_boxed_is_str(w))
@@ -16230,6 +16300,10 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         return mojo_range_get((void *)(intptr_t)w, i);
     if (mojo_is_registered_list(w))
         return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
+    /* A list-subclass instance in an untyped word: subscript answers from
+     * the backing list. */
+    if (_listsub_is_subclass_word(w))
+        return mojo_list_get_boxed(_listsub_unwrap((MojoList *)(intptr_t)w), i);
     if (mojo_is_registered_bytes(w))
         return mojo_bytes_get_checked((MojoBytes *)(intptr_t)w, i);
     /* A registered DICT, or a dict-subclass instance, held in an untyped
@@ -16319,6 +16393,8 @@ MojoList *mojo_word_as_list(int64_t w)
     int64_t u = mojo_box_word(w);
     if (mojo_is_registered_list(u))
         return (MojoList *)(intptr_t)u;
+    if (_listsub_is_subclass_word(u))
+        return _listsub_unwrap((MojoList *)(intptr_t)u);
     mojo_raise_type_error((char *)"object is not a list");
     return mojo_list_new();
 }
@@ -20937,6 +21013,11 @@ int64_t mojo_getitem_word(int64_t w, int64_t i)
         if (i < 0) i += mojo_list_len(l);
         return mojo_box_word(mojo_list_get_boxed(l, i));
     }
+    if (_listsub_is_subclass_word(w)) {
+        MojoList *l = _listsub_unwrap((MojoList *)(intptr_t)w);
+        if (i < 0) i += mojo_list_len(l);
+        return mojo_box_word(mojo_list_get_boxed(l, i));
+    }
     if (mojo_boxed_is_str(w)) return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
     return 0;
@@ -21802,6 +21883,9 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * "object is not iterable" on a box that isinstance() had just called a list. */
     if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'l')
         return (MojoList *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
+    /* A list-subclass instance in an untyped word iterates its backing list. */
+    if (_listsub_is_subclass_word(v))
+        return _listsub_unwrap((MojoList *)(intptr_t)v);
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,
@@ -32246,6 +32330,10 @@ static int _struct_word_truthy(int64_t w, int *known)
         m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
         if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m) != 0;
     }
+    /* A builtin-list subclass inherits list's truthiness (its backing list's
+     * length) when it defines neither `__bool__` nor `__len__`. */
+    if (_listsub_is_subclass_word(w))
+        return mojo_list_len(_listsub_unwrap((MojoList *)(intptr_t)w)) != 0;
     return 1;
 }
 
@@ -32264,6 +32352,10 @@ static int64_t _struct_word_len(int64_t w, int *known)
         int64_t m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
         if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m);
     }
+    /* A builtin-list subclass inherits list's `__len__` (its backing list's
+     * length) when it does not define one of its own. */
+    if (_listsub_is_subclass_word(w))
+        return mojo_list_len(_listsub_unwrap((MojoList *)(intptr_t)w));
     /* CPython's `object of type 'NAME' has no len()`, NAME the struct's
      * class when the class table knows it (a registered class); the bare
      * wording this raise has always used otherwise -- the runtime cannot
