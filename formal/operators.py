@@ -573,8 +573,31 @@ class Scope:
             held = self.of(node.obj)
             if isinstance(held, Items):
                 return held.item
+            if isinstance(held, Tuple):
+                # `x = t[0]` on a returned or displayed tuple: the element at
+                # a literal position carries that element's own type, so a
+                # lowered starred unpack (`tmp = value; x = tmp[0]`) keeps the
+                # struct type `if x:` asks.
+                index = M.integer_literal_value(node.index)
+                if isinstance(index, int) \
+                        and not isinstance(index, bool) \
+                        and -len(held.items) <= index < len(held.items):
+                    return held.items[index]
+                return None
             found = _method(self.unit, held, "__getitem__")
             return self.unit.returned(found[1], found[0]) if found else None
+        if isinstance(node, F.SliceExpr):
+            # A slice of a list/tuple is a list of the same element type; a
+            # lowered starred unpack binds `rest = tmp[i:]` this way.
+            held = self.of(node.obj)
+            if isinstance(held, Items):
+                return Items(held.item)
+            if isinstance(held, Tuple):
+                out = BOTTOM
+                for item in held.items:
+                    out = _join(out, item)
+                return Items(out)
+            return None
         if isinstance(node, F.TernaryExpr):
             return _join(self.of(node.then_val), self.of(node.else_val))
         if isinstance(node, F.BinaryOp):
