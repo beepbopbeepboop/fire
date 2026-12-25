@@ -192,4 +192,11 @@ def copy_needs_cast(dst: str, src: str) -> bool:
         return False
     if dst in _SCALAR_CLASS and src in _SCALAR_CLASS:
         return True
-    return arg_needs_word_cast(dst, src)
+    if arg_needs_word_cast(dst, src):
+        return True
+    # Two different pointer spellings (e.g. char* -> MojoList*, or
+    # MojoBoundMethod* -> void*) are incompatible in C/GIMPLE; emit an
+    # explicit cast so the assignment is well-typed.
+    if TypeLattice.ends_with_star(dst) and TypeLattice.ends_with_star(src):
+        return True
+    return False
