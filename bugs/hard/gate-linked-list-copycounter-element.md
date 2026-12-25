@@ -1,4 +1,4 @@
-SPLIT: gate-linked-list-copycounter-element-part1, gate-linked-list-copycounter-element-part2, gate-linked-list-copycounter-element-part3
+SPLIT: gate-linked-list-copycounter-element-part1, gate-linked-list-copycounter-element-part3 (imported in-tree half verified green on master; see test_linked_list_copycounter_element.py imported)
 
 # Gate: linked-list-copycounter-element is red on master
 
