@@ -484,6 +484,7 @@ SHOWN_CHARACTER = "character"
 CHARACTER_QUESTIONS = frozenset({"isdigit", "isalpha", "isalnum", "isupper",
                                  "islower", "isspace"})
 SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
+SHOWN_NUMBER_OR_NONE = "number or None"
 
 
 def note_holds(stmt, kind) -> None:

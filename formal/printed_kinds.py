@@ -241,6 +241,8 @@ def note(stmts, whole) -> None:
             M.note_shown(node, M.SHOWN_NONE)
         elif held == TD._B | TD._N:
             M.note_shown(node, M.SHOWN_BOOL_OR_NONE)
+        elif held == TD._I | TD._N:
+            M.note_shown(node, M.SHOWN_NUMBER_OR_NONE)
         elif TD.STR in held and held <= TD._S | TD._N:
             M.note_shown(node, M.SHOWN_TEXT if held == TD._S
                          else M.SHOWN_TEXT_OR_NONE)
