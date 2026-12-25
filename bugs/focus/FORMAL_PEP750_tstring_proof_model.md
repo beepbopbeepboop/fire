@@ -4134,3 +4134,45 @@ changing code (expect the memslot queue); proceed at item 1
 above.  Do not edit `bugs/hard/README.md`/`bugs/OPEN_WORK.md`
 from this lane — the landing stack regenerates the index.
 
+
+### 2026-12-24: status audit (no code change) — top-of-doc "remaining" is stale; str/repr/f-string spellings verified green
+
+This round did not land code. It audited the actual tree because the
+top-of-doc "Required Work / Next Steps" (lines ~33-81) and the user's
+task prompt listed items that are already present.
+
+**Measured (code inspection):**
+- `lib/ProofLib.lean` already defines `Template`/`Interpolation`
+  (L960/L973), `mojo_interpolation_new`/`mojo_template_new` and field
+  lemmas (L978-L1051). This matches the doc's own 2026-12-08 note
+  ("Lean types are not the blocker").
+- `formal/arm64_proof_gen.py` contains the t-string plan/readback/
+  chain machinery (`_tstring_dead_bindings`, `_tstring_readback_bindings`,
+  sentinel handling in `_bind_one`, Template post-extern chains).
+- Both formal codegens build a real Template (not placeholder) and
+  handle `str(t)`/`repr(t)`/`String(t)` via the template repr helper
+  (`formal/arm64_codegen.py` ~L14426-14455, `formal/x86_64_codegen.py`
+  ~L15729-15755).
+
+**Measured (targeted runtime smoke, host arm64, `test_formal_run.run_case`):**
+- `tstring_print_str_builds_and_evaluates` (`print(str(t))`) — PASS.
+- `tstring_repr_builds_and_evaluates` (`print(repr(t))`) — PASS.
+- `f"{t}"` f-string spelling (`print(f"{t}")` with `t = t"n={n}"`) — PASS
+  (output `Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', None, '')))`,
+  exit 0). This contradicts the stale tail note "str(t)/repr(t)/f\"{t}\"
+  spellings (currently refused ... measure first)"; measure-first shows the
+  spelling is accepted now.
+
+**Verification run (started, not awaited in this session):**
+- `python3 -m pytest -q test_formal_call_proof_gen.py -k tstring --maxfail=10`
+  was started as a targeted proof-gen check; result not captured here
+  because the command was still running when this status was written.
+- `python3 -m py_compile formal/arm64_proof_gen.py` — OK.
+
+**What remains (real, not the stale top-of-doc list):** the tail "Still
+open / hard remainder" items remain the right source, except item 7
+needs re-measurement/update for str/repr/f-string (now green on this
+tree per smoke above). The proof-model-side gaps (nested-statement
+bindings, typed/nested-binding breadth beyond measured cases,
+provenance-less Template arrivals, conversion sentinel boundaries,
+ELF container) remain open as documented.

@@ -6,6 +6,36 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-24 partial (3rd): FormatStruct `.fields(cb)` callback invocation (mechanism) wired
+
+`mojo/backend_gimple/emit_methods.py` (tracked FormatStruct handle, `fields`
+arm): when `fields()` gets exactly 1 arg and that arg is an IdentExpr naming a
+nested closure in the current function's `_closure_envs`/`_all_closures`, emit a
+direct call to the lifted closure with `(env, writer_word)` instead of
+stringifying the closure value. This matches the LinkedList `write_repr_to`
+shape (`def write_fields(mut w: Some[Writer]) {self_ptr}: ...;
+FormatStruct(...).fields(write_fields)`). A MojoBoundMethod* single-arg value
+is also invoked via `mojo_bound_method_call_1`. Normal single-value and
+multi-arg `fields(...)` still stringify as before.
+
+Verified (compiled with `fire.py build`, run binaries): simple no-capture
+callback `FormatStruct(writer,"P").fields(write_fields)` where `write_fields`
+does `w.write("x=", 42)` prints `P(x=42)`. Existing simple value case
+`FormatStruct(writer,"P").fields(self.x)` still prints `P(2)`.
+`python3 compile_stdlib.py -j8`: PASSED 610 / FAILED 0 (0 unexpected).
+`python3 build_stdlib_dylib.py`: built libmojostdlib (254 modules + runtime), rc0.
+
+Remaining / not solved here: the real LinkedList callback body is still not
+end-to-end correct. A repro mirroring LinkedList (`write_fields` captures
+`self_ptr = UnsafePointer(to=self)` and does
+`w.write("x=", self_ptr[].x, ", y=", self_ptr[].y)`) compiles but crashes at
+runtime (segfault; generated closure body mis-lowers the captured UnsafePointer
+dereference as a list `mojo_list_get_int`, so the pointer/capture typing inside
+the lifted closure is wrong). The callback invocation itself is now emitted;
+fixing the captured-UnsafePointer / `self_ptr[]` field access inside such
+closures is the next blocker for LinkedList `repr`/`write_repr_to` via
+FormatStruct.
+
 ### 2026-12-24 partial (2nd): repr() builtin now renders via write_repr_to/write_to too
 
 `_repr_value` (`mojo/backend_gimple/emit_resolve.py`, `ends_in_star` arm)

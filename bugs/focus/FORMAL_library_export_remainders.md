@@ -20,6 +20,12 @@ predicates are folded when an image is compiled (`build.drop_gpu_target_branches
 but the check reads the module's own parse, before that. Next step: give it the
 folded statements.
 
+**2026-12-24 partial (uncommitted):** `formal/build.py` now folds GPU-target
+branches (`drop_gpu_target_branches([stmts])`) before `library_free_edges` /
+`check_library_free_calls` on the program import-check path. Syntax-checked only;
+not end-to-end verified because `std._gpu.primitives.id` still stops earlier at
+`_builtin_targets.mojo`'s `_metal_m1_target` (per this doc).
+
 `std._gpu.primitives.id` does not get this far today. It stops at
 `_builtin_targets.mojo`'s `_metal_m1_target`, an MLIR attribute template.
 

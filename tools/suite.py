@@ -4168,7 +4168,7 @@ test('formal-lean-proof-memory-ceiling',
      expect='14 of 27: 11 stale proof-record fingerprints after emitter churn '
             '(wide_expr, wide_recv, list_literal_index, bigbody_proof) plus '
             'the 3 bigbody table/policy cases (doc: '
-            'bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md; '
+            'bugs/hard/FORMAL_x86_endtoend_stale_peak_records_other_stems.md; '
             'the bigbody per-proof-ceiling doc was deleted with its fix)',
      desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
