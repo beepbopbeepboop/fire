@@ -425,6 +425,28 @@ class Scope:
     def own_nodes(self):
         return _own_nodes(self.body)
 
+    def aliases(self, name):
+        """The names in this scope bound to the same value as `name` through
+        direct `other = name` assignments, transitively.
+
+        A list's element kinds are changed through any name that stands for
+        the same list: `xs = [1]; ys = xs; ys.append(R(1))` appends an `R` to
+        `xs` as well as to `ys`, so both names' types have to see the store.
+        """
+        neighbours: dict = {}
+        for other, hows in self._bound.items():
+            for how in hows:
+                if isinstance(how, F.IdentExpr):
+                    neighbours.setdefault(other, set()).add(how.name)
+                    neighbours.setdefault(how.name, set()).add(other)
+        found, stack = {name}, [name]
+        while stack:
+            for other in neighbours.get(stack.pop(), ()):
+                if other not in found:
+                    found.add(other)
+                    stack.append(other)
+        return found
+
     def _add(self, name, how):
         if name in self.globals:
             self.module()._add(name, ("soft", self, how))
@@ -561,9 +583,10 @@ class Scope:
             if out is None:
                 break
         if isinstance(out, Items):
-            for scope, value in self.unit.stored.get(name, ()):
-                if scope.home(name) is self:
-                    out = _join(out, Items(scope._held(value)))
+            for other in self.aliases(name):
+                for scope, value in self.unit.stored.get(other, ()):
+                    if scope.home(other) is self:
+                        out = _join(out, Items(scope._held(value)))
         self._reading.discard(name)
         if not self._reading:
             self._types[name] = out
