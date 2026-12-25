@@ -175,6 +175,51 @@ EXPECTED_OUTPUT = [
           "    f()\n",
      "9\n"),
 
+    # The doc's EARLY_EXIT shapes, measured against `tools/mojo run`: a nested
+    # exit inside an arm that already has its own exit is PLACED (2026-12-25),
+    # in the three measured forms below plus the refusal boundary after them.
+    ("nested_exit_no_read_in_exiting_arm",
+     _D + "def f(c: Bool, x: Bool):\n"
+          "    var d = D(3)\n"
+          "    if c:\n        if x:\n            return\n"
+          "        print(1)\n        return\n"
+          "    print(d.a)\n    print(7)\n"
+          "def main():\n"
+          "    f(True, True)\n    f(True, False)\n    f(False, False)\n",
+     "9\n9\n1\n3\n9\n7\n"),
+
+    ("nested_exit_read_then_exit_in_exiting_arm",
+     _D + "def f(c: Bool, x: Bool):\n"
+          "    var d = D(3)\n"
+          "    if c:\n        if x:\n            return\n"
+          "        print(d.a)\n        return\n"
+          "    print(d.a)\n"
+          "def main():\n"
+          "    f(True, True)\n    f(True, False)\n    f(False, False)\n",
+     "9\n3\n9\n3\n9\n"),
+
+    ("nested_read_and_exit_compound_before_arm_exit",
+     _D + "def f(c: Bool, x: Bool):\n"
+          "    var d = D(3)\n"
+          "    if c:\n        if x:\n            print(d.a)\n            return\n"
+          "        return\n"
+          "    print(7)\n    print(d.a)\n"
+          "def main():\n"
+          "    f(True, True)\n    f(True, False)\n    f(False, False)\n",
+     "3\n9\n9\n7\n3\n9\n"),
+
+    ("two_nested_exit_arms_in_an_exiting_arm",
+     _D + "def f(c: Bool, x: Bool, y: Bool):\n"
+          "    var d = D(3)\n"
+          "    if c:\n        if x:\n            return\n"
+          "        if y:\n            return\n"
+          "        print(d.a)\n        return\n"
+          "    print(d.a)\n"
+          "def main():\n"
+          "    f(True, True, False)\n    f(True, False, True)\n"
+          "    f(True, False, False)\n    f(False, False, False)\n",
+     "9\n9\n3\n9\n3\n9\n"),
+
     # The live use before the return is the last use; the unreachable mention
     # after the return must not extend the lifetime (measured: `3, 9`).
     ("live_use_before_return_ignores_unreachable_mention_after",
@@ -467,15 +512,93 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
         self.assertEqual(calls, [])
 
-    def test_nested_exit_inside_an_exiting_arm_is_refused(self):
-        # The path that leaves through the NESTED arm is a different shape,
-        # not measured; the candidate is left alone rather than placed
-        # wrongly.
+    def test_nested_exit_inside_an_exiting_arm_is_placed(self):
+        # Measured (`tools/mojo run`): h(True, True) prints `9` — the nested
+        # arm that leaves without reading gets the call at its START;
+        # h(True, False) prints `3, 9` — the arm's own read destroys after the
+        # read, before the arm's return. The top-level last use still gets the
+        # call after it.
         src = _STRUCT + ("def f(c: Bool, x: Bool):\n    var d = D(3)\n"
                          "    if c:\n        if x:\n            return\n"
                          "        print(d.a)\n        return\n    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        arm = body[1].then_body               # [IfStmt, print, dtor, return]
+        self.assertEqual(_dtor_names(arm), ["d"])
+        self.assertIsInstance(arm[2], F.ExprStmt)   # after the arm's read
+        self.assertIsInstance(arm[-1], F.ReturnStmt)
+        nested = arm[0].then_body             # [dtor, return]
+        self.assertEqual(_dtor_names(nested), ["d"])   # the nested arm's own
+
+    def test_nested_exit_in_an_arm_that_never_reads_is_placed_once_at_the_arm_start(self):
+        # Measured: g(True, True) prints `9` and g(True, False) prints `9, 1`
+        # — the arm never reads the name, so the value is dead at the arm's
+        # start on EVERY path inside it: the one call there covers the nested
+        # exit arm too (a second call inside the nested arm would destroy
+        # twice), and it prints before the arm's own `print(1)`.
+        src = _STRUCT + ("def f(c: Bool, x: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        if x:\n            return\n"
+                         "        print(1)\n        return\n"
+                         "    print(d.a)\n    print(7)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        arm = body[1].then_body               # [dtor, IfStmt, print(1), return]
+        self.assertEqual(_dtor_names(arm), ["d"])
+        self.assertIsInstance(arm[0], F.ExprStmt)   # at the arm's START
+        nested = arm[1].then_body             # [return] — untouched
+        self.assertEqual(_dtor_names(nested), [])
+
+    def test_last_read_inside_a_compound_that_exits_is_placed_after_it(self):
+        # Measured: n(True, True) prints `3, 9` — the read inside the compound
+        # destroys there, mid-compound at the last use; n(True, False) prints
+        # `9` — the fall-through path destroys after the compound, before the
+        # arm's return; n(False, False) prints `7, 3, 9` — the top-level last
+        # use. The after-compound call runs only on paths that never read.
+        src = _STRUCT + ("def f(c: Bool, x: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        if x:\n            print(d.a)\n"
+                         "            return\n        return\n"
+                         "    print(7)\n    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 4)])
+        arm = body[1].then_body               # [IfStmt, dtor, return]
+        self.assertEqual(_dtor_names(arm), ["d"])
+        self.assertIsInstance(arm[0], F.IfStmt)    # the call is AFTER the compound
+        nested = arm[0].then_body             # [print, dtor, return]
+        self.assertEqual(_dtor_names(nested), ["d"])
+
+    def test_two_nested_exit_arms_in_an_exiting_arm_are_each_placed(self):
+        # Measured: p(True, True, _) prints `9` and p(True, False, True)
+        # prints `9` — each nested arm that leaves without reading gets the
+        # call at its start; p(True, False, False) prints `3, 9` — the arm's
+        # read destroys after the read, before the arm's return.
+        src = _STRUCT + ("def f(c: Bool, x: Bool, y: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        if x:\n            return\n"
+                         "        if y:\n            return\n"
+                         "        print(d.a)\n        return\n"
+                         "    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 3)])
+        arm = body[1].then_body               # [if x:, if y:, print, dtor, return]
+        self.assertEqual(_dtor_names(arm), ["d"])
+        self.assertEqual(_dtor_names(arm[0].then_body), ["d"])   # x arm start
+        self.assertEqual(_dtor_names(arm[1].then_body), ["d"])   # y arm start
+
+    def test_compound_read_that_falls_through_is_still_refused(self):
+        # Measured: the real compiler destroys at the read, MID-compound —
+        # `if x: print(d.a)` inside the arm prints 3 then 9 before the arm's
+        # return — which this pass cannot place, so the arm's own exit keeps
+        # the candidate refused even though a later top-level use exists.
+        # (The refusal boundary of the placement above: the compound's arm has
+        # no top-level exit, so a fall-through path reads.)
+        src = _STRUCT + ("def f(c: Bool, x: Bool):\n    var d = D(3)\n"
+                         "    if c:\n        if x:\n            print(d.a)\n"
+                         "        return\n    print(7)\n    print(d.a)\n")
         _, refused, calls = _run(src, "f")
-        self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
+        self.assertEqual(refused, [("d", "D", DS.COMPOUND_LAST_USE)])
         self.assertEqual(calls, [])
 
     def test_unreachable_mention_after_a_top_level_return_is_ignored(self):

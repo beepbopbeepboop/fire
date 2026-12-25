@@ -83,12 +83,13 @@ print what they print today):**
   arm shapes (an exit inside an `if`/`elif`/`else` arm, a loop body, or a
   nested arm) are now PLACED by the liveness scan below; an unreachable
   mention after a top-level exit is no longer treated as a live use (the m10
-  shape is placed at the last live use / declaration). What is still refused
-  is an exit inside a `with` body / `try` handler / `match` case / nested
-  `def` (parts the pass cannot plumb a call into), a `return`/`raise` whose
-  own value reads the name (including a top-level one), a nested exit inside
-  an arm that already has one, and a `break`/`continue` not inside a loop of
-  its own;
+  shape is placed at the last live use / declaration). **Narrowed
+  2026-12-25**: a nested exit inside an arm that already has one is placed
+  too (see the entry below). What is still refused is an exit inside a
+  `with` body / `try` handler / `match` case / nested `def` (parts the pass
+  cannot plumb a call into), a `return`/`raise` whose own value reads the
+  name (including a top-level one), and a `break`/`continue` not inside a
+  loop of its own;
 - a Python (`.py`) source — CPython keeps a local alive until its frame ends,
   which is a different rule (`enabled=False`);
 - an IMPORTED struct's `__del__` (`formal/uncompiled.py` can leave it out of its
@@ -267,3 +268,74 @@ end-to-end cases pin this (both backends); the old
 "Done when" stays open: the other items (bare uses, consuming methods,
 mid-statement last uses, imported structs, `.py` sources, the stdlib compile)
 plus the narrowed EARLY_EXIT remainders above.
+
+### 2026-12-25 — nested exits inside an exiting arm: PLACED
+
+The EARLY_EXIT remainder the entries above left open — "a nested exit inside
+an arm that already has one" — is placed in `formal/destructors.py`'s arm
+scan. Seven programs were measured against `tools/mojo run` this round
+(`D.__del__` prints `9`); the shapes and the rule each placement follows:
+
+```
+def g(c: Bool, x: Bool):          def h(c: Bool, x: Bool):
+    var d = D(3)                      var d = D(3)
+    if c:                             if c:
+        if x:                             if x:
+            return                           return
+        print(1)                         print(d.a)
+        return                           return
+    print(d.a)                       print(d.a)
+    print(7)
+g(T,T) -> 9    g(T,F) -> 9 1       h(T,T) -> 9    h(T,F) -> 3 9
+g(F,F) -> 3 9 7                    h(F,F) -> 3 9
+```
+
+- **an arm that leaves through its own exit and never reads the name** gets
+  the ONE call at its START: the value is dead at the arm's entry on every
+  path inside it, so the nested exit arm needs no call of its own — a second
+  call inside the nested arm would destroy twice (measured: the `9` precedes
+  the arm's own `print(1)`, and the taken nested arm prints `9` and nothing
+  else).
+- **an arm that reads and then leaves, with a nested exit above the read**:
+  the nested arm's path gets its own placement inside it (at the nested arm's
+  start when it never reads), and the arm's own exit goes after the arm's
+  last direct read (measured: `9` / `3 9` / `3 9`). Two nested exit arms
+  compose the same way, each getting its start call (`9` / `9` / `3 9` /
+  `3 9`).
+- **the arm's last direct read inside a compound that exits from within**
+  (`if x: print(d.a); return` then the arm's own `return`): the call goes
+  after the compound — measured, the read destroys mid-compound (`3 9`) and
+  the fall-through path that skipped the compound destroys after it (`9`),
+  with the declaring block's later top-level use still placing after itself
+  (`7 3 9`) — but only when every path through the compound that reads the
+  name leaves it through an exit inside it (`_compound_reads_exit_inside`:
+  an `if` with no `else`/`elif` whose arm holds a top-level `return`/`raise`).
+  A compound whose fall-through path READS stays refused: measured, the real
+  compiler destroys at the read, mid-compound (`if x: print(d.a); print(1)`
+  prints `3 9 1`, and the no-read fall-through destroys at the join, `9 7`),
+  which this pass cannot place — `COMPOUND_LAST_USE` stands for that shape,
+  and with it the top-level refusal of a last use inside a compound (the
+  "last use inside a compound statement" item, still open).
+- An arm that leaves through an exit whose own value reads the name stays
+  refused (`EARLY_EXIT`), as does everything else the entries above left
+  open.
+
+Tests: `python3 test_formal_destructors.py` — 40/40 (14 end-to-end through
+`fire.py build --formal` on both backends, 26 AST), 14.5 s under
+`memslot --gb 8`. The 8 new placement tests (4 end-to-end carrying the
+measured outputs above, 4 AST) were checked to FAIL against the pre-fix
+module — the end-to-end ones build and run with the destructor's effects
+missing (`3 3` where `9 9 3 9 3 9` is expected: the original bug's silence),
+the AST ones refuse — and pass after. Per the doc's "Done when",
+`test_nested_exit_inside_an_exiting_arm_is_refused` became
+`test_nested_exit_inside_an_exiting_arm_is_placed` (no RefusalTests case may
+assert a refusal the fix has removed), and
+`test_compound_read_that_falls_through_is_still_refused` pins the new
+refusal boundary.
+
+"Done when" stays open: bare uses, consuming methods, mid-statement last
+uses, last uses inside compounds (the join-point and mid-compound shapes
+measured above are part of it), imported structs, `.py` sources, the stdlib
+compile, and the narrowed EARLY_EXIT remainders (exits in a `with` body /
+`try` handler / `match` case / nested `def`, return-values that read the
+name, stray `break`/`continue`).

@@ -53,14 +53,23 @@ WHAT IS DECIDED HERE, and why each rule is a refusal rather than a guess:
 
   A mention after an exit in the SAME block is unreachable and is not treated as
   a last use (so the value ends at its last live use, as the real compiler does).
+  A NESTED exit inside an arm that already has its own exit is placed too
+  (measured): with no read on any path of the arm, the one call at the arm's
+  START covers every path inside it — recursing into the nested arm would
+  destroy twice; with a read, the nested arm's own exit paths get their
+  placements inside it and the arm's own exit goes after the arm's last direct
+  read, or — when that last read sits inside a compound — after the compound,
+  but only when every path through the compound that reads the name leaves it
+  through an exit inside it (`_compound_reads_exit_inside`).
   Still refused: an exit inside a `with` body, a `try` handler, a `match` case
   or a nested `def` (parts this pass cannot plumb a call into); a `return`/`raise`
   whose OWN value expression reads the name (the value is evaluated before any
   call this pass could place, and that order is unmeasured) — including a
-  top-level `return d.a`; a nested compound holding an exit inside an arm that
-  already has one (a different shape, unmeasured); and a `break`/`continue` not
-  inside a loop of its own. A `break`/`continue` inside a loop is fine: the value
-  lives on after the loop.
+  top-level `return d.a`; a last read inside a compound whose fall-through path
+  reads the name (the real compiler destroys at the read, mid-compound —
+  measured: `if x: print(d.a); print(1)` prints 3, 9, 1); and a `break`/`continue`
+  not inside a loop of its own. A `break`/`continue` inside a loop is fine: the
+  value lives on after the loop.
 * Several locals ending at the same statement are destroyed in reverse order of
   declaration, which `tools/mojo run` confirms for two borrowed arguments of one
   `print` — and across nesting levels, for a local declared in an arm and one
@@ -287,6 +296,43 @@ def _statement_end_is_exact(stmt, name):
     return False
 
 
+def _compound_reads_exit_inside(stmt, name):
+    """True if a call placed right after `stmt` can only run on paths that did
+    NOT read `name` — the condition under which "after the compound" is the
+    end-of-life point for the enclosing arm's own exit.
+
+    Measured (`D.__del__` prints 9):
+
+        if x:                    # the compound's arm reads, then exits
+            print(d.a)           #   -> 3, then 9 INSIDE the compound
+            return
+        return                   # the arm's own exit -> 9 after the compound
+                                 #    on the path that skipped the compound
+
+    The read destroys mid-compound (at the last use, as anywhere else), so the
+    only paths a call after the compound can run on are the ones that fell
+    through it without reading — and that holds exactly when every path through
+    the compound that reads the name leaves through an exit inside it.
+
+    Conservative by design, and only for the measured shape: an `if` with no
+    `else` and no `elif` whose arm holds a top-level `return`/`raise`. An
+    `else`/`elif` path's value dies at THAT arm's start, not after the compound
+    (its dead edge enters the arm); a loop's fall-through can read on an earlier
+    iteration; and a reading arm without a top-level exit needs the call
+    mid-compound (measured: `if x: print(d.a); print(1)` destroys at the read,
+    printing 3, 9, 1 — a call after the compound would print 3, 1, 9). All
+    unsure shapes, all False.
+    """
+    if not isinstance(stmt, F.IfStmt):
+        return False
+    if stmt.else_body is not None or stmt.elifs:
+        return False
+    arm = stmt.then_body
+    if not isinstance(arm, list):
+        return False
+    return any(isinstance(s, (F.ReturnStmt, F.RaiseStmt)) for s in arm)
+
+
 def _arm_placements(arm, name, in_loop):
     """Where the call goes for the paths that leave `arm` through an exit.
 
@@ -304,26 +350,46 @@ def _arm_placements(arm, name, in_loop):
         # before any call this pass could place, and that order is unmeasured.
         if _mentions(getattr(arm[e], "value", None), name):
             return [], EARLY_EXIT
-        # A compound holding an exit before the arm's own exit: the path that
-        # leaves through it is a different shape, unmeasured, refused.
-        for idx in range(e):
-            if _holds_exit(arm[idx], in_loop):
-                return [], EARLY_EXIT
         # Every path through this arm leaves at `e` — nothing above it holds an
         # exit — so the value ends at its last read ON THE ARM, or, with no read
         # at all, at the start of the arm: measured, the `9` comes before the
-        # arm's first statement, not after its last (`f`/`g` above).
+        # arm's first statement, not after its last (`f`/`g` above). A NESTED
+        # exit does not change that: with no read on any path of the arm the
+        # value is already dead at the arm's start, so the one call there covers
+        # the nested arm's path too (measured: the taken nested arm prints the
+        # `9` first, and the arm that prints before returning prints `9` before
+        # it), and recursing into it would destroy twice.
         m = None
         for idx in range(e):
             if _mentions(arm[idx], name):
                 m = idx
+        placements = []
         if m is None:
             return [(arm, _HEAD)], None
-        if not isinstance(arm[m], _SIMPLE):
+        if isinstance(arm[m], _SIMPLE):
+            if not _statement_end_is_exact(arm[m], name):
+                return [], MID_STATEMENT_END
+            placements.append((arm, arm[m]))
+        elif _compound_reads_exit_inside(arm[m], name):
+            # The last read is inside a compound that leaves through an exit of
+            # its own, and every path of that compound that reads the name
+            # leaves it there: the call after the compound is the arm's own
+            # exit's point, and the compound's internal placements (below) cover
+            # the paths that leave through it.
+            placements.append((arm, arm[m]))
+        else:
             return [], COMPOUND_LAST_USE
-        if not _statement_end_is_exact(arm[m], name):
-            return [], MID_STATEMENT_END
-        return [(arm, arm[m])], None
+        # A compound before the arm's own exit that holds an exit: the paths
+        # leaving through it get their placements inside it, merged by that
+        # block's own `_block` run. Skipped when `m` is None — there the
+        # arm-start call already covers every path in the arm.
+        for idx in range(e):
+            if _holds_exit(arm[idx], in_loop):
+                p, reason = _compound_placements(arm[idx], name, in_loop)
+                if reason:
+                    return [], reason
+                placements.extend(p)
+        return placements, None
     # No direct exit: this arm falls through. An exit below it leaves through a
     # nested compound; recurse into the compounds that hold one.
     placements = []
