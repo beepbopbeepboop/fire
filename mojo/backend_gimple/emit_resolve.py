@@ -610,7 +610,8 @@ def _register_closure_struct_inits(gen, stmts: list) -> None:
                     for _i, (_pn, _pt) in enumerate(m.params):
                         if _i == 0 and _pn == 'self':
                             continue
-                        _ctypes.append(gen._param_ctype(_pn, _pt, m))
+                        _ctypes.append(gen._param_ctype(_pn, _pt, m,
+                                                        self_struct=s.name))
                     gen.func_param_types[_mangled] = _ctypes
 
 

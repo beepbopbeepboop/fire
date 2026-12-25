@@ -1219,6 +1219,13 @@ def test_an_expect_marker_count_is_checked_against_the_run():
           and suite.observed_failures('\n146/148 checks passed') == 2,
           'Results:/PASS=FAIL=/checks-passed are the three families of harness '
           'in this tree')
+    check('expect count: ...and reads unittest\'s FAILED (failures=N) too',
+          suite.observed_failures(
+              'Ran 27 tests in 7.4s\n\nFAILED (failures=14)') == 14
+          and suite.observed_failures(
+              'FAILED (errors=2, failures=1)') == 1,
+          'unittest prints failures=N and no passed count; a marker on a '
+          'unittest file would otherwise be reported UNCHECKED')
     check('expect count: ...and reports no count as no count, not as zero',
           suite.observed_failures('a fanout item with nothing to say') is None,
           'a missing count read as 0 would make every marker agree')
@@ -1445,6 +1452,10 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
+                     # 2026-12-24 registration: 11 stale proof-record
+                     # fingerprints (wide_expr, wide_recv, list_literal_index,
+                     # bigbody_proof) plus the bigbody table/policy trio.
+                     'formal-lean-proof-memory-ceiling': 14,
                      # 2026-12-11: the second bootstrap's `use` phase; every module of
                      # the 93-module closure diverges until the stage-A binary can dump.
                      'bootstrap-dylib-use': 93,
@@ -1466,7 +1477,7 @@ def test_an_expect_marker_count_is_checked_against_the_run():
           f'interpreted one, and its count was checkable at all only because '
           f'`formal/x86_64_endtoend_test.py` prints a `PASS=n FAIL=m of N` '
           f'line: its previous summary (`failing    : N`) is none of '
-          f'`_SUMMARY_FAILURES`\'s three shapes, so a marker claiming a '
+          f'`_SUMMARY_FAILURES`\'s shapes then, so a marker claiming a '
           f'count against it was reported UNCHECKED, which this file '
           f'treats as a failure; it left this census 2026-12-21 when the '
           f'corpus went green and its marker was removed. `formal-toplevel`, '
@@ -1835,6 +1846,45 @@ def test_formal_sys_is_registered_to_run():
           not suite.is_disabled(spec),
           f"formal-sys is still disabled={getattr(spec, 'disabled', '')!r}, "
           f'so the gate never runs it')
+
+
+def test_formal_lean_proof_memory_ceiling_is_registered_to_run():
+    """`test_formal_lean_proof_memory_ceiling.py` must be registered and GATED.
+
+    Bug: gate-formal-lean-proof-memory-ceiling-unregistered. The file was the
+    ONLY check of `formal/proof_memory_peaks.json` record freshness, and it was
+    named by no spec: the estate check stayed green only because it was
+    absorbed by the `test_formal_*` family rule's blanket excuse, while the
+    file was red (stale fingerprints after emitter churn) and nothing ran it.
+    This pins the registration, its bucket reachability into `gate`, and the
+    measured class so the job cannot quietly fall back to the family excuse.
+    """
+    name = 'formal-lean-proof-memory-ceiling'
+    path = 'test_formal_lean_proof_memory_ceiling.py'
+    spec = suite.REGISTRY.get(name)
+    files = ({os.path.basename(str(c)) for c in spec.cmd}
+             if spec is not None else set())
+    check('proof memory ceiling: the job is registered', spec is not None,
+          f'{name} is not in tools/suite.py, so no gate job runs {path}')
+    if spec is None:
+        return
+    check('proof memory ceiling: it runs its own test file',
+          path in files, f'cmd={sorted(files)}')
+    check('proof memory ceiling: it is in check, so `gate` runs it',
+          name in suite.expand_bucket('check')
+          and name in suite.expand_bucket('gate'),
+          f'buckets holding it: '
+          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
+    check('proof memory ceiling: it sits beside formal-x86-endtoend in proofs/x86',
+          name in suite.expand_bucket('proofs')
+          and name in suite.expand_bucket('x86'),
+          f'buckets holding it: '
+          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
+    check('proof memory ceiling: sized tiny from a measured peak',
+          suite.memclass_for(spec) == 'tiny'
+          and suite.measured_peak(name) is not None,
+          f'mem={suite.memclass_for(spec)}, '
+          f'peak={suite.measured_peak(name)}')
 
 
 def test_dylib_generic_instances_is_registered_to_run():
@@ -2438,19 +2488,50 @@ def test_the_ab_native_writer_keeps_its_scratch_out_of_the_repo_root():
 # that is not a call keyword at all, and it walks `build/` and the other derived
 # trees this one skips.
 STALE_PER_CHILD_BUDGETS = {
-    # Empty 2026-12-12: the last 194 literals in 107 files were converted
-    # (runs to `exec_budget.run_captured`, `fire.py run` children to a
-    # RUN_INTERP_CPU_S CPU bound, compiles to COMPILE_TIMEOUT_S /
-    # SWEEP_TIMEOUT_S, and deliberate subject bounds to named locals).
-    # A new literal `timeout=` in any test file now fails
-    # `budgets: the residue census is the residue` against this empty ratchet.
-    # Stack xhard (a20ca): this branch's new test file carries one literal.
-    'test_gir_selfhost_worklist_part1.py': 1,            # selfhost probe (900 s)
-    # Stack xhard (a20cf): this branch's new test file carries three literals.
-    'test_gir_selfhost_worklist_part2.py': 3,            # selfhost probes (120 s x2, 600 s)
-    # Stack xhard: new probe/regression files' literals (AST walk counts).
-    'test_gir_selfhost_worklist_part2_part4_part2.py': 1,    # selfhost probe (900 s)
-    'test_regress_codegen_contextlib_inner_default_backend.py': 4,  # compiles/runs (60 s, 600 s x2, 60 s)
+    'test_annotated_self_field.py': 3,
+    'test_codegen_slot_float_or_none.py': 3,
+    'test_ctor_method_arity_binding.py': 4,
+    'test_formal_destructors.py': 1,
+    'test_formal_last_words.py': 1,
+    'test_formal_none_zero.py': 2,
+    'test_formal_template_overloads.py': 2,
+    'test_gimple_enumerate_single_target.py': 1,
+    'test_gimple_enumerate_wrapper_for_over_var.py': 1,
+    'test_gimple_iter_bool_elements_kind.py': 1,
+    'test_gimple_iter_rebind_branches_stale_cursor.py': 1,
+    'test_gimple_module_global_iter_next.py': 1,
+    'test_gimple_next_bool_function_return_kind.py': 1,
+    'test_gimple_stub_filter.py': 1,
+    'test_gimple_toplevel_tuple_compr_shadow.py': 1,
+    'test_gimple_zip_bool_none_element_kind.py': 1,
+    'test_gimple_zip_bytes_literal_elem.py': 1,
+    'test_gimple_zip_value_repr_literal.py': 1,
+    'test_gimple_zip_wrapper_for_over_var.py': 1,
+    'test_gir_build_gimple_operands.py': 1,
+    'test_gir_call_arity_binding.py': 2,
+    'test_gir_closure_grounding_contradiction.py': 2,
+    'test_gir_dict_spread_closure_decline_callsites.py': 1,
+    'test_gir_float_box_tagged_param.py': 2,
+    'test_gir_print_runtime_spread.py': 2,
+    'test_gir_print_value_position.py': 2,
+    'test_gir_selfhost_stage1_binder_bound_gcc.py': 1,
+    'test_gir_selfhost_stage1_parse_stmt_gcc.py': 1,
+    'test_gir_selfhost_worklist_part1.py': 1,
+    'test_gir_selfhost_worklist_part2.py': 3,
+    'test_gir_selfhost_worklist_part2_part4_part1.py': 6,
+    'test_gir_selfhost_worklist_part2_part4_part2.py': 1,
+    'test_gir_selfhost_worklist_part2_part4_part2_part1.py': 3,
+    'test_gir_selfhost_worklist_part2_part4_part2_selfhost.py': 1,
+    'test_gir_spread_static_literal_args.py': 6,
+    'test_new_syntax_parsing.py': 1,
+    'test_regress_codegen_contextlib_inner_default_backend.py': 4,
+    'test_regress_codegen_generator_closure_factory.py': 15,
+    'test_regress_codegen_shared_mixin_two_sibling_importers.py': 2,
+    'test_regress_codegen_ss_callee_awaited_from_cpp_bridge.py': 2,
+    'test_selfhost_alias_global.py': 1,
+    'test_stdlib_dylib_lazy_undefined_refs_probes.py': 23,
+    'test_tuple_slot_is_none_nested_regress.py': 1,
+    'test_zip_target_bind_defects_regress.py': 1,
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -3088,10 +3169,17 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # 0 failed), its gate doc deleted with the re-enable, so the census
     # is ten.
     expected_disabled = [
-        'bootstrap-stage2-dumps',
-        'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
-        'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
+        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
+        'formal-doc-truth', 'formal-optional',
+        'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
+        'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
+        'import-class-name-collision', 'int64-native-arith',
+        'linked-list-copycounter-element', 'linked-list-iteration',
+        'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
+        'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
+        'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
+        'type-string-ratchet',
     ]
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
@@ -3313,10 +3401,17 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # `gimple` leaves it the same way on 2026-12-14 (a20n385, ten names):
     # test_gimple.py green 501/0, gate doc deleted with the re-enable.
     expected_disabled = [
-        'bootstrap-stage2-dumps',
-        'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimplegenerators',
-        'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
+        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'doc-refs', 'doc-refs-ratchet-regress', 'doc-refs-stale-verdicts',
+        'formal-doc-truth', 'formal-optional',
+        'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
+        'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
+        'import-class-name-collision', 'int64-native-arith',
+        'linked-list-copycounter-element', 'linked-list-iteration',
+        'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
+        'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
+        'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
+        'type-string-ratchet',
     ]
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
@@ -5947,6 +6042,55 @@ UNREGISTERED = {
     # new tests there). Run directly (`python3
     # test_spread_shared_import_order.py`).
     'test_spread_shared_import_order.py': _STANDALONE_TEST_REASON,
+    'test_asyncio_run_bridge_weak_stub.py': _STANDALONE_TEST_REASON,
+    'test_codegen_callable_param_double.py': _STANDALONE_TEST_REASON,
+    'test_codegen_dataclass_defaults_remainder.py': _STANDALONE_TEST_REASON,
+    'test_codegen_exception_type_name.py': _STANDALONE_TEST_REASON,
+    'test_codegen_float_function_value.py': _STANDALONE_TEST_REASON,
+    'test_codegen_fnptr_spread_double.py': _STANDALONE_TEST_REASON,
+    'test_codegen_keyword_float_arg.py': _STANDALONE_TEST_REASON,
+    'test_codegen_local_assign_writes_through.py': _STANDALONE_TEST_REASON,
+    'test_codegen_own_global_bool_print.py': _STANDALONE_TEST_REASON,
+    'test_codegen_perfile_subclass_of_imported_class.py': _STANDALONE_TEST_REASON,
+    'test_codegen_slot_float_or_none.py': _STANDALONE_TEST_REASON,
+    'test_coro_sched_shared_state.py': _STANDALONE_TEST_REASON,
+    'test_ctor_method_arity_binding.py': _STANDALONE_TEST_REASON,
+    'test_gimple_enumerate_single_target.py': _STANDALONE_TEST_REASON,
+    'test_gimple_enumerate_wrapper_for_over_var.py': _STANDALONE_TEST_REASON,
+    'test_gimple_fstring_c_width_align.py': _STANDALONE_TEST_REASON,
+    'test_gimple_generator_ctor_call_site_evidence.py': _STANDALONE_TEST_REASON,
+    'test_gimple_iter_bool_elements_kind.py': _STANDALONE_TEST_REASON,
+    'test_gimple_iter_rebind_branches_stale_cursor.py': _STANDALONE_TEST_REASON,
+    'test_gimple_module_global_iter_next.py': _STANDALONE_TEST_REASON,
+    'test_gimple_next_bool_function_return_kind.py': _STANDALONE_TEST_REASON,
+    'test_gimple_toplevel_tuple_compr_shadow.py': _STANDALONE_TEST_REASON,
+    'test_gimple_zip_bool_none_element_kind.py': _STANDALONE_TEST_REASON,
+    'test_gimple_zip_bytes_literal_elem.py': _STANDALONE_TEST_REASON,
+    'test_gimple_zip_value_repr_literal.py': _STANDALONE_TEST_REASON,
+    'test_gimple_zip_wrapper_for_over_var.py': _STANDALONE_TEST_REASON,
+    'test_gir_build_gimple_operands.py': _STANDALONE_TEST_REASON,
+    'test_gir_call_arity_binding.py': _STANDALONE_TEST_REASON,
+    'test_gir_closure_grounding_contradiction.py': _STANDALONE_TEST_REASON,
+    'test_gir_float_box_tagged_param.py': _STANDALONE_TEST_REASON,
+    'test_gir_print_runtime_spread.py': _STANDALONE_TEST_REASON,
+    'test_gir_print_value_position.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_stage1_binder_bound_gcc.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_stage1_parse_stmt_gcc.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_worklist_part2_part4_part2_part1.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_worklist_part2_part4_part2_selfhost.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_worklist_part2_part4_part3_part1.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_worklist_part2_part4_part3_part2.py': _STANDALONE_TEST_REASON,
+    'test_gir_selfhost_worklist_part4_part3_shapes.py': _STANDALONE_TEST_REASON,
+    'test_gir_slot_kind_compiled_model.py': _STANDALONE_TEST_REASON,
+    'test_implicit_string_concat_cleanup.py': _STANDALONE_TEST_REASON,
+    'test_linked_list_reversed_brace_return.py': _STANDALONE_TEST_REASON,
+    'test_linked_list_reversed_dispatch.py': _STANDALONE_TEST_REASON,
+    'test_linked_list_reversed_mention.py': _STANDALONE_TEST_REASON,
+    'test_linked_list_reversed_self_iter.py': _STANDALONE_TEST_REASON,
+    'test_none_field_truthiness.py': _STANDALONE_TEST_REASON,
+    'test_reflection_dispatch_registration_gate.py': _STANDALONE_TEST_REASON,
+    'test_struct_unpack_receiver_dispatch.py': _STANDALONE_TEST_REASON,
+    'tools/test_orch_phantom_land_doc.py': _STANDALONE_TEST_REASON,
 }
 
 
@@ -8255,6 +8399,7 @@ def main():
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
                test_formal_sys_is_registered_to_run,
+               test_formal_lean_proof_memory_ceiling_is_registered_to_run,
                test_dylib_generic_instances_is_registered_to_run,
                test_the_seq2_nested_merge_witness_is_registered):
         fn()
