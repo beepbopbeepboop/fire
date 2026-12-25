@@ -23247,6 +23247,13 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
         gen._goto(bb_done)
         gen._emit_label(bb_miss)
         miss_mangled = gen._struct_method_csym(_dsub_r, '__missing__', '')
+        # The __missing__ method's key param may be typed char* (method uses
+        # k as a string directly) or int64_t (method uses str(k)/treats it as a
+        # word). The call must match the callee's expectation.
+        _ret = gen.func_return_types.get(miss_mangled)
+        _params = gen.func_param_types.get(miss_mangled) or [] if _ret else []
+        _key_param_t = _as_str(_params[1]) if len(_params) > 1 else 'char *'
+        _key_wants_word = not gimple_ctypes.TypeLattice.is_cstr(_key_param_t)
         if _word is not None:
             # The method receives the key as TEXT: the word's display string,
             # the spelling `str(k)` gives in CPython (a tuple's repr, an
@@ -23254,9 +23261,75 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
             # purpose -- the method may keep it.
             _disp = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                                    [('int64_t', _word)])
-            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), ('char *', _disp)])
+            if _key_wants_word:
+                _disp = gen._call_expr('int64_t', 'mojo_box_from_str',
+                                       [('char *', _disp)])
+                mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), ('int64_t', _disp)])
+            else:
+                mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), ('char *', _disp)])
         else:
-            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), (kt, kv)])
+            _miss_kv = kv
+            _miss_kt = kt
+            # __missing__ receives str(k) in CPython. The key's canonical char*
+            # is the DICT-LOOKUP spelling, which is not always the display
+            # spelling: a bool is "0"/"1" (the int-domain spelling so True/1
+            # share a slot) but str(True) is "True"; a dyn-word key (boxed
+            # bool/None/float) was rendered by mojo_dict_key_word for lookup,
+            # but the method needs the display. Recover the display from the
+            # original word stashed by _stable_missing_key.
+            if (key_node is not None
+                    and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
+                # Static bool: _hit_orig is the raw 0/1 int64.
+                _bv = gen._cast('int64_t', _hit_orig if _hit_orig is not None else '0')
+                _disp = gen._new_temp('char *')
+                _bb_t = gen._new_bb()
+                _bb_f = gen._new_bb()
+                _bb_j = gen._new_bb()
+                gen._cond_goto(f"{_bv} != 0", _bb_t, _bb_f)
+                gen._emit_label(_bb_t)
+                gen._copy(_disp, '"True"')
+                gen._goto(_bb_j)
+                gen._emit_label(_bb_f)
+                gen._copy(_disp, '"False"')
+                gen._goto(_bb_j)
+                gen._emit_label(_bb_j)
+                _miss_kv = _disp
+                _miss_kt = 'char *'
+            elif (_hit_orig is not None
+                    and (gen._word_is_dyn(_as_str(_hit_orig))
+                         or _as_str(_hit_orig) in getattr(gen, '_dyn_word_locals', ()))):
+                # Dyn boxed word (bool/None/float/int/str): use the display
+                # string, not the dict-key canonical string.
+                _miss_kv = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+                                          [('int64_t', _hit_orig)])
+                _miss_kt = 'char *'
+            elif (key_node is not None
+                    and gimple_exprtypes.is_none_literal_expr(key_node)):
+                _miss_kv = '"None"'
+                _miss_kt = 'char *'
+            elif (key_node is not None
+                    and (gimple_ctypes.TypeLattice.is_double(idx_type)
+                         or gimple_ctypes.TypeLattice.is_c_float(idx_type))):
+                # Float key: lookup canonicalizes an integral float to the
+                # integer decimal ("1" for 1.0) but str(1.0) is "1.0". Render
+                # the display from the original float value. Fresh string
+                # (repr spelling) — the method may keep it.
+                _miss_kv = gen._call_expr('char *', 'mojo_repr_float',
+                                          [('double', iv)])
+                _miss_kt = 'char *'
+            # Adapt the display string to the callee's param type: a method
+            # that takes the key as a word (str(k)) needs a boxed string word,
+            # not a raw char* pointer.
+            if _key_wants_word and gimple_ctypes.TypeLattice.is_cstr(_miss_kt):
+                _miss_kv = gen._call_expr('int64_t', 'mojo_box_from_str',
+                                          [('char *', _miss_kv)])
+                _miss_kt = 'int64_t'
+            elif (not _key_wants_word) and gimple_ctypes.TypeLattice.is_int_word(_miss_kt):
+                # Callee wants char* but we somehow have a word; stringify.
+                _miss_kv = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+                                          [('int64_t', _miss_kv)])
+                _miss_kt = 'char *'
+            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), (_miss_kt, _miss_kv)])
         gen._copy(res, mv)
         gen._goto(bb_done)
         gen._emit_label(bb_done)
