@@ -466,9 +466,14 @@ STRING_KEYS = [
      "        t = 0\n        for i in range(3):\n            t += self.n\n"
      "        return t > 9"),
     ("a_dict_of_strings_and_numbers", '{"ab": 4, "cd": 5, 3: 6}', _PRINTS),
-    # A key that is neither has no such comparison in another image.
-    ("refused_a_dict_of_strings_and_tuples", '{"ab": 4, "cd": 5, (1, 2): 6}',
+    # A copied function reaches a module dict with a literal tuple key too.
+    ("a_dict_of_strings_and_tuples", '{"ab": 4, "cd": 5, (1, 2): 6}',
      _PRINTS),
+    # A key that is not an int or string literal, or a tuple of them, has no
+    # getter: the copy cannot carry the dict and the untyped parameter is
+    # refused where its truth is asked.
+    ("refused_a_dict_of_strings_and_none_key",
+     '{"ab": 4, "cd": 5, None: 6}', _PRINTS),
 ]
 
 
