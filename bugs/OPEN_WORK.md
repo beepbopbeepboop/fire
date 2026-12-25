@@ -45,11 +45,10 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 
-### `formal/build` — 5 documents, 0 claimed
+### `formal/build` — 4 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_structs_method_is_not_asked-part1.md` | **unclaimed** | a library gives its own struct to a function it imports (part 1) |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
 | `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
