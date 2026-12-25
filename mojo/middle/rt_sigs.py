@@ -899,6 +899,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_next_word': ['int64_t', 'int64_t', 'int', 'int64_t'],
     'mojo_none_arith_guard': ['int64_t', 'int64_t', 'char *', 'char *', 'int'],
     'mojo_none_arith_guard_pending': ['int64_t', 'int64_t', 'char *', 'char *', 'int'],
+    'mojo_none_box_to_null': ['int64_t', 'int64_t'],
     'mojo_none_unary_guard': ['int64_t', 'int64_t', 'char *'],
     'mojo_none_unary_guard_pending': ['int64_t', 'int64_t', 'char *'],
     'mojo_obj_call1': ['int64_t', 'int64_t', 'char *', 'int64_t'],

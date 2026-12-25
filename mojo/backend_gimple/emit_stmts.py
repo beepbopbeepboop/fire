@@ -3562,6 +3562,36 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # (`__init__` / `go` pattern), so the first `os.path.join`
                 # ran on the box's bytes.
                 v, vtype = '0', 'int64_t'
+            # Stage 5c (field-to-field): `x.f = y.g` copies the word verbatim,
+            # and the two fields may spell `None` differently -- `g`'s None the
+            # bare 0 (a refs field, rule 1) and `f`'s the shared box (a word
+            # field with None evidence) -- so the stored word is None under the
+            # source's convention and the integer 0 under the destination's,
+            # and every later reader of `f` misreads it
+            # (CODEGEN_field_to_field_store_mixes_none_conventions, doc
+            # deleted with the fix).
+            # Convert at the store, and only where the two conventions are
+            # PROVEN to differ (`field_store_none_conversion` asks both fields'
+            # `field_value_class` / `field_may_hold_none`): the source's bare 0
+            # becomes the box in the destination, and the mirror turns a None
+            # box back into the bare 0. Fields that keep one convention end to
+            # end (the classes/12 refs-none family) answer '' and keep the
+            # verbatim copy. The conversion is a WORD operation: a float/double
+            # word has no int64_t spelling that survives `_to_int64` (it
+            # truncates), and a float field read is not a None-convention
+            # question anyway, so it is skipped.
+            _f2f = ginf.field_store_none_conversion(
+                gen, struct_name, node.target.member, node.value)
+            if _f2f and (gimple_ctypes.TypeLattice.is_int_word(vtype)
+                         or gimple_ctypes.TypeLattice.ends_in_star(vtype)):
+                _f2f_w = gen._to_int64(vtype, v)
+                if _f2f == 'refs_to_box':
+                    v = gen._call_expr('int64_t', 'mojo_box_none_if_null',
+                                       [('int64_t', _f2f_w)])
+                else:
+                    v = gen._call_expr('int64_t', 'mojo_none_box_to_null',
+                                       [('int64_t', _f2f_w)])
+                vtype = 'int64_t'
             vtype, v = ginf.number_field_store(gen, struct_name, node.target.member, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)

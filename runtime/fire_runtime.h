@@ -1477,6 +1477,12 @@ int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
 int64_t     mojo_box_none_if_null(int64_t v);   /* a container pointer word stored into a box-holding local: NULL (a callee's `return None`) becomes the shared None box, any other word is unchanged */
+/* The dual of mojo_box_none_if_null: a word that IS the shared None box
+ * (mojo_word_is_none) becomes the bare NULL word that IS None in a
+ * REFS-convention field; every other word is unchanged. A field-to-field
+ * store copies the word verbatim, so the store converts when the two
+ * fields' None conventions differ. */
+int64_t     mojo_none_box_to_null(int64_t v);
 int64_t     mojo_unbox_ptr(int64_t v);   /* the payload of a possibly-boxed word headed for a pointer-typed struct field (generic setattr) */
 /* `mojo_unbox_plain` for a word read out of a kind-carrying container
  * (`mojo_list_get_boxed`), except a None box stays the box so a destructured

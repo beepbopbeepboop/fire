@@ -7608,6 +7608,81 @@ def field_may_hold_none(gen, struct_name, field_name) -> bool:
     return (_rk + '|none') in _rc
 
 
+def _field_read_owner_struct(gen, recv_name) -> str:
+    """The struct a field-read receiver (`y` in `y.g`) denotes, as a bare
+    name: `self` is the struct being lowered, any other name is its recorded
+    type (a parameter, or a local bound to a struct). '' when nothing proves
+    it -- the caller then has no source convention to consult."""
+    _rn = _as_str(recv_name)
+    if not _rn:
+        return ''
+    _t = _as_str(_elem_name((getattr(gen, 'var_types', None) or {}).get(_rn)))
+    if not gimple_ctypes.TypeLattice.ends_in_star(_t):
+        # A local bound from a struct FIELD (`cur = self.head`) is typed
+        # `int64_t` by the word-inference but its STRUCT is recorded in
+        # `_pv_local_structs` -- the same fallback `value_class_of` uses for
+        # the receiver of a `cur.value` read.
+        _t = _as_str(_pv_var_type(gen,
+                                  _as_str(getattr(gen, 'current_func_name', '') or ''),
+                                  _rn))
+    if gimple_ctypes.TypeLattice.ends_in_star(_t):
+        return gimple_exprtypes._struct_name_of(_t)
+    if _rn == 'self':
+        # `self` is the struct being lowered even when the var table lost it.
+        return _as_str(getattr(gen, '_current_struct_name', '') or '')
+    return ''
+
+
+def field_store_none_conversion(gen, dst_struct, dst_field, value_node) -> str:
+    """The None-convention conversion a FIELD-TO-FIELD store needs: '',
+    `'refs_to_box'` or `'box_to_refs'`.
+
+    `x.f = y.g` copies the word verbatim. When the two fields spell `None`
+    differently -- `g`'s None is the bare 0 (a refs field, stage 5c rule 1)
+    and `f`'s None is the shared box (a word field with None evidence) -- the
+    stored word is "None" under the source's convention and the integer 0
+    under the destination's, so every later reader of `f` misreads it
+    (CODEGEN_field_to_field_store_mixes_none_conventions, fixed 2026-12-24 --
+    the doc is deleted with the fix). The conversion happens at the store:
+    the source's bare 0 becomes the box in
+    the destination (`refs_to_box`), and the mirror turns a None box back
+    into the bare 0 (`box_to_refs`).
+
+    The conventions are the per-field facts the read side already uses:
+    `field_value_class` ('refs' -> the bare 0) and `field_may_hold_none` (a
+    store gives `None` to the field, so a word field's None is the box).
+    Both sides must be structs THIS module defines: `field_value_class`
+    answers 'unknown' for an imported struct -- silence, not evidence that
+    its None is the box -- so an imported side gets no conversion (today's
+    verbatim copy), and a conversion driven by a wrong convention fact would
+    store a word the destination's readers cannot read. `value_node` is the
+    store's RHS; only a read of another struct field (`y.g`, receiver struct
+    known) has a source convention to consult -- anything else answers ''.
+
+    Fields that keep ONE convention end to end (the classes/12 refs-none
+    family: a refs field stored into another refs field) answer '' and keep
+    the verbatim copy."""
+    if not isinstance(value_node, MemberExpr) \
+            or not isinstance(value_node.obj, IdentExpr):
+        return ''
+    _structs = getattr(gen, '_pv_structs', None) or {}
+    _dst_s = _as_str(dst_struct)
+    _src_s = _field_read_owner_struct(gen, _as_str(value_node.obj.name))
+    if _dst_s not in _structs or _src_s not in _structs:
+        return ''
+    _src_m = _as_str(value_node.member)
+    _dst_m = _as_str(dst_field)
+    _src_fvc = _as_str(field_value_class(gen, _src_s, _src_m, 0))
+    _dst_fvc = _as_str(field_value_class(gen, _dst_s, _dst_m, 0))
+    if _src_fvc == 'refs' and _dst_fvc != 'refs' \
+            and field_may_hold_none(gen, _dst_s, _dst_m):
+        return 'refs_to_box'
+    if _src_fvc != 'refs' and field_may_hold_none(gen, _src_s, _src_m) \
+            and _dst_fvc == 'refs':
+        return 'box_to_refs'
+    return ''
+
+
 def member_may_be_none_box(gen, field_name) -> bool:
     """May a dispatch-getattr read of member `field_name` (receiver struct
     unknown -- an untyped word) hold the shared None BOX?

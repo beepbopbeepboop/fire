@@ -4932,6 +4932,20 @@ int mojo_word_is_none(int64_t v)
     return (bx->kind == 'p' || bx->kind == 's') && bx->bits == 0;
 }
 
+/* The dual of mojo_box_none_if_null: a word that IS the shared None box
+ * (what mojo_word_is_none answers -- the kind-'n' box, or a NULL 'p'/'s'
+ * slot box) headed for a REFS-convention field becomes the bare NULL word
+ * that IS None there, and every other word passes through unchanged. A
+ * field-to-field store (`x.f = y.g`) copies the word verbatim, so when `g`'s
+ * None is the box and `f`'s None is the bare 0 the store must convert it, or
+ * `f`'s word-compare readers answer "not None" for the box
+ * (CODEGEN_field_to_field_store_mixes_none_conventions, doc deleted with the
+ * fix). */
+int64_t mojo_none_box_to_null(int64_t v)
+{
+    return mojo_word_is_none(v) ? 0 : v;
+}
+
 /* `v is True` (want = 1) / `v is False` (want = 0) on a tagged word: true only for
  * a bool box with that payload. An int box or a bare word is never a bool, so
  * `1 is True` and `0 is False` are False, as in CPython. */
