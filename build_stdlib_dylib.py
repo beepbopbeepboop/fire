@@ -763,7 +763,9 @@ def clang_module_flags(arch: str = '') -> tuple:
     on what "compile with clang" means.
     """
     return (('-std=gnu17', '-fPIC', '-D__MOJO_STDLIB_MODE__', '-D__GIMPLE=',
-             f'-I{RUNTIME}') + arch_flags(arch))
+             f'-I{RUNTIME}',
+             '-Werror=int-conversion', '-Werror=incompatible-pointer-types',
+             '-Werror=implicit-function-declaration') + arch_flags(arch))
 
 
 class _DylibGeneratedCppError(RuntimeError):
