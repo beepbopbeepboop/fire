@@ -12824,7 +12824,10 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     subscript can be a CALLEE. Called from every store of an int64 slot into
     any container this codegen tracks; a non-callable value matches none of
     the three sources below and is a no-op, which is what keeps this off the
-    hot path.
+    hot path. A callable whose result type NO source knows (a builtin read as
+    a value) does not record either, but it POISONS the container's entry --
+    the container-wide answer is only sound when every callable in it agrees,
+    and an unknown-typed element is disagreement (see the `if not _rt` arm).
 
     CONTAINER, not dict: the table is keyed by the container's lowered name
     and its consumer is the subscript-callee gate in `_lower_call`, which
@@ -12885,6 +12888,24 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     if not _rt and gimple_ctypes.TypeLattice.is_bound_method(value_ctype):
         _rt = 'int64_t'
     if not _rt:
+        # A FUNCTION VALUE whose result type is UNKNOWN. Every materialization
+        # site notes the value in `_func_value_names`, but only the sites that
+        # know the callee's return type record one in `_callable_ret_types` /
+        # `_bound_method_ret_types` -- a builtin read as a value (`abs` in
+        # `fs = [half, abs]`) is in the former and not the latter. The
+        # container-wide answer is only sound when EVERY callable in the
+        # container agrees on it, so an element whose type is unknown makes
+        # the container ambiguous -- the same sticky '' a second disagreeing
+        # type writes, and sticky in BOTH store orders (an unknown-typed
+        # element arriving first poisons, and the `_cur and ...` rule below
+        # never re-records over a '') -- and a call through the container then
+        # keeps the box and its runtime kind (`fs[1](-3)` printed 3.0 for
+        # `abs(-3)` off the list's recorded `double`; the mixed-result
+        # function-list bug, fixed 2026-12-24). The test is the POSITIVE one
+        # -- this value text was materialized as a function value -- so a
+        # non-callable store stays the no-op it was.
+        if value_text in getattr(gen, '_func_value_names', ()):
+            gen._container_callable_ret[container_val] = ''
         return
     # Stage 5c: a stored callable whose lifted body returns a scalar beside
     # None makes the CONTAINER a tagged-callable source; the subscript-callee
