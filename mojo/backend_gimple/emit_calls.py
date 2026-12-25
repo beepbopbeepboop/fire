@@ -8725,13 +8725,24 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `object()` with no args: a fresh sentinel instance with a distinct
     # identity (CPython idiom `marker = object()`). The GIMPLE path used
     # to collapse the call to the word 0, so `bool(object())` answered
-    # False and every `object()` compared equal. A fresh 1-byte heap
-    # allocation's address preserves both truthiness and identity, mirroring
-    # cpp_core.py's `object` arm. Never freed, matching that path's
-    # convention (no explicit free anywhere in this model).
+    # False and every `object()` compared equal. The value is a REGISTERED
+    # sentinel handle (`mojo_object_new`), not a bare allocation: the
+    # runtime's kind system answers "live heap block => string" for any
+    # unregistered pointer-shaped word, so a bare `malloc(1)` was stored
+    # in a list as a 'p' slot, read back as a str box, and truth-tested by
+    # reading its zero-filled first byte -- `bool(object())` through any
+    # list still answered False. Registration excludes it from that rule
+    # (the `_reg_object` discipline locks/contextvars follow), so
+    # truthiness falls through `mojo_truthy_word`'s nonzero arm and
+    # identity is the address itself. Never freed. The dyn mark says the
+    # word's kind is a runtime fact, so `bool()`/`if` ask the runtime
+    # instead of reading the word's bits (a static int64 read would
+    # truncate a pointer-shaped word through `mojo_make_bool((int)...)`).
     if (fname_raw == 'object' and not gen._locally_binds_name('object')
             and len(node.args) == 0):
-        return 'int64_t', gen._new_val('int64_t', '(int64_t)(void *)malloc(1)')
+        _os_t = gen._rt_call('int64_t', 'mojo_object_new', [])
+        gen._word_mark_dyn(_os_t)
+        return 'int64_t', _os_t
     # iter(x) — the container is already iterable (for-loops consume it directly),
     # so model the builtin as identity rather than emitting an undefined `iter` call.
     if fname_raw == 'iter' and len(node.args) == 1 and 'iter' not in gen.func_return_types:
@@ -20716,29 +20727,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if fname in gimple_codegen._SELFHOST_HARDCODED_FUNCS:
         ret_type = gen._selfhost_func_return_type(fname)
 
-    # `object()` — the bare base-object constructor: this model has no
-    # Python-object representation, so lower to a quiet null placeholder.
-    # Before this, `object()` fell through to the unknown-name weak stub,
-    # which PRINTS "object: unavailable in compiled mode" on every call —
-    # and module-init code calls it eagerly (`c_common/__init__.py`'s
-    # `NOT_SET = object()`, the compiler's own `funcs_shared._PARSE_FAILED`),
-    # polluting stdout once per process for any program whose transitive
-    # closure contains that idiom. Mirrors the coroutine-body emitter's own
-    # existing `object()` case (which returns an opaque allocation, same "no
-    # representation, stay quiet" intent).
-    #
-    # This MUST precede the `_is_unknown` test below. That test is true for
-    # `object` (no definition, no import entry), and `_lnc_unknown` emits a
-    # weak "unavailable in compiled mode" DEFINITION for it before this arm
-    # can return the real lowering. The definition is then dead — the call
-    # site below emits the constant 0 — but it is still a stub in the
-    # dumped `.ci`, which is exactly what `bootstrap-stage1-transitive`'s
-    # closure-completeness half counts. Only the construction is claimed;
-    # `object` as a bare value of a user-visible name is left alone.
-    if (fname_raw == 'object' and not node.args
-            and not gen._locally_binds_name('object')
-            and 'object' not in gen.func_return_types):
-        return 'int64_t', gen._new_val('int64_t', '0')
+    # (`object()`'s lowering lives in `_lower_call`'s builtin arms, ahead of
+    # this dispatch: a bare no-arg `object()` call is intercepted there and
+    # never reaches the `_is_unknown` test below, so no weak
+    # "unavailable in compiled mode" stub is emitted for it. The quiet-null
+    # placeholder that used to sit here -- kept ahead of `_is_unknown` for
+    # exactly that stub-suppression reason -- returned the word 0, which
+    # made `bool(object())` False and every `object()` compare equal; the
+    # registered sentinel `mojo_object_new` now lowers to instead.)
 
     # Auto-stub completely unknown names (e.g. bracket params like `cmp_fn: fn(T,T)->Bool`
     # that the parser skips). Without a declaration GCC gives "implicit function declaration".

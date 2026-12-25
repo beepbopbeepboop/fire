@@ -2356,6 +2356,11 @@ int         mojo_is_lock(int64_t w);
 /* `_contextvars.ContextVar` (see mojo_contextvar_new): one live value. */
 int64_t     mojo_contextvar_new(char *name);
 int         mojo_is_contextvar(int64_t w);
+/* `object()` — the no-argument builtin's fresh sentinel (see
+ * mojo_object_new in fire_runtime.c): a REGISTERED handle, so the
+ * runtime's kind system never mistakes it for a string. */
+int64_t     mojo_object_new(void);
+int         mojo_is_object_sentinel(int64_t w);
 /* `sys.warnoptions` as a VALUE (the list): empty singleton (no -W
  * options are parsed by this launcher). */
 MojoList   *mojo_sys_warnoptions(void);
