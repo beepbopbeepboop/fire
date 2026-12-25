@@ -6425,17 +6425,26 @@ def _gen_stmt_StructDef(gen, node: gimple_ctypes.StructDef) -> None:
             value=field.value, line=node.line))
 
 
-def _emit_dict_item_del(gen, dict_val: str, index_node) -> None:
+def _emit_dict_item_del(gen, dict_val: str, index_node, key_pair=None) -> None:
     """`del d[k]` on a dict whose C value is `dict_val` (a `MojoDict *`).
-
+    
     CPython's item deletion: a miss RAISES, unlike `d.pop(k, 0)` (whose miss
     answers the default and made the statement a silent no-op). A bytes key
     lives in its own key domain in the runtime (see `_DictSlot.keykind`), so it
     goes to `mojo_dict_del_item_bytes`; every other key is spelled as text and
     goes to `mojo_dict_del_item`. The two call sites in `_gen_stmt_DelStmt`
-    (a statically-typed dict and the dynamic-container dispatch) share this so
-    the key-domain decision cannot drift between them."""
-    key_type, key_val = gen.lower_expr(index_node)
+    (a statically-typed dict, the dynamic-container dispatch, and the
+    dict-subclass `_data` arm) share this so the key-domain decision cannot
+    drift between them.
+    
+    `key_pair` is an ALREADY-LOWERED `(ctype, value)` for the key, for a
+    caller that lowered the index expression itself and must not lower it a
+    second time — a side-effecting key (`del d[f()]`) would evaluate twice.
+    `index_node` is still needed for `_char_to_cstr`'s bool-key spelling even
+    when a pair is given."""
+    if key_pair is None:
+        key_pair = gen.lower_expr(index_node)
+    key_type, key_val = key_pair
     if gimple_ctypes.TypeLattice.is_bytes(key_type):
         gen._emit_call('void', '', 'mojo_dict_del_item_bytes',
                        [('MojoDict *', dict_val), ('MojoBytes *', key_val)])
@@ -6537,8 +6546,34 @@ def _gen_stmt_DelStmt(gen, node):
             idx64 = gen._to_int64(idx_type, idx_val)
             gen._rt_void('mojo_bytearray_delitem', [ov, idx64])
             continue
+        # Computed once for the chain's dict-subclass arm below — the store
+        # arm (`_gen_stmt_AssignStmt`) computes `_dsw_sn` the same way, before
+        # its chain.
+        _dds_sn = gen._dict_subclass_of(ot)
         if gimple_ctypes.TypeLattice.is_dict(ot):
             _emit_dict_item_del(gen, ov, target.index)
+        elif _dds_sn:
+            # `del d[k]` on a builtin-`dict` subclass instance: the struct
+            # type (`D *`) matches NONE of the container checks below, so this
+            # used to fall to the final else and the delete was a SILENT NO-OP
+            # (bug:CODEGEN_del_on_dict_subclass_is_noop) — and `del
+            # d["missing"]` raised nothing where CPython raises KeyError.
+            # Mirror the store arm's shape: the subclass's OWN `__delitem__`
+            # (or an inherited one, via the merged-methods view) is protocol
+            # dispatch; with no override the delete goes to the hidden `_data`
+            # backing store, exactly where the store/read arms write and read.
+            # The key is lowered ONCE here — for the dunder probe and, on the
+            # no-override path, handed to `_emit_dict_item_del` as a pair —
+            # so a side-effecting key evaluates exactly once. CPython's item
+            # deletion does NOT consult `__missing__` (that is the READ's
+            # protocol), so a miss is a KeyError, not a `"miss"` answer.
+            _dds_it, _dds_iv = gen.lower_expr(target.index)
+            _dds_r = gmp._lower_struct_subscript_dunder(
+                gen, ot, ov, '__delitem__', [(_dds_it, _dds_iv)])
+            if _dds_r is None and not gen._struct_defines_method(_dds_sn, '__delitem__'):
+                _dds_dp = gen._new_val('MojoDict *', f"{ov}->_data")
+                _emit_dict_item_del(gen, _dds_dp, target.index,
+                                    key_pair=(_dds_it, _dds_iv))
         elif gimple_ctypes.TypeLattice.is_list(ot):
             idx_type, idx_val = gen.lower_expr(target.index)
             idx64 = gen._to_int64(idx_type, idx_val)
