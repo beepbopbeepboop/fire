@@ -49,6 +49,29 @@ LITERAL_FIX_COMMIT_UTC = datetime.datetime(
 FREE_VARIABLES_LEAN_ERROR = "Expected type must not contain free variables"
 
 
+def _fit_line_mb():
+    """The largest measured peak `proof_ceiling_mb` still registers.
+
+    The fit line is where the policy's margin pushes the derived ceiling
+    past `CEILING_MAX_MB`: at or below it a clean record backs an entry,
+    above it the stem must stay out. DERIVED, not spelled: `proof_ceiling_mb`
+    is monotone in the peak (a larger peak never derives a smaller ceiling,
+    so the registering peaks are a prefix of the integers), which makes the
+    line a binary search. A change to `CEILING_MARGIN` or `CEILING_MAX_MB`
+    moves the line without touching any caller -- the hardcode it replaces
+    (6554) went stale the moment the max moved, which is the drift this
+    avoids (bug FORMAL_bigbody_proof_peak_over_per_proof_ceiling).
+    """
+    lo, hi = 0, L.CEILING_MAX_MB  # above the max, nothing registers
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if L.proof_ceiling_mb(mid) is None:
+            hi = mid - 1
+        else:
+            lo = mid
+    return lo
+
+
 class TestPerProofMemoryCeiling(unittest.TestCase):
     """The per-proof `-M` ceiling mechanism."""
 
@@ -409,8 +432,8 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         (`proof_ceiling_mb`: peak * `CEILING_MARGIN`, ceil_to_512, floored at
         `LEAN_MEMORY_MB`, never above `CEILING_MAX_MB`). The record must
         describe the text the CURRENT emitter produces (`_check_record_fresh`)
-        before its peak may decide anything: a peak above the fit line
-        (> 6554 MB) keeps the stem out of `PROOF_MEMORY_MB`, where the
+        before its peak may decide anything: a peak above the fit line keeps
+        the stem out of `PROOF_MEMORY_MB`, where the
         resolver falls back to `LEAN_MEMORY_MB`; a peak that fits requires
         the entry at exactly the derived ceiling. A REFUSED record
         (`returncode` != 0) requires the stem absent whatever its peak --
@@ -794,14 +817,19 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         peak = rec["peak_rss_mb"]
         ceiling = L.proof_ceiling_mb(peak)
         if ceiling is None:
-            # 6554 is the fit line: the largest peak whose derived
-            # ceiling fits CEILING_MAX_MB (pinned by
-            # test_bigbody_registration_boundary).
+            # The fit line is derived, not spelled: the largest peak whose
+            # derived ceiling fits CEILING_MAX_MB (pinned by
+            # test_bigbody_registration_boundary), and it MOVES when the
+            # margin or the max moves -- a hardcode here went stale the
+            # moment CEILING_MAX_MB was raised (bug
+            # FORMAL_bigbody_proof_peak_over_per_proof_ceiling).
+            fit = _fit_line_mb()
             return ("%s elaborated but needs more than %d MB (peak %d MB, "
-                    "%d MB over the 6554 MB fit line): under the corpus "
+                    "%d MB over the %d MB fit line): under the corpus "
                     "default it is still rejected by the -M ceiling, so "
                     "the root Done-when is not met until a cost reduction "
-                    "fits it" % (stem, L.CEILING_MAX_MB, peak, peak - 6554))
+                    "fits it" % (stem, L.CEILING_MAX_MB, peak, peak - fit,
+                                 fit))
         if table.get(stem) != ceiling:
             return ("PROOF_MEMORY_MB[%r] is %r, expected %d from its clean "
                     "peak %d MB" % (stem, table.get(stem), ceiling, peak))
@@ -813,7 +841,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         The per-stem tests pin each half separately; this is the root's
         own conjunction. Both stems now carry fresh sequential-emission
         records of runs that elaborated (returncode 0) at peaks far under
-        the 6554 MB fit line: `wide_expr` 3379 MB (49.1 s) and
+        the fit line: `wide_expr` 3379 MB (49.1 s) and
         `list_literal_index` 2970 MB (329.4 s), both deriving 6144 MB.
         See `_over8gb_root_blocker` for the refused and over-fit outcomes,
         each of which still keeps the conjunction red with its own reason.
@@ -842,10 +870,15 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
 
         Refused backs no entry whatever its peak or table state; a clean
         fitting peak needs the entry at exactly the derived ceiling; a
-        clean over-fit peak blocks with its gap over the 6554 MB fit
-        line named. The 7987 MB figure below is arithmetic on the
-        boundary, not a verdict on the stale committed record (which
-        has no fingerprint and is refused, so it decides nothing).
+        clean over-fit peak blocks with its gap over the fit line named.
+        The over-fit peak is the DERIVED fit line plus 614, so the gap the
+        blocker must name is 614 whatever the boundary is -- the hardcode
+        this replaces (peak 7987, gap "1433" against the old 6554 line)
+        went stale the moment CEILING_MAX_MB moved (bug
+        FORMAL_bigbody_proof_peak_over_per_proof_ceiling). The figures are
+        arithmetic on the boundary, not a verdict on the stale committed
+        record (which has no fingerprint and is refused, so it decides
+        nothing).
         """
         fit = {"returncode": 0, "peak_rss_mb": 5000}
         cases = (
@@ -863,7 +896,8 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             ("clean fitting peak, wrong entry", "wide_expr", fit,
              {"wide_expr": 8192}, "expected 6656"),
             ("clean over-fit peak", "wide_expr",
-             {"returncode": 0, "peak_rss_mb": 7987}, {}, "1433"),
+             {"returncode": 0, "peak_rss_mb": _fit_line_mb() + 614}, {},
+             "614"),
         )
         for label, stem, rec, table, needle in cases:
             with self.subTest(label):
@@ -892,10 +926,14 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         is how far Lean got before it died, not what the proof costs (the
         `_pinning_records` policy, and the measurement doc's Acceptance: a
         refused record's stem stays out and `formal/lean.py` is untouched).
-        The committed record is refused -- Lean rejected the text at line
-        13974 (`The prover found a potentially spurious counterexample`) --
-        so this branch pins the stem's absence; a future clean record
-        switches to the ceiling branch below automatically.
+        The committed record is clean (rc 0, peak 7270 MB, 2026-12-24
+        re-measure), so the ceiling branch below is the LIVE one: the entry
+        must equal `proof_ceiling_mb(7270)` = 9216 under the raised
+        CEILING_MAX_MB (bug
+        FORMAL_bigbody_proof_peak_over_per_proof_ceiling). The refused and
+        over-fit branches remain as guards: a future refused record, or a
+        re-measure landing past the fit line, switches this test to the
+        absence verdict automatically.
         """
         record = self._record()
         self.assertIn(
@@ -933,18 +971,72 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                    L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
             self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"), ceiling)
 
+    def test_bigbody_record_backs_an_entry_under_the_current_policy(self):
+        """Bug FORMAL_bigbody_proof_peak_over_per_proof_ceiling -- regression pin.
+
+        The 2026-12-24 re-measure of the current emitter text moved
+        bigbody_proof's peak to 7270 MB (rc 0 under -M 8192). The policy's
+        1.25 margin derives ceil_to_512(7270 * 1.25) = 9216, which the old
+        CEILING_MAX_MB 8192 refused -- `proof_ceiling_mb` returned None while
+        the table still carried the 8192 entry derived from the older 6246 MB
+        peak. The table and the policy disagreed, and the three policy tests
+        went red. Dropping the entry was not the answer: the resolver would
+        fall back to LEAN_MEMORY_MB 6144, below the measured peak, and the
+        entry's own comment records the proof breaching there.
+
+        The fix raises CEILING_MAX_MB to 9216 so the policy's own arithmetic
+        certifies the record, and re-derives the entry at exactly
+        `proof_ceiling_mb(7270)` = 9216. This pin FAILS before the fix (max
+        8192 derives None, so the committed record backs no entry) and passes
+        after. It pins the agreement, not the constant: re-lowering the max,
+        moving the margin, or a re-measure landing past the fit line (7373 MB
+        under the current numbers) all break it deliberately -- the entry must
+        always equal `proof_ceiling_mb` of the committed record's peak, or the
+        stem must come out and this pin be reworked with its reason written.
+        """
+        record = self._record()
+        self.assertIn(
+            "bigbody_proof", record,
+            "formal/proof_memory_peaks.json has no bigbody_proof record; "
+            "measure it with `python3 tools/measure_proof_peaks.py "
+            "bigbody_proof` (alone, under memslot).")
+        rec = record["bigbody_proof"]
+        self.assertEqual(
+            rec.get("returncode"), 0,
+            "the committed bigbody_proof record is refused (returncode %r): "
+            "a refused peak backs no entry, so rework this pin back to the "
+            "absence branch" % rec.get("returncode"))
+        peak = rec["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        self.assertIsNotNone(
+            ceiling,
+            "the committed bigbody_proof record (peak %d MB, rc 0) must back "
+            "an entry: under CEILING_MAX_MB %d the policy derives None, which "
+            "is the table/policy disagreement this pin exists to keep fixed"
+            % (peak, L.CEILING_MAX_MB))
+        self.assertEqual(
+            L.PROOF_MEMORY_MB.get("bigbody_proof"), ceiling,
+            "PROOF_MEMORY_MB['bigbody_proof'] is %r, expected %d (peak %d MB "
+            "* %.2f, ceil_to_512, floor %d)"
+            % (L.PROOF_MEMORY_MB.get("bigbody_proof"), ceiling, peak,
+               L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+        self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"), ceiling)
+
     def test_bigbody_registration_boundary(self):
         """The exact peak at which `bigbody_proof`'s registration flips.
 
-        This part's whole decision is `proof_ceiling_mb(peak)`: at 6554 MB the
-        policy yields 8192, so the table must carry the entry; at 6555 MB the
-        1.25 margin pushes the needed ceiling past `CEILING_MAX_MB` and the stem
-        must stay out. Pinned here because the eventual measurement's line is
-        read off this threshold, and a change to `CEILING_MARGIN` or the
-        rounding moves it without touching the measurement. Pure Python.
+        This part's whole decision is `proof_ceiling_mb(peak)`: at 7373 MB the
+        policy yields 9216 (CEILING_MAX_MB was raised 8192 -> 9216 on
+        2026-12-24 so the fresh 7270 MB record certifies -- bug
+        FORMAL_bigbody_proof_peak_over_per_proof_ceiling), so the table must
+        carry the entry; at 7374 MB the 1.25 margin pushes the needed ceiling
+        past `CEILING_MAX_MB` and the stem must stay out. Pinned here because
+        the eventual measurement's line is read off this threshold, and a
+        change to `CEILING_MARGIN` or the rounding moves it without touching
+        the measurement. Pure Python.
         """
-        self.assertEqual(L.proof_ceiling_mb(6554), 8192)
-        self.assertIsNone(L.proof_ceiling_mb(6555))
+        self.assertEqual(L.proof_ceiling_mb(7373), 9216)
+        self.assertIsNone(L.proof_ceiling_mb(7374))
         # An 8 GB memcap breach (the wrapper's own ceiling) records 8192 MB,
         # which is already past the fit line: that outcome stays out too.
         self.assertIsNone(L.proof_ceiling_mb(8192))
