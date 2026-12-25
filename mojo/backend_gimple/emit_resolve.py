@@ -1181,8 +1181,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # consults it to decide whether a packaged importer may search
                 # its own directory (it may not — see the rule there).
                 temp_gen._entry_dir = getattr(gen, '_entry_dir', '')
-                temp_gen._entry_filename = getattr(gen, '_entry_filename', '')
-                temp_gen._entry_module_name = getattr(gen, '_entry_module_name', '')
                 # Record which FILE this module's statements really came
                 # from, on the SHARED gen (and hand the same dict to the
                 # temp_gen), so an ancestor that later re-emits one of
@@ -1367,12 +1365,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._c_helpers_needed = gen._c_helpers_needed
                 temp_gen._emitted_c_helpers = gen._emitted_c_helpers
                 temp_gen._module_stmts = gen._module_stmts  # share: track all transitive stmts
-                if getattr(gen, '_class_attr_rebinds', None) is None:
-                    gen._class_attr_rebinds = {}
-                if getattr(gen, '_class_attr_rebinds_scanned_ids', None) is None:
-                    gen._class_attr_rebinds_scanned_ids = set()
-                temp_gen._class_attr_rebinds = gen._class_attr_rebinds
-                temp_gen._class_attr_rebinds_scanned_ids = gen._class_attr_rebinds_scanned_ids
                 temp_gen._all_transitive_stmts_ordered = gen._all_transitive_stmts_ordered
                 temp_gen._all_transitive_stmts_ids = gen._all_transitive_stmts_ids
                 # share: Phase 2 per-statement field-access-scan caches

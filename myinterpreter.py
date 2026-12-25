@@ -7760,9 +7760,7 @@ class _MojoCompileInfoRequest:
 
 
 class _MojoCompileInfo:
-    """`std.compile.compile_info` shim, also reachable as `std.sys.compile`'s
-    `compile_info` (and either package's `compile` submodule) in the
-    new-modular stdlib.
+    """`std.compile.compile_info` shim.
 
     Subscript syntax is validated in Interpreter.eval_SubscriptExpr (it must
     inspect the bracket's AST, not the evaluated kernel value). __getitem__ is a
@@ -8567,14 +8565,7 @@ class Interpreter:
             cache[module_name] = namespace
             return namespace
 
-        if module_name in ('std.compile', 'std.compile.compile',
-                           'std.sys.compile', 'std.sys.compile.compile'):
-            # `std.sys.compile` is the new-modular spelling of the same
-            # offload-compile query module (re-exporting `compile_info` from
-            # `std.sys.compile.compile`). It must reach this shim rather than
-            # the catch-all `std.*` auto-stub below, whose values are all 0:
-            # that would silently accept a computed-kernel `compile_info`
-            # request instead of refusing it with the canonical diagnostic.
+        if module_name in ('std.compile',):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(compile_info=_MojoCompileInfo(self))
@@ -13066,8 +13057,7 @@ class Interpreter:
     def eval_SubscriptExpr(self, expr):
         """Evaluate subscript access."""
         obj = self.eval_expr(expr.obj)
-        # `std.compile.compile_info[...]` (and its `std.sys.compile` spelling):
-        # validate the kernel argument's
+        # `std.compile.compile_info[...]`: validate the kernel argument's
         # syntax (it must be a bare identifier naming a module-level def)
         # before evaluating it — a computed kernel like `get_fn[False]()`
         # evaluates to the same function value as `scale`, so a value-level

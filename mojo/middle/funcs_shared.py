@@ -1499,25 +1499,9 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
             # the module string itself, matching the do_imports
             # inline-compile loop, which keys its registrations by the
             # module string.
-            # The root entry module is not resolvable through module_loader
-            # (it is not stdlib/test), but it is compiled under the empty
-            # qualifier, so an import of it must resolve there.
-            if mod and mod == getattr(gen, '_entry_module_name', ''):
-                return ''
             return mod
-    # The root entry module is compiled under the EMPTY qualifier even
-    # though its public name (module_name_for_path) is non-empty (e.g.
-    # `fire` for fire.py). An import of that same module from a sibling
-    # must resolve to the same empty qualifier, or the extern is emitted
-    # under `fire_...` against a definition under the bare name.
     try:
-        _entry_fn = getattr(gen, '_entry_filename', '') or ''
-        if _entry_fn and os.path.abspath(path) == os.path.abspath(_entry_fn):
-            return ''
-        _entry_mod = getattr(gen, '_entry_module_name', '') or ''
         q = _mlmod.module_name_for_path(path)
-        if _entry_mod and q == _entry_mod:
-            return ''
     except Exception:
         return mod
     return q or mod
@@ -1856,8 +1840,10 @@ def register_imported_symbol(gen, name: str, info: dict,
             import mojo.middle.infra_infer as _ginf
             _int_tested = _ginf.param_default_int_tested_names(
                 gen, _fn_node, _sk)
+            _none_tested = _ginf.param_none_test_names(gen, _fn_node)
         except Exception:
             _int_tested = set()
+            _none_tested = set()
         # A parameter that holds ints and floats receives a float as its box, as in the
         # definer's own calls; an int stays the plain word, so it is not a kind test's.
         _numbers: set = number_params(_fn_node)
@@ -1878,7 +1864,29 @@ def register_imported_symbol(gen, name: str, info: dict,
             if _dbt is not None:
                 _as_dict(_dbt).setdefault(_sk, {}).update(
                     _ginf.param_tagged_defaults(_fn_node, _int_tested))
-            # The `_func_param_names` slot alignment for an imported bare
+        # Imported callee parameters that TEST against None (`param_none_test_names`):
+        # the definer holds them as the tagged word so `v is None` tells None apart
+        # from 0. The importer must box a None (and other) argument the same way.
+        # Preserve the reference-word exception: `param_none_test_names` already
+        # excludes parameters used as a reference (attribute/subscript/for).
+        if _none_tested:
+            _nbt2 = getattr(gen, '_param_box_names', None)
+            if _nbt2 is not None:
+                _as_dict(_nbt2).setdefault(_sk, set()).update(_none_tested)
+            _ntt2 = getattr(gen, '_param_none_test_names', None)
+            if _ntt2 is not None:
+                _as_dict(_ntt2).setdefault(_sk, set()).update(_none_tested)
+            _dbt2 = getattr(gen, '_param_box_defaults', None)
+            if _dbt2 is not None:
+                _as_dict(_dbt2).setdefault(_sk, {}).update(
+                    _ginf.param_tagged_defaults(_fn_node, _none_tested))
+            try:
+                _ginf.record_none_defaults(gen, _sk, _fn_node,
+                                          _ginf.param_tagged_defaults(
+                                              _fn_node, _none_tested))
+            except Exception:
+                pass
+        # The `_func_param_names` slot alignment for an imported bare
             # name is recorded by module_gen's `_gmh_record_param_box_names`
             # sweep (this registration can run before that table exists on
             # this gen); the module-qualified symbol's row is written by
@@ -2150,17 +2158,13 @@ def in_library_dylib(path) -> bool:
 
 
 def has_post_init(gen, struct_name: str) -> bool:
-    """Has the dataclass `struct_name` a `__post_init__` whose parameters match?
-    `__post_init__(self)` when the class has no `InitVar`, or
-    `__post_init__(self, *initvars)` taking one parameter per `InitVar` in
-    declaration order."""
+    """Has the dataclass `struct_name` a `__post_init__(self)`? One that takes `InitVar`s is
+    not modelled."""
     m = class_method_def(gen, struct_name, '__post_init__')
     if m is None or in_library_dylib(gen._current_filename):
         return False
     fn: FunctionDef = _as_funcdef_node(m)
-    sdef = dataclass_def(gen, struct_name)
-    n_initvar = len(ast_rewriter.dataclass_initvars(sdef)) if sdef is not None else 0
-    return len(fn.params) == 1 + n_initvar
+    return len(fn.params) == 1
 
 
 def returns_number(fn) -> bool:
