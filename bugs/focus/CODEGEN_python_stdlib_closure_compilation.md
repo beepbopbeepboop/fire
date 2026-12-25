@@ -31,6 +31,34 @@ polymorphic struct (multiple candidate structs), record it in
 emitter boxes it instead of picking one C signature. Blast radius: re-run
 compile_stdlib.py (U count must not increase).
 
+### 2026-12-24 planning round: tokenlist polymorphic-param boxing implementation guide
+
+Goal: make `email._header_value_parser._find_mime_parameters` compile standalone
+so `tokenlist` can be `ContentDisposition *` or `ContentType *` without a single
+C signature.
+
+Implementation plan:
+1. Detection: in `mojo/backend_gimple/module_gen.py::_infer_param_types` (the
+   loop around line 11987), when a param has multiple struct-pointer candidate
+   types, instead of raising `polymorphic struct parameter`, record the param
+   name in a new per-function set `_polymorphic_struct_params` on the gen, and
+   skip the single-type assignment (so the param stays the int64_t box).
+2. Routing: in `mojo/middle/resolve_shared.py::_infer_local_var_types_core`,
+   seed the param's container kind as 'polymorphic' in
+   `gen._param_container_types[func][param]` (mirror the coroutine path in
+   `mojo/middle/coro.py::_mark_coro_param_elem_kinds`) so ordinary (non-coro)
+   bodies see it. Today `_param_container_types` is only populated from
+   coroutine bodies.
+3. Emitting: in `mojo/backend_gimple/emit_methods.py::_lower_method_call` and
+   `emit_calls.py`, when a method call's receiver is a param recorded as
+   'polymorphic', dispatch through `_mojo_dispatch_<method>` (the existing
+   getattr table) instead of a direct struct method, boxing/unboxing the word.
+   Decline (old refusal) if the method is not in the dispatch table.
+4. Verification: compile `email/_header_value_parser.py` standalone with
+   `compile_to_gimple_with_cpp` (do_imports=False) — must reach a clean refusal
+   or successful compile; run `compile_stdlib.py` (U count must not increase);
+   run `build_stdlib_dylib.py` (rc0, 0 skipped).
+
 **Status 2026-12-24 (investigation, this lane):** the `_lmc_file_handle`
 `write_string` fix landed in the linked_list round (commit 1fa1a3e6a)
 benefits stdlib writers too. For the bpayload locus: the refusal is
