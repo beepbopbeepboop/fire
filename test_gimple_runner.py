@@ -9747,6 +9747,26 @@ def main():
     print(f(d, 7))
 """, "seven\n")
 
+    # 21e. A builtin-container subclass inherits the container's repr, not
+    # the generic `<module.Name object at 0x...>` object repr: a
+    # `class D(dict)` / `class X(bytes)` with no __repr__ of its own prints
+    # like the base container (CPython behaviour).
+    # case 21: dict-subclass backing store (CODEGEN_dict_subclass_repr_is_object_repr).
+    test_gimple_stdout("gimple_dict_subclass_repr_uses_container_repr", """\
+class D(dict):
+    pass
+
+class X(bytes):
+    pass
+
+def main():
+    o = 3 > 4
+    d = D()
+    d[o] = "v"
+    print(d)
+    print(X(b"hi"))
+""", "{False: 'v'}\nb'hi'\n")
+
     # 21d. Builtin `bytes` subclassing (`class _Extra(bytes)`, zipfile) --
     # see COMPILE_FAIL_zipfile___init__. `super().__new__(cls, v)`
     # populates the synthesized `_data: MojoBytes *` payload; inherited

@@ -4423,6 +4423,23 @@ def _emit_reflection_dispatch(self, parts):
                          + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
         elif _struct_has_dataclass_decorator(self, sn):
             pass  # repr_body already set to the field dump above
+        elif sn in getattr(self, '_dict_subclass_structs', ()):
+            # A builtin-dict subclass inherits dict's repr, not the generic
+            # `<module.Name object at 0x...>` object repr (CPython prints
+            # `{...}` for a `class D(dict)` with no __repr__ of its own).
+            # Render the backing `_data` MojoDict directly; a user __repr__
+            # is already handled by the _erep_ok branch above.
+            repr_body = (
+                f"  if (!obj) return strdup(\"None\");\n"
+                f"  if (!obj->_data) return strdup(\"{{}}\");\n"
+                f"  return _mojo_repr_dict(obj->_data);\n")
+        elif sn in getattr(self, '_bytes_subclass_structs', ()):
+            # A builtin-bytes subclass inherits bytes' repr (b'...'), not the
+            # generic object repr. Render the backing `_data` MojoBytes.
+            repr_body = (
+                f"  if (!obj) return strdup(\"None\");\n"
+                f"  if (!obj->_data) return strdup(\"b''\");\n"
+                f"  return mojo_bytes_repr(obj->_data);\n")
         elif _wmethod and ('_1_T_' not in _as_str(sn)):
             # Plain (non-generic) struct only: generic instantiations such as
             # Span carry a hidden parameter on write_to/write_repr_to that
