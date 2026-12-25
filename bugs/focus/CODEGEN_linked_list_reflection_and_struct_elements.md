@@ -1465,3 +1465,7 @@ Remaining: LinkedList's actual `write_repr_to` still needs end-to-end
 verification (it also uses TypeNames/parametric callback and may hit other
 lowering gaps); SubscriptExpr callee `FormatStruct[T](...)` not intercepted;
 no regression pin added.
+
+### 2026-12-25 partial (5th): bare generic-struct path resolves _SequenceWriter but iterator write_sequence_to still wrong
+- `emit_resolve._param_struct_paths` now also resolves bare same-module generic struct constructor names (e.g. `_SequenceWriter(...)`) when decl lookup misses but callee module source declares the struct.
+- Minimal repro (`write_sequence_to` with local closure iterator) now builds and no longer prints the `_SequenceWriter: unavailable in compiled mode` stub; runtime output is `None` (elements still not written). So instantiation/resolution improved but iterator write_sequence_to semantics remain incorrect.
