@@ -6048,41 +6048,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             # why an unbounded loop is not made into a build failure.
             trips = trips_by_id.get(id(node), 1) or 1
             appends[recv.name] = appends.get(recv.name, 0) + trips
-        by_node: dict = {}
-        by_name: dict = {}
-        for name, count in appends.items():
-            # A list the function appends to must also BE a list: if the name
-            # is bound to something else anywhere, the capacity would be a
-            # promise about the wrong blob, so the entry is dropped and the
-            # append site refuses instead.
-            if not M.is_list_kind(vkinds.name_kind(name)):
-                continue
-            literals = M.blob_nodes_bound_to(fn, name)
-            if not literals:
-                continue
-            # `blob_reserved_slots`, not `len(lit.elements)`: a literal with a
-            # `*` operand builds its blob by appending and occupies the cap it
-            # reserved, so counting the `*` as ONE element made
-            # `xs = [*a]; xs.append(3)` overflow the guard with `a` of length 2.
-            # It is also the reader that answers for a CONSTRUCTOR node
-            # (`bytearray()` occupies 0 slots and `bytearray(3)` occupies 3),
-            # which is what makes a constructor-built blob appendable. One
-            # rule, in the model, read by both backends.
-            base = min(M.blob_reserved_slots(lit) for lit in literals)
-            want = base + count
-            for literal in literals:
-                prev = by_node.get(id(literal))
-                by_node[id(literal)] = want if prev is None else min(prev, want)
-            by_name[name] = (base, count)
-        for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            room = M.dict_room(node)
-            if room and isinstance(node, F.ListExpr):
-                by_node[id(node)] = max(room, by_node.get(id(node), 0))
-            elif room and isinstance(node, F.IdentExpr) \
-                    and node.name in by_name:
-                base, count = by_name[node.name]
-                by_name[node.name] = base, max(count, room - base)
-        return by_node, by_name
+        # A list the function appends to must also BE a list: if the name is
+        # bound to something else anywhere, the capacity would be a promise
+        # about the wrong blob, so the entry is dropped and the append site
+        # refuses instead. The alias-aware reservation itself is shared with
+        # x86-64 in the model so both backends agree on it.
+        return M.list_append_capacities(
+            fn, appends, lambda name: M.is_list_kind(vkinds.name_kind(name)))
 
     def _note_global_kinds(self, fn) -> None:
         """Mark the module globals `fn` mentions, from their SLOTS.
