@@ -791,6 +791,7 @@ def type_stmts(stmts, row) -> None:
         elif isinstance(s, N.StructDef):
             cls = _name(s.name)
             fields = row['fields'].get(cls) or {}
+            _type_fields(s, fields)
             for m in (s.methods or []):
                 if isinstance(m, N.FunctionDef):
                     _type_function(m, row['fns'].get(cls + '.' + _name(m.name)))
@@ -873,6 +874,31 @@ def _returns_quotients(fn) -> bool:
 def _is_quotient(e) -> bool:
     import mojo.middle.types as N
     return isinstance(e, N.FloatLiteral) or (isinstance(e, N.BinaryOp) and e.op == '/')
+
+
+def _type_fields(sdef, fields: dict) -> None:
+    """Rewrite the class-body `float` fields whose slot holds ints as well to the tagged
+    word's annotation, so codegen lays them out and prints them like `int | float` fields."""
+    if not fields:
+        return
+    import mojo.middle.exprtypes as _ex
+    import mojo.middle.types as N
+    changed = False
+    for f in (sdef.fields or []):
+        if isinstance(f, N.VarDecl):
+            name = _name(f.name)
+        elif isinstance(f, N.AssignStmt) and isinstance(f.target, N.IdentExpr):
+            name = _name(f.target.name)
+        else:
+            continue
+        if fields.get(name) != 'num':
+            continue
+        ann = f.type_ann
+        if isinstance(ann, str) and ann.strip() == 'float':
+            f.type_ann = N.NUMBER_UNION_ANN
+            changed = True
+    if changed:
+        _ex._walk_ast_invalidate(sdef)
 
 
 def _type_stores(body, fields: dict) -> None:
