@@ -31,7 +31,7 @@ import sys
 import tempfile
 import unittest
 
-from exec_budget import (run_captured, SWEEP_TIMEOUT_S)
+from exec_budget import (run_captured, SWEEP_TIMEOUT_S, RUN_TIMEOUT_S)
 
 RUN_INTERP_CPU_S = 20
 
@@ -125,7 +125,7 @@ class InterpreterCallAndPrintf(unittest.TestCase):
             b = subprocess.run([sys.executable, FIRE, 'build', '-o', out, p],
                                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
             self.assertEqual(b.returncode, 0, b.stdout + b.stderr)
-            r = run_captured([out])
+            r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             return r.stdout
 
