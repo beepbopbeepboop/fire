@@ -65,6 +65,45 @@ hasher `update` through normal method table (`emit_resolve.py`), (4) materialize
 instantiation — still unmeasured — and keep default path correct. Item 2
 (`Some[Writer]`) reuses step 1.
 
+### 2026-12-25 partial (this session): iterator-form `write_sequence_to` still not usable; param-struct-path discovery fixed
+
+- Reproduced current repro on this tree after a fresh dylib build:
+  `/tmp/ll_repr3.mojo` (`repr(LinkedList[Int](1,2,3))`) built+ran and printed `0`
+  (exit 0). No `write_sequence_to: unavailable in compiled mode` string was
+  present in the rebuilt binary or dylib; the observed failure mode is now a
+  wrong/empty repr result rather than the explicit stub message recorded above.
+- Minimal isolated repro (`from std.format._utils import write_sequence_to`,
+  iterator overload, 2-arg call with a capturing closure) initially printed
+  `_SequenceWriter: unavailable in compiled modeNone`, confirming the
+  iterator-form generic *was* selected/instantiated but its body could not
+  resolve `_SequenceWriter` (same-module generic struct, constructor used
+  without explicit brackets) inside the instantiation context.
+- Fix landed in `mojo/backend_gimple/emit_resolve.py::_param_struct_paths`:
+  also discover bare generic-struct constructor/name uses (`Name(`) in the
+  template body, and fall back to checking the callee's own `module_src` via
+  `source_declares` when the declaring module name cannot be resolved. This
+  makes same-module generic structs like `_SequenceWriter` discoverable for
+  generic instantiations.
+- After this fix (fresh CAS), the minimal repro no longer emits the
+  `_SequenceWriter: unavailable in compiled mode` stub; instead it prints an
+  empty/`None` result (`[]` in the wrapped probe). Manual elaboration
+  (`elaborate.Elaborator.elaborate_generic_call(..., ['String'], arg_count=2)`)
+  shows the iterator overload instantiates as
+  `write_sequence_to_1_W_6_String` with params
+  `['char *', 'int64_t', 'int64_t', 'int64_t', 'int64_t']` (callable/trait
+  element_fn and StaticString defaults erased to `int64_t`), which explains the
+  unusable runtime behavior. The indexed overload
+  (`write_sequence_to[3](s, element)`) also builds but returns a broken/`None`
+  result in a small repro, so the remaining blocker is generic instantiation of
+  `write_sequence_to` callable params (not just `_SequenceWriter` discovery).
+- Required checks (this session): `python3 compile_stdlib.py -j8` -> PASSED 610
+  / FAILED 0 (0 unexpected). `python3 build_stdlib_dylib.py` -> built
+  `build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0.
+- Next step: make iterator-form `write_sequence_to` instantiation preserve a
+  callable element_fn (and/or lower this call shape safely) so the LinkedList
+  `_write_self_to` path actually writes elements; then re-verify
+  `LinkedList[Int](1, 2, 3)` repr.
+
 ### 2026-12-25 partial: FormatStruct.params renders `TypeNames[...]()` type names (TypeNames/`0` symptom)
 
 `mojo/backend_gimple/emit_methods.py` (`FormatStruct.params()` handler): when a
@@ -86,6 +125,45 @@ The `write_sequence_to` iterator overload resolution/instantiation and the
 Checks run (codegen change): `python3 compile_stdlib.py -j8` -> PASSED 610 /
 FAILED 0 (0 unexpected). `python3 build_stdlib_dylib.py` -> built
 `build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0.
+
+### 2026-12-25 partial (5th): iterator write_sequence_to diagnosed (no fix landed)
+
+**Repro (both still failing, verified this session):**
+- `/tmp/ws_repro.mojo` (direct iterator overload, String writer): builds, prints
+  `None` (expected `[0, 1, 2]`). `s` is unchanged after call (`before:` repro).
+- `/tmp/ll_repr3.mojo` (`repr(LinkedList[Int](1,2,3))`): builds, prints
+  `write_sequence_to: unavailable in compiled modeLinkedList[Int]()`.
+
+**Root cause (ws_repro, confirmed):** the inferred generic instantiation is
+`write_sequence_to_1_W_5_Int64` (`nm` shows it). The String local `s` is typed
+as `int64_t` in var_types (String is an int64_t word handle per module_gen
+`('String', 'int64_t String(...)')`), so
+`_inferred_arg_mojo_type`/`elaborate.infer_type_args` binds `W=Int64`.
+The instantiated body then dispatches `writer.write_string(...)` on an Int64
+word and cannot mutate the actual String handle -> no output, `print(s)` shows
+`None` (empty String prints as `None` in this compiled mode). A small
+emit_resolve.py probe (fallback to var_types/_actual_types + prefer `String`
+over Int64 when provable) does not trigger because the type is erased to
+`int64_t` before inference; left as harmless/narrow plumbing only.
+
+**Root cause (ll_repr3, confirmed symptom):** only the weak stub
+`_write_sequence_to` is present (`nm`), so the iterator overload was not
+instantiated inside `LinkedList._write_self_to` (generic struct method
+instantiation context). Manual probe confirms the elaborator CAN instantiate it:
+`elaborate.Elaborate().elaborate_generic_call_inferred(src, 'write_sequence_to',
+['int64_t','int64_t'], origin_module='std.format._utils')` returns
+`write_sequence_to_1_W_5_Int64`. Therefore the failure is in the real compiler
+call path (likely _elaborate_generic_call returning None in that instantiation
+context / generic not registered in _imported_generics/_sibling_generic_paths,
+or elaboration exception swallowed). Not fixed.
+
+**Next step:** (1) for ll_repr3, instrument/trace why `_elaborate_generic_call`
+returns None for `write_sequence_to(writer, iterate)` inside instantiated
+`_write_self_to` (check _imported_generics/sibling_generic_paths, then catch
+the swallowed exception). (2) for the Int64-writer instantiation, make writer
+method dispatch work on word-typed writer handles (String/Some[Writer]) so the
+instantiated body actually writes; alternatively preserve concrete writer type
+through inference. (3) re-test ll_repr3 expecting `LinkedList[Int](1, 2, 3)`.
 
 ### 2026-12-25 plan (no code landed): erased-Optional carrier 6-step unit -- concrete touchpoints
 
