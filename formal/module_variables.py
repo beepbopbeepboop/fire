@@ -388,6 +388,112 @@ def replace(fn, names, get, put, add, stmts) -> None:
 _COMPUTED_ROOM = 256
 
 
+def _static_int(expr):
+    """A compile-time integer from a simple expression, or None."""
+    if isinstance(expr, F.IntLiteral):
+        return expr.value
+    if isinstance(expr, F.BoolLiteral):
+        return 1 if expr.value else 0
+    if isinstance(expr, F.UnaryOp) and expr.op in ("+", "-"):
+        v = _static_int(expr.operand)
+        if v is None:
+            return None
+        return v if expr.op == "+" else -v
+    if isinstance(expr, F.BinaryOp):
+        a = _static_int(expr.left)
+        b = _static_int(expr.right)
+        if a is None or b is None:
+            return None
+        op = expr.op
+        if op == "+":
+            return a + b
+        if op == "-":
+            return a - b
+        if op == "*":
+            return a * b
+        if op == "//":
+            if b == 0:
+                return None
+            return a // b
+        if op == "%":
+            if b == 0:
+                return None
+            return a % b
+        if op == "**":
+            try:
+                return a ** b
+            except (OverflowError, ValueError):
+                return None
+    return None
+
+
+def _range_info(expr):
+    """range(...) arguments as (start, stop, step) expressions, or None."""
+    if not (isinstance(expr, F.CallExpr)
+            and isinstance(expr.func, F.IdentExpr)
+            and expr.func.name == "range"):
+        return None
+    rargs = list(expr.args or [])
+    zero = F.IntLiteral(value=0)
+    one = F.IntLiteral(value=1)
+    if len(rargs) == 1:
+        return zero, rargs[0], one
+    if len(rargs) == 2:
+        return rargs[0], rargs[1], one
+    if len(rargs) == 3:
+        return rargs[0], rargs[1], rargs[2]
+    return None
+
+
+def _for_trips(node) -> int | None:
+    """The trip count of a `for` over a range, or None when not a bounded range."""
+    ri = _range_info(node.iterable)
+    if ri is None:
+        return None
+    start, stop, step = ri
+    return M.loop_trip_count(_static_int(start), _static_int(stop),
+                            _static_int(step))
+
+
+def _walk_loop_trips(node, mult, into) -> None:
+    """Record, for every store site under `node`, the product of the trip counts
+    of the loops enclosing it (or None if any enclosing loop is unbounded)."""
+    if isinstance(node, list):
+        for child in node:
+            _walk_loop_trips(child, mult, into)
+        return
+    if not hasattr(node, "__dataclass_fields__"):
+        return
+    if isinstance(node, F.FunctionDef):
+        # A function is its own scope: module-level loops do not carry in.
+        _walk_loop_trips(node.body, 1, into)
+        return
+    if isinstance(node, F.ForStmt):
+        t = _for_trips(node)
+        if mult is None or t is None:
+            new_mult = None
+        else:
+            new_mult = mult * t
+        _walk_loop_trips(node.body, new_mult, into)
+        _walk_loop_trips(getattr(node, "else_body", None), new_mult, into)
+        return
+    if isinstance(node, F.WhileStmt):
+        _walk_loop_trips(node.body, None, into)
+        _walk_loop_trips(getattr(node, "else_body", None), None, into)
+        return
+    if isinstance(node, F.AssignStmt) and isinstance(node.target, F.SubscriptExpr):
+        into[id(node.target)] = mult
+    for fname in node.__dataclass_fields__:
+        if fname in ("line", "col"):
+            continue
+        val = getattr(node, fname, None)
+        if isinstance(val, (list, tuple)):
+            for x in val:
+                _walk_loop_trips(x, mult, into)
+        elif hasattr(val, "__dataclass_fields__"):
+            _walk_loop_trips(val, mult, into)
+
+
 def note_room(stmts) -> None:
     """Say how many pairs the dict of each module variable has room for.
 
@@ -395,6 +501,8 @@ def note_room(stmts) -> None:
     most, however often it runs, and one with a computed key is checked against
     what is left. Only for a variable that every binding gives a display: a
     block made elsewhere has no such room."""
+    trips_map: dict = {}
+    _walk_loop_trips(stmts, 1, trips_map)
     names = {s.obj.name for n in M.iter_nodes(stmts)
              if isinstance(n, F.AssignStmt) for s in [n.target]
              if isinstance(s, F.SubscriptExpr)
@@ -405,8 +513,16 @@ def note_room(stmts) -> None:
             continue
         stores = list(_store_sites(stmts, name))
         keys = {_text(s.index) for s in stores}
+        computed = 0
+        for s in stores:
+            if _text(s.index) is None:
+                t = trips_map.get(id(s), 1)
+                if t is None:
+                    computed += _COMPUTED_ROOM
+                else:
+                    computed += max(t, _COMPUTED_ROOM)
         room = max(len(d.pairs) for d in displays) + len(keys - {None}) \
-            + _COMPUTED_ROOM * sum(_text(s.index) is None for s in stores)
+            + computed
         for node in [*displays, *(s.obj for s in stores)]:
             M.note_dict_room(node, room)
     for fn in _functions(stmts):
