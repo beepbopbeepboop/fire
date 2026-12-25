@@ -252,11 +252,12 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
     (`for k, v in <pairs>:`), from whatever container metadata is
     tracked for the iterable value: dict-items pairs have a char* key
     slot and the dict's own value-type value slot; a heterogeneous
-    tuple-literal list carries its per-slot types (_tuple_slot_types);
-    anything else falls back to the pair element type / int64_t."""
+    tuple-literal list carries its per-slot types (_elem_tuple_slots, the
+    list's ELEMENT-tuple record); anything else falls back to the pair
+    element type / int64_t."""
     is_dict_items = it_val in gen._dict_items_val_elems
     value_elem = gen._dict_items_val_elems.get(it_val) if is_dict_items else None
-    slot_types = gen._tuple_slot_types.get(it_val)
+    slot_types = gen._elem_tuple_slots.get(it_val)
     # Presence test then indexed read, not `.get(it_val, 'int64_t')`: an
     # untyped `.get()` miss in the compiled compiler is the truthy None box,
     # so the default never applied and every slot got the box as its type.
@@ -336,7 +337,7 @@ def _tuple_slot_types_plain_int(gen, it_val) -> bool:
     self-hosted path the table hands back a word, and `==` there is an
     ADDRESS compare that never matches (the `_str_eq` reasoning).
     """
-    _tbl: dict = _as_dict(gen._tuple_slot_types)
+    _tbl: dict = _as_dict(gen._elem_tuple_slots)
     _key: str = _as_str(it_val)
     if _key not in _tbl:
         return False

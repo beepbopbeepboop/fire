@@ -2353,6 +2353,13 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # word_floordiv_bignum_mixed_sign_remainders cases; the full listed corpus
 # re-runs green (296/296, measured on this tree), and the doc is deleted in
 # this commit, per its own switch.
+# Re-enabled 2026-12-25 (bug-gate-pydiff-ratchet): the red at 8c30b0f9d2 was
+# containers/24_tuple_list_sort -- a mixed tuple list's element-slot record
+# was written into _tuple_slot_types (a tuple VALUE's OWN slots), so
+# `records[0]` read the tuple's slot 0 string through the list's element
+# accessor. The record now lives in _elem_tuple_slots (the existing
+# element-tuple table), with _ls_list, loops and sort keys reading the table
+# that matches their question; the full listed corpus re-runs green (296/296).
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
@@ -2360,8 +2367,7 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
-     disabled='bugs/gate-pydiff-ratchet.md')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',

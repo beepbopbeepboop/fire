@@ -1561,7 +1561,8 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
     # a store whose value carries no record must clear the name's old one
     # rather than leave the previous tuple's slots describing this value.
     # Same rule the read-back arm in `_lower_IdentExpr` follows.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if v in _tbl:
             _tbl[tname] = _tbl[v]
         else:
@@ -3155,6 +3156,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # COMPILE_FAIL_Tools_check-c-api-docs_main.
             if v in gen._tuple_slot_types:
                 gen._tuple_slot_types[tname] = gen._tuple_slot_types[v]
+            if v in gen._elem_tuple_slots:
+                gen._elem_tuple_slots[tname] = gen._elem_tuple_slots[v]
+            elif tname in gen._elem_tuple_slots:
+                gen._elem_tuple_slots.pop(tname, None)
             if v in gen._tuple_bool_slots:
                 gen._tuple_bool_slots[tname] = gen._tuple_bool_slots[v]
             elif tname in gen._tuple_bool_slots:

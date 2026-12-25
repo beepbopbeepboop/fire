@@ -861,6 +861,10 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._dict_item_int_key_vars: set = set()
     gen._int_key_loop_vars: set = set()
     gen._tuple_slot_types: dict[str, list] = {}
+    # Per-slot types of the TUPLE ELEMENTS of a list value (the split twin of
+    # `_tuple_slot_types`, which describes a tuple VALUE's own slots). Reset
+    # per function like every other temp-keyed table: temp names recycle.
+    gen._elem_tuple_slots: dict[str, list] = {}
     gen._tuple_bool_slots: dict[str, list] = {}
     # NOTE: `gen._return_slot_types` (the name-keyed, CROSS-function half of
     # per-slot tuple types, written at a return and read at a later call
@@ -1277,6 +1281,7 @@ class FuncState:
         self.fs_dict_item_int_key_vars: set = set()
         self.fs_int_key_loop_vars: set = set()
         self.fs_tuple_slot_types: dict = {}
+        self.fs_elem_tuple_slots: dict = {}
         self.fs_tuple_bool_slots: dict = {}
         self.fs_dict_item_pair_vars: dict = {}
         self.fs_list_iter_cursor: dict = {}
@@ -1417,6 +1422,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_dict_item_int_key_vars = gen._dict_item_int_key_vars
     st.fs_int_key_loop_vars = gen._int_key_loop_vars
     st.fs_tuple_slot_types = gen._tuple_slot_types
+    st.fs_elem_tuple_slots = gen._elem_tuple_slots
     st.fs_tuple_bool_slots = gen._tuple_bool_slots
     st.fs_dict_item_pair_vars = gen._dict_item_pair_vars
     st.fs_list_iter_cursor = gen._list_iter_cursor
@@ -1565,6 +1571,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dict_item_int_key_vars = st.fs_dict_item_int_key_vars
     gen._int_key_loop_vars = st.fs_int_key_loop_vars
     gen._tuple_slot_types = st.fs_tuple_slot_types
+    gen._elem_tuple_slots = st.fs_elem_tuple_slots
     gen._tuple_bool_slots = st.fs_tuple_bool_slots
     gen._dict_item_pair_vars = st.fs_dict_item_pair_vars
     gen._list_iter_cursor = st.fs_list_iter_cursor
@@ -3205,6 +3212,37 @@ def dict_items_sort_kind(gen, name: str):
     return None
 
 
+def note_elem_tuple_slots(gen, container: str, elem: str) -> None:
+    """Record `elem`'s own tuple slots as the per-slot record of the TUPLE
+    ELEMENTS of `container` (`gen._elem_tuple_slots`), agree-or-drop.
+
+    `_tuple_slot_types` is the OWN-slot record of a tuple VALUE (one list per
+    tuple, read by a subscript or destructure of that value); `_elem_tuple_slots`
+    is the ELEMENT-slot record of a list/tuple whose elements are tuples (one
+    list describing every element tuple, read by the loop unpack, a sort-key
+    lambda parameter, and an element subscript). A list literal and a list
+    `append`/comprehension use this ONE rule: when every element carries the
+    same `_tuple_slot_types` row, record it on the container; on disagreement,
+    drop the record (and leave the poisoned empty list so a later agreeing
+    element cannot re-add it after the list was observed mixed). A pure scalar
+    element list never gets an entry (the element has no tuple-slot row)."""
+    _ets = gen._tuple_slot_types.get(elem)
+    if not _ets:
+        if container in gen._elem_tuple_slots and gen._elem_tuple_slots[container] == []:
+            return
+        gen._elem_tuple_slots.pop(container, None)
+        return
+    if container in gen._elem_tuple_slots:
+        _prev = gen._elem_tuple_slots[container]
+        if not _prev:
+            return
+        if _prev == _ets:
+            return
+        gen._elem_tuple_slots[container] = []
+        return
+    gen._elem_tuple_slots[container] = list(_ets)
+
+
 def carry_value_info(gen, dst: str, src: str) -> None:
     """`dst` now holds the same VALUE as `src` (a plain copy, same declared
     type): everything this backend knows about the value is true of `dst`.
@@ -3241,6 +3279,8 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._actual_types[dst] = gen._actual_types[src]
     if src in gen._tuple_slot_types and dst not in gen._tuple_slot_types:
         gen._tuple_slot_types[dst] = gen._tuple_slot_types[src]
+    if src in gen._elem_tuple_slots and dst not in gen._elem_tuple_slots:
+        gen._elem_tuple_slots[dst] = gen._elem_tuple_slots[src]
     if src in gen._tuple_bool_slots:
         gen._tuple_bool_slots[dst] = gen._tuple_bool_slots[src]
     if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
@@ -10638,7 +10678,7 @@ def _tuple_slot_kind_bytes(gen, rav: str) -> str | None:
     printing a pointer decimal, whereas claiming 'i' would hand a struct pointer
     to an int accessor and call it exact.
     """
-    slots = gen._tuple_slot_types.get(rav)
+    slots = gen._elem_tuple_slots.get(rav)
     if not slots:
         return None
     out = []
@@ -12102,7 +12142,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         # `Properties.dump`'s `[f"{key}: {value}" for (key, value) in
         # simple_properties.items()]` printed `tier: 0` / `escapes: 1` where
         # the `for` spelling prints `tier: None` / `escapes: False`.
-        slot_types = gen._tuple_slot_types.get(_iv)
+        slot_types = gen._elem_tuple_slots.get(_iv)
         pair_elem = gen._nested_elem_types.get(_iv, 'int64_t')
         # Mirror `_gen_for_list`'s identical widening: NOTHING recorded this
         # iterable's item slots (a parameter / call result), so the item may
@@ -12118,8 +12158,8 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                               or gen._word_has_slot_kinds(_as_str(_iv))
                               or is_dict_items
                               or _as_str(_iv) in gen._dict_items_val_elems
-                              or (slot_types is None
-                                  and _iv not in gen._nested_elem_types)
+                              or (slot_types is not None
+                                  or _iv not in gen._nested_elem_types)
                               or _tuple_slot_types_plain_int(gen, _iv))
         # The per-slot C types, from the ONE shared rule `_gen_for_list` uses
         # (`loops_shared._tuple_unpack_slot_elems`) rather than a copy of it:
@@ -12161,8 +12201,10 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             # INNER names are declared, as boxed int64_t (the assignment
             # recursion below reads the slot as an opaque boxed pair; mirrors
             # _gen_for_list's identical convention).
+            _bind_ct = ('int64_t' if _cvn.startswith('(') and _cvn.endswith(')')
+                        else _cse)
             for _bn in _compr_target_leaf_names(_cvn):
-                saved_slots.append((_bn, _compr_bind_target(gen, _bn, _cse)))
+                saved_slots.append((_bn, _compr_bind_target(gen, _bn, _bind_ct)))
             if _czi == star_idx:
                 _elem_put(gen, starred_slot_name(_as_str(var_names[_czi])), _as_str(slot_elems[_czi]))
         len64 = gen._rt_call('int64_t', 'mojo_list_len', [_iv])
@@ -12210,6 +12252,16 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     sub_val = gen._cast('int64_t', sub_str)
                     gen._copy(f"{cv}", f"{sub_val}")
                     gen._actual_types[vn] = 'char *'
+            elif gimple_ctypes.TypeLattice.is_double(suf):
+                # A double slot of a tuple element (`for a, b in pairs`
+                # inside a comprehension): read with the double accessor,
+                # matching `_gen_for_list`'s `_emit_target_assign` twin.
+                ds = gen._rt_call('double', 'mojo_list_get_double',
+                                  [_p, f"{i}"])
+                if gimple_ctypes.TypeLattice.is_double(vt):
+                    gen._copy(f"{cv}", ds)
+                else:
+                    gen._safe_coerce_emit('double', vt, ds, cv)
             else:
                 if boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
                     # The pair records its own per-slot kinds: the ONE shared

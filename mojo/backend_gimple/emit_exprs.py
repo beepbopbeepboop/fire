@@ -1551,7 +1551,8 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # carried onto the global's NAME at the store. Without the copy a read of
     # the global mints a temp with no slot kinds, and the destructure / index /
     # spread of it treat a dict slot as a plain word.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if name in _tbl:
             _tbl[t] = _tbl[name]
     # Same for the list element type of a boxed MojoList * global:
@@ -13766,11 +13767,6 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
-    # The per-slot tuple record's OWN invalidation flag (see the propagation
-    # arm below): `_nested_invalid` guards the JOINED element type, which a
-    # mixed tuple has none of; the per-slot record is the other question —
-    # one type PER SLOT, which mixing does not corrupt — so it gets its own.
-    _slots_invalid = False
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for el, et, ev in lowered:
         if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
@@ -13861,32 +13857,14 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             # type, not behind it: `_nested_invalid` above guards the JOINED
             # type a mixed tuple's slots have none of, while the record IS
             # the per-slot answer — and a heterogeneous tuple list is exactly
-            # the shape that needs it. Gating the record on `_nested_invalid`
-            # left every keyed sort of one (`sorted(ts, key=lambda t: t[1])`
-            # over `[("a", 2.5), ("b", 0.5), ...]`) with no record at all:
-            # the lambda's slot read came back the slot's BOX and the key was
-            # appended by its ADDRESS, ordering the sort by the heap (min and
-            # max alike). Propagated only while every tuple element's record
-            # AGREES — the `_list_literal_tuple_slots` rule, one type per
-            # slot across the elements; a disagreement describes no single
-            # slot layout and gets no record, the same answer the joined type
-            # gives itself. The record is also the one `_build_sort_keys`
-            # binds to the key lambda's parameter, so a list built here feeds
-            # the slot-key path with no name in between.
-            if ev in gen._tuple_slot_types and not _slots_invalid:
-                _ev_slots = _as_list(gen._tuple_slot_types[ev])
-                if t not in gen._tuple_slot_types:
-                    gen._tuple_slot_types[t] = _ev_slots
-                else:
-                    _prev_slots = _as_list(gen._tuple_slot_types[t])
-                    _agree = len(_prev_slots) == len(_ev_slots)
-                    for _si in range(len(_ev_slots)):
-                        if _agree and not _str_eq(_as_str(_prev_slots[_si]),
-                                                  _as_str(_ev_slots[_si])):
-                            _agree = False
-                    if not _agree:
-                        _slots_invalid = True
-                        gen._tuple_slot_types.pop(t, None)
+            # the shape that needs it. It lives in `_elem_tuple_slots` (the
+            # list's ELEMENT-tuple record), NOT `_tuple_slot_types`, whose
+            # entries describe a tuple VALUE's OWN slots: putting a list's
+            # element-slot list there made `records[0]` read slot 0 of the
+            # tuple as the list's element (`mojo_list_get_str_checked` over
+            # a tuple handle). Agree-or-drop is the `note_elem_tuple_slots`
+            # rule, shared with append and comprehension builds.
+            ginf.note_elem_tuple_slots(gen, t, ev)
         # Propagate dict value type from appended dict elements to the
         # list temp, so subsequent list[0]["key"] knows the dict value
         # type (char * vs int64_t vs double) — see BUG-2026-044.
@@ -15297,8 +15275,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # only in the `mojo_mark_as_tuple` at the end.
         if gimple_ctypes.TypeLattice.is_list(et) and ev in gen._elem_types:
             gen._nested_elem_types.setdefault(t, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[t] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, t, ev)
     # The ELEMENT REPR, exactly as `_lower_list_literal` records it and for
     # exactly the same reason: a tuple is the same MojoList with a marker, so a
     # tuple of structs printed `(4347419344,)` where CPython prints `(R<a>,)`.
@@ -15617,6 +15594,8 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # statement form, whose flag reads the ORIGINAL name).
             if _old_it_val in gen._tuple_slot_types:
                 gen._tuple_slot_types[it_val] = gen._tuple_slot_types[_old_it_val]
+            if _old_it_val in gen._elem_tuple_slots:
+                gen._elem_tuple_slots[it_val] = gen._elem_tuple_slots[_old_it_val]
             if _old_it_val in gen._generator_var_api:
                 gen._generator_var_api[it_val] = gen._generator_var_api[_old_it_val]
                 # Ownership follows the value onto the cast temp: the drain

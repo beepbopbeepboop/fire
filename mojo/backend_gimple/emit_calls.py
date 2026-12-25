@@ -11108,7 +11108,8 @@ def _carry_elem_types(gen, src: str, dst: str) -> None:
         _elem_put(gen, dst, gen._elem_types[src])
     if src in gen._nested_elem_types:
         gen._nested_elem_types[dst] = gen._nested_elem_types[src]
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if src in _tbl:
             _tbl[dst] = _tbl[src]
 
@@ -11535,10 +11536,12 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         gen._word_mark_boxed(gen._cname(_kvar))
     gen._copy(f"{gen._cname(_kvar)}", f"{_read}")
     # The element is a TUPLE when the list records per-slot types for its
-    # elements. Bind that record to the lambda's own parameter name for the
-    # duration of the synthesized call, so `key=lambda p: p[0]` reads slot 0
-    # with ITS type. Without it the subscript was an untyped int64_t address,
-    # the key was appended with `mojo_list_append_int`, and a keyed sort of
+    # elements (`_elem_tuple_slots`, the ELEMENT-tuple table — not
+    # `_tuple_slot_types`, which is the tuple value's own slots). Bind that
+    # record to the lambda's own parameter name for the duration of the
+    # synthesized call, so `key=lambda p: p[0]` reads slot 0 with ITS type.
+    # Without it the subscript was an untyped int64_t address, the key was
+    # appended with `mojo_list_append_int`, and a keyed sort of
     # `[("bob", 3), ...]` by `p[0]` compared the string POINTERS. The binding
     # is saved and restored around the call because `_tuple_slot_types` is
     # keyed by value name, and a parameter name is not unique across the
@@ -11549,8 +11552,8 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     # over `[("bob", 3), ...]` keyed the sort on the string ADDRESSES).
     _elem_slots: list = []
     _have_slots: bool = False
-    if av in gen._tuple_slot_types:
-        _elem_slots = gen._tuple_slot_types[av]
+    if av in gen._elem_tuple_slots:
+        _elem_slots = gen._elem_tuple_slots[av]
         _have_slots = True
     elif av in gen._prepass_local_tuple_slots:
         # A named local bound to a list literal of same-shape tuples (see
@@ -22823,6 +22826,8 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         gen._word_mark_slot_kinds(_as_str(lp))
     if _as_str(ov) in gen._struct_slot_kinds:
         gen._struct_slot_kinds[_as_str(lp)] = gen._struct_slot_kinds[_as_str(ov)]
+    if _as_str(ov) in gen._elem_tuple_slots:
+        gen._elem_tuple_slots[_as_str(lp)] = gen._elem_tuple_slots[_as_str(ov)]
     # Get element type: check _elem_types (if ov is a tracked temp), else check _nested_elem_types
     elem = gen._elem_of(ov)
     if not elem or gimple_ctypes.TypeLattice.is_word(elem):
@@ -22873,6 +22878,9 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             if ov in gen._tuple_slot_types:
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
+            if ov in gen._elem_tuple_slots:
+                gen._tuple_slot_types[cast_t] = gen._elem_tuple_slots[ov]
+                gen._tuple_slot_types[t] = gen._elem_tuple_slots[ov]
             if ov in gen._nested_elem_types:
                 _elem_put(gen, cast_t, gen._nested_elem_types[ov])
                 _elem_put(gen, t, gen._nested_elem_types[ov])
@@ -23211,12 +23219,13 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         # Propagate nested element types for MojoList* (list-of-lists)
         if gimple_ctypes.TypeLattice.is_list(elem):
             # A list of HETEROGENEOUS tuples (`[(body, 0)]`): the container
-            # carries each inner slot's own type, so the element read
-            # inherits them and `body, idx = stack[-1]` reads `idx` as an
-            # int, not as the joined list element type.
-            if ov in gen._tuple_slot_types:
-                gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
-                gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
+            # carries each inner slot's own type in `_elem_tuple_slots`, so
+            # the element read inherits them as the element tuple's OWN
+            # slots and `body, idx = stack[-1]` reads `idx` as an int, not
+            # as the joined list element type.
+            if ov in gen._elem_tuple_slots:
+                gen._tuple_slot_types[cast_t] = gen._elem_tuple_slots[ov]
+                gen._tuple_slot_types[t] = gen._elem_tuple_slots[ov]
             if ov in gen._nested_elem_types:
                 _elem_put(gen, cast_t, gen._nested_elem_types[ov])
                 _elem_put(gen, t, gen._nested_elem_types[ov])
