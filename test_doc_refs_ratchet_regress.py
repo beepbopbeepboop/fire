@@ -49,6 +49,24 @@ def test_gate_doc_refs_ratchet_red_on_master_fixed():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_gate_doc_refs_ratchet_red_other_lanes_is_retired():
+    """The other-lanes doc-refs ratchet red report cited deleted formal docs
+    in its own text, so its file was over its 0 ratchet ceiling; the other
+    files it named are all at or below their baselines now. The report left
+    the queue with this pin: the ratchet is green and a resurrection needs a
+    new report rather than the same doc name. The stem is assembled so this
+    file does not itself become a citation."""
+    stem = 'GATE_doc_refs_ratchet_red_' + 'other_lanes'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', stem + '.md')), \
+        'the other-lanes ratchet-red report is back in the queue after its fix'
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the other-lanes report was retired:\n' \
+        f'{result.stdout}{result.stderr}'
+
+
 def test_round_2026_11_11_doc_is_deleted():
     """The 2026-11-11 `make check` round report is closed: all six jobs were
     fixed on master, so the doc is deleted from the queue rather than left
@@ -1705,6 +1723,7 @@ if __name__ == '__main__':
     test_round_2026_11_11_doc_is_deleted()
     test_round_2026_11_11_doc_not_over_ratchet_baseline()
     test_gate_doc_refs_ratchet_red_on_master_fixed()
+    test_gate_doc_refs_ratchet_red_other_lanes_is_retired()
     test_two_preexisting_gains_are_pinned()
     test_gate_doc_refs_red_on_master_is_retired()
     test_gate_0751f8cb_gains_are_retargeted()
