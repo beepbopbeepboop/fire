@@ -1,3 +1,5 @@
+SPLIT: FORMAL_x86_endtoend_stale_peak_records_other_stems-part1, FORMAL_x86_endtoend_stale_peak_records_other_stems-part2, FORMAL_x86_endtoend_stale_peak_records_other_stems-part3, FORMAL_x86_endtoend_stale_peak_records_other_stems-part4
+
 # FORMAL x86 endtoend: bigbody_proof's peak record is stale
 
 Found while rescuing FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1
