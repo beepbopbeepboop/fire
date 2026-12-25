@@ -231,6 +231,40 @@ def _has_bytes(*parts) -> bool:
     return False
 
 
+def _literal_truth(node):
+    """Whether CPython takes a literal expression as true; None if it is not
+    one this reads."""
+    if node is None:
+        return None
+    if M.is_none_expr(node):
+        return False
+    if isinstance(node, F.BoolLiteral):
+        return bool(node.value)
+    if isinstance(node, F.IntLiteral):
+        try:
+            return int(node.value) != 0
+        except (TypeError, ValueError):
+            return None
+    if isinstance(node, F.FloatLiteral):
+        try:
+            return float(node.value) != 0.0
+        except (TypeError, ValueError):
+            return None
+    if isinstance(node, F.StringLiteral):
+        return bool(node.value)
+    if isinstance(node, F.UnaryOp) and node.op == "not":
+        inner = _literal_truth(node.operand)
+        return None if inner is None else not inner
+    if isinstance(node, F.UnaryOp) and node.op in ("+", "-"):
+        inner = _literal_truth(node.operand)
+        if inner is None or isinstance(node.operand, F.StringLiteral) \
+                or isinstance(node.operand, F.BoolLiteral):
+            return None
+        return inner
+    value = M.fold_literal_expr(node)
+    return None if value is None else bool(value)
+
+
 class _Unit:
     """The inference. A type is a set of atoms: the scalars above,
     `("box", id)`, `("obj", class)`, `("cls", class)` and `("fn", id)`.
@@ -1280,17 +1314,26 @@ class _Unit:
         else:
             return self._builtin(node, f.name, args, kwargs)
         self.site = id(node)
-        out = self._reach(held, args, kwargs, spread)
+        out = self._reach(held, args, kwargs, spread, node)
         self.site = None
         return out
 
-    def _reach(self, held, args, kwargs, spread):
+    def _reach(self, held, args, kwargs, spread, node=None):
         out = _EMPTY
         for a in held:
             kind = a[0] if isinstance(a, tuple) else None
             if kind == "fn":
                 self._apply(a[1], args, kwargs, spread)
-                out |= self.slot((a[1], "return"))
+                fn = self.defs[a[1]]
+                if node is not None \
+                        and getattr(fn, "_from_library", False):
+                    given, actual = self._given_at_call(
+                        fn, args, kwargs, node)
+                    handed = self._handed_back(fn, given, actual)
+                    out |= self.slot((a[1], "return")) if handed is None \
+                        else handed
+                else:
+                    out |= self.slot((a[1], "return"))
             elif kind == "cls":
                 self._construct(a[1], args, kwargs, spread)
                 out |= frozenset({("obj", a[1])})
@@ -1383,9 +1426,10 @@ class _Unit:
         types = self.bring(held, (abi.path, fn._home_name))
         names = [p[0].lstrip("*") for p in fn.params]
         if self.every and TOP in held and pars:
-            given = self._handed_back(fn, dict(
-                [*zip(names[abi.is_method(fn):], args), *kwargs]))
-            types = types if given is None else given
+            given, actual = self._given_at_call(
+                fn, args, kwargs, node, abi.is_method(fn))
+            answer = self._handed_back(fn, given, actual)
+            types = types if answer is None else answer
         if any(("attr", n) in pars for n in self.either_fields) \
                 or any(FLOAT in v or self.holds_floats(v) for n, v in
                [*zip(names[abi.is_method(fn):], args), *kwargs] if n in pars):
@@ -1394,9 +1438,26 @@ class _Unit:
             types |= _FL
         return self._stated(types)
 
-    def _handed_back(self, fn, given):
+    def _given_at_call(self, fn, args, kwargs, node, skip=0):
+        """`(types_by_parameter, argument_expression_by_parameter)` at a call."""
+        names = [p[0].lstrip("*") for p in fn.params or []]
+        given = dict([*zip(names[skip:], args), *kwargs])
+        actual = {}
+        for name, arg in zip(names[skip:], getattr(node, "args", None) or ()):
+            if isinstance(arg, F.UnaryOp) and arg.op in ("*", "**"):
+                break
+            actual[name] = arg
+        actual.update((k, v) for k, v in getattr(node, "kwargs", None) or ()
+                      if isinstance(k, str) and not k.startswith("*"))
+        return given, actual
+
+    def _handed_back(self, fn, given, actual=None):
         """What `fn` answers when all it returns are parameters as they came in
-        and literals, for the arguments `given`; None when it is not so."""
+        and literals, for the arguments `given`; None when it is not so.
+
+        `actual` is each parameter's argument expression at the call, so a
+        branch one literal argument decides (`a if b else 4` called with `0`)
+        is the branch it takes, and not both."""
         nodes = list(M.iter_nodes(fn.body))
         bound = set()
         for n in nodes:
@@ -1407,10 +1468,13 @@ class _Unit:
                 isinstance(n, (F.FunctionDef, F.MultiAssignStmt))
                 for n in nodes):
             return None
+        actual = actual or {}
         while todo:
             n = todo.pop()
             if isinstance(n, F.TernaryExpr):
-                todo += [n.then_val, n.else_val]
+                chosen = self._branch(n.condition, actual, bound)
+                todo += [n.then_val, n.else_val] if chosen is None \
+                    else [n.then_val if chosen else n.else_val]
             elif isinstance(n, F.IdentExpr) and n.name in given \
                     and n.name not in bound:
                 out |= given[n.name]
@@ -1425,6 +1489,13 @@ class _Unit:
             else:
                 return None
         return out
+
+    def _branch(self, condition, actual, bound):
+        """A ternary's condition when this call's literal arguments decide it."""
+        if isinstance(condition, F.IdentExpr) and condition.name in actual \
+                and condition.name not in bound:
+            condition = actual[condition.name]
+        return _literal_truth(condition)
 
     def _foreign_object(self, name, args, kwargs):
         self._escape(args + [v for _k, v in kwargs])
@@ -1930,6 +2001,8 @@ def _copied(path, name, told=""):
                 elif isinstance(held, F.IdentExpr):
                     setattr(n, f, new(held))
         s.name = _copy_name(at, s.name, told)
+        if isinstance(s, F.FunctionDef):
+            s._from_library = True
         texts = list(s.body) if isinstance(s, F.FunctionDef) else [
             m.body for m in M.struct_methods(s)]
         M.fold_constant_interpolated_literals(texts)

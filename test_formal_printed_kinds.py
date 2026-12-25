@@ -391,6 +391,11 @@ def cases():
             "print(x, one(None, \"c\"), f\"{same('q')}\")\n"}
     yield "an_argument_handed_back", back, "p.py", O.runs, O.by_cpython(
         back, "p.py")
+    picked = {"lib_back.py": "def pick(a, b):\n    return a if b else 4\n",
+              "p.py": 'from lib_back import pick\n'
+                      'print(pick("x", 1), pick("y", 0))\n'}
+    yield "a_library_picks_by_a_literal_argument", picked, "p.py", \
+        O.runs_first, O.by_cpython(picked, "p.py")
     byte = {"p.py": "def f(b, s):\n    print(b[1], s[2] == s[0])\n\n\n"
             "f(b\"hey\", \"aba\")\n"}
     yield "an_element_of_bytes", byte, "p.py", O.runs, O.by_cpython(
