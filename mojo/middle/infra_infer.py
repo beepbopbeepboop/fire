@@ -2957,6 +2957,84 @@ def untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | Non
     return _untyped_param_mixed_kinds_cached(gen, pname, body, defaults)
 
 
+def _untyped_param_names(params) -> set:
+    """UNANNOTATED, non-star parameter names of a FunctionDef's `params`."""
+    out: set = set()
+    for _p in (params or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        if _ann_absent(_ann):
+            out.add(_pn)
+    return out
+
+
+def _untyped_param_usage(body, untyped: set) -> tuple:
+    """The body uses, in ONE walk, that decide an unannotated parameter's
+    None-word convention: the names tested against `None`, and the names
+    used as a reference (attribute read, subscript, `for` iterable)."""
+    _none_tested: set = set()
+    _reference_used: set = set()
+    for _n in gimple_exprtypes._walk_ast(body or []):
+        if isinstance(_n, gimple_ctypes.BinaryOp) and _as_str(_n.op) in ('is', 'is not', '==', '!='):
+            for _a, _b in ((_n.left, _n.right), (_n.right, _n.left)):
+                if isinstance(_a, gimple_ctypes.IdentExpr) \
+                        and _as_str(_a.name) in untyped \
+                        and (isinstance(_b, gimple_ctypes.NoneLiteral)
+                             or (isinstance(_b, gimple_ctypes.IdentExpr)
+                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
+                    _none_tested.add(_as_str(_a.name))
+        elif isinstance(_n, gimple_ctypes.MemberExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.SubscriptExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.ForStmt) \
+                and isinstance(_n.iterable, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.iterable.name) in untyped:
+            _reference_used.add(_as_str(_n.iterable.name))
+    return _none_tested, _reference_used
+
+
+def reference_used_untyped_params(body, untyped: set) -> set:
+    """The unannotated parameter names (from `untyped`) `body` uses as a
+    REFERENCE (attribute/subscript/for). Used by the body-side None compare
+    of a function whose parameter set was already established."""
+    if not untyped:
+        return set()
+    _, _ref = _untyped_param_usage(body or [], untyped)
+    return _ref
+
+
+def param_none_box_names(gen, func) -> set:
+    """UNANNOTATED, non-star parameters whose `None` crosses an imported
+    call as the shared None BOX: every unannotated parameter the body does
+    NOT use as a reference.
+
+    This is the imported-callee superset of `param_none_test_names`: the
+    importer must keep a literal `None` boxed for a parameter whose body
+    prints/consumes the word even when the body never asks `is None`
+    (`show_pair(None, 0)` printed `0` for the None argument when the
+    importer unboxed it to the bare 0). Parameters used as a reference keep
+    the NULL/0 convention, where the bare 0 IS None (`v[0]` must still
+    dereference a NULL/0 None), so they are excluded exactly as
+    `param_none_test_names` excludes them."""
+    _untyped = _untyped_param_names(getattr(func, 'params', None) or [])
+    if not _untyped:
+        return set()
+    _, _reference_used = _untyped_param_usage(
+        getattr(func, 'body', None) or [], _untyped)
+    out: set = set()
+    for _pn in _untyped:
+        if _pn not in _reference_used:
+            out.add(_pn)
+    return out
+
+
 def param_none_test_names(gen, func) -> set:
     """UNANNOTATED parameter names whose body asks a question only the TAGGED
     word can answer: an identity/equality test against `None`
@@ -2984,39 +3062,11 @@ def param_none_test_names(gen, func) -> set:
     dereferenced address 0). The box is the answer only for a WORD whose
     kinds are all values (`def type_name(v): ... type(v) ...`)."""
     out: set = set()
-    _untyped = set()
-    for _p in (getattr(func, 'params', None) or []):
-        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
-        if _pn.startswith('*'):
-            continue
-        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
-            _untyped.add(_pn)
+    _untyped = _untyped_param_names(getattr(func, 'params', None) or [])
     if not _untyped:
         return out
-    _none_tested: set = set()
-    _reference_used: set = set()
-    for _n in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
-        if isinstance(_n, gimple_ctypes.BinaryOp) and _as_str(_n.op) in ('is', 'is not', '==', '!='):
-            for _a, _b in ((_n.left, _n.right), (_n.right, _n.left)):
-                if isinstance(_a, gimple_ctypes.IdentExpr) \
-                        and _as_str(_a.name) in _untyped \
-                        and (isinstance(_b, gimple_ctypes.NoneLiteral)
-                             or (isinstance(_b, gimple_ctypes.IdentExpr)
-                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
-                    _none_tested.add(_as_str(_a.name))
-        elif isinstance(_n, gimple_ctypes.MemberExpr) \
-                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
-                and _as_str(_n.obj.name) in _untyped:
-            _reference_used.add(_as_str(_n.obj.name))
-        elif isinstance(_n, gimple_ctypes.SubscriptExpr) \
-                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
-                and _as_str(_n.obj.name) in _untyped:
-            _reference_used.add(_as_str(_n.obj.name))
-        elif isinstance(_n, gimple_ctypes.ForStmt) \
-                and isinstance(_n.iterable, gimple_ctypes.IdentExpr) \
-                and _as_str(_n.iterable.name) in _untyped:
-            _reference_used.add(_as_str(_n.iterable.name))
+    _none_tested, _reference_used = _untyped_param_usage(
+        getattr(func, 'body', None) or [], _untyped)
     for _pn in _none_tested:
         if _pn not in _reference_used:
             out.add(_pn)
