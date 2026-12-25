@@ -11657,12 +11657,28 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                             ctype = 'int64_t'
                             class_attr_inits.append(
                                 f'  {mangled} = {_signed_int64_c_literal(-v.operand.value)};')
+                        elif isinstance(v, FloatLiteral):
+                            # A float literal class attribute: a `double` global
+                            # seeded with the literal.
+                            ctype = 'double'
+                            class_attr_inits.append(
+                                f'  {mangled} = {_float_c_literal(v.value)};')
                         else:
                             # A reference to a module global is stored by the
                             # class statement's top-level store (see
                             # _module_class_attr_global_stores), typed as that
                             # global. Anything else is seeded by no one here.
-                            ctype = _module_class_attr_global_ctype(self, v) or 'int64_t'
+                            _ta = getattr(field, 'type_ann', None)
+                            _plain_float_attr = (
+                                isinstance(_ta, str)
+                                and not gimple_ctypes.is_boxed_number_ann(_ta)
+                                and '|' not in _ta
+                                and '[' not in _ta
+                                and _mojo_type(_ta) == 'double')
+                            if _plain_float_attr:
+                                ctype = 'double'
+                            else:
+                                ctype = _module_class_attr_global_ctype(self, v) or 'int64_t'
                         class_attr_decls.append(f"{ctype} {mangled};")
                         self._global_var_types[mangled] = ctype
                         # a float literal has no global of its own kind (it is read as a
