@@ -1652,7 +1652,23 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     and nxt not in gen.func_return_types
                     and f"{base}___iter__" not in gen.func_return_types):
                 _dsub_dp = gen._new_val('MojoDict *', f"{it_val}->_data")
-                gen._gen_for_dict(var, _dsub_dp, node.body, shadow_name=shadow_name)
+                # Same KEY-DOMAIN logic as the plain-dict branch above: a
+                # mixed/unknown domain (which includes bool keys) must iterate
+                # the keys() view so each key keeps its runtime kind, not the
+                # text path that loses boolness. The domain is recorded under
+                # the instance name (it.name) by the subclass store arm.
+                _kdom = ginf.dict_loop_key_domain(gen, it)
+                _runtime_domain = _kdom in (ginf._DICT_KEY_MIXED_MARKER, '')
+                if _runtime_domain and not for_target_is_tuple(var):
+                    it_type, it_val = _lower_dict_iter_key_view(gen, _dsub_dp)
+                    gen._gen_for_list(var, it_val, node.body, shadow_name=shadow_name,
+                                      proven_real=True)
+                else:
+                    gen._gen_for_dict(var, _dsub_dp, node.body, shadow_name=shadow_name,
+                                      int_keys=(bool(_int_mode)
+                                                or _kdom == ginf._DICT_KEY_INT_MARKER),
+                                      mixed_keys=(_kdom == ginf._DICT_KEY_MIXED_MARKER
+                                                  or _kdom == ''))
             elif (has_next in gen.func_return_types
                     or nxt in gen.func_return_types or _has_iter_sms):
                 gen._gen_for_struct_iter(var, it_type, it_val, node.body,

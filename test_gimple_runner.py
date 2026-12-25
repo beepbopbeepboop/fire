@@ -20509,6 +20509,26 @@ main()
 """)
 
 
+def test_dict_subclass_bool_key_iteration_preserves_boolness():
+    """A dict subclass key iteration must keep a bool key's boolness (a plain
+    dict does). The store records the key domain under the instance name and the
+    for-loop consults it, like the plain-dict branch."""
+    test_gimple_matches_cpython("gimple_dict_subclass_bool_key_iter", """\
+class D(dict):
+    pass
+
+def main():
+    o = 3 > 4
+    d = D()
+    d[o] = "v"
+    for k in d:
+        print(k)
+    print(list(d.keys()))
+
+main()
+""")
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the
