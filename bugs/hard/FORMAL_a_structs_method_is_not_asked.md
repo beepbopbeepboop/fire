@@ -1,4 +1,4 @@
-SPLIT: FORMAL_a_structs_method_is_not_asked-part1, FORMAL_a_structs_method_is_not_asked-part2, FORMAL_a_structs_method_is_not_asked-part5, FORMAL_a_structs_method_is_not_asked-part6, FORMAL_a_structs_method_is_not_asked-part7, FORMAL_a_structs_method_is_not_asked-part8, FORMAL_a_structs_method_is_not_asked-part9, FORMAL_a_structs_method_is_not_asked-part10, FORMAL_a_structs_method_is_not_asked-part13, FORMAL_a_structs_method_is_not_asked-part14, FORMAL_a_structs_method_is_not_asked-part15, FORMAL_a_structs_method_is_not_asked-part16, FORMAL_a_structs_method_is_not_asked-part17, FORMAL_a_structs_method_is_not_asked-part18, FORMAL_a_structs_method_is_not_asked-part19, FORMAL_a_structs_method_is_not_asked-part20
+SPLIT: FORMAL_a_structs_method_is_not_asked-part1, FORMAL_a_structs_method_is_not_asked-part2, FORMAL_a_structs_method_is_not_asked-part6, FORMAL_a_structs_method_is_not_asked-part7, FORMAL_a_structs_method_is_not_asked-part8, FORMAL_a_structs_method_is_not_asked-part9, FORMAL_a_structs_method_is_not_asked-part10, FORMAL_a_structs_method_is_not_asked-part13, FORMAL_a_structs_method_is_not_asked-part14, FORMAL_a_structs_method_is_not_asked-part15, FORMAL_a_structs_method_is_not_asked-part16, FORMAL_a_structs_method_is_not_asked-part17, FORMAL_a_structs_method_is_not_asked-part18, FORMAL_a_structs_method_is_not_asked-part19, FORMAL_a_structs_method_is_not_asked-part20
 # FORMAL: a struct's method that nothing asks
 
 In a Python source `if x:` and `x < 3` ask a method when `x` is a struct whose
@@ -19,8 +19,6 @@ decorator, a module used as a value). There these are still answered from the wo
   `PATHS.settle` without the imported functions that `compile_formal` passes.
 * A name bound by unpacking anything but a display of the same length written
   beside it: `x, y = pair()`.
-* An object a library keeps: `keep(Q(1))` where `keep` stores its undeclared
-  parameter in a module variable `LAST`, and `kept()` asks `if LAST`.
 * A name, or a field, that holds a one-field struct in one place and a number in
   another.
 * A list changed with `+=`, or through a second name for it.
