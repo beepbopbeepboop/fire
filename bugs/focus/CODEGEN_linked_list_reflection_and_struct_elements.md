@@ -28,6 +28,101 @@ Checks run (codegen change): `python3 compile_stdlib.py -j8` -> PASSED 610 /
 FAILED 0 (0 unexpected). `python3 build_stdlib_dylib.py` -> built
 `build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0.
 
+### 2026-12-25 plan (no code landed): erased-Optional carrier 6-step unit -- concrete touchpoints
+
+No code changes landed (and none attempted). The 2026-12-24 note in this doc is
+confirmed by reading the code: removing `Optional`/`OptionalReg` from
+`ERASED_WORD_STRUCTS` alone is not a safe partial -- it flips every
+`NEVER_MATERIALIZED_STRUCTS` gate at once while the method/print/alias paths
+still assume the erased-word representation. The 6 steps must land as one
+verified unit.
+
+**Correction to the existing 6-step sketch (step 2):** the real stdlib layout is
+NOT `{_has_value: _Bool, value: T}`. `std/collections/optional.mojo` defines
+`Optional[T]` as `var _value: Self._type` where
+`comptime _type = Variant[_NoneType, Self.T]` (with niche optimization /
+`DevicePassable` / `EnumLike` / trait conformance). "Materialize Optional[T]"
+therefore means letting the compiler compile the REAL Optional struct/Variant
+layout like any other generic struct, not inventing a fake layout. This is why
+the blast radius is unbounded: materialization must satisfy the real Optional
+methods and the Variant/niche machinery the stdlib Optional is built on.
+
+**Exact touchpoints per step (read, not changed):**
+
+- Step 1 (remove Optional/OptionalReg from erased set):
+  - `mojo/middle/types.py:1305` `ERASED_WORD_STRUCTS = frozenset(('Optional','OptionalReg','Pointer','UnsafePointer'))`
+    -> drop Optional/OptionalReg (keep Pointer/UnsafePointer). This also changes
+    `NEVER_MATERIALIZED_STRUCTS` at `:1327` (union) and every gate that reads it.
+  - `mojo/backend_gimple/module_gen.py:33360` util decl
+    `('Optional', 'int64_t Optional(...);')` becomes invalid once Optional is a
+    real struct (must be removed/reworked with the util table).
+- Step 2 (materialize real Optional[T]):
+  - `mojo/backend_gimple/emit_resolve.py:6206` `_materialize_generic_struct_mentions`
+    declines `NEVER_MATERIALIZED_STRUCTS` bases; removing Optional from the set
+    lets it through, but the real Optional generic body (Variant, niche, trait
+    impls) must then compile. This is the likely source of the 2026-12-24
+    stdlib-compile break (`cannot synthesize move constructor because field
+    '_inner' has non-movable and non-implicitly-copyable type` in
+    `test_optional.mojo` / `test_device_passable.mojo`).
+  - `mojo/backend_gimple/elab_intu.py`: many erased-Optional assumptions (e.g.
+    bounds-tuple `Optional(remaining)` modeled as raw payload word at ~2940-3020,
+    alias materialization gates at ~3641-3665/3691-3700/3874/3925-3950/4039/4303-4335,
+    NULL-word-0 alias sites). Every `Optional`-specific erased path must be
+    audited against the real struct layout.
+- Step 3 (retire NULL-word-0 alias sites in elab_intu):
+  - `elab_intu.py` sites that build/assume erased Optional/Pointer zero words for
+    `Optional[Pointer[...]]` / `Pointer[...]` aliases (see ~3863-3874, ~3925-3950,
+    ~4039, ~4303-4335). Once Optional is a real struct, "empty Optional" is a
+    default-constructed struct, not word 0.
+- Step 4 (retype `.value()`/`.unsafe_value()`/`or_else`/`take` in emit_methods):
+  - `mojo/backend_gimple/emit_methods.py:8832-8875` non-struct-pointer `.value()`
+    identity for `Optional[Pointer[T]]` (erased-pointer fast path) and the
+    generic raw-pointer method gate.
+  - `emit_methods.py:9185-9245` struct-pointer receiver identity for
+    `value/unsafe_value/take_pointee/unsafe_take_pointee` when no method exists
+    (the erased `Optional[Pointer[S,o]]`-as-`S*` unwrap). This is the hottest
+    semantic coupling: with a real Optional struct, these become real method
+    calls / field reads, not pointer identity.
+  - `emit_methods.py:2914-2945` `unsafe_take` consume-zero + tagged-Optional
+    side-band clear (`_is_some` field) for field receivers.
+  - `emit_methods.py:4153/12570` tagged-Optional side-band / Optional-parameter
+    positional-slot handling.
+  - Also audit `emit_funcs.py` (`_solver_erased_word` ~5975) and any codegen path
+    that treats Optional as a word.
+- Step 5 (print/repr: `None` when empty, else value):
+  - `mojo/backend_gimple/emit_resolve.py` print/repr paths (see `_mojo_repr_*`
+    / print formatting around Optional-word handling); currently an empty erased
+    Optional prints as `0` because the word is 0. With a real struct, printing
+    must consult the real Optional representation (or a dedicated Optional repr
+    hook) rather than the word.
+  - Pin to update: `test_linked_list_pop_values.py` (currently expects the empty
+    `maybe_pop()` to print `0`, with a comment documenting erased-Optional
+    semantics). Step 6 flips that to `None`.
+- Step 6 (tests/verification, only as part of the same landing):
+  - Update `test_linked_list_pop_values.py` expected empty-`maybe_pop()` output to
+    real-Mojo `None` (and remove/update its "erased Optional word (0)" comment).
+  - The doc references `test_erased_word_structs_not_materialized` -- no such
+    test file exists in this worktree (`ls test_*erased*word*` empty); confirm
+    the intended pin name/location before inverting it.
+  - Run `python3 compile_stdlib.py -j8` and `python3 build_stdlib_dylib.py` and
+    targeted Optional/linked-list quick tests. Full gate/bootstrap are owner-run.
+
+**Safe landing sequence (recommended):** do NOT flip step 1 globally first.
+Instead (a) prototype materialization of Optional[T] behind a narrow path while
+keeping Pointer/UnsafePointer erased and while Optional is still in the erased
+set for existing paths; (b) make the real Optional struct compile in isolation
+(resolve the move-ctor/Variant/niche blocker the 2026-12-24 note hit); (c) only
+then switch the method/print/alias consumers (steps 3-5) and flip the set
+(step 1) together; (d) update pins (step 6) and run stdlib compile+dylib+quick
+tests. Because (a)-(c) change representation, they are not individually
+semantics-preserving; the "unit" is (c)+(1)+(3)+(4)+(5)+(6) landing together
+with (b) proven first. If (b) cannot be made to compile, the carrier change is
+blocked on Variant/niche/move-ctor support for Optional's real layout.
+
+**Status:** no code landed; plan only. Evidence gathered by reading
+`mojo/middle/types.py`, `mojo/backend_gimple/{emit_methods,emit_resolve,elab_intu,module_gen,emit_funcs}.py`,
+`std/collections/optional.mojo` (stdlib), and `test_linked_list_pop_values.py`.
+
 ### 2026-12-24 diagnosis (no code fix landed): repr end-to-end blockers isolated
 
 Repro (unchanged): `python3 fire.py build /tmp/ll_repr3.mojo -o /tmp/ll_repr3_bin && /tmp/ll_repr3_bin`
