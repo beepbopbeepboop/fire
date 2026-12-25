@@ -1225,3 +1225,27 @@ Remaining: callback-form `fields(cb)` (LinkedList uses
 current code stringifies the arg; LinkedList/Span-style formatting still not
 end-to-end. SubscriptExpr callee `FormatStruct[T](...)` not intercepted.
 No regression pin added (would need suite registration).
+
+
+### 2026-12-24 partial (4th): captured UnsafePointer in closure body keeps pointer type
+
+Root cause of the callback repro crash (SIGSEGV in `mojo_list_get_int` inside
+`tmp_..._write_fields`): `var self_ptr = UnsafePointer(to=self)` was captured by
+the nested closure as `int64_t` because discover_closures used `_quick_type`
+(int64_t for UnsafePointer ctor). The closure then lowered `self_ptr[]` as list
+indexing.
+
+Fix (`mojo/middle/closures.py` discover_closures): when an AssignStmt/VarDecl is
+initialized from `UnsafePointer/Pointer/OwnedPointer/ArcPointer(to=x)`, resolve
+`x`'s pointee type (`Point *` / `self` struct ptr) and record that as the
+captured/enriched-scope type.
+
+Verified: repro `Point.write_to` using `FormatStruct(writer,"Point").fields(write_fields)`
+with captured `self_ptr` builds and prints `Point(x=2, y=7)` (was SIGSEGV).
+`test_generic_struct_local_linked_list.py` PASS, `compile_stdlib.py -j8` 610/0,
+`build_stdlib_dylib.py` rc0 (254 modules, 0 skipped).
+
+Remaining: LinkedList's actual `write_repr_to` still needs end-to-end
+verification (it also uses TypeNames/parametric callback and may hit other
+lowering gaps); SubscriptExpr callee `FormatStruct[T](...)` not intercepted;
+no regression pin added.
