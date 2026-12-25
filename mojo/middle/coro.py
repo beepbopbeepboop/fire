@@ -1367,6 +1367,29 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
             return 'p'
         if 'd' in (lk, rk):
             return 'd'
+        # Python's `/` is TRUE division: the emitter lowers it to a DOUBLE
+        # division whenever both operands are plain signed C integers
+        # (`gimple_ctypes._true_div_cotype`, the one rule the estimator, the
+        # augmented-assignment type and the emitter itself share), so the
+        # yield slot has to be that same double or the value is truncated on
+        # the way out -- `yield (lambda x: x / 2)(5)` slotted 'i' and printed
+        # 2 for 2.5 (the lambda true-division yield-kind bug, fixed
+        # 2026-12-24; `exprtypes._infer_simple_expr_ctype`'s BinaryOp arm
+        # already answers double for the same shape on the cpp path). In this
+        # lattice the plain scalar words are 'i'/'b' -- the lattice spelling
+        # of the emitter's signed-int set -- and an UNKNOWN operand is an
+        # int64_t word too (an unannotated parameter or lambda local lowers
+        # to one), so each operand maps to its C type and the mapped pair
+        # feeds the SAME gate the emitter reads; the two cannot drift. A
+        # 'p'/'w'/container operand is not a number: `/` over it is a
+        # TypeError program, and it keeps the 'p' arm above or the 'i'
+        # default below, exactly as before.
+        if expr.op == '/':
+            _lct = 'int64_t' if lk in (None, 'i') else ('_Bool' if lk == 'b' else None)
+            _rct = 'int64_t' if rk in (None, 'i') else ('_Bool' if rk == 'b' else None)
+            if _lct is not None and _rct is not None \
+                    and gimple_ctypes._true_div_cotype('/', _lct, _rct):
+                return 'd'
         return 'i'
     # `not <anything>` is a bool, and a chained comparison (`a < b < c`) is
     # one bool however it short-circuits -- the same two shapes

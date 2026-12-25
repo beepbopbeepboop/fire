@@ -69,6 +69,34 @@ from helper import half
 fs = [half]
 print(fs[0](3.0))
 '''}, '1.5\n'),
+    # (CODEGEN_function_value_result_kind_is_guessed) A list of functions
+    # with DIFFERENT results: the list recorded its FIRST function's result
+    # type (`half`'s `double`) and every call through it was read as a
+    # double — `fs[1](-3)` printed 3.0 for `abs(-3)`. `abs` as a value has
+    # no recorded result type (a builtin read as a value goes through
+    # `_lie_builtin_value_map_fastpath`, which notes the name in
+    # `_func_value_names` but records no return type), so the container-wide
+    # unanimity join never saw it. An unknown-typed element now POISONS the
+    # container's entry (`note_container_callable_ret`), and the call keeps
+    # the box and its runtime kind. `fs[0](3.0)` is the control: the typed
+    # element still reads right in the poisoned list.
+    'mixed_ret_list': ({'main': '''\
+def half(x):
+    return x / 2
+fs = [half, abs]
+print(fs[1](-3))
+print(fs[0](3.0))
+'''}, '3\n1.5\n'),
+    # The same join in the OTHER store order: an unknown-typed element that
+    # arrives FIRST must poison too — the container-wide answer may not be
+    # recorded just because a typed element arrives afterwards.
+    'mixed_ret_list_reversed': ({'main': '''\
+def half(x):
+    return x / 2
+fs = [abs, half]
+print(fs[0](-3))
+print(fs[1](3.0))
+'''}, '3\n1.5\n'),
     # The same value through a local name.
     'local_value': ({'helper': '''\
 def half(x):

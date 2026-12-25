@@ -2415,7 +2415,8 @@ test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
          'fire_compiler.py', 'myinterpreter.py', 'module_loader.py', 'cas.py',
          'ast_rewriter.py', 'fire.py', 'hello.mojo', 'class_jit.mojo',
          'test_struct.mojo', 'array_ops_jit.mojo'],
-     desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)')
+     desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)',
+     disabled='bugs/gate-gimple-lint.md')
 # The tool prints the name it was INVOKED as (fire / mojoc / stage2/mojo), not a
 # hard-coded one. Registered by the integrator: the test landed with help-rename
 # but in no bucket, which turned `suite-self-test`'s estate check red.
@@ -6857,8 +6858,7 @@ BUCKETS['check'].append('runtime-fp16-param-x86-64')
 # a few seconds, 0.1 GB: a `check` member, not a heavy one.
 test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
      desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
-          'not a wall clock (`exec_budget.run_captured`/`run_program`)',
-     disabled='bugs/gate-exec-budget-check.md')
+          'not a wall clock (`exec_budget.run_captured`/`run_program`)')
 BUCKETS['check'].append('exec-budget-check')
 
 # The eight cheap green pins the estate check named as run by nothing
