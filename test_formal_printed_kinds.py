@@ -269,6 +269,24 @@ PAST = '''def at(s, i):
 print(at("hey", {}))
 '''
 
+# Naming `bytes` anywhere in a unit used to keep every character of a string
+# an integer, because the inference told a `bytes` from a `str` only for the
+# whole unit. The two are told apart per value now, so a character stays text
+# beside a literal of bytes, and a byte of the `bytes` is still the integer
+# its word is.
+BYTES_BESIDE = '''s = "hello"
+B = b"xy"
+print(s[0], s[-1], B[0], B[1])
+print(s[0] + s[1], len(s), len(B))
+'''
+#: A `bytes` the inference answers from a call: its element is the integer
+#: CPython's, and `decode` answers the text again.
+ENCODED = '''def code(t):
+    return t.encode()
+
+print(code("hey")[0], "hey".encode()[1], code("hi").decode())
+'''
+
 #: What a library's parameter is given where the caller gives nothing.
 DEFAULTS = {
     "left_out": ('''def f(x, r=0.5, n=2):
@@ -417,6 +435,12 @@ def cases():
             "f(b\"hey\", \"aba\")\n"}
     yield "an_element_of_bytes", byte, "p.py", O.runs, O.by_cpython(
         byte, "p.py")
+    beside = {"p.py": BYTES_BESIDE}
+    yield "characters_beside_bytes", beside, "p.py", O.runs, O.by_cpython(
+        beside, "p.py")
+    encoded = {"p.py": ENCODED}
+    yield "bytes_from_encode", encoded, "p.py", O.runs, O.by_cpython(
+        encoded, "p.py")
     for i in (3, -4):
         yield (f"past_the_end_{'after' if i > 0 else 'before'}",
                {"p.py": PAST.format(i)}, "p.py", stops, None)
