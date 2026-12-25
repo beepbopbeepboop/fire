@@ -3351,13 +3351,64 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         def _cstr(s):
             return ('char *', gen._emit_string_literal(s))
         if method == 'params':
+            def _typenames_str(_node):
+                # TypeNames[*Ts]() is a zero-field struct whose write_to is
+                # an empty no-op (the size-param write_sequence_to overload
+                # is not lowered). Render the compile-time type parameter
+                # names directly so FormatStruct.params(TypeNames[T]()) emits
+                # the type name instead of a stringified zero word.
+                if not isinstance(_node, gimple_ctypes.CallExpr):
+                    return None
+                _callee = getattr(_node, 'func', None)
+                if _callee is None:
+                    _callee = getattr(_node, 'value', None)
+                _base = None
+                _targs = []
+                if isinstance(_callee, getattr(gimple_ctypes, 'SubscriptExpr', ())):
+                    _bv = getattr(_callee, 'obj', None)
+                    if _bv is None:
+                        _bv = getattr(_callee, 'value', None)
+                    if isinstance(_bv, gimple_ctypes.IdentExpr):
+                        _base = _as_str(_bv.name)
+                    _sl = getattr(_callee, 'index', None)
+                    if _sl is None:
+                        _sl = getattr(_callee, 'slice', None)
+                    if isinstance(_sl, (list, tuple)):
+                        _targs = list(_sl)
+                    elif isinstance(_sl, getattr(gimple_ctypes, 'TupleExpr', ())):
+                        _targs = list(getattr(_sl, 'elements', []) or [])
+                    elif _sl is not None:
+                        _targs = [_sl]
+                elif isinstance(_callee, gimple_ctypes.IdentExpr):
+                    _base = _as_str(_callee.name)
+                if _base != 'TypeNames':
+                    return None
+                _names = []
+                for _ta in _targs:
+                    if isinstance(_ta, gimple_ctypes.IdentExpr):
+                        _names.append(_as_str(_ta.name))
+                    elif isinstance(_ta, getattr(gimple_ctypes, 'StringLiteral', ())):
+                        _names.append(_as_str(getattr(_ta, 'value', '')))
+                    elif isinstance(_ta, getattr(gimple_ctypes, 'MemberExpr', ())):
+                        _names.append(_as_str(getattr(_ta, 'member', '')))
+                    else:
+                        _nm = _as_str(getattr(_ta, 'name', None) or '')
+                        if _nm:
+                            _names.append(_nm)
+                        else:
+                            return None
+                return ', '.join(_names)
             gen._void_call('int_write', [('int64_t', _wlocal), _cstr('[')])
             for _pi, _pa in enumerate(node.args):
                 if _pi:
                     gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
-                _pt, _pv = gen.lower_expr(_pa)
-                _pstr = gen._stringify_value(_pt, _pv)
-                gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+                _tns = _typenames_str(_pa)
+                if _tns is not None:
+                    gen._void_call('int_write', [('int64_t', _wlocal), ('char *', gen._emit_string_literal(_tns))])
+                else:
+                    _pt, _pv = gen.lower_expr(_pa)
+                    _pstr = gen._stringify_value(_pt, _pv)
+                    gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
             gen._void_call('int_write', [('int64_t', _wlocal), _cstr(']')])
             return ot, ov_local
         gen._void_call('int_write', [('int64_t', _wlocal), _cstr('(')])

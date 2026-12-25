@@ -6,6 +6,68 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-25 partial: FormatStruct.params renders `TypeNames[...]()` type names (TypeNames/`0` symptom)
+
+`mojo/backend_gimple/emit_methods.py` (`FormatStruct.params()` handler): when a
+`params(...)` arg is a `TypeNames[...]()` constructor call, emit the
+compile-time type parameter names directly as a string literal instead of
+lowering/stringifying the zero-field `TypeNames` value (which rendered as `0`
+because `TypeNames.write_to` compiles to an empty no-op and the zero-field struct
+lowers to an int word).
+
+Evidence (repro unchanged):
+`python3 fire.py build /tmp/ll_repr3.mojo -o /tmp/ll_repr3_bin2 && timeout 5 /tmp/ll_repr3_bin2`
+now prints `write_sequence_to: unavailable in compiled modeLinkedList[Int]()`
+(was `...LinkedList[0]()`). The type name is correct; elements/brackets are
+still missing because the iterator-form `write_sequence_to(writer, element_fn)`
+generic overload remains unresolved/uninstantiated (weak stub still called).
+The `write_sequence_to` iterator overload resolution/instantiation and the
+`TypeNames.write_to` body (size-param overload) remain open.
+
+Checks run (codegen change): `python3 compile_stdlib.py -j8` -> PASSED 610 /
+FAILED 0 (0 unexpected). `python3 build_stdlib_dylib.py` -> built
+`build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0.
+
+### 2026-12-24 diagnosis (no code fix landed): repr end-to-end blockers isolated
+
+Repro (unchanged): `python3 fire.py build /tmp/ll_repr3.mojo -o /tmp/ll_repr3_bin && /tmp/ll_repr3_bin`
+with `LinkedList[Int](1,2,3)` prints
+`write_sequence_to: unavailable in compiled modeLinkedList[0]()` (wrong).
+
+Evidence (disassembly / symbols of `/tmp/ll_repr3_bin`, arm64):
+
+- `write_sequence_to` exists ONLY as a weak stub:
+  `_write_sequence_to` is `mojo_print("write_sequence_to: unavailable in compiled mode"); return 0`.
+  So the real iterator overload was never instantiated/emitted.
+- `_LinkedList_11_ElementType_3_Int__write_self_to` IS compiled and calls that stub
+  (end of the function calls the stub symbol). The nested closure
+  `_write_self_to_iterate` IS compiled and its funcptr is taken. The callback
+  invocation path runs; it dies at the `write_sequence_to(writer, iterate)` call.
+- `_TypeNames_...['Int']_write_to` IS compiled but its body is an empty no-op
+  (stores args, returns; no writes). Source needs a nested parametric closure
+  `elements[i: Int](mut w: Some[Writer])` plus
+  `write_sequence_to[size=Self.Ts.length](writer, elements, open="", close="")`,
+  which the codegen does not lower; the broken empty body means the type param
+  contributes no text. The `0` in `LinkedList[0]()` comes from that param being
+  rendered as an integer `0` through the variadic-pack write path (separate from
+  the empty write_to body; a direct `t.write_to(s)` leaves `s` corrupted to
+  `None` / later `len` fails with "object of type 'int' has no len()").
+- The size-param overload of `write_sequence_to` is also mis-resolved in
+  compiled single-TU: `write_sequence_to[size=3](s, el, open="[", close="]")`
+  mangled to the `*Ts` variadic-pack overload (`write_sequence_to_8__x002ATs...`)
+  and crashed at runtime (recursive `mojo_mark_as_tuple` / SIGSEGV). A direct
+  2-arg iterator-form call resolves to the unmangled unknown stub (no
+  instantiation). Both point to overload selection/instantiation failure for the
+  generic free function (3 overloads in `std.format._utils`; the callable-trait
+  / comptime-param shapes are not matched).
+
+Most tractable blocker (assessment): make the iterator-form
+`write_sequence_to(writer, element_fn)` resolve+instantiate (or add a narrow
+lowering) so `_write_self_to` can actually emit elements. Secondary: make
+`TypeNames[*Ts].write_to` emit the compile-time type names (or lower the
+size-param `write_sequence_to`) so params render as `Int` not `0`. Neither fix
+landed in this session (no code changes).
+
 ### 2026-12-24 partial (3rd): FormatStruct `.fields(cb)` callback invocation (mechanism) wired
 
 `mojo/backend_gimple/emit_methods.py` (tracked FormatStruct handle, `fields`
