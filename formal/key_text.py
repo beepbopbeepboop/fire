@@ -153,7 +153,7 @@ class _Keys:
     def boxes(self, node):
         """The containers `node` may be, or None if it may be anything else, or
         a dict and a sequence: those are walked differently."""
-        held = self.of(node) - self.TD._N
+        held = self.of(node) - self.TD._N - self.TD._T
         if not held or not all(isinstance(a, tuple) and a[0] == "box"
                                for a in held):
             return None
@@ -172,11 +172,10 @@ class _Keys:
 
     def is_text(self, node) -> bool:
         held = self.of(node)
-        return self.TD.STR in held and held <= self.TD._S | self.TD._N
+        return (self.TD.STR in held
+                and (held - self.TD._T) <= self.TD._S | self.TD._N)
 
     def holds_text(self, node) -> bool:
-        """Whether every key in the containers `node` may be is a string. An
-        empty one has none that is not."""
         boxes = self.boxes(node)
         return boxes is not None and all(
             self.kinds(b) <= self.TD._S | self.TD._N for b in boxes)
@@ -374,7 +373,7 @@ def note(stmts, whole) -> None:
     keys = _Keys(unit, nodes)
     computed = keys.computed()
     for held, key, _at in keys.sites:
-        if keys.is_text(key):
+        if keys.is_text(key) or keys.holds_text(held):
             M.note_text(key)
     for held in [s[0] for s in keys.sites] + [
             x for pair in keys.pairs for x in pair]:
