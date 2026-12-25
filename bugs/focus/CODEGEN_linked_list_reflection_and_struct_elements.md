@@ -36,6 +36,46 @@ fixing the captured-UnsafePointer / `self_ptr[]` field access inside such
 closures is the next blocker for LinkedList `repr`/`write_repr_to` via
 FormatStruct.
 
+### 2026-12-24 (interpreter): linked_list import-path/Pointer-shim gaps narrowed; ref-return assignment supported
+
+Reproduced (concrete, `fire.py run` interpreter): `from std.collections.linked_list import LinkedList;
+for x in LinkedList[Int](1,2,3): print(x)` printed `0` forever (same symptom
+as the 2026-12-13 note) because `std.collections.linked_list` fell through the
+`std.*` auto-stub and returned a stub `LinkedList`. Also reproduced a
+linked_list-shaped safe-Pointer pattern failing in interpreter:
+`alloc[T](n).unsafe_leak()` + `init_pointee_move` / `destroy_pointee` raised
+`'_MojoPointer' object has no attribute ...`, and `node.next_ptr() = ...`
+(ref-return method assignment) raised `Cannot assign to CallExpr`.
+
+Landed (interpreter-only, `myinterpreter.py`): (1) shim
+`std.collections.linked_list` to the same Python-list-backed `LinkedList` as
+`std.collections` (AutoStubNamespace with LinkedList/Optional/List bound) so
+the real module path no longer auto-stubs to infinite-0 iteration; (2) shim
+`std.memory` / `std.memory.alloc` with buffer-backed `alloc`/`dealloc`
+(free-function, subscriptable `alloc[T](n)`, tolerant of Layout arg) over
+`_MojoPointer`; (3) add `_MojoPointer.unsafe_leak()`, `unsafe_write()`,
+`init_pointee_move/copy()`, `destroy_pointee()`, `take_pointee()`,
+`move_pointee_into()`; (4) support narrow ref-return method assignment in
+`_assign_target` for `obj.m() = v` when `m` is a no-arg BoundMethod whose body
+is `return self.<field>` (the linked_list `next()`/`prev()` shape); (5)
+`LinkedList` shim repr now includes the captured element type name
+(`LinkedList[Int](1, 2, 3)`).
+
+Evidence (targeted): `python3 fire.py run` on the linked_list module-path iter
+case prints `1 2 3`; a Pointer+alloc+Optional+ref-return-method chain
+(`alloc(...).unsafe_leak()`, `init_pointee_move`, `Optional[Pointer[Node,...]]`,
+`value()[]`, ref-getter read/assign, `destroy_pointee/free`) prints `1 2 3`;
+`repr(LinkedList[Int](1,2,3))` prints `LinkedList[Int](1, 2, 3)`;
+`python3 -m pytest -q test_myinterpreter.py` -> `1 passed`.
+
+Remaining (interpreter): the real stdlib `linked_list.mojo` implementation is
+still not end-to-end interpretable (generics/traits/parametric structs/ref
+semantics/origins/`alloc(Layout[...].single())` typing patterns beyond these
+shims); safe `Pointer` modeling remains incomplete in general (no real memory
+model/origins, no full safe-Pointer API surface, no general ref-return lvalues
+beyond the `return self.<field>` getter case). The Python-list-backed LinkedList
+shim remains the supported interpreter path.
+
 ### 2026-12-24 partial (2nd): repr() builtin now renders via write_repr_to/write_to too
 
 `_repr_value` (`mojo/backend_gimple/emit_resolve.py`, `ends_in_star` arm)

@@ -5495,6 +5495,60 @@ class _MojoPointer:
     def free(self):
         pass  # no real memory to release; Python GC owns `buffer`
 
+    def unsafe_leak(self):
+        # `alloc(Layout[T].single()).unsafe_leak()` returns the raw pointer.
+        # Our alloc shim already returns a _MojoPointer, so leak is identity.
+        return self
+
+    def unsafe_write(self, value, offset=0):
+        # Write a value into the pointed-to slot (used by linked_list node alloc).
+        idx = self.offset + int(offset)
+        self.buffer[idx] = value
+
+    def init_pointee_move(self, *args):
+        # init_pointee_move(value) or init_pointee_move(i, value)
+        if len(args) == 1:
+            i, value = 0, args[0]
+        else:
+            i, value = args[0], args[1]
+        idx = self.offset + int(i)
+        self.buffer[idx] = value
+
+    def init_pointee_copy(self, *args):
+        # init_pointee_copy(value) or init_pointee_copy(i, value)
+        if len(args) == 1:
+            i, value = 0, args[0]
+        else:
+            i, value = args[0], args[1]
+        idx = self.offset + int(i)
+        self.buffer[idx] = value
+
+    def destroy_pointee(self, i=0):
+        # No real destruction; clear slot to release reference.
+        idx = self.offset + int(i)
+        if 0 <= idx < len(self.buffer):
+            self.buffer[idx] = None
+
+    def take_pointee(self, i=0):
+        idx = self.offset + int(i)
+        v = self.buffer[idx]
+        self.buffer[idx] = None
+        return v
+
+    def move_pointee_into(self, *args):
+        # move_pointee_into(dst) or move_pointee_into(i, dst)
+        if len(args) == 1:
+            i, dst = 0, args[0]
+        else:
+            i, dst = args[0], args[1]
+        idx = self.offset + int(i)
+        v = self.buffer[idx]
+        self.buffer[idx] = None
+        if isinstance(dst, _MojoPointer):
+            dst.buffer[dst.offset] = v
+            return None
+        return v
+
     def as_immutable(self):
         return self
 
@@ -5610,21 +5664,43 @@ _MojoOptionalType = _MojoOptionalType()
 class _MojoLinkedListValue(list):
     """A `LinkedList` value backed by a Python list, with a Mojo-shaped repr."""
 
+    def __init__(self, items=(), type_name=None):
+        super().__init__(items)
+        self._type_name = type_name
+
     def __repr__(self):
-        return "LinkedList(" + ", ".join(repr(x) for x in self) + ")"
+        inner = ", ".join(repr(x) for x in self)
+        if self._type_name:
+            return f"LinkedList[{self._type_name}]({inner})"
+        return f"LinkedList({inner})"
+
+
+class _MojoLinkedListTyped:
+    """Typed `LinkedList[T]` constructor shim (captures the element type name)."""
+    def __init__(self, type_name):
+        self._type_name = type_name
+
+    def __call__(self, *args, **kwargs):
+        return _MojoLinkedListValue(args, type_name=self._type_name)
 
 
 class _MojoLinkedListType:
-    """`LinkedList[T]` (subscript ignored - no generic-type system).
+    """`LinkedList[T]` backed by a plain Python list.
 
-    Backed by a plain Python list, mirroring `_MojoListType`. LinkedList's
-    Node-based implementation is beyond this parser; backing by a Python list
-    makes iteration, len, append, indexing work via Python's own semantics.
-
-    Linked_list interpreter lane.
+    LinkedList's Node/Pointer-based implementation is beyond this parser; the
+    interpreter models it as a Python list so iteration/indexing/len work.
+    The subscript captures a best-effort type name for repr.
     """
     def __getitem__(self, item):
-        return self
+        name = getattr(item, 'name', None) or getattr(item, '__name__', None)
+        if not isinstance(name, str) or name.startswith('<'):
+            cname = type(item).__name__
+            if cname.startswith('_Mojo') and cname.endswith('Type'):
+                name = cname[len('_Mojo'):-len('Type')]
+            else:
+                s = str(item)
+                name = None if s.startswith('<') else s
+        return _MojoLinkedListTyped(name)
     def __call__(self, *args, **kwargs):
         return _MojoLinkedListValue(args)
 
@@ -8736,22 +8812,63 @@ class Interpreter:
             cache[module_name] = namespace
             return namespace
 
-        if module_name in ('std.collections', 'std.collections.list'):
+        if module_name in ('std.collections', 'std.collections.list', 'std.collections.linked_list'):
             # BUG-2026-028: was falling through to the generic std.* auto-stub
             # namespace below (real list.mojo's generics/low-level memory
             # primitives are beyond this parser), so `List[Int]()` silently
             # returned a fake auto-stub value instead of a real list - see
             # _MojoListType's docstring for the full failure chain.
+            # linked_list.mojo is also shimmed: the real implementation uses
+            # Pointer/alloc/generics the interpreter cannot execute fully, so
+            # importing it via the real module path must resolve to the same
+            # Python-list-backed LinkedList shim (not the std.* auto-stub,
+            # which produced infinite 0-iteration).
             if module_name in cache:
                 return cache[module_name]
-            namespace = types.SimpleNamespace(List=self.scope.get('List'),
-                                            Optional=self.scope.get('Optional'),
-                                            LinkedList=_MojoLinkedListType)
+            namespace = _AutoStubNamespace()
+            namespace.List = self.scope.get('List')
+            namespace.Optional = self.scope.get('Optional')
+            namespace.LinkedList = _MojoLinkedListType
             cache[module_name] = namespace
             return namespace
 
         if module_name == 'std.io.io':
             return _IoIoNamespace()
+
+        if module_name in ('std.memory.alloc', 'std.memory'):
+            # LinkedList and other stdlib containers allocate nodes via
+            # `from std.memory.alloc import alloc, dealloc` (free functions).
+            # The generic std.* auto-stub below would return a 0-valued stub
+            # for `alloc`, so node allocation silently produced 0 and pointer
+            # operations collapsed. Provide a real buffer-backed alloc/dealloc
+            # shim (same backing model as _MojoPointer/UnsafePointer.alloc).
+            if module_name in cache:
+                return cache[module_name]
+            def _alloc_fn(count=1, *args, **kwargs):
+                n = count if isinstance(count, int) else 1
+                if n < 1:
+                    n = 1
+                return _MojoPointer([None] * n, 0)
+            _alloc = type('_AllocFn', (), {
+                '__getitem__': lambda self, item: _alloc,
+                '__call__': lambda self, count=1, *a, **kw: _alloc_fn(count, *a, **kw),
+            })()
+            def _dealloc_fn(ptr=None, *args, **kwargs):
+                return None
+            _dealloc = type('_DeallocFn', (), {
+                '__getitem__': lambda self, item: _dealloc,
+                '__call__': lambda self, ptr=None, *a, **kw: _dealloc_fn(ptr, *a, **kw),
+            })()
+            ns = _AutoStubNamespace()
+            ns.alloc = _alloc
+            ns.dealloc = _dealloc
+            # Also expose Pointer/UnsafePointer names that code may import from here.
+            ns.Pointer = self.scope.get('Pointer')
+            ns.UnsafePointer = self.scope.get('UnsafePointer')
+            ns.MutUnsafePointer = self.scope.get('MutUnsafePointer')
+            ns.ImmutUnsafePointer = self.scope.get('ImmutUnsafePointer')
+            cache[module_name] = ns
+            return ns
 
         if module_name == 'std' or module_name.startswith('std.'):
             # Real `std.*` submodules beyond the hardcoded shims above are
@@ -10642,6 +10759,29 @@ class Interpreter:
                 self._assign_target(star_target, values[n_before:len(values) - n_after])
                 for t, v in zip(after, values[len(values) - n_after:]):
                     self._assign_target(t, v)
+        elif self._is_instance(target, 'CallExpr') and self._is_instance(target.func, 'MemberExpr'):
+            # Ref-return method assignment: `obj.field_ref() = v` where the
+            # getter returns a ref to a field (linked_list's Node.next()/prev()).
+            # The interpreter has no general ref model; support the narrow
+            # form `return self.<field>` by assigning directly to that field.
+            obj = self.eval_expr(target.func.obj)
+            method = self._eval_member_of(target.func, obj)
+            func = method.bound_func if isinstance(method, BoundMethod) else method
+            recv = method.instance if isinstance(method, BoundMethod) else obj
+            if isinstance(func, MojoFunction) and not target.args and not target.kwargs:
+                body = func.body
+                if (len(body) == 1 and self._is_instance(body[0], 'ReturnStmt')
+                        and body[0].value is not None
+                        and self._is_instance(body[0].value, 'MemberExpr')
+                        and self._is_instance(body[0].value.obj, 'IdentExpr')
+                        and body[0].value.obj.name in ('self',)):
+                    field = body[0].value.member
+                    if isinstance(recv, dict):
+                        recv[field] = value
+                    else:
+                        setattr(recv, field, value)
+                    return
+            raise NotImplementedError(f"{self._loc(target)}Cannot assign to {type(target).__name__}")
         else:
             raise NotImplementedError(f"{self._loc(target)}Cannot assign to {type(target).__name__}")
 
