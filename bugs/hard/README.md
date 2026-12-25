@@ -33,3 +33,6 @@ deleted in the same commit, as for any bug.
 | `gate-linked-list-copycounter-element.md` | see doc | workers |
 | `gate-import-class-name-collision.md` | see doc | workers |
 | `FORMAL_a_structs_method_is_not_asked.md` | see doc | workers |
+| `FORMAL_a_word_does_not_say_what_it_is.md` | see doc | workers |
+| `FORMAL_x86_endtoend_stale_peak_records_other_stems.md` | see doc | workers |
+| `TSTRING_what_differs_from_the_languages.md` | see doc | workers |
