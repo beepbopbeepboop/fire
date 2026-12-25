@@ -23041,36 +23041,105 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     return 'int64_t', t
 
 
+def _stable_missing_key(gen, kt: str, kv):
+    """Resolve a dict-key conversion for the dict-subclass `__missing__` arm
+    of `_ls_dict_subclass`, where the key outlives ONE consuming call.
+
+    The transient-key protocol (`_char_to_cstr`'s `transient`) releases a key
+    after its one consuming call, but that arm's key is probed by
+    `mojo_dict_contains` and then used AGAIN by the slot read or by the
+    `__missing__` method itself -- and the runtime's contract for a
+    `__missing__` argument is an UNRELEASED conversion (the method receives
+    the key and may keep it; see `mojo_cstr_or_int_release` in
+    runtime/fire_runtime.c).
+
+    Returns `(word, kt, kv, hit_orig)`:
+
+    - a `_kw` marker (an untracked-int or container word): `word` is the raw
+      word and the registration is popped. The arm's LOOKUPS must go through
+      the `_kw` twins (`mojo_dict_contains_kw` / `mojo_dict_slot_boxed_kw`),
+      the same key domain the store wrote -- a container's CONTENT key
+      (`mojo_dict_key_for`), an integer its integer slot -- which a
+      materialised string cannot carry: `mojo_cstr_or_int_str` renders a
+      container as its DISPLAY repr, a different string from the content key.
+      The method call gets the word's display string, materialised in the
+      miss branch where only the miss path pays for it.
+    - a registered transient string: the block stays (a pool block IS the
+      stable form once nothing may release it) and the registration is
+      dropped; `hit_orig` is the registration's original word, so the hit
+      branch can re-register it and have the slot read's release hook return
+      the block to its pool.
+    - a key that was never registered (a str/char key, already stable and
+      owned elsewhere): `hit_orig` is None and nothing is released.
+    """
+    _k = _as_str(kv)
+    _kw_reg = getattr(gen, '_kw_key_src', None)
+    if _kw_reg is not None and _k in _kw_reg:
+        return _kw_reg.pop(_k), None, None, None
+    _cks = getattr(gen, '_cstr_key_src', None)
+    _orig = _cks.pop(_k, None) if _cks is not None else None
+    return None, kt, kv, _orig
+
+
 def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tuple[str, str]:
     """`x[k]` where `x` is a dict subclass instance: a present key reads the boxed slot, and an absent key calls the subclass's own `__missing__`.
 
-    One arm of `_lower_subscript`, which tests the condition and calls this."""
+    `key_node` is the key's expression, for the same reason as `_ls_dict`'s:
+    a bool key (`o = n > 100; d[o]`) is the integer 1/0 at runtime, and only
+    the expression says the key OBJECT is a bool (`_char_to_cstr`'s bool-key
+    arm needs it, or the key falls to the `(char *)` cast -- a NULL key for
+    `o = False`, a segfault for `o = True`). One arm of `_lower_subscript`,
+    which tests the condition and calls this."""
     dp = gen._new_val('MojoDict *', f"{ov}->_data")
     kt, kv = gen._char_to_cstr(idx_type, iv, True, True, key_node)
     if gen._struct_defines_method(_dsub_r, '__missing__'):
-        # `mojo_dict_contains` is a consuming call too: `_emit_call` would
-        # release the transient bool key right after it, leaving `kv`
-        # dangling for the `mojo_dict_slot_boxed` / `__missing__` calls
-        # below. Pop the key from the transient registry around this call so
-        # it survives; the later consuming call releases it instead.
-        _saved_transient = gen._cstr_key_src.pop(kv, None) if hasattr(gen, '_cstr_key_src') else None
-        has = gen._call_expr('int', 'mojo_dict_contains',
-                             [('MojoDict *', dp), (kt, kv)])
-        if _saved_transient is not None and hasattr(gen, '_cstr_key_src'):
-            gen._cstr_key_src[kv] = _saved_transient
+        # This arm's key outlives one consuming call (see
+        # `_stable_missing_key`): resolve it before ANY call can release it
+        # mid-arm.
+        _word, kt, kv, _hit_orig = _stable_missing_key(gen, kt, kv)
+        if _word is not None:
+            has = gen._call_expr('int', 'mojo_dict_contains_kw',
+                                 [('MojoDict *', dp), ('int64_t', _word)])
+        else:
+            has = gen._call_expr('int', 'mojo_dict_contains',
+                                 [('MojoDict *', dp), (kt, kv)])
         res = gen._new_temp('int64_t')
         bb_hit = gen._new_bb()
         bb_miss = gen._new_bb()
         bb_done = gen._new_bb()
         gen._cond_goto(f"{has} != 0", bb_hit, bb_miss)
         gen._emit_label(bb_hit)
-        hv = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
-                            [('MojoDict *', dp), (kt, kv)])
+        if _word is not None:
+            hv = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
+                                [('MojoDict *', dp), ('int64_t', _word)])
+        else:
+            if _hit_orig is not None:
+                # The slot read is the key's LAST use on the hit path:
+                # re-register so THIS call's release hook returns the block to
+                # its pool -- an unregistered pool block is lost to the free
+                # list for the life of the program. The miss branch below
+                # deliberately stays unregistered: `__missing__` receives the
+                # key and may keep it. (The registries are compile-time state
+                # consumed in emission order: the contains call above saw no
+                # registration, this one consumes it, and the miss call below
+                # sees none again.)
+                gen._cstr_key_src[_as_str(kv)] = _hit_orig
+            hv = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
+                                [('MojoDict *', dp), (kt, kv)])
         gen._copy(res, hv)
         gen._goto(bb_done)
         gen._emit_label(bb_miss)
         miss_mangled = gen._struct_method_csym(_dsub_r, '__missing__', '')
-        mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), (kt, kv)])
+        if _word is not None:
+            # The method receives the key as TEXT: the word's display string,
+            # the spelling `str(k)` gives in CPython (a tuple's repr, an
+            # integer's decimal, a boxed string itself). Unregistered on
+            # purpose -- the method may keep it.
+            _disp = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+                                   [('int64_t', _word)])
+            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), ('char *', _disp)])
+        else:
+            mv = gen._call_expr('int64_t', miss_mangled, [(ot, ov), (kt, kv)])
         gen._copy(res, mv)
         gen._goto(bb_done)
         gen._emit_label(bb_done)
@@ -23081,9 +23150,26 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
         if dp not in gen._dict_val_types:
             gen._word_mark_dyn(res)
         return 'int64_t', res
+    # Keep the key alive for the record below -- the same pop `_ls_dict`'s
+    # boxed read does: the release hook would otherwise free it after this one
+    # call, and the record names it for later slot-repr/boxing re-reads.
+    if gimple_ctypes.TypeLattice.is_cstr(kt):
+        _cks = getattr(gen, '_cstr_key_src', None)
+        if _cks is not None:
+            _cks.pop(_as_str(kv), None)
+    # A word key's registration is consumed by THIS call's `_kw` twin rename
+    # (`_apply_kw_keys` deletes the entry); capture the word first so the
+    # record below carries it with an 'int64_t' key type and its consumers
+    # emit the `_kw` twin instead of casting the word to `char *` -- exactly
+    # as `_ls_dict` does. (The `_dsr` record stays skipped for word keys on
+    # purpose, for the same reason: the boxed word the subscript returned
+    # already carries the kind.)
+    _word_key = gen._kw_key_src.get(_as_str(kv))
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed',
                        [('MojoDict *', dp), (kt, kv)])
-    if key_node is not None and gimple_ctypes.TypeLattice.is_cstr(kt) \
+    if _word_key is not None:
+        _record_dict_read_src(gen, t, dp, _word_key, 'int64_t')
+    elif key_node is not None and gimple_ctypes.TypeLattice.is_cstr(kt) \
             and ginf.is_fresh_container_operand(gen, key_node, kv):
         # Same as `_ls_dict`: a fresh key is freed behind the lookup, and the
         # record names the dict-owned copy. (A `__missing__` shape above is
@@ -23094,7 +23180,7 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tupl
         _mark_unknown_dict_value(gen, dp, t, _owned, 'str')
         return 'int64_t', t
     _record_dict_read_src(gen, t, dp, kv, kt)
-    _mark_unknown_dict_value(gen, dp, t, kv, 'str')
+    _mark_unknown_dict_value(gen, dp, t, kv, 'str' if gimple_ctypes.TypeLattice.is_cstr(kt) else None)
     return 'int64_t', t
 
 
