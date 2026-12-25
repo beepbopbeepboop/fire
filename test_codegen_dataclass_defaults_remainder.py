@@ -182,18 +182,25 @@ class D:
 
 def show_none(v):
     print(v is None)
+
+def is_none_list(v: list):
+    print(v is None)
 '''
     main = '''\
-from helper import D, show_none
+from helper import D, show_none, is_none_list
 d = D(1)
 v = d.y
 show_none(v)
 show_none(0)
 show_none(None)
+show_none(False)
+show_none("x")
+is_none_list(None)
+is_none_list([1])
 '''
     check_per_file('imported_function_none_argument',
                    {'helper': helper, 'main': main},
-                   'True\nFalse\nTrue\n')
+                   'True\nFalse\nTrue\nFalse\nFalse\nTrue\nFalse\n')
 
 
 # ----------------------------------------------------------------- case 7 (row 12)
