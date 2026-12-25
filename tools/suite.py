@@ -6857,8 +6857,7 @@ BUCKETS['check'].append('runtime-fp16-param-x86-64')
 # a few seconds, 0.1 GB: a `check` member, not a heavy one.
 test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
      desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
-          'not a wall clock (`exec_budget.run_captured`/`run_program`)',
-     disabled='bugs/gate-exec-budget-check.md')
+          'not a wall clock (`exec_budget.run_captured`/`run_program`)')
 BUCKETS['check'].append('exec-budget-check')
 
 # The eight cheap green pins the estate check named as run by nothing
