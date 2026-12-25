@@ -5282,6 +5282,16 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                     f"`is None` first.\n")))))
             n_values += 1
             continue
+        if shown == SHOWN_NUMBER_OR_NONE:
+            # Every word but 0 is the number itself; 0 is None or the number
+            # zero, and this image holds both the same way.
+            parts.append(("value", "%lld", GuardedPrintOperand(a, (0,), (
+                f"print({spelled(a)}): the value is None or 0, and this "
+                f"formal image holds both as the same word. CPython prints "
+                f"them differently, so it stops here. Test it with `is None` "
+                f"first.\n"))))
+            n_values += 1
+            continue
         # A `bytes`, which is `STR_KIND` and would print its bare text through
         # the arm below. Asked here, after the bool arm and before the kind
         # switch, for the same reason that arm is where it is: the kind answers

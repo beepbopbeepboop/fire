@@ -367,6 +367,18 @@ def stops(arch, folder, file, _want):
     return None if out and "exit 1" in out else out or "it printed nothing"
 
 
+def stops_first(arch, folder, file, _want):
+    """`stops`, of the build that reads the kinds from the source."""
+    out, r = O.build(arch, folder, file, first=True)
+    if r.returncode:
+        return "did not build: " + (r.stderr or r.stdout).strip()[-400:]
+    ran = O.run_captured([out])
+    if ran.returncode and not ran.stdout.strip():
+        return None
+    return (f"printed {ran.stdout.strip()!r}, exit {ran.returncode}; "
+            f"want a stop with nothing printed")
+
+
 def cases():
     files = {"lib_kinds.py": LIB, "p.py": NAMES + HERE}
     yield "of_a_library", files, "p.py", O.runs, O.by_cpython(files, "p.py")
@@ -396,6 +408,11 @@ def cases():
                       'print(pick("x", 1), pick("y", 0))\n'}
     yield "a_library_picks_by_a_literal_argument", picked, "p.py", \
         O.runs_first, O.by_cpython(picked, "p.py")
+    noneint = {"lib_back.py": "def pick(n):\n    return None if n else 0\n",
+               "p.py": "from lib_back import pick\nn = 0\n"
+                       "print(pick(n))\n"}
+    yield "a_library_answer_that_is_none_or_an_int", noneint, "p.py", \
+        stops_first, None
     byte = {"p.py": "def f(b, s):\n    print(b[1], s[2] == s[0])\n\n\n"
             "f(b\"hey\", \"aba\")\n"}
     yield "an_element_of_bytes", byte, "p.py", O.runs, O.by_cpython(
