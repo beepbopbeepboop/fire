@@ -5607,6 +5607,13 @@ class _MojoOptionalType:
 
 _MojoOptionalType = _MojoOptionalType()
 
+class _MojoLinkedListValue(list):
+    """A `LinkedList` value backed by a Python list, with a Mojo-shaped repr."""
+
+    def __repr__(self):
+        return "LinkedList(" + ", ".join(repr(x) for x in self) + ")"
+
+
 class _MojoLinkedListType:
     """`LinkedList[T]` (subscript ignored - no generic-type system).
 
@@ -5619,7 +5626,7 @@ class _MojoLinkedListType:
     def __getitem__(self, item):
         return self
     def __call__(self, *args, **kwargs):
-        return list(args)
+        return _MojoLinkedListValue(args)
 
 _MojoLinkedListType = _MojoLinkedListType()
 
@@ -9081,6 +9088,11 @@ class Interpreter:
         # real operations instead of auto-stubbing to 0.
         self.scope.define('Pointer', unsafe_pointer_type)
         self.scope.define('MutPointer', unsafe_pointer_type)
+        # `Pointer[T]` is already defined above as `unsafe_pointer_type`
+        # (same buffer-based _MojoPointer machinery), so safe pointers
+        # behave like unsafe ones in the interpreter. This unblocks code
+        # that uses `Pointer[Node]` (e.g. linked_list's _head/_tail) even
+        # though LinkedList itself is backed by a Python list.
         self.scope.define('List', _MojoListType())
         self.scope.define('Optional', _MojoOptionalType)
 
