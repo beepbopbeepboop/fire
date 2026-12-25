@@ -154,6 +154,67 @@ def _init_field_assignments(struct_def) -> dict:
     return out
 
 
+def init_field_parameter(struct_def, name):
+    """`(init, parameter_name, argument_position)` for the one parameter of
+    `__init__` that `init` stores into `self.<name>`, or None.
+
+    `argument_position` is the position among the constructor call's arguments
+    after the implicit receiver (the row `__init__` shares with the field's
+    initial value), or None when the parameter is keyword-only. Every store
+    `__init__` makes to the field must be the bare name of that same
+    parameter; a branch that stores two different parameters or an expression
+    is the unknown direction and answers None. This is the reader
+    `formal/operators.py` and `formal/paths.py` share so the type of a field a
+    constructor fills from an undeclared parameter and the number that says
+    which value it holds cannot disagree about where that value came from.
+    """
+    methods = struct_methods(struct_def)
+    inits = [m for m in methods if m.name == "__init__"]
+    stores = _init_field_assignments(struct_def).get(name) or []
+    if len(inits) != 1 or not stores:
+        return None
+    if not all(isinstance(v, F.IdentExpr) for v in stores):
+        return None
+    names = {v.name for v in stores}
+    if len(names) != 1:
+        return None
+    parameter = names.pop()
+    shape = function_param_shape(inits[0])
+    if shape.vararg or shape.kwarg or parameter not in shape.names:
+        return None
+    receivers = struct_receivers(struct_def)
+    positional = list(shape.positional)
+    if positional and positional[0] in receivers:
+        positional = positional[1:]
+    position = positional.index(parameter) if parameter in positional else None
+    return inits[0], parameter, position
+
+
+def init_field_argument(struct_def, name, call):
+    """The expression `call` passes for the parameter `init_field_parameter`
+    says `__init__` stores into `self.<name>`, or None.
+
+    One spelling for a caller of `formal/operators.py` and `formal/paths.py`:
+    a positional argument, a keyword argument, or the parameter's default.
+    A starred argument cannot be read as the position's value, and neither can
+    a call that does not name the field's parameter at all.
+    """
+    found = init_field_parameter(struct_def, name)
+    if found is None or any(
+            isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+            for a in call.args):
+        return None
+    init, parameter, position = found
+    if position is not None and position < len(call.args):
+        return call.args[position]
+    for key, value in call.kwargs or ():
+        if key == parameter:
+            return value
+    defaults = init.param_defaults if isinstance(init.param_defaults, dict) \
+        else {}
+    return defaults.get(parameter)
+
+
 def method_field_assignments(struct_def, name) -> list:
     """`[(method, value_node), …]` — every method's `self.<name> = …`.
 
