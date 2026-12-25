@@ -200,7 +200,7 @@ and the programs it unlocks in `tools/pydiff_formal_ok.txt`.
 
 ## Done when
 
-- `python3 tools/memslot.py --gb 8 --label bytes-splitlines -- python3 test_formal_python_objects.py -v bytes_splitlines` passes (bytes.splitlines lowered in object words).
+- `python3 tools/memslot.py --gb 8 --label bytes-splitlines -- python3 test_formal_python_objects.py -v bytes_splitlines` passes (bytes.splitlines lowered in object words). Met 2026-12-25; this doc stays open for the rest of the gap list below, so it is not deleted.
 
 ## Status
 
