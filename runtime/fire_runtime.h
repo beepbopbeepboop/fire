@@ -1168,6 +1168,11 @@ int64_t mojo_struct_alloc_by_tag(int64_t tag);
  * so the dict entry points unwrap an erased-word subclass instance
  * (e.g. a cross-TU `Counter`) to its backing MojoDict. */
 void mojo_register_dictsub_data(int64_t tag, void *getter);
+/* List-subclass backing-store registry (see fire_runtime.c): the list twin
+ * of the dict-subclass registry above. A home TU registers a typed `_data`
+ * getter by tag for a list-subclass struct, so the word-dispatch entry
+ * points unwrap an erased-word subclass instance to its backing MojoList. */
+void mojo_register_listsub_data(int64_t tag, void *getter);
 /* `collections.defaultdict(factory)` backing (see fire_runtime.c):
  * a plain MojoDict plus a factory side table, built here because no
  * TU in the dylib defines the class. */

@@ -817,7 +817,7 @@ def test_every_declaration_is_seen():
     # exception type tag question in `_isinstance_word`, `type(e)` and
     # `raise x`; `--fix` wrote every quoted figure from the live scan, which
     # also absorbed one pre-existing unledgered declaration).
-    for header, want in (('fire_runtime.h', 1153),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1158),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double

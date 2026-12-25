@@ -1018,6 +1018,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_register_dc_construct': ['void', 'int64_t', 'void *'],
     'mojo_register_dictsub_data': ['void', 'int64_t', 'void *'],
     'mojo_register_getattr_dispatch': ['void', '<fn> *'],
+    'mojo_register_listsub_data': ['void', 'int64_t', 'void *'],
     'mojo_register_module_global': ['void', 'char *', 'char *', 'void *', 'int64_t'],
     'mojo_register_module_object': ['void', 'char *', '<fn> *', '<fn> *'],
     'mojo_register_setattr_dispatch': ['void', '<fn> *'],

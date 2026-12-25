@@ -10707,6 +10707,23 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
                     f"extern void mojo_register_dictsub_data (int64_t, void *);\n"
                     f"__attribute__((constructor)) static void _mojo_reg_dictsub_{sn} (void) "
                     f"{{ mojo_register_dictsub_data ((int64_t){_struct_type_id(sn)}, (void *)_mojo_dictsub_data_{sn}); }}")
+            # The list twin: a builtin-`list` subclass carries its elements in
+            # a hidden `_data` MojoList field. Register the getter by tag so
+            # the runtime can unwrap an opaque-word instance back to its
+            # backing list for len/subscript/iteration/membership -- see
+            # fire_runtime.c `mojo_register_listsub_data` / `_listsub_unwrap`.
+            # A struct that is both a dict and a list subclass has its one
+            # `_data` slot claimed by the dict block above (see
+            # `_gmp_register_list_subclass_backing_store`), so skip it here.
+            _lsc = getattr(self, '_list_subclass_structs', None)
+            if _lsc is not None and sn in _lsc and not _is_dict_sub:
+                parts.append(
+                    f"static MojoList * _mojo_listsub_data_{sn} (void *obj) "
+                    f"{{ return (({sn} *)obj)->_data; }}")
+                parts.append(
+                    f"extern void mojo_register_listsub_data (int64_t, void *);\n"
+                    f"__attribute__((constructor)) static void _mojo_reg_listsub_{sn} (void) "
+                    f"{{ mojo_register_listsub_data ((int64_t){_struct_type_id(sn)}, (void *)_mojo_listsub_data_{sn}); }}")
             parts.append('')
         # Construction through a class VALUE (`cls(**state)` in a
         # classmethod, `type(self)(...)` in `copy_with`): the callee word
