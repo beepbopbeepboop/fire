@@ -4943,6 +4943,11 @@ UNREGISTERED = {
     'test_runtime_cstr_region.py': _STANDALONE_TEST_REASON,
     'test_stdlib_dylib_ratchet.py': _STANDALONE_TEST_REASON,
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
+    # Per-bug pin (run directly): `tools/suite.py` must load its registry and
+    # select `linked-list-copycounter-element` without aborting on a stale
+    # bucket member. Added with the deletion of the deleted doc for
+    # SUITE_stale_bucket_member_gpu_offload_validation_part3.
+    'test_suite_registry_stale.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
     # Per-bug pin (run directly): the lane/warp NVVM sreg intrinsics lower
     # to computed PTX registers and instruction-valued intrinsics refuse

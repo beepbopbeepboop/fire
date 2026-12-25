@@ -31,3 +31,11 @@ line (around `tools/suite.py:6784`) and re-run
 `python3 tools/suite.py linked-list-copycounter-element` to confirm the runner
 loads and the named job is selectable. This is separate from
 `bugs/gate-suite-self-test.md`; no suite.py edit was made by the replan lane.
+
+## Done when
+
+The quick test `test_suite_registry_stale.py` (run directly:
+`python3 test_suite_registry_stale.py`) passes. It asserts that
+`python3 tools/suite.py --list` exits 0 and that the job
+`linked-list-copycounter-element` is selectable, and that no bucket member is
+a name that is neither a test nor a bucket.
