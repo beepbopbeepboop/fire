@@ -10639,6 +10639,21 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             parts.append(
                 f"__attribute__((constructor)) static void _mojo_reg_alloc_{sn} (void) "
                 f"{{ mojo_register_struct_alloc ((int64_t){_struct_type_id(sn)}, (void *)_alloc_{sn}); }}")
+            # A dict subclass carries its entries in a hidden `_data`
+            # MojoDict field. Register the getter by tag so the runtime
+            # can unwrap an opaque-word instance (a parameter the
+            # compiler could not type) back to its backing dict for
+            # subscript/iteration/len -- see fire_runtime.c
+            # `mojo_register_dictsub_data` / `_dictsub_unwrap`.
+            _dsc = getattr(self, '_dict_subclass_structs', None)
+            if _dsc is not None and sn in _dsc:
+                parts.append(
+                    f"static MojoDict * _mojo_dictsub_data_{sn} (void *obj) "
+                    f"{{ return (({sn} *)obj)->_data; }}")
+                parts.append(
+                    f"extern void mojo_register_dictsub_data (int64_t, void *);\n"
+                    f"__attribute__((constructor)) static void _mojo_reg_dictsub_{sn} (void) "
+                    f"{{ mojo_register_dictsub_data ((int64_t){_struct_type_id(sn)}, (void *)_mojo_dictsub_data_{sn}); }}")
             parts.append('')
         # Construction through a class VALUE (`cls(**state)` in a
         # classmethod, `type(self)(...)` in `copy_with`): the callee word

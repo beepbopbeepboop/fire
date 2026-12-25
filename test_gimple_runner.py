@@ -9727,6 +9727,26 @@ def main():
         print(k)
 """, "override\n1\nx\ny\n")
 
+    # 21e. A dict-subclass instance subscripted behind an opaque (untyped)
+    # parameter word -- CODEGEN_dict_subclass_opaque_word_subscript_crashes.
+    # The receiver is a D struct pointer passed as an int64_t word, so the
+    # read goes through mojo_word_subscript (not the typed static arm).
+    # The runtime must recognize the dict-subclass word and key it by the
+    # word key (int here), not only by a boxed str.
+    test_gimple_stdout("gimple_dict_subclass_opaque_word_subscript", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss"
+
+def f(d, k):
+    return d[k]
+
+def main():
+    d = D()
+    d[7] = "seven"
+    print(f(d, 7))
+""", "seven\n")
+
     # 21d. Builtin `bytes` subclassing (`class _Extra(bytes)`, zipfile) --
     # see COMPILE_FAIL_zipfile___init__. `super().__new__(cls, v)`
     # populates the synthesized `_data: MojoBytes *` payload; inherited

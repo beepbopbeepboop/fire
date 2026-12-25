@@ -16232,17 +16232,15 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
     if (mojo_is_registered_bytes(w))
         return mojo_bytes_get_checked((MojoBytes *)(intptr_t)w, i);
-    /* A registered DICT held in an untyped word, subscripted by a str key
-     * (`sym_info['return_type']` on a parameter the compiler could not type):
-     * the boxed read, as a typed `d[key]` would take. An int key keeps the
-     * old refusal -- this word-level entry only knows how to spell a text key. */
-    if (mojo_is_registered_dict(w) && mojo_boxed_is_str(i))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
-    /* A dict-subclass instance in an untyped word (`collections.Counter`
-     * from alloc-by-tag): the boxed subscript answers from the backing
-     * dict, `__missing__` included (a20n467). */
-    if (_dictsub_is_subclass_word(w) && mojo_boxed_is_str(i))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
+    /* A registered DICT, or a dict-subclass instance, held in an untyped
+     * word: the boxed subscript read. The key is spelled through
+     * `mojo_dict_key_word` (the same conversion the typed codegen emits
+     * for a dict subscript), so int/bool/str/boxed keys all work — not
+     * only str keys. A dict-subclass instance is a struct whose backing
+     * `MojoDict *` `mojo_dict_subscript_boxed` unwraps; it also carries
+     * the subclass's `__missing__` on a miss. */
+    if (mojo_is_registered_dict(w) || _dictsub_is_subclass_word(w))
+        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, mojo_dict_key_word(i));
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
