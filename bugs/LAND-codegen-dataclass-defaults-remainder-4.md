@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-24 18:42:16: conflicts with master (last commit 2026-12-24, first unlanded commit 2026-12-24; 2 commit(s) ahead of master, 11 behind it; task started 2026-12-24 18:35:38)
   Branch: work/fix-proof-bug-codegen-dataclass-defaults-remainder-4
-  Conflicting files: bugs/LAND-fix-rescue-formal-x86-endtoend-4.md, tools/suite.py
+  Conflicting files: commit b1ab99e40 (land: DROP fix-rescue-formal-x86-endtoend-memory-ceiling-over8gb-part-8), tools/suite.py
