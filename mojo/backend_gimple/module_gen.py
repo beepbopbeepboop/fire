@@ -18266,6 +18266,18 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
         # emit_funcs.py's function-scoped pre-pass); resolving it here would
         # run outside that scope and lose the module qualifier.
         _recorded_csym = _as_str(sym_info.get('csym')) if sym_info.get('csym') else None
+        # `csym` is recorded by an importer under the module's PUBLIC name
+        # (e.g. `fire_build_executable_...`), but the root entry module is
+        # compiled under the empty qualifier, so a recorded symbol carrying
+        # the entry module's own name as its first qualifier segment must be
+        # stripped to the bare symbol the definition actually uses.
+        if (_recorded_csym and getattr(self, '_entry_module_name', '')
+                and _recorded_csym.startswith(
+                    getattr(self, '_entry_module_name', '') + '_')):
+            # The recorded csym carries the importer's own (possibly
+            # differently-typed) overload suffix; recompute from the
+            # definition's signature instead of reusing it.
+            _recorded_csym = None
         # An import is hashed with the DEFINER's parameter list. The tiers that
         # would supply that list are only registered later in this pass, so ask
         # for it here. Falling back to the importer's own scan on a failure

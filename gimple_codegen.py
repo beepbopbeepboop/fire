@@ -8205,6 +8205,21 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     # is on sys.path for every module in the program.
     gen._entry_dir = (os.path.dirname(os.path.abspath(filename))
                       if filename else '')
+    # The root entry module's own importable name and file path, shared
+    # with every nested GimpleGen so a module that imports the entry module
+    # by its public name (e.g. `from fire import build_executable` while
+    # compiling fire.py itself as the root) resolves to the root's own
+    # (empty) qualifier instead of the public module name. Without this the
+    # extern is emitted under `fire_build_executable_...` while the
+    # definition lives under the bare `build_executable_...`.
+    gen._entry_filename = filename or ''
+    gen._entry_module_name = ''
+    try:
+        import module_loader as _mlmod_entry
+        if filename:
+            gen._entry_module_name = _mlmod_entry.module_name_for_path(filename) or ''
+    except Exception:
+        gen._entry_module_name = ''
     # Self-hosting bootstrap: when compiling this compiler's own source as a
     # transitive closure (`python3 fire.py build fire.py`, `--dump-full
     # fire.py`, `--dump-full fire_compiler.py`, `make bootstrap` stage 1,

@@ -1499,9 +1499,25 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
             # the module string itself, matching the do_imports
             # inline-compile loop, which keys its registrations by the
             # module string.
+            # The root entry module is not resolvable through module_loader
+            # (it is not stdlib/test), but it is compiled under the empty
+            # qualifier, so an import of it must resolve there.
+            if mod and mod == getattr(gen, '_entry_module_name', ''):
+                return ''
             return mod
+    # The root entry module is compiled under the EMPTY qualifier even
+    # though its public name (module_name_for_path) is non-empty (e.g.
+    # `fire` for fire.py). An import of that same module from a sibling
+    # must resolve to the same empty qualifier, or the extern is emitted
+    # under `fire_...` against a definition under the bare name.
     try:
+        _entry_fn = getattr(gen, '_entry_filename', '') or ''
+        if _entry_fn and os.path.abspath(path) == os.path.abspath(_entry_fn):
+            return ''
+        _entry_mod = getattr(gen, '_entry_module_name', '') or ''
         q = _mlmod.module_name_for_path(path)
+        if _entry_mod and q == _entry_mod:
+            return ''
     except Exception:
         return mod
     return q or mod

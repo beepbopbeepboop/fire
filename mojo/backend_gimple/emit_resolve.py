@@ -1181,6 +1181,8 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # consults it to decide whether a packaged importer may search
                 # its own directory (it may not — see the rule there).
                 temp_gen._entry_dir = getattr(gen, '_entry_dir', '')
+                temp_gen._entry_filename = getattr(gen, '_entry_filename', '')
+                temp_gen._entry_module_name = getattr(gen, '_entry_module_name', '')
                 # Record which FILE this module's statements really came
                 # from, on the SHARED gen (and hand the same dict to the
                 # temp_gen), so an ancestor that later re-emits one of

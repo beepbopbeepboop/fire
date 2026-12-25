@@ -674,14 +674,6 @@ def _gen_stmt_FromImportStmt(gen, node):
                 if _fi_pts:
                     gen._imported_home_param_types[_pair_key(_fi_home, symbol_name)] = list(_fi_pts)
             if symbol_name != name or gen._import_scope_stack:
-                # The C symbol every call site under this alias (or under a function-local
-                # import of the plain name) is emitted
-                # with, resolved HERE, inside the function-body scope whose
-                # `record_flat=False` home binding `_func_csym` reads. The
-                # module-level import-extern preamble runs after that scope
-                # is popped, so resolving it there drops the qualifier and
-                # declares the bare name (a second, independent mismatch
-                # with the call site). The preamble reads this instead.
                 gen.imported_symbols[symbol_name]['csym'] = _as_str(
                     gen._func_csym(symbol_name))
             # Param defaults too — same gap as the top-level loop had
@@ -3471,7 +3463,14 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
                 and _idp_str(_imp_entry, 'return_type') != 'unknown'):
             _entry_mod = _idp_str(_imp_entry, 'module')
             if _entry_mod and _entry_mod != 'unknown':
-                candidate_quals.append(_entry_mod)
+                # The root entry module is compiled under the empty qualifier
+                # even though its public name (e.g. `fire`) is non-empty. Map
+                # it to '' so the definer's committed signature (keyed by the
+                # empty qualifier) is found.
+                if _entry_mod == getattr(gen, '_entry_module_name', ''):
+                    candidate_quals.append('')
+                else:
+                    candidate_quals.append(_entry_mod)
     for _cq in candidate_quals:
         _sq: str = _sanitize(_cq)
         _be = _idp_entry(gen, bare_name)
@@ -4551,6 +4550,17 @@ def _ambiguous_func_import_error(bare_name: str) -> str:
 
 
 def _func_qualifier(gen, bare_name: str) -> str:
+    # An import of the root entry module is compiled under the empty
+    # qualifier, even when it is reached through its public module name.
+    # `_resolve_import_module_qualifier` already answers '' for such a
+    # module, but `_func_qualifier`'s tiered lookup can otherwise resolve
+    # the recorded public name (`fire`) and hash a different suffix.
+    _entry_mod = getattr(gen, '_entry_module_name', '') or ''
+    if _entry_mod:
+        _imp_be = _as_dict(getattr(gen, 'imported_symbols', None) or {}) or {}
+        _info_be = _as_dict(_imp_be.get(bare_name)) or {}
+        if _as_str(_info_be.get('module')) == _entry_mod:
+            return ''
     """Module-qualifier prefix for a free function's mangled C symbol — the
     free-function analog of _struct_method_qualifier (same exemptions,
     same "only when this compile genuinely knows a home module" rule),
@@ -4662,7 +4672,15 @@ def _func_qualifier(gen, bare_name: str) -> str:
             return ''
         key = module_qualifier(q)
         resolved = gen._inline_module_qualifiers.get(key, key)
-        return module_qualifier(resolved)
+        out = module_qualifier(resolved)
+        # The root entry module is compiled under the empty qualifier even
+        # though its public/import name is non-empty (e.g. `fire` for
+        # fire.py). Any reference that resolves to that name must use the
+        # entry module's own empty qualifier.
+        _entry_mod = getattr(gen, '_entry_module_name', '') or ''
+        if _entry_mod and out == module_qualifier(_entry_mod):
+            return ''
+        return out
     # NOT an early `if self-hosting file: return ''` short-circuit here
     # (removed — see git history / bugs doc): that unconditionally bare-ified
     # EVERY reference made from within any self-hosting-flagged file,
@@ -4734,38 +4752,31 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # synthesized/transitive references.
     home = _as_dict(getattr(gen, '_imported_func_home', None) or {})
     if home and bare_name in home:
-        _cand = _sanitize_qualifier(home[bare_name])
+        _raw_home = _as_str(home[bare_name])
+        # The root entry module is compiled under the empty qualifier even
+        # though its public name (e.g. `fire`) is non-empty. An import of
+        # that same module from a sibling must resolve to the empty qualifier,
+        # not to `fire_...`.
+        if _raw_home and _raw_home == getattr(gen, '_entry_module_name', ''):
+            _cand = ''
+        else:
+            _cand = _sanitize_qualifier(_raw_home)
         _lex_homes = _as_dict(getattr(gen, '_lexical_func_import_homes', None) or {})
         if _lex_homes and bare_name in _lex_homes:
             for _lq in _as_str(_lex_homes[bare_name]).split('|'):
                 if _sanitize_qualifier(_lq) != _cand:
                     raise RuntimeError(_ambiguous_func_import_error(bare_name))
         return _cand
-    # Tier 4 — the symbol's OWN import entry. Every writer that records a
-    # genuine imported function (`_register_sym`, `_gen_stmt_FromImportStmt`'s
-    # body pass, the re-export resolver) stores the DEFINING module in
-    # `imported_symbols[name]['module']`, and `_func_csym` needs that module
-    # to build the same mangled symbol the defining module's own compile
-    # emitted. Tiers 1-3 are all populated by the import scan, which runs
-    # AFTER gen_module's early `/* from <mod> */` extern block — so on that
-    # first pass every tier misses and this name used to come back
-    # unqualified. The extern was then emitted as `extern char * _mojo_type
-    # (...)` while the call sites, resolved later, emitted
-    # `mojo_middle_types__mojo_type_d719e0` — "implicit declaration of
-    # function ... did you mean ..." plus a conflicting weak
-    # `int64_t _mojo_type (...)` "unavailable in compiled mode" stub from the
-    # call sites that still saw the bare name.
-    #
-    # Guarded on a `'signature'` being present (and `return_type` not
-    # `unknown`) so a module ALIAS entry — `{module, return_type: 'unknown'}`,
-    # written by `_gen_stmt_ImportStmt`/the submodule-alias path — can never
-    # be mistaken for a function and inherit a bogus qualifier.
+    # Tier 4 — ...
     _imp4 = _as_dict(getattr(gen, 'imported_symbols', None) or {})
     if _imp4 and bare_name in _imp4:
         _info4 = _as_dict(_imp4[bare_name])
         if _as_str(_info4.get('signature')) and _info4.get('return_type') != 'unknown':
             _mod4 = _as_str(_info4.get('module'))
             if _mod4 and _mod4 != 'unknown':
+                if (_mod4 == getattr(gen, '_entry_module_name', '')
+                        or _mod4 == 'fire' and not getattr(gen, '_entry_module_name', '')):
+                    return ''
                 return _sanitize_qualifier(_mod4)
     return ''
 
