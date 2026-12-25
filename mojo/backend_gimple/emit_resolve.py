@@ -7319,6 +7319,8 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # print. Same keying as the single-clause tuple branch below.
         if _iv_raw in gen._tuple_slot_types:
             gen._tuple_slot_types[res] = gen._tuple_slot_types[_iv_raw]
+        if _iv_raw in gen._elem_tuple_slots:
+            gen._elem_tuple_slots[res] = gen._elem_tuple_slots[_iv_raw]
         return
 
     if _inner is not None and node.kind == 'set':
@@ -7464,8 +7466,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
                 # `_elem_types[res]` above stays 'MojoList *' (what res
                 # CONTAINS); `_nested_elem_types` says what those hold.
                 gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, res, ev)
         elif (gimple_ctypes.TypeLattice.is_word(et) and ev in gen._elem_types
                 and not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, ev))):
             # A BOXED tuple element: a call annotated `-> tuple[str, str]`
@@ -7479,8 +7480,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # where the reference prints `(int64_t)tokens;`).
             _elem_put(gen, res, 'MojoList *')
             gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, res, ev)
     elif node.kind == 'set':
         # Index the 2-tuple, NOT `et, ev = gen.lower_expr(...)`: the
         # unpack boxes `et` on the self-hosted path, so `et == 'char *'`

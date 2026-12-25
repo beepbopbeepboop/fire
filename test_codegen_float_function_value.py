@@ -180,6 +180,23 @@ print(min(ts, key=lambda t: t[1]), max(ts, key=lambda t: t[1]))
     'tuple_slot_float_key_inline': ({'main': '''\
 print(sorted([("a", 2.5), ("b", 0.5), ("c", 1.5)], key=lambda t: t[1]))
 '''}, "[('b', 0.5), ('c', 1.5), ('a', 2.5)]\n"),
+    # A MIXED tuple list's element-slot record belongs to `_elem_tuple_slots`
+    # (the list's element tuples), not `_tuple_slot_types` (a tuple value's
+    # OWN slots): putting it there made `records[0]` read slot 0 of the tuple
+    # as the list's element (`mojo_list_get_str_checked` on a tuple handle),
+    # so the gate's containers/24 printed garbage after the in-place sort.
+    'tuple_list_index_after_sort': ({'main': '''\
+def main():
+    records = [("bob", 3), ("al", 3), ("cy", 1), ("al", 0)]
+    records.sort()
+    print(records[0])
+    print(records[-1])
+    print(records[0][0], records[0][1])
+    print(sorted(records, key=lambda r: r[1]))
+    for name, n in records:
+        print(name, n)
+main()
+'''}, "('al', 0)\n('cy', 1)\nal 0\n[('al', 0), ('cy', 1), ('al', 3), ('bob', 3)]\nal 0\nal 3\nbob 3\ncy 1\n"),
     # A direct call of `float` takes a `char *`; the word wrapper of `f = float` read
     # a string of the heap as a number: its address.
     'float_of_a_string': ({'main': '''\
