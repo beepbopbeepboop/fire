@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-24 19:24:39: conflicts with master (last commit 2026-12-24, first unlanded commit 2026-12-24; 2 commit(s) ahead of master, 36 behind it; task started 2026-12-24 18:50:45)
   Branch: work/fix-proof-bug-codegen-dataclass-defaults-remainder
-  Conflicting files: bugs/LAND-formal-a-structs-method-is-not-asked-3.md, tools/suite.py
+  Conflicting files: LAND-formal-a-structs-method-is-not-asked-3 (deleted), tools/suite.py
