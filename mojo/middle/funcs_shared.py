@@ -1856,8 +1856,10 @@ def register_imported_symbol(gen, name: str, info: dict,
             import mojo.middle.infra_infer as _ginf
             _int_tested = _ginf.param_default_int_tested_names(
                 gen, _fn_node, _sk)
+            _none_tested = _ginf.param_none_test_names(gen, _fn_node)
         except Exception:
             _int_tested = set()
+            _none_tested = set()
         # A parameter that holds ints and floats receives a float as its box, as in the
         # definer's own calls; an int stays the plain word, so it is not a kind test's.
         _numbers: set = number_params(_fn_node)
@@ -1878,7 +1880,29 @@ def register_imported_symbol(gen, name: str, info: dict,
             if _dbt is not None:
                 _as_dict(_dbt).setdefault(_sk, {}).update(
                     _ginf.param_tagged_defaults(_fn_node, _int_tested))
-            # The `_func_param_names` slot alignment for an imported bare
+        # Imported callee parameters that TEST against None (`param_none_test_names`):
+        # the definer holds them as the tagged word so `v is None` tells None apart
+        # from 0. The importer must box a None (and other) argument the same way.
+        # Preserve the reference-word exception: `param_none_test_names` already
+        # excludes parameters used as a reference (attribute/subscript/for).
+        if _none_tested:
+            _nbt2 = getattr(gen, '_param_box_names', None)
+            if _nbt2 is not None:
+                _as_dict(_nbt2).setdefault(_sk, set()).update(_none_tested)
+            _ntt2 = getattr(gen, '_param_none_test_names', None)
+            if _ntt2 is not None:
+                _as_dict(_ntt2).setdefault(_sk, set()).update(_none_tested)
+            _dbt2 = getattr(gen, '_param_box_defaults', None)
+            if _dbt2 is not None:
+                _as_dict(_dbt2).setdefault(_sk, {}).update(
+                    _ginf.param_tagged_defaults(_fn_node, _none_tested))
+            try:
+                _ginf.record_none_defaults(gen, _sk, _fn_node,
+                                          _ginf.param_tagged_defaults(
+                                              _fn_node, _none_tested))
+            except Exception:
+                pass
+        # The `_func_param_names` slot alignment for an imported bare
             # name is recorded by module_gen's `_gmh_record_param_box_names`
             # sweep (this registration can run before that table exists on
             # this gen); the module-qualified symbol's row is written by

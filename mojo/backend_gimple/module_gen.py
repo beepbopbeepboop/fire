@@ -15668,6 +15668,7 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     are pre-signature and either may be the first to see a function."""
     import mojo.middle.infra_infer as ginf
     self._param_box_names: dict[str, set] = {}
+    self._param_none_test_names: dict[str, set] = {}
     # A function-value parameter some call site binds to a kind-testing lambda
     # (`infra_infer.callback_kind_param_names`): the forwarding call inside the
     # callee must keep the tagged word instead of unboxing it (funcs/34).
@@ -15809,6 +15810,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
         self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
             self, _fs_pb) | ginf.param_default_int_tested_names(
             self, _fs_pb, _fk_pb)
+        self._param_none_test_names[_fk_pb] = ginf.param_none_test_names(
+            self, _fs_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, self._param_box_names.get(_fk_pb, set()))
         ginf.record_none_defaults(self, _fk_pb, _fs_pb,
@@ -15824,6 +15827,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._param_kind_names[_pbk] = ginf.param_kind_test_names(
                     self, _pm_pb) | ginf.param_default_int_tested_names(
                     self, _pm_pb, _pbk)
+                self._param_none_test_names[_pbk] = ginf.param_none_test_names(
+                    self, _pm_pb)
                 # The positional parameter names a CALL of this method binds
                 # (the receiver excluded), for `_box_param_call_args`. A method
                 # call has no `_func_param_names` row: that table is the free
@@ -15903,6 +15908,18 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 if isinstance(_imp_info, dict) else None
         except Exception:
             _imp_fn = None
+        if _imp_fn is None and isinstance(_imp_info, dict):
+            try:
+                _imp_mod = _imp_info.get('module')
+                _orig = _imp_info.get('original_name') or _imp_name
+                if _imp_mod:
+                    for _fs in (self._parsed_import(_imp_mod)[2] or []):
+                        if (isinstance(_fs, FunctionDef)
+                                and _as_str(_fs.name) == _as_str(_orig)):
+                            _imp_fn = _fs
+                            break
+            except Exception:
+                _imp_fn = None
         if _imp_fn is None:
             continue
         try:
@@ -15910,15 +15927,23 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self, _imp_fn, _as_str(_imp_name))
         except Exception:
             _imp_tested = set()
+        try:
+            _imp_none_tested = ginf.param_none_test_names(self, _imp_fn)
+        except Exception:
+            _imp_none_tested = set()
         _imp_boxed: set = funcs_shared.number_params(_imp_fn)
         for _it in _imp_tested:
             _imp_boxed.add(_as_str(_it))
+        for _nt in _imp_none_tested:
+            _imp_boxed.add(_as_str(_nt))
         if not _imp_boxed:
             continue
         self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
             _imp_boxed)
         self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
             _imp_tested)
+        self._param_none_test_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_none_tested)
         self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
             ginf.param_tagged_defaults(_imp_fn, _imp_boxed))
         # The slot alignment `_box_param_call_args` reads the parameter

@@ -14945,6 +14945,42 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             out.append((_at, _av))
             _kept_tags.add(_av)
             continue
+        # A parameter that only tests its argument against `None`
+        # (`param_none_test_names`) holds the TAGGED word: a literal `None`
+        # must reach it as the shared None box, but any other value (a field
+        # read, a local, an integer) is already the word the callee reads and
+        # must NOT be de-boxed by `mojo_box_int` -- a mixed field read is the
+        # shared None box already, and de-boxing it to its payload (0) made
+        # `show_none(d.y)` answer False. Only a literal `None` is converted;
+        # everything else passes through.
+        _none_tested_params = ((getattr(gen, '_param_none_test_names', None) or {}).get(
+            _as_str(callee)) or ())
+        _is_none_lit = (_node is not None) and bool(gen._is_none_literal(_node))
+        if _pn in _none_tested_params and not _is_none_lit:
+            # A non-literal int-word argument for a None-tested parameter may
+            # ALREADY be the tagged word (a mixed field read, a call result, a
+            # forwarded parameter), and `box_word_value` below would run
+            # `mojo_box_int` on it and de-box the None (`d.y` -> 0, answered
+            # False). Keep that word as it is. Literal arguments still go
+            # through `box_word_value` so a str/float/bool literal receives its
+            # own kind box (`label("x")` in `test_method_none_default_boxed`),
+            # and an int literal is passed back unchanged by `mojo_box_int`
+            # (the integer 0 is not None). A known bool expression is left to
+            # the bool-box arm for the same reason.
+            _arg_is_lit = (_node is not None and isinstance(
+                _node,
+                (gimple_ctypes.NoneLiteral, gimple_ctypes.BoolLiteral,
+                 gimple_ctypes.IntLiteral, gimple_ctypes.FloatLiteral,
+                 gimple_ctypes.StringLiteral,
+                 gimple_ctypes.ListExpr, gimple_ctypes.DictExpr,
+                 gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)))
+            _arg_is_bool = (_node is not None
+                            and bool(gimple_exprtypes.is_python_bool_expr(gen, _node)))
+            if (not _arg_is_lit and not _arg_is_bool
+                    and gimple_ctypes.TypeLattice.is_int_word_or_bool(_at)):
+                out.append((_at, _av))
+                _kept_tags.add(_as_str(_av))
+                continue
         # The kind-'v' spelling is only for a value that IS an integer: a
         # literal, or a word this compile recorded as one. Boxing an arbitrary
         # word tagged a struct POINTER as an integer and `isinstance(o, Base)`
