@@ -1302,6 +1302,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_type_new': ['int64_t', 'char *'],
     'mojo_type_of': ['int64_t', 'int64_t'],
     'mojo_type_set_meta': ['void', 'int64_t', 'int64_t'],
+    'mojo_type_word_repr': ['char *', 'int64_t'],
     'mojo_uint16_from_int64': ['uint16_t', 'int64_t'],
     'mojo_uint32_from_int64': ['uint32_t', 'int64_t'],
     'mojo_uint64_from_int64': ['uint64_t', 'int64_t'],
