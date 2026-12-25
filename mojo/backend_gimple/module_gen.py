@@ -15964,21 +15964,28 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
             _imp_none_tested = ginf.param_none_test_names(self, _imp_fn)
         except Exception:
             _imp_none_tested = set()
+        try:
+            _imp_none_box = ginf.param_none_box_names(self, _imp_fn)
+        except Exception:
+            _imp_none_box = set()
         _imp_boxed: set = funcs_shared.number_params(_imp_fn)
         for _it in _imp_tested:
             _imp_boxed.add(_as_str(_it))
         for _nt in _imp_none_tested:
             _imp_boxed.add(_as_str(_nt))
-        if not _imp_boxed:
+        if not _imp_boxed and not _imp_none_box:
             continue
-        self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
-            _imp_boxed)
-        self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
-            _imp_tested)
+        if _imp_boxed:
+            self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
+                _imp_boxed)
+            self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
+                _imp_tested)
+            self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
+                ginf.param_tagged_defaults(_imp_fn, _imp_boxed))
         self._param_none_test_names.setdefault(_as_str(_imp_name), set()).update(
             _imp_none_tested)
-        self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
-            ginf.param_tagged_defaults(_imp_fn, _imp_boxed))
+        self._param_none_test_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_none_box)
         # The slot alignment `_box_param_call_args` reads the parameter
         # NAME from: an imported bare name has no `_func_param_names` row
         # (the module-qualified symbol gets one in

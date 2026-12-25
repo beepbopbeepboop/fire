@@ -1857,9 +1857,11 @@ def register_imported_symbol(gen, name: str, info: dict,
             _int_tested = _ginf.param_default_int_tested_names(
                 gen, _fn_node, _sk)
             _none_tested = _ginf.param_none_test_names(gen, _fn_node)
+            _none_box = _ginf.param_none_box_names(gen, _fn_node)
         except Exception:
             _int_tested = set()
             _none_tested = set()
+            _none_box = set()
         # A parameter that holds ints and floats receives a float as its box, as in the
         # definer's own calls; an int stays the plain word, so it is not a kind test's.
         _numbers: set = number_params(_fn_node)
@@ -1902,6 +1904,17 @@ def register_imported_symbol(gen, name: str, info: dict,
                                               _fn_node, _none_tested))
             except Exception:
                 pass
+        # Every unannotated non-reference parameter also takes a literal None
+        # as the shared None BOX (param_none_box_names): the body prints or
+        # consumes the word even when it never tests `is None`, and unboxing
+        # the literal to the bare 0 erased None (`show_pair(None, 0)` printed
+        # `0` for the None argument). These names only join the None-box table
+        # (`_param_none_test_names`), not the full boxed set, so non-None
+        # arguments keep the word they already had.
+        if _none_box:
+            _ntt3 = getattr(gen, '_param_none_test_names', None)
+            if _ntt3 is not None:
+                _as_dict(_ntt3).setdefault(_sk, set()).update(_none_box)
         # The `_func_param_names` slot alignment for an imported bare
             # name is recorded by module_gen's `_gmh_record_param_box_names`
             # sweep (this registration can run before that table exists on

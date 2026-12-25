@@ -9692,9 +9692,27 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _none_default = (isinstance(_other_node, gimple_ctypes.IdentExpr)
                      and _as_str(_other_node.name)
                      in getattr(gen, '_cur_none_default_params', ()))
+    _untyped_ref_both = False
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
+        # ...but an unannotated parameter the body uses as a REFERENCE keeps
+        # the NULL/0 convention (`param_none_box_names` excludes it, so the
+        # imported or specialized caller passes the bare 0 for None). Ask
+        # BOTH conventions -- the shared None box and the bare word 0 -- so a
+        # NULL/0 None and a boxed None both answer the test.
+        _ref_used = getattr(gen, '_cur_ref_used_params', None)
+        if _ref_used is None:
+            try:
+                _ref_used = ginf_mid.reference_used_untyped_params(
+                    getattr(gen, '_cur_func_body', None),
+                    gen._cur_untyped_params)
+            except Exception:
+                _ref_used = set()
+            gen._cur_ref_used_params = _ref_used
+        if _as_str(_other_node.name) in _ref_used:
+            gen._word_mark_refs_none(_other)
+            _untyped_ref_both = True
     # A local bound from a field read (`nargs = action.nargs` in
     # `_get_nargs_pattern`, `choices = action.choices` in `_check_value`):
     # the local's word is that read's word -- the shared None box when the
@@ -9919,8 +9937,9 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # compare-site fact (--the local-binding arm's, from a DIFFERENT binding
     # of the name--, would answer False for its bare 0).
     _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
-                         and gen._word_is_refs_none(_other)
-                         and gen._word_is_maybe_none(_other))
+                         and ((gen._word_is_refs_none(_other)
+                               and gen._word_is_maybe_none(_other))
+                              or _untyped_ref_both))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions

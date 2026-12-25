@@ -223,6 +223,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # (`_ensure_bool_cond`), not read as `word != 0`. An empty `{}` passed for
     # one is a live pointer, and `not sym_info` answered False for it.
     gen._cur_untyped_params = set()
+    # Lazily computed set of those unannotated parameters the body uses as a
+    # REFERENCE (attribute/subscript/for): their None word is the bare 0, so
+    # the body-side None test needs the NULL/0 compare beside the box kind
+    # read (see emit_exprs._lbt_boxed_none_compare).
+    gen._cur_ref_used_params = None
     # Locals whose container contents are of an unrecorded kind (see
     # `infra_infer.opaque_container_locals`): a store into one is not
     # evidence about its other values.
@@ -1198,6 +1203,7 @@ class FuncState:
         self.fs_cur_func_body: list = []
         self.fs_cur_func_params: set = set()
         self.fs_cur_untyped_params: set = set()
+        self.fs_cur_ref_used_params: object = None
         self.fs_cur_default_none_params: set = set()
         self.fs_cur_none_default_params: set = set()
         self.fs_cur_mixed_field_params: set = set()
@@ -1357,6 +1363,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_func_body = gen._cur_func_body
     st.fs_cur_func_params = gen._cur_func_params
     st.fs_cur_untyped_params = gen._cur_untyped_params
+    st.fs_cur_ref_used_params = gen._cur_ref_used_params
     st.fs_cur_default_none_params = gen._cur_default_none_params
     st.fs_cur_none_default_params = gen._cur_none_default_params
     st.fs_cur_mixed_field_params = gen._cur_mixed_field_params
@@ -1504,6 +1511,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_func_body = st.fs_cur_func_body
     gen._cur_func_params = st.fs_cur_func_params
     gen._cur_untyped_params = st.fs_cur_untyped_params
+    gen._cur_ref_used_params = st.fs_cur_ref_used_params
     gen._cur_default_none_params = st.fs_cur_default_none_params
     gen._cur_none_default_params = st.fs_cur_none_default_params
     gen._cur_mixed_field_params = st.fs_cur_mixed_field_params
@@ -14721,13 +14729,17 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
     _bare = gen._csym_bare.get(csym)
     if _bare is None:
         return -1
-    _names = getattr(gen, '_param_box_names', {}).get(_bare)
+    _names_row = getattr(gen, '_param_box_names', {}).get(_bare)
+    _none_row = (getattr(gen, '_param_none_test_names', None) or {}).get(_bare)
     _pn = getattr(gen, '_func_param_names', {}).get(_bare)
-    if _names is None or _pn is None:
+    if _pn is None or (_names_row is None and _none_row is None):
         return -1
+    _names = set(_names_row or ())
+    _none_names = set(_none_row or ())
     if index < 0 or index >= len(_pn):
         return 0
-    if _as_str(_pn[index]) in _names:
+    if (_as_str(_pn[index]) in _names
+            or _as_str(_pn[index]) in _none_names):
         return 1
     # A BIGINT-receiving parameter (`_pv_collect_bigint`) keeps its box too:
     # the word IS an 'I' box at run time, and `mojo_unbox_plain` on it is the
@@ -14817,8 +14829,17 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     # instead of `mojo_list_get_str`).
     if _is_pointer_view_helper(_as_str(callee)):
         return arg_pairs
-    _names = (boxed_names if boxed_names is not None
-              else getattr(gen, '_param_box_names', {}).get(_as_str(callee)))
+    _names = set((boxed_names if boxed_names is not None
+                  else getattr(gen, '_param_box_names', {}).get(_as_str(callee)))
+                 or ())
+    # Parameters whose `None` word is the shared None box even though no
+    # other fact boxes them (`infra_infer.param_none_box_names`: imported
+    # unannotated parameters not used as a reference). They only convert a
+    # literal None and keep an already-boxed word; every other argument is
+    # passed through unchanged so an unknown-kind body sees the same word.
+    _none_box_names = set(
+        (getattr(gen, '_param_none_test_names', None) or {}).get(
+            _as_str(callee)) or ())
     # A parameter with a `= None` default is tagged by its DEFAULT (param_default_none_names),
     # not always by a call's argument, so an omitted argument must pad its None box even
     # when no call passes a value the callee boxes (`pick(1)` with `second=None`).
@@ -14827,8 +14848,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                      _as_str(callee)))
     _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
-        _names = set(_names or ()) | _dflt_boxed
-    if not _names:
+        _names = _names | _dflt_boxed
+    if not _names and not _none_box_names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
                else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
@@ -14926,7 +14947,10 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
             out.append((_at, _av))
             continue
-        if _pn is None or _pn not in _names:
+        _full_boxed = (_pn is not None and _pn in _names)
+        _none_only = ((not _full_boxed) and _pn is not None
+                      and _pn in _none_box_names)
+        if not _full_boxed and not _none_only:
             out.append((_at, _av))
             continue
         # Membership, not `.get(_i)` + `is None`: a miss is the erased word in the compiled compiler,
@@ -14934,6 +14958,36 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         # its `= None` default was never boxed (classes/07: one `mojo_box_none()` fewer per call).
         _omitted = _i not in _by_slot
         _node = _by_slot[_i] if not _omitted else None
+        _is_none_lit = (_node is not None) and bool(gen._is_none_literal(_node))
+        if _none_only:
+            if _omitted:
+                out.append((_at, _av))
+                continue
+            if _is_none_lit:
+                _nv = gen._call_expr('int64_t', 'mojo_box_none', [])
+                out.append(('int64_t', _nv))
+                _kept_tags.add(_as_str(_nv))
+                continue
+            # A non-literal int-word argument may ALREADY be the tagged word
+            # (a mixed field read, a call result, a forwarded parameter): keep
+            # that word's box so a None does not flatten to 0. Every other
+            # value keeps the word it had before.
+            _arg_is_lit = (_node is not None and isinstance(
+                _node,
+                (gimple_ctypes.NoneLiteral, gimple_ctypes.BoolLiteral,
+                 gimple_ctypes.IntLiteral, gimple_ctypes.FloatLiteral,
+                 gimple_ctypes.StringLiteral,
+                 gimple_ctypes.ListExpr, gimple_ctypes.DictExpr,
+                 gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)))
+            _arg_is_bool = (_node is not None
+                            and bool(gimple_exprtypes.is_python_bool_expr(gen, _node)))
+            if (not _arg_is_lit and not _arg_is_bool
+                    and gimple_ctypes.TypeLattice.is_int_word_or_bool(_at)):
+                out.append((_at, _av))
+                _kept_tags.add(_as_str(_av))
+                continue
+            out.append((_at, _av))
+            continue
         if _omitted:
             # The argument was OMITTED and padded with the parameter's
             # declared default. The pad pair is the bare word (0 for `= None`
