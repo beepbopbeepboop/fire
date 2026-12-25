@@ -20569,6 +20569,23 @@ main()
 """)
 
 
+def test_dict_subclass_missing_receives_bool_key_as_text():
+    """__missing__ receives the key's display spelling, not the dict-lookup
+    canonical (a bool key is "0"/"1" for lookup but str(False) is "False")."""
+    test_gimple_matches_cpython("gimple_dict_subclass_missing_bool_key_text", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss:" + str(k)
+
+def main():
+    o = 3 > 4
+    d = D()
+    d["x"] = "v"
+    print(d[o])
+main()
+""")
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the
