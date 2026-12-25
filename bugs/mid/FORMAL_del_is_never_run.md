@@ -81,12 +81,14 @@ print what they print today):**
 - a `return`, `raise`, or a `break`/`continue` leaving the block between the
   declaration and the call (`EARLY_EXIT`) — **narrowed 2026-12-24**: the
   arm shapes (an exit inside an `if`/`elif`/`else` arm, a loop body, or a
-  nested arm) are now PLACED by the liveness scan below; what is still
-  refused is an exit directly in the declaring block (everything after it is
-  unreachable), an exit inside a `with` body / `try` handler / `match` case /
-  nested `def` (parts the pass cannot plumb a call into), a `return`/`raise`
-  whose own value reads the name, a nested exit inside an arm that already
-  has one, and a `break`/`continue` not inside a loop of its own;
+  nested arm) are now PLACED by the liveness scan below; an unreachable
+  mention after a top-level exit is no longer treated as a live use (the m10
+  shape is placed at the last live use / declaration). What is still refused
+  is an exit inside a `with` body / `try` handler / `match` case / nested
+  `def` (parts the pass cannot plumb a call into), a `return`/`raise` whose
+  own value reads the name (including a top-level one), a nested exit inside
+  an arm that already has one, and a `break`/`continue` not inside a loop of
+  its own;
 - a Python (`.py`) source — CPython keeps a local alive until its frame ends,
   which is a different rule (`enabled=False`);
 - an IMPORTED struct's `__del__` (`formal/uncompiled.py` can leave it out of its
@@ -245,6 +247,22 @@ refusal) and pass after; the doc's two named end-to-end shapes are
 `early_return_use_on_exit_path` (`3, 9`). The five refusal assertions that
 remain true (return-value, nested-exit-in-exiting-arm, top-level-return, move,
 consuming) are pinned unchanged.
+
+### 2026-12-24 — unreachable mentions after a top-level exit no longer extend the lifetime
+
+The m10 shape named above (`var d = D(3); return; print(d.a)`, measured: the
+real compiler prints `9`) was refused as `EARLY_EXIT` because the scan took the
+`print(d.a)` after the `return` as the last use, then saw the `return` between
+the declaration and that "use". The mention is unreachable dead code, not a live
+use. `_plan` now stops the last-use scan at a top-level exit
+(`return`/`raise`/`break`/`continue`), so an unreachable mention after it cannot
+extend `k`; the exit's own value is still counted (so `return d.a` stays
+refused). The destructor is therefore placed at the last LIVE use: at the
+declaration when there is no live use (`9`), or after the live use before the
+return (`3, 9`), leaving the unreachable tail alone. Two AST tests and two
+end-to-end cases pin this (both backends); the old
+`test_top_level_return_between_declaration_and_use_is_refused` became
+`test_unreachable_mention_after_a_top_level_return_is_ignored`.
 
 "Done when" stays open: the other items (bare uses, consuming methods,
 mid-statement last uses, imported structs, `.py` sources, the stdlib compile)

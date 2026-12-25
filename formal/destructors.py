@@ -51,16 +51,16 @@ WHAT IS DECIDED HERE, and why each rule is a refusal rather than a guess:
       f(True)  -> 9, 1                  g(True)  -> 3, 9
       f(False) -> 3, 9, 7               g(False) -> 3, 9, 7
 
-  Still refused: an exit directly in the declaring block (everything after it —
-  including the last use — is unreachable on that path, and where the value ends
-  there is not a shape this pass places); an exit inside a `with` body, a `try`
-  handler, a `match` case or a nested `def` (parts this pass cannot plumb a call
-  into); a `return`/`raise` whose OWN value expression reads the name (the value
-  is evaluated before any call this pass could place, and that order is
-  unmeasured); a nested compound holding an exit inside an arm that already has
-  one (a different shape, unmeasured); and a `break`/`continue` not inside a
-  loop of its own. A `break`/`continue` inside a loop is fine: the value lives
-  on after the loop.
+  A mention after an exit in the SAME block is unreachable and is not treated as
+  a last use (so the value ends at its last live use, as the real compiler does).
+  Still refused: an exit inside a `with` body, a `try` handler, a `match` case
+  or a nested `def` (parts this pass cannot plumb a call into); a `return`/`raise`
+  whose OWN value expression reads the name (the value is evaluated before any
+  call this pass could place, and that order is unmeasured) — including a
+  top-level `return d.a`; a nested compound holding an exit inside an arm that
+  already has one (a different shape, unmeasured); and a `break`/`continue` not
+  inside a loop of its own. A `break`/`continue` inside a loop is fine: the value
+  lives on after the loop.
 * Several locals ending at the same statement are destroyed in reverse order of
   declaration, which `tools/mojo run` confirms for two borrowed arguments of one
   `print` — and across nesting levels, for a local declared in an arm and one
@@ -378,10 +378,11 @@ def _region_placements(stmts, i, k, name):
         s = stmts[j]
         if isinstance(s, (F.ReturnStmt, F.RaiseStmt,
                           F.BreakStmt, F.ContinueStmt)):
-            # An exit directly in this block, between the declaration and the
-            # last use: everything after it — including `stmts[k]` — is
-            # unreachable on that path, and where the value ends there is not
-            # a shape this pass places.
+            # An exit directly in this block IS the last live use (`return d.a`,
+            # `raise d.a`): the value is evaluated before any call this pass
+            # could place, and that order is unmeasured. (An unreachable mention
+            # after an exit never becomes the last use — `_plan` stops the scan
+            # at the exit — so this is not the "dead code after return" case.)
             return [], EARLY_EXIT
         p, reason = _compound_placements(s, name, False)
         if reason:
@@ -400,6 +401,14 @@ def _plan(stmts, i, name, consuming):
     for j in range(i + 1, len(stmts)):
         if _mentions(stmts[j], name):
             k = j
+        # A mention after an exit in this same block is unreachable (the real
+        # compiler warns about it and ignores it). Stop so it does not extend
+        # k past the exit and fabricate a "last use" that never runs — which
+        # would refuse a case the real compiler destroys at its last LIVE use.
+        # The exit's own value is still counted (the mention check above).
+        if isinstance(stmts[j], (F.ReturnStmt, F.RaiseStmt,
+                                 F.BreakStmt, F.ContinueStmt)):
+            break
     for j in range(i + 1, k + 1):
         if _has_bare_use(stmts[j], name):
             return None, BARE_USE, []

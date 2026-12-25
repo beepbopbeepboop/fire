@@ -161,6 +161,31 @@ EXPECTED_OUTPUT = [
      "def main():\n"
      "    f(True)\n",
      "1 2\n20\n1\n"),
+
+    # An unreachable mention after a top-level return is dead code, not a live
+    # use (measured: the real compiler prints `9`, then returns). The destructor
+    # runs at the last LIVE use — here, the declaration — so it is not delayed
+    # by the unreachable tail.
+    ("unused_destroyed_before_return_unreachable_mention_after",
+     _D + "def f():\n"
+          "    var d = D(3)\n"
+          "    return\n"
+          "    print(d.a)\n"
+          "def main():\n"
+          "    f()\n",
+     "9\n"),
+
+    # The live use before the return is the last use; the unreachable mention
+    # after the return must not extend the lifetime (measured: `3, 9`).
+    ("live_use_before_return_ignores_unreachable_mention_after",
+     _D + "def f():\n"
+          "    var d = D(3)\n"
+          "    print(d.a)\n"
+          "    return\n"
+          "    print(d.a)\n"
+          "def main():\n"
+          "    f()\n",
+     "3\n9\n"),
 ]
 
 
@@ -453,16 +478,39 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
         self.assertEqual(calls, [])
 
-    def test_top_level_return_between_declaration_and_use_is_refused(self):
-        # Still open (the doc's EARLY_EXIT item, narrowed to this shape): an
-        # exit DIRECTLY in the declaring block makes everything after it
-        # unreachable, and where the value ends there is not a shape this
-        # pass places. Measured, the real compiler prints `9` here; it stays
-        # refused until that shape is settled.
+    def test_unreachable_mention_after_a_top_level_return_is_ignored(self):
+        # Measured (`tools/mojo run`, m10/m10c): an unreachable mention after a
+        # return is not a live use — the real compiler destroys at the last LIVE
+        # use. m10 (`return` then a dead `print(d.a)`) has no live use at all, so
+        # the destructor runs right after the declaration; the unreachable tail is
+        # left alone.
         src = _STRUCT + "def f():\n    var d = D(3)\n    return\n    print(d.a)\n"
-        _, refused, calls = _run(src, "f")
-        self.assertEqual(refused, [("d", "D", DS.EARLY_EXIT)])
-        self.assertEqual(calls, [])
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 1)])
+        self.assertIsInstance(body[2], F.ReturnStmt)
+
+    def test_unused_before_return_with_unreachable_mention_after(self):
+        # Measured (m10b shape): the value is never used live, so it is destroyed
+        # at the declaration — before the live code that follows, not at the
+        # unreachable mention after the return.
+        src = _STRUCT + ("def f():\n    var d = D(3)\n    print(1)\n"
+                         "    return\n    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 1)])
+        self.assertIsInstance(body[3], F.ReturnStmt)
+
+    def test_live_use_before_return_ignores_unreachable_mention_after_it(self):
+        # Measured (m10c): `3, 9` — the destructor runs after the last live use,
+        # before the return; the unreachable mention after the return does not
+        # extend the lifetime.
+        src = _STRUCT + ("def f():\n    var d = D(3)\n    print(d.a)\n"
+                         "    return\n    print(d.a)\n")
+        body, refused, calls = _run(src, "f")
+        self.assertEqual(refused, [])
+        self.assertEqual(calls, [("d", 2)])
+        self.assertIsInstance(body[3], F.ReturnStmt)
 
     def test_python_source_is_not_handled(self):
         src = _STRUCT + "def f():\n    var d = D(3)\n    print(d.a)\n"
