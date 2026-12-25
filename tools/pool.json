@@ -39,7 +39,9 @@
       "kind": "opencode",
       "recover_hours": 0,
       "class": "mid",
-      "also": ["easy"],
+      "also": [
+        "easy"
+      ],
       "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. MID tier on the owner's word (2026-12-08), taking BOTH bugs/mid/ and the easy queue (also: [easy], the owner's same day) — the haiku pattern with the tiers the other way round. Renamed from inkling-local the same day (\"inkling becomes qwen4\"); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp. The pool's default_slot (a manual spawn pins it whatever the doc's class)."
     },
     {
@@ -51,13 +53,36 @@
       "class": "easy"
     },
     {
+      "name": "iceman-contributor",
+      "model": "opencode-go/iceman-contributor-free",
+      "count": 2,
+      "kind": "opencode",
+      "recover_hours": 0.5,
+      "class": "easy",
+      "also": [
+        "mid"
+      ],
+      "probe_backoff": {
+        "base_s": 20,
+        "cap_s": 43200
+      },
+      "replenish": {
+        "tz": "UTC",
+        "at": "00:00",
+        "margin_min": 1
+      },
+      "note": "Iceman Contributor Free (OpenCode Go) — 2 slots, same shape as beam-contributor, placed just before beam. Added 2026-12-24."
+    },
+    {
       "name": "beam-contributor",
       "model": "opencode-go/beam-contributor#max",
       "count": 2,
       "kind": "opencode",
       "recover_hours": 0.5,
       "class": "easy",
-      "also": ["mid"],
+      "also": [
+        "mid"
+      ],
       "probe_backoff": {
         "base_s": 20,
         "cap_s": 43200
