@@ -1117,3 +1117,24 @@ Blast radius: `emit_calls.py`, `emit_methods.py`, `emit_stmts.py`,
 `runtime/fire_runtime.c`/`.h`, and `mojo/middle/resolve_shared.py` (container
 kind for the FormatStruct local). Generic instantiations (Span) remain excluded
 until func_param_types records their hidden parameter.
+
+### 2026-12-24 probe (code attempt, reverted): constructor lowering site identified
+
+Attempted a narrow intercept (constructor returns writer word after `int_write`
+of name; `.params`/`.fields` handled in `emit_methods` int64_t fallback). The
+probe compiled but the intercept did not trigger: generated C still contained
+`extern int64_t FormatStruct (...);` and a direct call
+`_t3 = FormatStruct (writer, _t2);` followed by `_t3; /* int64_t.fields() stubbed */`.
+This means the call was lowered through the plain extern/function-call path, not
+`_lower_imported_struct_ctor` (and not the struct-constructor materialization
+path). The `.fields` stub came from the scalar-method fallback in
+`emit_methods._lmc_scalar_receiver` as expected.
+
+Next concrete step: intercept `FormatStruct` in the plain-call lowering path
+(`emit_calls._lower_call` / the name-resolved extern-call arm that emits
+`gen._call_expr` for unresolved imported names) before the extern call is
+emitted, returning the writer word and emitting the name write. Then handle
+`.params`/`.fields` only for tracked FormatStruct-handle temps (avoid regressing
+unrelated int64_t method stubs). Also handle the callback form
+`fields(self._write_self_to[...])` (function pointer / partially-bound method)
+via the existing fnptr call path. Reverted the broken probe; no code landed.
