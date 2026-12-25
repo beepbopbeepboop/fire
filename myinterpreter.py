@@ -8129,8 +8129,8 @@ class _OffloadCompileRefuser:
     `mojo-integration/compile_offload/compile_offload_missing_symbol_error`
     case (invalid code the upstream compiler rejects with a diagnostic)
     printed `0` and exited 0 here, silently accepted: the exact
-    "compiles successfully / produces wrong code" failure bugs/GPU_offload_
-    validation_modular.md records for the category C set.
+    "compiles successfully / produces wrong code" failure the modular GPU
+    offload validation report records for the category C set.
 
     The import itself still succeeds — the module genuinely exists in the
     upstream compiler, and the error there is at the point of use — but the
@@ -8146,8 +8146,7 @@ class _OffloadCompileRefuser:
             "error: offload compilation is not available in this compiler: "
             "using `std.compile." + self._name + "` (" + how + ") requires a "
             "GPU/offload backend that this compiler does not implement, so "
-            "the value cannot be stubbed (see bugs/GPU_offload_validation_"
-            "modular.md)")
+            "the value cannot be stubbed (no GPU/offload backend here)")
 
     def __call__(self, *args, **kwargs):
         self._refuse('call')
@@ -8637,7 +8636,7 @@ class Interpreter:
             # values: a program that offload-compiles a kernel would otherwise
             # run to a fabricated 0 and exit 0 — silently accepting invalid code
             # where the upstream compiler emits a diagnostic
-            # (bugs/GPU_offload_validation_modular.md, category C). Every
+            # (modular GPU offload validation, category C). Every
             # user-facing name on the namespace is an _OffloadCompileRefuser,
             # so `from std.compile import compile_info` binds a refuser and
             # `std.compile.compile_info` answers through the same path; the

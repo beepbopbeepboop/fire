@@ -2,7 +2,7 @@
 """Regression test: the offload-compilation query API (`std.compile`) must
 be REFUSED with a diagnostic at first use, not silently stubbed with a
 0-valued proxy — pinning the silent-acceptance half of
-bugs/GPU_offload_validation_modular.md (category C of the modular
+the modular GPU offload validation report (category C of the
 mojo-integration error cases).
 
 Root cause fixed: myinterpreter.py's `_load_mojo_sibling_module` catch-all
