@@ -502,6 +502,9 @@ class _Look:
 
         if isinstance(scope.name(name), OPS.Items):
             self.check_list(scope, name)
+            for other in sorted(scope.aliases(name) - {name}):
+                if isinstance(scope.name(other), OPS.Items):
+                    self.need_name(scope, other)
         bound = 0
         if name in scope.params:
             bound += self.parameter_writes(scope, name, writes)
@@ -660,31 +663,34 @@ class _Look:
 
     def check_list(self, scope, name):
         """The numbers of a list are right while every change to it is seen: it
-        is read, stored into, or given to a function here that does the same."""
+        is read, stored into, or given to a function here that does the same.
+        An alias of the list is the same list, so its uses are asked the same
+        way."""
+        group = scope.aliases(name)
         seen, own = 0, 0
         for node in M.iter_nodes(scope.body):
-            own += isinstance(node, F.IdentExpr) and node.name == name
+            own += isinstance(node, F.IdentExpr) and node.name in group
         for node in scope.own_nodes():
             if isinstance(node, (F.AssignStmt, F.AugAssignStmt)) \
-                    and _names(node.target, name):
+                    and _any_name(node.target, group):
                 seen += 1
-                if isinstance(node, F.AugAssignStmt) \
-                        and _names(node.value, name):
-                    seen += 1                  # `xs += xs` reads it too
+                if _any_name(node.value, group):
+                    seen += 1      # `xs += xs` / `ys = xs` reads it too
             elif isinstance(node, F.AugAssignStmt) \
-                    and _names(node.value, name):
+                    and _any_name(node.value, group):
                 seen += 1                      # `xs += ys` reads `ys`
             elif isinstance(node, (F.ForStmt, F.Generator)) \
-                    and _names(node.iterable, name):
+                    and _any_name(node.iterable, group):
                 seen += 1
-            elif isinstance(node, F.SubscriptExpr) and _names(node.obj, name) \
+            elif isinstance(node, F.SubscriptExpr) \
+                    and _any_name(node.obj, group) \
                     and not isinstance(node.index, F.SliceExpr):
                 seen += 1
             elif isinstance(node, F.CallExpr):
-                if OPS.stored_item(node)[0] == name:
+                if OPS.stored_item(node)[0] in group:
                     seen += 1
                 for index, arg in enumerate(node.args):
-                    if not _names(arg, name) \
+                    if not _any_name(arg, group) \
                             or not isinstance(node.func, F.IdentExpr):
                         continue
                     if node.func.name in ("len", "print"):
@@ -1151,6 +1157,10 @@ def _in_place(op) -> tuple:
 def _names(node, name) -> bool:
     return node == name if isinstance(node, str) else (
         isinstance(node, F.IdentExpr) and node.name == name)
+
+
+def _any_name(node, names) -> bool:
+    return isinstance(node, F.IdentExpr) and node.name in names
 
 
 def _statement_lists(body):
