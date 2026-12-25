@@ -7898,7 +7898,9 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             and isinstance(func.obj, gimple_ctypes.IdentExpr)
             and _as_str(func.obj.name) in gen.struct_field_types
             and _as_str(func.obj.name) not in gen.var_types
-            and _as_str(func.obj.name) not in getattr(gen, '_global_var_types', ())):
+            and _as_str(func.obj.name) not in getattr(gen, '_global_var_types', ())
+            and _lmc_defining_struct(gen, _as_str(func.obj.name),
+                                     _as_str(func.member))):
         _cr_ot, _cr_ov = gen.lower_expr(func.obj)
         return gen._lower_struct_method_call(
             _cr_ov, _cr_ot, _as_str(func.member), node)
