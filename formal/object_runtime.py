@@ -6167,6 +6167,30 @@ def P_bytes_slice(v: Int, i: Int, count: Int, step: Int) -> Int:
         m = m + 1
     return out
 
+def P_bytes_splitlines(w: Int, keep: Int) -> Int:
+    n: Int = P_get(w, 1)
+    data: Int = P_get(w, 2)
+    out: Int = P_seq(5, 8)
+    i: Int = 0
+    j: Int = 0
+    while j < n:
+        c: Int = P_byte(data, j)
+        if c == 10 or c == 13:
+            end: Int = j + 1
+            if c == 13 and end < n and P_byte(data, end) == 10:
+                end = end + 1
+            if P_truth(keep):
+                P_push(out, P_bytes_slice(w, i, end - i, 1))
+            else:
+                P_push(out, P_bytes_slice(w, i, j - i, 1))
+            i = end
+            j = end
+        else:
+            j = j + 1
+    if j > i:
+        P_push(out, P_bytes_slice(w, i, j - i, 1))
+    return out
+
 def P_bytes_order(a: Int, b: Int) -> Int:
     n: Int = P_get(a, 1)
     m: Int = P_get(b, 1)

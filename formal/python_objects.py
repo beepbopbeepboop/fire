@@ -114,7 +114,8 @@ _METHODS = {
        for n in ("ljust", "rjust", "center")},
     **{n: [(_STR, "str_" + n, [("sep", _NONE), ("maxsplit", f"{P}int(-1)")])]
        for n in ("split", "rsplit")},
-    "splitlines": [(_STR, "str_splitlines", [("keepends", str(R.FALSE))])],
+    "splitlines": [(_STR, "str_splitlines", [("keepends", str(R.FALSE))]),
+                   ((R.BYTES,), "bytes_splitlines", [("keepends", str(R.FALSE))])],
     "replace": [(_STR, "str_replace", [("", None), ("", None),
                                        ("count", f"{P}int(-1)")])],
     "index": [(_STR, "str_index", _SPAN), (_SEQ, "list_index", _SPAN),

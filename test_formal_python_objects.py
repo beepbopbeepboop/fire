@@ -3897,6 +3897,14 @@ PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("big_literals", BIG_LITERALS),
             ("library_and_mixin", LIBRARY_AND_MIXIN)]
 
+BYTES_SPLITLINES = [
+    ("bytes_splitlines", r'''
+for b in (b"a\nb\r\nc\rd", b"a\nb\n", b"", b"\n", b"one line", b"\r\n",
+          b"a\rb\nc\r\nd\n", b"a\x0bb\x0cc", b"a\x1cb\x1dc\x1ed", b"a\x85b"):
+    print(b.splitlines(), b.splitlines(True), b.splitlines(False), b.splitlines(1))
+'''),
+]
+
 # A list a slice is removed from or put into, a step and all: the typed path
 # lowers neither a step nor a removal, so the object words build these, and the
 # last of them is of several kinds in one place, which they build first
@@ -4286,7 +4294,7 @@ def main():
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
     cases = [(n, lambda d, n=n, s=s: against_cpython(n, s, d))
-             for n, s in PROGRAMS + MIXED + SLICES]
+             for n, s in PROGRAMS + MIXED + SLICES + BYTES_SPLITLINES]
     for i, e in enumerate(STOPS):
         cases.append((f"stop_{i}", lambda d, i=i, e=e: against_cpython(
             f"stop_{i}", STOP % e, d, stops=True)))
