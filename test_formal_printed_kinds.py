@@ -411,6 +411,12 @@ def cases():
         files = {"p.py": text}
         yield "int_and_float_" + name, files, "p.py", O.runs_first, O.by_cpython(
             files, "p.py")
+    stored_zero = {"p.py": "d = {1: 0}\n\n\ndef f(k):\n"
+                           "    v = d[k] if k in d else None\n"
+                           "    if v is None:\n        return 1\n"
+                           "    return 0\nprint(f(1), f(2))\n"}
+    yield "a_stored_zero_is_not_none", stored_zero, "p.py", O.runs_first, \
+        O.by_cpython(stored_zero, "p.py")
     whole = {"lib_kinds.py": LIB,
              "p.py": "from lib_kinds import names\nprint(names())\n"}
     yield "a_library_s_container", whole, "p.py", O.runs, O.by_cpython(
