@@ -26240,6 +26240,23 @@ def gen_module_impl(self, stmts: list):
     lower_pointer_out_results(stmts)
     self._stmts = stmts
     self._current_module_stmts = stmts
+    # Accumulate cross-module class-attribute rebinds: a `<Cls>.<attr> = ...`
+    # assignment anywhere in the program freezes that default, so scan every
+    # module's statements into the shared map (emit_calls._class_attr_rebound).
+    if getattr(self, '_class_attr_rebinds', None) is None:
+        self._class_attr_rebinds = {}
+    if getattr(self, '_class_attr_rebinds_scanned_ids', None) is None:
+        self._class_attr_rebinds_scanned_ids = set()
+    _rebinds = self._class_attr_rebinds
+    _scanned = self._class_attr_rebinds_scanned_ids
+    if id(stmts) not in _scanned:
+        for _n in _walk_ast(stmts):
+            if isinstance(_n, (gimple_ctypes.AssignStmt, gimple_ctypes.AugAssignStmt)):
+                _tg = _n.target
+                if (isinstance(_tg, gimple_ctypes.MemberExpr)
+                        and isinstance(_tg.obj, gimple_ctypes.IdentExpr)):
+                    _rebinds[_as_str(_tg.obj.name) + '\x1f' + _as_str(_tg.member)] = True
+        _scanned.add(id(stmts))
 
     # A class written INSIDE a function body is a type declaration like any
     # other, and the struct pipeline reads the module-level statement list, so

@@ -21633,17 +21633,23 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
 
 
 def _class_attr_rebound(gen, struct_name: str, attr: str) -> bool:
-    """Does this unit assign `<struct_name>.<attr>` after the class statement?"""
-    if gen._class_attr_rebinds is None:
-        found: dict = {}
-        for _n in gimple_exprtypes._walk_ast(gen._stmts or []):
+    """Does any module of this compile assign `<struct_name>.<attr>`?"""
+    if getattr(gen, '_class_attr_rebinds', None) is None:
+        gen._class_attr_rebinds = {}
+    if getattr(gen, '_class_attr_rebinds_scanned_ids', None) is None:
+        gen._class_attr_rebinds_scanned_ids = set()
+    _found = gen._class_attr_rebinds
+    _scanned = gen._class_attr_rebinds_scanned_ids
+    _stmts = gen._stmts or []
+    if id(_stmts) not in _scanned:
+        for _n in gimple_exprtypes._walk_ast(_stmts):
             if isinstance(_n, (gimple_ctypes.AssignStmt, gimple_ctypes.AugAssignStmt)):
                 _tg = _n.target
                 if (isinstance(_tg, gimple_ctypes.MemberExpr)
                         and isinstance(_tg.obj, gimple_ctypes.IdentExpr)):
-                    found[_as_str(_tg.obj.name) + '\x1f' + _as_str(_tg.member)] = True
-        gen._class_attr_rebinds = found
-    return struct_name + '\x1f' + attr in gen._class_attr_rebinds
+                    _found[_as_str(_tg.obj.name) + '\x1f' + _as_str(_tg.member)] = True
+        _scanned.add(id(_stmts))
+    return struct_name + '\x1f' + attr in _found
 
 
 def _store_dataclass_defaults(gen, struct_name: str, obj: str, given: list) -> None:
