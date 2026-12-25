@@ -65,6 +65,15 @@ PROGRAMS = {
                     "(a, b), c = three()\n"
                     "print(1 if a else 0, 1 if b else 0, 1 if c else 0)\n",
     }, "p.py"),
+    # part3: the same unpack where the struct has no truth method — the word
+    # itself is true, never the first field's value.
+    "unpack_nested_tuple_without_bool": ({
+        "p.py": "class Q:\n    def __init__(self, a, b):\n        self.a = a\n"
+                "        self.b = b\n\n\ndef three():\n"
+                "    return (Q(0, 1), Q(1, 1)), Q(0, 1)\n"
+                "(a, b), c = three()\n"
+                "print(1 if a else 0, 1 if b else 0, 1 if c else 0)\n",
+    }, "p.py"),
     # part4: starred unpacking.
     "unpack_starred": ({
         "p.py": R + "\ndef many():\n    return [R(1), R(9), R(2)]\n"
