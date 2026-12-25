@@ -10151,10 +10151,14 @@ def _dc_construct_setters(self, sn: str) -> str:
     _txt = ''
     _fmap = self.struct_field_types.get(_as_str(sn), {}) or {}
     _idx = 0
-    for _fn0 in _dc_field_names(self, sn):
+    for _fn0, _is_iv in _dc_ctor_slots(self, sn):
         _fn = _as_str(_fn0)
         _ft = _as_str(_fmap.get(_fn, 'int64_t'))
         _idx += 1
+        if _is_iv:
+            # An InitVar takes a positional slot but is not stored: its value
+            # goes to `__post_init__` (see `_dataclass_post_init_call`).
+            continue
         if re.match(r'^.+\[\d+\]$', _ft):
             continue
         _dst = f'_p->{_safe_field(_fn)}'
@@ -10172,14 +10176,16 @@ def _dc_construct_setters(self, sn: str) -> str:
     return _txt
 
 
-def _struct_method_call_decl(self, sn: str, method: str):
-    """`(def_sn, csym, proto, arg)` for the no-argument method `method` of
-    `sn` (own or inherited), or None when no such method exists.
+def _struct_method_target(self, sn: str, method: str):
+    """`(def_sn, csym, ret, arg_ctypes)` for the method `method` of `sn` (own or
+    inherited), or None when no such method exists. `arg_ctypes` are the C
+    types of the parameters AFTER `self`, in declaration order.
 
-    Used by the raw-C `_mojo_dc_construct_<S>` builder, which runs ahead of
-    `_emit_struct_method_prototypes` and therefore needs its own declaration
-    of any method symbol it calls. `arg` is `_p` (or a cast to the defining
-    base struct)."""
+    The types come from the same per-overload table the definition is emitted
+    from (`func_param_types`, which lists `self` first), so a declaration built
+    here cannot disagree with the definition it declares. When the table has no
+    entry yet, each parameter takes the definition's own fallback: its resolved
+    annotation, else the inferred call-site type, else `int64_t`."""
     _seen: list = []
     _todo: list = [sn]
     _def_sd = None
@@ -10220,23 +10226,150 @@ def _struct_method_call_decl(self, sn: str, method: str):
     _ret = _as_str(self.func_return_types.get(f"{_key}{_oid}")
                    or self.func_return_types.get(_key)
                    or self._resolve_type(getattr(_def_m, 'return_type', None)))
-    _proto = f"{_ret} {_csym} ({_def_sn} *);"
-    _arg = '_p' if _def_sn == _as_str(sn) else f"({_def_sn} *)_p"
+    _table = self.func_param_types.get(_csym)
+    if _table is None:
+        _table = self.func_param_types.get(_key)
+    _arg_ct: list = []
+    if _table is not None:
+        _arg_ct = [_as_str(_t) for _t in list(_table)[1:]]
+    else:
+        for _pname, _ptype in _def_m.params:
+            _pn = _as_str(_pname)
+            if _pn == 'self' or _pn.startswith('**'):
+                continue
+            if _pn.startswith('*'):
+                _arg_ct.append('MojoList *')
+            elif _ann_absent(_ptype) and hasattr(self, '_inferred_param_types'):
+                _arg_ct.append(_as_str(_ipt_get(self, _key, _pn)) or 'int64_t')
+            else:
+                _arg_ct.append(_as_str(self._resolve_type(_ptype)) or 'int64_t')
+    return _def_sn, _csym, _ret, _arg_ct
+
+
+def _struct_method_call_decl(self, sn: str, method: str, arg_exprs=()):
+    """`(def_sn, csym, proto, arg)` for the method `method` of `sn` (own or
+    inherited), or None when no such method exists.
+
+    Used by the raw-C `_mojo_dc_construct_<S>` builder, which runs ahead of
+    `_emit_struct_method_prototypes` and therefore needs its own declaration
+    of any method symbol it calls. `arg` is `_p` (or a cast to the defining
+    base struct), followed by `arg_exprs` (C expressions for the parameters
+    after `self`, in declaration order). The proto spells the same parameter
+    types as the definition (see `_struct_method_target`)."""
+    _t = _struct_method_target(self, sn, method)
+    if _t is None:
+        return None
+    _def_sn, _csym, _ret, _arg_ct = _t
+    _proto = f"{_ret} {_csym} ({_def_sn} *{''.join(', ' + _c for _c in _arg_ct)});"
+    _self = '_p' if _def_sn == _as_str(sn) else f"({_def_sn} *)_p"
+    _arg = ', '.join([_self] + [_as_str(_e) for _e in arg_exprs])
     return _def_sn, _csym, _proto, _arg
 
 
+def _dc_ctor_slots(self, sn: str) -> list:
+    """`[(name, is_initvar)]`: the positional constructor slots of the dataclass
+    `sn`, in CPython's `__init__` order.
+
+    Without `InitVar`s this is exactly the stored-field order of
+    `_dc_field_names`. With them, each InitVar pseudo-field sits at its
+    declaration position among the stored fields (the order `emit_calls`'
+    `_ctor_params` binds positional arguments by), so `D(3, 4)` binds `4` to
+    the parameter CPython binds it to, not to the next stored field."""
+    _stored = [_as_str(_f) for _f in _dc_field_names(self, sn)]
+    _sdef = funcs_shared.dataclass_def(self, sn)
+    _ivs = ast_rewriter.dataclass_initvars(_sdef) if _sdef is not None else []
+    if not _ivs:
+        return [(_f, False) for _f in _stored]
+    _iv_names = [_as_str(_n) for _n, _nd in _ivs]
+    _out: list = []
+    _seen: set = set()
+    for _fd in (_sdef.fields or []):
+        _pn = _as_str(ast_rewriter._field_decl_name(_fd))
+        if not _pn or _pn in _seen:
+            continue
+        if _pn in _iv_names:
+            _out.append((_pn, True))
+            _seen.add(_pn)
+        elif _pn in _stored:
+            _out.append((_pn, False))
+            _seen.add(_pn)
+    for _f in _stored:
+        if _f not in _seen:
+            _out.append((_f, False))
+            _seen.add(_f)
+    return _out
+
+
+def _dc_initvar_default_c(name: str, node, ctype: str) -> str:
+    """The C value of an `InitVar`'s declared default, for a constructor call that
+    omitted it. Only a number, bool or float literal (optionally negated) can be
+    spelled here: the raw constructor builder runs outside any statement lowering,
+    so anything else is refused rather than guessed."""
+    _neg = False
+    if isinstance(node, UnaryOp) and _as_str(node.op) == '-':
+        _neg = True
+        node = node.operand
+    if isinstance(node, BoolLiteral):
+        _txt = '1' if node.value else '0'
+    elif isinstance(node, IntLiteral) and abs(node.value) < (1 << 63):
+        _txt = str(node.value) + 'LL'
+    elif isinstance(node, FloatLiteral) and gimple_ctypes.TypeLattice.is_double(ctype):
+        _txt = _float_c_literal(node.value)
+    else:
+        raise NotImplementedError(
+            f"dataclass {name!r}: InitVar default is not a number/bool literal, "
+            f"so the raw constructor builder cannot pass it to __post_init__")
+    return f"(({ctype})({'-' if _neg else ''}{_txt}))"
+
+
 def _dataclass_post_init_call(self, sn: str) -> tuple[str, str]:
-    """Prototype and call for the dataclass `sn`'s `__post_init__(self)`, or
-    `('', '')` when it has none (or is in a library dylib, which skips the
-    call, see `funcs_shared.has_post_init`)."""
+    """Prototype and call for the dataclass `sn`'s `__post_init__`, or `('', '')`
+    when it has none (or is in a library dylib, which skips the call, see
+    `funcs_shared.has_post_init`).
+
+    The call passes one argument per `InitVar`, in declaration order (CPython's
+    `__post_init__` signature): the constructor's value for it when the caller
+    supplied one (by slot position or by keyword, read from the builder's
+    `_args`/`_kw`), else the declared default. The prototype and the call name the
+    same parameter types as the definition (`_struct_method_target`)."""
     import mojo.middle.funcs_shared as _gfs_dc
     if not _gfs_dc.has_post_init(self, sn):
         return '', ''
-    _mi = _struct_method_call_decl(self, sn, '__post_init__')
+    _sdef = _gfs_dc.dataclass_def(self, sn)
+    _ivs = ast_rewriter.dataclass_initvars(_sdef) if _sdef is not None else []
+    _slots = _dc_ctor_slots(self, sn)
+    _decls = ''
+    _iv_vars: list = []
+    for _k in range(len(_ivs)):
+        _ivn = _as_str(_ivs[_k][0])
+        _ivnode = _ivs[_k][1]
+        _t = _struct_method_target(self, sn, '__post_init__')
+        _ct = _as_str(_t[3][_k]) if _t is not None and _k < len(_t[3]) else 'int64_t'
+        _var = f"_iv{_k}"
+        _iv_vars.append(_var)
+        _e = _c_escape(_ivn)
+        _pos = None
+        for _si in range(len(_slots)):
+            if _slots[_si][1] and _slots[_si][0] == _ivn:
+                _pos = _si
+                break
+        _dflt = getattr(_ivnode, 'value', None)
+        _dv = '0' if _dflt is None else _dc_initvar_default_c(_ivn, _dflt, _ct)
+        _decls += f"  {_ct} {_var} = {_dv};\n"
+        if _pos is not None:
+            if gimple_ctypes.TypeLattice.is_double(_ct):
+                _gp = f"mojo_list_get_double(_args, {_pos})"
+                _gk = f'mojo_dict_get_double(_kw, "{_e}")'
+            else:
+                _gp = f"({_ct})(intptr_t)mojo_list_get_int(_args, {_pos})"
+                _gk = f'({_ct})(intptr_t)mojo_dict_get_int(_kw, "{_e}")'
+            _decls += (f"  if (_args && mojo_list_len(_args) > {_pos}) {_var} = {_gp};\n"
+                       f"  if (_kw && mojo_dict_contains(_kw, \"{_e}\")) {_var} = {_gk};\n")
+    _mi = _struct_method_call_decl(self, sn, '__post_init__', _iv_vars)
     if _mi is None:
         return '', ''
     _def_sn, _csym, _proto, _arg = _mi
-    return _proto, f"  {_csym} ({_arg});\n"
+    return _proto, f"{_decls}  {_csym} ({_arg});\n"
 
 
 def _dc_construct_defaults(self, sn: str) -> tuple[str, str]:
@@ -10251,9 +10384,9 @@ def _dc_construct_defaults(self, sn: str) -> tuple[str, str]:
     fmap = self.struct_field_types.get(sn, {}) or {}
     field_idx: dict = {}
     _idx = 0
-    for _fn0 in _dc_field_names(self, sn):
+    for _fn0, _is_iv in _dc_ctor_slots(self, sn):
         _fn = _as_str(_fn0)
-        if _fn not in field_idx:
+        if not _is_iv and _fn not in field_idx:
             field_idx[_fn] = _idx
         _idx += 1
     protos = []
