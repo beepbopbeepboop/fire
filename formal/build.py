@@ -16132,9 +16132,15 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
         if not isinstance(body, list):
             continue
         count = [0]
-        _rewrite_dialect_in(
-            body, lambda node: _scalar_cast_replacement(node, fn, fields),
-            count)
+        def _replace(node):
+            r = _size_of_simd_dtype_replacement(node, fn)
+            if r is not None:
+                return r
+            r = _scalar_cast_replacement(node, fn, fields)
+            if r is not None:
+                return r
+            return _type_of_ctor_replacement(node, fn, fields)
+        _rewrite_dialect_in(body, _replace, count)
         done += count[0]
     return done
 
@@ -16226,6 +16232,51 @@ def _scalar_cast_replacement(node, fn, fields: dict):
         args=[node.func.obj.obj], kwargs=[], line=node.line, col=node.col)
 
 
+def _type_of_ctor_replacement(node, fn, fields: dict):
+    """Rewrite `type_of(v)(x)` to `Ctor(x)` when v's scalar type is known."""
+    if not isinstance(node, F.CallExpr) or len(node.args) != 1 or node.kwargs:
+        return None
+    f = node.func
+    if not (isinstance(f, F.CallExpr) and isinstance(f.func, F.IdentExpr)
+            and f.func.name == "type_of" and len(f.args) == 1 and not f.kwargs):
+        return None
+    ctor = _scalar_type_of(fn, f.args[0], fields)
+    if not isinstance(ctor, str):
+        return None
+    return F.CallExpr(
+        func=F.IdentExpr(name=ctor, line=node.line, col=node.col),
+        args=[node.args[0]], kwargs=[], line=node.line, col=node.col)
+
+
+_DTYPE_SIZES = {
+    "bool": 1, "int8": 1, "uint8": 1, "int16": 2, "uint16": 2,
+    "int32": 4, "uint32": 4, "float32": 4, "int64": 8, "uint64": 8,
+    "float64": 8, "int": 8, "uint": 8, "float16": 2, "bfloat16": 2,
+}
+
+
+def _size_of_simd_dtype_replacement(node, fn):
+    """Fold `size_of[value.dtype]()` when value is a bound SIMD name."""
+    if not isinstance(node, F.CallExpr) or node.args or node.kwargs:
+        return None
+    f = node.func
+    if not isinstance(f, F.SubscriptExpr):
+        return None
+    if not (isinstance(f.obj, F.IdentExpr) and f.obj.name == "size_of"):
+        return None
+    idx = f.index
+    if not (isinstance(idx, F.MemberExpr) and idx.member == "dtype"
+            and isinstance(idx.obj, F.IdentExpr)):
+        return None
+    info = M.simd_bound_info(fn, idx.obj)
+    if info is None:
+        return None
+    size = _DTYPE_SIZES.get(info[0].lower())
+    if size is None:
+        return None
+    return F.IntLiteral(value=size, line=node.line, col=node.col)
+
+
 def _scalar_annotation(ann) -> str | None:
     """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
     base = M.annotation_base_name(ann)
@@ -16235,6 +16286,46 @@ def _scalar_annotation(ann) -> str | None:
             if args else ""
         return _CAST_CONSTRUCTORS.get(name.lower()) if name else None
     return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
+
+
+def _simd_annotation(ann) -> tuple[str, str] | None:
+    """(dtype_name, length) for a bound `SIMD[...]` annotation, else None."""
+    if not isinstance(ann, str):
+        return None
+    if M.annotation_base_name(ann) != "SIMD":
+        return None
+    args = M._split_type_args(ann)
+    if len(args) < 2:
+        return None
+    dtype = args[0].strip().removeprefix("DType").lstrip(".")
+    length = args[1].strip()
+    if not dtype or not length or length in ("_", "..."):
+        return None
+    return (dtype, length)
+
+
+def _simd_binding_annotation(fn, name: str, seen=()) -> str | None:
+    """SIMD annotation for `name` when it is bound from `x.to_bits()`/identity.
+
+    Handles the fnv1a pattern: `bits = value.to_bits()` where `value` is a
+    bound SIMD. `to_bits()` on an integer vector is the identity (same bits),
+    so the result carries the same SIMD type.
+    """
+    if name in seen:
+        return None
+    values = _only_plain_bindings(fn, name)
+    anns = set()
+    for v in values or ():
+        if not isinstance(v, F.CallExpr) or v.kwargs or len(v.args) != 0:
+            continue
+        if not isinstance(v.func, F.MemberExpr) or v.func.member != "to_bits":
+            continue
+        recv = v.func.obj
+        if isinstance(recv, F.IdentExpr):
+            ann = _declared_annotations(fn).get(recv.name)
+            if _simd_annotation(ann):
+                anns.add(ann)
+    return anns.pop() if len(anns) == 1 else None
 
 
 def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
@@ -16262,7 +16353,12 @@ def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
             return None
         ann = _declared_annotations(fn).get(e.obj.name)
         if not isinstance(ann, str):
-            return None
+            # bits = value.to_bits() where value: SIMD[D, n] — the to_bits()
+            # of an integer SIMD is the identity (same bits), so bits[i] has
+            # the same element scalar type as value.
+            ann = _simd_binding_annotation(fn, e.obj.name, seen)
+            if not isinstance(ann, str):
+                return None
         base = M.annotation_base_name(ann)
         if base == 'SIMD':
             args = M._split_type_args(ann)
@@ -16281,7 +16377,14 @@ def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
                 fn, e.func.obj.obj, fields, seen) else None
         if isinstance(e.func, F.IdentExpr) and len(e.args) == 1 \
                 and not e.kwargs:
+            if e.func.name == "type_of":
+                return _scalar_type_of(fn, e.args[0], fields, seen)
             return _SCALAR_ANNOTATIONS.get(e.func.name)
+        # type_of(v)(expr) — construct scalar of same type as v.
+        if isinstance(e.func, F.CallExpr) and isinstance(e.func.func, F.IdentExpr) \
+                and e.func.func.name == "type_of" and len(e.func.args) == 1 \
+                and len(e.args) == 1 and not e.kwargs:
+            return _scalar_type_of(fn, e.func.args[0], fields, seen)
         return None
     if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
         return _scalar_type_of(fn, e.operand, fields, seen)

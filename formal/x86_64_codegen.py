@@ -7357,6 +7357,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 self._emit_expr(F.StringLiteral(payload))
                 return
             accept = payload
+        if method == "to_bits" and not e.args and not e.kwargs:
+            if M.simd_bound_info(self._cur_fn, obj) is not None:
+                # to_bits() on an integer SIMD is the identity (same bit
+                # pattern); the formal value model represents the vector as its
+                # value on this path.
+                self._emit_expr(obj)
+                return
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),
@@ -11319,6 +11326,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # field that 0 would be a plausible wrong answer instead
                 # of the refusal the value deserves.
                 raise CodegenError(M.template_member_refusal(expr))
+            if isinstance(expr.obj, F.IdentExpr) and expr.member == "length":
+                info = M.simd_bound_info(self._cur_fn, expr.obj)
+                if info is not None:
+                    try:
+                        n = int(info[1])
+                    except Exception:
+                        n = None
+                    if n is not None:
+                        self._emit_mov_imm(Reg.RAX, n)
+                        return
             # A receiver FIELD of a by-reference struct is real memory:
             # `mov rax, [holder + 8*slot]`. Anything else has no object model
             # here — evaluate the base for its side effects, read the field as
