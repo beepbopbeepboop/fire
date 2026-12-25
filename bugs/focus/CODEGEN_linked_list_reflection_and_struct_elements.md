@@ -6,6 +6,65 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-25 partial (4th): scalar `__hash__(hasher)` honors concrete struct hasher with scalar `update` (custom-hasher repro)
+
+**Reproducer (minimal, compiled wrong before):** `/tmp/test_custom_hasher_scalar.mojo`
+```mojo
+struct MySumHasher:
+    var total: Int
+    fn __init__(out self): self.total = 0
+    fn update(mut self, value: Int): self.total = self.total + value
+    fn finish(var self) -> Int: return self.total
+
+fn main():
+    var h = MySumHasher()
+    var x: Int = 42
+    x.__hash__(h)
+    print(h.finish())
+```
+Expected: `42`. Compiled before fix: printed `0` (custom hasher ignored).
+`fire.py run` (interpreter): `TypeError: expected 0 arguments, got 1` for this
+manual `scalar.__hash__(hasher)` shape (interpreter mismatch; not changed).
+
+**Root cause:** `mojo/backend_gimple/emit_methods.py` (scalar `__hash__` 1-arg
+intercept, ~2988-3030) hardcoded AHasher runtime replication
+(`mojo_hasher_update_int/double/float/bytes`) and cast the hasher arg to the
+`int64_t` runtime-hasher word regardless of the hasher's actual type. So a
+concrete custom hasher struct was misinterpreted as a runtime AHasher heap word
+(its state never updated); `finish()` read the untouched custom struct field.
+This is the same "runtime replication, not true Some[Hasher] monomorphization"
+limitation recorded for Decision B.
+
+**Landed (minimal safe partial):** when the lowered hasher arg is a concrete
+struct pointer type with a scalar-compatible `update(self, value)` method
+(int/float/cstr second param), emit a direct call to that `update` instead of
+the runtime replication. Default/erased path unchanged: when the hasher is the
+`int64_t` runtime word (`mojo_hasher_new` / `Some[Hasher]` erased to word), the
+existing AHasher replication remains.
+
+**Verified:** reproducer now compiles+runs => `42`. `compile_stdlib.py -j8`:
+PASSED 610 / FAILED 0 (0 unexpected). `build_stdlib_dylib.py`: built
+`build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0. Targeted pins:
+`test_linked_list_hash_values.py` PASS (oracle, matches real Mojo bit-for-bit),
+`test_linked_list_hash_step1.py` PASS. `test_linked_list_hash_equality.py`
+fails in this worktree under `fire.py run` interpreter with
+`TypeError: unhashable type: '_MojoLinkedListValue'` (interpreter path; not
+touched by this codegen change).
+
+**Remaining (true Some[Hasher] monomorphization still open):** this does NOT
+honor a custom hasher passed as erased `Some[Hasher]` (param still lowered to
+`int64_t` dynamic-dispatch word; see `feed(mut a: Some[Accum])` lowering) and
+does NOT dispatch the real Hasher trait protocol (`_update_with_simd(SIMD[...])`
+/ `update(Span[UInt8, _])`) — only scalar-compatible `update(value)`. Full fix
+needs the documented plan: (1) give `Some[Trait]` params a concrete type when
+call site supplies one (middle/`exprtypes.py`+`types.py`), (2) lower scalar
+`__hash__` to `<hasher>._update_with_simd/update` on monomorphized hasher
+struct (replace runtime-replication arm in `emit_methods.py`), (3) resolve
+hasher `update` through normal method table (`emit_resolve.py`), (4) materialize
+`AHasher[key: SIMD[uint64,4](0)]` (SIMD value-param) through existing generic
+instantiation — still unmeasured — and keep default path correct. Item 2
+(`Some[Writer]`) reuses step 1.
+
 ### 2026-12-25 partial: FormatStruct.params renders `TypeNames[...]()` type names (TypeNames/`0` symptom)
 
 `mojo/backend_gimple/emit_methods.py` (`FormatStruct.params()` handler): when a

@@ -5484,10 +5484,10 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
             except Exception:
                 continue
     out: dict = {}
-    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
-        base = _m.group(1)
-        if base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
-            continue
+
+    def _add_base(base: str) -> None:
+        if not base or base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+            return
         src = None
         # The callee module's own file first (a struct declared beside the
         # generic), then its own `from M import Base` hops, then the PRELUDE
@@ -5500,11 +5500,26 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
                 src = _module_declares_generic_struct(gen, _m2, base)
                 if src:
                     break
+        if not src and module_src and gimple_ctypes.source_declares(module_src, ['struct'], base, '['):
+            # decl name could not be resolved, but the callee's own source
+            # file is known (the function is being instantiated from it).
+            src = source
         if not src and base in _PRELUDE_STRUCT_MODULES:
             src = _module_declares_generic_struct(
                 gen, _PRELUDE_STRUCT_MODULES[base], base)
         if src:
             out[base] = src
+
+    # Type-parameterized mentions (`Span[T]`, `Optional[...]`) in the template.
+    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
+        _add_base(_m.group(1))
+    # Bare constructor/struct-name uses in the body (`_SequenceWriter(...)`,
+    # `SomeStruct(...)`) where the generic struct is declared in the same
+    # module as the callee but is not mentioned with brackets in this
+    # template. Only resolves names that are actually generic structs in the
+    # callee's own module/imports, so ordinary type names are ignored.
+    for _m in re.finditer(r'\b([A-Z_]\w*)\s*\(', tmpl):
+        _add_base(_m.group(1))
     return out
 
 

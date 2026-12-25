@@ -2996,6 +2996,42 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                 or _hash_ut is not None
                 or gimple_ctypes.TypeLattice.is_cstr(_recv_vt)):
             _ht, _hv = gen.lower_expr(node.args[0])
+            # Concrete struct hasher (not the erased runtime-hasher int64_t
+            # word): dispatch to the hasher's own update method instead of the
+            # hardcoded AHasher runtime replication.  This is the minimal safe
+            # step toward true Some[Hasher] monomorphization: when the hasher
+            # argument is a concrete struct type (e.g. a user-defined hasher
+            # passed as a concrete param), honour it.  The default/erased path
+            # (hasher is the int64_t word from mojo_hasher_new / Some[Hasher]
+            # erased to a word) keeps the runtime replication below.
+            _hsn = (gimple_exprtypes._struct_name_of(_ht)
+                    if isinstance(_ht, str)
+                    and gimple_ctypes.TypeLattice.ends_in_star(_ht) else '')
+            if _hsn and (_hsn in getattr(gen, 'struct_field_types', {})
+                         or _hsn in getattr(gen, '_struct_method_names', {})):
+                _ucsym = gen._struct_method_csym(_hsn, 'update', '')
+                _uparams = (gen.func_param_types.get(_ucsym) or [])
+                if (_ucsym in gen.func_return_types
+                        and len(_uparams) >= 2):
+                    _uv_t = _as_str(_uparams[1])
+                    # Only handle scalar-compatible update(value) shapes;
+                    # real trait update(Span[UInt8]) / _update_with_simd(SIMD)
+                    # need full monomorphization (see focus doc).
+                    if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_uv_t)
+                            or gimple_ctypes.TypeLattice.is_double(_uv_t)
+                            or gimple_ctypes.TypeLattice.is_c_float(_uv_t)
+                            or gimple_ctypes.TypeLattice.is_cstr(_uv_t)):
+                        if gimple_ctypes.TypeLattice.is_cstr(_recv_vt):
+                            _uv = gen._cast(_uv_t, ov)
+                        else:
+                            _uv = gen._cast(_uv_t, ov_local)
+                        gen._emit_call('void', '', _ucsym,
+                                       [(_ht, _hv), (_uv_t, _uv)])
+                        return 'int64_t', gen._new_val('int64_t', '0')
+                # Concrete struct hasher but no scalar-compatible update:
+                # fall through to runtime replication only as a last resort
+                # would be wrong for custom hashers; report and keep the
+                # runtime path so default/erased cases remain unchanged.
             _hw = gen._cast('int64_t', _hv)
             if gimple_ctypes.TypeLattice.is_double(ot):
                 gen._emit_call('void', '', 'mojo_hasher_update_double',
