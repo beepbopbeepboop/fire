@@ -256,8 +256,8 @@ def _annotation(stmts, name):
     """What the module's own binding of `name` says it holds, for a kind a word
     does not show. A number needs none.
 
-    Raises `CannotReach` for a dict with keys that are neither integers nor
-    strings, or whose strings `M.MODULE_KEY` does not know."""
+    Raises `CannotReach` for a dict with keys that are not literals or tuples
+    of them, or whose strings `M.MODULE_KEY` does not know."""
     from formal import paths as P                    # lazy — cycle
     value = None
     for s in stmts:
@@ -303,11 +303,17 @@ def _dict(stmts, name):
                 held += [e for e in [node.value] if isinstance(e, spelled)]
     each = _each(keys) if keys else "int"
     if each is None:
-        if not _has_own_keys(stmts) or not all(isinstance(k, (
-                F.IntLiteral, F.StringLiteral)) for k in keys):
+        if not _has_own_keys(stmts) or not all(map(_literal_key, keys)):
             raise CannotReach
         return "dict"
     return f"dict[{each}, {_each(held) or 'object'}]"
+
+
+def _literal_key(key) -> bool:
+    """Whether `key` is written as a literal, or a tuple of literals."""
+    if isinstance(key, F.TupleExpr):
+        return all(map(_literal_key, key.elements))
+    return isinstance(key, (F.IntLiteral, F.StringLiteral))
 
 
 def _kind(value, name):
