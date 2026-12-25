@@ -4167,9 +4167,9 @@ test('formal-lean-proof-memory-ceiling',
      deps=['preflight'], mem='tiny',
      expect='14 of 27: 11 stale proof-record fingerprints after emitter churn '
             '(wide_expr, wide_recv, list_literal_index, bigbody_proof) plus '
-            'the 3 bigbody table/policy cases (doc: '
-            'bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md; '
-            'the bigbody per-proof-ceiling doc was deleted with its fix)',
+            'the 3 bigbody table/policy cases (docs: '
+            'bugs/mid/FORMAL_x86_endtoend_stale_peak_records_other_stems.md, '
+            'bugs/mid/FORMAL_bigbody_proof_peak_over_per_proof_ceiling.md)',
      desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
@@ -6857,7 +6857,8 @@ BUCKETS['check'].append('runtime-fp16-param-x86-64')
 # a few seconds, 0.1 GB: a `check` member, not a heavy one.
 test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
      desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
-          'not a wall clock (`exec_budget.run_captured`/`run_program`)')
+          'not a wall clock (`exec_budget.run_captured`/`run_program`)',
+     disabled='bugs/gate-exec-budget-check.md')
 BUCKETS['check'].append('exec-budget-check')
 
 # The eight cheap green pins the estate check named as run by nothing

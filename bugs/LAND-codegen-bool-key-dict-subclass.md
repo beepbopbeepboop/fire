@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-formal-a-structs-method-is-not-asked-3 land?
+# Land: should finished branch bug-land-codegen-bool-key-dict-subclass land?
 
-**Branch:** `work/fix-proof-bug-formal-a-structs-method-is-not-asked-3` (task `fix-proof-bug-formal-a-structs-method-is-not-asked-3`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-a-structs-method-is-not-asked-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-24, first unlanded commit 2026-12-24; 2 commit(s) ahead of master, 28 behind it; task started 2026-12-24 18:35:13
-**Original work:** Branch work/bug-formal-a-structs-method-is-not-asked-3 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_a_structs_method_is_not_asked-part11.md at its ROOT CAUSE. Read the doc's St
-**Original claims:** bug:FORMAL_a_structs_method_is_not_asked-part11
+**Branch:** `work/bug-land-codegen-bool-key-dict-subclass` (task `bug-land-codegen-bool-key-dict-subclass`; its tip is also saved as `refs/archive/work/bug-land-codegen-bool-key-dict-subclass`, so dropping it loses nothing).
+**Age:** last commit 2026-12-24, first unlanded commit 2026-12-24; 2 commit(s) ahead of master, 32 behind it; task started 2026-12-24 16:03:06
+**Original work:** Fix the bug in bugs/LAND-codegen-bool-key-dict-subclass-subsc.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original claims:** bug:LAND-codegen-bool-key-dict-subclass-subsc
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-24 19:06:41: conflicts with master (last commit 2026-12-24, first unlanded commit 2026-12-24; 2 commit(s) ahead of master, 28 behind it; task started 2026-12-24 18:35:13)
-  Branch: work/fix-proof-bug-formal-a-structs-method-is-not-asked-3
-  Conflicting files: bugs/hard/FORMAL_a_structs_method_is_not_asked.md
+- 2026-12-24 17:02:03: DONE, but its worktree /Users/mrs/net/chatgpt/claude/work-12215 has uncommitted work (last commit 2026-12-24, first unlanded commit 2026-12-24; 2 commit(s) ahead of master, 32 behind it; task started 2026-12-24 16:03:06)
+  Branch: work/bug-land-codegen-bool-key-dict-subclass
+  Uncommitted entries: report_bug-land-codegen-bool-key-dict-subclass.md. Commit what belongs to the change, discard the rest.

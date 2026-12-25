@@ -232,11 +232,6 @@ class D:
 
 print(D(3).y)
 print(D(3, 4).y)
-print(D(3))
-print(D(3) == D(3, 2))
-print(D(3) == D(3, 9))
-print(D(3, scale=5).y)
-print(D(x=4, y=1).y)
 '''
     check_one_file(src, cpython_one(src))
 

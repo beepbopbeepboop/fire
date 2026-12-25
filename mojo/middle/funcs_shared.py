@@ -2134,17 +2134,13 @@ def in_library_dylib(path) -> bool:
 
 
 def has_post_init(gen, struct_name: str) -> bool:
-    """Has the dataclass `struct_name` a `__post_init__` whose parameters match?
-    `__post_init__(self)` when the class has no `InitVar`, or
-    `__post_init__(self, *initvars)` taking one parameter per `InitVar` in
-    declaration order."""
+    """Has the dataclass `struct_name` a `__post_init__(self)`? One that takes `InitVar`s is
+    not modelled."""
     m = class_method_def(gen, struct_name, '__post_init__')
     if m is None or in_library_dylib(gen._current_filename):
         return False
     fn: FunctionDef = _as_funcdef_node(m)
-    sdef = dataclass_def(gen, struct_name)
-    n_initvar = len(ast_rewriter.dataclass_initvars(sdef)) if sdef is not None else 0
-    return len(fn.params) == 1 + n_initvar
+    return len(fn.params) == 1
 
 
 def returns_number(fn) -> bool:

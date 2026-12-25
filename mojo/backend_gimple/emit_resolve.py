@@ -1365,6 +1365,12 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._c_helpers_needed = gen._c_helpers_needed
                 temp_gen._emitted_c_helpers = gen._emitted_c_helpers
                 temp_gen._module_stmts = gen._module_stmts  # share: track all transitive stmts
+                if getattr(gen, '_class_attr_rebinds', None) is None:
+                    gen._class_attr_rebinds = {}
+                if getattr(gen, '_class_attr_rebinds_scanned_ids', None) is None:
+                    gen._class_attr_rebinds_scanned_ids = set()
+                temp_gen._class_attr_rebinds = gen._class_attr_rebinds
+                temp_gen._class_attr_rebinds_scanned_ids = gen._class_attr_rebinds_scanned_ids
                 temp_gen._all_transitive_stmts_ordered = gen._all_transitive_stmts_ordered
                 temp_gen._all_transitive_stmts_ids = gen._all_transitive_stmts_ids
                 # share: Phase 2 per-statement field-access-scan caches
