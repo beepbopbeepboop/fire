@@ -4942,13 +4942,7 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(expr, F.TstringLiteral):
-            # A `.mojo` t-string is the language's rendered TString text (a
-            # string), not a PEP 750 Template object; a `.py` t-string builds a
-            # Template. The source language decides which.
-            if not self.python_source:
-                self._emit_tstring_rendered(expr)
-            else:
-                self._emit_tstring(expr)
+            self._emit_tstring(expr)
             return
 
         # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]
@@ -8201,11 +8195,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
-        # A Mojo-source t-string is the language's rendered TString TEXT (a
-        # string), not a PEP 750 Template. The source decides; a Python-source
-        # t-string keeps TEMPLATE_KIND (from the model / template field reads).
-        if isinstance(expr, F.TstringLiteral) and not self.python_source:
-            return M.STR_KIND
         # A Template's `strings[i]` and `.expression` are `char *` words; asked
         # first, because the shapes are Template-rooted and no name table holds
         # them (`_template_field_kind`).
@@ -11117,76 +11106,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_ldr_xt_xn_xm(
             val, base, self._BLOB_OFFSET_REG))
 
-    def _emit_str_concat_stack(self) -> None:
-        """Concat two C strings at [SP+0] (left) and [SP+8] (right) -> X0.
-
-        Same malloc+strcpy+strcat sequence as `_emit_str_concat`, but the
-        operands are already on the stack.
-        """
-        _emit_sub_imm(self.asm, 31, 31, 16)
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 16))  # left (caller frame)
-        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))   # len(left)
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 24))  # right
-        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))
-        self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))
-        self.asm.emit(encode_add_xd_xn_imm(0, 0, 1))
-        self._emit_extern_call("malloc")
-        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))   # save buffer
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))  # left
-        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))
-        self._emit_extern_call("strcpy")
-        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 24))  # right
-        self._emit_extern_call("strcat")
-        _emit_add_imm(self.asm, 31, 31, 16)
-
-    def _emit_tstring_stringify(self, node) -> None:
-        """Render one t-string interpolation value as a C string in X0."""
-        kind = self._expr_str_kind(node)
-        if kind == M.STR_KIND:
-            self._emit_expr(node)
-            return
-        if kind == M.FLOAT_KIND:
-            self._emit_expr(node)
-            self.asm.emit(encode_fmov_gpr_to_v(0, 0))  # D0 = double bits in X0
-            self._emit_extern_call("mojo_tstring_render_part_double")
-            return
-        # Int / bool / other scalar word.
-        self._emit_expr(node)
-        if isinstance(node, F.BoolLiteral):
-            self._emit_extern_call("mojo_tstring_render_part_bool")
-        else:
-            self._emit_extern_call("mojo_tstring_render_part_int")
-
-    def _emit_tstring_rendered(self, expr) -> None:
-        """A Mojo-source t-string rendered as its TString text (a string).
-
-        Mojo's `t"..."` renders to the interpolated string text (not a PEP 750
-        Template object — that is the Python-source case). Concatenate the
-        literal parts with the rendered form of each interpolation value.
-        """
-        strings, interpolations = M.tstring_template_parts(expr)
-        expr_nodes = M.tstring_expr_nodes(expr)
-        # Accumulator string in X0.
-        self.asm.emit_adrp_add(0, self._intern_string(strings[0] if strings else ""))
-        for i, (_expr_text, _spec, _conv) in enumerate(interpolations):
-            # acc = concat(acc, rendered(value))
-            _emit_sub_imm(self.asm, 31, 31, 16)
-            self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))  # save acc
-            self._emit_tstring_stringify(expr_nodes[i])      # X0 = rendered value
-            self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))  # save rendered
-            self._emit_str_concat_stack()                    # X0 = concat([sp+0],[sp+8])
-            _emit_add_imm(self.asm, 31, 31, 16)
-            # acc = concat(acc, next literal)
-            next_lit = strings[i + 1] if i + 1 < len(strings) else ""
-            _emit_sub_imm(self.asm, 31, 31, 16)
-            self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
-            self.asm.emit_adrp_add(0, self._intern_string(next_lit))
-            self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
-            self._emit_str_concat_stack()
-            _emit_add_imm(self.asm, 31, 31, 16)
-
     def _emit_tstring(self, expr) -> None:
         """A t-string literal → a real Template, built by the runtime.
 
@@ -11331,8 +11250,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
         if isinstance(expr, F.TstringLiteral):
-            # A Mojo-source t-string renders as a string, not a Template.
-            return bool(self.python_source)
+            return True
         if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
             return True
         return self._template_base_by_construction(expr)

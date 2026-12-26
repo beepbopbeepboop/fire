@@ -4025,12 +4025,6 @@ MojoTStrTemplate *mojo_template_concat(MojoTStrTemplate *a, MojoTStrTemplate *b)
 char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in);
 char *mojo_interpolation_repr(MojoTStrInterpolation *in);
 char *mojo_template_repr(MojoTStrTemplate *t);
-/* Render a t-string as its interpolated text (Mojo TString rendering):
- * literal parts concatenated with the string form of each value. */
-char *mojo_tstring_render_part_int(int64_t v);
-char *mojo_tstring_render_part_bool(int64_t v);
-char *mojo_tstring_render_part_double(double v);
-char *mojo_tstring_render_part_str(const char *v);
 
 /* Simplified Template construction from template text and evaluated parts.
  * `{digits}` markers in `template_text` are consumed IN TEXT ORDER: the Nth

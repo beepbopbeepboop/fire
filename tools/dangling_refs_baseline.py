@@ -32,6 +32,8 @@ honestly bound.
 """
 BASELINE = {
     'OPUS.md': 2,
+    'bugs/LAND-gpu-offload-validation-modular.md': 1,
+    'bugs/mid/CODEGEN_list_subclass_has_no_container_backing_store.md': 1,
     'build_stdlib_dylib.py': 1,
     'compile_stdlib.py': 2,
     'consolidate_string_pool.py': 1,
@@ -86,7 +88,7 @@ BASELINE = {
     'mojo/middle/stmts_shared.py': 1,
     'mojo/middle/types.py': 1,
     'monomorphize.py': 2,
-    'myinterpreter.py': 4,
+    'myinterpreter.py': 3,
     'ownership_destruct.py': 1,
     'recover/save.md': 110,
     'reflect.py': 1,
@@ -232,6 +234,7 @@ BASELINE = {
 # .py` is out of the walk entirely, and `test_suite.py` is in both tables for the
 # reason the header above gives for its prefixed entry.
 BARE_BASELINE = {
+    'bugs/mid/CODEGEN_list_subclass_has_no_container_backing_store.md': 1,
     'formal/arm64_codegen.py': 1,
     'formal/dataclass_transform.py': 1,
     'formal/model/builtins.py': 4,
