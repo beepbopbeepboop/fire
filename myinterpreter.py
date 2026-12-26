@@ -10689,8 +10689,8 @@ class Interpreter:
         an identifier always creates/overwrites a LOCAL binding (Python's
         own default nested-function-scoping rule, already the existing
         behavior here) -- but real Mojo's `{mut}`-capture-spec idiom
-        (`def inc() {mut}: counter += 1`, see bugs/CODEGEN_comptime_
-        bracket_parametrized_function_calls_silently_wrong.md) needs an
+        (`def inc() {mut}: counter += 1`, the comptime bracket-parametrized
+        function calls bug) needs an
         augmented assignment to a captured free variable (one this
         closure's own scope never independently defines) to mutate the
         ENCLOSING scope's binding, not silently shadow it with a

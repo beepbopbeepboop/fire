@@ -63,7 +63,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_structs_method_is_not_asked-part18.md` | `bug-formal-a-structs-method-is-not-asked-7` | a library's dict .pop and .setdefault (part 18) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part13.md` | **unclaimed** | a dict handed to a library function declaring neither parameter (part 13) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part17.md` | **unclaimed** | a library merges two dicts with | (part 17) |
 
@@ -99,7 +98,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_structs_method_is_not_asked-part21.md` | **unclaimed** | names unpacked from a list keep their struct's methods (part 21) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part8.md` | **unclaimed** | `a == b` of parameters that are lists in one call and numbers in another (part 8) |
 
 ### `formal/text_values` — 3 documents, 0 claimed
