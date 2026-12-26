@@ -344,6 +344,14 @@ class TstringLiteral:
     parts: list  # List of (kind, text, spec, conv) tuples
     line: int = 0
     col: int = 0
+    #: The parsed expression and the evaluated format-spec expression per
+    #: interpolation, filled by the formal lowerer
+    #: (`formal.model.strings.lower_tstring_specs`) so type analysis, module
+    #: constant substitution and `text_values` see them as part of the tree.
+    #: Empty until then, and the same length as the interpolation list once
+    #: filled; the spec entry is None for a spec with no nested field.
+    expr_nodes: list = field(default_factory=list)
+    spec_exprs: list = field(default_factory=list)
     
     @property
     def value(self) -> str:

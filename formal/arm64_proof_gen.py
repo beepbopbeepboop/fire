@@ -1110,7 +1110,8 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
         if node_ is None:
             return None
         try:
-            if M.tstring_build_refusal(node_) is not None:
+            if M.tstring_build_refusal(node_) is not None \
+                    or M.tstring_has_spec_fields(node_):
                 return None
             _strs, interps = M.tstring_template_parts(node_)
             nodes = [M.tstring_expr_node(e, node_)
@@ -4512,6 +4513,15 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
             # reaching here means a caller bypassed the pipeline; the
             # refusal is the same one the emitters raise.
             raise NotImplementedError(refusal)
+        if M.tstring_has_spec_fields(node):
+            # The code generators evaluate a spec's nested fields to the
+            # substituted text before building the Interpolation; the proof
+            # model's `Template` term spells `format_spec` as a literal
+            # string, so modelling it here would state the raw `>{w}` spec.
+            raise NotImplementedError(
+                "model: a t-string format spec with a nested replacement "
+                "field is evaluated at run time by the code generators and "
+                "has no literal-string Template term in this proof model")
         strings, interps = M.tstring_template_parts(node)
         interp_parts = []
         for expr_text, spec, conv in interps:

@@ -10723,13 +10723,20 @@ ctor_field_value=self._ctor_field_value_for(name),
         refusal the pipeline asks (`refuse_interpolated_literals`), so a
         caller that reaches an emitter without the pipeline — a
         synthetic node, a unit test — is refused in the same words
-        rather than building the nested-spec Template it would
-        misdescribe.
+        rather than built with an invalid conversion byte. A format spec
+        with its own fields (`t"{x:>{w}}"`) is evaluated by emitting the
+        expression `tstring_spec_nodes` carries (the pipeline's
+        `lower_tstring_specs` built it from the same f-string segment
+        reader) BEFORE `mojo_interpolation_new` is called, so the
+        constructor stores the substituted spec text CPython's Template
+        holds rather than the raw `>{w}` spelling.
         """
         refusal = M.tstring_build_refusal(expr)
         if refusal is not None:
             raise CodegenError(refusal)
         strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        spec_nodes = M.tstring_spec_nodes(expr)
         count = len(interpolations)
         strs_off = self._reserve_blob(8 * (len(strings) + count),
                                       "the arrays of a t-string literal")
@@ -10746,10 +10753,27 @@ ctor_field_value=self._ctor_field_value_for(name),
         # pointer where `mojo_template_new` will read it. The base is
         # recomputed after the call, because the call clobbers X9.
         for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit_adrp_add(1, self._intern_string(expr_text))
-            self._emit_mov_imm("X2", ord(conv) if conv else 0)
-            self.asm.emit_adrp_add(3, self._intern_string(spec))
+            self._emit_expr(expr_nodes[i])
+            spec_node = spec_nodes[i]
+            if spec_node is None:
+                self.asm.emit_adrp_add(1, self._intern_string(expr_text))
+                self._emit_mov_imm("X2", ord(conv) if conv else 0)
+                self.asm.emit_adrp_add(3, self._intern_string(spec))
+            else:
+                # The spec is a runtime expression of its own (`">" + str(w)`)
+                # and evaluating it clobbers X0, which holds the field VALUE
+                # the constructor takes in X0. Park the value in a 32-byte
+                # scratch slot (16-byte ABI alignment kept, like
+                # `_emit_str_concat`) across the spec's emission, then hand the
+                # constructor value/expression/conversion/spec in X0..X3.
+                _emit_sub_imm(self.asm, 31, 31, 32)
+                self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
+                self._emit_expr(spec_node)
+                self.asm.emit(encode_mov_zr_xn(3, 0))
+                self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))
+                _emit_add_imm(self.asm, 31, 31, 32)
+                self.asm.emit_adrp_add(1, self._intern_string(expr_text))
+                self._emit_mov_imm("X2", ord(conv) if conv else 0)
             self._emit_extern_call("mojo_interpolation_new")
             self._emit_list_base(interps_off)
             self.asm.emit(encode_str_xt_xn_imm(0, 9, 8 * i))
