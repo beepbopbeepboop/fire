@@ -20807,6 +20807,39 @@ main()
 """)
 
 
+def test_list_subclass_in_list_typed_slot_reads_back_as_list():
+    """A list-subclass instance stored in a `list`-typed dict slot keeps its
+    struct pointer in the word the dict hands back. The codegen cast that
+    word to `MojoList *` and the list accessors read the struct's type tag as
+    the list header (SIGSEGV in `mojo_list_get_boxed`); the cast now unwraps
+    the instance to its hidden `_data` list (`mojo_listsub_word`). The program
+    below (len and subscript of the read-back instance) is CPython-checked: it
+    prints `2 int str`. A plain list in the same slot is the control, so the
+    unwrap is shown to leave a real list word alone. `isinstance` on the read
+    value is deliberately not asserted: it answers False both before and after
+    this fix (a separate identity gap in list-typed slots)."""
+    test_gimple_matches_cpython("gimple_list_subclass_list_typed_slot_read", """\
+class Kinded(list):
+    pass
+
+class G:
+    def __init__(self):
+        self.rows: dict[str, list] = {}
+
+def main():
+    g = G()
+    g.rows['x'] = Kinded(['int', 'str'])
+    g.rows['y'] = [7, 8, 9]
+    k = g.rows.get('x')
+    print(len(k), k[0], k[1])
+    p = g.rows.get('y')
+    print(len(p), p[0], p[2])
+    print(p)
+
+main()
+""", 'x.py')
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the

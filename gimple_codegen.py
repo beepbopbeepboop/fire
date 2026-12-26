@@ -4715,6 +4715,7 @@ class GimpleGen:
         'mojo_float_of_word':        ('double',    ['int64_t']),
         'mojo_int_of_double':        ('int64_t',   ['double']),
         'mojo_box_word':             ('int64_t',   ['int64_t']),
+        'mojo_listsub_word':         ('int64_t',   ['int64_t']),
         'mojo_truthy_word':          ('int',       ['int64_t']),
         'mojo_list_set_kinds':       ('void',      ['MojoList *', 'const char *']),
         'mojo_list_set_kinds_uniform': ('void',     ['MojoList *', 'char']),
