@@ -1473,6 +1473,10 @@ int     mojo_float_cmp_select(int64_t a, int64_t b, int ires, int dres);
  * kept the box answered `is None` false for a None slot and handed every
  * consumer the box's address instead of the value. */
 int64_t     mojo_box_word(int64_t v);
+/* A word holding a list-subclass instance, read as the list it carries: the
+ * instance's `_data` list, or the word unchanged for anything else. See
+ * fire_runtime.c's mojo_listsub_word. */
+int64_t     mojo_listsub_word(int64_t w);
 /* `x == None` / `x != None` on a possibly-boxed value (a tagged-word None is
  * the one shared kind-'n' box, which `mojo_box_word` unwraps to the NULL word
  * and an int 0 shares that word, so the kind is read from the box itself).

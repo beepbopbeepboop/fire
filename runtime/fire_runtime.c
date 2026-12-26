@@ -12444,6 +12444,18 @@ static int _listsub_is_subclass_word(int64_t w)
     return 0;
 }
 
+/* A word stored in a `list`-typed slot that holds a list-subclass instance
+ * (`g.rows['x'] = Kinded([...])` with `rows: dict[str, list]`): the slot
+ * keeps the instance's struct pointer, which the `MojoList *` accessors
+ * would read as a list header (SIGSEGV in `mojo_list_get_boxed`). Answers
+ * the instance's hidden `_data` list; any other word, including a real
+ * list pointer, comes back unchanged. Emitted wherever a word is coerced to
+ * `MojoList *` (`_safe_coerce_emit`). */
+int64_t mojo_listsub_word(int64_t w)
+{
+    return (int64_t)(intptr_t)_listsub_unwrap((MojoList *)(intptr_t)w);
+}
+
 /* `collections.defaultdict` backing (a20n467): no TU in the dylib
  * defines defaultdict (the Mojo stdlib collections port has no such
  * class and the CPython Lib one is not compiled in), so the codegen
