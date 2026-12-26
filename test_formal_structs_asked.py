@@ -59,6 +59,18 @@ PROGRAMS = {
         "p.py": R + "\ndef pair():\n    return R(1), R(9)\n"
                     "x, y = pair()\nprint(1 if x else 0, 1 if y else 0)\n",
     }, "p.py"),
+    # part21: names unpacked from a list — a display, a call answering one,
+    # or a nested group over one — keep the word's truth: the split walk
+    # reads a tuple's positions, and a list is an Items join with none.
+    "unpack_from_a_list": ({
+        "p.py": R + "\ndef pair():\n    return [R(1), R(9)]\n"
+                    "x, y = [R(1), R(9)]\n"
+                    "a, b = pair()\n"
+                    "(c, d), e = ([R(1), R(9)], R(2))\n"
+                    "print(1 if x else 0, 1 if y else 0, "
+                    "1 if a else 0, 1 if b else 0, "
+                    "1 if c else 0, 1 if d else 0, 1 if e else 0)\n",
+    }, "p.py"),
     # part3: nested tuple unpacking.
     "unpack_nested_tuple": ({
         "p.py": R + "\ndef three():\n    return (R(1), R(9)), R(2)\n"
