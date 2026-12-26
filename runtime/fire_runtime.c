@@ -12456,6 +12456,19 @@ int64_t mojo_listsub_word(int64_t w)
     return (int64_t)(intptr_t)_listsub_unwrap((MojoList *)(intptr_t)w);
 }
 
+/* The dict twin of `mojo_listsub_word`: a word stored in a `dict`-typed slot
+ * that holds a dict-subclass instance (`g.rows['x'] = Kd()` with `rows:
+ * dict[str, dict]`). The dict read hands back the instance's struct pointer,
+ * and `mojo_dict_len` would read its type tag as the dict header (len came
+ * back as an address). Answers the instance's backing dict via
+ * `_dictsub_unwrap`, which also covers the built-in subclass tags; any other
+ * word, including a real dict pointer, comes back unchanged. Emitted wherever
+ * a word is coerced to `MojoDict *` (`_subclass_word_for_container`). */
+int64_t mojo_dictsub_word(int64_t w)
+{
+    return (int64_t)(intptr_t)_dictsub_unwrap((MojoDict *)(intptr_t)w);
+}
+
 /* `collections.defaultdict` backing (a20n467): no TU in the dylib
  * defines defaultdict (the Mojo stdlib collections port has no such
  * class and the CPython Lib one is not compiled in), so the codegen
