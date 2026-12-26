@@ -2,7 +2,7 @@
 
 **Branch:** `work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4` (task `fix-proof-bug-formal-a-word-does-not-say-what-it-i-4`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 9 behind it; task started 2026-12-25 19:42:55
-**Original work:** Branch work/bug-formal-a-word-does-not-say-what-it-i-4 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_a_word_does_not_say_what_it_is-part14.md at its ROOT CAUSE. Read the doc's S
+**Original work:** Branch work/bug-formal-a-word-does-not-say-what-it-i-4 (a finished worker branch; original task: Fix the part-14 bug (a raise message with a formatted untyped library parameter prints an address; fixed in cb585ff74) at its ROOT CAUSE. Read the doc's S
 **Original claims:** bug:FORMAL_a_word_does_not_say_what_it_is-part14
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
