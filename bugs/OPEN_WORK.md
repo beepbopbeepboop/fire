@@ -59,12 +59,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part7.md` | **unclaimed** | `from m import *` brings no declarations in (part 7) |
 
-### `formal/key_text` — 5 documents, 1 claimed
+### `formal/key_text` — 4 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_a_structs_method_is_not_asked-part13.md` | **unclaimed** | a dict handed to a library function declaring neither parameter (part 13) |
-| `bugs/FORMAL_a_structs_method_is_not_asked-part14.md` | **unclaimed** | an object's dict field looked up by a method with an undeclared key (part 14) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part17.md` | **unclaimed** | a library merges two dicts with | (part 17) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part18.md` | **unclaimed** | a library's dict .pop and .setdefault (part 18) |
 
