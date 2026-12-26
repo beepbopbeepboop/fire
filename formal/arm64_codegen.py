@@ -3432,6 +3432,12 @@ dylib_exports: list = None, globals_base: int = None,
             # refused by the shared gate. `model.aug_assign_operands_are_blobs`
             # is the one question and both backends ask it; the measurements
             # that make it necessary are in that function's docstring.
+            if op == "+" and self._expr_str_kind(stmt.target) == M.TEMPLATE_KIND \
+                    and self._expr_str_kind(stmt.value) == M.TEMPLATE_KIND:
+                self._emit_binop(F.BinaryOp(op=op, left=stmt.target,
+                                            right=stmt.value))
+                self._store_var(name, 0)
+                return
             if M.aug_assign_operands_are_blobs(
                     self._expr_str_kind(stmt.target),
                     self._expr_str_kind(stmt.value)):
@@ -11738,6 +11744,23 @@ ctor_field_value=self._ctor_field_value_for(name),
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two Templates is LOWERED onto `mojo_template_concat` —
+        # CPython's Template + Template concatenation. The gate above
+        # answers None for exactly this shape (see
+        # `model.string_binary_refusal`); every other Template operator
+        # and every Template + non-Template shape is still refused.
+        if (op == "+" and self._expr_str_kind(e.left) == M.TEMPLATE_KIND
+                and self._expr_str_kind(e.right) == M.TEMPLATE_KIND):
+            _emit_sub_imm(self.asm, 31, 31, 16)
+            self._emit_expr(e.left)
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
+            self._emit_expr(e.right)
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+            self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))
+            self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 8))
+            self._emit_extern_call(M.TSTRING_CONCAT_HELPER)
+            _emit_add_imm(self.asm, 31, 31, 16)
+            return
         # `+` on two strings is LOWERED onto the runtime string buffer —
         # the gate above answers None for exactly this shape
         # (`model.string_concat_refusal`), and asking it here, after the

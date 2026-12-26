@@ -4284,6 +4284,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # both backends ask it; the measurements that make it necessary — `a +=
         # [3]` was 0 on arm64 and a SIGSEGV here, `a *= 3` a SIGSEGV on both —
         # are in that function's docstring.
+        if op == "+" and self._expr_str_kind(stmt.target) == M.TEMPLATE_KIND \
+                and self._expr_str_kind(stmt.value) == M.TEMPLATE_KIND:
+            self._emit_binop(F.BinaryOp(op=op, left=stmt.target,
+                                        right=stmt.value))
+            self._store_var(name, Reg.RAX)
+            return
         if M.aug_assign_operands_are_blobs(
                 self._expr_str_kind(stmt.target),
                 self._expr_str_kind(stmt.value)):
@@ -11928,6 +11934,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two Templates is LOWERED onto `mojo_template_concat`.
+        if (op == "+" and self._expr_str_kind(e.left) == M.TEMPLATE_KIND
+                and self._expr_str_kind(e.right) == M.TEMPLATE_KIND):
+            self._emit_expr(e.left)
+            self._push_slot(Reg.RAX)          # save left
+            self._emit_expr(e.right)
+            self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))  # right -> RSI
+            self._pop_slot(Reg.RDI)           # left -> RDI
+            self._emit_extern_call(M.TSTRING_CONCAT_HELPER)
+            return
         # `+` on two strings is LOWERED onto the runtime string buffer —
         # the gate above answers None for exactly this shape
         # (`model.string_concat_refusal`), and asking it here, after the

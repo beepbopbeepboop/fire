@@ -4215,6 +4215,11 @@ TSTRING_CONVERSION_HELPER = "mojo_interpolation_conversion_str"
 # the link-line scan (`formal/build.py::_runtime_word_calls`) and both emitters'
 # `TemplatePrintOperand` arms cannot disagree about the symbol.
 TSTRING_REPR_HELPER = "mojo_template_repr"
+# The runtime entry point `a + b` on two Templates calls: it concatenates
+# the two Templates' strings and interpolations. Named once here so the
+# link-line scan (`formal/build.py::_runtime_word_calls`) and both
+# emitters cannot disagree about the symbol.
+TSTRING_CONCAT_HELPER = "mojo_template_concat"
 
 
 def tstring_runtime_helpers(node) -> tuple:
