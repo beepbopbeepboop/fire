@@ -4157,6 +4157,17 @@ BUILTIN_VALUE_METHODS = {
     # reads — the same shape of guard as `add`'s, and for the same reason it
     # lives in the emitter and not in a kind table.
     "update": "dict_update",
+    # `dict.pop(k, default)`: remove k from the dict and return its value, or
+    # return default when k is missing. The scan is the same linear pair-blob
+    # scan as the subscript (and uses string-key text comparison when the keys
+    # are strings). A hit removes the pair by shifting the tail down one slot
+    # and decrementing the count. No insertion, so no room is consumed.
+    "pop": "dict_pop",
+    # `dict.setdefault(k, default)`: return the existing value for k, or insert
+    # k:default and return default. The miss arm is an INSERT — it needs the
+    # same room/capacity as a subscript store — and the key comparison is the
+    # same text-or-word decision as the other dict operations.
+    "setdefault": "dict_setdefault",
     # `list.clear()`: the count word is the blob's header, so emptying a list is
     # ONE store of zero at offset 0 of it. `std/collections/binary_heap.mojo`'s
     # `clear`, and it is the whole of that method:

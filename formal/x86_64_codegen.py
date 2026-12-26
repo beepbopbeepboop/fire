@@ -7458,6 +7458,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # says which one a word is — the same shape of guard as `set_add`'s,
             # and the arm itself (`_emit_dict_update`) asks it.
             self._emit_dict_update(e)
+        elif how == "dict_pop":
+            self._emit_dict_pop(e)
+        elif how == "dict_setdefault":
+            self._emit_dict_setdefault(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -11064,6 +11068,212 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 M.dict_store_overflow_message(base_name or "<expr>", cap))
             self._emit_call_exit(1)
         self.asm.label(end_label)
+
+    def _emit_dict_pop(self, e: F.CallExpr) -> None:
+        """`d.pop(k, default)` — remove k and return its value, or return default."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_pop_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_pop_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "pop"))
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dpop{wid}_loop"
+        hit_label = f"{fn}_dpop{wid}_hit"
+        miss_label = f"{fn}_dpop{wid}_miss"
+        shift_label = f"{fn}_dpop{wid}_shift"
+        shift_done = f"{fn}_dpop{wid}_sdone"
+        done_label = f"{fn}_dpop{wid}_done"
+
+        # slots: [RSP+0]=base, [RSP+16]=key, [RSP+32]=default
+        self._emit_expr(default_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(key_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)
+        self._push_slot(Reg.RAX)
+        # RSI = base, R10 = count, R11 = i
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        # candidate key at base + 8 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))  # needle
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(hit_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.pop(...)`",
+                "REMOVES a pair"))
+            self._emit_call_exit(1)
+        # return value = value slot at base + 16 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+        # stash return value in default slot
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))
+        # shift: j = i+1; while j < count: copy pair j -> j-1
+        self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.R11))
+        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))   # j = i+1
+        self.asm.label(shift_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.RCX, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, shift_done)
+        # src key/value at base+8+16*j / base+16+16*j
+        self._emit_elem_addr(Reg.RSI, Reg.RCX, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 8))
+        # dst index = j-1
+        self.asm.emit(encode_mov_r64_r64(Reg.RDX, Reg.RCX))
+        self.asm.emit(encode_sub_r64_imm8(Reg.RDX, 1))
+        self._emit_elem_addr(Reg.RSI, Reg.RDX, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RDI))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
+        self._emit_jmp(shift_label)
+        self.asm.label(shift_done)
+        # decrement count
+        self.asm.emit(encode_sub_r64_imm8(Reg.R10, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+        # return stashed value
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))
+        self._emit_jmp(done_label)
+
+        self.asm.label(miss_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))  # default
+        self.asm.label(done_label)
+        for _ in range(3):
+            self._pop_slot(Reg.R11)
+
+    def _emit_dict_setdefault(self, e: F.CallExpr) -> None:
+        """`d.setdefault(k, default)` — return existing value or insert default."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_setdefault_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_setdefault_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "setdefault"))
+        name = recv.name
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dsd{wid}_loop"
+        hit_label = f"{fn}_dsd{wid}_hit"
+        miss_label = f"{fn}_dsd{wid}_miss"
+        oob_label = f"{fn}_dsd{wid}_oob"
+        done_label = f"{fn}_dsd{wid}_done"
+
+        # slots: [RSP+0]=base, [RSP+16]=key, [RSP+32]=default
+        self._emit_expr(default_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(key_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)
+        self._push_slot(Reg.RAX)
+        # RSI = base, R10 = count, R11 = i
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(hit_label)
+        # return existing value
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+        self._emit_jmp(done_label)
+
+        self.asm.label(miss_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.setdefault(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_call_exit(1)
+        if cap == 0:
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_setdefault_no_room_message(name))
+            self._emit_call_exit(1)
+        else:
+            self.asm.emit(encode_cmp_r64_imm32(Reg.R10, cap))
+            self._emit_setcc_bool(Reg.R8, "setae")
+            self._emit_jcc_bool(Reg.R8, COND_NE, oob_label)
+            # insert at end: base + 8 + 16*count
+            self._emit_elem_addr(Reg.RSI, Reg.R10, Reg.R9, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))  # key
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 32))  # default
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.R11))
+            self.asm.emit(encode_add_r64_imm32(Reg.R10, 1))
+            self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))  # return default
+            self._emit_jmp(done_label)
+            self.asm.label(oob_label)
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(
+                M.dict_store_overflow_message(name, cap))
+            self._emit_call_exit(1)
+
+        self.asm.label(done_label)
+        for _ in range(3):
+            self._pop_slot(Reg.R11)
 
     def _emit_dict_update(self, e: F.CallExpr) -> None:
         """`d.update(o)` — merge o's pairs into d, one pair at a time.
