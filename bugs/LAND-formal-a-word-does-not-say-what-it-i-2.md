@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-26 02:48:17: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 91 behind it; task started 2026-12-26 01:53:53)
   Branch: work/bug-formal-a-word-does-not-say-what-it-i-2
-  Conflicting files: bugs/LAND-formal-a-structs-method-is-not-5.md, bugs/OPEN_WORK.md
+  Conflicting files: the LAND-formal-a-structs-method-is-not-5 land doc (since deleted), bugs/OPEN_WORK.md
