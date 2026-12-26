@@ -20813,11 +20813,12 @@ def test_list_subclass_in_list_typed_slot_reads_back_as_list():
     word to `MojoList *` and the list accessors read the struct's type tag as
     the list header (SIGSEGV in `mojo_list_get_boxed`); the cast now unwraps
     the instance to its hidden `_data` list (`mojo_listsub_word`). The program
-    below (len and subscript of the read-back instance) is CPython-checked: it
-    prints `2 int str`. A plain list in the same slot is the control, so the
-    unwrap is shown to leave a real list word alone. `isinstance` on the read
-    value is deliberately not asserted: it answers False both before and after
-    this fix (a separate identity gap in list-typed slots)."""
+    below is CPython-checked: it prints the read-back instance's elements
+    (`2 int str`) and its `isinstance` answers, including the identity of the
+    unwrapped backing list through the runtime owner registry
+    (`isinstance(k, Kinded)` is True, while the plain-list control p is not a
+    Kinded). A plain list in the same slot is the control, so the unwrap is
+    shown to leave a real list word alone."""
     test_gimple_matches_cpython("gimple_list_subclass_list_typed_slot_read", """\
 class Kinded(list):
     pass
@@ -20835,6 +20836,9 @@ def main():
     p = g.rows.get('y')
     print(len(p), p[0], p[2])
     print(p)
+    print(isinstance(k, Kinded))
+    print(isinstance(p, Kinded))
+    print(isinstance(k, list), isinstance(p, list))
 
 main()
 """, 'x.py')
@@ -22946,6 +22950,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_list_subclass_opaque_word_ops()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_in_list_typed_slot_reads_back_as_list()
     except Exception as e:
         print(f"ERR: {e}")
     try:

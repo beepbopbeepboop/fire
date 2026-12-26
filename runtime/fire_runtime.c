@@ -6809,12 +6809,17 @@ void mojo_unpack_list_elems(void *src, int64_t *dst, int64_t n, int64_t elem_siz
     }
 }
 
+/* Defined with the list-subclass registry below; a freed backing list must
+ * drop its owner entry so a recycled address cannot answer isinstance. */
+static void _listsub_owner_forget(void *l);
+
 void mojo_list_free(MojoList *l)
 {
     /* Ownership cleanup frees every list local at scope exit; a lazy
      * range record leaks instead (the box lifetime rule), because other
      * aliases may still hold it and it is one small allocation. */
     if (_range_is_lazy_ptr(l)) return;
+    _listsub_owner_forget(l);
     mojo_list_destroy(l);
     free(l);
 }
@@ -12397,10 +12402,61 @@ static int _dictsub_is_subclass_word(int64_t w)
  * The home TU registers a typed getter by tag at load (module_gen's
  * `mojo_register_listsub_data` constructor), and the word-dispatch entry
  * points below unwrap through it before answering len/subscript/iteration/
- * membership. No registration -> the word is used as-is, exactly as before. */
+ * membership. No registration -> the word is used as-is, exactly as before.
+ *
+ * The owner-tag table is the reverse direction for a `list`-typed slot, where
+ * `mojo_listsub_word` has already replaced the instance with its `_data` list
+ * (so the struct pointer is gone). `_init_<Struct>` registers each instance's
+ * `_data` pointer against its type tag; `mojo_listsub_isinst` and
+ * `_isinstance_word` consult it so `isinstance(x, Subclass)` still answers
+ * True for the unwrapped backing list. A plain list has no entry. */
 typedef MojoList *(*_ListsubDataFn)(void *);
 static struct { int64_t tag; _ListsubDataFn fn; } *_listsub_tab;
 static int64_t _n_listsub, _cap_listsub;
+
+typedef struct { uint64_t data; int64_t tag; } _ListsubOwnerRec;
+static _ListsubOwnerRec *_listsub_owner_tab;
+static int64_t _n_listsub_owner, _cap_listsub_owner;
+
+static void _listsub_owner_forget(void *l)
+{
+    uint64_t key = (uint64_t)(uintptr_t)l;
+    if (!key) return;
+    for (int64_t i = 0; i < _n_listsub_owner; i++)
+        if (_listsub_owner_tab[i].data == key) {
+            /* Swap-remove: order is irrelevant to the lookups. */
+            _listsub_owner_tab[i] = _listsub_owner_tab[--_n_listsub_owner];
+            return;
+        }
+}
+
+void mojo_register_listsub_owner(int64_t data, int64_t tag)
+{
+    if (data <= 0 || tag <= 0) return;
+    uint64_t key = (uint64_t)data;
+    for (int64_t i = 0; i < _n_listsub_owner; i++)
+        if (_listsub_owner_tab[i].data == key) {
+            _listsub_owner_tab[i].tag = tag;
+            return;
+        }
+    if (_n_listsub_owner == _cap_listsub_owner) {
+        _cap_listsub_owner = _cap_listsub_owner ? _cap_listsub_owner * 2 : 16;
+        _listsub_owner_tab = realloc(_listsub_owner_tab,
+            (size_t)_cap_listsub_owner * sizeof *_listsub_owner_tab);
+    }
+    _listsub_owner_tab[_n_listsub_owner].data = key;
+    _listsub_owner_tab[_n_listsub_owner].tag = tag;
+    _n_listsub_owner++;
+}
+
+static int64_t _listsub_owner_tag(int64_t w)
+{
+    if (w <= 0) return 0;
+    uint64_t key = (uint64_t)w;
+    for (int64_t i = 0; i < _n_listsub_owner; i++)
+        if (_listsub_owner_tab[i].data == key) return _listsub_owner_tab[i].tag;
+    return 0;
+}
 
 void mojo_register_listsub_data(int64_t tag, void *getter)
 {
@@ -31835,6 +31891,18 @@ int mojo_struct_isinst(int64_t obj, int64_t want)
     if (!_class_find(tag)) return 0;
     return _class_derives(tag, want, 0);
 }
+/* `isinstance(list_slot_read, StaticStructCls)` where the value was a
+ * list-subclass instance unwrapped to its hidden `_data` list by
+ * `mojo_listsub_word`: the owner registry answers the owning class's tag, and
+ * the derivation walk answers subclass queries over the registered class
+ * table. A plain list has no owner entry, so it answers 0. */
+int mojo_listsub_isinst(int64_t w, int64_t want)
+{
+    int64_t tag = _listsub_owner_tag(w);
+    if (!tag) return 0;
+    if (tag == want) return 1;
+    return _class_derives(tag, want, 0);
+}
 /* `isinstance(obj, Cls)` where `Cls` is a class made at run time: `obj` is an instance whose
  * class is `Cls` or derives from it. */
 int mojo_isinstance_rtclass(int64_t obj, int64_t cls)
@@ -31914,8 +31982,11 @@ static int _isinstance_word(int64_t obj, int64_t cls)
             return _class_derives(_builtin_exc_class_tag(ename),
                                   mojo_classobj_tag(cls), 0);
         }
-        return mojo_struct_isinst(obj, mojo_classobj_tag(cls))
-            || mojo_isinstance_rtclass(obj, cls);
+        if (mojo_struct_isinst(obj, mojo_classobj_tag(cls))
+            || mojo_isinstance_rtclass(obj, cls))
+            return 1;
+        int64_t otag = _listsub_owner_tag(obj);
+        return otag != 0 && _class_derives(otag, mojo_classobj_tag(cls), 0);
     }
     /* What is known to be a value is CPython's TypeError. The word 0 and a
      * number stay False: they are also what a class this compiler has no word
@@ -31926,7 +31997,12 @@ static int _isinstance_word(int64_t obj, int64_t cls)
         || (cls > 65536 && !(cls & 7) && _mojo_is_struct_word(cls)))
         mojo_raise_type_error((char *)"isinstance() arg 2 must be a type, "
                                       "a tuple of types, or a union");
-    return cls != 0 && mojo_struct_isinst(obj, cls);
+    if (cls != 0 && mojo_struct_isinst(obj, cls)) return 1;
+    if (cls != 0) {
+        int64_t otag = _listsub_owner_tag(obj);
+        if (otag != 0 && _class_derives(otag, cls, 0)) return 1;
+    }
+    return 0;
 }
 /* `isinstance(obj, cls)` where `cls` is a value: a class handle, the tag of a
  * static class, the word of a builtin type, or a tuple of any of these. `obj`
