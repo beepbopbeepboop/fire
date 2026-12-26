@@ -24504,7 +24504,7 @@ def _runtime_word_calls(ordered: list) -> list:
     saw_print = []
     saw_tstring = []
     saw_template_text_call = []
-    saw_binop_plus = []
+    saw_plus_op = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -24563,8 +24563,12 @@ def _runtime_word_calls(ordered: list) -> list:
                         _e = abi.get(_h)
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
-        if isinstance(node, F.BinaryOp) and getattr(node, "op", None) == "+":
-            saw_binop_plus.append(True)
+        # `+` and `+=` on two Templates both emit `mojo_template_concat`;
+        # `+=` is an AugAssignStmt, a separate node from BinaryOp, so both
+        # spellings have to be seen here.
+        if isinstance(node, (F.BinaryOp, F.AugAssignStmt)) \
+                and getattr(node, "op", None) == "+":
+            saw_plus_op.append(True)
         if isinstance(node, F.TstringLiteral):
             saw_tstring.append(True)
             # A t-string BUILD invents these calls at emission (one
@@ -24633,7 +24637,7 @@ def _runtime_word_calls(ordered: list) -> list:
         # and refuses honestly at the bind audit until a reader with
         # provenance exists — named in the bug doc's Status.
         found.add(M.TSTRING_REPR_HELPER)
-    if saw_tstring and saw_binop_plus \
+    if saw_tstring and saw_plus_op \
             and abi.get(M.TSTRING_CONCAT_HELPER) is not None \
             and M.TSTRING_CONCAT_HELPER not in local:
         found.add(M.TSTRING_CONCAT_HELPER)

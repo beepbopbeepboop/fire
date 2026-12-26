@@ -20,6 +20,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCHS = ("arm64", "x86_64")
 BUILD_TIMEOUT = 600
+TMPDIR = os.path.join(HERE, ".tmp")
 
 # Each case: (source, expected-stdout-or-None meaning "match CPython").
 CASES = {
@@ -36,7 +37,8 @@ CASES = {
 
 
 def _run(name, source, expected, arch):
-    with tempfile.TemporaryDirectory(prefix="tstring_aug_", dir=HERE) as folder:
+    os.makedirs(TMPDIR, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="tstring_aug_", dir=TMPDIR) as folder:
         src = os.path.join(folder, "p.py")
         with open(src, "w") as f:
             f.write(source)
@@ -65,6 +67,31 @@ def _run(name, source, expected, arch):
         return None
 
 
+def _link_line_scan_failure():
+    """The link-line scan must name the helper for `+=` as well as `+`.
+
+    Both spellings desugar onto `mojo_template_concat` in the emitters, so
+    the pre-pass that decides which runtime symbols an image names has to
+    see the augmented form too. The `+` case is the BinaryOp arm; `AugAssignStmt`
+    is a separate node the walk has to recognise.
+    """
+    from types import SimpleNamespace
+    import fire_compiler as F
+    from formal import build as formal_build
+    from formal import model as M
+    tlit = F.TstringLiteral(parts=[("lit", "a", "", ""),
+                                   ("expr", "1", "", "")])
+    body = [
+        F.AssignStmt(target=F.IdentExpr(name="a"), value=tlit),
+        F.AugAssignStmt(target=F.IdentExpr(name="a"), op="+",
+                        value=F.IdentExpr(name="b")),
+    ]
+    calls = formal_build._runtime_word_calls([SimpleNamespace(body=body)])
+    if M.TSTRING_CONCAT_HELPER not in calls:
+        return f"link-line scan omitted {M.TSTRING_CONCAT_HELPER} for `+=`"
+    return None
+
+
 def main():
     failures = []
     for name, (source, expected) in CASES.items():
@@ -75,7 +102,13 @@ def main():
             else:
                 print(f"  FAIL  {name} [{arch}]: {err}")
                 failures.append((name, arch))
-    total = len(CASES) * len(ARCHS)
+    scan_err = _link_line_scan_failure()
+    if scan_err is None:
+        print("  PASS  link_line_scan")
+    else:
+        print(f"  FAIL  link_line_scan: {scan_err}")
+        failures.append(("link_line_scan", "-"))
+    total = len(CASES) * len(ARCHS) + 1
     print(f"tstring concat augassign: PASS={total - len(failures)} FAIL={len(failures)}")
     return 1 if failures else 0
 

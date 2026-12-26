@@ -2,7 +2,7 @@
 
 **Branch:** `work/fix-proof-bug-tstring-what-differs-from-the-langua-2` (task `fix-proof-bug-tstring-what-differs-from-the-langua-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-tstring-what-differs-from-the-langua-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 14 behind it; task started 2026-12-25 19:42:43
-**Original work:** Branch work/bug-tstring-what-differs-from-the-langua-2 (a finished worker branch; original task: Fix the bug in bugs/TSTRING_what_differs_from_the_languages-part10.md at its ROOT CAUSE. Read the doc's
+**Original work:** Branch work/bug-tstring-what-differs-from-the-langua-2 (a finished worker branch; original task: Fix the TSTRING part10 bug (Template+Template concat; fixed on master by a1306187d and 3b857b432) at its ROOT CAUSE. Read the doc's
 **Original claims:** bug:TSTRING_what_differs_from_the_languages-part10
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
