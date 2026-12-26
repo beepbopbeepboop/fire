@@ -65,7 +65,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_a_structs_method_is_not_asked-part13.md` | **unclaimed** | a dict handed to a library function declaring neither parameter (part 13) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part17.md` | **unclaimed** | a library merges two dicts with | (part 17) |
-| `bugs/FORMAL_a_structs_method_is_not_asked-part18.md` | **unclaimed** | a library's dict .pop and .setdefault (part 18) |
 
 ### `formal/last_words` — 6 documents, 1 claimed
 
