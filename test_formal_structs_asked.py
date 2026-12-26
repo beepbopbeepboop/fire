@@ -137,6 +137,13 @@ PROGRAMS = {
         "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
                     "    return [1 if x else 0 for x in xs]\nprint(f())\n",
     }, "p.py"),
+    # part9: a chain of second names is the same list, and appends through
+    # every name share its one room and its element kinds.
+    "list_alias_chain_both_names": ({
+        "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    zs = ys\n"
+                    "    xs.append(R(9))\n    zs.append(R(1))\n"
+                    "    return [1 if x else 0 for x in xs]\nprint(f())\n",
+    }, "p.py"),
     # The same aliased list read by an explicit `for`, not a comprehension: the
     # per-element kind shadows must still follow the alias and the append.
     "list_alias_object_loop": ({

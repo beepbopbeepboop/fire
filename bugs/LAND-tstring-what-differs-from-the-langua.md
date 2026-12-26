@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-a-structs-method-is-not-3 land?
+# Land: should finished branch fix-proof-bug-tstring-what-differs-from-the-langua land?
 
-**Branch:** `work/bug-land-formal-a-structs-method-is-not-3` (task `bug-land-formal-a-structs-method-is-not-3`; its tip is also saved as `refs/archive/work/bug-land-formal-a-structs-method-is-not-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 13 commit(s) ahead of master, 39 behind it; task started 2026-12-25 20:01:11
-**Original work:** An earlier attempt left 12 commit(s) on branch work/bug-land-formal-a-structs-method-is-not-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:LAND-formal-a-structs-method-is-not-2
+**Branch:** `work/fix-proof-bug-tstring-what-differs-from-the-langua` (task `fix-proof-bug-tstring-what-differs-from-the-langua`; its tip is also saved as `refs/archive/work/fix-proof-bug-tstring-what-differs-from-the-langua`, so dropping it loses nothing).
+**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 42 behind it; task started 2026-12-25 21:08:57
+**Original work:** Branch work/bug-tstring-what-differs-from-the-langua (a finished worker branch; original task: An earlier attempt left 2 commit(s) on branch work/fix-proof-bug-tstring-what-differs-from-the-langua-2, 
+**Original claims:** bug:TSTRING_what_differs_from_the_languages-part10
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-25 20:41:21: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 13 commit(s) ahead of master, 39 behind it; task started 2026-12-25 20:01:11)
-  Branch: work/bug-land-formal-a-structs-method-is-not-3
-  Conflicting files: bugs/LAND-formal-a-structs-method-is-not-asked-20.md, bugs/OPEN_WORK.md, formal/paths.py
+- 2026-12-25 21:51:23: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 42 behind it; task started 2026-12-25 21:08:57)
+  Branch: work/fix-proof-bug-tstring-what-differs-from-the-langua
+  Conflicting files: bugs/OPEN_WORK.md
