@@ -118,6 +118,13 @@ PROGRAMS = {
         "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
                     "    return [1 if x else 0 for x in xs]\nprint(f())\n",
     }, "p.py"),
+    # part9: a chain of second names is the same list, and appends through
+    # every name share its one room and its element kinds.
+    "list_alias_chain_both_names": ({
+        "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    zs = ys\n"
+                    "    xs.append(R(9))\n    zs.append(R(1))\n"
+                    "    return [1 if x else 0 for x in xs]\nprint(f())\n",
+    }, "p.py"),
     # part10: a copied library function's module dict with a tuple key.
     "copied_dict_tuple_key": ({
         "lib.py": "D = {\"a\": 1, (1, 2): 3}\n\n\ndef ask(x):\n"
