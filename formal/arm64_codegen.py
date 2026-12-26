@@ -766,6 +766,16 @@ dylib_exports: list = None, globals_base: int = None,
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless` and for the same reason.
         self._text_measured = None
+        # Lazily filled by `_emit_function` with `model.dict_update_room`'s
+        # `(incoming, room)` tables for the whole image: the pairs each dict
+        # literal must reserve beyond its own census because a call site hands
+        # it to a function that updates the parameter it lands in, and the room
+        # each function's `update` arm may insert with per (function,
+        # parameter). One walk over every body, so once per compile like
+        # `_returnless` — and the same model function on both backends, so the
+        # two architectures reserve and check the same numbers.
+        self._update_room_tables = None
+        self._update_room: dict = {}
         self._handed_back: dict = {}
         # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
         self.python_source = False
@@ -2040,8 +2050,20 @@ dylib_exports: list = None, globals_base: int = None,
         self._spread_mappings = self._vkinds.dict_inits()
         self._list_caps, self._list_caps_by_name = self._scan_list_caps(
             f, self._vkinds)
+        # The `update` room census, once per compile (see `__init__`): what
+        # each dict literal of the image must reserve beyond its own census
+        # because a call site hands it to a function that updates the
+        # parameter it lands in. `dict_store_capacity` adds it to the
+        # reservation `_emit_dict` reads, so an insert the store census never
+        # saw still has room, and the run-time check in each arm is the net
+        # for the executions a site-count cannot bound.
+        if self._update_room_tables is None:
+            self._update_room_tables = M.dict_update_room(
+                self._functions.values())
+        self._update_room = self._update_room_tables[1]
         self._dict_caps, self._dict_caps_by_name = M.dict_store_capacity(
-            f, M.dict_store_sites(f))
+            f, M.dict_store_sites(f),
+            incoming=self._update_room_tables[0])
 
         # Prologue: save FP/LR, set FP, save callee-saved var regs, move each
         # incoming argument into ITS OWN callee-saved home (always arg0 into
@@ -7095,6 +7117,218 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_exit(1)
         self.asm.label(end_label)
 
+    def _emit_dict_update(self, e: F.CallExpr) -> None:
+        """`d.update(o)` — merge o's pairs into d, one pair at a time.
+
+        The dict store's two answers applied to every pair of the argument: a
+        key d holds takes o's value (the HIT arm's store, at the matched
+        pair's own value slot), and a key it does not is INSERTED at the
+        count (the MISS arm's insert, with its capacity bargain). The scan is
+        `_emit_dict_lookup_addr`'s — the same stride, the same
+        `_emit_key_word_eq` compare with the same text-or-word decision — and
+        the room is the same room: a local dict's is `_dict_caps_by_name`
+        (extended with the pairs its own `update` sites state,
+        `dict_store_capacity`), and a dict this function RECEIVES is the least
+        any of its call sites reserved behind it (`dict_update_room`'s C),
+        which is nothing when a site hands it something this build cannot
+        size — and the arm then stops on a miss with a message that says the
+        room is not established, exactly as a `d[k] = v` on a blob built
+        elsewhere does. Overwrites need no room and never reach that.
+
+        The argument's blob is walked at RUN time (its count word, then pairs
+        at the 16-byte stride), so the argument must be a dict this build can
+        establish (`_is_dict_subscript`'s precedence on it, as on the
+        receiver); the receiver must be a NAME, because the room is keyed by
+        the name the blob was reserved under. Both refusals are the model's,
+        shared with x86-64.
+
+        Stack on entry to the merge loop (four 16-byte STP pushes):
+          [SP+0]  pair index i, [SP+16] the argument's count,
+          [SP+32] the receiver's base, [SP+48] the argument's base.
+        The scan below uses X2-X9 and X11-X14 exactly as `_emit_dict_lookup_addr`
+        does, so every word the merge loop keeps lives on the stack across it.
+        X0 exits holding 0, which is this model's `None`: `update` returns
+        None, and nothing in the language can observe the difference."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 1:
+            raise CodegenError(
+                f"dict.update() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        arg = args[0]
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_update_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        # DICT-NESS on both halves, asked through the emitter's one precedence
+        # (`_is_dict_subscript`: the flow-sensitive `_dict_vars` first, then
+        # the dict literal/comprehension shapes, then `ValueKinds.is_dict_value`
+        # — the note the unit inference puts on the receiver, an annotation, a
+        # binding, every call site agreeing). A dict and a list are the same
+        # pair-blob word, so this is the only evidence that says which one a
+        # word is; the model's refusal says what it found when it is none.
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_update_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(arg):
+            raise CodegenError(M.dict_update_arg_refusal(
+                dotted, M.spelled(arg)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_update_container_key_refusal(dotted))
+        name = recv.name
+        # The room: a local dict's own census first (the name this function
+        # bound to a dict literal), and the call-site minimum for a dict this
+        # function receives. 0 is "not established", and the miss arm says so.
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        # One compare for the whole argument: TEXT only where every pair's key
+        # is established a string against this receiver (`key_comparison`'s own
+        # rule, per key), and the word otherwise — a word compare dereferences
+        # nothing, so it is the safe default for keys of unstated kind, the
+        # same default the subscript's raw arm runs on.
+        if isinstance(arg, F.DictExpr):
+            static = [(k, v) for k, v in (arg.pairs or ())
+                      if not (isinstance(k, F.UnaryOp)
+                              and k.op in ("**", "*")) and v is not None]
+            text = all(self._key_is_compared_by_text(recv, k)
+                       for k, _v in static)
+        else:
+            text = self._key_is_compared_by_text(recv, arg)
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dup{sid}_loop"
+        scan_label = f"{fn}_dup{sid}_scan"
+        hit_label = f"{fn}_dup{sid}_hit"
+        miss_label = f"{fn}_dup{sid}_miss"
+        oob_label = f"{fn}_dup{sid}_oob"
+        next_label = f"{fn}_dup{sid}_next"
+        done_label = f"{fn}_dup{sid}_done"
+
+        def _pop_all():
+            for _ in range(4):
+                self.asm.emit(encode_ldp_sp_post(0, 31))
+
+        # The argument's blob, then the receiver's: both pushed before the
+        # loop so the scan's own registers cannot reach them.
+        self._emit_expr(arg)                              # X0 = the argument
+        self.asm.emit(encode_stp_sp_pre(0, 31))           # [SP+0] = A
+        self._emit_expr(recv)                             # X0 = R
+        self.asm.emit(encode_stp_sp_pre(0, 31))           # [SP+0] = R, [SP+16] = A
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))    # X1 = A
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 1, 0))      # X2 = the argument's count
+        self.asm.emit(encode_stp_sp_pre(2, 31))           # [SP+0] = nA, [SP+16] = R, [SP+32] = A
+        self.asm.emit(encode_movz_wd_imm(3, 0))           # X3 = i
+        self.asm.emit(encode_stp_sp_pre(3, 31))           # [SP+0] = i, [SP+16] = nA, [SP+32] = R, [SP+48] = A
+
+        self.asm.label(loop_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))    # X1 = nA
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 31, 0))     # X2 = i
+        self.asm.emit(encode_cmp_xn_xm(2, 1))
+        self.asm.emit(encode_cset_xd_cond(3, "ge"))       # X3 = i >= nA
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(done_label, here_offset=-4)
+        # k = [A + 8 + 16*i] — the argument's pair, its key the scan's needle.
+        self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))   # X10 = A
+        self.asm.emit(encode_add_xd_xn_imm(10, 10, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 2))
+        self.asm.emit(encode_ldr_xt_xn_imm(7, 10, 0))     # X7 = k, the needle
+        # The scan: X9 = R, X2 = the receiver's count, X3 = the scan index,
+        # X6 = the candidate key, X8 = the compare's answer.
+        self.asm.emit(encode_ldr_xt_xn_imm(9, 31, 32))    # X9 = R
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 9, 0))      # X2 = count
+        self.asm.emit(encode_movz_wd_imm(3, 0))           # X3 = scan i
+        self.asm.label(scan_label)
+        self.asm.emit(encode_cmp_xn_xm(3, 2))
+        self.asm.emit(encode_cset_xd_cond(4, "ge"))       # X4 = scan i >= count
+        self.asm.emit(encode_cbnz_xn(0, 4))
+        self.asm.emit_label_rel(miss_label, here_offset=-4)
+        # key_i addr = R + 8 + 16*i
+        self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 3))
+        self.asm.emit(encode_ldr_xt_xn_imm(6, 5, 0))      # X6 = key_i
+        self._emit_key_word_eq(6, 7, 8, text)
+        self.asm.emit(encode_cbnz_xn(0, 8))
+        self.asm.emit_label_rel(hit_label, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(3, 3, 1))
+        self.asm.emit(encode_b(0))
+        self.asm.emit_label_rel(scan_label, here_offset=-4)
+
+        self.asm.label(hit_label)
+        # X5 = the matched candidate's key address, so X5 + 8 is its value
+        # slot; the value comes from the argument's pair i, recomputed from
+        # the stack because the scan owns X2-X9.
+        self.asm.emit(encode_add_xd_xn_imm(4, 5, 8))      # X4 = &value slot
+        self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))   # X10 = A
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))     # X1 = i
+        self.asm.emit(encode_add_xd_xn_imm(10, 10, 16))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 1))
+        self.asm.emit(encode_ldr_xt_xn_imm(5, 10, 0))     # X5 = v
+        self.asm.emit(encode_str_xt_xn_imm(5, 4, 0))      # the value slot = v
+        self._emit_b_to(next_label)
+
+        self.asm.label(miss_label)
+        if self._for_list_depth > 0 and not M.is_apart(e):
+            # The store arm's rule, for the method that does the same insert:
+            # a miss under a walk over the receiver's own blob changes its
+            # size, and CPython raises there. Emitted while the depth is known
+            # and read at run time only on the arm that inserts.
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.update(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_exit(1)
+        if cap == 0:
+            # No call site establishes room behind this blob: the miss is a
+            # stop that NAMES that, and the overwrites above are untouched.
+            _pop_all()
+            self._emit_stop_diagnostic(M.dict_update_no_room_message(name))
+            self._emit_exit(1)
+        else:
+            # THE INSERT, the store arm's bargain: the count is checked
+            # against the room before the pair is written at it, so an update
+            # in a loop stops loudly instead of writing past the blob.
+            self._emit_mov_imm("X3", cap)
+            self.asm.emit(encode_cmp_xn_xm(2, 3))
+            self.asm.emit(encode_cset_xd_cond(4, "cs"))    # X4 = count >= cap
+            self.asm.emit(encode_cbnz_xn(0, 4))
+            self.asm.emit_label_rel(oob_label, here_offset=-4)
+            # X9 = R, X2 = the receiver's count; the pair lands at
+            # R + 8 + 16*count, the same address the scan's hit arm computes.
+            self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 2))
+            self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))    # X10 = A
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))      # X6 = i
+            self.asm.emit(encode_add_xd_xn_imm(10, 10, 8))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 6))
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 10, 0))      # X6 = k
+            self.asm.emit(encode_str_xt_xn_imm(6, 5, 0))       # the key slot = k
+            self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))    # X10 = A
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))      # X6 = i
+            self.asm.emit(encode_add_xd_xn_imm(10, 10, 16))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 6))
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 10, 0))      # X6 = v
+            self.asm.emit(encode_str_xt_xn_imm(6, 5, 8))       # the value slot = v
+            self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+            self.asm.emit(encode_str_xt_xn_imm(2, 9, 0))       # count = n + 1
+            self._emit_b_to(next_label)
+            self.asm.label(oob_label)
+            _pop_all()
+            self._emit_stop_diagnostic(
+                M.dict_update_overflow_message(name, cap))
+            self._emit_exit(1)
+
+        self.asm.label(next_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))     # X1 = i
+        self.asm.emit(encode_add_xd_xn_imm(1, 1, 1))
+        self.asm.emit(encode_str_xt_xn_imm(1, 31, 0))     # i += 1
+        self.asm.emit(encode_b(0))
+        self.asm.emit_label_rel(loop_label, here_offset=-4)
+
+        self.asm.label(done_label)
+        _pop_all()
+        self.asm.emit(encode_movz_wd_imm(0, 0))           # X0 = 0, the None
+
     def _is_dict_key_subscript(self, e: F.SubscriptExpr) -> bool:
         """True when this subscript is a dict lookup, key compare included.
 
@@ -9260,6 +9494,14 @@ ctor_field_value=self._ctor_field_value_for(name),
                 raise CodegenError(M.set_discard_receiver_refusal(
                     _dotted(e.func), M.receiver_shape(obj)))
             self._emit_set_remove(e, discard=True)
+        elif how == "dict_update":
+            # The guard is DICT-NESS, not a kind: a dict and a list are the
+            # same pair-blob word, so `is_dict_value`'s evidence (the note the
+            # unit inference puts on the receiver, an annotation, a binding,
+            # or every call site agreeing) is the only thing that says which
+            # one a word is — the same shape of guard as `set_add`'s, and the
+            # arm itself (`_emit_dict_update`) asks it.
+            self._emit_dict_update(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":

@@ -247,6 +247,15 @@ PROGRAMS = {
         "lib.py": "def go(d):\n    d.update({\"cd\": 5})\n    return len(d)\n",
         "p.py": "from lib import go\n\nprint(go({\"ab\": 1}))\n",
     }, "p.py"),
+    # part19 follow-up: the SELF-MERGE. `d.update(d)` is CPython's no-op, and
+    # its argument is a DIFFERENT NODE of the same name as the receiver — the
+    # receiver's dict-ness note does not carry to it, so the note walk covers a
+    # method call's ARGUMENTS too (`formal/dict_walks.py`). Without that, the
+    # very call the receiver guard admits is refused at its argument.
+    "dict_update_self_merge": ({
+        "lib.py": "def go(d):\n    d.update(d)\n    return len(d)\n",
+        "p.py": "from lib import go\n\nprint(go({\"ab\": 1}))\n",
+    }, "p.py"),
     # part20: a library's set .remove and .discard.
     "set_remove_discard": ({
         "lib.py": "def go(s, k):\n    s.remove(k)\n    s.discard(\"cd\")\n"
