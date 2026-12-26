@@ -21885,6 +21885,13 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'parts': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            # Filled by the formal lowerer (`formal.model.strings.lower_tstring_specs`)
+            # before type analysis: the parsed interpolation expression nodes and the
+            # evaluated format-spec expression nodes (one per interpolation; the spec
+            # entry is None when the spec has no nested field). Lists of AST nodes,
+            # same shape as `parts`.
+            'expr_nodes': 'MojoList *',
+            'spec_exprs': 'MojoList *',
         }
         self.struct_field_types['ImagLiteral'] = {
             'value': 'double',
