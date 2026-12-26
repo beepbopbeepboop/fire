@@ -3993,9 +3993,9 @@ SLICE_STOPS = [
     "xs = (1, 2)\ndel xs[0:1]\nprint(xs)",
     "xs = b'ab'\ndel xs[0:1]\nprint(xs)",
     # Of several kinds in one place, so that the object words build it on both
-    # architectures: the typed path of x86_64 lowers `del` of a slice of a
-    # range as a slice of a list and answers `[1, 2]` instead of stopping
-    # (bugs/FORMAL_typed_del_of_a_non_list_base.md).
+    # architectures: the typed path of x86_64 lowered `del` of a slice of a
+    # range as a list deletion and answered `[1, 2]` instead of stopping;
+    # the typed path now refuses a non-list del base.
     "def g(a, b):\n    return a + b\nprint(g(1, 2))\nprint(g(\"a\", \"b\"))\n"
     "xs = range(3)\ndel xs[0:1]\nprint(xs)",
     "xs = {1: 'a'}\ndel xs[1:2]\nprint(xs)",

@@ -1346,6 +1346,26 @@ def is_tuple_expr(e) -> bool:
             and getattr(e, "kind", "list") == "tuple")
 
 
+def is_range_expr(e) -> bool:
+    """True when `e` is a call to the builtin `range(...)`.
+
+    The shape a `del` must refuse: a range is an immutable sequence on this
+    path (materialised as a counted blob) and deleting from it is a
+    TypeError in CPython.  The named-binding half is the backend's
+    `_range_vars`, asked alongside this, the same way `is_tuple_expr` pairs
+    with `_tuple_vars`.
+    """
+    import fire_compiler as F
+    if not isinstance(e, F.CallExpr):
+        return False
+    func = e.func
+    if isinstance(func, F.IdentExpr):
+        return func.name == "range"
+    if isinstance(func, F.MemberExpr) and isinstance(func.obj, F.IdentExpr):
+        return func.obj.name == "builtins" and func.field == "range"
+    return False
+
+
 def container_store_refusal(spelled_base: str, base_is_tuple: bool,
                             spelled_index=None) -> str | None:
     """Why `xs[i] = v` must not be emitted when `xs` is a TUPLE, or None.
@@ -4526,7 +4546,9 @@ def string_index_refusal(base_kind, index_kind,
 
 
 def del_refusal(target, base_is_string: bool = False,
-                base_is_pointer: bool = False) -> str | None:
+                base_is_pointer: bool = False,
+                base_is_tuple: bool = False,
+                base_is_range: bool = False) -> str | None:
     """Why this `del` target cannot be lowered here, or None when it can.
 
     THE SHAPE-ASKED REFUSAL FOR `del`, and the one that closes a silent no-op
@@ -4612,6 +4634,23 @@ def del_refusal(target, base_is_string: bool = False,
                 "of the right length and the wrong contents. There is no "
                 "sound lowering of it here, and a wrong list is worse than "
                 "no answer")
+        if base_is_tuple:
+            return _del_shape_refusal(
+                target, "tuple_base",
+                "the base is a TUPLE, and a tuple is immutable: there is no "
+                "count to shift and the blob is another shape's, so the "
+                "lowering this path would emit would overwrite the tuple's "
+                "header — the same wrong answer the list path would produce "
+                "on a blob that is not a list. Python refuses `del` on a "
+                "tuple")
+        if base_is_range:
+            return _del_shape_refusal(
+                target, "range_base",
+                "the base is a RANGE, and a range is immutable: there is no "
+                "count to shift and the blob is another shape's, so the "
+                "lowering this path would emit would overwrite the range's "
+                "start/stop/step words as if they were a list header. "
+                "Python refuses `del` on a range")
         return None
     if not isinstance(target, F.SubscriptExpr):
         return _del_shape_refusal(
@@ -4645,6 +4684,23 @@ def del_refusal(target, base_is_string: bool = False,
             "shift-left this path would emit produces a list of the right "
             "length and the wrong contents. There is no sound lowering of it "
             "here, and a wrong list is worse than no answer")
+    if base_is_tuple:
+        return _del_shape_refusal(
+            target, "tuple_base",
+            "the base is a TUPLE, and a tuple is immutable: there is no "
+            "count to shift and the blob is another shape's, so the "
+            "lowering this path would emit would overwrite the tuple's "
+            "header — the same wrong answer the list path would produce "
+            "on a blob that is not a list. Python refuses `del` on a "
+            "tuple")
+    if base_is_range:
+        return _del_shape_refusal(
+            target, "range_base",
+            "the base is a RANGE, and a range is immutable: there is no "
+            "count to shift and the blob is another shape's, so the "
+            "lowering this path would emit would overwrite the range's "
+            "start/stop/step words as if they were a list header. "
+            "Python refuses `del` on a range")
     if not isinstance(getattr(target, "obj", None), (F.IdentExpr, F.MemberExpr)):
         return _del_shape_refusal(
             target, "unnamed_base",
