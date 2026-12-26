@@ -4916,9 +4916,8 @@ class BoundClassMethod:
     ARGUMENT to the `cls` parameter (`C.gen(5)` made `cls == 5`, and
     `cls.<attr>` then raised "'int' object has no attribute ..."). That made
     the ORACLE disagree with the compiled path, which does pass a receiver,
-    on a shape real code uses (see
-    bugs/mid/COMPILE_FAIL_importlib_resources_readers.md's
-    `yield from cls.<sibling generator>(...)`).
+    on a shape real code uses (`yield from cls.<sibling generator>(...)`,
+    the importlib.resources.readers case, fixed in 7a8e05c4c).
 
     A separate class rather than a second receiver kind inside `BoundMethod`:
     this receiver is a `MojoClass *` where `BoundMethod`'s is a
@@ -8738,7 +8737,7 @@ class Interpreter:
             # The offload-compilation query API. Unlike the catch-all std.*
             # auto-stub below, this one must NOT fabricate values: a program
             # that offload-compiles a kernel would otherwise run to a
-            # fabricated 0 and exit 0 (bugs/GPU_offload_validation_modular.md,
+            # fabricated 0 and exit 0 (modular GPU offload validation,
             # category C: compile_offload_missing_symbol_error printed 0 and
             # exited 0). The compiled path already refuses this API for the
             # same reason (the formal sweeps record it as "a caller of it
