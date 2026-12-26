@@ -956,6 +956,11 @@ dylib_exports: list = None, globals_base: int = None,
         # list here — but asked by a different question: a tuple is
         # IMMUTABLE, so a subscript store into one is refused.
         self._tuple_vars = set()
+        # Names bound to a RANGE.  A range materialises as a [count][ints]
+        # blob like a list of ints, so nothing but this table tells
+        # `r = range(3)` from a mutable list — and `del` on a range is a
+        # TypeError in CPython (a range is immutable), not a list deletion.
+        self._range_vars = set()
         # Names bound to a list/tuple/set blob.  This is what makes `a + b` on
         # two LOCALS a concatenation: without it two bare idents are
         # indistinguishable from two integers and the operator silently lowers
@@ -2000,6 +2005,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._dict_vars = set()
         self._set_vars = set()
         self._tuple_vars = set()
+        self._range_vars = set()
         self._blob_vars = set()
         self._blob_var_est = {}
         self._blob_loop_stack = []
@@ -6243,6 +6249,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._tuple_vars.add(name)
         else:
             self._tuple_vars.discard(name)
+        # And RANGE-NESS.  A range materialises as a [count][ints] blob like a
+        # list of ints, so only this table distinguishes `r = range(3)` from a
+        # mutable list; `del` on a range is a TypeError in CPython.
+        if self._expr_is_range_like(value):
+            self._range_vars.add(name)
+        else:
+            self._range_vars.discard(name)
 
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this
@@ -17148,6 +17161,21 @@ ctor_field_value=self._ctor_field_value_for(name),
             return self._expr_is_tuple_like(e.obj)
         return False
 
+    def _expr_is_range_like(self, e) -> bool:
+        """True when `e` is a range() call or a NAME this function has bound
+        to one.
+
+        The flow-sensitive half of `model.is_range_expr`, beside
+        `_tuple_vars`: a range materialises as a [count][ints] blob like a
+        list of ints, so only this table distinguishes `r = range(3)` from a
+        mutable list.  `del` on a range is a TypeError in CPython.
+        """
+        if M.is_range_expr(e):
+            return True
+        if isinstance(e, F.IdentExpr):
+            return e.name in self._range_vars
+        return False
+
     def _refuse_tuple_store(self, target) -> None:
         """Raise when `target`'s base is a TUPLE — a write CPython forbids.
 
@@ -18251,11 +18279,16 @@ ctor_field_value=self._ctor_field_value_for(name),
                     0 if M.is_apart(target) else self._for_list_depth)
                 if walk is not None:
                     raise CodegenError(walk)
+            _del_obj = getattr(target, "obj", None)
             why = M.del_refusal(
                 target,
                 self._is_string_subscript(target.obj)
                 if isinstance(target, F.SubscriptExpr) else False,
-                self._del_base_is_pointer(target))
+                self._del_base_is_pointer(target),
+                self._expr_is_tuple_like(_del_obj)
+                if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) else False,
+                self._expr_is_range_like(_del_obj)
+                if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) else False)
             if why is not None:
                 raise CodegenError(why)
             if isinstance(target, F.SliceExpr):

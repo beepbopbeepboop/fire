@@ -6539,6 +6539,36 @@ def P_math_pow(a: Int, b: Int) -> Int:
         P_error("ValueError", "math domain error")
     return P_math_two(x, y, external_call["pow", Float64](x, y))
 
+def P_math_gamma(w: Int) -> Int:
+    x: Float64 = P_double(P_real_number(w))
+    r: Float64 = external_call["tgamma", Float64](x)
+    if r != r and x == x:
+        t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+        t = P_cat(t, P_text(P_repr(P_float(x))))
+        P_raise(_fire_num_word("ValueError"), t)
+    if r - r != 0.0 and x - x == 0.0:
+        if x == 0.0:
+            t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+            t = P_cat(t, P_text(P_repr(P_float(x))))
+            P_raise(_fire_num_word("ValueError"), t)
+        P_error("OverflowError", "math range error")
+    return P_float(r)
+
+def P_math_lgamma(w: Int) -> Int:
+    x: Float64 = P_double(P_real_number(w))
+    r: Float64 = external_call["lgamma", Float64](x)
+    if r != r and x == x:
+        t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+        t = P_cat(t, P_text(P_repr(P_float(x))))
+        P_raise(_fire_num_word("ValueError"), t)
+    if r - r != 0.0 and x - x == 0.0:
+        if x <= 0.0 and x == external_call["trunc", Float64](x):
+            t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+            t = P_cat(t, P_text(P_repr(P_float(x))))
+            P_raise(_fire_num_word("ValueError"), t)
+        P_error("OverflowError", "math range error")
+    return P_float(r)
+
 def P_named_as(f: Int, like: Int) -> Int:
     k: Int = P_kind(like)
     if P_kind(f) == 9 and (k == 9 or k == 11):
