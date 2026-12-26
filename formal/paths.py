@@ -39,6 +39,9 @@ from formal import truth_only as TRUTH
 
 #: The names written here. None of them is a name a program would spell.
 _KIND, _RESULT = "_fire_kind_", "_fire_kind_of_result"
+#: A list's kind number: truth is its length, not its word. 0 is word/None,
+#: 1..N are structs, so a negative sentinel cannot collide.
+_LIST_KIND = -1
 #: Each round settles what the last one made visible, one level at a time.
 _ROUNDS = 64
 
@@ -294,17 +297,15 @@ class _Look:
 
     def kind(self, scope, node):
         """An expression for the number of the struct `node` holds, read after
-        `node` is evaluated; 0 is None, and a word's too. For a list, the list
-        of its elements'."""
+        `node` is evaluated; 0 is None or a word, -1 is a list/tuple."""
         held = scope._held(node) if isinstance(node, F.AugAssignStmt) \
             else scope.of(node)
         if held is OPS.NONE or held is OPS.WORD:
             return _number(0)
         if isinstance(held, OPS.Items):
-            if isinstance(node, OPS._LISTS):
-                return F.ListExpr([self.kind(scope, e) for e in node.elements])
-            if held.item is OPS.WORD or held.item is None:
-                raise _Unknown
+            return _number(_LIST_KIND)
+        if isinstance(held, OPS.Tuple):
+            return _number(_LIST_KIND)
         elif isinstance(held, OPS.Mixed):
             pass                    # a name's number is kept beside it below
         elif not isinstance(held, OPS.Obj):
@@ -322,7 +323,7 @@ class _Look:
             return self.need_field(scope, node)
         if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
                 and isinstance(scope.of(node.obj), OPS.Items):
-            return F.SubscriptExpr(self.kind(scope, node.obj),
+            return F.SubscriptExpr(self._list_kinds(scope, node.obj),
                                    copy.deepcopy(node.index))
         if isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr) \
                 and not isinstance(held, OPS.Items):
@@ -335,6 +336,19 @@ class _Look:
             # function does.
             self.plan["answer", id(node)] = []
             return F.IdentExpr(_RESULT)
+        raise _Unknown
+
+    def _list_kinds(self, scope, node):
+        """The per-element kind structure of a list value, for indexing."""
+        if isinstance(node, OPS._LISTS):
+            return F.ListExpr([self.kind(scope, e) for e in node.elements])
+        if isinstance(node, F.IdentExpr):
+            self.need_name(scope.home(node.name), node.name)
+            return F.IdentExpr(_KIND + node.name)
+        if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
+                and isinstance(scope.of(node.obj), OPS.Items):
+            return F.SubscriptExpr(self._list_kinds(scope, node.obj),
+                                   copy.deepcopy(node.index))
         raise _Unknown
 
     def chooses(self, scope, node) -> bool:
@@ -875,10 +889,15 @@ class _Look:
                 lines.append("    " * (len(picked) + 1)
                              + f"return {leaf}({', '.join(names)})")
                 return
-            for st in held[at].structs:
+            h = held[at]
+            for st in h.structs:
                 lines.append("    " * (len(picked) + 1)
                              + f"if k{at} == {self.numbers[st.name]}:")
                 choose(at + 1, {**picked, at: st})
+            if isinstance(h, OPS.Mixed) and h.lists:
+                lines.append("    " * (len(picked) + 1)
+                             + f"if k{at} == {_LIST_KIND}:")
+                choose(at + 1, {**picked, at: _LIST_KIND})
         choose(0, {})
         if truth:
             # What the numbers do not name is a word or None, whose truth is
@@ -890,9 +909,21 @@ class _Look:
             # None is false, and has no other operation.
             lines.append("    raise TypeError('unsupported operand type')")
         for leaf, picked in leaves:
-            typed = [f"{n}: {picked[i].name}" if i in picked else n
-                     for i, n in enumerate(names)]
-            body = text.format(*names)
+            typed = []
+            list_pick = False
+            for i, n in enumerate(names):
+                picked_i = picked.get(i)
+                if picked_i is _LIST_KIND:
+                    typed.append(f"{n}: list")
+                    list_pick = True
+                elif picked_i is not None:
+                    typed.append(f"{n}: {picked_i.name}")
+                else:
+                    typed.append(n)
+            if truth and list_pick:
+                body = "return len({0}) != 0".format(*names)
+            else:
+                body = text.format(*names)
             lines += [f"def {leaf}({', '.join(typed)}){tail}:",
                       *("    " + line for line in body.splitlines())]
         made = _parsed("\n".join(lines) + "\n")
@@ -900,9 +931,10 @@ class _Look:
                  if isinstance(n, F.CallExpr)
                  and isinstance(n.func, F.IdentExpr)}
         for (leaf, picked), fn in zip(leaves, made[1:]):
-            fn.holds_exactly = {names[i]: st for i, st in picked.items()}
+            fn.holds_exactly = {names[i]: st for i, st in picked.items()
+                                if st is not _LIST_KIND}
             for i, st in picked.items():
-                if self.unit.framed(st):
+                if st is not _LIST_KIND and self.unit.framed(st):
                     calls[leaf].args[i].frame_of = st.name
         for fn in made:
             fn.made_for = name
@@ -933,9 +965,11 @@ class _Look:
     def truth_chooses(self, held) -> bool:
         """Whether `if x:` is another test for each thing `x` can be."""
         if isinstance(held, OPS.Mixed):
-            # The struct side asks its method, or is true without one; the
-            # word side asks whether it is 0. Another test unless every
-            # struct's truth is the word's own.
+            # A list's truth is its length, not its word. The struct side asks
+            # its method, or is true without one; the word side asks whether it
+            # is 0. Another test unless every struct's truth is the word's own.
+            if held.lists:
+                return True
             found = [M.truth_method(st, self.unit.structs)
                      for st in held.structs]
             return any(f is None or self.unit.framed(st)

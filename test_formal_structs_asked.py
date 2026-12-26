@@ -102,6 +102,25 @@ PROGRAMS = {
                     "        v = 5\n    return 1 if v else 0\n"
                     "print(f(True), f(False))\n",
     }, "p.py"),
+    # A name holds a one-field struct on one path and a list on the other:
+    # the list's truth is its length (an empty list is false), not the
+    # struct's word and not the pointer's nonzero.
+    "name_struct_or_list": ({
+        "p.py": R + "\ndef f(k):\n    if k:\n        v = R(1)\n    else:\n"
+                    "        v = []\n    return 1 if v else 0\n"
+                    "print(f(1), f(0))\n",
+    }, "p.py"),
+    # Three-way: a struct, a word and a list on three paths. The list path
+    # must answer by the list's length (empty is false, non-empty is true).
+    "name_struct_word_or_list": ({
+        "p.py": R + "\ndef f(k):\n    if k == 1:\n        v = R(1)\n"
+                    "    elif k == 2:\n        v = 5\n    else:\n        v = []\n"
+                    "    return 1 if v else 0\n\n"
+                    "def g(k):\n    if k == 1:\n        v = R(1)\n"
+                    "    elif k == 2:\n        v = 5\n    else:\n        v = [1, 2]\n"
+                    "    return 1 if v else 0\n\n"
+                    "print(f(1), f(2), f(3))\nprint(g(1), g(2), g(3))\n",
+    }, "p.py"),
     # part7: a field holds a one-field struct in one place and a number in another.
     "field_struct_or_number": ({
         "p.py": R + "\nclass H:\n    def __init__(self, r):\n        self.r = r\n"
