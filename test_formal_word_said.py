@@ -128,6 +128,15 @@ PROGRAMS = {
     "raise_message_dict_container": ({
         "p.py": "raise ValueError({1: True, 2: False})\n",
     }, "p.py"),
+    # a bool list held in a name: its elements must survive inference even
+    # though the value escapes into the exception.
+    "raise_message_bool_name_container": ({
+        "p.py": "print(1)\nflags = [True, False]\nraise ValueError(flags)\n",
+    }, "p.py"),
+    # an int list held in a name.
+    "raise_message_name_container": ({
+        "p.py": "print(1)\nxs = [1, 2]\nraise ValueError(xs)\n",
+    }, "p.py"),
     # part15c: `print` of containers on stdout, nested and with a one-element
     # tuple, through the source rewrite of `shown_containers.py` (a guard that
     # the print path still renders them on both backends).
