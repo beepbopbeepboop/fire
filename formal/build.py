@@ -20696,6 +20696,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
     M.lower_tstring_specs(stmts)
+    _mojo_source = str(source_path or "").endswith(".mojo")
+    if _mojo_source:
+        M.mark_mojo_rendered_tstrings(stmts)
     WL.lower(stmts, source_path)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
@@ -20721,6 +20724,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             M.fold_constant_interpolated_literals(_values)
             M.lower_interpolated_literals(_values)
             M.lower_tstring_specs(_values)
+            if _mojo_source:
+                M.mark_mojo_rendered_tstrings(_values)
             M.refuse_interpolated_literals(_values)
     # `/` in Python source answers a float. Here because this is the last point
     # where the statements are still the source's own: a module-level value is
@@ -24649,7 +24654,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1283 entry points, 641 of them word-shaped,
+    §3.1 for the word-shaped surface (1286 entry points, 643 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

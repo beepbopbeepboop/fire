@@ -2500,7 +2500,7 @@ COMPILER_RT_PREFIX = "KGEN_CompilerRT_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1283 entry
+# a list that rots, and the shape answers the same question for all 1286 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2682,7 +2682,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1283 entry points for that reason looks
+    scalar — and a rule that refuses all 1286 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -6132,6 +6132,13 @@ def _kind_of_simple(e) -> str | None:
         # question (`%s`, `len`, `+`, a method receiver) would answer
         # from the struct's bytes. `TEMPLATE_KIND` is what makes each of
         # those rows name the value instead.
+        #
+        # A `.mojo` source t-string is the language's rendered TString
+        # TEXT, not a PEP 750 Template object (the `.py` case is). The
+        # source language is the marker's answer; the Template kind is
+        # only for the Python-source Template value.
+        if getattr(e, "mojo_rendered", False):
+            return STR_KIND
         return TEMPLATE_KIND
     if isinstance(e, F.StringLiteral):
         return STR_KIND

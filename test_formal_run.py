@@ -2947,16 +2947,100 @@ CASES = [
      "    k = 7\n"
      "    print(\"n=\", k, end=\"\")\n"
      "    return 0\n", 0, "n= 7"),
-    # The t-string, which is the OTHER prefix that keeps its token and the same
-    # reader: one case each, because the two are different literals with
-    # different messages and a rule that caught only `f` would leave `t` printing
-    # `t"n={n}"`.
+    # ── t-strings: `.py` sources build Template values, `.mojo` sources
+    # render TString text ────────────────────────────────────────────────
+    #
+    # The `tstring_*` rows below (all except the `tstring_mojo_*` ones) are
+    # written as `.py` sources by `case_source_suffix`, because they pin the
+    # Python-language answer: a t-string is a PEP 750 Template, not text.
+    # They were `.mojo` rows while the formal backend treated both languages
+    # the same; the `.mojo` language answer — rendered text from
+    # `std/format/tstring.mojo`, also what `mojo/middle/comptime.py` folds it
+    # to — is pinned by the `tstring_mojo_*` rows beside them, and moving the
+    # Template coverage to `.py` keeps every one of those rows meaningful
+    # (`bugs/hard/TSTRING_what_differs_from_the_languages.md` "Mojo source").
+    #
+    # A `.py` Template used AS TEXT still refuses: `%s` dereferences its
+    # operand, and a Template struct is not a `char *`.
     ("tstring_literal_refused",
      "def main(n):\n"
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
      "refuse:a Template value", None),
+    # ── the `.mojo` language answer: a t-string renders as its TString text ──
+    #
+    # These rows run through `fire.py build --formal` (the path whose link
+    # line is `formal/build.py::_runtime_word_calls`), not `formal.first_build`,
+    # so they pin BOTH halves of the part3 regression: the render helpers are
+    # on the link line, and the value is the rendered text rather than a
+    # Template repr. `tstring_mojo_source_renders_text` is the part3 doc's
+    # acceptance program through this path.
+    ("tstring_mojo_source_renders_text",
+     "def main(n):\n"
+     "    x = 3\n"
+     "    print(t\"v={x}!\")\n"
+     "    print(String(t\"v={x}!\"))\n"
+     "    return 0\n", 0, "v=3!\nv=3!\n"),
+    # The same literal handed to `printf` as text: a rendered value is a
+    # `char *`, so `%s` takes it (its `.py` Template namesake above refuses).
+    ("tstring_mojo_printf_takes_rendered_text",
+     "def main(n):\n"
+     "    k = 7\n"
+     "    printf(\"[%s]\\n\", t\"n={k}\")\n"
+     "    return 0\n", 0, "[n=7]\n"),
+    ("tstring_mojo_no_field_is_its_text",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    printf(\"[%s]\", t)\n"
+     "    return 0\n", 0, "[hello]"),
+    # Rendered text is a string, so truthiness is the text's emptiness (unlike
+    # the `.py` Template, whose non-empty struct pointer is always truthy).
+    ("tstring_mojo_truthiness_is_text",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    u = t\"\"\n"
+     "    printf(\"%d%d\", 1 if t else 0, 1 if u else 0)\n"
+     "    return 0\n", 0, "10"),
+    # Each field is evaluated exactly once, in order, before the text is built.
+    ("tstring_mojo_field_evaluated_in_order",
+     "def bump(n):\n"
+     "    printf(\"b%d@@\", n)\n"
+     "    return n + 1\n"
+     "def main(n):\n"
+     "    t = t\"n={bump(n)}\"\n"
+     "    printf(\"[%s]\", t)\n"
+     "    return 0\n", 0, "b10@@[n=11]"),
+    # Integer, string and double fields each render to their text (the first
+    # and double call the runtime helpers; a string is already `char *`).
+    ("tstring_mojo_fields_render_as_text",
+     "def main(n):\n"
+     "    s = \"hi\"\n"
+     "    f = 1.5\n"
+     "    print(t\"n={n} s={s} f={f}\")\n"
+     "    return 0\n", 0, "n=10 s=hi f=1.5"),
+    # Mixed operands compose like any other string operand, sep/end honoured.
+    ("tstring_mojo_mixed_print_operands",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(\"x\", t, \"y\", sep=\"|\", end=\"!\\n\")\n"
+     "    return 0\n", 0, "x|n=10|y!\n"),
+    # `str` and `String` of rendered text are that text (the `.py` Template
+    # rows beside this pin the Template repr instead).
+    ("tstring_mojo_str_and_string_are_text",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s][%s]\", str(t), String(t))\n"
+     "    return 0\n", 0, "[n=10][n=10]"),
+    # A rendered value is a string word, not a Template struct: reading a
+    # Template field off it must refuse rather than read the text bytes as a
+    # count or a pointer.
+    ("tstring_mojo_field_read_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.strings[0])\n"
+     "    return 0\n",
+     "refuse:is a field access through 't'", None),
     # The GUARD, and it is the half that could have gone the other way: an
     # ordinary string that happens to CONTAIN braces and a quote is still an
     # ordinary string, and a rule that matched on text instead of on the prefix
@@ -17422,8 +17506,23 @@ def run_wide_off_case(name, source, needle, tmpdir, verbose):
     return True, ""
 
 
+def case_source_suffix(name):
+    """The source extension a CASES row is written with.
+
+    A `tstring_*` row pins PEP 750 Template semantics, which are what a `.py`
+    source's t-string means; those rows are moved to `.py` sources so the
+    registered Template coverage still exercises the Python-language answer
+    after `.mojo` t-strings became the language's rendered TString text
+    (`bugs/hard/TSTRING_what_differs_from_the_languages.md`). The
+    `tstring_mojo_*` rows pin that rendered `.mojo` answer instead.
+    """
+    if name.startswith("tstring_") and not name.startswith("tstring_mojo_"):
+        return ".py"
+    return ".mojo"
+
+
 def run_case(name, source, want_exit, want_stdout, tmpdir, verbose):
-    src = os.path.join(tmpdir, name + ".mojo")
+    src = os.path.join(tmpdir, name + case_source_suffix(name))
     with open(src, "w") as f:
         f.write(source)
 
@@ -17798,7 +17897,7 @@ def run_both_arch_case(name, source, want_exit, want_stdout, tmpdir, verbose):
     if isinstance(want_exit, str) and want_exit.startswith(
             ("refuse:", "refuse_either:")):
         return run_case(name, source, want_exit, want_stdout, tmpdir, verbose)
-    src = os.path.join(tmpdir, name + ".mojo")
+    src = os.path.join(tmpdir, name + case_source_suffix(name))
     with open(src, "w") as f:
         f.write(source)
     for backend in ("arm64", "x86_64"):
@@ -29104,7 +29203,18 @@ def main():
                          "tstring_name_element_builds_and_"
                          "evaluates",
                          "tstring_call_element_builds_and_"
-                         "evaluates"}) - {
+                         "evaluates",
+                         # The `.mojo` rendered-text rows: both emitters carry
+                         # the render path (`_emit_tstring_rendered`), so both
+                         # are built and run.
+                         "tstring_mojo_source_renders_text",
+                         "tstring_mojo_printf_takes_rendered_text",
+                         "tstring_mojo_no_field_is_its_text",
+                         "tstring_mojo_truthiness_is_text",
+                         "tstring_mojo_field_evaluated_in_order",
+                         "tstring_mojo_fields_render_as_text",
+                         "tstring_mojo_mixed_print_operands",
+                         "tstring_mojo_str_and_string_are_text"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything

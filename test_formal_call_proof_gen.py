@@ -371,15 +371,21 @@ def _check_proof(proof_path):
     return ok, detail, n
 
 
-def _generate(tmp, source, name, arch="arm64"):
+def _generate(tmp, source, name, arch="arm64", as_python=False):
     """Compile `source` and return `(proof_path, error)`.
 
     `error` is None on success.  Built through `formal.build.compile_formal`
     rather than `fire.py` so the test does not depend on the driver's exit
     codes, and so a generator exception arrives as an exception instead of as
-    text on stderr."""
+    text on stderr.
+
+    `as_python=True` writes the source as `.py`, where a t-string is a PEP 750
+    `Template` — the object the Template proof model in this file states.
+    A `.mojo` source's t-string is the language's rendered TString text, which
+    that model refuses (it has no rendered-text domain), so the Template
+    proof tests below must name the Python language explicitly."""
     import formal.build as fb
-    src = os.path.join(tmp, name + ".mojo")
+    src = os.path.join(tmp, name + (".py" if as_python else ".mojo"))
     with open(src, "w") as f:
         f.write(source)
     out = os.path.join(tmp, name + ".aout")
@@ -638,6 +644,8 @@ class TestGeneratorSource(unittest.TestCase):
              address but the realisation that the theorem never claims the
              second call.  Layer 6 is the bug's own Done-when.
         """
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         import formal.arm64_proof_gen as G
         import fire_compiler as F
         from formal.build import parse_module
@@ -692,7 +700,7 @@ class TestGeneratorSource(unittest.TestCase):
 
         # ── 3. x86_64: the exact Done-when source generates a proof ──
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_x86", arch="x86_64")
+            p, err = _gen(tmp, src, "tstring_field_x86", arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("def main_template_0", text)
@@ -709,7 +717,7 @@ class TestGeneratorSource(unittest.TestCase):
         # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
         src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_nofield, "tstring_nofield")
+            p, err = _gen(tmp, src_nofield, "tstring_nofield")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("import Extern", text)
@@ -791,7 +799,7 @@ class TestGeneratorSource(unittest.TestCase):
         # so one halt address is enough. The chain theorem is emitted beside
         # the reachability theorem in the same file.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_arm64")
+            p, err = _gen(tmp, src, "tstring_field_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_post_extern_template_0", text)
@@ -809,6 +817,24 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertEqual(
                 n, 0,
                 "the full proof carries a sorry: " + detail[-400:])
+
+    def test_a_mojo_source_tstring_proof_refuses_rather_than_claiming_a_template(self):
+        """A `.mojo` source's t-string renders TString text, not a Template.
+
+        The Template proof plan used to treat every `TstringLiteral` as a
+        PEP 750 Template, so the `.mojo` render path would have generated a
+        `mojo_template_new` chain theorem for an image that instead calls
+        `mojo_tstring_render_part_*` and concatenates text. The model has no
+        rendered-text domain, so the honest answer is a refusal — and this
+        row pins it on the same source the Template row above proves from a
+        `.py` file.
+        """
+        src = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_mojo_rendered_refused")
+        self.assertIsNone(p)
+        self.assertIsNotNone(err)
+        self.assertIn("rendered-text composition domain", err)
 
     def test_a_tstring_member_read_is_stated_as_a_readback(self):
         """A binding read ONLY through gated printf/print member reads
@@ -833,6 +859,8 @@ class TestGeneratorSource(unittest.TestCase):
         pre-BL trap handling (straight-line traps close weakened,
         round 28; source-crossed traps keep their refusal).
         """
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         import formal.arm64_proof_gen as G
         import fire_compiler as F
         from formal.build import parse_module
@@ -907,7 +935,7 @@ class TestGeneratorSource(unittest.TestCase):
         # closes weakened — layer 5 pins that shape.)
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_all, f"tstring_read_{arch}",
+                p, err = _gen(tmp, src_all, f"tstring_read_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -923,7 +951,7 @@ class TestGeneratorSource(unittest.TestCase):
                    '    return 0\n')
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_lit, f"tstring_litread_{arch}",
+                p, err = _gen(tmp, src_lit, f"tstring_litread_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -960,7 +988,7 @@ class TestGeneratorSource(unittest.TestCase):
         src_div = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_div, "tstring_walk_guard")
+            p, err = _gen(tmp, src_div, "tstring_walk_guard")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_reaches_call_at_", text)
@@ -1002,7 +1030,7 @@ class TestGeneratorSource(unittest.TestCase):
                                ("litval", src_litval)):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, src_v, f"tstring_val_{tag}_{arch}",
+                    p, err = _gen(tmp, src_v, f"tstring_val_{tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
                     text = open(p).read()
@@ -1011,7 +1039,7 @@ class TestGeneratorSource(unittest.TestCase):
                     self.assertIn("template_interpolation_read", text)
         # The returned model's answer IS the field term (`n` here).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_ret, "tstring_val_ret_go")
+            p, err = _gen(tmp, src_ret, "tstring_val_ret_go")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("def main_go (n : UInt64) : UInt64 :=", text)
@@ -1046,7 +1074,7 @@ class TestGeneratorSource(unittest.TestCase):
             for tag, src_c in (("gated", src_conv), ("via", src_cvia)):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, src_c, f"tstring_conv_{tag}_{arch}",
+                    p, err = _gen(tmp, src_c, f"tstring_conv_{tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
                     text = open(p).read()
@@ -1058,7 +1086,7 @@ class TestGeneratorSource(unittest.TestCase):
         src_creturn = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
                        '    return t.interpolations[0].conversion\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_creturn, "tstring_conv_ret")
+            _p, err = _gen(tmp, src_creturn, "tstring_conv_ret")
             self.assertIsNotNone(err)
             self.assertIn("struct field read", err)
         fns_c = [f for f in parse_module(
@@ -1071,7 +1099,7 @@ class TestGeneratorSource(unittest.TestCase):
         self.assertIn("`.conversion` text pointer", str(caught.exception))
         # The conversion chain theorem itself typechecks (full file).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_cvia, "tstring_conv_lean")
+            p, err = _gen(tmp, src_cvia, "tstring_conv_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -1099,7 +1127,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_try, f"tstring_try_{arch}",
+                p, err = _gen(tmp, src_try, f"tstring_try_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -1109,12 +1137,12 @@ class TestGeneratorSource(unittest.TestCase):
                   '        printf("[%s]", (t"n={n}").strings[0])\n'
                   '    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_if, "tstring_if_x86", arch="x86_64")
+            p, err = _gen(tmp, src_if, "tstring_if_x86", arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_if, "tstring_if_arm64")
+            p, err = _gen(tmp, src_if, "tstring_if_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_call_or_return", text)
@@ -1125,7 +1153,7 @@ class TestGeneratorSource(unittest.TestCase):
         src_plain_if = ('def main(n) -> Int:\n    if n > 0:\n'
                         '        printf("x")\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_plain_if, "plain_if_arm64")
+            p, err = _gen(tmp, src_plain_if, "plain_if_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_call_or_return", text)
@@ -1139,13 +1167,13 @@ class TestGeneratorSource(unittest.TestCase):
                      '        printf("[%s]", (t"n={n}").strings[0])\n'
                      '        i += 1\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_while, "tstring_while_x86",
+            p, err = _gen(tmp, src_while, "tstring_while_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_while, "tstring_while_arm64")
+            _p, err = _gen(tmp, src_while, "tstring_while_arm64")
             self.assertIsNotNone(err)
         # An effect-only for-range body (printf only, no accumulator):
         # the model states it by skipping the loop — every body
@@ -1163,12 +1191,12 @@ class TestGeneratorSource(unittest.TestCase):
                            fns_f[0], tc))
         self.assertIn("theorem main_template_read_0_0", go_defs_f)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_for, "tstring_for_x86", arch="x86_64")
+            p, err = _gen(tmp, src_for, "tstring_for_x86", arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_for, "tstring_for_arm64")
+            _p, err = _gen(tmp, src_for, "tstring_for_arm64")
             self.assertIsNotNone(err)
 
         # ── 9. Nested-statement BINDINGS ──
@@ -1188,7 +1216,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_tryb, f"tstring_trybind_{arch}",
+                p, err = _gen(tmp, src_tryb, f"tstring_trybind_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -1201,7 +1229,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_trydead,
+                p, err = _gen(tmp, src_trydead,
                                    f"tstring_trydead_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -1211,13 +1239,13 @@ class TestGeneratorSource(unittest.TestCase):
                    '        t = t"n={n}"\n'
                    '        printf("[%s]", t.strings[0])\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_ifb, "tstring_ifbind_x86",
+            p, err = _gen(tmp, src_ifb, "tstring_ifbind_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_ifb, "tstring_ifbind_arm64")
+            p, err = _gen(tmp, src_ifb, "tstring_ifbind_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_call_or_return", text)
@@ -1227,14 +1255,14 @@ class TestGeneratorSource(unittest.TestCase):
                   '        printf("[%s]", t.strings[0])\n'
                   '        i += 1\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_wb, "tstring_whilebind_x86",
+            p, err = _gen(tmp, src_wb, "tstring_whilebind_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
             self.assertNotIn("__tstring_template__", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_wb, "tstring_whilebind_arm64")
+            _p, err = _gen(tmp, src_wb, "tstring_whilebind_arm64")
             self.assertIsNotNone(err)
         fns_u = [f for f in parse_module(
             'def main(n) -> Int:\n    if n > 0:\n        t = t"n={n}"\n'
@@ -1265,7 +1293,7 @@ class TestGeneratorSource(unittest.TestCase):
             for tag, src_t in typed_cases:
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, src_t, f"tstring_typed_{tag}_{arch}",
+                    p, err = _gen(tmp, src_t, f"tstring_typed_{tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
                     text = open(p).read()
@@ -1303,7 +1331,7 @@ class TestGeneratorSource(unittest.TestCase):
         # generates on arm64 too (the single-site non-leaf follow);
         # layer 13 pins its text and Lean verdict.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_param, "tstring_param_tmpl")
+            p, err = _gen(tmp, src_param, "tstring_param_tmpl")
             self.assertIsNone(err, err)
             self.assertIn("theorem f_template_param_read_t_0",
                           open(p).read())
@@ -1311,7 +1339,7 @@ class TestGeneratorSource(unittest.TestCase):
                      'def main(n) -> Int:\n    s = S(t"n={n}")\n'
                      '    printf("[%s]", s.t.strings[0])\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_field, "tstring_field_tmpl")
+            p, err = _gen(tmp, src_field, "tstring_field_tmpl")
             # Round 15 flip: the one-field construction binding now
             # classifies the rewritten bare base (single-binding
             # construction evidence), and the word-form field
@@ -1358,7 +1386,7 @@ class TestGeneratorSource(unittest.TestCase):
         src_divif = ('def main(n) -> Int:\n    if n > 0:\n'
                      '        printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_divif, "tstring_div_if_arm64")
+            p, err = _gen(tmp, src_divif, "tstring_div_if_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_call_or_return", text)
@@ -1422,7 +1450,7 @@ class TestGeneratorSource(unittest.TestCase):
         # intercept renders the call and both backends carry the
         # real arrival readback (arm64 via Slice F's follow).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_param, "tstring_param_caller_x86",
+            p, err = _gen(tmp, src_param, "tstring_param_caller_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             self.assertIn("theorem f_template_param_read_t_0", open(p).read())
@@ -1438,7 +1466,7 @@ class TestGeneratorSource(unittest.TestCase):
                       '    printf("[%s]", t.strings[0])\n    return 0\n'
                       'def main(n) -> Int:\n    return f(t"n={n}")\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_caller, "tstring_caller_arm64")
+            p, err = _gen(tmp, src_caller, "tstring_caller_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem f_template_param_read_t_0", text)
@@ -1452,7 +1480,7 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_caller, "tstring_caller_x86",
+            p, err = _gen(tmp, src_caller, "tstring_caller_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
@@ -1473,7 +1501,7 @@ class TestGeneratorSource(unittest.TestCase):
                            '    return 0\n'
                            'def main(n) -> Int:\n    return f(n)\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_plain_intra,
+            p, err = _gen(tmp, src_plain_intra,
                                "plain_intra_arm64")
             # Round 25 (Slice F): the plain non-leaf control proves
             # (the walk follows the single call into f and halts at
@@ -1491,7 +1519,7 @@ class TestGeneratorSource(unittest.TestCase):
             if isinstance(f, F.FunctionDef)]
         self.assertIsNone(G._tstring_param_sites(fns_ug[0], "t"))
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp,
+            _p, err = _gen(tmp,
                                 'def f(t: Template) -> Int:\n'
                                 '    x = t.strings[0]\n'
                                 '    printf("[%s]", x)\n    return 0\n'
@@ -1516,7 +1544,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_cont_direct,
+                p, err = _gen(tmp, src_cont_direct,
                                    f"tstring_cont_direct_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -1530,7 +1558,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_cont_bound,
+                p, err = _gen(tmp, src_cont_bound,
                                    f"tstring_cont_bound_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -1538,7 +1566,7 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("theorem main_template_read_0_0", text)
                 self.assertIn("theorem main_post_extern_template_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_cont_bound, "tstring_cont_lean")
+            p, err = _gen(tmp, src_cont_bound, "tstring_cont_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -1549,7 +1577,7 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertTrue(ok, detail[-1200:])
             self.assertEqual(n, 0, detail[-400:])
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(
+            _p, err = _gen(
                 tmp,
                 'def main(n) -> Int:\n    xs = [t"n={n}"]\n'
                 '    return xs[0]\n',
@@ -1574,13 +1602,13 @@ class TestGeneratorSource(unittest.TestCase):
                       G._tstring_readback_bindings(_main_via)]
         self.assertTrue(any(("callarg", None) in s for s in _sites_via))
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_via, "tstring_via_arm64")
+            p, err = _gen(tmp, src_via, "tstring_via_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem f_template_param_read_t_0", text)
             self.assertIn("theorem main_instantiates_f_t_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_via, "tstring_via_x86",
+            p, err = _gen(tmp, src_via, "tstring_via_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
@@ -1596,7 +1624,7 @@ class TestGeneratorSource(unittest.TestCase):
                       'def main(n) -> Int:\n    t = t"n={n}"\n'
                       '    return f(t)\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_via_ug, "tstring_via_ug_arm64")
+            _p, err = _gen(tmp, src_via_ug, "tstring_via_ug_arm64")
             self.assertIsNotNone(err)
             self.assertIn("list subscript", err)
         # Field slot evidence is construction-site evidence: the
@@ -1629,7 +1657,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_field_multi,
+                p, err = _gen(tmp, src_field_multi,
                                    f"tstring_field_multi_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertIn("theorem main_template_field_read_s_t_0",
@@ -1652,7 +1680,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_field_store,
+                p, err = _gen(tmp, src_field_store,
                                    f"tstring_field_store_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertIn("theorem main_template_field_read_s_t_0",
@@ -1669,7 +1697,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_field_one,
+                p, err = _gen(tmp, src_field_one,
                                    f"tstring_field_one_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertIn("theorem main_template_field_read_s_t_0",
@@ -1685,12 +1713,12 @@ class TestGeneratorSource(unittest.TestCase):
                     'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
                     '    return s.get()\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_meth, "tstring_meth_arm64")
+            p, err = _gen(tmp, src_meth, "tstring_meth_arm64")
             self.assertIsNone(err, err)
             self.assertIn("theorem S_get_template_field_read_self_t_0",
                           open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_meth, "tstring_meth_x86",
+            p, err = _gen(tmp, src_meth, "tstring_meth_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             self.assertIn("theorem S_get_template_field_read_self_t_0",
@@ -1708,7 +1736,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, src_meth_un,
+                _p, err = _gen(tmp, src_meth_un,
                                     f"tstring_meth_un_{arch}", arch=arch)
                 self.assertIsNotNone(err)
                 self.assertIn("field of a field", err)
@@ -1719,13 +1747,13 @@ class TestGeneratorSource(unittest.TestCase):
                     'def main(n) -> Int:\n    u = mk(n)\n'
                     '    printf("[%s]", u.strings[0])\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_help, "tstring_help_arm64")
+            p, err = _gen(tmp, src_help, "tstring_help_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_template_return_read_u_0", text)
             self.assertIn("theorem main_instantiates_mk_return_u_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_help, "tstring_help_x86",
+            p, err = _gen(tmp, src_help, "tstring_help_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
@@ -1748,7 +1776,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_fwd, f"tstring_fwd_{arch}",
+                p, err = _gen(tmp, src_fwd, f"tstring_fwd_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -1759,7 +1787,7 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn(
                     "theorem main_instantiates_fwd_return_u_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_fwd, "tstring_fwd_lean")
+            p, err = _gen(tmp, src_fwd, "tstring_fwd_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -1778,11 +1806,11 @@ class TestGeneratorSource(unittest.TestCase):
                           'def main(n) -> Int:\n'
                           '    return fwd(t"n={n}")\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_fwd_direct, "tstring_fwd_direct")
+            _p, err = _gen(tmp, src_fwd_direct, "tstring_fwd_direct")
             self.assertIsNotNone(err)
             self.assertIn("VALUE position", err)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_fwd_direct,
+            p, err = _gen(tmp, src_fwd_direct,
                                "tstring_fwd_direct_x86", arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
@@ -1794,11 +1822,11 @@ class TestGeneratorSource(unittest.TestCase):
         src_retword = ('def mk(n) -> Int:\n    return t"n={n}"\n'
                        'def main(n) -> Int:\n    u = mk(n)\n    return u\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_retword, "tstring_retword_arm64")
+            _p, err = _gen(tmp, src_retword, "tstring_retword_arm64")
             self.assertIsNotNone(err)
             self.assertIn("Template value read as a word", err)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_retword, "tstring_retword_x86",
+            p, err = _gen(tmp, src_retword, "tstring_retword_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             text = open(p).read()
@@ -1896,7 +1924,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_store_int,
+                p, err = _gen(tmp, src_store_int,
                                    f"tstring_store_int_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertNotIn("_template_field_read_", open(p).read())
@@ -1909,7 +1937,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_store_var,
+                p, err = _gen(tmp, src_store_var,
                                    f"tstring_store_var_{arch}", arch=arch)
                 # Round 26 flip: the name-valued store ties with
                 # the field readback on both backends (was the fold
@@ -1925,7 +1953,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, src_store_one,
+                p, err = _gen(tmp, src_store_one,
                                    f"tstring_store_one_{arch}", arch=arch)
                 # Round 25 flip: the one-field store ties with the
                 # word-form field readback on both backends (the
@@ -1934,7 +1962,7 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("theorem main_template_field_read_s_t_0",
                               open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_store_one, "tstring_store_one_lean")
+            p, err = _gen(tmp, src_store_one, "tstring_store_one_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -1957,12 +1985,12 @@ class TestGeneratorSource(unittest.TestCase):
                           'def main(n) -> Int:\n    s = S(t"x", 1)\n'
                           '    return s.put()\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_meth_store, "tstring_meth_store_arm64")
+            p, err = _gen(tmp, src_meth_store, "tstring_meth_store_arm64")
             self.assertIsNone(err, err)
             self.assertIn("theorem S_put_template_field_read_self_t_0",
                           open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_meth_store, "tstring_meth_store_x86",
+            p, err = _gen(tmp, src_meth_store, "tstring_meth_store_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             self.assertIn("theorem S_put_template_field_read_self_t_0",
@@ -2029,7 +2057,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_s,
+                    p, err = _gen(tmp, _src_s,
                                        f"tstring_str17_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2040,7 +2068,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(
+                p, err = _gen(
                     tmp,
                     'def main(n) -> Int:\n'
                     '    printf("%s", str(t"n={n}"))\n    return 0\n',
@@ -2054,17 +2082,17 @@ class TestGeneratorSource(unittest.TestCase):
         _src_sret = ('def main(n) -> Int:\n    t = t"n={n}"\n'
                      '    x = str(t)\n    return x\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, _src_sret, "tstring_str17_ret")
+            _p, err = _gen(tmp, _src_sret, "tstring_str17_ret")
             self.assertIsNotNone(err)
             self.assertIn("`str(…)`", err)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_sret, "tstring_str17_ret_x86",
+            p, err = _gen(tmp, _src_sret, "tstring_str17_ret_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             self.assertIn("`str(…)`", open(p).read())
         # A direct value-position spelling keeps the call refusal.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(
+            _p, err = _gen(
                 tmp,
                 'def main(n) -> Int:\n    t = t"n={n}"\n'
                 '    return str(t)\n',
@@ -2073,7 +2101,7 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("call to `str` has no model", err)
         # The bound-str full file Lean-checks at 0 sorries on arm64.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(
+            p, err = _gen(
                 tmp,
                 'def main(n) -> Int:\n    t = t"n={n}"\n'
                 '    x = str(t)\n    printf("%s", x)\n    return 0\n',
@@ -2106,7 +2134,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_ffree,
+                p, err = _gen(tmp, _src_ffree,
                                    f"tstring_fret_free_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2121,13 +2149,13 @@ class TestGeneratorSource(unittest.TestCase):
                       '    u = s.get()\n'
                       '    printf("[%s]", u.strings[0])\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_fmeth, "tstring_fret_meth_x86",
+            p, err = _gen(tmp, _src_fmeth, "tstring_fret_meth_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             self.assertIn("theorem main_template_return_read_u_0",
                           open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_fmeth, "tstring_fret_meth_arm64")
+            p, err = _gen(tmp, _src_fmeth, "tstring_fret_meth_arm64")
             self.assertIsNone(err, err)
             # arm64 takes the frame-proof form for this shape: it
             # generates, but carries no Template return readback —
@@ -2144,7 +2172,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_fdirect,
+                p, err = _gen(tmp, _src_fdirect,
                                    f"tstring_fret_direct_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2157,7 +2185,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_fint,
+                p, err = _gen(tmp, _src_fint,
                                    f"tstring_fret_int_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertNotIn("_template_return_read_", open(p).read())
@@ -2178,7 +2206,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_d1,
+                p, err = _gen(tmp, _src_d1,
                                    f"tstring_disch_param_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2196,7 +2224,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_d2,
+                p, err = _gen(tmp, _src_d2,
                                    f"tstring_disch_ret_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2210,7 +2238,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_d3,
+                p, err = _gen(tmp, _src_d3,
                                    f"tstring_disch_fwd_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2219,7 +2247,7 @@ class TestGeneratorSource(unittest.TestCase):
                               text)
         # The param-supply full file Lean-checks at 0 sorries (arm64).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_d1, "tstring_disch_lean")
+            p, err = _gen(tmp, _src_d1, "tstring_disch_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -2246,7 +2274,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_m2,
+                p, err = _gen(tmp, _src_m2,
                                    f"tstring_multi2_{arch}", arch=arch)
                 self.assertIsNone(err, err)
         _src_hl = ('def f(n):\n    return n + 1\n'
@@ -2255,7 +2283,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_hl,
+                p, err = _gen(tmp, _src_hl,
                                    f"tstring_haltleaf_{arch}", arch=arch)
                 self.assertIsNone(err, err)
         _src_pm = ('def f(t: Template) -> Int:\n'
@@ -2267,7 +2295,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_pm,
+                p, err = _gen(tmp, _src_pm,
                                    f"tstring_parammulti_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2275,7 +2303,7 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("theorem main_discharges_g_t_0", text)
         # The multi-distinct full file Lean-checks at 0 sorries.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_m2, "tstring_multi2_lean")
+            p, err = _gen(tmp, _src_m2, "tstring_multi2_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -2300,7 +2328,7 @@ class TestGeneratorSource(unittest.TestCase):
                    '        printf("%d", 10 // n)\n    else:\n'
                    '        printf("x")\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_ta, "tstring_trap_twoarm")
+            p, err = _gen(tmp, _src_ta, "tstring_trap_twoarm")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_reaches_some_call", text)
@@ -2311,7 +2339,7 @@ class TestGeneratorSource(unittest.TestCase):
         _src_sd = ('def main(n) -> Int:\n'
                    '    printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_sd, "tstring_trap_straight")
+            p, err = _gen(tmp, _src_sd, "tstring_trap_straight")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_reaches_call_at_", text)
@@ -2355,7 +2383,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_d4,
+                    p, err = _gen(tmp, _src_d4,
                                        f"tstring_direct4_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2370,13 +2398,13 @@ class TestGeneratorSource(unittest.TestCase):
                    '    printf("[%s]", s.get().strings[0])\n'
                    '    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_dm, "tstring_direct_meth_x86",
+            p, err = _gen(tmp, _src_dm, "tstring_direct_meth_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
             self.assertIn("theorem main_template_call_read_S_get_0",
                           open(p).read())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_dm, "tstring_direct_meth_arm64")
+            p, err = _gen(tmp, _src_dm, "tstring_direct_meth_arm64")
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertNotIn("_template_call_read_", text)
@@ -2391,7 +2419,7 @@ class TestGeneratorSource(unittest.TestCase):
                 # `.value` now terms (the callee field rendered over
                 # the call's arguments) with its call readback tie —
                 # layer 27 below pins the shape in full.
-                p, err = _generate(tmp, _src_dv,
+                p, err = _gen(tmp, _src_dv,
                                    f"tstring_direct_boundval_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2399,7 +2427,7 @@ class TestGeneratorSource(unittest.TestCase):
                               open(p).read())
         # The direct strings full file Lean-checks at 0 sorries.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(
+            p, err = _gen(
                 tmp, 'def mk(n):\n    return t"n={n}"\n'
                 'def main(n) -> Int:\n'
                 '    printf("[%s]", mk(n).strings[0])\n    return 0\n',
@@ -2433,7 +2461,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_ons,
+                p, err = _gen(tmp, _src_ons,
                                    f"tstring_onestore_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertIn("theorem main_template_field_read_s_t_0",
@@ -2447,7 +2475,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_ph,
+                p, err = _gen(tmp, _src_ph,
                                    f"tstring_paramholder_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 self.assertIn("theorem get_template_field_read_s_t_0",
@@ -2464,7 +2492,7 @@ class TestGeneratorSource(unittest.TestCase):
                 # param holder classifies from the parameter's
                 # declared struct type and ties with the callee
                 # field readback on both backends.
-                p, err = _generate(tmp, _src_ph1,
+                p, err = _gen(tmp, _src_ph1,
                                    f"tstring_paramholder1_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2477,7 +2505,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_entry,
+                p, err = _gen(tmp, _src_entry,
                                    f"tstring_holderentry_{arch}",
                                    arch=arch)
                 # Round 28 flips the arm64 half: the entry's Template
@@ -2500,14 +2528,14 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_nc,
+                _p, err = _gen(tmp, _src_nc,
                                     f"tstring_noconstr_{arch}", arch=arch)
                 self.assertIsNotNone(err)
                 self.assertIn("has no home", err)
         _src_al = ('def main(n) -> Int:\n    u = t"n={n}"\n    x = u\n'
                    '    printf("[%s]", x.strings[0])\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, _src_al, "tstring_alias_plain")
+            _p, err = _gen(tmp, _src_al, "tstring_alias_plain")
             self.assertIsNotNone(err)
             self.assertIn("Template value read as a word", err)
 
@@ -2532,7 +2560,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_e,
+                    p, err = _gen(tmp, _src_e,
                                        f"tstring_nameelem_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2547,7 +2575,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_ce,
+                p, err = _gen(tmp, _src_ce,
                                    f"tstring_callelem_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2562,7 +2590,7 @@ class TestGeneratorSource(unittest.TestCase):
                    '    y = xs[0].strings[0]\n'
                    '    printf("[%s]", y)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, _src_ul, "tstring_elem_ungated")
+            _p, err = _gen(tmp, _src_ul, "tstring_elem_ungated")
             self.assertIsNotNone(err)
             self.assertIn("list subscript has no value", err)
 
@@ -2582,7 +2610,7 @@ class TestGeneratorSource(unittest.TestCase):
             for _tag, _src_f in (("tmpl", _src_ft), ("int", _src_fi)):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    _p, err = _generate(tmp, _src_f,
+                    _p, err = _gen(tmp, _src_f,
                                         f"tstring_fstr_{_tag}_{arch}",
                                         arch=arch)
                     self.assertIsNotNone(err)
@@ -2604,7 +2632,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_c1,
+                p, err = _gen(tmp, _src_c1,
                                    f"tstring_carry_param_{arch}", arch=arch)
                 self.assertIsNone(err, err)
                 text = open(p).read()
@@ -2638,7 +2666,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_c,
+                    p, err = _gen(tmp, _src_c,
                                        f"tstring_carry_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2646,7 +2674,7 @@ class TestGeneratorSource(unittest.TestCase):
                     self.assertIn(_want, text, _tag)
                     self.assertIn("TemplatePinned mem memEntry", text, _tag)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_c1, "tstring_carry_lean")
+            p, err = _gen(tmp, _src_c1, "tstring_carry_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -2679,7 +2707,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_v,
+                    p, err = _gen(tmp, _src_v,
                                        f"tstring_directval27_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2705,7 +2733,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_fdv,
+                p, err = _gen(tmp, _src_fdv,
                                    f"tstring_fwd_boundval_{arch}",
                                    arch=arch)
                 # Round 28, locus 4 flips this pin: a forwarded
@@ -2721,7 +2749,7 @@ class TestGeneratorSource(unittest.TestCase):
                 self.assertIn("theorem main_carries_fwd_call_0", text)
         # The bound direct file Lean-checks at 0 sorries (arm64).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_bdv, "tstring_directval27_lean")
+            p, err = _gen(tmp, _src_bdv, "tstring_directval27_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -2748,7 +2776,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_e2,
+                    p, err = _gen(tmp, _src_e2,
                                        f"tstring_listval28_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2770,7 +2798,7 @@ class TestGeneratorSource(unittest.TestCase):
                             "def main_go (n : UInt64) : UInt64 :=\n  n",
                             text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_ble, "tstring_listval28_lean")
+            p, err = _gen(tmp, _src_ble, "tstring_listval28_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -2799,7 +2827,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_fret,
+                p, err = _gen(tmp, _src_fret,
                                    f"tstring_fwd_retval_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2815,7 +2843,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_fvar,
+                p, err = _gen(tmp, _src_fvar,
                                    f"tstring_fwd_varval_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2829,7 +2857,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_flist,
+                p, err = _gen(tmp, _src_flist,
                                    f"tstring_fwd_listval_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2841,12 +2869,12 @@ class TestGeneratorSource(unittest.TestCase):
                       '    printf("%d", x)\n    return 0\n'
                       'def main(n) -> Int:\n    return g(t"n={n}")\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, _src_fparg, "tstring_fwd_parg_arm64",
+            _p, err = _gen(tmp, _src_fparg, "tstring_fwd_parg_arm64",
                                 arch="arm64")
             self.assertIsNotNone(err)
             self.assertIn("struct field read", err)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_fparg, "tstring_fwd_parg_x86",
+            p, err = _gen(tmp, _src_fparg, "tstring_fwd_parg_x86",
                                arch="x86_64")
             if err is None:
                 # x86_64 placeholder degradation: identity model
@@ -2863,14 +2891,14 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, _src_fnest,
+                _p, err = _gen(tmp, _src_fnest,
                                     f"tstring_fwd_nest_{arch}",
                                     arch=arch)
                 self.assertIsNotNone(err)
                 self.assertIn("struct field read", err)
         # The forwarded bound file Lean-checks at 0 sorries (arm64).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_fdv, "tstring_fwd_boundval_lean")
+            p, err = _gen(tmp, _src_fdv, "tstring_fwd_boundval_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -2903,7 +2931,7 @@ class TestGeneratorSource(unittest.TestCase):
         for arch in ("arm64", "x86_64"):
             with tempfile.TemporaryDirectory(
                     dir=os.environ.get("TMPDIR")) as tmp:
-                p, err = _generate(tmp, _src_c1,
+                p, err = _gen(tmp, _src_c1,
                                    f"tstring_pins_param_{arch}",
                                    arch=arch)
                 self.assertIsNone(err, err)
@@ -2923,7 +2951,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src_p,
+                    p, err = _gen(tmp, _src_p,
                                        f"tstring_pins_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2941,6 +2969,8 @@ class TestGeneratorSource(unittest.TestCase):
         hop) into the `_carries_*` companion.  The premises are
         hypotheses (no constructor contract states a heap range yet);
         the companion itself is proved, no `sorry`."""
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
         for _lemma in ("def TemplateHeapFresh",
                        "theorem interpolationPinnedAddr_congr",
@@ -2971,7 +3001,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src,
+                    p, err = _gen(tmp, _src,
                                        f"tstring_freshens_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -2991,7 +3021,7 @@ class TestGeneratorSource(unittest.TestCase):
         # The param full file Lean-checks at 0 sorries (arm64): the
         # companion elaborates against the built library.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_param, "tstring_freshens_param_lean")
+            p, err = _gen(tmp, _src_param, "tstring_freshens_param_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -3016,6 +3046,8 @@ class TestGeneratorSource(unittest.TestCase):
         `templateHeapFresh_of_heapRange_disjoint` into the fold,
         then `_carries_*` — proved, no `sorry`.  Segment identity
         (`hEntry`/`hFrame`) stays the walk's named hypothesis."""
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
         for _lemma in ("def TemplateHeapRange",
                        "def InterpolationHeapRange",
@@ -3055,7 +3087,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src,
+                    p, err = _gen(tmp, _src,
                                        f"tstring_supplies_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -3082,7 +3114,7 @@ class TestGeneratorSource(unittest.TestCase):
         # companion elaborates against the built library (which now
         # carries the heap-range fields both contracts demand).
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_param, "tstring_supplies_param_lean")
+            p, err = _gen(tmp, _src_param, "tstring_supplies_param_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -3106,6 +3138,8 @@ class TestGeneratorSource(unittest.TestCase):
         `TemplateHeapRange` hypothesis remains in the chains
         signature; segment identity (`hEntry`/`hFrame`/`hsp`) stays
         the walk's named hypothesis."""
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
         for _lemma in ("theorem templateNewBody_templateAt_entry",
                        "theorem template_new_templateAt_entry ",
@@ -3135,7 +3169,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src,
+                    p, err = _gen(tmp, _src,
                                        f"tstring_chains_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -3163,7 +3197,7 @@ class TestGeneratorSource(unittest.TestCase):
         # The param full file Lean-checks at 0 sorries (arm64): the
         # companion elaborates against the built library.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_param, "tstring_chains_param_lean")
+            p, err = _gen(tmp, _src_param, "tstring_chains_param_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -3187,6 +3221,8 @@ class TestGeneratorSource(unittest.TestCase):
         The one remaining premise is the walked shape itself
         (`hStores`: each store address is the chain call's stack
         pointer plus a frame offset within `frameSize`)."""
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         _extern_src = open(os.path.join(HERE, "lib", "Extern.lean")).read()
         for _lemma in ("theorem templateNewBody_templateAt_walked",
                        "theorem template_new_templateAt_walked "):
@@ -3215,7 +3251,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src,
+                    p, err = _gen(tmp, _src,
                                        f"tstring_walks_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -3245,7 +3281,7 @@ class TestGeneratorSource(unittest.TestCase):
         # The param full file Lean-checks at 0 sorries (arm64): the
         # companion elaborates against the built library.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_param, "tstring_walks_param_lean")
+            p, err = _gen(tmp, _src_param, "tstring_walks_param_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -3276,6 +3312,8 @@ class TestGeneratorSource(unittest.TestCase):
         claimed: the window is a PC interval, not an execution
         path; pre-index/negative-offset/indexed forms are outside
         the scan (see `_walked_segment_offsets`)."""
+        def _gen(*args, **kwargs):
+            return _generate(*args, as_python=True, **kwargs)
         _src_param = ('def f(t: Template) -> Int:\n'
                       '    printf("[%s]", t.strings[0])\n    return 0\n'
                       'def main(n) -> Int:\n    return f(t"n={n}")\n')
@@ -3297,7 +3335,7 @@ class TestGeneratorSource(unittest.TestCase):
             for arch in ("arm64", "x86_64"):
                 with tempfile.TemporaryDirectory(
                         dir=os.environ.get("TMPDIR")) as tmp:
-                    p, err = _generate(tmp, _src,
+                    p, err = _gen(tmp, _src,
                                        f"tstring_segments_{_tag}_{arch}",
                                        arch=arch)
                     self.assertIsNone(err, err)
@@ -3331,7 +3369,7 @@ class TestGeneratorSource(unittest.TestCase):
         # The param full file Lean-checks at 0 sorries (arm64): the
         # companion elaborates against the built library.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, _src_param, "tstring_segments_param_lean")
+            p, err = _gen(tmp, _src_param, "tstring_segments_param_lean")
             self.assertIsNone(err, err)
             got = _check_proof(p)
             if got is None:
@@ -7932,7 +7970,7 @@ class TestX86TemplateTie(unittest.TestCase):
     def test_x86_field_less_template_is_tied_and_lean_checked(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, self.SOURCE, "tstring_nofield_x86",
-                               arch="x86_64")
+                               arch="x86_64", as_python=True)
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_post_extern_template_0", text)
@@ -7967,7 +8005,8 @@ class TestX86TemplateTie(unittest.TestCase):
         `exact h_T.res`, with no per-site NOTE and no sorry of its own."""
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, self.SOURCE_WITH_FIELD,
-                               "tstring_withfield_x86", arch="x86_64")
+                               "tstring_withfield_x86", arch="x86_64",
+                               as_python=True)
             self.assertIsNone(err, err)
             text = open(p).read()
             self.assertIn("theorem main_post_extern_template_0", text)
