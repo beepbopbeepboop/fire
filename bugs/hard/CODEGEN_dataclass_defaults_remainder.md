@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_dataclass_defaults_remainder-part1, CODEGEN_dataclass_defaults_remainder-part2, CODEGEN_dataclass_defaults_remainder-part3, CODEGEN_dataclass_defaults_remainder-part4, CODEGEN_dataclass_defaults_remainder-part5, CODEGEN_dataclass_defaults_remainder-part6, CODEGEN_dataclass_defaults_remainder-part7, CODEGEN_dataclass_defaults_remainder-part8
-
 # CODEGEN: dataclass and class-body defaults that are still wrong
 
 Measured 2026-12-22, after omitted dataclass fields began to take their int, float, bool, str,

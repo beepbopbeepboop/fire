@@ -63,14 +63,11 @@ class MetalEmitter(Float8DeviceRefusals):
     _f8_backend = 'MSL'
     _f8_refusal = MetalUnsupported
 
-    def __init__(self, name: str, params, kernel: bool = True,
-                 return_type=None):
+    def __init__(self, name: str, params, kernel: bool = True):
         self.name = name
         self.params = list(params or [])
         self.kernel = kernel
         self._f8_init()
-        self._return_msl, self._return_ctype = self._resolve_return_type(
-            return_type)
         self.lines: list[str] = []
         self._ind = 1 if kernel else 0
         # param name -> MSL type, so a body's identifiers can be typed
@@ -227,37 +224,6 @@ class MetalEmitter(Float8DeviceRefusals):
         self._emit('}')
         return self.text()
 
-    def _resolve_return_type(self, ann):
-        """(MSL return type, C type or None). A compute kernel is void;
-        only a non-kernel device function can carry a value return."""
-        if ann is None:
-            return 'void', None
-        text = _as_str(ann).strip()
-        if not text or text == 'None':
-            return 'void', None
-        c_type = gimple_ctypes._mojo_type(text)
-        if c_type == 'void':
-            return 'void', None
-        if self.kernel:
-            return 'void', None
-        self._f8_check_return_type(text, c_type)
-        if c_type in _UNSUPPORTED_TYPES or text in _UNSUPPORTED_TYPES:
-            raise MetalUnsupported(
-                f'device function {self.name}: return type {text!r} '
-                f'(C type {c_type!r}) is a heap object with a host header '
-                'and cannot be returned by a device function.')
-        msl_t = mops.kernel_arg_type(c_type)
-        if msl_t is None:
-            raise MetalUnsupported(
-                f'device function {self.name}: return type {text!r} has no '
-                f'MSL equivalent (C type {c_type!r}).')
-        if msl_t.endswith('*'):
-            raise MetalUnsupported(
-                f'device function {self.name}: return type {text!r} '
-                f'(C type {c_type!r}) is a pointer; this MSL emitter only '
-                'returns scalar values.')
-        return msl_t, c_type
-
     def _signature(self) -> str:
         parts = []
         n_bufs = 0
@@ -310,7 +276,7 @@ class MetalEmitter(Float8DeviceRefusals):
             self._ptypes[_pname] = 'uint'
             parts.append(_decl)
         kw = 'kernel ' if self.kernel else ''
-        return f'{kw}{self._return_msl} {self.name}({", ".join(parts)})'
+        return f'{kw}void {self.name}({", ".join(parts)})'
 
     def _param_type(self, pname: str, ptype) -> str:
         """MSL type for a kernel parameter.
@@ -367,24 +333,13 @@ class MetalEmitter(Float8DeviceRefusals):
         if isinstance(st, RawMslStmt):
             self._emit(st.text)
         elif isinstance(st, ReturnStmt):
-            value = getattr(st, 'value', None)
-            if self._return_msl == 'void':
-                if value is not None:
-                    if self.kernel:
-                        raise MetalUnsupported(
-                            f'kernel {self.name}: a compute kernel returns '
-                            'void, but this return has a value.')
-                    raise MetalUnsupported(
-                        f'device function {self.name}: returns void, but '
-                        'this return has a value.')
-                self._emit('return;')
-            else:
-                if value is None:
-                    raise MetalUnsupported(
-                        f'device function {self.name}: returns '
-                        f'{self._return_msl}, but this return has no value.')
-                self._f8_check_store(self._return_ctype, value)
-                self._emit(f'return {self._expr(value)};')
+            # A compute kernel's return type is void; a `return` with a
+            # value in one is a real error, not something to drop.
+            if getattr(st, 'value', None) is not None:
+                raise MetalUnsupported(
+                    f'kernel {self.name}: a compute kernel returns void, but '
+                    'this return has a value.')
+            self._emit('return;')
         elif isinstance(st, VarDecl):
             # ``var x = init`` / ``var x: T = init``: a declared local is a
             # first assignment to a fresh variable -- the AssignStmt arm's
@@ -820,6 +775,5 @@ def _msl_float_literal(value) -> str:
 
 def emit_kernel(fdef: FunctionDef, kernel: bool = True) -> str:
     """MSL text for one device function. The whole of Seam 2's public API."""
-    em = MetalEmitter(_as_str(fdef.name), fdef.params, kernel=kernel,
-                      return_type=fdef.return_type)
+    em = MetalEmitter(_as_str(fdef.name), fdef.params, kernel=kernel)
     return em.emit_function(fdef)

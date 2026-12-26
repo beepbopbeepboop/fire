@@ -39,9 +39,7 @@
       "kind": "opencode",
       "recover_hours": 0,
       "class": "mid",
-      "also": [
-        "easy"
-      ],
+      "also": ["easy"],
       "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. MID tier on the owner's word (2026-12-08), taking BOTH bugs/mid/ and the easy queue (also: [easy], the owner's same day) — the haiku pattern with the tiers the other way round. Renamed from inkling-local the same day (\"inkling becomes qwen4\"); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp. The pool's default_slot (a manual spawn pins it whatever the doc's class)."
     },
     {
@@ -53,15 +51,12 @@
       "class": "easy"
     },
     {
-      "name": "iceman-contributor",
-      "model": "opencode-go/iceman-contributor-free",
-      "count": 2,
+      "name": "nemotron-ultra",
+      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "count": 1,
       "kind": "opencode",
-      "recover_hours": 0.5,
+      "recover_hours": 24,
       "class": "easy",
-      "also": [
-        "mid"
-      ],
       "probe_backoff": {
         "base_s": 20,
         "cap_s": 43200
@@ -71,28 +66,7 @@
         "at": "00:00",
         "margin_min": 1
       },
-      "note": "Iceman Contributor Free (OpenCode Go) — 2 slots, same shape as beam-contributor, placed just before beam. Added 2026-12-24."
-    },
-    {
-      "name": "beam-contributor",
-      "model": "opencode-go/beam-contributor#max",
-      "count": 2,
-      "kind": "opencode",
-      "recover_hours": 0.5,
-      "class": "easy",
-      "also": [
-        "mid"
-      ],
-      "probe_backoff": {
-        "base_s": 20,
-        "cap_s": 43200
-      },
-      "replenish": {
-        "tz": "UTC",
-        "at": "00:00",
-        "margin_min": 1
-      },
-      "note": "Beam Contributor (OpenCode Go) on max thinking — replaces dead nemotron-ultra slot. 16 workers; uses nemotron-style exponential probe backoff (20 s doubling to 12 h cap) plus daily replenish instead of a flat cooldown. Added 2026-12-24."
+      "note": "Nemotron 3 Ultra 550B A55B on OpenRouter's FREE tokens — the owner: free tokens there and only there (the nvidia/ provider's same-named model is not the free path); NVIDIA's tokens, independent of opencode's tiers. FREE-TOKENS-GO-FIRST placement (owner, 2026-12-08): the LAST free model — every other free/local slot runs before it and the paid slots after, so the free tokens are always exhausted before any paid one; within free, last, so the established free slots take work first and this is the free reserve before paid. The exponential probe backoff (20 s doubling to a 12 h cap) is UNIQUE to this slot for now — every other daily tier keeps the flat 12 h probe cadence. Mirrors openrouter-free's daily replenish (00:00 UTC). Added 2026-12-08."
     },
     {
       "name": "haiku",

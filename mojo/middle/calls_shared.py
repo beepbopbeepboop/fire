@@ -702,27 +702,6 @@ def _folded_const_default_pair(gen, node):
     return None
 
 
-#: The builtin types whose name, read as a value, is the runtime's word for the
-#: type (`_lower_IdentExpr`).
-_BUILTIN_TYPE_WORDS = frozenset((
-    'int', 'str', 'float', 'bool', 'list', 'tuple', 'dict', 'set', 'bytes',
-    'bytearray', 'frozenset', 'object', 'type'))
-
-
-def names_type_word(gen, node) -> bool:
-    """Whether `node` is the bare name of a class of this compile or of a
-    builtin type (`KIND = int`, `def f(x, base=Shape)`), whose value is one
-    word at every place it is read from. A name that is bound to something
-    else, here or in the module, is not one."""
-    if not isinstance(node, gimple_ctypes.IdentExpr):
-        return False
-    name = _as_str(node.name)
-    if name in gen.var_types or name in gen._own_global_var_types:
-        return False
-    return (name in _BUILTIN_TYPE_WORDS or name in gen._struct_bases
-            or name in gen._KNOWN_EXCEPTION_NAMES)
-
-
 def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                           param_ctype=None) -> tuple:
     """Convert a default-arg expression AST node to a (ctype, rvalue) pair,
@@ -799,12 +778,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
     # identity, which is the only handle a padding site has.
     _cell = (getattr(gen, '_dflt_cells', None) or {}).get(id(_dflt))
     if _cell is not None:
-        if cxx:
-            return _cell
-        # Read by a statement of its own: a member of the globals' struct is no
-        # argument of a GIMPLE call, which every call in a method is.
-        _cell_ct: str = _as_str(_cell[0])
-        return _cell_ct, gen._new_val(_cell_ct, _as_str(_cell[1]))
+        return _cell
     if isinstance(_dflt, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr, gimple_ctypes.DictExpr)):
         # part 4 (measured 2026-10-22, _progress's `_get_terminal_size()`):
         # a tuple-literal default padded into a call whose param is a
@@ -903,8 +877,6 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         except Exception:
             _wins = False
         if _wins:
-            return gen.lower_expr(_dflt)
-        if not cxx and names_type_word(gen, _dflt):
             return gen.lower_expr(_dflt)
     return _null_default_pair(param_ctype)
 

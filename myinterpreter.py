@@ -77,13 +77,6 @@ _DATACLASS_DECORATORS = frozenset({'dataclass', 'dataclasses.dataclass'})
 # need mirroring by hand.
 _DATACLASS_EQ_SPECS = {}
 
-# id(MojoClass) -> the host exception class it derives from, for a class whose
-# bases lead to one (`class E(ValueError)`), and id(MojoClass) -> the names and
-# the fields its own body defines. Module tables for the reason given just above.
-_EXCEPTION_BASES = {}
-_OWN_NAMES = {}
-_OWN_FIELDS = {}
-
 # id(MojoFunction) -> (filename, line) of its `def`, recorded by
 # execute_FunctionDef. Kept in a module table (not a field on MojoFunction)
 # because the self-hosted compiler hardcodes that class's field table. Read
@@ -663,14 +656,11 @@ def _safe_dir(obj):
     matcher — obj.__dir__(), with CPython's `type(obj).__dir__(obj)` fallback
     for the TypeError case (obj is a class), strings only, sorted. Shared by
     the AttributeError branch (`_attr_candidates`) and the ImportError
-    branch (`import_error_suggestion`). An object that does not tell its names
-    has none to suggest, and the error itself is still to be reported."""
+    branch (`import_error_suggestion`)."""
     try:
         names = obj.__dir__()
     except TypeError:
         names = type(obj).__dir__(obj)
-    except AttributeError:
-        return []
     return sorted(n for n in names if isinstance(n, str))
 
 
@@ -2478,22 +2468,6 @@ class MojoError(Exception):
         Exception.__init__(self, *args)
 
 
-# The value of the last `raise` that was not a host exception.
-_RAISED_VALUE = [None]
-
-
-def raised_value_text(exc):
-    """What an uncaught `exc` says: `E: text` for an instance of a class of the
-    program, the text of a value, None for an exception of the host."""
-    if not isinstance(exc, MojoRaisedException):
-        return None
-    value = _RAISED_VALUE[0]
-    if not isinstance(value, MojoInstance):
-        return str(value)
-    text = str(value)
-    return f"{value._mojo_class.name}: {text}" if text else value._mojo_class.name
-
-
 class MojoRaisedException(Exception):
     """Marker exception for whatever value a Mojo `raise value` statement
     raised (a bare string, or an instance of a user-defined exception
@@ -2503,81 +2477,10 @@ class MojoRaisedException(Exception):
     `except X as e:` binding as either a known struct pointer or a plain
     `char *` message string, never a generic boxed value, so an attribute
     like `e.mojo_value` can't work once self-hosted. The actual raised
-    value instead goes through _RAISED_VALUE, a slot of this
-    module that the interpreters of all imported modules share — see
+    value instead goes through Interpreter._raised_mojo_value (an
+    ordinary, already-well-typed field on a well-known struct) — see
     execute_RaiseStmt/_matches_exc_type."""
     pass
-
-
-# The exceptions that are being handled, the innermost last, as their handlers
-# have them bound; all interpreters of the program share it.
-_HANDLED: list = []
-
-_CHAIN_NAMES = ('__cause__', '__context__', '__suppress_context__')
-
-
-def _chain_fields(value: object) -> dict:
-    """The dict that holds `__cause__` and `__context__` of the exception
-    `value`. The host's own attributes take no exception that is an instance of
-    a class of the program, so a host exception has a dict of its own for it."""
-    if isinstance(value, _BoundExceptionText):
-        value = value.__dict__['_mojo_exc_orig']
-    if isinstance(value, MojoInstance):
-        return value.__dict__
-    held = getattr(value, '__dict__', None)
-    if not isinstance(held, dict):
-        # An exception of the self-hosted interpreter is its text, and has none.
-        return {}
-    if '_mojo_chain' not in held:
-        held['_mojo_chain'] = {}
-    return held['_mojo_chain']
-
-
-def _chain_member(value: object, name: str):
-    """`value.name` for one of `_CHAIN_NAMES`. An assignment to `__cause__`, by
-    `raise .. from` too, is what makes `__suppress_context__` true."""
-    fields = _chain_fields(value)
-    if name in fields:
-        return fields[name]
-    if name == '__suppress_context__':
-        return '__cause__' in fields
-    return None
-
-
-def _set_context(value: object, context: object):
-    if not _same_exception(value, context):
-        _chain_fields(value)['__context__'] = context
-
-
-def _note_context(raised: object, handled: object):
-    """`handled` as the context of what the host raised, if it has none yet."""
-    if _is_exception_value(handled) and '__context__' not in _chain_fields(raised):
-        _set_context(raised, handled)
-
-
-def _same_exception(one: object, other: object) -> bool:
-    return one is other or _chain_fields(one) is _chain_fields(other)
-
-
-def _cause_of_raise(cause: object):
-    """The exception `raise .. from cause` names, made of a class of one."""
-    if isinstance(cause, MojoClass) or isinstance(cause, type) \
-            and _host_is_subclass(cause, BaseException):
-        cause = cause()
-    if cause is None or _is_exception_value(cause):
-        return cause
-    raise TypeError("exception causes must derive from BaseException")
-
-
-def _has_chain(value: object) -> bool:
-    """Whether the program finds `__cause__` and the like in `value`."""
-    if isinstance(value, MojoInstance):
-        return id(value._mojo_class) in _EXCEPTION_BASES
-    return isinstance(value, (BaseException, _BoundExceptionText))
-
-
-def _is_exception_value(value: object) -> bool:
-    return isinstance(value, (BaseException, MojoInstance, _BoundExceptionText))
 
 
 class _BoundExceptionText(str):
@@ -2606,9 +2509,6 @@ class _BoundExceptionText(str):
 
     def __hash__(self):
         return str.__hash__(self)
-
-    def __repr__(self):
-        return repr(self.__dict__['_mojo_exc_orig'])
 
 
 def _except_as_bound_text(exc):
@@ -3653,7 +3553,7 @@ class _ThreadedGenerator:
         and the compiler's exception model represents a raised exception as
         a type tag + opaque payload, not a real struct with a typed
         `.value`/`.args` field it can generate attribute-access code
-        against (only `MojoError`'s dedicated `_RAISED_VALUE` channel
+        against (only `MojoError`'s dedicated `_raised_mojo_value` channel
         and plain string messages are supported that way) — reading a
         value off one of OUR OWN classes' ordinary fields instead sidesteps
         that entirely. Assumes `self._sent_value`/`self._inject_exc` are
@@ -3926,8 +3826,6 @@ class MojoGeneratorObject:
         except StopIteration:
             self._finished = True
             self.return_value = self._raw_gen._return_value
-            if self.return_value is not None:
-                raise StopIteration(self.return_value)
             raise
         finally:
             self._leave(old)
@@ -3946,8 +3844,6 @@ class MojoGeneratorObject:
         except StopIteration:
             self._finished = True
             self.return_value = self._raw_gen._return_value
-            if self.return_value is not None:
-                raise StopIteration(self.return_value)
             raise
         finally:
             self._leave(old)
@@ -3972,8 +3868,6 @@ class MojoGeneratorObject:
         except StopIteration:
             self._finished = True
             self.return_value = self._raw_gen._return_value
-            if self.return_value is not None:
-                raise StopIteration(self.return_value)
             raise
         finally:
             self._leave(old)
@@ -4351,19 +4245,8 @@ class MojoInstance:
         # AttributeError even though `c.tag` worked. Mirror `_eval_member_of`
         # so the two spellings agree.
         if name in self.__dict__:
-            # Optional.value(): return the stored value (Variant not modeled).
-            if name == '_interp_value':
-                return self.__dict__[name]
             return self.__dict__[name]
         cls = self._mojo_class
-        # Optional.value(): special-cased because Variant is not modeled.
-        if name == 'value' and getattr(cls, 'name', '') == 'Optional':
-            stored = self.__dict__.get('_interp_value', None)
-            def _opt_value():
-                if not self.__dict__.get('_interp_has_value', False):
-                    raise Exception("value on empty Optional")
-                return stored
-            return _opt_value
         method = cls.methods.get(name)
         if method is not None:
             if name in cls.static_methods:
@@ -4450,8 +4333,6 @@ class MojoInstance:
         result = self._write_via('write_to')
         if result is not None:
             return result
-        if id(self._mojo_class) in _EXCEPTION_BASES:
-            return _mojo_exception_text(self)
         return repr(self)
 
     def __repr__(self):
@@ -4464,9 +4345,6 @@ class MojoInstance:
         result = self._write_via('write_to')
         if result is not None:
             return result
-        if id(self._mojo_class) in _EXCEPTION_BASES:
-            texts = [repr(a) for a in self.__dict__.get('args', ())]
-            return f"{self._mojo_class.name}({', '.join(texts)})"
         return f"<{self._mojo_class.name} instance>"
 
     def __len__(self):
@@ -4504,286 +4382,6 @@ class MojoInstance:
         if method is None:
             raise TypeError(f"object of type '{self._mojo_class.name}' is not callable")
         return method(self._mojo_class.interpreter, self, *args, **kwargs)
-
-    # The operators, asked by the host's own (`left + right`, `sum`, `sorted`).
-    # NotImplemented for one the class does not define leaves the other operand
-    # its turn, and then the TypeError, to the host.
-
-    def __add__(self, other):
-        return _mojo_operator(self, '__add__', '__radd__', other)
-
-    def __radd__(self, other):
-        return _mojo_method_or_not(self, '__radd__', other)
-
-    def __sub__(self, other):
-        return _mojo_operator(self, '__sub__', '__rsub__', other)
-
-    def __rsub__(self, other):
-        return _mojo_method_or_not(self, '__rsub__', other)
-
-    def __mul__(self, other):
-        return _mojo_operator(self, '__mul__', '__rmul__', other)
-
-    def __rmul__(self, other):
-        return _mojo_method_or_not(self, '__rmul__', other)
-
-    def __truediv__(self, other):
-        return _mojo_operator(self, '__truediv__', '__rtruediv__', other)
-
-    def __rtruediv__(self, other):
-        return _mojo_method_or_not(self, '__rtruediv__', other)
-
-    def __floordiv__(self, other):
-        return _mojo_operator(self, '__floordiv__', '__rfloordiv__', other)
-
-    def __rfloordiv__(self, other):
-        return _mojo_method_or_not(self, '__rfloordiv__', other)
-
-    def __mod__(self, other):
-        return _mojo_operator(self, '__mod__', '__rmod__', other)
-
-    def __rmod__(self, other):
-        return _mojo_method_or_not(self, '__rmod__', other)
-
-    def __pow__(self, other):
-        return _mojo_operator(self, '__pow__', '__rpow__', other)
-
-    def __rpow__(self, other):
-        return _mojo_method_or_not(self, '__rpow__', other)
-
-    def __and__(self, other):
-        return _mojo_operator(self, '__and__', '__rand__', other)
-
-    def __rand__(self, other):
-        return _mojo_method_or_not(self, '__rand__', other)
-
-    def __or__(self, other):
-        return _mojo_operator(self, '__or__', '__ror__', other)
-
-    def __ror__(self, other):
-        return _mojo_method_or_not(self, '__ror__', other)
-
-    def __xor__(self, other):
-        return _mojo_operator(self, '__xor__', '__rxor__', other)
-
-    def __rxor__(self, other):
-        return _mojo_method_or_not(self, '__rxor__', other)
-
-    def __lshift__(self, other):
-        return _mojo_operator(self, '__lshift__', '__rlshift__', other)
-
-    def __rlshift__(self, other):
-        return _mojo_method_or_not(self, '__rlshift__', other)
-
-    def __rshift__(self, other):
-        return _mojo_operator(self, '__rshift__', '__rrshift__', other)
-
-    def __rrshift__(self, other):
-        return _mojo_method_or_not(self, '__rrshift__', other)
-
-    def __lt__(self, other):
-        return _mojo_method_or_not(self, '__lt__', other)
-
-    def __le__(self, other):
-        return _mojo_method_or_not(self, '__le__', other)
-
-    def __gt__(self, other):
-        return _mojo_method_or_not(self, '__gt__', other)
-
-    def __ge__(self, other):
-        return _mojo_method_or_not(self, '__ge__', other)
-
-    def __neg__(self):
-        return _mojo_unary(self, '__neg__', 'bad operand type for unary -: ')
-
-    def __pos__(self):
-        return _mojo_unary(self, '__pos__', 'bad operand type for unary +: ')
-
-    def __invert__(self):
-        return _mojo_unary(self, '__invert__', 'bad operand type for unary ~: ')
-
-    def __abs__(self):
-        return _mojo_unary(self, '__abs__', 'bad operand type for abs(): ')
-
-    def __bool__(self):
-        methods = self._mojo_class.methods
-        if '__bool__' in methods:
-            return methods['__bool__'](self._mojo_class.interpreter, self)
-        if '__len__' in methods:
-            return methods['__len__'](self._mojo_class.interpreter, self) != 0
-        return True
-
-    def __iter__(self):
-        methods = self._mojo_class.methods
-        if '__iter__' in methods:
-            return _mojo_iter(self)
-        if '__getitem__' in methods:
-            return _mojo_items_by_index(self)
-        raise TypeError(f"'{self._mojo_class.name}' object is not iterable")
-
-    def __contains__(self, value):
-        method = self._mojo_class.methods.get('__contains__')
-        if method is not None:
-            return bool(method(self._mojo_class.interpreter, self, value))
-        for item in self.__iter__():
-            if item is value or item == value:
-                return True
-        return False
-
-
-def _mojo_exception_text(instance):
-    """`str()` of an instance of a class derived from a host exception: what
-    that exception says of the same `args` (`KeyError` quotes, `OSError`
-    numbers)."""
-    args = instance.__dict__.get('args', ())
-    try:
-        return str(_EXCEPTION_BASES[id(instance._mojo_class)](*args))
-    except TypeError:
-        return str(Exception(*args))
-
-
-def _mojo_method_or_not(instance, name, other):
-    """`instance.name(other)`, or NotImplemented if the class has no such
-    method."""
-    cls = instance._mojo_class
-    method = cls.methods.get(name)
-    if method is None:
-        return NotImplemented
-    return method(cls.interpreter, instance, other)
-
-
-def _mojo_operator(left, name, reflected, right):
-    """`left.name(right)` and, if it answers NotImplemented, the `reflected`
-    method of `right`. Two Mojo instances share one host type, for which the
-    host would not ask the second; as in CPython a subclass that redefines the
-    reflected method is asked first."""
-    if not isinstance(right, MojoInstance) or right._mojo_class is left._mojo_class:
-        return _mojo_method_or_not(left, name, right)
-    theirs = right._mojo_class
-    first = (theirs.methods.get(reflected) is not left._mojo_class.methods.get(reflected)
-             and _mojo_derives(theirs, left._mojo_class))
-    if first:
-        result = _mojo_method_or_not(right, reflected, left)
-        if result is not NotImplemented:
-            return result
-    result = _mojo_method_or_not(left, name, right)
-    if result is NotImplemented and not first:
-        result = _mojo_method_or_not(right, reflected, left)
-    return result
-
-
-def _mojo_unary(instance, name, refusal):
-    cls = instance._mojo_class
-    method = cls.methods.get(name)
-    if method is None:
-        raise TypeError(f"{refusal}'{cls.name}'")
-    return method(cls.interpreter, instance)
-
-
-def _mojo_items_by_index(instance):
-    """The old iteration protocol: `__getitem__` of 0, 1, ... until it raises
-    IndexError."""
-    i = 0
-    while True:
-        try:
-            item = instance[i]
-        except IndexError:
-            return
-        yield item
-        i += 1
-
-
-def _mojo_derives(cls, base):
-    """Whether the MojoClass `cls` is `base` or has it among its bases."""
-    if cls is base:
-        return True
-    for b in cls.bases:
-        if _mojo_derives(b, base):
-            return True
-    return False
-
-
-def _mojo_is_instance(value, cls):
-    """`isinstance()` where `value` or `cls` may be one of this file's."""
-    if isinstance(cls, tuple):
-        for c in cls:
-            if _mojo_is_instance(value, c):
-                return True
-        return False
-    if isinstance(value, _BoundExceptionText):
-        # The exception, and the text a handler in Mojo is given.
-        return isinstance(value, cls) or isinstance(value._mojo_exc_orig, cls)
-    if isinstance(cls, MojoClass):
-        return isinstance(value, MojoInstance) and _mojo_derives(value._mojo_class, cls)
-    if isinstance(value, MojoInstance) and isinstance(cls, type):
-        base = _EXCEPTION_BASES.get(id(value._mojo_class), object)
-        return _host_is_subclass(base, cls)
-    return isinstance(value, cls)
-
-
-def _host_is_subclass(cls: object, base: object):
-    """The host's `issubclass()`, for operands the self-hosting compiler must
-    not narrow to a class of this file."""
-    return issubclass(cls, base)
-
-
-def _mojo_is_subclass(cls, base):
-    """`issubclass()` where either may be a class of the program."""
-    if isinstance(base, tuple):
-        for b in base:
-            if _mojo_is_subclass(cls, b):
-                return True
-        return False
-    if isinstance(cls, MojoClass):
-        if isinstance(base, MojoClass):
-            return _mojo_derives(cls, base)
-        return _host_is_subclass(_EXCEPTION_BASES.get(id(cls), object), base)
-    if isinstance(base, MojoClass):
-        if not isinstance(cls, type):
-            raise TypeError("issubclass() arg 1 must be a class")
-        return False
-    return _host_is_subclass(cls, base)
-
-
-def _mojo_type_of(value):
-    """`type(value)` as the program sees it."""
-    if isinstance(value, MojoInstance):
-        return value._mojo_class
-    if isinstance(value, MojoClass):
-        return type
-    if isinstance(value, _BoundExceptionText):
-        return type(value._mojo_exc_orig)
-    if isinstance(value, MojoString):
-        return str
-    return type(value)
-
-
-def _mojo_has_attribute(value, name):
-    """`hasattr()`: a MojoInstance forwards every special method to its class,
-    so the host's own answer is yes for those the class does not have."""
-    if isinstance(value, MojoInstance) and name[:2] == '__' and name[-2:] == '__':
-        cls = value._mojo_class
-        return (name in value.__dict__ or name in cls.methods or name in cls.comptime_aliases
-                or hasattr(object, name) or name in ('__dict__', '__module__'))
-    return hasattr(value, name)
-
-
-def _mojo_can_iterate(value):
-    """Whether `value` may be iterated: every MojoInstance has the host's
-    `__iter__`, but its class may have none."""
-    if isinstance(value, MojoInstance):
-        methods = value._mojo_class.methods
-        return '__iter__' in methods or '__getitem__' in methods
-    return hasattr(value, '__iter__')
-
-
-def _mojo_named_operands(message, left, right):
-    """The host's message of an operator with the classes of the program in
-    place of `MojoInstance`, left operand first."""
-    for operand in (left, right):
-        if isinstance(operand, MojoInstance):
-            message = message.replace("'MojoInstance'", f"'{operand._mojo_class.name}'", 1)
-    return message
 
 
 class BoundMethod:
@@ -5014,247 +4612,6 @@ def _c3_merge(bases, seqs):
     return out
 
 
-# Host-backed program classes (a program class deriving from a Python class
-# such as `string.Template`): id(host_cls) -> (own instance fields,
-# interpreter, defining scope). Module tables keyed by `id` are used for the
-# records of classes that ARE real Python classes, for the same reason as
-# `_EXCEPTION_BASES`/`_OWN_NAMES` above: the self-hosted compiler hardcodes
-# MojoClass's field table.
-_HOST_CLASS_FIELDS = {}
-
-# Marks an instance whose declared fields have been initialized, so that a
-# subclass's `__init__` wrapper calling `super().__init__` does not evaluate
-# the base's field defaults a second time.
-_HOST_FIELDS_INIT_MARK = '__mojo_fields_initialized__'
-
-
-def _is_host_class_base(base):
-    """Whether `base` is a Python class a program class must really derive
-    from through a host class.
-
-    `object` stays the implicit base of an ordinary MojoClass; a Protocol is
-    a structural annotation and a host exception is modelled by
-    `_EXCEPTION_BASES` over a MojoClass. Every other host class (including a
-    class loaded from a `.py` module beside the program) has to be in the real
-    `__mro__` so its methods and `super()` work."""
-    if not isinstance(base, type):
-        return False
-    if base is object:
-        return False
-    if getattr(base, '_is_protocol', False):
-        return False
-    if issubclass(base, BaseException):
-        return False
-    return True
-
-
-def _mojo_array_field_default(interp, def_scope, type_ann):
-    """The zero-filled list a fixed-size array field defaults to, or None."""
-    if not isinstance(type_ann, str):
-        return None
-    m = MojoClass._ARRAY_TYPE_RE.match(type_ann)
-    if not m:
-        return None
-    elem_type, size_str = m.group(1), m.group(2)
-    if size_str.isdigit():
-        size = int(size_str)
-    else:
-        lookup_scope = def_scope or interp.scope
-        try:
-            size = lookup_scope.get(size_str)
-        except NameError:
-            return None
-        if not isinstance(size, int) or isinstance(size, bool):
-            return None
-    elem_default = MojoClass._ARRAY_ELEM_DEFAULTS.get(elem_type, 0)
-    return [elem_default] * size
-
-
-def _initialize_declared_fields(interp, instance, fields, def_scope):
-    """Fill `instance`'s declared fields from their declarations/values.
-
-    Shared by MojoClass.__call__ and host-backed classes' `__init__` wrapper
-    so both representations initialize fields identically."""
-    for f in fields:
-        if interp._is_instance(f, 'VarDecl'):
-            if f.value is None:
-                array_default = _mojo_array_field_default(
-                    interp, def_scope, getattr(f, 'type_ann', None))
-                if array_default is not None:
-                    setattr(instance, f.name, array_default)
-                    continue
-                container_default = interp._container_field_default(
-                    getattr(f, 'type_ann', None))
-                if container_default is not None:
-                    setattr(instance, f.name, container_default)
-                    continue
-            value = interp.eval_expr(f.value) if f.value is not None else None
-            value = _unwrap_dataclass_field(value)
-            value = interp._coerce_to_declared_type(
-                value, getattr(f, 'type_ann', None), f)
-            setattr(instance, f.name, value)
-        elif interp._is_instance(f, 'AssignStmt'):
-            value = interp.eval_expr(f.value) if f.value is not None else None
-            target = f.target
-            if interp._is_instance(target, 'IdentExpr'):
-                setattr(instance, target.name, _unwrap_dataclass_field(value))
-
-
-def _implicit_fieldwise_init(interp, instance, fields, args, is_exception):
-    """Bind positional constructor arguments to declared fields in order."""
-    field_names = []
-    field_anns = []
-    field_nodes = []
-    for f in fields:
-        if interp._is_instance(f, 'VarDecl'):
-            field_names.append(f.name)
-            field_anns.append(getattr(f, 'type_ann', None))
-            field_nodes.append(f)
-        elif interp._is_instance(f, 'AssignStmt') and not is_exception \
-                and interp._is_instance(f.target, 'IdentExpr'):
-            field_names.append(f.target.name)
-            field_anns.append(getattr(f, 'type_ann', None))
-            field_nodes.append(f.target)
-    for i, a in enumerate(args):
-        if i < len(field_names):
-            a = interp._declared_conversion(a, field_anns[i], field_nodes[i])
-            setattr(instance, field_names[i], a)
-
-
-def _host_instance_fields_for_class(cls):
-    """The declared instance fields of a host-backed class and its bases,
-    furthest base first, matching MojoClass field merge order."""
-    fields = []
-    for base in reversed(cls.__mro__):
-        meta = _HOST_CLASS_FIELDS.get(id(base))
-        if meta is not None:
-            fields.extend(meta[0])
-    return fields
-
-
-def _initialize_host_class_fields(cls, instance):
-    """Initialize all declared fields of a host-backed instance once."""
-    try:
-        inst_dict = object.__getattribute__(instance, '__dict__')
-    except AttributeError:
-        inst_dict = None
-    if inst_dict is not None:
-        if inst_dict.get(_HOST_FIELDS_INIT_MARK):
-            return
-        inst_dict[_HOST_FIELDS_INIT_MARK] = True
-    for base in reversed(cls.__mro__):
-        meta = _HOST_CLASS_FIELDS.get(id(base))
-        if meta is not None:
-            fields, interp, def_scope = meta
-            _initialize_declared_fields(interp, instance, fields, def_scope)
-
-
-class _HostStaticMethod:
-    """Descriptor for an installed `@staticmethod`: attribute lookup returns
-    the wrapper itself, with no receiver bound."""
-    def __init__(self, func):
-        self.func = func
-
-    def __get__(self, instance, owner=None):
-        return self.func
-
-
-class _HostClassMethodBound:
-    def __init__(self, func, cls):
-        self.func = func
-        self.cls = cls
-
-    def __call__(self, *args, **kwargs):
-        return self.func(self.cls, *args, **kwargs)
-
-
-class _HostClassMethod:
-    """Descriptor for an installed `@classmethod`: class or instance lookup
-    binds the owning class (the subclass, when inherited) as `cls`."""
-    def __init__(self, func):
-        self.func = func
-
-    def __get__(self, instance, owner=None):
-        cls = owner if owner is not None else type(instance)
-        return _HostClassMethodBound(self.func, cls)
-
-
-def _host_super_getattr(after, instance, name):
-    """`super(after, instance).name` for a host-backed class, without
-    Python's `super()` — this file self-hosts, and that compiler has no
-    `super()` (see MojoError). Searches the real `__mro__` after `after` and
-    binds a descriptor found there to `instance` (or to the class itself when
-    `instance` is a class, the classmethod case)."""
-    if isinstance(instance, type):
-        mro = instance.__mro__
-        is_class = True
-    else:
-        mro = type(instance).__mro__
-        is_class = False
-    found = False
-    for base in mro:
-        if not found:
-            if base is after:
-                found = True
-            continue
-        if name in base.__dict__:
-            attr = base.__dict__[name]
-            getter = getattr(attr, '__get__', None)
-            if getter is not None:
-                if is_class:
-                    return getter(None, instance)
-                return getter(instance, type(instance))
-            return attr
-    raise AttributeError(
-        f"'super' object has no attribute '{name}'")
-
-
-def _make_host_method_wrapper(interp, func, name, kind):
-    """A Python-level function for a program method installed on a host class.
-
-    The wrapper turns Python's descriptor binding (`self`/`cls` already
-    supplied by Python) back into this interpreter's BoundMethod /
-    BoundClassMethod call. `kind == 'init'` also initializes the class's
-    declared fields before the program's `__init__` body runs, mirroring
-    MojoClass.__call__."""
-    def _wrapper(*args, **kwargs):
-        if kind == 'staticmethod':
-            return interp.invoke(func, *args, **kwargs)
-        if not args:
-            raise TypeError(
-                f"{name}() missing 1 required positional argument")
-        if kind == 'classmethod':
-            return BoundClassMethod(func, args[0], interp)(*args[1:], **kwargs)
-        if kind == 'init':
-            _initialize_host_class_fields(type(args[0]), args[0])
-        return BoundMethod(func, args[0], interp)(*args[1:], **kwargs)
-    _wrapper.__name__ = name
-    _wrapper.__qualname__ = name
-    return _wrapper
-
-
-def _make_host_default_init_wrapper(interp, owner_box):
-    """`__init__` for a host-backed class with declared fields but no
-    program-defined `__init__`: initialize fields, then delegate to the next
-    host base's `__init__` (or bind positional arguments to fields when the
-    base is object, as MojoClass.__call__ does)."""
-    def _wrapper(self, *args, **kwargs):
-        _initialize_host_class_fields(type(self), self)
-        owner = owner_box[0]
-        base_init = _host_super_getattr(owner, self, '__init__')
-        if getattr(base_init, '__objclass__', None) is object:
-            if args and not kwargs:
-                _implicit_fieldwise_init(
-                    interp, self, _host_instance_fields_for_class(type(self)),
-                    args, False)
-                return None
-            return base_init(*args, **kwargs)
-        return base_init(*args, **kwargs)
-    _wrapper.__name__ = '__init__'
-    _wrapper.__qualname__ = '__init__'
-    return _wrapper
-
-
 class MojoClass:
     """Represents a class/struct defined in Mojo code."""
     _ARRAY_TYPE_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\[([A-Za-z_][A-Za-z0-9_]*|\d+)\]$')
@@ -5345,11 +4702,55 @@ class MojoClass:
 
     def __call__(self, *args, **kwargs):
         instance = MojoInstance(self)
-        if id(self) in _EXCEPTION_BASES:
-            # As `BaseException.__new__` does, before any `__init__`.
-            instance.__dict__['args'] = args
-        _initialize_declared_fields(
-            self.interpreter, instance, self.fields, self.def_scope)
+        for f in self.fields:
+            if self.interpreter._is_instance(f, 'VarDecl'):
+                # Array-default handled as its own early-exit branch, NOT
+                # folded into `value`'s own assignment chain below (self-host
+                # build note: MojoClass is one of myinterpreter.py's own
+                # hardcoded struct_field_types entries — the self-hosted
+                # compiler infers one C type per Python local from how it's
+                # used across the WHOLE function, so any assignment of
+                # `_array_field_default`'s result into `value` — even inside
+                # a ternary — made it infer `value` as `MojoList *`
+                # unconditionally, breaking `make check-selfhost` with
+                # "invalid types in conversion to integer" the moment
+                # `_coerce_to_declared_type`'s differently-typed result also
+                # flowed into that same `value`, even though the interpreter
+                # itself ran fine either way. `array_default` is its own
+                # local, assigned from nowhere else, so it can't contaminate
+                # `value`'s original, already-self-host-clean inference.)
+                if f.value is None:
+                    array_default = self._array_field_default(getattr(f, 'type_ann', None))
+                    if array_default is not None:
+                        setattr(instance, f.name, array_default)
+                        continue
+                    # A `List`/`Dict`/`Set` field (bare or `List[T]` spelling)
+                    # with no initializer binds a fresh empty container of the
+                    # declared kind — the compiled path's answer and real
+                    # Mojo's — instead of None. Own local + `continue`, never
+                    # folded into `value`: same self-host inference reason as
+                    # the `_array_field_default` branch directly above.
+                    container_default = self.interpreter._container_field_default(getattr(f, 'type_ann', None))
+                    if container_default is not None:
+                        setattr(instance, f.name, container_default)
+                        continue
+                value = self.interpreter.eval_expr(f.value) if f.value is not None else None
+                value = _unwrap_dataclass_field(value)
+                value = self.interpreter._coerce_to_declared_type(value, getattr(f, 'type_ann', None), f)
+                setattr(instance, f.name, value)
+            elif self.interpreter._is_instance(f, 'AssignStmt'):
+                # AssignStmt has a single `.target`, not a `.targets` list
+                # (fire_compiler.py's AssignStmt dataclass) — this branch
+                # raised "'AssignStmt' object has no attribute 'targets'"
+                # on any instantiation of a class with a bare `NAME = value`
+                # class-body attribute (e.g. `class Foo: count = 0`).
+                # `name: Type = field(default=...)` lands here (an AssignStmt
+                # carrying `type_ann`, not a VarDecl), so the dataclass Field
+                # unwrap applies to it too.
+                value = self.interpreter.eval_expr(f.value) if f.value is not None else None
+                target = f.target
+                if self.interpreter._is_instance(target, 'IdentExpr'):
+                    setattr(instance, target.name, _unwrap_dataclass_field(value))
         init = self.methods.get('__init__')
         if init is not None:
             interp = self.interpreter
@@ -5367,13 +4768,58 @@ class MojoClass:
             # x=3, y=4 (matches gimple_codegen's _synthesize_fieldwise_inits
             # and real Mojo). Previously the interpreter ignored the args,
             # leaving every field None ("unsupported operand +: None + None").
-            _implicit_fieldwise_init(
-                self.interpreter, instance, self.fields, args,
-                id(self) in _EXCEPTION_BASES)
+            field_names = []
+            field_anns = []
+            field_nodes = []
+            for f in self.fields:
+                if self.interpreter._is_instance(f, 'VarDecl'):
+                    field_names.append(f.name)
+                    field_anns.append(getattr(f, 'type_ann', None))
+                    field_nodes.append(f)
+                elif self.interpreter._is_instance(f, 'AssignStmt') \
+                        and self.interpreter._is_instance(f.target, 'IdentExpr'):
+                    field_names.append(f.target.name)
+                    field_anns.append(getattr(f, 'type_ann', None))
+                    field_nodes.append(f.target)
+            for i, a in enumerate(args):
+                if i < len(field_names):
+                    fname = field_names[i]
+                    a = self.interpreter._declared_conversion(
+                        a, field_anns[i], field_nodes[i])
+                    setattr(instance, fname, a)
         return instance
 
-    def __repr__(self):
-        return f"<class '__main__.{self.name}'>"
+    def _array_field_default(self, type_ann):
+        """A fixed-size array field (`cell_ids: Int[MAX_CELLS]`) with no
+        explicit initializer must default to a zero-filled list of the
+        declared length, same as real Mojo — not None (BUG-2026: struct array
+        fields not initialized when the struct is defined in an imported
+        module, `TypeError: 'NoneType' object does not support item
+        assignment` on the first indexed write). Returns None (not a
+        defaulted array) if `type_ann` isn't a string, isn't `ElemType[size]`
+        shape, or the size can't be resolved."""
+        if not isinstance(type_ann, str):
+            return None
+        m = self._ARRAY_TYPE_RE.match(type_ann)
+        if not m:
+            return None
+        elem_type, size_str = m.group(1), m.group(2)
+        if size_str.isdigit():
+            size = int(size_str)
+        else:
+            # A named comptime constant (e.g. `MAX_CELLS`) — resolve it in
+            # the struct's OWN defining scope, not the caller's, mirroring
+            # how `__init__` bodies already resolve such names via their
+            # captured closure scope.
+            lookup_scope = self.def_scope or self.interpreter.scope
+            try:
+                size = lookup_scope.get(size_str)
+            except NameError:
+                return None
+            if not isinstance(size, int) or isinstance(size, bool):
+                return None
+        elem_default = self._ARRAY_ELEM_DEFAULTS.get(elem_type, 0)
+        return [elem_default] * size
 
     def __getitem__(self, item):
         # A user-defined generic struct instantiated with explicit type/value
@@ -5572,63 +5018,6 @@ class _MojoUnsafePointerType:
         # slot; the no-arg spelling defaults to 1 there too.
         return _MojoPointer([None] * max(1, count))
 
-
-class _MojoOptionalValue:
-    """Wrapper for a Mojo `Optional[T]` value in the interpreter.
-
-    Backed by a plain Python value-or-None. Truthiness follows Python's
-    None semantics (None is falsy). `.value()` returns the stored value.
-
-    Linked_list interpreter lane.
-    """
-    def __init__(self, value):
-        self._value = value
-    def __bool__(self):
-        return self._value is not None
-    def value(self):
-        if self._value is None:
-            raise Exception("value on empty Optional")
-        return self._value
-    def __repr__(self):
-        if self._value is None:
-            return "None"
-        return repr(self._value)
-
-class _MojoOptionalType:
-    """`Optional[T]` (subscript ignored - no generic-type system)."""
-    def __getitem__(self, item):
-        return self
-    def __call__(self, *args, **kwargs):
-        if not args:
-            return _MojoOptionalValue(None)
-        if len(args) == 1 and args[0] is None:
-            return _MojoOptionalValue(None)
-        return _MojoOptionalValue(args[0])
-
-_MojoOptionalType = _MojoOptionalType()
-
-class _MojoLinkedListValue(list):
-    """A `LinkedList` value backed by a Python list, with a Mojo-shaped repr."""
-
-    def __repr__(self):
-        return "LinkedList(" + ", ".join(repr(x) for x in self) + ")"
-
-
-class _MojoLinkedListType:
-    """`LinkedList[T]` (subscript ignored - no generic-type system).
-
-    Backed by a plain Python list, mirroring `_MojoListType`. LinkedList's
-    Node-based implementation is beyond this parser; backing by a Python list
-    makes iteration, len, append, indexing work via Python's own semantics.
-
-    Linked_list interpreter lane.
-    """
-    def __getitem__(self, item):
-        return self
-    def __call__(self, *args, **kwargs):
-        return _MojoLinkedListValue(args)
-
-_MojoLinkedListType = _MojoLinkedListType()
 
 class _MojoListType:
     """`List[T]` (subscript ignored - no generic-type system).
@@ -7188,11 +6577,7 @@ def _mojo_iter(value):
         cls: 'MojoClass' = value._mojo_class
         method = cls.methods.get('__iter__')
         if method is not None:
-            iterator = method(cls.interpreter, value)
-            if isinstance(iterator, MojoInstance):
-                return _mojo_struct_iter_steps(cls, iterator)
-            # A generator, or an iterator of the host's: `iter()` answers it.
-            return iter(iterator)
+            return _mojo_struct_iter_steps(cls, method(cls.interpreter, value))
     return iter(value)
 
 
@@ -7207,7 +6592,7 @@ def _mojo_struct_iter_steps(cls, iterator):
             return
 
 
-def _mojo_next(iterator: object, *default):
+def _mojo_next(iterator, *default):
     """`next(iterator[, default])` that also drives a Mojo struct's own
     `__next__`. Anything that is not a `MojoInstance` goes to the builtin
     unchanged. A struct without `__next__` is refused with CPython's own
@@ -7286,26 +6671,6 @@ def _mojo_builtin_args(func, args):
     elif key not in _MOJO_ITER_FIRST_ARG or not args:
         return args
     return (_mojo_iterable(args[0]),) + tuple(args[1:])
-
-
-def _mojo_own_builtin(func):
-    """This file's version of a builtin that has to know its classes."""
-    if func is isinstance:
-        return _mojo_is_instance
-    if func is issubclass:
-        return _mojo_is_subclass
-    if func is type:
-        return _mojo_type_of
-    if func is hasattr:
-        return _mojo_has_attribute
-    return func
-
-
-# The in-place method of each augmented operator.
-_IN_PLACE_METHODS = {
-    '+': '__iadd__', '-': '__isub__', '*': '__imul__', '/': '__itruediv__',
-    '//': '__ifloordiv__', '%': '__imod__', '**': '__ipow__', '&': '__iand__',
-    '|': '__ior__', '^': '__ixor__', '<<': '__ilshift__', '>>': '__irshift__'}
 
 
 class _MojoSIMD:
@@ -7760,9 +7125,7 @@ class _MojoCompileInfoRequest:
 
 
 class _MojoCompileInfo:
-    """`std.compile.compile_info` shim, also reachable as `std.sys.compile`'s
-    `compile_info` (and either package's `compile` submodule) in the
-    new-modular stdlib.
+    """`std.compile.compile_info` shim.
 
     Subscript syntax is validated in Interpreter.eval_SubscriptExpr (it must
     inspect the bracket's AST, not the evaluated kernel value). __getitem__ is a
@@ -7876,108 +7239,33 @@ def _build_testing_shims(interpreter):
 
 
 class _MojoSuper:
-    """What `super` and `super()` are inside a method: attributes are looked up
-    in the classes after the method's own in the `__mro__` of the instance, and
-    after those in `object` or the host exception the class derives from.
+    """Proxy returned by `super` inside a struct method. `super.__init__(tag)`
+    resolves to the parent struct's `__init__` method bound to `self`, so the
+    call passes `self` as the first argument automatically.
 
     Uses `__getattribute__` (not `__getattr__`) because `__init__` is a special
     method name — Python finds it as a class attribute (the constructor) before
     consulting `__getattr__`, so `super.__init__` would return the bound
     constructor instead of the parent struct's `__init__`."""
-    def __init__(self, after, self_instance, interpreter):
-        object.__setattr__(self, '_after', after)
+    def __init__(self, base_class, self_instance, interpreter):
+        object.__setattr__(self, '_base_class', base_class)
         object.__setattr__(self, '_self', self_instance)
         object.__setattr__(self, '_interpreter', interpreter)
 
-    def __call__(self, *args):
-        """`super()`, and `super(Class, self)` with the class spelled out."""
-        if not args:
-            return self
-        return _MojoSuper(args[0], args[1], object.__getattribute__(self, '_interpreter'))
-
     def __getattribute__(self, name):
-        instance = object.__getattribute__(self, '_self')
-        interpreter = object.__getattribute__(self, '_interpreter')
-        after = object.__getattribute__(self, '_after')
-        if isinstance(after, type) and not isinstance(after, MojoClass):
-            # A method of a host-backed class: the real `__mro__` (host
-            # bases, inherited program classes and object) has the attribute,
-            # and `_host_super_getattr` resolves it with the right descriptor
-            # binding. `instance` is an instance or, for a classmethod, the
-            # class itself.
-            try:
-                return _host_super_getattr(after, instance, name)
-            except AttributeError:
-                raise _tag_attribute_error(
-                    AttributeError(f"'super' object has no attribute '{name}'"),
-                    self, name)
-        cls = instance if isinstance(instance, MojoClass) else instance._mojo_class
-        found = False
-        for base in cls.__mro__:
-            if base is after:
-                found = True
-            elif found and name in base.methods:
-                method = base.methods[name]
-                if name in base.static_methods:
-                    return method
-                if name in base.class_methods:
-                    return BoundClassMethod(method, cls, interpreter)
-                return BoundMethod(method, instance, interpreter)
-            elif found and name in base.comptime_aliases:
-                return base.comptime_aliases[name]
-        if name in _MojoRootMethod.NAMES and isinstance(instance, MojoInstance):
-            return _MojoRootMethod(name, instance)
+        base_cls = object.__getattribute__(self, '_base_class')
+        if name in base_cls.methods:
+            return BoundMethod(
+                base_cls.methods[name],
+                object.__getattribute__(self, '_self'),
+                object.__getattribute__(self, '_interpreter'))
+        if name in ('_base_class', '_self', '_interpreter'):
+            return object.__getattribute__(self, name)
+        if name in base_cls.comptime_aliases:
+            return base_cls.comptime_aliases[name]
         raise _tag_attribute_error(
-            AttributeError(f"'super' object has no attribute '{name}'"),
+            AttributeError(f"super object has no attribute '{name}'"),
             self, name)
-
-
-class _MojoRootMethod:
-    """A method of `object`, or of the host exception a class derives from,
-    bound to a MojoInstance: what `super()` reaches past the program's own
-    classes."""
-    NAMES = ('__init__', '__str__', '__repr__', '__setattr__', '__eq__', '__hash__')
-
-    def __init__(self, name, instance):
-        self.name = name
-        self.instance = instance
-
-    def __call__(self, *args, **kwargs):
-        instance = self.instance
-        is_exception = id(instance._mojo_class) in _EXCEPTION_BASES
-        if self.name == '__init__':
-            if is_exception:
-                instance.__dict__['args'] = args
-            elif args or kwargs:
-                raise TypeError(f"{instance._mojo_class.name}.__init__() takes exactly one argument "
-                                f"(the instance to initialize)")
-            return None
-        if self.name == '__setattr__':
-            instance.__dict__[args[0]] = args[1]
-            return None
-        if self.name == '__eq__':
-            return True if instance is args[0] else NotImplemented
-        if self.name == '__hash__':
-            return object.__hash__(instance)
-        if is_exception:
-            if self.name == '__str__':
-                return _mojo_exception_text(instance)
-            texts = [repr(a) for a in instance.__dict__.get('args', ())]
-            return f"{instance._mojo_class.name}({', '.join(texts)})"
-        return f"<__main__.{instance._mojo_class.name} object at {hex(id(instance))}>"
-
-
-class _MojoRootFunction:
-    """`Exception.__init__` and its like taken from the class: a call gives the
-    instance itself, which may be one of the program's (`__init__(self, m)`)."""
-    def __init__(self, host_class, name):
-        self.host_class = host_class
-        self.name = name
-
-    def __call__(self, *args, **kwargs):
-        if args and isinstance(args[0], MojoInstance):
-            return _MojoRootMethod(self.name, args[0])(*args[1:], **kwargs)
-        return getattr(self.host_class, self.name)(*args, **kwargs)
 
 
 _AUTO_STUB_VALUE = 0
@@ -8488,6 +7776,7 @@ class Interpreter:
         self.argv = argv if argv is not None else [filename or '<input>']
         self._mojo_module_cache = {}
         self._func_specs = {}
+        self._raised_mojo_value = None
         # The one `_SysProxy` this interpreter binds `sys` to (see
         # _setup_builtins). Kept here because imports must resolve the
         # canonical sys module even when `lazy import sys` has temporarily
@@ -8567,14 +7856,7 @@ class Interpreter:
             cache[module_name] = namespace
             return namespace
 
-        if module_name in ('std.compile', 'std.compile.compile',
-                           'std.sys.compile', 'std.sys.compile.compile'):
-            # `std.sys.compile` is the new-modular spelling of the same
-            # offload-compile query module (re-exporting `compile_info` from
-            # `std.sys.compile.compile`). It must reach this shim rather than
-            # the catch-all `std.*` auto-stub below, whose values are all 0:
-            # that would silently accept a computed-kernel `compile_info`
-            # request instead of refusing it with the canonical diagnostic.
+        if module_name in ('std.compile',):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(compile_info=_MojoCompileInfo(self))
@@ -8676,9 +7958,7 @@ class Interpreter:
             # _MojoListType's docstring for the full failure chain.
             if module_name in cache:
                 return cache[module_name]
-            namespace = types.SimpleNamespace(List=self.scope.get('List'),
-                                            Optional=self.scope.get('Optional'),
-                                            LinkedList=_MojoLinkedListType)
+            namespace = types.SimpleNamespace(List=self.scope.get('List'))
             cache[module_name] = namespace
             return namespace
 
@@ -8847,7 +8127,6 @@ class Interpreter:
         self.scope.define('open', open)
         self.scope.define('input', input)
         self.scope.define('isinstance', isinstance)
-        self.scope.define('issubclass', issubclass)
         self.scope.define('hasattr', hasattr)
         self.scope.define('getattr', getattr)
         self.scope.define('setattr', setattr)
@@ -9089,21 +8368,7 @@ class Interpreter:
         self.scope.define('MutUnsafePointer', unsafe_pointer_type)
         self.scope.define('ImmutUnsafePointer', unsafe_pointer_type)
         self.scope.define('DeviceBuffer', unsafe_pointer_type)
-        # Safe `Pointer[T]` (linked_list interpreter lane): back it by the
-        # same buffer-based _MojoPointer machinery as UnsafePointer, since the
-        # interpreter has no separate memory model for safe pointers. This
-        # lets LinkedList's `Pointer[Node]` fields (`_head`, `_tail`, `src`,
-        # `curr`) and `Pointer(to=x)` / `ptr[]` / `ptr.value()` lower to
-        # real operations instead of auto-stubbing to 0.
-        self.scope.define('Pointer', unsafe_pointer_type)
-        self.scope.define('MutPointer', unsafe_pointer_type)
-        # `Pointer[T]` is already defined above as `unsafe_pointer_type`
-        # (same buffer-based _MojoPointer machinery), so safe pointers
-        # behave like unsafe ones in the interpreter. This unblocks code
-        # that uses `Pointer[Node]` (e.g. linked_list's _head/_tail) even
-        # though LinkedList itself is backed by a Python list.
         self.scope.define('List', _MojoListType())
-        self.scope.define('Optional', _MojoOptionalType)
 
         # GPU/DeviceContext basics — no real GPU backend, kernels launched
         # via enqueue_function just run serially on the CPU (see
@@ -9504,83 +8769,6 @@ class Interpreter:
                     f"applying decorator to {node.name!r} failed: {e}") from e
         return bound
 
-    def _define_host_class(self, node, python_bases, kw_dict, methods,
-                           actual_fields, comptime_aliases,
-                           static_methods, class_methods, method_scope):
-        """Create a program class as a real Python class over its host bases.
-
-        Used when the class has class keywords (PEP 692/728 TypedDict and
-        friends) or when it derives from a Python class (`string.Template`, a
-        class from a `.py` module beside the program, `enum.Enum`, ...). The
-        program's methods are installed as functions that re-enter this
-        interpreter, and declared fields are initialized by the `__init__`
-        wrapper before the program's own `__init__` runs."""
-        ns = {'__module__': getattr(self, 'module_name', None) or '__main__',
-              '__qualname__': node.name}
-        anns = {}
-        for f in actual_fields:
-            if self._is_instance(f, 'VarDecl') and getattr(f, 'type_ann', None) is not None:
-                try:
-                    anns[f.name] = self.eval_expr(f.type_ann)
-                except Exception:
-                    anns[f.name] = getattr(f, 'type_ann', None)
-            elif self._is_instance(f, 'AssignStmt') and f.value is not None:
-                t = f.target
-                if self._is_instance(t, 'IdentExpr'):
-                    try:
-                        ns[t.name] = self.eval_expr(f.value)
-                    except Exception:
-                        pass
-        if anns:
-            ns['__annotations__'] = anns
-        for k, v in comptime_aliases.items():
-            ns.setdefault(k, v)
-        instance_fields = []
-        for f in actual_fields:
-            if self._is_instance(f, 'VarDecl'):
-                instance_fields.append(f)
-            elif self._is_instance(f, 'AssignStmt') \
-                    and getattr(f, 'type_ann', None) is not None \
-                    and self._is_instance(f.target, 'IdentExpr'):
-                instance_fields.append(f)
-        for mname in methods:
-            mfunc = methods[mname]
-            if mname in static_methods:
-                kind = 'staticmethod'
-            elif mname in class_methods:
-                kind = 'classmethod'
-            elif mname == '__init__':
-                kind = 'init'
-            else:
-                kind = 'method'
-            wrapper = _make_host_method_wrapper(self, mfunc, mname, kind)
-            if kind == 'staticmethod':
-                ns[mname] = _HostStaticMethod(wrapper)
-            elif kind == 'classmethod':
-                ns[mname] = _HostClassMethod(wrapper)
-            else:
-                ns[mname] = wrapper
-        owner_box = [None]
-        has_host_base = False
-        for b in python_bases:
-            if _is_host_class_base(b):
-                has_host_base = True
-                break
-        if has_host_base and '__init__' not in methods and instance_fields:
-            ns['__init__'] = _make_host_default_init_wrapper(self, owner_box)
-
-        def _exec_body(_ns):
-            _ns.update(ns)
-
-        cls = types.new_class(node.name, tuple(python_bases), kw_dict, _exec_body)
-        owner_box[0] = cls
-        method_scope.define('__class__', cls)
-        if instance_fields:
-            _HOST_CLASS_FIELDS[id(cls)] = (instance_fields, self, self.scope)
-        cls = self._apply_function_decorators(node, cls)
-        self.scope.define(node.name, cls)
-        return cls
-
     def execute_StructDef(self, node):
         """Execute struct/class definition.
 
@@ -9626,17 +8814,13 @@ class Interpreter:
                 # closed= / PEP 728 extra_items=) can be created through
                 # Python's class-creation protocol below.
                 python_bases.append(base_cls)
-        if len(base_classes) > 1:
-            merged_fields = self._merge_by_mro(node.name, base_classes, methods, comptime_aliases)
-        # The methods see the class they are in as `__class__`, for `super()`.
-        method_scope = Scope(parent=self.scope)
         for m in getattr(node, 'methods', None) or []:
             params = self._extract_param_names(m)
             comptime_params = getattr(m, 'comptime_params', None)
             _pd = getattr(m, 'param_defaults', None)
             _pdl = list(_pd.items()) if _pd else None
             _cpd = getattr(m, 'comptime_param_defaults', None)
-            method_func = MojoFunction(m.name, params, m.body, method_scope, comptime_params, param_defaults=_pdl,
+            method_func = MojoFunction(m.name, params, m.body, self.scope, comptime_params, param_defaults=_pdl,
                                        is_generator=getattr(m, 'is_generator', False),
                                        is_async=getattr(m, 'is_async', False), interpreter=self,
                                        comptime_param_defaults=_cpd,
@@ -9709,63 +8893,54 @@ class Interpreter:
                         except Exception:
                             pass
         fields = merged_fields + actual_fields
-        # A class with a host Python base (everything except object, a
-        # Protocol or an exception), or with class keywords (PEP 692/728
-        # TypedDict etc. that a metaclass must see), is created as a real
-        # Python class through types.new_class. Its host bases are then in
-        # its real `__mro__`, so their methods, `isinstance`, and `super()`
-        # work; the program's methods are installed as interpreter-calling
-        # functions. Fall back to MojoClass on any difficulty so existing
-        # Mojo behavior is unchanged.
-        _has_host_base = False
-        for _b in python_bases:
-            if _is_host_class_base(_b):
-                _has_host_base = True
-                break
-        if (_has_host_base or kw_dict) and python_bases and not base_classes:
+        # PEP 692/728 / general Python interop: a class defined with keyword
+        # arguments (e.g. `class M(TypedDict, extra_items=bool, closed=True)`)
+        # over real Python type bases must be created through Python's class-
+        # creation protocol so the metaclass sees those keywords — the parser
+        # used to discard them (root cause of PYTHON3.15_typeddict_extra_items)
+        # and a MojoClass cannot carry a Python metaclass protocol.  Narrowly
+        # activate only for the pure-Python-base case with keywords; fall back
+        # to MojoClass on any difficulty so existing Mojo behavior is unchanged.
+        if kw_dict and python_bases and not base_classes:
             try:
-                return self._define_host_class(
-                    node, python_bases, kw_dict, methods, actual_fields,
-                    comptime_aliases, static_methods, class_methods,
-                    method_scope)
+                ns = {'__module__': getattr(self, 'module_name', None) or '__main__',
+                      '__qualname__': node.name}
+                anns = {}
+                for f in actual_fields:
+                    if self._is_instance(f, 'VarDecl') and getattr(f, 'type_ann', None) is not None:
+                        try:
+                            anns[f.name] = self.eval_expr(f.type_ann)
+                        except Exception:
+                            anns[f.name] = getattr(f, 'type_ann', None)
+                    elif self._is_instance(f, 'AssignStmt') and f.value is not None:
+                        t = f.target
+                        if self._is_instance(t, 'IdentExpr'):
+                            try:
+                                ns[t.name] = self.eval_expr(f.value)
+                            except Exception:
+                                pass
+                if anns:
+                    ns['__annotations__'] = anns
+                for k, v in comptime_aliases.items():
+                    ns.setdefault(k, v)
+
+                def _exec_body(_ns):
+                    _ns.update(ns)
+
+                cls = types.new_class(node.name, tuple(python_bases), kw_dict, _exec_body)
+                cls = self._apply_function_decorators(node, cls)
+                self.scope.define(node.name, cls)
+                return cls
             except Exception:
                 pass
         cls = MojoClass(node.name, fields, methods, self, bases=base_classes,
                          comptime_aliases=comptime_aliases, static_methods=static_methods,
                          class_methods=class_methods, def_scope=self.scope,
                          keywords=kw_dict)
-        method_scope.define('__class__', cls)
-        own = [m.name for m in getattr(node, 'methods', None) or []]
-        own.extend(getattr(node, 'comptime_aliases', None) or {})
-        own.extend(f.target.name for f in actual_fields
-                   if self._is_instance(f, 'AssignStmt') and self._is_instance(f.target, 'IdentExpr'))
-        _OWN_NAMES[id(cls)] = own
-        _OWN_FIELDS[id(cls)] = actual_fields
-        for base in python_bases + [_EXCEPTION_BASES.get(id(b)) for b in base_classes]:
-            if isinstance(base, type) and issubclass(base, BaseException):
-                _EXCEPTION_BASES[id(cls)] = base
-                break
         self._record_dataclass_eq(cls, node, base_classes, actual_fields)
         cls = self._apply_function_decorators(node, cls)
         self.scope.define(node.name, cls)
         return cls
-
-    def _merge_by_mro(self, name, base_classes, methods, comptime_aliases):
-        """Fill the inherited names of a class with several bases with those
-        CPython's `__mro__` finds: the first class in it whose own body defines
-        the name. Answers the inherited fields, the nearest class last."""
-        probe = MojoClass(name, [], {}, self, bases=base_classes)
-        fields = []
-        for cls in reversed(probe.__mro__[1:]):
-            fields.extend(_OWN_FIELDS.get(id(cls), cls.fields))
-        for table in (methods, comptime_aliases):
-            for key in list(table):
-                for cls in probe.__mro__[1:]:
-                    theirs = cls.methods if table is methods else cls.comptime_aliases
-                    if key in theirs and key in _OWN_NAMES.get(id(cls), theirs):
-                        table[key] = theirs[key]
-                        break
-        return fields
 
     def _record_dataclass_eq(self, cls, node, base_classes, actual_fields):
         """Record `cls`'s dataclass eq/hash spec in _DATACLASS_EQ_SPECS when it
@@ -10400,7 +9575,7 @@ class Interpreter:
         # contains a comma, so this only fires for the unpacking case.
         if ',' in node.name:
             names = node.name.split(',')
-            values = list(value) if _mojo_can_iterate(value) and not isinstance(value, (str, bytes)) else [value]
+            values = list(value) if hasattr(value, '__iter__') and not isinstance(value, (str, bytes)) else [value]
             for name, v in zip(names, values):
                 self.scope.define(name, v)
             return value
@@ -10428,16 +9603,6 @@ class Interpreter:
         f8 = _float8_binary(self, node, op, current, rhs)
         if f8 is not _F8_PASS:
             return f8
-        if isinstance(current, MojoInstance):
-            cls = current._mojo_class
-            method = cls.methods.get(_IN_PLACE_METHODS[op])
-            if method is not None:
-                result = method(cls.interpreter, current, rhs)
-                if result is not NotImplemented:
-                    # A Mojo `__iadd__(mut self, ...)` returns nothing.
-                    return current if result is None else result
-        if isinstance(current, MojoInstance) or isinstance(rhs, MojoInstance):
-            return self._instance_operator(op, current, rhs)
         if op == '+':
             return current + rhs
         elif op == '-':
@@ -10858,7 +10023,7 @@ class Interpreter:
                         subj_elems = None
                         if isinstance(subject, (tuple, list)):
                             subj_elems = subject
-                        elif _mojo_can_iterate(subject) and not isinstance(subject, str):
+                        elif hasattr(subject, '__iter__') and not isinstance(subject, str):
                             try:
                                 subj_elems = list(subject)
                             except Exception:
@@ -11264,8 +10429,7 @@ class Interpreter:
                 f"or drive the async iterator's __anext__() manually")
         iterable = self.eval_expr(node.iterable)
 
-        if not _mojo_can_iterate(iterable) and not (
-                hasattr(iterable, '__getitem__') and not isinstance(iterable, MojoInstance)):
+        if not hasattr(iterable, '__iter__') and not hasattr(iterable, '__getitem__'):
             kind = type(iterable).__name__
             if isinstance(iterable, MojoInstance):
                 kind = iterable._mojo_class.name
@@ -11297,8 +10461,7 @@ class Interpreter:
         guaranteed to run at compile time. The interpreter just runs it
         as a regular for loop."""
         iterable = self.eval_expr(node.iterable)
-        if not _mojo_can_iterate(iterable) and not (
-                hasattr(iterable, '__getitem__') and not isinstance(iterable, MojoInstance)):
+        if not hasattr(iterable, '__iter__') and not hasattr(iterable, '__getitem__'):
             kind = type(iterable).__name__
             if isinstance(iterable, MojoInstance):
                 kind = iterable._mojo_class.name
@@ -11478,24 +10641,15 @@ class Interpreter:
         which *is* a real Python Exception subclass), or an instance of a
         user-defined exception struct (a MojoInstance — not a real Python
         exception type at all). Anything that isn't already a real
-        BaseException is stashed on _RAISED_VALUE[0] and signaled via
+        BaseException is stashed on self._raised_mojo_value and signaled via
         the fieldless MojoRaisedException marker, so it still flows through
         Python's real exception propagation; execute_TryStmt's
-        _matches_exc_type reads _RAISED_VALUE back for matching (see
+        _matches_exc_type reads _raised_mojo_value back for matching (see
         MojoRaisedException's docstring for why not a field on the
         exception object itself)."""
         if node.value is None:
             raise
         value = self.eval_expr(node.value)
-        cause = self.eval_expr(node.cause)
-        if isinstance(value, MojoClass) or isinstance(value, type) \
-                and _host_is_subclass(value, BaseException):
-            value = value()
-        if _is_exception_value(value):
-            if node.cause is not None:
-                _chain_fields(value)['__cause__'] = _cause_of_raise(cause)
-            if _HANDLED:
-                _set_context(value, _HANDLED[-1])
         # Re-raising a handler-bound name (`except E as e: ... raise e`)
         # raises the ORIGINAL exception instance the binding was made
         # from, not its message-text wrapper, so an outer handler still
@@ -11503,10 +10657,12 @@ class Interpreter:
         # the type tag `mojo_exc_type_get` still holds for the same reason.
         if isinstance(value, _BoundExceptionText):
             raise value._mojo_exc_orig
-        # A real exception is propagated, not stashed as a Mojo value, which
-        # left `raise StopIteration` unable to end a user-defined `__next__`
-        # (the iterator protocol's exhaustion signal).
-        if isinstance(value, BaseException):
+        # A real exception CLASS (`raise StopIteration`) is raised the way
+        # Python raises it — instantiated and propagated — not stashed as a
+        # Mojo value, which left `raise StopIteration` unable to end a
+        # user-defined `__next__` (the iterator protocol's exhaustion signal).
+        if isinstance(value, BaseException) or (
+                isinstance(value, type) and issubclass(value, BaseException)):
             raise value
         # A user's exception class (`raise E`, `class E(Exception): ...`) is
         # instantiated with no arguments first, exactly as `raise E()` does:
@@ -11514,7 +10670,7 @@ class Interpreter:
         # instance. Raising the bare MojoClass left `except E` unable to match.
         if isinstance(value, MojoClass):
             value = value()
-        _RAISED_VALUE[0] = value
+        self._raised_mojo_value = value
         raise MojoRaisedException()
 
     def _matches_exc_type(self, e, exc_class):
@@ -11534,12 +10690,7 @@ class Interpreter:
         wrapped value isn't a Python Exception instance itself — same
         universal-catch special case as gimple_codegen.py's compiled-path
         dispatch."""
-        raised_value = _RAISED_VALUE[0] if isinstance(e, MojoRaisedException) else e
-        if isinstance(exc_class, tuple):
-            for one in exc_class:
-                if self._matches_exc_type(e, one):
-                    return True
-            return False
+        raised_value = self._raised_mojo_value if isinstance(e, MojoRaisedException) else e
         if isinstance(exc_class, MojoClass):
             if isinstance(raised_value, MojoInstance):
                 stack = [raised_value._mojo_class]
@@ -11553,10 +10704,7 @@ class Interpreter:
                         return True
                     stack.extend(c.bases)
             return False
-        if isinstance(raised_value, MojoInstance) and id(raised_value._mojo_class) in _EXCEPTION_BASES:
-            return isinstance(exc_class, type) and issubclass(
-                _EXCEPTION_BASES[id(raised_value._mojo_class)], exc_class)
-        if exc_class is BaseException or exc_class is Exception and isinstance(e, Exception):
+        if exc_class in (Exception, BaseException):
             return True
         try:
             return isinstance(raised_value, exc_class)
@@ -11592,15 +10740,79 @@ class Interpreter:
             # inside a try block silently turns into "an exception was
             # raised with the return value as its message".
             raise
-        except BaseException as e:
-            raised = _RAISED_VALUE[0]
-            try:
-                self._run_handlers(node, e)
-            except BaseException as again:
-                if again is e:
-                    # Another exception may have been raised and caught in the
-                    # handler; this one is on its way again with its own value.
-                    _RAISED_VALUE[0] = raised
+        except Exception as e:
+            if node.handlers:
+                handled = False
+                # A MojoRaisedException-wrapped value binds the raised
+                # value itself (a bare string, a user exception instance —
+                # the compiled path binds the same). A real exception
+                # binds its MESSAGE TEXT via _except_as_bound_text, the
+                # compiled path's binding — see _BoundExceptionText.
+                bound_value = self._raised_mojo_value if isinstance(e, MojoRaisedException) else _except_as_bound_text(e)
+                for handler in node.handlers:
+                    exc_type = handler.exc_type
+                    handler_body = handler.body
+                    # exc_type can be None (catch all), a string (exc name), or an expression
+                    should_handle = False
+                    if exc_type is None:
+                        should_handle = True
+                    elif isinstance(exc_type, str):
+                        # If exc_type is a string, look it up in the scope
+                        try:
+                            exc_class = self.scope.get(exc_type)
+                            should_handle = self._matches_exc_type(e, exc_class)
+                        except NameError:
+                            should_handle = False
+                    elif isinstance(exc_type, list):
+                        # `except (A, B):` — fire_compiler.py's _parse_try
+                        # stores a parenthesized exception tuple as a plain
+                        # list of dotted-name strings, not an AST node (see
+                        # its own comment: "codegen ORs the tag match across
+                        # every type in the tuple"). Falling through to the
+                        # `eval_expr` branch below tried to dispatch on a raw
+                        # Python list, raising "No handler for list" — hit by
+                        # any `except (ImportError, Exception):`-style
+                        # handler (mojolib BUG-2026-032).
+                        for name in exc_type:
+                            try:
+                                exc_class = self.scope.get(name)
+                            except NameError:
+                                continue
+                            if self._matches_exc_type(e, exc_class):
+                                should_handle = True
+                                break
+                    else:
+                        # Otherwise evaluate it as an expression
+                        try:
+                            exc_class = self.eval_expr(exc_type)
+                            should_handle = self._matches_exc_type(e, exc_class)
+                        except NameError:
+                            should_handle = False
+
+                    if should_handle:
+                        # Bind exception to variable if handler has a name
+                        if handler.name:
+                            old_val = None
+                            had_old = handler.name in self.scope.vars
+                            if had_old:
+                                old_val = self.scope.vars[handler.name]
+                            self.scope.define(handler.name, bound_value)
+
+                        for stmt in handler_body:
+                            self.execute(stmt)
+
+                        # Restore old value if it existed
+                        if handler.name:
+                            if had_old:
+                                self.scope.vars[handler.name] = old_val
+                            else:
+                                del self.scope.vars[handler.name]
+
+                        handled = True
+                        break
+                if not handled:
+                    raise
+            else:
                 raise
         else:
             # The `else` clause: runs only when the body raised nothing (a
@@ -11612,113 +10824,9 @@ class Interpreter:
                 self.execute(stmt)
         finally:
             if node.finally_body:
-                raised = _RAISED_VALUE[0]
                 for stmt in node.finally_body:
                     self.execute(stmt)
-                _RAISED_VALUE[0] = raised
         return None
-
-    def _exception_class(self, name):
-        """The class a handler names, `E` or `module.E`."""
-        parts = name.split('.')
-        value = self.scope.get(parts[0])
-        for part in parts[1:]:
-            value = getattr(value, part)
-        return value
-
-    def _run_handlers(self, node, e):
-        """Run the first handler of `node` for `e`, the exception that is being
-        handled, or raise it again."""
-        if node.handlers:
-            handled = False
-            # A MojoRaisedException-wrapped value binds the raised
-            # value itself (a bare string, a user exception instance —
-            # the compiled path binds the same). A real exception
-            # binds its MESSAGE TEXT via _except_as_bound_text, the
-            # compiled path's binding — see _BoundExceptionText.
-            bound_value = _RAISED_VALUE[0] if isinstance(e, MojoRaisedException) else _except_as_bound_text(e)
-            for handler in node.handlers:
-                exc_type = handler.exc_type
-                handler_body = handler.body
-                # exc_type can be None (catch all), a string (exc name), or an expression
-                should_handle = False
-                if exc_type is None:
-                    should_handle = True
-                elif isinstance(exc_type, str):
-                    # If exc_type is a string, look it up in the scope
-                    try:
-                        exc_class = self._exception_class(exc_type)
-                        should_handle = self._matches_exc_type(e, exc_class)
-                    except NameError:
-                        should_handle = False
-                elif isinstance(exc_type, list):
-                    # `except (A, B):` — fire_compiler.py's _parse_try
-                    # stores a parenthesized exception tuple as a plain
-                    # list of dotted-name strings, not an AST node (see
-                    # its own comment: "codegen ORs the tag match across
-                    # every type in the tuple"). Falling through to the
-                    # `eval_expr` branch below tried to dispatch on a raw
-                    # Python list, raising "No handler for list" — hit by
-                    # any `except (ImportError, Exception):`-style
-                    # handler (mojolib BUG-2026-032).
-                    for name in exc_type:
-                        try:
-                            exc_class = self._exception_class(name)
-                        except NameError:
-                            continue
-                        if self._matches_exc_type(e, exc_class):
-                            should_handle = True
-                            break
-                else:
-                    # Otherwise evaluate it as an expression
-                    try:
-                        exc_class = self.eval_expr(exc_type)
-                        should_handle = self._matches_exc_type(e, exc_class)
-                    except NameError:
-                        should_handle = False
-
-                if should_handle:
-                    # Bind exception to variable if handler has a name
-                    if handler.name:
-                        old_val = None
-                        had_old = handler.name in self.scope.vars
-                        if had_old:
-                            old_val = self.scope.vars[handler.name]
-                        self.scope.define(handler.name, bound_value)
-
-                    self._run_handler_body(handler_body, bound_value)
-
-                    # Restore old value if it existed
-                    if handler.name:
-                        if had_old:
-                            self.scope.vars[handler.name] = old_val
-                        else:
-                            del self.scope.vars[handler.name]
-
-                    handled = True
-                    break
-            if not handled:
-                raise
-        else:
-            raise
-
-    def _run_handler_body(self, body, handled):
-        """The statements of a handler for the exception `handled`, which is the
-        `__context__` of one the host raises in them."""
-        chained = _is_exception_value(handled)
-        if chained:
-            _HANDLED.append(handled)
-        try:
-            for stmt in body:
-                self.execute(stmt)
-        except (ReturnValue, BreakException, ContinueException, MojoRaisedException):
-            raise
-        except BaseException as e:
-            _note_context(e, handled)
-            raise
-        finally:
-            if chained:
-                _HANDLED.pop()
 
     # Expression evaluation
 
@@ -11817,16 +10925,9 @@ class Interpreter:
         source = self.eval_expr(expr.value)
         yield_fn = self._current_yield_fn(expr)
         if not isinstance(source, MojoGeneratorObject):
-            # What `__iter__` of a struct answers may itself be a generator.
-            source = _mojo_iter(source)
-        if not isinstance(source, MojoGeneratorObject):
             for item in source:
                 yield_fn(item)
             return None
-        return self._drive_delegate(source, yield_fn)
-
-    def _drive_delegate(self, source: MojoGeneratorObject, yield_fn):
-        """The value of `yield from source`, for a generator of the program."""
         sent = None
         while True:
             try:
@@ -11984,12 +11085,11 @@ class Interpreter:
         `Scope.get` elsewhere (two incompatible return types out of one
         function). Keeping the `_MojoSuper`-returning branch in its own
         function avoids that."""
-        # `__class__` is the class whose body the running method is in, which
-        # is not the class of the instance when a subclass inherited it.
-        if self.scope.has('__class__'):
-            receiver = 'self' if self.scope.has('self') else 'cls'
-            if self.scope.has(receiver):
-                return _MojoSuper(self.scope.get('__class__'), self.scope.get(receiver), self)
+        self_val = self.scope.get('self')
+        if isinstance(self_val, MojoInstance):
+            cls = self_val._mojo_class
+            if cls.bases:
+                return _MojoSuper(cls.bases[0], self_val, self)
         raise NameError(f"{self._loc(expr)}'super' used outside of struct method with a base class")
 
     def eval_IntLiteral(self, expr):
@@ -12470,22 +11570,6 @@ class Interpreter:
         f8 = _float8_binary(self, expr, op, left, right)
         if f8 is not _F8_PASS:
             return f8
-        if isinstance(left, MojoInstance) or isinstance(right, MojoInstance):
-            return self._instance_operator(op, left, right)
-        return self._apply_host_operator(expr, op, left, right)
-
-    def _instance_operator(self, op, left, right):
-        """An operator with a struct on one side at least."""
-        try:
-            return self._apply_host_operator(None, op, left, right)
-        except TypeError as e:
-            text = str(e)
-            if "'MojoInstance'" not in text:
-                raise
-            raise TypeError(_mojo_named_operands(text, left, right))
-
-    def _apply_host_operator(self, expr, op, left, right) -> object:
-        """`_apply_binary_op` without the refusals and the messages."""
         if op in ('&', '|', '^', '-'):
             left, right = self._resolve_ambiguous_empty_braces(left, right)
         if op == '+':
@@ -12586,7 +11670,7 @@ class Interpreter:
         for op, operand_expr in zip(expr.ops, expr.operands[1:]):
             right = self.eval_expr(operand_expr)
             # A float8 comparison is allowed on every format (see _float8_binary).
-            if not self._instance_operator(op, left, right):
+            if not self._apply_compare_op(op, left, right):
                 return False
             left = right
         return True
@@ -12980,8 +12064,6 @@ class Interpreter:
         # A new name, not `args = ...`: rebinding the parameter to the helper's
         # result put two kinds of value in one name, which the self-host build refuses.
         _bargs = _mojo_builtin_args(func, args)
-        if len(args) == 1 or not (func is type):
-            func = _mojo_own_builtin(func)
         tls = self._gen_tls
         if hasattr(tls, 'is_coroutine') and tls.is_coroutine:
             yield_fn = getattr(tls, 'yield_fn') if hasattr(tls, 'yield_fn') else None
@@ -13000,8 +12082,6 @@ class Interpreter:
     def _eval_member_of(self, expr: N.MemberExpr, obj) -> object:
         """Resolve `expr.member` against an already-evaluated `obj`.
         Factored out of eval_MemberExpr as its own named step."""
-        if expr.member in _CHAIN_NAMES and _has_chain(obj):
-            return _chain_member(obj, expr.member)
         if isinstance(obj, MojoInstance):
             if expr.member in obj.__dict__:
                 return obj.__dict__[expr.member]
@@ -13030,9 +12110,6 @@ class Interpreter:
         # A plain `str` from a host boundary carries no `MojoString`
         # methods, but in Mojo every string value does: answer the
         # MojoString-only names from the same text dressed as one.
-        if (expr.member in _MojoRootMethod.NAMES and isinstance(obj, type)
-                and issubclass(obj, BaseException)):
-            return _MojoRootFunction(obj, expr.member)
         if (isinstance(obj, str) and not isinstance(obj, MojoString)
                 and expr.member in _MOJO_STRING_ONLY_MEMBERS):
             return getattr(MojoString(obj), expr.member)
@@ -13066,8 +12143,7 @@ class Interpreter:
     def eval_SubscriptExpr(self, expr):
         """Evaluate subscript access."""
         obj = self.eval_expr(expr.obj)
-        # `std.compile.compile_info[...]` (and its `std.sys.compile` spelling):
-        # validate the kernel argument's
+        # `std.compile.compile_info[...]`: validate the kernel argument's
         # syntax (it must be a bare identifier naming a module-level def)
         # before evaluating it — a computed kernel like `get_fn[False]()`
         # evaluates to the same function value as `scale`, so a value-level
@@ -13417,7 +12493,7 @@ class Interpreter:
         """
         if isinstance(value, str):
             return list(value)
-        if _mojo_can_iterate(value):
+        if hasattr(value, '__iter__'):
             return list(value)
         kind = type(value).__name__
         if isinstance(value, MojoInstance):
