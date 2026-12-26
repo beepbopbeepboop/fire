@@ -1,4 +1,4 @@
-SPLIT: FORMAL_a_structs_method_is_not_asked-part2, FORMAL_a_structs_method_is_not_asked-part10, FORMAL_a_structs_method_is_not_asked-part13, FORMAL_a_structs_method_is_not_asked-part14, FORMAL_a_structs_method_is_not_asked-part15, FORMAL_a_structs_method_is_not_asked-part16, FORMAL_a_structs_method_is_not_asked-part17, FORMAL_a_structs_method_is_not_asked-part18, FORMAL_a_structs_method_is_not_asked-part19, FORMAL_a_structs_method_is_not_asked-part20
+SPLIT: FORMAL_a_structs_method_is_not_asked-part10, FORMAL_a_structs_method_is_not_asked-part13, FORMAL_a_structs_method_is_not_asked-part14, FORMAL_a_structs_method_is_not_asked-part15, FORMAL_a_structs_method_is_not_asked-part16, FORMAL_a_structs_method_is_not_asked-part17, FORMAL_a_structs_method_is_not_asked-part18, FORMAL_a_structs_method_is_not_asked-part19, FORMAL_a_structs_method_is_not_asked-part20, FORMAL_a_structs_method_is_not_asked-part21
 # FORMAL: a struct's method that nothing asks
 
 In a Python source `if x:` and `x < 3` ask a method when `x` is a struct whose
@@ -17,8 +17,11 @@ decorator, a module used as a value). There these are still answered from the wo
 * A library that gives its own struct to a function it imports, whose class has
   `__bool__`. `_formal_module_functions` (`formal/build.py`) calls
   `PATHS.settle` without the imported functions that `compile_formal` passes.
-* A name bound by unpacking anything but a display of the same length written
-  beside it: `x, y = pair()`.
+* A name bound by unpacking a list: `x, y = [R(1), R(9)]`, a call answering
+  one, or a nested group over one (part21). (A name unpacked from a tuple
+  display, from a call answering one, or from a name holding one keeps its
+  struct's method: the element types are read from the value, part2 landed
+  2026-12-25.)
 * A list changed through a second name for it.
 
 ## What is refused
