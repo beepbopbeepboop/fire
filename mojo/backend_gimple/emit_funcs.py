@@ -6281,6 +6281,8 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # `y: float = 2.5` in the class body is a field of the definer's struct as well.
         _decl_fields = []
         for _f0 in sdef.fields:
+            if ast_rewriter.is_initvar_field(_f0):
+                continue
             if isinstance(_f0, gimple_ctypes.VarDecl):
                 _decl_fields.append(_f0)
             elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann
