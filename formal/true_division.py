@@ -9,6 +9,11 @@ assignments, parameters, returns, fields and containers.
 So this is ONE inference over the whole unit, made here, and one rewrite of the
 AST both backends compile, made from it in `formal/number_rewrite.py`:
 
+  * a name that is an `int` on one path and `None` on another holds a tagged
+    word too, with no float anywhere: `None` is the word 0, so a stored `0`
+    would otherwise answer `x is None` as `None` would. The same word
+    (`formal/number_words.py`) tells the two apart;
+
   * `int / int` becomes a call to `_fire_int_truediv`, which gives the correctly
     rounded quotient. Converting both operands first is right only while both
     are exact, up to 2**53; past it the helper divides in integers. Two literals
@@ -132,11 +137,19 @@ def scalars(types):
                      if not (isinstance(a, tuple) and a[0] == "par"))
 
 
+def _tagged_none(types) -> bool:
+    """Whether `types` is `None` beside an int-like word, so the two need a
+    word that says which (`formal/number_words.py`). A pointer beside `None`
+    does not: the null pointer is the only zero an address can be."""
+    types = scalars(types)
+    return NONE in types and bool(types - _N) and types - _N <= _I
+
+
 def rep(types) -> str:
     """Which kind of word holds a value of `types`: `formal/number_rewrite.py`."""
     types = scalars(types)
     if FLOAT not in types:
-        return RAW
+        return TAGGED if _tagged_none(types) else RAW
     return DOUBLE if types == _FL else TAGGED
 
 
@@ -298,6 +311,9 @@ class _Unit:
         self.reached: dict = {}
         self.foreign: dict = {}
         self.foreign_floats: set = set()        # fields and methods, by name
+        #: A call into a rewritten unit answers `None` or an int, whose word
+        #: says which.
+        self.foreign_none = False
         for st in foreign_structs or ():
             self.foreign[st.name] = st
             self.foreign_floats.update(_float_members(st))
@@ -1433,6 +1449,8 @@ class _Unit:
             # An integer to that unit, and a float to CPython.
             self.either.add(id(node))
             types |= _FL
+        if abi.strict and _tagged_none(types):
+            self.foreign_none = True
         return self._stated(types)
 
     def _given_at_call(self, fn, args, kwargs, node, skip=0):
@@ -1758,10 +1776,26 @@ def _everything(node):
             yield from _everything(getattr(node, name))
 
 
+def _has_none_compare(stmts) -> bool:
+    """Whether the unit compares a value with `None`, the one operation whose
+    answer a raw word 0 cannot tell from the integer 0 for `int | None`."""
+    return any(
+        isinstance(n, F.BinaryOp) and n.op in ("is", "is not", "==", "!=")
+        and (M.is_none_expr(n.left) or M.is_none_expr(n.right))
+        for n in _everything(stmts))
+
+
 def _converts(unit, stmts) -> bool:
     """Whether the unit makes a float this path did not use to make: an integer
-    `/`, a mixed operation, or a call to another unit that answers one."""
+    `/`, a mixed operation, or a call to another unit that answers one; or a
+    value that is `None` or an int, whose word has to say which."""
     if unit.foreign_float:
+        return True
+    if unit.python and (_has_none_compare(stmts) or unit.foreign_none) and (
+            any(_tagged_none(t) for t in unit.types.values())
+            or any(_tagged_none(t) for t in unit.vars.values())
+            or any(_tagged_none(b.elem) or _tagged_none(b.key)
+                   for b in unit.boxes.values())):
         return True
     for n in _everything(stmts):
         if unit.python and isinstance(n, (F.IdentExpr, F.CallExpr)) \
@@ -2431,9 +2465,11 @@ def lower(stmts, source_path=None, library=False, imported=None, modules=(),
         for fn in held.values()]
     if not python and not _newly_floats(foreign, foreign_structs):
         return
-    if not _has_float(stmts) and not any(
-            _abi_of(fn).floats or "Float64" in str(fn.return_type)
-            for fn in foreign) \
+    if not _has_float(stmts) and not (python and _has_none_compare(stmts)) \
+            and not any(
+                _abi_of(fn).floats or "Float64" in str(fn.return_type)
+                or (_abi_of(fn).strict and _abi_of(fn).tags_none)
+                for fn in foreign) \
             and not any(_float_members(st) for st in foreign_structs or ()):
         return
     unit, strict = _analysed(stmts, library, imported, modules,
@@ -2494,6 +2530,7 @@ class _Abi:
 
     def __init__(self, path=None, stmts=None):
         self.path, self.strict, self.floats = path, False, False
+        self.tags_none = False
         self.unit = None
         self.fields: dict = {}
         self.shown: set = set()
@@ -2525,6 +2562,9 @@ class _Abi:
                        for k, held in unit.vars.items()
                        if k[0] == "attr" and (FLOAT in held
                                               or unit.holds_floats(held))}
+        self.tags_none = any(_tagged_none(t) for t, _p in
+                             self._results.values()) or any(
+            _tagged_none(t) for t in self.fields.values())
         for s in unit.stmts:
             maker = _Unit._maker(s) if isinstance(s, F.StructDef) else None
             for k, held in unit.vars.items() if maker is not None else ():

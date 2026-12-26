@@ -45,14 +45,19 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/focus/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 
-### `formal/build` — 4 documents, 1 claimed
+### `formal/build` — 3 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_del_is_never_run.md` | `bug-mid-formal-del-is-never-run-2` | a struct's `__del__` is never run |
 | `bugs/focus/FORMAL_fnv1a_vector_update.md` | **unclaimed** | `std/hashlib/_fnv1a.mojo`'s vector update needs lanes and `to_bits` |
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
 | `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
+
+### `formal/destructors` — 1 document, 0 claimed
+
+| doc | claim | what it is (its own title) |
+|---|---|---|
+| `bugs/mid/FORMAL_del_is_never_run.md` | **unclaimed** | a struct's `__del__` is never run |
 
 ### `formal/imports` — 1 document, 0 claimed
 
@@ -64,18 +69,18 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_structs_method_is_not_asked-part17.md` | `bug-formal-a-structs-method-is-not-asked-2` | a library merges two dicts with | (part 17) |
+| `bugs/FORMAL_a_structs_method_is_not_asked-part17.md` | `fix-proof-bug-formal-a-structs-method-is-not-asked-2` | a library merges two dicts with | (part 17) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part13.md` | **unclaimed** | a dict handed to a library function declaring neither parameter (part 13) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part14.md` | **unclaimed** | an object's dict field looked up by a method with an undeclared key (part 14) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part18.md` | **unclaimed** | a library's dict .pop and .setdefault (part 18) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part19.md` | **unclaimed** | a library's dict .update (part 19) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part20.md` | **unclaimed** | a library's set .remove and .discard (part 20) |
 
-### `formal/last_words` — 8 documents, 0 claimed
+### `formal/last_words` — 8 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part13.md` | **unclaimed** | a raise message with a formatted field of an object writes no last line (part 13) |
+| `bugs/FORMAL_a_word_does_not_say_what_it_is-part13.md` | `bug-formal-a-word-does-not-say-what-it-i-2` | a raise message with a formatted field of an object writes no last line (part 13) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part14.md` | **unclaimed** | a raise message with a formatted untyped library parameter prints an address (part 14) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part15.md` | **unclaimed** | a container in a raise message writes no last line (part 15) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part16.md` | **unclaimed** | a KeyError whose text needs an escape writes the wrong last line (part 16) |
@@ -97,6 +102,18 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_a_structs_method_is_not_asked-part9.md` | **unclaimed** | a list grown through a second name asks its elements' methods (part 9) |
 
+### `formal/model` — 1 document, 1 claimed
+
+| doc | claim | what it is (its own title) |
+|---|---|---|
+| `bugs/FORMAL_typed_del_of_a_non_list_base.md` | `bug-formal-typed-del-of-a-non-list-base` | the typed path deletes a slice or an element of a tuple or a range, and answers wrong |
+
+### `formal/object_runtime` — 1 document, 1 claimed
+
+| doc | claim | what it is (its own title) |
+|---|---|---|
+| `bugs/mid/FORMAL_what_the_object_words_do_not_do.md` | `bug-mid-formal-what-the-object-words-do` | what a refused Python program's second build does not do |
+
 ### `formal/operators` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
@@ -104,23 +121,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_a_structs_method_is_not_asked-part2.md` | **unclaimed** | names unpacked from a returned tuple keep their struct's methods (part 2) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part8.md` | **unclaimed** | `a == b` of parameters that are lists in one call and numbers in another (part 8) |
 
-### `formal/optional_cells` — 1 document, 1 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part11.md` | `bug-formal-a-word-does-not-say-what-it-i` | a stored 0 from a conditional None is read as None (part 11) |
-
 ### `formal/paths` — 1 document, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_a_mixed_name_answers_a_lists_truth_as_a_word.md` | `bug-formal-a-mixed-name-answers-a-lists` | a name whose paths mix a list with a struct or a word answers the list's truth as the word's |
-
-### `formal/python_modules` — 1 document, 1 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/mid/FORMAL_what_the_object_words_do_not_do.md` | `bug-mid-formal-what-the-object-words-do-2` | what a refused Python program's second build does not do |
 
 ### `formal/text_values` — 3 documents, 0 claimed
 
