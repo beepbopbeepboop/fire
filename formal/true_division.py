@@ -1441,7 +1441,7 @@ class _Unit:
         held, pars = abi.result(fn, self.every)
         types = self.bring(held, (abi.path, fn._home_name))
         names = [p[0].lstrip("*") for p in fn.params]
-        if self.every and TOP in held and pars:
+        if self.every:
             given, actual = self._given_at_call(
                 fn, args, kwargs, node, abi.is_method(fn))
             answer = self._handed_back(fn, given, actual)
