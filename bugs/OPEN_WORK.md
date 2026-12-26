@@ -74,7 +74,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part16.md` | **unclaimed** | a KeyError whose text needs an escape writes the wrong last line (part 16) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part17.md` | **unclaimed** | a sequence that may be a list or a tuple writes the wrong IndexError line (part 17) |
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part18.md` | **unclaimed** | an exception held in a name writes no last line (part 18) |
+| `bugs/FORMAL_a_word_does_not_say_what_it_is-part23.md` | **unclaimed** | an exception held in a name with non-literal arguments writes no last line (part 23) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part19.md` | **unclaimed** | an exception returned by a call writes no last line (part 19) |
 | `bugs/hard/FORMAL_a_word_does_not_say_what_it_is.md` | **unclaimed** | a printed word that does not say what it is |
 
