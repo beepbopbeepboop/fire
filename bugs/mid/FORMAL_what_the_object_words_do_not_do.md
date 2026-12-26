@@ -228,7 +228,8 @@ cases are `slice_removed`, `slice_replaced`, `slice_methods`,
 `slice_of_several_kinds` and `slice_stop_0` to `slice_stop_8` of
 `test_formal_python_objects.py`, both architectures.
 
-What the typed path itself answers for a `del` of a tuple's or a range's
-slice is a wrong answer of its own, on both and one architecture, and it is
-filed at `bugs/FORMAL_typed_del_of_a_non_list_base.md`. The rest of the list
-above stands.
+What the typed path itself answered for a `del` of a tuple's or a range's
+slice or element was a wrong answer of its own (a tuple's header corrupted,
+a range's start/stop/step words overwritten as a list header); the typed
+path now refuses a non-list base in `formal/model/values.py::del_refusal`.
+The rest of the list above stands.

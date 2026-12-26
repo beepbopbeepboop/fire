@@ -2483,6 +2483,40 @@ REFUSALS = [
      "    printf(\"%d\", g(1, 2))\n"
      "    return 0\n",
      "CPython's own `\"%d\" % None` raises TypeError"),
+    # A `del` of a tuple/range element or slice is a TypeError in CPython:
+    # the base is immutable and there is no count to shift.  The typed path
+    # used to lower it as a list deletion anyway, corrupting the tuple/range
+    # blob (a tuple's count came down and its read faulted; a range's
+    # start/stop/step words were overwritten and read back as a list).  The
+    # shape check names the base so both backends refuse it the same way.
+    ("del_of_a_tuple_element_is_refused",
+     "def main(n):\n"
+     "    xs = (1, 2)\n"
+     "    del xs[0]\n"
+     "    print(xs)\n"
+     "    return 0\n",
+     "the base is a TUPLE"),
+    ("del_of_a_tuple_slice_is_refused",
+     "def main(n):\n"
+     "    xs = (1, 2)\n"
+     "    del xs[0:1]\n"
+     "    print(xs)\n"
+     "    return 0\n",
+     "the base is a TUPLE"),
+    ("del_of_a_range_element_is_refused",
+     "def main(n):\n"
+     "    xs = range(3)\n"
+     "    del xs[0]\n"
+     "    print(xs)\n"
+     "    return 0\n",
+     "the base is a RANGE"),
+    ("del_of_a_range_slice_is_refused",
+     "def main(n):\n"
+     "    xs = range(3)\n"
+     "    del xs[0:1]\n"
+     "    print(xs)\n"
+     "    return 0\n",
+     "the base is a RANGE"),
 
 
 ]
