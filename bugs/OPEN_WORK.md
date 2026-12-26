@@ -70,13 +70,12 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_a_structs_method_is_not_asked-part18.md` | **unclaimed** | a library's dict .pop and .setdefault (part 18) |
 | `bugs/FORMAL_a_structs_method_is_not_asked-part20.md` | **unclaimed** | a library's set .remove and .discard (part 20) |
 
-### `formal/last_words` — 8 documents, 1 claimed
+### `formal/last_words` — 7 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part13.md` | `fix-proof-bug-formal-a-word-does-not-say-what-it-i-2` | a raise message with a formatted field of an object writes no last line (part 13) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part14.md` | **unclaimed** | a raise message with a formatted untyped library parameter prints an address (part 14) |
-| `bugs/FORMAL_raise_of_a_named_container_writes_no_last_line.md` | **unclaimed** | a raise of a container held in a name writes no last line (the inference marks its elements `top`) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part16.md` | **unclaimed** | a KeyError whose text needs an escape writes the wrong last line (part 16) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part17.md` | **unclaimed** | a sequence that may be a list or a tuple writes the wrong IndexError line (part 17) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part18.md` | **unclaimed** | an exception held in a name writes no last line (part 18) |

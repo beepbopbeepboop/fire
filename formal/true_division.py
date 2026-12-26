@@ -939,6 +939,21 @@ class _Unit:
             self._block(s.body, scope)
             self._block(s.else_body, scope)
             self._block(s.finally_body, scope)
+        elif isinstance(s, F.RaiseStmt):
+            # The value of a `raise` (its exception constructor's arguments)
+            # is not a value that escapes for its element kinds: a container
+            # held in a name passed to it (`raise ValueError(xs)`) keeps the
+            # element kinds its inference already found, so `shown_containers`
+            # can still rewrite it.  Escaping is suspended for the whole value.
+            prev = getattr(self, "_escape_suspended", False)
+            self._escape_suspended = True
+            try:
+                if s.value is not None:
+                    self.eval(s.value, scope)
+                if getattr(s, "cause", None) is not None:
+                    self.eval(s.cause, scope)
+            finally:
+                self._escape_suspended = prev
         else:
             self._children(s, scope)
 
@@ -1406,6 +1421,8 @@ class _Unit:
 
     def _escape(self, values):
         """Values handed to code this unit cannot see."""
+        if getattr(self, "_escape_suspended", False):
+            return
         for types in values:
             fresh = types - self.escaped
             self.escaped |= fresh
