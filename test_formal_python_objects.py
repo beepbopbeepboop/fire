@@ -3905,6 +3905,35 @@ for b in (b"a\nb\r\nc\rd", b"a\nb\n", b"", b"\n", b"one line", b"\r\n",
 '''),
 ]
 
+MATH_SUMPROD = [
+    ("math_sumprod", r'''
+import math
+def show(f):
+    try: return f()
+    except (OverflowError, ValueError, TypeError, ZeroDivisionError) as e: return type(e).__name__ + ": " + str(e)
+print(math.sumprod([1, 2, 3], [4, 5, 6]))
+print(math.sumprod([], []))
+print(math.sumprod([1.5, 2.5], [3, 4]))
+print(show(lambda: math.sumprod([1, 2], [3])))
+'''),
+]
+
+MATH_GAMMA_LGAMMA = [
+    ("math_gamma_lgamma", r'''
+import math
+def show(f):
+    try: return f()
+    except (OverflowError, ValueError, TypeError, ZeroDivisionError) as e: return type(e).__name__ + ": " + str(e)
+for x in [0.0, -0.0, 1.0, 2.0, 3.0, 5.0, 10.0, -1.0, -2.0, -3.0,
+          float("inf"), float("-inf"), float("nan")]:
+    print("gamma", repr(x), show(lambda x=x: math.gamma(x)))
+for x in [0.0, -0.0, 1.0, 2.0, -1.0, -2.0, float("inf"), float("-inf"), float("nan")]:
+    print("lgamma", repr(x), show(lambda x=x: math.lgamma(x)))
+print(show(lambda: math.gamma(172.0)))
+print(show(lambda: math.lgamma(1e308)))
+'''),
+]
+
 # A list a slice is removed from or put into, a step and all: the typed path
 # lowers neither a step nor a removal, so the object words build these, and the
 # last of them is of several kinds in one place, which they build first
@@ -4294,7 +4323,8 @@ def main():
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
     cases = [(n, lambda d, n=n, s=s: against_cpython(n, s, d))
-             for n, s in PROGRAMS + MIXED + SLICES + BYTES_SPLITLINES]
+             for n, s in (PROGRAMS + MIXED + SLICES + BYTES_SPLITLINES
+                          + MATH_SUMPROD + MATH_GAMMA_LGAMMA)]
     for i, e in enumerate(STOPS):
         cases.append((f"stop_{i}", lambda d, i=i, e=e: against_cpython(
             f"stop_{i}", STOP % e, d, stops=True)))
