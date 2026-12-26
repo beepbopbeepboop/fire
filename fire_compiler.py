@@ -6751,7 +6751,9 @@ class Parser:
         aliases = {}
         next_auto = 0
         for member_name, value_expr in members:
-            if value_expr is not None:
+            # Truthiness, not `is not None`: self-hosted, the None slot of the
+            # `(name, value)` pair passes `is not None` and was stored as the value.
+            if value_expr:
                 aliases[member_name] = value_expr
                 if isinstance(value_expr, IntLiteral):
                     next_auto = value_expr.value + 1

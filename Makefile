@@ -291,7 +291,9 @@ native:
 # Self-host defects without a rebuild (tools/ratchet.py, and the working loop in
 # doc/SELFHOST_DIVERGENCE_WORKFLOW.md). `ratchet`: the small compiled-vs-CPython
 # cases. `ratchet-markers`: read-as-0 names in a kept fire.ci. `ratchet-files`:
-# an already built self-hosted binary against the reference, file by file.
+# every compiler source, one at a time, an already built binary (SH=, default
+# stage2/) against the Python compiler. Run it, and get it clean, BEFORE any
+# `make bootstrap`.
 # UPDATE=1 records the run as the new known list.
 RATCHET_UPDATE = $(if $(UPDATE),--update,)
 ratchet:
@@ -300,8 +302,7 @@ ratchet-markers:
 	@test -n "$(FIRE_CI)" || { echo "usage: make ratchet-markers FIRE_CI=<SH>/work/.fire.build/fire.ci"; exit 2; }
 	@python3 tools/ratchet.py markers $(FIRE_CI) $(RATCHET_UPDATE)
 ratchet-files:
-	@test -n "$(SH)" || { echo "usage: make ratchet-files SH=<dir holding mojo_selfhost> [FILES='a.py b.py']"; exit 2; }
-	@$(call memslot,ratchet-files,module) python3 tools/ratchet.py files $(SH) $(FILES) $(RATCHET_UPDATE)
+	@$(call memslot,ratchet-files,program) python3 tools/ratchet.py files $(if $(SH),$(SH),stage2) $(FILES) -j $(if $(JOBS),$(JOBS),2) --timeout 1800 $(RATCHET_UPDATE)
 
 # Every individual check, still one `make` target each, now a one-line recipe.
 # (The old recipes each carried their own copy of the list of files that
