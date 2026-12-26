@@ -110,11 +110,10 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part11.md` | **unclaimed** | a stored 0 from a conditional None is read as None (part 11) |
 
-### `formal/paths` — 1 document, 0 claimed
+### `formal/paths` — 0 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_mixed_name_answers_a_lists_truth_as_a_word.md` | **unclaimed** | a name whose paths mix a list with a struct or a word answers the list's truth as the word's |
 
 ### `formal/python_modules` — 1 document, 0 claimed
 
