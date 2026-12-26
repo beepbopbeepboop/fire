@@ -2,7 +2,7 @@
 
 **Branch:** `work/fix-proof-bug-land-formal-a-word-does-not-say-what-3-2` (task `fix-proof-bug-land-formal-a-word-does-not-say-what-3-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-word-does-not-say-what-3-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 4 commit(s) ahead of master, 49 behind it; task started 2026-12-25 23:18:28
-**Original work:** Branch work/bug-land-formal-a-word-does-not-say-what-3 (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-a-word-does-not-say-what-it-i-6.md at its ROOT CAUSE. Read the doc's St
+**Original work:** Branch work/bug-land-formal-a-word-does-not-say-what-3 (a finished worker branch; original task: Fix the bug in the part16 KeyError-escape land doc (deleted when its fix landed; bug `FORMAL_a_word_does_not_say_what_it_is-part16`) at its ROOT CAUSE. Read the doc's St
 **Original claims:** bug:LAND-formal-a-word-does-not-say-what-it-i-6
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
