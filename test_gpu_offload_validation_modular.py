@@ -28,10 +28,12 @@ diagnostic, so the program fails loudly at the line that depends on the
 missing GPU/offload backend. The catch-all stub for every OTHER un-shimmed
 std module is untouched (case 5 pins that boundary).
 
-Before the fix: cases 1, 2, 4 and 6 printed `0` and exited 0 (FAIL).
-After: they fail with the diagnostic (PASS). Cases 3 and 5 pass on both
-sides — they pin the boundaries of the fix (use, not import; the offload
-API, not std.* in general), not its failure mode.
+Before the fix: cases 1, 2 and 6 printed `0` and exited 0 (FAIL), case 4
+conflated `std.sys.compile` with the offload API (FAIL), and case 7 ran
+the half-bound function to a raw `int + NoneType` TypeError (FAIL). After:
+they answer honestly (PASS). Cases 3 and 5 pass on both sides — they pin
+the boundaries of the fix (use, not import; the offload API, not std.* in
+general), not its failure mode.
 """
 import os
 import subprocess
@@ -111,15 +113,18 @@ def main():
           r.returncode == 0 and r.stdout.strip() == "import-only ok",
           f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]!r}")
 
-    # 4. The new-modular spelling (`std.sys.compile`, the one the formal
-    #    sweeps recorded) is refused identically.
+    # 4. `std.sys.compile` is a DIFFERENT module from the offload API: it is
+    #    compile-time build information (SanitizeAddress, OptimizationLevel,
+    #    DebugLevel, codegen_unreachable). Before the fix it was conflated
+    #    with `std.compile` and `SanitizeAddress` was an offload refuser, so
+    #    `print(SanitizeAddress)` raised instead of answering False. After
+    #    the fix it answers the build-info default.
     r = run_interpreter(
-        "from std.sys.compile import compile_info\n\n"
-        "def kernel(x: Float64) -> Float64:\n"
-        "    return x\n\n"
+        "from std.sys.compile import SanitizeAddress\n\n"
         "def main() raises:\n"
-        "    print(compile_info[kernel]())\n")
-    check("std_sys_compile_spelling_refused", refused(r, 4),
+        "    print(SanitizeAddress)\n")
+    check("std_sys_compile_is_build_info_not_offload",
+          r.returncode == 0 and r.stdout.strip() == "False",
           f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]!r}")
 
     # 5. Boundary: the catch-all stub for OTHER un-shimmed std modules is
@@ -142,6 +147,24 @@ def main():
         "    print(std.compile.compile_info[kernel]())\n")
     check("dotted_module_use_refused", refused(r, 6),
           f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]!r}")
+
+    # 7. The exact shape of modular's compile_offload_unbound_param_error:
+    #    a positional specialization that omits a comptime parameter with no
+    #    default. The binder used to leave it unbound and let the body run
+    #    with `y is None`, so the program died later with a raw
+    #    `int + NoneType` TypeError instead of naming `y` at the bracket
+    #    upstream rejects. (Already refused by the interpreter's comptime
+    #    machinery; pinned here as the offload case's trigger shape.)
+    r = run_interpreter(
+        "def param_fn[x: Int, y: Int]() -> Int:\n"
+        "    return x + y\n\n"
+        "def main() raises:\n"
+        "    comptime myInstantiatedFn = param_fn[2]\n"
+        "    print(myInstantiatedFn())\n")
+    check("unbound_comptime_parameter_named_at_specialization",
+          r.returncode != 0
+          and "failed to infer parameter 'y'" in (r.stdout + r.stderr),
+          f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:300]!r}")
 
     print(f"\n{_PASS} passed, {_FAIL} failed")
     return 1 if _FAIL else 0
