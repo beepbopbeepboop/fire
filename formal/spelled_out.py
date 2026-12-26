@@ -829,6 +829,8 @@ def write(stmts, whole) -> bool:
             or isinstance(n, F.BinaryOp) and n.op in (
                 "==", "!=", "<", "<=", ">", ">=")
             or isinstance(n, F.SliceExpr)
+            or isinstance(n, F.RaiseStmt) and isinstance(n.value, F.CallExpr)
+            and n.value.args
             or isinstance(n, (F.ForStmt, F.Generator))
             and _may_be_text(n.iterable)
             for n in nodes):
