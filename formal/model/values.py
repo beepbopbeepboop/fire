@@ -986,11 +986,16 @@ def blob_bytes_reserved(node, list_caps=None, dict_caps=None):
 
 
 def blob_nodes_bound_to(fn, name: str) -> list:
-    """Every blob-constructing node in `fn` that binds `name`.
+    """Every blob-constructing node in `fn` that binds `name`, directly or
+    through a chain of other names (`ys = xs`).
 
     The append-capacity scan's first half (`_scan_list_caps` in each backend):
     `xs.append(v)` needs room the construction does not promise, so the scan
     needs to know what `xs` was built from and how many slots that occupies.
+
+    A second name for a list is the same list: `ys = xs; ys.append(v)` grows
+    the blob `xs` built, so the alias resolves to the same construction node
+    and the same reservation.
 
     **It counts a blob CONSTRUCTOR as well as a literal, which is the change
     that makes `bytearray()` growable.** Before this, only a `ListExpr` bound
@@ -1005,9 +1010,15 @@ def blob_nodes_bound_to(fn, name: str) -> list:
     name both backends agree is bound to a blob is a name both backends reserve
     room for.
     """
+    return _blob_nodes_bound_to(fn, name, set())
+
+
+def _blob_nodes_bound_to(fn, name: str, seen: set) -> list:
+    if name in seen:
+        return []
+    seen.add(name)
     out = []
-    body = getattr(fn, "body", None) or []
-    for node in iter_nodes(body):
+    for node in iter_nodes(getattr(fn, "body", None) or []):
         value = _binding_value(node, name)
         if isinstance(value, (F.ListExpr, F.TupleExpr, F.SetExpr)):
             out.append(value)
@@ -1016,7 +1027,53 @@ def blob_nodes_bound_to(fn, name: str) -> list:
             if ctor is not None and blob_constructor_lowering(
                     ctor, value.args, value.kwargs) is not None:
                 out.append(value)
+        elif isinstance(value, F.IdentExpr):
+            for found in _blob_nodes_bound_to(fn, value.name, seen):
+                if all(found is not old for old in out):
+                    out.append(found)
     return out
+
+
+def list_append_capacities(fn, appends: dict, is_list_name) -> tuple:
+    """`({id(node): slots}, {name: (base, count)})` for a function's lists.
+
+    Both backends call this after collecting the append counts per receiver
+    name, so the capacity reserved on a literal and the bound checked at each
+    append cannot disagree. A literal reached through two names (`ys = xs`)
+    gets the SUM of both names' append counts: the room is on the one blob, so
+    one alias's reservation must cover the appends the other makes. A name
+    that may hold more than one literal takes the smallest capacity, which
+    holds whichever blob is live.
+    """
+    reached: dict = {}
+    by_literals: dict = {}
+    for name, count in (appends or {}).items():
+        if not is_list_name(name):
+            continue
+        literals = blob_nodes_bound_to(fn, name)
+        if not literals:
+            continue
+        by_literals[name] = literals
+        for literal in literals:
+            entry = reached.setdefault(id(literal), [literal, 0])
+            entry[1] += count
+    by_node: dict = {}
+    for node_id, (literal, count) in reached.items():
+        by_node[node_id] = blob_reserved_slots(literal) + count
+    by_name: dict = {}
+    for name, literals in by_literals.items():
+        base = min(blob_reserved_slots(lit) for lit in literals)
+        slots = min(by_node[id(lit)] for lit in literals)
+        by_name[name] = (base, slots - base)
+    for node in iter_nodes(getattr(fn, "body", None) or []):
+        room = dict_room(node)
+        if room and isinstance(node, F.ListExpr):
+            by_node[id(node)] = max(room, by_node.get(id(node), 0))
+        elif room and isinstance(node, F.IdentExpr) \
+                and node.name in by_name:
+            base, count = by_name[node.name]
+            by_name[node.name] = base, max(count, room - base)
+    return by_node, by_name
 
 
 

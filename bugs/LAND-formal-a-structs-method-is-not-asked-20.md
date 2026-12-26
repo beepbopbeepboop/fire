@@ -2,8 +2,8 @@
 
 **Branch:** `work/fix-proof-bug-formal-a-structs-method-is-not-asked-20` (task `fix-proof-bug-formal-a-structs-method-is-not-asked-20`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-a-structs-method-is-not-asked-20`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 12 behind it; task started 2026-12-25 11:59:32
-**Original work:** Branch work/bug-formal-a-structs-method-is-not-asked-20 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_a_structs_method_is_not_asked-part9.md at its ROOT CAUSE. Read the doc's St
-**Original claims:** bug:FORMAL_a_structs_method_is_not_asked-part9
+**Original work:** Branch work/bug-formal-a-structs-method-is-not-asked-20 (a finished worker branch; original task: Fix the bug in FORMAL_a_structs_method_is_not_asked part9 (doc DELETED; fixed on master) at its ROOT CAUSE. Read the doc's St
+**Original claims:** bug:FORMAL_a_structs_method_is_not_asked-part9 (doc DELETED)
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
