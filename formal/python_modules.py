@@ -469,6 +469,7 @@ NATIVE = {
              "copysign": ("math_copysign", 2), "pow": ("math_pow", 2),
              "trunc": ("math_trunc", 1), "_real": ("real_number", 1),
              "_double": ("real_double", 1), "_index": ("whole_number", 1),
+             "gamma": ("math_gamma", 1), "lgamma": ("math_lgamma", 1),
              **python_numbers.NATIVE_MATH},
     "random": python_numbers.NATIVE_RANDOM,
     "time": python_library.NATIVE_TIME,
