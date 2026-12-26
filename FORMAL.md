@@ -539,21 +539,21 @@ refused, and the refusal now names the *type* mismatch rather than a prefix.
 | | arm64 | x86_64 |
 |---|---|---|
 | word-shaped entry points (`runtime_abi`) | 643 | 643 |
-| …of which the runtime dylib actually **exports** | 522 | 522 |
-| …reachable with no heap handle the formal path cannot obtain | **444** | **444** |
+| …of which the runtime dylib actually **exports** | 564 | 564 |
+| …reachable with no heap handle the formal path cannot obtain | **482** | **482** |
 
-So the honest statement of the surface is **444 word-shaped calls are callable
+So the honest statement of the surface is **482 word-shaped calls are callable
 from a formal image today**, not the "0" this document published when the phase
 was written, and not the 643 of §2.2. The two gaps between the
-643 of the row above and 444 are
+643 of the row above and 482 are
 both deliberate and both named:
 
-- **78 of the 522** the library exports take a `void *` parameter the
+- **82 of the 564** the library exports take a `void *` parameter the
   frame-resident value model cannot obtain — a `MojoList *` or `MojoDict *` that
   only the heap could have produced. (One of them,
   `KGEN_CompilerRT_GetArgV`, takes the address of a two-word frame and is
   callable; the count is by signature.) That is phase 6's work, not a bug.
-- **121 of the 643** the dylib does not export at all, because
+- **79 of the 643** the dylib does not export at all, because
   `runtime_dylib` links `runtime_units(arch, None)` — the core runtime, the
   coroutine runtime and the async scheduler — and not the OPTIONAL units
   (sqlite 20, ncurses 18, ssl 13, zlib 6, metal 5, cuda 5 of their word-shaped
@@ -701,6 +701,22 @@ reachable. The unexported gap is unchanged at 79: the same six optional
 units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
 word row from the header scan; the exported/reachable rows are read from
 the built dylib, as before.
+
+Re-measured 2026-12-26, for the `formal-runtime-link` census repair:
+**643 / 564 / 482**
+(identically on both architectures, per `test_formal_runtime_link.py`'s
+report lines). The word row had already reached 643, but the export rows
+had been left at 522 / 444: the dylib exports 564 of the 643 word-shaped
+entry points, 82 of those take a `void *` PARAMETER the frame cannot
+obtain, and 482 are reachable. The unexported gap is 79, the same six
+optional units' 67 plus the twelve word-shaped `mojo_python_*`; the
+`void *`-handle set moved 76 -> 82. The eleven exports the dylib carries
+outside `runtime_abi()` that `test_formal_runtime_link.py` did not yet
+classify are internal-only and are listed with their classes there:
+the five `_thread` lock and three `_contextvars` bound-method targets,
+the runtime-internal `mojo_exc_class_name` helper, and the two dead
+a20n427 sig-registry helpers superseded by
+`mojo_bound_method_is_vararg` / `_has_sig` + `mojo_bound_method_call_kw`.
 *Removes:* `gimple_runtime_refusal`'s over-broad claim. No proof content yet —
 and that last clause is the honest boundary: a call that *builds, links and
 runs* is not a call a *proof* can yet follow, which is phase 3.
@@ -886,16 +902,16 @@ and made the optional units link on the gimple path ([1]: a program calling
 **The step that was still missing then has since landed, so the "0" this
 paragraph used to publish is wrong.** The formal path is now opted into the
 dylib: a formal image that names a word-shaped runtime entry point carries the
-per-architecture library on its link line, and the measured surface is **444
+per-architecture library on its link line, and the measured surface is **482
 callable entry points, identically on both architectures** (§6 phase 2 has the
-three-row table and where the other 155 go). `test_formal_runtime_link.py` is
+three-row table and where the other 161 go). `test_formal_runtime_link.py` is
 what measures it, and it goes further than "is not refused": it builds, links
 and **runs** the image on both architectures and checks the answer, because a
 refusal replaced by an image that builds and computes the wrong number is the
 failure this whole programme is about.
 
 **The one thing that has NOT moved is the honest boundary between "callable"
-and "provable".** 444 calls build and run; none of them is yet a call a *proof*
+and "provable".** 482 calls build and run; none of them is yet a call a *proof*
 can follow, because `arm64_step`'s `BL` still has no callee (§3.1, phase 3). A
 number that conflated the two would be the more comfortable one and the less
 true one.
@@ -1367,7 +1383,7 @@ site. **Trap:** proving it for a concrete `n` and generalising by hand.
 obligation and `dylib_export_contract_of_spec` is proved, so a caller's theorem
 now consumes a contract instead of asserting one — but no real *spec* exists
 yet for any actual export. **643 of 1286** entry points are word-in/word-out
-(§2.2) and **444** of them are callable from a formal image today (§6 phase 2),
+(§2.2) and **482** of them are callable from a formal image today (§6 phase 2),
 so there is a callable surface with no contracts on it, which is the state phase
 4 exists to end. Start with the
 exports a caller can actually reach today.
