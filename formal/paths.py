@@ -39,8 +39,6 @@ from formal import truth_only as TRUTH
 
 #: The names written here. None of them is a name a program would spell.
 _KIND, _RESULT = "_fire_kind_", "_fire_kind_of_result"
-#: A list's per-element kind list (distinct from the scalar top-level kind).
-_EKIND = "_fire_ekind_"
 #: A list's kind number: truth is its length, not its word. 0 is word/None,
 #: 1..N are structs, so a negative sentinel cannot collide.
 _LIST_KIND = -1
@@ -76,6 +74,7 @@ def settle(stmts, structs, source_path, foreign=None, modules=None,
             return
         if len(carried.added) != imports and reload is not None:
             foreign, modules = reload()
+
 
 def _parsed(text) -> list:
     return F.Parser(F.py_tokenize_named(text, "<paths>")).parse_module()
@@ -345,7 +344,7 @@ class _Look:
             return F.ListExpr([self.kind(scope, e) for e in node.elements])
         if isinstance(node, F.IdentExpr):
             self.need_name(scope.home(node.name), node.name)
-            return F.IdentExpr(_EKIND + node.name)
+            return F.IdentExpr(_KIND + node.name)
         if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
                 and isinstance(scope.of(node.obj), OPS.Items):
             return F.SubscriptExpr(self._list_kinds(scope, node.obj),
@@ -528,30 +527,15 @@ class _Look:
             if place is not scope:       # a function that says `global`
                 writes.append(lambda body=place.body: body.insert(
                     0, F.GlobalStmt([kept])))
-                if isinstance(scope.name(name), OPS.Items):
-                    ek = _EKIND + name
-                    writes.append(lambda body=place.body, ek=ek: body.insert(
-                        0, F.GlobalStmt([ek])))
         if bound != len(scope._bound[name]):
             raise _Unknown               # something else binds it too
 
     def place_writes(self, scope, name, kept, writes) -> int:
         """The writes for the statements of `scope` that bind `name`."""
-        elem_kept = _EKIND + name
-
         def follow(stmt, value):
             number = self.value_kind(scope, stmt, value)
             writes.append(lambda: self.after(
                 scope.body, stmt, F.AssignStmt(F.IdentExpr(kept), number)))
-            if isinstance(scope.of(value), OPS.Items):
-                try:
-                    elem_number = self._list_kinds(scope, value)
-                except _Unknown:
-                    elem_number = None
-                if elem_number is not None:
-                    writes.append(lambda en=elem_number: self.after(
-                        scope.body, stmt, F.AssignStmt(
-                            F.IdentExpr(elem_kept), en)))
 
         bound = 0
         for node in scope.own_nodes():
@@ -580,10 +564,7 @@ class _Look:
             elif isinstance(node, F.AugAssignStmt) \
                     and _names(node.target, name):
                 bound += 1
-                if isinstance(scope.name(name), OPS.Items):
-                    self.list_aug_writes(scope, node, name, writes)
-                else:
-                    follow(node, node)
+                follow(node, node)
             elif isinstance(node, F.Generator) and _names(node.target, name):
                 bound += 1
                 self.indexed(scope, node)
@@ -593,7 +574,7 @@ class _Look:
             else:
                 stored, value = OPS.stored_item(node)
                 if stored == name:
-                    self.stored_writes(scope, node, name, value, writes)
+                    self.stored_writes(scope, node, kept, value, writes)
         return bound
 
     def loop_writes(self, scope, loop, kept, writes):
@@ -659,17 +640,16 @@ class _Look:
         node.generators = kept
         return [*before, stmt]
 
-    def stored_writes(self, scope, node, name, value, writes):
+    def stored_writes(self, scope, node, kept, value, writes):
         """`xs.append(v)` and `xs[i] = v`, done to the numbers as well."""
         if isinstance(value, tuple):
             raise _Unknown
         number = self.kind(scope, value)
-        elem_kept = _EKIND + name
         if isinstance(node, F.AssignStmt):
             if not OPS._simple(node.target.index):
                 raise _Unknown
             done, stmt = F.AssignStmt(F.SubscriptExpr(
-                F.IdentExpr(elem_kept), copy.deepcopy(node.target.index)),
+                F.IdentExpr(kept), copy.deepcopy(node.target.index)),
                 number), node
         else:
             stmt = next((s for s in scope.own_nodes() if isinstance(
@@ -677,21 +657,8 @@ class _Look:
             if stmt is None or node.func.member != "append":
                 raise _Unknown
             done = F.ExprStmt(F.CallExpr(F.MemberExpr(
-                F.IdentExpr(elem_kept), "append"), [number], []))
+                F.IdentExpr(kept), "append"), [number], []))
         writes.append(lambda: self.after(scope.body, stmt, done))
-
-    def list_aug_writes(self, scope, node, name, writes):
-        """`xs += v` on a list appends the kinds `v` holds to the list's kinds.
-
-        `v` must be a list whose kinds are already written (a display or a list
-        name); anything else is left for the unknown direction."""
-        if node.op != "+=" or not isinstance(scope.of(node.value), OPS.Items):
-            raise _Unknown
-        elem_kept = _EKIND + name
-        added = self._list_kinds(scope, node.value)
-        writes.append(lambda: self.after(scope.body, node, F.AssignStmt(
-            F.IdentExpr(elem_kept), F.BinaryOp(
-                "+", F.IdentExpr(elem_kept), added))))
 
     def check_list(self, scope, name):
         """The numbers of a list are right while every change to it is seen: it
@@ -708,14 +675,6 @@ class _Look:
                 seen += 1
                 if _any_name(node.value, group):
                     seen += 1                  # `ys = xs` reads it too
-            elif isinstance(node, F.AugAssignStmt) \
-                    and _any_name(node.target, group):
-                seen += 1
-                if _any_name(node.value, group):
-                    seen += 1                  # `xs += xs` reads it too
-            elif isinstance(node, F.AugAssignStmt) \
-                    and _any_name(node.value, group):
-                seen += 1                      # `xs += ys` reads `ys`
             elif isinstance(node, (F.ForStmt, F.Generator)) \
                     and _any_name(node.iterable, group):
                 seen += 1
