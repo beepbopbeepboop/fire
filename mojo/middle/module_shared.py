@@ -2128,7 +2128,7 @@ def _gmi_scan_try_imports(self, _phase17_mod, stmt_list: list):
 def bare_global_read_plan(self, name):
     """Decide whether a BARE read of module-level `name` lowers to a load
     from some module's `_<mod>_globals` struct, and hand back the facts that
-    load needs. Returns `(wins, imp_home, imp_field, imp_fields, imp_pending,
+    load needs. Returns `(wins, imp_home, imp_field, imp_found, imp_pending,
     global_owner_mod)`; `wins` is the whole gate and every other element is
     the evidence it was decided from.
 
@@ -2240,8 +2240,14 @@ def bare_global_read_plan(self, name):
     # branch of `_lower_MemberExpr` further down; this is the bare-name half
     # of that pair. `None` when the name is not an imported value, and then
     # everything below behaves exactly as it did before.
-    _imp_fields = self._module_global_field_type(_imp_home, _imp_field) \
-        if (_imp_home and _imp_field) else None
+    # A bool, not the `(c_type, mojo_type)` pair itself: "no such field" passed
+    # on through a conditional expression and this function's result tuple
+    # reaches the self-hosted compiled reader as a box that no `None` test
+    # recognises, and the reader indexed it.
+    _imp_found: bool = False
+    if _imp_home and _imp_field:
+        if self._module_global_field_type(_imp_home, _imp_field):
+            _imp_found = True
     # The owner's struct is registered at the END of the owner's own
     # `gen_module_impl`, so in a closure with an import CYCLE the importer
     # can be compiled while the owner is still an ancestor on the compile
@@ -2253,7 +2259,7 @@ def bare_global_read_plan(self, name):
     #   * the owner is still unregistered, so "no field" cannot mean "the
     #     owner provably declares none" (the gate's load-bearing case, which
     #     must keep refusing);
-    #   * the owner's own answer still does not exist (if it does, `_imp_fields`
+    #   * the owner's own answer still does not exist (if it does, `_imp_found`
     #     is the strictly better source and this never applies);
     #   * the name is one `_gmi_scan_imported_global_homes` recorded, so this
     #     module really did `from <owner> import <field>` and did not
@@ -2279,7 +2285,7 @@ def bare_global_read_plan(self, name):
     # `_imp_home` reaching the route below would emit `__globals.NAME`.
     _imp_pending = (len(_imp_home) > 0 and len(_imp_field) > 0
                     and _imp_home not in self._module_globals
-                    and _imp_fields is None
+                    and not _imp_found
                     and self._global_var_types.get(name) in _BOXED_CONTAINER_CTYPES)
     # A name locally bound by a nested `def` in THIS function is a LOCAL in
     # real Python scoping (the def statement binds it in the enclosing
@@ -2306,14 +2312,14 @@ def bare_global_read_plan(self, name):
     # (nested defs are discovered per function only), so top-level reads
     # are untouched.
     if name in (self._all_closures.get(self.current_func_name) or {}):
-        return (False, _imp_home, _imp_field, _imp_fields, _imp_pending,
+        return (False, _imp_home, _imp_field, _imp_found, _imp_pending,
                 _global_owner_mod)
     _wins = ((_global_owner_mod is None
           or _as_str(_global_owner_mod) == _this_mod
-          or _owned_here or _imp_fields is not None or _imp_pending)
+          or _owned_here or _imp_found or _imp_pending)
          and (name in self._func_declared_globals or name not in self.var_types)
-         and (name in self._global_var_types or _imp_fields is not None))
-    return (_wins, _imp_home, _imp_field, _imp_fields, _imp_pending,
+         and (name in self._global_var_types or _imp_found))
+    return (_wins, _imp_home, _imp_field, _imp_found, _imp_pending,
         _global_owner_mod)
 
 
@@ -2430,7 +2436,7 @@ def _gmi_scan_imported_global_homes(self, stmt_list: list, own_bound=None) -> No
                     if _local in fields:
                         del fields[_local]
                 continue
-            if self._module_global_field_type(_iowner_s, _iname) is None:
+            if not self._module_global_field_type(_iowner_s, _iname):
                 # Not answered. Two different reasons, and they must not be
                 # confused: the owner is REGISTERED and declares no such
                 # field (a function, a submodule, an unresolvable stdlib) —

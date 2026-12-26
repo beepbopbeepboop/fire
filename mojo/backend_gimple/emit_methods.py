@@ -5988,7 +5988,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                         and _mgc_sub_ref in getattr(gen, '_compiled_modules', ())):
                     _mg_ft = gen._module_global_field_type(
                         _mgc_sub_ref, method_name)
-                if (_mg_ft is not None
+                if (_mg_ft
                         and (gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
                              or (gimple_ctypes.TypeLattice.is_word(_mg_ft[0])
                                  and method_name in (getattr(

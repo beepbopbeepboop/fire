@@ -2514,7 +2514,7 @@ def _reconcile_imported_global_accessors(gen) -> None:
         if not home_name or not home_name[0]:
             continue
         entry = gen._module_global_field_type(home_name[0], home_name[1])
-        if entry is None:
+        if not entry:
             continue
         old_ctype, accessor_csym = gen._imported_global_accessors[sym]
         new_ctype = entry[0]
@@ -2535,7 +2535,7 @@ def _reconcile_imported_global_accessors(gen) -> None:
             if not _home_qual:
                 continue
             entry = gen._module_global_field_type(_home_qual, _home_name)
-            if entry is None:
+            if not entry:
                 continue
             new_ctype = entry[0]
             if new_ctype == old_ctype:

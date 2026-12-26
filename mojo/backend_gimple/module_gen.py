@@ -24834,7 +24834,7 @@ def _gscan_declare_global(self, global_decls: list, gname, value):
             _owner_mod = self.imported_symbols[value.obj.name].get('module')
             _owner_field = self._module_global_field_type(
                 _owner_mod, value.member)
-            if _owner_field is not None:
+            if _owner_field:
                 _oc_t = _owner_field[0]
             else:
                 _tbl_t = dispatch_table_global_ctype(value.member)

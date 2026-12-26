@@ -1428,13 +1428,13 @@ def _cpp_global_assign_lines(gen, s, name, indent: str) -> list:
         found = gen._module_global_field_type(mod_key, name)
     except Exception:
         found = None
-    if found is None:
+    if not found:
         try:
             found = gen._module_global_field_type(
                 gimple_ctypes._c_field_name(str(mod_key)), name)
         except Exception:
             found = None
-    if found is not None:
+    if found:
         ftype = found[0]
     # A float field stores the value directly: routing it through the
     # `(intptr_t)` leg below would convert it to an integer, losing the
@@ -2612,7 +2612,7 @@ def _cpp_module_global_field(gen, marker, name):
         return _bm_ctype, f'({_bm_ctype}){_bm_val}'
     found = gen._module_global_field_type(bound, name)
     key = bound
-    if found is None:
+    if not found:
         # `_module_globals` is keyed by the SANITIZED module name the mirror
         # struct is emitted under (`_<key>_globals`), which is what the .cpp
         # preamble looks up; the ordinary path passes the dotted name
@@ -2622,7 +2622,7 @@ def _cpp_module_global_field(gen, marker, name):
         # always the one the preamble declared.
         key = gimple_ctypes._c_field_name(str(bound))
         found = gen._module_global_field_type(key, name)
-    if found is None:
+    if not found:
         return None
     c_decl_type, gtype = found
     gtype = 'int64_t' if (gimple_ctypes.TypeLattice.is_set(gtype) or gimple_ctypes.TypeLattice.is_dict(gtype) or gimple_ctypes.TypeLattice.is_list(gtype)) else gtype

@@ -1364,7 +1364,7 @@ def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
     return None
 
 
-def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name: str) -> tuple[str, str]:
+def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_found, _imp_home, _imp_pending, name: str) -> tuple[str, str]:
     """`name` that a module-level global window can resolve: the read loads the field from the owning module's `_<mod>_globals` struct, following this module's own binding first and then the imported home.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
@@ -1414,19 +1414,14 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # Strictly additive: a module that declares the name keeps reading its
     # own field, and a name nobody declares (owner None) is untouched, so
     # both cost one dict-free `is None` comparison and nothing else.
-    # `_imp_fields` is None exactly when the name has no imported home. A None
-    # passed as a CALL ARGUMENT reaches the self-hosted compiled body as a
-    # non-None word (GIR stage 5c), so `_imp_fields is not None` was true for
-    # every plain module global and routed the read to the empty home
-    # (`__globals.`). The home/field strings are real strings, so they carry
-    # the same fact without the None test.
-    _has_imp_fields: bool = len(_imp_home) > 0 and len(_imp_field) > 0 and _imp_fields is not None
+    # The lookups are tested by truthiness: a miss is None here and a NULL
+    # pointer in the self-hosted body, which `is None` does not recognise.
     _read_mod = gen._current_module_ctx or "root"
     _read_types = gen._module_global_field_type(_read_mod, name)
-    if _read_types is None and _has_imp_fields:
-        _read_types = _imp_fields
+    if not _read_types and _imp_found:
+        _read_types = gen._module_global_field_type(_imp_home, _imp_field)
         _read_mod = _imp_home
-    elif _read_types is None and _imp_pending:
+    elif not _read_types and _imp_pending:
         # The owner is mid-compile in this closure (see `_imp_pending`),
         # so its triple does not exist yet. Phase 1.7's own conclusion for
         # the name IS the owner's conclusion — `_global_to_module` named
@@ -1443,17 +1438,17 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         _read_types = (gimple_ctypes.dispatch_table_global_ctype(name) or 'int64_t',
                        gen._global_var_types[name])
         _read_mod = _imp_home
-    elif _read_types is None:
+    elif not _read_types:
         _owner_s = _as_str(_global_owner_mod) if _global_owner_mod is not None else ''
         if _owner_s and _owner_s != _read_mod:
             _read_types = gen._module_global_field_type(_owner_s, name)
-            if _read_types is not None:
+            if _read_types:
                 _read_mod = _owner_s
     # `gtype: str` typed locals: a tuple element / table value is an erased word in the compiled compiler,
     # and `_actual_types[t] = gtype` below then stored a `Type` object (not text) that read back as garbage
     # ("Z\x03(") -- `x = r.xs[1]` at module level lost `x`'s struct type (`.` instead of `->`).
     gtype: str = ''
-    if _read_types is not None:
+    if _read_types:
         gtype = _elem_name(_read_types[1])
         c_decl_from_owner = _read_types[0]
     else:
@@ -1728,7 +1723,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # dict, then every `aliased_encoding = _aliases.get(...)` receiver
     # load emitted a bare `int64_t t = MojoDict * field;`
     # -Wint-conversion error).
-    # `_imp_fields[0]` FIRST when there is one: for a name this module
+    # The imported home's field type FIRST when there is one: for a name this module
     # imported, this module's own overlay says nothing (and after
     # `_phase17_set_gtype`'s own-scope split, deliberately nothing) about
     # the field being loaded, so the owner's own triple is the only
@@ -1803,7 +1798,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # then formatted its ADDRESS (`_root_globals.4387891680`) for every
     # read of a module global.
     _field_name: str = ''
-    if _has_imp_fields or _imp_pending:
+    if _imp_found or _imp_pending:
         _field_name = gimple_ctypes._c_field_name(_imp_field)
     else:
         _field_name = gimple_ctypes._c_field_name(name)
@@ -2230,7 +2225,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # question to decide whether a comprehension target may reuse the C
     # variable that a bare read of that name would resolve to, and two
     # derivations of one rule is how they drift apart.
-    (_gwins, _imp_home, _imp_field, _imp_fields, _imp_pending,
+    (_gwins, _imp_home, _imp_field, _imp_found, _imp_pending,
      _global_owner_mod) = bare_global_read_plan(gen, name)
     if _gwins:
         # Record that THIS function has read `name` through the module-global
@@ -2240,7 +2235,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         # `_passed = _passed + 1`); a write-only local binding stays local.
         if not getattr(gen, '_in_toplevel_gen', False):
             gen._func_global_reads.add(_as_str(name))
-        return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name)
+        return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_found, _imp_home, _imp_pending, name)
     ctype = gen._type_of(name)
     # membership + subscript, NOT `gen._c_names.get(name, name)` — on the
     # self-hosted path `_c_names` lowers boxed and the `.get` char* default
@@ -4217,7 +4212,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # qualified half.
         _field_types = gen._module_global_field_type(_bound_mod, node.member) \
             if _bound_mod else None
-        if _field_types is None and _bound_mod:
+        if not _field_types and _bound_mod:
             # The owner is still MID-COMPILE further up this same call stack
             # (an import cycle), so its globals struct is not registered yet
             # and `_module_global_field_type` cannot answer. Read the field
@@ -4230,7 +4225,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 _gmh_pending_module_global_field_type)
             _field_types = _gmh_pending_module_global_field_type(
                 gen, _as_str(_bound_mod), _as_str(node.member))
-        if _field_types is not None:
+        if _field_types:
             c_decl_type, gtype = _field_types
             ctype = 'int64_t' if gtype in _BOXED_CONTAINER_CTYPES else gtype
             t = gen._new_temp(ctype)

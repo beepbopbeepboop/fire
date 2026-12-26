@@ -10211,7 +10211,7 @@ def _isinstance_module_value(gen, module: str, member: str) -> bool:
     if home == '':
         return False
     home = _as_str(gex._resolve_module_globals_name(gen, home))
-    if gen._module_global_field_type(home, member) is not None:
+    if gen._module_global_field_type(home, member):
         return True
     return _gfs.module_member_is_struct(gen, module, member)
 

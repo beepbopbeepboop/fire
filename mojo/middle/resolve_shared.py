@@ -512,7 +512,7 @@ def _quick_type_raw(gen, node) -> str:
             _imp_field = _as_str(_ifd[_inm])
             if _imp_home and _imp_field:
                 _imp_fields = gen._module_global_field_type(_imp_home, _imp_field)
-                if _imp_fields is not None:
+                if _imp_fields:
                     return _as_str(_imp_fields[0])
         return 'int64_t'
     if (isinstance(node, gimple_ctypes.SubscriptExpr)
