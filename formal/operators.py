@@ -648,10 +648,14 @@ class Scope:
                 # tuple the value answers, soft as the display's own names are.
                 held = how[1]._held(how[2])
                 for index in how[3]:
-                    if not isinstance(held, Tuple) \
-                            or index >= len(held.items):
+                    if isinstance(held, Items):
+                        # A list answers its element kind at any position.
+                        held = held.item
+                    elif isinstance(held, Tuple) \
+                            and index < len(held.items):
+                        held = held.items[index]
+                    else:
                         return None
-                    held = held.items[index]
                 return Obj(held.structs, held.none, held.exact, True) \
                     if isinstance(held, Obj) else held
             held = self.of(as_list(how[1]))
