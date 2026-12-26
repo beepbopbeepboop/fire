@@ -20840,6 +20840,39 @@ main()
 """, 'x.py')
 
 
+def test_dict_subclass_in_dict_typed_slot_reads_back_as_dict():
+    """A dict-subclass instance stored in a `dict`-typed dict slot keeps its
+    struct pointer in the word the outer dict hands back. The codegen cast that
+    word to `MojoDict *` and `mojo_dict_len` read the struct's type tag as the
+    dict header (`len` came back as an address, 4375798784). The subscript
+    already unwrapped through `_dictsub_unwrap`, so `k['a']` was right and only
+    `len` was wrong. The cast now unwraps the instance to its backing dict
+    (`mojo_dictsub_word`). The program below is CPython-checked: it prints
+    `1 5`. A plain dict in the same slot is the control, so the unwrap is shown
+    to leave a real dict word alone."""
+    test_gimple_matches_cpython("gimple_dict_subclass_dict_typed_slot_read", """\
+class Kd(dict):
+    pass
+
+class G:
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+
+def main():
+    g = G()
+    d = Kd()
+    d['a'] = 5
+    g.rows['x'] = d
+    g.rows['y'] = {'b': 7, 'c': 8}
+    k = g.rows.get('x')
+    print(len(k), k['a'])
+    p = g.rows.get('y')
+    print(len(p), p['c'])
+
+main()
+""", 'x.py')
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the
@@ -22969,6 +23002,14 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_gimple_bytes_set_element_repr_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_in_list_typed_slot_reads_back_as_list()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_in_dict_typed_slot_reads_back_as_dict()
     except Exception as e:
         print(f"ERR: {e}")
     try:
