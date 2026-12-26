@@ -9,6 +9,7 @@ Each formal part split from that doc names one case here:
     python3 test_formal_tstring_differs.py bare_fields
     python3 test_formal_tstring_differs.py concat
     python3 test_formal_tstring_differs.py spec_field
+    python3 test_formal_tstring_differs.py spec_field_runtime
 
 Each program is built by the typed first build (`formal.first_build`) on
 arm64 and x86_64, run, and compared against CPython on the same source (or
@@ -71,6 +72,14 @@ PROGRAMS = {
         "p.py": "x = 42\n"
                 "w = 5\n"
                 "print(t\"{x:>{w}}\")\n",
+    }, "p.py", None),
+    # The nested spec field may be a value only known at run time (a function
+    # parameter), where the substituted spec `>3` cannot be folded at build.
+    "spec_field_runtime": ({
+        "p.py": "def show(v, width):\n"
+                "    print(t\"{v:>{width}}\")\n"
+                "\n"
+                "show(7, 3)\n",
     }, "p.py", None),
 }
 
