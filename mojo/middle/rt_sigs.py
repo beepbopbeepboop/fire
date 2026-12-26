@@ -806,6 +806,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_w': ['int64_t', 'int64_t'],
     'mojo_listdir': ['MojoList *', 'char *'],
     'mojo_listiter_new': ['int64_t', 'MojoList *'],
+    'mojo_listsub_word': ['int64_t', 'int64_t'],
     'mojo_lock_new': ['int64_t'],
     'mojo_logging_add_handler': ['void', 'int64_t', 'int64_t'],
     'mojo_logging_emit': ['void', 'int64_t', 'int64_t', 'char *'],
