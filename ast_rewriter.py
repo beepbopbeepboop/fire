@@ -1188,6 +1188,42 @@ def _field_decl_name(fd):
     return ''
 
 
+def is_initvar_field(field) -> bool:
+    """Is `field` a dataclass `InitVar` pseudo-field (not stored on the instance)?
+
+    CPython's dataclass decorator accepts the annotation's `InitVar` wrapper as a
+    constructor parameter handed to `__post_init__`; it is not a field of the
+    generated `__init__`'s stored data. The annotation is kept as source text on
+    the AST node, so both `InitVar[int]` and `dataclasses.InitVar[int]` answer yes.
+    """
+    ann = getattr(field, 'type_ann', None)
+    if not ann:
+        return False
+    return 'InitVar' in _as_str(ann)
+
+
+def dataclass_initvars(sdef) -> list:
+    """`[(name, field_node)]` of the `InitVar` pseudo-fields of `sdef` in declaration
+    order, with a repeated name overriding the earlier row in place (the same order
+    CPython's synthesized `__init__` and `__post_init__` signature use)."""
+    rows: list = []
+    names: list = []
+    if sdef is None or not _struct_is_dataclass(sdef):
+        return rows
+    for fd in (sdef.fields or []):
+        if not is_initvar_field(fd):
+            continue
+        nm = _field_decl_name(fd)
+        if not nm:
+            continue
+        if nm in names:
+            rows[names.index(nm)] = (nm, fd)
+        else:
+            names.append(nm)
+            rows.append((nm, fd))
+    return rows
+
+
 def _field_call_init_false(value):
     """True when `value` is a `field(...)` call whose `init` keyword is
     False — CPython then keeps the field OUT of the synthesized dataclass
@@ -1404,9 +1440,12 @@ def _dataclass_options(sd):
 
 
 def _dc_field_names(sd):
-    """`sd`'s field names in declaration order (the merged layout)."""
+    """`sd`'s field names in declaration order (the merged layout), excluding the
+    `InitVar` pseudo-fields CPython keeps out of the stored dataclass fields."""
     names = []
     for fd in (sd.fields or []):
+        if is_initvar_field(fd):
+            continue
         fn = _field_decl_name(fd)
         if fn and fn not in names:
             names.append(fn)

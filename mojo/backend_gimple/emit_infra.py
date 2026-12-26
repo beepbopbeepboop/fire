@@ -146,7 +146,8 @@ def _reset_func(gen, body: list = None, params: list = None,
                 default_none_params: set = None,
                 none_default_params: set = None,
                 mixed_field_params: set = None,
-                bigint_params: set = None):
+                bigint_params: set = None,
+                param_defaults: dict = None):
     # The enclosing AST body, kept so a later pass can answer "how is this
     # local USED?" — specifically the lambda beta-reduction, which may only
     # inline a `lambda`'s body at its call sites when the local holding it
@@ -176,6 +177,10 @@ def _reset_func(gen, body: list = None, params: list = None,
     # cannot see. A body that stores a different kind is then a genuine mix,
     # not a same-kind rebind. Empty for an unannotated parameter.
     gen._cur_param_ann = {}
+    # The function's declared default expression per parameter: the implicit
+    # first binding `untyped_param_mixed_kinds` reads beside the body's own.
+    gen._cur_param_defaults = (param_defaults if param_defaults is not None
+                               else {})
     # The parameter's DECLARED annotation spelling (as written), beside the
     # resolved ctype above. The resolution erases None-ness (`Optional[Int]`
     # -> `int64_t`), so a reader deciding whether the VALUE can be None must
@@ -218,6 +223,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # (`_ensure_bool_cond`), not read as `word != 0`. An empty `{}` passed for
     # one is a live pointer, and `not sym_info` answered False for it.
     gen._cur_untyped_params = set()
+    # Lazily computed set of those unannotated parameters the body uses as a
+    # REFERENCE (attribute/subscript/for): their None word is the bare 0, so
+    # the body-side None test needs the NULL/0 compare beside the box kind
+    # read (see emit_exprs._lbt_boxed_none_compare).
+    gen._cur_ref_used_params = None
     # Locals whose container contents are of an unrecorded kind (see
     # `infra_infer.opaque_container_locals`): a store into one is not
     # evidence about its other values.
@@ -856,6 +866,10 @@ def _reset_func(gen, body: list = None, params: list = None,
     gen._dict_item_int_key_vars: set = set()
     gen._int_key_loop_vars: set = set()
     gen._tuple_slot_types: dict[str, list] = {}
+    # Per-slot types of the TUPLE ELEMENTS of a list value (the split twin of
+    # `_tuple_slot_types`, which describes a tuple VALUE's own slots). Reset
+    # per function like every other temp-keyed table: temp names recycle.
+    gen._elem_tuple_slots: dict[str, list] = {}
     gen._tuple_bool_slots: dict[str, list] = {}
     # NOTE: `gen._return_slot_types` (the name-keyed, CROSS-function half of
     # per-slot tuple types, written at a return and read at a later call
@@ -1189,6 +1203,7 @@ class FuncState:
         self.fs_cur_func_body: list = []
         self.fs_cur_func_params: set = set()
         self.fs_cur_untyped_params: set = set()
+        self.fs_cur_ref_used_params: object = None
         self.fs_cur_default_none_params: set = set()
         self.fs_cur_none_default_params: set = set()
         self.fs_cur_mixed_field_params: set = set()
@@ -1272,6 +1287,7 @@ class FuncState:
         self.fs_dict_item_int_key_vars: set = set()
         self.fs_int_key_loop_vars: set = set()
         self.fs_tuple_slot_types: dict = {}
+        self.fs_elem_tuple_slots: dict = {}
         self.fs_tuple_bool_slots: dict = {}
         self.fs_dict_item_pair_vars: dict = {}
         self.fs_list_iter_cursor: dict = {}
@@ -1347,6 +1363,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_func_body = gen._cur_func_body
     st.fs_cur_func_params = gen._cur_func_params
     st.fs_cur_untyped_params = gen._cur_untyped_params
+    st.fs_cur_ref_used_params = gen._cur_ref_used_params
     st.fs_cur_default_none_params = gen._cur_default_none_params
     st.fs_cur_none_default_params = gen._cur_none_default_params
     st.fs_cur_mixed_field_params = gen._cur_mixed_field_params
@@ -1412,6 +1429,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_dict_item_int_key_vars = gen._dict_item_int_key_vars
     st.fs_int_key_loop_vars = gen._int_key_loop_vars
     st.fs_tuple_slot_types = gen._tuple_slot_types
+    st.fs_elem_tuple_slots = gen._elem_tuple_slots
     st.fs_tuple_bool_slots = gen._tuple_bool_slots
     st.fs_dict_item_pair_vars = gen._dict_item_pair_vars
     st.fs_list_iter_cursor = gen._list_iter_cursor
@@ -1493,6 +1511,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_func_body = st.fs_cur_func_body
     gen._cur_func_params = st.fs_cur_func_params
     gen._cur_untyped_params = st.fs_cur_untyped_params
+    gen._cur_ref_used_params = st.fs_cur_ref_used_params
     gen._cur_default_none_params = st.fs_cur_default_none_params
     gen._cur_none_default_params = st.fs_cur_none_default_params
     gen._cur_mixed_field_params = st.fs_cur_mixed_field_params
@@ -1560,6 +1579,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dict_item_int_key_vars = st.fs_dict_item_int_key_vars
     gen._int_key_loop_vars = st.fs_int_key_loop_vars
     gen._tuple_slot_types = st.fs_tuple_slot_types
+    gen._elem_tuple_slots = st.fs_elem_tuple_slots
     gen._tuple_bool_slots = st.fs_tuple_bool_slots
     gen._dict_item_pair_vars = st.fs_dict_item_pair_vars
     gen._list_iter_cursor = st.fs_list_iter_cursor
@@ -3200,6 +3220,37 @@ def dict_items_sort_kind(gen, name: str):
     return None
 
 
+def note_elem_tuple_slots(gen, container: str, elem: str) -> None:
+    """Record `elem`'s own tuple slots as the per-slot record of the TUPLE
+    ELEMENTS of `container` (`gen._elem_tuple_slots`), agree-or-drop.
+
+    `_tuple_slot_types` is the OWN-slot record of a tuple VALUE (one list per
+    tuple, read by a subscript or destructure of that value); `_elem_tuple_slots`
+    is the ELEMENT-slot record of a list/tuple whose elements are tuples (one
+    list describing every element tuple, read by the loop unpack, a sort-key
+    lambda parameter, and an element subscript). A list literal and a list
+    `append`/comprehension use this ONE rule: when every element carries the
+    same `_tuple_slot_types` row, record it on the container; on disagreement,
+    drop the record (and leave the poisoned empty list so a later agreeing
+    element cannot re-add it after the list was observed mixed). A pure scalar
+    element list never gets an entry (the element has no tuple-slot row)."""
+    _ets = gen._tuple_slot_types.get(elem)
+    if not _ets:
+        if container in gen._elem_tuple_slots and gen._elem_tuple_slots[container] == []:
+            return
+        gen._elem_tuple_slots.pop(container, None)
+        return
+    if container in gen._elem_tuple_slots:
+        _prev = gen._elem_tuple_slots[container]
+        if not _prev:
+            return
+        if _prev == _ets:
+            return
+        gen._elem_tuple_slots[container] = []
+        return
+    gen._elem_tuple_slots[container] = list(_ets)
+
+
 def carry_value_info(gen, dst: str, src: str) -> None:
     """`dst` now holds the same VALUE as `src` (a plain copy, same declared
     type): everything this backend knows about the value is true of `dst`.
@@ -3236,6 +3287,8 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._actual_types[dst] = gen._actual_types[src]
     if src in gen._tuple_slot_types and dst not in gen._tuple_slot_types:
         gen._tuple_slot_types[dst] = gen._tuple_slot_types[src]
+    if src in gen._elem_tuple_slots and dst not in gen._elem_tuple_slots:
+        gen._elem_tuple_slots[dst] = gen._elem_tuple_slots[src]
     if src in gen._tuple_bool_slots:
         gen._tuple_bool_slots[dst] = gen._tuple_bool_slots[src]
     if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
@@ -3687,6 +3740,20 @@ def lower_dict_keys_view(gen, dv: str) -> str:
     _elem_put(gen, keys, 'int64_t')
     gen._word_mark_slot_kinds(keys)
     return keys
+
+
+def lower_set_rows_view(gen, sv: str) -> str:
+    """The elements of set `sv` as a list, for a target that takes them apart
+    (`for a, b in s`). The iterator of a set hands out one word; the readers of a
+    list know how to unpack a row. Marked as `lower_dict_keys_view` marks its
+    list, and fresh in the same way: the caller frees it."""
+    sptr = sv
+    if sv in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, sv)):
+        sptr = gen._coerce_to_type('int64_t', 'MojoSet *', sv)
+    rows = gen._rt_call('MojoList *', 'mojo_set_to_list', [sptr])
+    _elem_put(gen, rows, 'int64_t')
+    gen._word_mark_slot_kinds(rows)
+    return rows
 
 
 def _dict_key_runtime_kinded(gen, name: str) -> bool:
@@ -6998,10 +7065,11 @@ def boxed_param_names(gen) -> set:
             _conf = None
         if _conf == 'value' or _conf == 'scalar':
             out.add(_as_str(_pn))
+    _cur_pdefs = getattr(gen, '_cur_param_defaults', None)
     for _pn in (getattr(gen, '_cur_untyped_params', None) or ()):
         try:
-            _conf = untyped_param_mixed_kinds(gen, _as_str(_pn),
-                                              gen._cur_func_body)
+            _conf = untyped_param_mixed_kinds(
+                gen, _as_str(_pn), gen._cur_func_body, _cur_pdefs)
         except Exception:
             _conf = None
         if _conf is not None:
@@ -7533,6 +7601,134 @@ def struct_member_none_store(gen, struct, field_name) -> int:
             if _cls == 'none' or _cls == 'mixed':
                 _ans = 1
     return _ans
+
+
+def field_may_hold_none(gen, struct_name, field_name) -> bool:
+    """May the word of `struct_name.field_name` BE `None` -- the evidence is
+    the DEFINING module's stores?
+
+    The question the truth tests ask of a typed field read: a field some
+    store gives `None` to holds the None as the shared BOX for a word field
+    (a non-zero pointer, which a `!= 0` condition read as truthy --
+    `if obj.field:` printed for a field holding None,
+    bugs/mid/CODEGEN_none_in_word_field_reads_true) or as the bare 0 for a
+    refs field (where `!= 0` already agrees). The evidence is
+    `struct_member_none_store`'s tri-state (a `=None`-parameter store
+    writes the box bits whatever the field's class; a `none`/`mixed` store
+    class is a None store), asked of the struct the DEFINING module holds:
+    `_pv_structs` for a struct this module defines, else the imported
+    StructDef (`_imported_struct_def`, which follows re-exports) so an
+    importer reads the field with the definer's convention -- the same rule
+    `dataclass_none_kind` applies to a dataclass default. A field whose
+    stores prove nothing (no store, an unproven parameter) is silence, not
+    evidence: marking EVERY word field read is too wide, the runtime
+    dispatch would be a cost with no answer to give.
+
+    Cached per (struct, field) as string MEMBERSHIP facts, the discipline
+    `_lme_struct_field`'s refs-none cache states: a set held as a dict
+    VALUE is a boxed word once compiled, so the answer is read back as
+    `key in cache`, never as a tuple or an int out of an untyped dict."""
+    _sn = _as_str(struct_name)
+    _mem = _as_str(field_name)
+    _rc = getattr(gen, '_pv_none_field_cache', None)
+    if _rc is None:
+        _rc = set()
+        gen._pv_none_field_cache = _rc
+    _rk = _sn + '\x1f' + _mem
+    if (_rk + '|seen') in _rc:
+        return (_rk + '|none') in _rc
+    _ans = 0
+    _structs: dict = _as_dict(getattr(gen, '_pv_structs', None) or {})
+    _st = _structs[_sn] if _sn in _structs else None
+    if _st is None:
+        try:
+            _st = _imported_struct_def(gen, _sn)
+        except Exception:
+            _st = None
+    if _st is not None:
+        try:
+            _ans = _as_int(struct_member_none_store(gen, _st, _mem))
+        except Exception:
+            _ans = 0
+    _rc.add(_rk + '|seen')
+    if _ans != 0:
+        _rc.add(_rk + '|none')
+    return (_rk + '|none') in _rc
+
+
+def _field_read_owner_struct(gen, recv_name) -> str:
+    """The struct a field-read receiver (`y` in `y.g`) denotes, as a bare
+    name: `self` is the struct being lowered, any other name is its recorded
+    type (a parameter, or a local bound to a struct). '' when nothing proves
+    it -- the caller then has no source convention to consult."""
+    _rn = _as_str(recv_name)
+    if not _rn:
+        return ''
+    _t = _as_str(_elem_name((getattr(gen, 'var_types', None) or {}).get(_rn)))
+    if not gimple_ctypes.TypeLattice.ends_in_star(_t):
+        # A local bound from a struct FIELD (`cur = self.head`) is typed
+        # `int64_t` by the word-inference but its STRUCT is recorded in
+        # `_pv_local_structs` -- the same fallback `value_class_of` uses for
+        # the receiver of a `cur.value` read.
+        _t = _as_str(_pv_var_type(gen,
+                                  _as_str(getattr(gen, 'current_func_name', '') or ''),
+                                  _rn))
+    if gimple_ctypes.TypeLattice.ends_in_star(_t):
+        return gimple_exprtypes._struct_name_of(_t)
+    if _rn == 'self':
+        # `self` is the struct being lowered even when the var table lost it.
+        return _as_str(getattr(gen, '_current_struct_name', '') or '')
+    return ''
+
+
+def field_store_none_conversion(gen, dst_struct, dst_field, value_node) -> str:
+    """The None-convention conversion a FIELD-TO-FIELD store needs: '',
+    `'refs_to_box'` or `'box_to_refs'`.
+
+    `x.f = y.g` copies the word verbatim. When the two fields spell `None`
+    differently -- `g`'s None is the bare 0 (a refs field, stage 5c rule 1)
+    and `f`'s None is the shared box (a word field with None evidence) -- the
+    stored word is "None" under the source's convention and the integer 0
+    under the destination's, so every later reader of `f` misreads it
+    (CODEGEN_field_to_field_store_mixes_none_conventions, fixed 2026-12-24 --
+    the doc is deleted with the fix). The conversion happens at the store:
+    the source's bare 0 becomes the box in
+    the destination (`refs_to_box`), and the mirror turns a None box back
+    into the bare 0 (`box_to_refs`).
+
+    The conventions are the per-field facts the read side already uses:
+    `field_value_class` ('refs' -> the bare 0) and `field_may_hold_none` (a
+    store gives `None` to the field, so a word field's None is the box).
+    Both sides must be structs THIS module defines: `field_value_class`
+    answers 'unknown' for an imported struct -- silence, not evidence that
+    its None is the box -- so an imported side gets no conversion (today's
+    verbatim copy), and a conversion driven by a wrong convention fact would
+    store a word the destination's readers cannot read. `value_node` is the
+    store's RHS; only a read of another struct field (`y.g`, receiver struct
+    known) has a source convention to consult -- anything else answers ''.
+
+    Fields that keep ONE convention end to end (the classes/12 refs-none
+    family: a refs field stored into another refs field) answer '' and keep
+    the verbatim copy."""
+    if not isinstance(value_node, MemberExpr) \
+            or not isinstance(value_node.obj, IdentExpr):
+        return ''
+    _structs = getattr(gen, '_pv_structs', None) or {}
+    _dst_s = _as_str(dst_struct)
+    _src_s = _field_read_owner_struct(gen, _as_str(value_node.obj.name))
+    if _dst_s not in _structs or _src_s not in _structs:
+        return ''
+    _src_m = _as_str(value_node.member)
+    _dst_m = _as_str(dst_field)
+    _src_fvc = _as_str(field_value_class(gen, _src_s, _src_m, 0))
+    _dst_fvc = _as_str(field_value_class(gen, _dst_s, _dst_m, 0))
+    if _src_fvc == 'refs' and _dst_fvc != 'refs' \
+            and field_may_hold_none(gen, _dst_s, _dst_m):
+        return 'refs_to_box'
+    if _src_fvc != 'refs' and field_may_hold_none(gen, _src_s, _src_m) \
+            and _dst_fvc == 'refs':
+        return 'box_to_refs'
+    return ''
 
 
 def member_may_be_none_box(gen, field_name) -> bool:
@@ -10490,7 +10686,7 @@ def _tuple_slot_kind_bytes(gen, rav: str) -> str | None:
     printing a pointer decimal, whereas claiming 'i' would hand a struct pointer
     to an int accessor and call it exact.
     """
-    slots = gen._tuple_slot_types.get(rav)
+    slots = gen._elem_tuple_slots.get(rav)
     if not slots:
         return None
     out = []
@@ -11954,7 +12150,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         # `Properties.dump`'s `[f"{key}: {value}" for (key, value) in
         # simple_properties.items()]` printed `tier: 0` / `escapes: 1` where
         # the `for` spelling prints `tier: None` / `escapes: False`.
-        slot_types = gen._tuple_slot_types.get(_iv)
+        slot_types = gen._elem_tuple_slots.get(_iv)
         pair_elem = gen._nested_elem_types.get(_iv, 'int64_t')
         # Mirror `_gen_for_list`'s identical widening: NOTHING recorded this
         # iterable's item slots (a parameter / call result), so the item may
@@ -11970,8 +12166,8 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                               or gen._word_has_slot_kinds(_as_str(_iv))
                               or is_dict_items
                               or _as_str(_iv) in gen._dict_items_val_elems
-                              or (slot_types is None
-                                  and _iv not in gen._nested_elem_types)
+                              or (slot_types is not None
+                                  or _iv not in gen._nested_elem_types)
                               or _tuple_slot_types_plain_int(gen, _iv))
         # The per-slot C types, from the ONE shared rule `_gen_for_list` uses
         # (`loops_shared._tuple_unpack_slot_elems`) rather than a copy of it:
@@ -12013,8 +12209,10 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             # INNER names are declared, as boxed int64_t (the assignment
             # recursion below reads the slot as an opaque boxed pair; mirrors
             # _gen_for_list's identical convention).
+            _bind_ct = ('int64_t' if _cvn.startswith('(') and _cvn.endswith(')')
+                        else _cse)
             for _bn in _compr_target_leaf_names(_cvn):
-                saved_slots.append((_bn, _compr_bind_target(gen, _bn, _cse)))
+                saved_slots.append((_bn, _compr_bind_target(gen, _bn, _bind_ct)))
             if _czi == star_idx:
                 _elem_put(gen, starred_slot_name(_as_str(var_names[_czi])), _as_str(slot_elems[_czi]))
         len64 = gen._rt_call('int64_t', 'mojo_list_len', [_iv])
@@ -12062,6 +12260,16 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     sub_val = gen._cast('int64_t', sub_str)
                     gen._copy(f"{cv}", f"{sub_val}")
                     gen._actual_types[vn] = 'char *'
+            elif gimple_ctypes.TypeLattice.is_double(suf):
+                # A double slot of a tuple element (`for a, b in pairs`
+                # inside a comprehension): read with the double accessor,
+                # matching `_gen_for_list`'s `_emit_target_assign` twin.
+                ds = gen._rt_call('double', 'mojo_list_get_double',
+                                  [_p, f"{i}"])
+                if gimple_ctypes.TypeLattice.is_double(vt):
+                    gen._copy(f"{cv}", ds)
+                else:
+                    gen._safe_coerce_emit('double', vt, ds, cv)
             else:
                 if boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
                     # The pair records its own per-slot kinds: the ONE shared
@@ -12751,7 +12959,10 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     subscript can be a CALLEE. Called from every store of an int64 slot into
     any container this codegen tracks; a non-callable value matches none of
     the three sources below and is a no-op, which is what keeps this off the
-    hot path.
+    hot path. A callable whose result type NO source knows (a builtin read as
+    a value) does not record either, but it POISONS the container's entry --
+    the container-wide answer is only sound when every callable in it agrees,
+    and an unknown-typed element is disagreement (see the `if not _rt` arm).
 
     CONTAINER, not dict: the table is keyed by the container's lowered name
     and its consumer is the subscript-callee gate in `_lower_call`, which
@@ -12812,6 +13023,24 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     if not _rt and gimple_ctypes.TypeLattice.is_bound_method(value_ctype):
         _rt = 'int64_t'
     if not _rt:
+        # A FUNCTION VALUE whose result type is UNKNOWN. Every materialization
+        # site notes the value in `_func_value_names`, but only the sites that
+        # know the callee's return type record one in `_callable_ret_types` /
+        # `_bound_method_ret_types` -- a builtin read as a value (`abs` in
+        # `fs = [half, abs]`) is in the former and not the latter. The
+        # container-wide answer is only sound when EVERY callable in the
+        # container agrees on it, so an element whose type is unknown makes
+        # the container ambiguous -- the same sticky '' a second disagreeing
+        # type writes, and sticky in BOTH store orders (an unknown-typed
+        # element arriving first poisons, and the `_cur and ...` rule below
+        # never re-records over a '') -- and a call through the container then
+        # keeps the box and its runtime kind (`fs[1](-3)` printed 3.0 for
+        # `abs(-3)` off the list's recorded `double`; the mixed-result
+        # function-list bug, fixed 2026-12-24). The test is the POSITIVE one
+        # -- this value text was materialized as a function value -- so a
+        # non-callable store stays the no-op it was.
+        if value_text in getattr(gen, '_func_value_names', ()):
+            gen._container_callable_ret[container_val] = ''
         return
     # Stage 5c: a stored callable whose lifted body returns a scalar beside
     # None makes the CONTAINER a tagged-callable source; the subscript-callee
@@ -14283,16 +14512,81 @@ def _is_float_param_arith(gen, node) -> bool:
     return False
 
 
+def float_ret_word_param(ret_type, param_ctype) -> bool:
+    """ONE predicate for the float/word boundary contract, asked from BOTH
+    sides so the two cannot drift.
+
+    A function whose C return type keeps a raw `double` (`/` and the other
+    true-division / float ops make it one whatever the evidence says) while
+    an unannotated parameter stays an `int64_t` word is on this contract:
+    the word ABI carries a float as its box, so the word a call hands such a
+    parameter is a double BOX, and the callee-side mark
+    (`emit_funcs._mark_float_ret_word_param`) makes every body read dispatch
+    on the box (`mojo_box_double`). The caller-side half is
+    `_box_float_call_args`: a `double` argument must travel as that box
+    (`mojo_box_from_double`), because a direct call that cast it straight to
+    the word slot truncated it to the integer its bits happen to name --
+    `sorted(xs, key=neg)` over `[0.9, 0.1, 0.5]` with
+    `def neg(x): return -x * 1.0` keyed every element on `(int64_t)0.9 == 0`
+    and returned the input order, min and max alike.
+
+    An annotated `float` parameter answers False: its ctype is `double`, not
+    a word, and the call passes the raw double the signature keeps. A plain
+    integer argument is not this predicate's business -- the box reader
+    promotes it, and the unboxed word already is the value."""
+    return (gimple_ctypes.TypeLattice.is_double(_as_str(ret_type) or '')
+            and gimple_ctypes.TypeLattice.is_word(_as_str(param_ctype) or ''))
+
+
+def _float_ret_word_param_boxing(gen, callee: str) -> tuple:
+    """(`callee`'s C return type, its positional parameter ctypes) when the
+    return is a raw `double` -- the parameters `float_ret_word_param` marks --
+    and `('', [])` when it is not, or this compile has no signature on record.
+
+    Read from the two tables the emission itself fills (`func_return_types` /
+    `func_param_types`, keyed by the callee's name): a definition commits its
+    return type to `func_return_types` under its own name, so a call site
+    lowered after the definition asks the SAME question the callee-side mark
+    answered while emitting it. A synthesized call the evidence walk never
+    sees (`sorted(xs, key=neg)`) has no `_int64_may_hold_float` row -- that
+    table is filled from OBSERVED call sites -- and this is the caller-side
+    answer for it. Presence tests then indexed reads, never
+    `.get(...) + is None`: a `.get` miss on the self-hosted path is a truthy
+    box."""
+    _cbare = _as_str(callee)
+    _rets = _as_dict(getattr(gen, 'func_return_types', None) or {})
+    if _cbare not in _rets:
+        return '', []
+    _ret = _as_str(_rets[_cbare])
+    if not gimple_ctypes.TypeLattice.is_double(_ret):
+        return '', []
+    _pts = _as_dict(getattr(gen, 'func_param_types', None) or {})
+    if _cbare not in _pts:
+        return _ret, []
+    return _ret, _as_list(_pts[_cbare])
+
+
 def _box_float_call_args(gen, callee: str, arg_pairs: list,
-                         pnames: list = None) -> list:
-    """Box each `double` argument bound for a float-possible parameter of
-    `callee` (`_int64_may_hold_float`), so the int64_t slot receives a box
-    rather than the float's bits truncated to the integer they happen to name
-    (`f(2.5)` printed `2`).
+                         pnames: list = None, ret_type=None,
+                         param_ctypes=None) -> list:
+    """Box each `double` argument bound for a parameter that takes a float as
+    a BOX, so the int64_t slot receives the box rather than the float's bits
+    truncated to the integer they happen to name (`f(2.5)` printed `2`).
+
+    TWO rows put a parameter here, and a `double` argument boxes for either:
+
+    * `_int64_may_hold_float` (`callee`'s call sites OBSERVED a double beside
+      an integer, so the slot holds a float at one site and an int at another);
+    * the float/word boundary contract (`float_ret_word_param`): the callee's
+      C return is a raw `double` and the parameter is its unannotated word --
+      the callee-side mark already promises the body reads that word box-aware,
+      so a synthesized call the evidence walk never sees (`sorted(xs, key=neg)`)
+      must honour the same promise instead of truncating.
 
     `arg_pairs` is POSITIONAL and already padded to the callee's arity, so
-    position `i` is parameter `_func_param_names[callee][i]`. Every other pair
-    passes through unchanged, and a callee with no such slot returns the list
+    position `i` is parameter `_func_param_names[callee][i]` and the contract
+    row's ctype is `func_param_types[callee][i]`. Every other pair
+    passes through unchanged, and a callee with neither row returns the list
     as it came in.
 
     `pnames` overrides the name lookup for a callee with NO
@@ -14300,6 +14594,17 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
     function table (`emit_calls._box_lifted_closure_call_args` passes
     `_closure_param_names(ci)`); the same override `_box_param_call_args`
     takes for the same reason.
+
+    `ret_type` / `param_ctypes` override the contract's TWO table lookups
+    with the CALL's own resolved signature, where the caller has it (the two
+    sites that lower a named call both do). For an OVERLOAD SET the
+    name-keyed tables answer the canonical / last-overload definition, which
+    is not necessarily the one this call resolved to -- and boxing a double
+    for a parameter the RESOLVED definition spells `double` would hand it a
+    box word C then converts to the address's decimal, silent garbage where
+    the plain call passed the raw double correctly. A caller without the
+    record (a lifted closure, a generator start -- names unique to one
+    definition) keeps the table answer.
 
     Every temp this pass builds is recorded in `gen._float_boxed_call_vals`:
     the param boxer runs right after this one at every entry point (the
@@ -14319,18 +14624,28 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list,
         gen._float_boxed_call_vals = _fb
     else:
         _fb.clear()
+    _callee = _as_str(callee)
     _all_names = _as_dict(gen._int64_may_hold_float)
-    if _as_str(callee) not in _all_names:
+    _frw_ret, _frw_cts = _float_ret_word_param_boxing(gen, _callee)
+    if ret_type is not None:
+        _frw_ret = _as_str(ret_type)
+    if param_ctypes is not None and len(param_ctypes) > 0:
+        _frw_cts = []
+        for _pc in param_ctypes:
+            _frw_cts.append(_as_str(_pc))
+    if _callee not in _all_names and not _frw_cts:
         return arg_pairs
-    _names = _as_set(_all_names[_as_str(callee)])
-    if not _names:
-        return arg_pairs
+    _names = _as_set(_all_names[_callee]) if _callee in _all_names else set()
     _pnames = (pnames if pnames is not None
-               else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
+               else getattr(gen, '_func_param_names', {}).get(_callee) or [])
     out = []
     for _i, (_at, _av) in enumerate(arg_pairs):
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
-        if _pn is not None and _pn in _names and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
+        _may_hold_float = _pn is not None and _pn in _names
+        _contract = (_i < len(_frw_cts)
+                     and float_ret_word_param(_frw_ret, _frw_cts[_i]))
+        if (_may_hold_float or _contract) \
+                and gimple_ctypes.TypeLattice.is_double(_as_str(_at)):
             _bv = gen._rt_call('int64_t', 'mojo_box_from_double', [_as_str(_av)])
             _fb.add(_bv)
             out.append(('int64_t', _bv))
@@ -14414,13 +14729,17 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
     _bare = gen._csym_bare.get(csym)
     if _bare is None:
         return -1
-    _names = getattr(gen, '_param_box_names', {}).get(_bare)
+    _names_row = getattr(gen, '_param_box_names', {}).get(_bare)
+    _none_row = (getattr(gen, '_param_none_test_names', None) or {}).get(_bare)
     _pn = getattr(gen, '_func_param_names', {}).get(_bare)
-    if _names is None or _pn is None:
+    if _pn is None or (_names_row is None and _none_row is None):
         return -1
+    _names = set(_names_row or ())
+    _none_names = set(_none_row or ())
     if index < 0 or index >= len(_pn):
         return 0
-    if _as_str(_pn[index]) in _names:
+    if (_as_str(_pn[index]) in _names
+            or _as_str(_pn[index]) in _none_names):
         return 1
     # A BIGINT-receiving parameter (`_pv_collect_bigint`) keeps its box too:
     # the word IS an 'I' box at run time, and `mojo_unbox_plain` on it is the
@@ -14510,8 +14829,17 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     # instead of `mojo_list_get_str`).
     if _is_pointer_view_helper(_as_str(callee)):
         return arg_pairs
-    _names = (boxed_names if boxed_names is not None
-              else getattr(gen, '_param_box_names', {}).get(_as_str(callee)))
+    _names = set((boxed_names if boxed_names is not None
+                  else getattr(gen, '_param_box_names', {}).get(_as_str(callee)))
+                 or ())
+    # Parameters whose `None` word is the shared None box even though no
+    # other fact boxes them (`infra_infer.param_none_box_names`: imported
+    # unannotated parameters not used as a reference). They only convert a
+    # literal None and keep an already-boxed word; every other argument is
+    # passed through unchanged so an unknown-kind body sees the same word.
+    _none_box_names = set(
+        (getattr(gen, '_param_none_test_names', None) or {}).get(
+            _as_str(callee)) or ())
     # A parameter with a `= None` default is tagged by its DEFAULT (param_default_none_names),
     # not always by a call's argument, so an omitted argument must pad its None box even
     # when no call passes a value the callee boxes (`pick(1)` with `second=None`).
@@ -14520,8 +14848,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                      _as_str(callee)))
     _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
-        _names = set(_names or ()) | _dflt_boxed
-    if not _names:
+        _names = _names | _dflt_boxed
+    if not _names and not _none_box_names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
                else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
@@ -14619,7 +14947,10 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
             out.append((_at, _av))
             continue
-        if _pn is None or _pn not in _names:
+        _full_boxed = (_pn is not None and _pn in _names)
+        _none_only = ((not _full_boxed) and _pn is not None
+                      and _pn in _none_box_names)
+        if not _full_boxed and not _none_only:
             out.append((_at, _av))
             continue
         # Membership, not `.get(_i)` + `is None`: a miss is the erased word in the compiled compiler,
@@ -14627,6 +14958,36 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         # its `= None` default was never boxed (classes/07: one `mojo_box_none()` fewer per call).
         _omitted = _i not in _by_slot
         _node = _by_slot[_i] if not _omitted else None
+        _is_none_lit = (_node is not None) and bool(gen._is_none_literal(_node))
+        if _none_only:
+            if _omitted:
+                out.append((_at, _av))
+                continue
+            if _is_none_lit:
+                _nv = gen._call_expr('int64_t', 'mojo_box_none', [])
+                out.append(('int64_t', _nv))
+                _kept_tags.add(_as_str(_nv))
+                continue
+            # A non-literal int-word argument may ALREADY be the tagged word
+            # (a mixed field read, a call result, a forwarded parameter): keep
+            # that word's box so a None does not flatten to 0. Every other
+            # value keeps the word it had before.
+            _arg_is_lit = (_node is not None and isinstance(
+                _node,
+                (gimple_ctypes.NoneLiteral, gimple_ctypes.BoolLiteral,
+                 gimple_ctypes.IntLiteral, gimple_ctypes.FloatLiteral,
+                 gimple_ctypes.StringLiteral,
+                 gimple_ctypes.ListExpr, gimple_ctypes.DictExpr,
+                 gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)))
+            _arg_is_bool = (_node is not None
+                            and bool(gimple_exprtypes.is_python_bool_expr(gen, _node)))
+            if (not _arg_is_lit and not _arg_is_bool
+                    and gimple_ctypes.TypeLattice.is_int_word_or_bool(_at)):
+                out.append((_at, _av))
+                _kept_tags.add(_as_str(_av))
+                continue
+            out.append((_at, _av))
+            continue
         if _omitted:
             # The argument was OMITTED and padded with the parameter's
             # declared default. The pad pair is the bare word (0 for `= None`
@@ -14690,6 +15051,42 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             out.append((_at, _av))
             _kept_tags.add(_av)
             continue
+        # A parameter that only tests its argument against `None`
+        # (`param_none_test_names`) holds the TAGGED word: a literal `None`
+        # must reach it as the shared None box, but any other value (a field
+        # read, a local, an integer) is already the word the callee reads and
+        # must NOT be de-boxed by `mojo_box_int` -- a mixed field read is the
+        # shared None box already, and de-boxing it to its payload (0) made
+        # `show_none(d.y)` answer False. Only a literal `None` is converted;
+        # everything else passes through.
+        _none_tested_params = ((getattr(gen, '_param_none_test_names', None) or {}).get(
+            _as_str(callee)) or ())
+        _is_none_lit = (_node is not None) and bool(gen._is_none_literal(_node))
+        if _pn in _none_tested_params and not _is_none_lit:
+            # A non-literal int-word argument for a None-tested parameter may
+            # ALREADY be the tagged word (a mixed field read, a call result, a
+            # forwarded parameter), and `box_word_value` below would run
+            # `mojo_box_int` on it and de-box the None (`d.y` -> 0, answered
+            # False). Keep that word as it is. Literal arguments still go
+            # through `box_word_value` so a str/float/bool literal receives its
+            # own kind box (`label("x")` in `test_method_none_default_boxed`),
+            # and an int literal is passed back unchanged by `mojo_box_int`
+            # (the integer 0 is not None). A known bool expression is left to
+            # the bool-box arm for the same reason.
+            _arg_is_lit = (_node is not None and isinstance(
+                _node,
+                (gimple_ctypes.NoneLiteral, gimple_ctypes.BoolLiteral,
+                 gimple_ctypes.IntLiteral, gimple_ctypes.FloatLiteral,
+                 gimple_ctypes.StringLiteral,
+                 gimple_ctypes.ListExpr, gimple_ctypes.DictExpr,
+                 gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)))
+            _arg_is_bool = (_node is not None
+                            and bool(gimple_exprtypes.is_python_bool_expr(gen, _node)))
+            if (not _arg_is_lit and not _arg_is_bool
+                    and gimple_ctypes.TypeLattice.is_int_word_or_bool(_at)):
+                out.append((_at, _av))
+                _kept_tags.add(_as_str(_av))
+                continue
         # The kind-'v' spelling is only for a value that IS an integer: a
         # literal, or a word this compile recorded as one. Boxing an arbitrary
         # word tagged a struct POINTER as an integer and `isinstance(o, Base)`
@@ -17536,7 +17933,13 @@ def _vetted_struct_ctor_name(gen, value) -> str:
         return ''
     sname = _struct_import_alias(gen, _as_str(value.func.name))
     if sname in gen._analysis_structs and sname in gen.struct_field_types \
-            and sname not in gen._dict_subclass_structs:
+            and sname not in gen._dict_subclass_structs \
+            and sname not in gen._list_subclass_structs:
+        # The dict/list-subclass exclusions: their hidden `_data` backing
+        # container is allocated by `_alloc_<S>` (heap), which the frame-
+        # storage reservation below bypasses — a stack-homed subclass
+        # instance would carry a NULL (or leaked) backing store. Keep them
+        # on the ordinary heap-ctor path, exactly as dict subclasses are.
         return sname
     return ''
 

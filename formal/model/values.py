@@ -986,11 +986,16 @@ def blob_bytes_reserved(node, list_caps=None, dict_caps=None):
 
 
 def blob_nodes_bound_to(fn, name: str) -> list:
-    """Every blob-constructing node in `fn` that binds `name`.
+    """Every blob-constructing node in `fn` that binds `name`, directly or
+    through a chain of other names (`ys = xs`).
 
     The append-capacity scan's first half (`_scan_list_caps` in each backend):
     `xs.append(v)` needs room the construction does not promise, so the scan
     needs to know what `xs` was built from and how many slots that occupies.
+
+    A second name for a list is the same list: `ys = xs; ys.append(v)` grows
+    the blob `xs` built, so the alias resolves to the same construction node
+    and the same reservation.
 
     **It counts a blob CONSTRUCTOR as well as a literal, which is the change
     that makes `bytearray()` growable.** Before this, only a `ListExpr` bound
@@ -1005,9 +1010,15 @@ def blob_nodes_bound_to(fn, name: str) -> list:
     name both backends agree is bound to a blob is a name both backends reserve
     room for.
     """
+    return _blob_nodes_bound_to(fn, name, set())
+
+
+def _blob_nodes_bound_to(fn, name: str, seen: set) -> list:
+    if name in seen:
+        return []
+    seen.add(name)
     out = []
-    body = getattr(fn, "body", None) or []
-    for node in iter_nodes(body):
+    for node in iter_nodes(getattr(fn, "body", None) or []):
         value = _binding_value(node, name)
         if isinstance(value, (F.ListExpr, F.TupleExpr, F.SetExpr)):
             out.append(value)
@@ -1016,7 +1027,53 @@ def blob_nodes_bound_to(fn, name: str) -> list:
             if ctor is not None and blob_constructor_lowering(
                     ctor, value.args, value.kwargs) is not None:
                 out.append(value)
+        elif isinstance(value, F.IdentExpr):
+            for found in _blob_nodes_bound_to(fn, value.name, seen):
+                if all(found is not old for old in out):
+                    out.append(found)
     return out
+
+
+def list_append_capacities(fn, appends: dict, is_list_name) -> tuple:
+    """`({id(node): slots}, {name: (base, count)})` for a function's lists.
+
+    Both backends call this after collecting the append counts per receiver
+    name, so the capacity reserved on a literal and the bound checked at each
+    append cannot disagree. A literal reached through two names (`ys = xs`)
+    gets the SUM of both names' append counts: the room is on the one blob, so
+    one alias's reservation must cover the appends the other makes. A name
+    that may hold more than one literal takes the smallest capacity, which
+    holds whichever blob is live.
+    """
+    reached: dict = {}
+    by_literals: dict = {}
+    for name, count in (appends or {}).items():
+        if not is_list_name(name):
+            continue
+        literals = blob_nodes_bound_to(fn, name)
+        if not literals:
+            continue
+        by_literals[name] = literals
+        for literal in literals:
+            entry = reached.setdefault(id(literal), [literal, 0])
+            entry[1] += count
+    by_node: dict = {}
+    for node_id, (literal, count) in reached.items():
+        by_node[node_id] = blob_reserved_slots(literal) + count
+    by_name: dict = {}
+    for name, literals in by_literals.items():
+        base = min(blob_reserved_slots(lit) for lit in literals)
+        slots = min(by_node[id(lit)] for lit in literals)
+        by_name[name] = (base, slots - base)
+    for node in iter_nodes(getattr(fn, "body", None) or []):
+        room = dict_room(node)
+        if room and isinstance(node, F.ListExpr):
+            by_node[id(node)] = max(room, by_node.get(id(node), 0))
+        elif room and isinstance(node, F.IdentExpr) \
+                and node.name in by_name:
+            base, count = by_name[node.name]
+            by_name[node.name] = base, max(count, room - base)
+    return by_node, by_name
 
 
 
@@ -1344,6 +1401,26 @@ def is_tuple_expr(e) -> bool:
         return True
     return (isinstance(e, F.Comprehension)
             and getattr(e, "kind", "list") == "tuple")
+
+
+def is_range_expr(e) -> bool:
+    """True when `e` is a call to the builtin `range(...)`.
+
+    The shape a `del` must refuse: a range is an immutable sequence on this
+    path (materialised as a counted blob) and deleting from it is a
+    TypeError in CPython.  The named-binding half is the backend's
+    `_range_vars`, asked alongside this, the same way `is_tuple_expr` pairs
+    with `_tuple_vars`.
+    """
+    import fire_compiler as F
+    if not isinstance(e, F.CallExpr):
+        return False
+    func = e.func
+    if isinstance(func, F.IdentExpr):
+        return func.name == "range"
+    if isinstance(func, F.MemberExpr) and isinstance(func.obj, F.IdentExpr):
+        return func.obj.name == "builtins" and func.field == "range"
+    return False
 
 
 def container_store_refusal(spelled_base: str, base_is_tuple: bool,
@@ -4526,7 +4603,9 @@ def string_index_refusal(base_kind, index_kind,
 
 
 def del_refusal(target, base_is_string: bool = False,
-                base_is_pointer: bool = False) -> str | None:
+                base_is_pointer: bool = False,
+                base_is_tuple: bool = False,
+                base_is_range: bool = False) -> str | None:
     """Why this `del` target cannot be lowered here, or None when it can.
 
     THE SHAPE-ASKED REFUSAL FOR `del`, and the one that closes a silent no-op
@@ -4612,6 +4691,23 @@ def del_refusal(target, base_is_string: bool = False,
                 "of the right length and the wrong contents. There is no "
                 "sound lowering of it here, and a wrong list is worse than "
                 "no answer")
+        if base_is_tuple:
+            return _del_shape_refusal(
+                target, "tuple_base",
+                "the base is a TUPLE, and a tuple is immutable: there is no "
+                "count to shift and the blob is another shape's, so the "
+                "lowering this path would emit would overwrite the tuple's "
+                "header — the same wrong answer the list path would produce "
+                "on a blob that is not a list. Python refuses `del` on a "
+                "tuple")
+        if base_is_range:
+            return _del_shape_refusal(
+                target, "range_base",
+                "the base is a RANGE, and a range is immutable: there is no "
+                "count to shift and the blob is another shape's, so the "
+                "lowering this path would emit would overwrite the range's "
+                "start/stop/step words as if they were a list header. "
+                "Python refuses `del` on a range")
         return None
     if not isinstance(target, F.SubscriptExpr):
         return _del_shape_refusal(
@@ -4645,6 +4741,23 @@ def del_refusal(target, base_is_string: bool = False,
             "shift-left this path would emit produces a list of the right "
             "length and the wrong contents. There is no sound lowering of it "
             "here, and a wrong list is worse than no answer")
+    if base_is_tuple:
+        return _del_shape_refusal(
+            target, "tuple_base",
+            "the base is a TUPLE, and a tuple is immutable: there is no "
+            "count to shift and the blob is another shape's, so the "
+            "lowering this path would emit would overwrite the tuple's "
+            "header — the same wrong answer the list path would produce "
+            "on a blob that is not a list. Python refuses `del` on a "
+            "tuple")
+    if base_is_range:
+        return _del_shape_refusal(
+            target, "range_base",
+            "the base is a RANGE, and a range is immutable: there is no "
+            "count to shift and the blob is another shape's, so the "
+            "lowering this path would emit would overwrite the range's "
+            "start/stop/step words as if they were a list header. "
+            "Python refuses `del` on a range")
     if not isinstance(getattr(target, "obj", None), (F.IdentExpr, F.MemberExpr)):
         return _del_shape_refusal(
             target, "unnamed_base",

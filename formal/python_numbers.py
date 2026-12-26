@@ -201,8 +201,6 @@ class Random:
     def getrandbits(self, k):
         if k < 0:
             raise ValueError("number of bits must be non-negative")
-        if k > 62:
-            _stop("a random number past 62 bits is not lowered on this path")
         out, at = 0, 0
         while k > 0:
             word = self._word()

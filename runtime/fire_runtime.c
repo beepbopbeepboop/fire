@@ -1069,6 +1069,12 @@ MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args) {
  * instead made every `str(e)` print the struct's first bytes.) */
 #define MOJO_EXC_TEXT_MAGIC 0x4d4a455854455854LL  /* "MJEXTEXT" */
 typedef struct { int64_t magic; int64_t type; MojoList *args; } _MojoExcTextHdr;
+/* The membership check for exception-text blocks lives with the other pointer
+ * registries, after _PtrReg; these forward declarations let the constructors
+ * and readers above it share the one check. */
+static void _mojo_exc_text_register(char *text);
+static void _mojo_exc_text_unregister(char *text);
+static _MojoExcTextHdr *_mojo_exc_text_hdr(int64_t w);
 
 char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     size_t n = msg ? strlen(msg) : 0;
@@ -1086,6 +1092,7 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     if (msg) memcpy(text, msg, n);
     text[n] = '\0';
     mojo_str_register(text);
+    _mojo_exc_text_register(text);
     return text;
 }
 
@@ -1094,10 +1101,8 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
  * (it is a plain registered string), and for those CPython's args is `(msg,)`,
  * or `()` when there is no message, so build that instead of answering NULL. */
 MojoList *mojo_exc_args(void *obj) {
-    if (obj) {
-        _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
-        if (h->magic == MOJO_EXC_TEXT_MAGIC) return h->args;
-    }
+    _MojoExcTextHdr *h = _mojo_exc_text_hdr((int64_t)(uintptr_t)obj);
+    if (h) return h->args;
     MojoList *l = mojo_list_new();
     if (obj && *(char *)obj) mojo_list_append_str(l, (char *)obj);
     mojo_mark_as_tuple(l);  /* args is a tuple, as above */
@@ -1889,7 +1894,7 @@ static _PtrReg _reg_builtin_type;
 
 static const char *_builtin_type_names[] = {
     "int", "str", "list", "tuple", "dict", "set", "bytes",
-    "float", "bool", "NoneType", "type",
+    "float", "bool", "NoneType", "type", "bytearray", "frozenset",
 };
 #define _N_BUILTIN_TYPES ((int)(sizeof _builtin_type_names / sizeof *_builtin_type_names))
 static MojoBuiltinType _builtin_type_blocks[_N_BUILTIN_TYPES];
@@ -1900,21 +1905,24 @@ static void _builtin_types_init(void)
 {
     if (_builtin_type_ready) return;
     _builtin_type_ready = 1;
-    /* The kind's constructor's address where it has one (BUILTIN_VALUE_MAP's
-     * own mapping: `int` -> `mojo_make_int`, ...), 0 where it has no builtin
+    /* The address of the function the kind's NAME is as a value
+     * (`_builtin_word_value`, else BUILTIN_VALUE_MAP: `int` -> `mojo_make_int`,
+     * `float` -> `mojo_float_w`, ...), 0 where it has no builtin
      * name and the static block below is the handle. */
     static const uintptr_t _ctor_addr[_N_BUILTIN_TYPES] = {
         (uintptr_t)mojo_make_int,      /* int */
         (uintptr_t)mojo_str,           /* str */
-        (uintptr_t)mojo_make_list,     /* list */
+        (uintptr_t)mojo_list_w,        /* list */
         (uintptr_t)mojo_make_tuple,    /* tuple */
         (uintptr_t)mojo_make_dict,     /* dict */
         (uintptr_t)mojo_make_set,      /* set */
         0,                             /* bytes: no builtin-name constructor */
-        (uintptr_t)mojo_make_float,    /* float */
-        (uintptr_t)mojo_make_bool,     /* bool */
+        (uintptr_t)mojo_float_w,       /* float */
+        (uintptr_t)mojo_bool_w,        /* bool */
         0,                             /* NoneType: no builtin name */
         (uintptr_t)mojo_type,          /* type */
+        0,                             /* bytearray: as bytes */
+        0,                             /* frozenset: as bytes */
     };
     for (int i = 0; i < _N_BUILTIN_TYPES; i++) {
         _builtin_type_blocks[i].magic = MOJO_BUILTIN_TYPE_MAGIC;
@@ -1958,17 +1966,23 @@ static char *_builtin_type_name_of(int64_t w)
 }
 
 /* CPython's repr of a type object, `<class 'NAME'>`: a fresh block the
- * caller owns (the repr walkers' contract), NULL for a word that is not a
- * handle. str() and repr() of a type are the same text in CPython, so one
- * spelling serves both. */
-static char *mojo_builtin_type_repr(int64_t w)
+ * caller owns (the repr walkers' contract). The ONE spelling for every
+ * class word -- a builtin kind handle (`mojo_builtin_type_repr`), a run-time
+ * class handle, and a static class's type tag (`mojo_type_word_repr`) all
+ * come through here rather than each formatting the text again. */
+static char *_class_type_repr(const char *nm)
 {
-    char *nm = _builtin_type_name_of(w);
     if (!nm) return 0;
     char *out = (char *)malloc(strlen(nm) + 16);
     if (!out) return 0;
     sprintf(out, "<class '%s'>", nm);
     return out;
+}
+
+static char *mojo_builtin_type_repr(int64_t w)
+{
+    char *nm = _builtin_type_name_of(w);
+    return _class_type_repr(nm);
 }
 
 /* Registry of every MojoTStrInterpolation this runtime allocated
@@ -2051,6 +2065,31 @@ void mojo_str_register(char *s) {
     _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
 }
 
+/* The blocks `mojo_exc_text_new` built: text pointer -> the header behind it.
+ * Positive membership in this registry is what makes reading the header safe
+ * for an arbitrary word; the alignment/magic heuristic `mojo_exc_free` used to
+ * apply read 24 bytes in front of any registered string. `mojo_exc_text_type`
+ * is the single "word -> exception type tag" question the codegen and the
+ * isinstance path ask. */
+static _PtrReg _reg_exc_text;
+
+static void _mojo_exc_text_register(char *text) {
+    if (text) _pr_add(&_reg_exc_text, (uint64_t)(uintptr_t)text);
+}
+
+static void _mojo_exc_text_unregister(char *text) {
+    if (text) _pr_del(&_reg_exc_text, (uint64_t)(uintptr_t)text);
+}
+
+static _MojoExcTextHdr *_mojo_exc_text_hdr(int64_t w) {
+    if (!w || !_pr_has(&_reg_exc_text, (uint64_t)w)) return NULL;
+    _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)(uintptr_t)w - sizeof(_MojoExcTextHdr));
+    if (h->magic != MOJO_EXC_TEXT_MAGIC) return NULL;
+    return h;
+}
+
+
+
 /* Release an exception text block built by `mojo_exc_text_new`, for the one
  * caller that provably holds the block's only reference: a handler fall-through
  * whose bound name (or bare handler, which binds nothing) `ownership_destruct.
@@ -2090,14 +2129,14 @@ void mojo_str_register(char *s) {
  * live one; element ownership is a separate, caller-side question. */
 void mojo_exc_free(char *text) {
     if (!text) return;
-    if (((uintptr_t)text & 15u) != 8u) return;   /* not an exc-text block */
-    _MojoExcTextHdr *h = (_MojoExcTextHdr *)(text - sizeof(_MojoExcTextHdr));
-    if (h->magic != MOJO_EXC_TEXT_MAGIC) return;
+    _MojoExcTextHdr *h = _mojo_exc_text_hdr((int64_t)(uintptr_t)text);
+    if (!h) return;
     MojoList *args = h->args;
     if (_mojo_exc_obj == (void *)text) _mojo_exc_obj = NULL;
     if (_mojo_exc_msg == text) _mojo_exc_msg = NULL;
     if (_mojo_tb_key_obj == (void *)text) _mojo_tb_key_obj = NULL;
     if (_mojo_tb_key_msg == text) _mojo_tb_key_msg = NULL;
+    _mojo_exc_text_unregister(text);
     _pr_del(&_reg_str, (uint64_t)(uintptr_t)text);
     if (args) mojo_list_free(args);
     free(h);
@@ -2465,6 +2504,51 @@ int64_t mojo_contextvar_reset(void *self, int64_t token)
     if (cv) cv->value = token;
     return 0;
 }
+
+/* ── `object()` sentinel ────────────────────────────────────────────────
+ *
+ * CPython's no-argument builtin `object()` — the unique-identity
+ * sentinel/marker idiom (`marker = object()`, later compared via `is`;
+ * real occurrence: c_common/__init__.py's `NOT_SET = object()`). The
+ * compiled path has no Python-object representation, so the only
+ * properties real code actually depends on are truthiness (True) and
+ * identity (each call distinct from every other still-live one).
+ *
+ * The value is a REGISTERED handle, not a bare allocation:
+ * `mojo_boxed_is_str` answers "live heap block => string" for any
+ * unregistered pointer-shaped block, so a bare `malloc(1)` word was
+ * classified as a string slot ('p') in a list, read back as a str box,
+ * and truth-tested by reading its first byte — a fresh block is
+ * zero-filled, so `bool(object())` through any list answered False (and
+ * `str()`/repr printed garbage bytes). The registration (`_reg_object`,
+ * the discipline locks/contextvars follow) excludes the sentinel from
+ * that rule: truthiness then falls through `mojo_truthy_word`'s "any
+ * other word is true exactly when it is not 0" arm, and identity is the
+ * address itself. The magic is > 0x7fffffff so `mojo_read_type_tag_safe`
+ * answers 0, and the block is a full int64 so `_mojo_tagged_addr_ok`'s
+ * 8-byte read guard passes. Never explicitly freed; the registry is weak,
+ * so a sentinel no word references is collectable like any other handle's
+ * block (the machine stack, the __DATA segments and scanned containers
+ * keep a live one reachable). */
+typedef struct { int64_t magic; } MojoObjectSentinel;
+#define MOJO_OBJECT_SENTINEL_MAGIC 0x4d4f424a31LL   /* "MOBJ1" */
+static _PtrReg _reg_object;
+
+int64_t mojo_object_new(void)
+{
+    MojoObjectSentinel *os = (MojoObjectSentinel *)malloc(sizeof *os);
+    if (!os) return 0;
+    os->magic = MOJO_OBJECT_SENTINEL_MAGIC;
+    _pr_add(&_reg_object, (uint64_t)(uintptr_t)os);
+    return (int64_t)(intptr_t)os;
+}
+
+int mojo_is_object_sentinel(int64_t w)
+{
+    if ((uint64_t)w <= 65536) return 0;
+    return _pr_has(&_reg_object, (uint64_t)w);
+}
+
 /* Store a backing dict into a by-tag-allocated struct at a word offset --
  * the importing TU's `Counter({...})` construction, whose home `__init__`
  * overload selection is not visible cross-TU (the dispatcher's `__init__`
@@ -4899,6 +4983,20 @@ int mojo_word_is_none(int64_t v)
     return (bx->kind == 'p' || bx->kind == 's') && bx->bits == 0;
 }
 
+/* The dual of mojo_box_none_if_null: a word that IS the shared None box
+ * (what mojo_word_is_none answers -- the kind-'n' box, or a NULL 'p'/'s'
+ * slot box) headed for a REFS-convention field becomes the bare NULL word
+ * that IS None there, and every other word passes through unchanged. A
+ * field-to-field store (`x.f = y.g`) copies the word verbatim, so when `g`'s
+ * None is the box and `f`'s None is the bare 0 the store must convert it, or
+ * `f`'s word-compare readers answer "not None" for the box
+ * (CODEGEN_field_to_field_store_mixes_none_conventions, doc deleted with the
+ * fix). */
+int64_t mojo_none_box_to_null(int64_t v)
+{
+    return mojo_word_is_none(v) ? 0 : v;
+}
+
 /* `v is True` (want = 1) / `v is False` (want = 0) on a tagged word: true only for
  * a bool box with that payload. An int box or a bare word is never a bool, so
  * `1 is True` and `0 is False` are False, as in CPython. */
@@ -5123,7 +5221,8 @@ char *mojo_repr_box(int64_t v)
         case 'I': return _bi_str((MojoBigInt *)(intptr_t)bx->bits);
         case 'n': return strdup("None");
         case 'b': return strdup(bx->bits ? "True" : "False");
-        default:  return mojo_repr_int(bx->bits);
+        default:  { char *_tw = mojo_type_word_repr(bx->bits); if (_tw) return _tw; }
+                   return mojo_repr_int(bx->bits);
     }
 }
 
@@ -5131,10 +5230,10 @@ static char *_mojo_repr_dict_words(MojoDict *d);
 
 char *mojo_repr_boxed(int64_t v)
 {
-    /* A builtin type handle (a `type(x)` answer held in a word): CPython's
-     * `<class 'NAME'>`, a fresh block -- the same ownership the box arms
-     * below hand their callers. */
-    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
+    /* A class WORD (a builtin type handle, a run-time class handle or a
+     * static class tag) spells CPython's `<class 'NAME'>`, a fresh block --
+     * the same ownership the box arms below hand their callers. */
+    { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     char *tstr = _tstr_word_repr(v);
     if (tstr) return tstr;
     /* A registered LIST is a container, not an integer: a value of
@@ -5200,7 +5299,8 @@ char *mojo_repr_boxed(int64_t v)
             case 'I': return _bi_str((MojoBigInt *)(intptr_t)bx->bits);
             case 'n': return strdup("None");
             case 'b': return strdup(bx->bits ? "True" : "False");
-            default:  return mojo_repr_int(bx->bits);
+            default:  { char *_tw = mojo_type_word_repr(bx->bits); if (_tw) return _tw; }
+                       return mojo_repr_int(bx->bits);
         }
     }
     /* Not a box: a word of unknown kind. A live heap string (or a registered
@@ -5635,6 +5735,11 @@ int mojo_boxed_is_str(int64_t v) {
          * containers above are excluded here, stated before the shape test
          * can change its mind about them. */
         || mojo_is_builtin_type(v)
+        /* A run-time CLASS object (`Foo = type(...)`) is a registered heap
+         * handle, not text: without this exclusion a list holding one
+         * classified the slot 'p' and `print([Foo])` read the handle's magic
+         * bytes as a string (`['1OCM']`). */
+        || mojo_is_classobj(v)
         /* A module object (`sys.modules[name]`) names itself too; it is a
          * registered handle, not text. */
         || mojo_is_module_object(v)) return 0;
@@ -5642,6 +5747,12 @@ int mojo_boxed_is_str(int64_t v) {
     if (mojo_is_lock(v)) return 0;
     /* `_contextvars` handles too. */
     if (mojo_is_contextvar(v)) return 0;
+    /* `object()` sentinels too: a registered opaque handle, never text.
+     * Without this the live-block half below answers "string" for one, a
+     * list stores it as a 'p' slot, and truthiness/repr read its bytes as
+     * a C string -- `bool(object())` through a list answered False on the
+     * zero-filled fresh block. */
+    if (mojo_is_object_sentinel(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`
@@ -12021,10 +12132,12 @@ char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
     if (sl->keykind == 3) return strdup("None");
     if (sl->keykind == 2 && !sl->key_from_str) {
         /* `True`/`False` when the key OBJECT is a bool (see
-         * `_DictSlot.keybool`), the integer decimal otherwise. Same rule the
-         * view's kind byte describes, so `print(d)`, `list(d.keys())` and
-         * `list(d.items())` cannot disagree about the key. */
+         * `_DictSlot.keybool`), a class word as `<class 'NAME'>`, the integer
+         * decimal otherwise. Same rule the view's kind byte describes, so
+         * `print(d)`, `list(d.keys())` and `list(d.items())` cannot disagree
+         * about the key. */
         if (sl->keybool) return strdup(mojo_repr_bool((int)sl->ikey));
+        { char *_tw = mojo_type_word_repr(sl->ikey); if (_tw) return _tw; }
         return mojo_repr_int(sl->ikey);
     }
     if (sl->keykind == 1) {
@@ -12275,6 +12388,60 @@ static int _dictsub_is_subclass_word(int64_t w)
         if (_dictsub_tab[i].tag == tag) return 1;
     /* The built-in tags `_dictsub_unwrap` answers for (see there). */
     return tag == 475000284LL || tag == 1650139555LL || tag == 1711004023LL;
+}
+
+/* List-subclass backing-store registry: the list twin of the dict-subclass
+ * table above. A builtin-`list` subclass instance carries its elements in the
+ * hidden `_data: MojoList *` field the home TU synthesized; when it crosses an
+ * untyped boundary it arrives as a tagged struct word, not a `MojoList *`.
+ * The home TU registers a typed getter by tag at load (module_gen's
+ * `mojo_register_listsub_data` constructor), and the word-dispatch entry
+ * points below unwrap through it before answering len/subscript/iteration/
+ * membership. No registration -> the word is used as-is, exactly as before. */
+typedef MojoList *(*_ListsubDataFn)(void *);
+static struct { int64_t tag; _ListsubDataFn fn; } *_listsub_tab;
+static int64_t _n_listsub, _cap_listsub;
+
+void mojo_register_listsub_data(int64_t tag, void *getter)
+{
+    if (tag <= 0 || !getter) return;
+    for (int64_t i = 0; i < _n_listsub; i++)
+        if (_listsub_tab[i].tag == tag) { _listsub_tab[i].fn = (_ListsubDataFn)getter; return; }
+    if (_n_listsub == _cap_listsub) {
+        _cap_listsub = _cap_listsub ? _cap_listsub * 2 : 16;
+        _listsub_tab = realloc(_listsub_tab,
+            (size_t)_cap_listsub * sizeof *_listsub_tab);
+    }
+    _listsub_tab[_n_listsub].tag = tag;
+    _listsub_tab[_n_listsub].fn = (_ListsubDataFn)getter;
+    _n_listsub++;
+}
+
+static MojoList *_listsub_unwrap(MojoList *l)
+{
+    if (!l || mojo_is_registered_list((int64_t)(intptr_t)l)) return l;
+    int64_t w = (int64_t)(intptr_t)l;
+    if (!_mojo_is_struct_word(w)) return l;
+    int64_t obj = _mojo_unbox_o_word(w);
+    if (!_mojo_tagged_addr_ok(obj)) return l;
+    int64_t tag = *(int64_t *)(intptr_t)obj;
+    for (int64_t i = 0; i < _n_listsub; i++)
+        if (_listsub_tab[i].tag == tag) {
+            MojoList *inner = _listsub_tab[i].fn((void *)(intptr_t)obj);
+            return inner ? inner : l;
+        }
+    return l;
+}
+
+static int _listsub_is_subclass_word(int64_t w)
+{
+    if (!_mojo_is_struct_word(w)) return 0;
+    int64_t obj = _mojo_unbox_o_word(w);
+    if (!_mojo_tagged_addr_ok(obj)) return 0;
+    int64_t tag = *(int64_t *)(intptr_t)obj;
+    for (int64_t i = 0; i < _n_listsub; i++)
+        if (_listsub_tab[i].tag == tag) return 1;
+    return 0;
 }
 
 /* `collections.defaultdict` backing (a20n467): no TU in the dylib
@@ -15498,6 +15665,10 @@ int mojo_in_dispatch_str(int64_t container, char *needle)
      * from the backing dict (a20n467). */
     if (_dictsub_is_subclass_word(container))
         return mojo_dict_contains((MojoDict *)(intptr_t)container, needle);
+    /* A list-subclass instance in an untyped word: membership answers
+     * from the backing list. */
+    if (_listsub_is_subclass_word(container))
+        return mojo_list_contains_str(_listsub_unwrap((MojoList *)(intptr_t)container), needle);
     if (mojo_boxed_is_str(container)) {
         return mojo_str_contains((char *)(intptr_t)container, needle);
     }
@@ -15607,6 +15778,16 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
     if (mojo_is_registered_dict(container))
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
+    /* A list-subclass instance in an untyped word: membership answers
+     * from the backing list, with the same container-needle rule as a
+     * registered list. */
+    if (_listsub_is_subclass_word(container)) {
+        MojoList *_ll = _listsub_unwrap((MojoList *)(intptr_t)container);
+        if (mojo_is_registered_list(needle) || mojo_is_registered_dict(needle)
+            || mojo_is_registered_set(needle))
+            return mojo_list_contains_value(_ll, needle);
+        return mojo_list_contains_int(_ll, needle);
+    }
     if (mojo_is_registered_list(container)) {
         /* A container needle is compared BY VALUE, as CPython's `==` does;
          * the int view would compare the two container pointers. */
@@ -16082,6 +16263,8 @@ int64_t mojo_word_slice(int64_t w, int64_t start, int64_t stop)
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
+    if (_listsub_is_subclass_word(w))
+        return (int64_t)(intptr_t)mojo_list_slice(_listsub_unwrap((MojoList *)(intptr_t)w), start, stop);
     if (mojo_is_registered_bytes(w))
         return (int64_t)(intptr_t)mojo_bytes_slice((MojoBytes *)(intptr_t)w, start, stop, 1);
     if (mojo_boxed_is_str(w))
@@ -16117,19 +16300,21 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         return mojo_range_get((void *)(intptr_t)w, i);
     if (mojo_is_registered_list(w))
         return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
+    /* A list-subclass instance in an untyped word: subscript answers from
+     * the backing list. */
+    if (_listsub_is_subclass_word(w))
+        return mojo_list_get_boxed(_listsub_unwrap((MojoList *)(intptr_t)w), i);
     if (mojo_is_registered_bytes(w))
         return mojo_bytes_get_checked((MojoBytes *)(intptr_t)w, i);
-    /* A registered DICT held in an untyped word, subscripted by a str key
-     * (`sym_info['return_type']` on a parameter the compiler could not type):
-     * the boxed read, as a typed `d[key]` would take. An int key keeps the
-     * old refusal -- this word-level entry only knows how to spell a text key. */
-    if (mojo_is_registered_dict(w) && mojo_boxed_is_str(i))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
-    /* A dict-subclass instance in an untyped word (`collections.Counter`
-     * from alloc-by-tag): the boxed subscript answers from the backing
-     * dict, `__missing__` included (a20n467). */
-    if (_dictsub_is_subclass_word(w) && mojo_boxed_is_str(i))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
+    /* A registered DICT, or a dict-subclass instance, held in an untyped
+     * word: the boxed subscript read. The key is spelled through
+     * `mojo_dict_key_word` (the same conversion the typed codegen emits
+     * for a dict subscript), so int/bool/str/boxed keys all work — not
+     * only str keys. A dict-subclass instance is a struct whose backing
+     * `MojoDict *` `mojo_dict_subscript_boxed` unwraps; it also carries
+     * the subclass's `__missing__` on a miss. */
+    if (mojo_is_registered_dict(w) || _dictsub_is_subclass_word(w))
+        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, mojo_dict_key_word(i));
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
@@ -16208,6 +16393,8 @@ MojoList *mojo_word_as_list(int64_t w)
     int64_t u = mojo_box_word(w);
     if (mojo_is_registered_list(u))
         return (MojoList *)(intptr_t)u;
+    if (_listsub_is_subclass_word(u))
+        return _listsub_unwrap((MojoList *)(intptr_t)u);
     mojo_raise_type_error((char *)"object is not a list");
     return mojo_list_new();
 }
@@ -17746,9 +17933,14 @@ char *mojo_repr_list_ints(MojoList *l) {
     char *_buf = strdup(_is_tup ? "(" : "[");
     for (int64_t _i = 0; _i < _n; _i++) {
         if (_i > 0) _buf = mojo_str_cat_free(_buf, ", ");
-        /* `mojo_repr_int` owns its return -- see mojo_repr_list_doubles's
-           identical note on why the chain releases its left operands. */
-        char *_s = mojo_repr_int(mojo_list_get_int(l, _i));
+        /* A class word in an int-typed list (`[int, str]`, `[type(1)]`)
+           spells CPython's `<class 'NAME'>`; every ordinary int declines and
+           keeps its decimal. `mojo_repr_int` owns its return -- see
+           mojo_repr_list_doubles's identical note on why the chain releases
+           its left operands. */
+        int64_t _v = mojo_list_get_int(l, _i);
+        char *_s = mojo_type_word_repr(_v);
+        if (!_s) _s = mojo_repr_int(_v);
         _buf = mojo_str_cat_free(_buf, _s);
         free(_s);
     }
@@ -17809,6 +18001,14 @@ static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
         if (_i > 0) _buf = mojo_str_cat_free(_buf, ", ");
         int64_t _p = mojo_list_get_int(l, _i);
         if (!mojo_is_registered_list(_p)) {
+            /* A class word renders as `<class 'NAME'>`; every other non-list
+               scalar keeps the shared-static `mojo_repr_obj`. */
+            char *_tw = mojo_type_word_repr(_p);
+            if (_tw) {
+                _buf = mojo_str_cat_free(_buf, _tw);
+                free(_tw);
+                continue;
+            }
             /* NOT owned: `mojo_repr_obj` returns its shared static, which is
                why it stays on the RIGHT of the cat (mojo_str_cat_free's own
                comment). */
@@ -17817,7 +18017,9 @@ static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
         }
         MojoList *_pair = (MojoList *)(intptr_t)_p;
         _buf = mojo_str_cat_free(_buf, "(");
-        char *_s = mojo_repr_int(mojo_list_get_int(_pair, 0));
+        int64_t _p0 = mojo_list_get_int(_pair, 0);
+        char *_s = mojo_type_word_repr(_p0);
+        if (!_s) _s = mojo_repr_int(_p0);
         _buf = mojo_str_cat_free(_buf, _s);
         free(_s);
         _buf = mojo_str_cat_free(_buf, ", ");
@@ -17850,8 +18052,9 @@ static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
         const char *_pk = _pr ? NULL : mojo_list_get_kinds(_pair);
         if (_pk && _pk[1]) {
             char *_sk = (_pk[1] == MOJO_KIND_INT)
-                        ? mojo_repr_int(_v)
+                        ? NULL
                         : mojo_repr_slot_kind(_pk[1], _v);
+            if (!_sk) _sk = mojo_type_word_repr(_v);
             if (!_sk) _sk = mojo_repr_int(_v);
             _buf = mojo_str_cat_free(_buf, _sk);
             free(_sk);
@@ -17887,7 +18090,8 @@ static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
             _buf = mojo_str_cat_free(_buf, _s);
             free(_s);
         } else {
-            _s = mojo_repr_int(_v);
+            _s = mojo_type_word_repr(_v);
+            if (!_s) _s = mojo_repr_int(_v);
             _buf = mojo_str_cat_free(_buf, _s);
             free(_s);
         }
@@ -17923,6 +18127,14 @@ static char *_mojo_repr_intlists(MojoList *l) {
         if (_i > 0) _buf = mojo_str_cat_free(_buf, ", ");
         int64_t _p = mojo_list_get_int(l, _i);
         if (!mojo_is_registered_list(_p)) {
+            /* A class word renders as `<class 'NAME'>`; every other non-list
+               scalar keeps the shared-static `mojo_repr_obj`. */
+            char *_tw = mojo_type_word_repr(_p);
+            if (_tw) {
+                _buf = mojo_str_cat_free(_buf, _tw);
+                free(_tw);
+                continue;
+            }
             /* NOT owned -- `mojo_repr_obj`'s shared static. */
             _buf = mojo_str_cat_free(_buf, mojo_repr_obj(_p));
             continue;
@@ -17957,7 +18169,9 @@ static char *_mojo_repr_intlists(MojoList *l) {
         _buf = mojo_str_cat_free(_buf, _in_tup ? "(" : "[");
         for (int64_t _j = 0; _j < _m; _j++) {
             if (_j > 0) _buf = mojo_str_cat_free(_buf, ", ");
-            char *_s = mojo_repr_int(mojo_list_get_int(_in, _j));
+            int64_t _iv = mojo_list_get_int(_in, _j);
+            char *_s = mojo_type_word_repr(_iv);
+            if (!_s) _s = mojo_repr_int(_iv);
             _buf = mojo_str_cat_free(_buf, _s);
             free(_s);
         }
@@ -18010,6 +18224,14 @@ char *mojo_repr_list_slotkinds(MojoList *l, const char *kinds) {
         if (_i > 0) _buf = mojo_str_cat_free(_buf, ", ");
         int64_t _p = mojo_list_get_int(l, _i);
         if (!mojo_is_registered_list(_p)) {
+            /* A class word is rendered as `<class 'NAME'>`; every other
+               non-list scalar keeps the shared-static `mojo_repr_obj`. */
+            char *_tw = mojo_type_word_repr(_p);
+            if (_tw) {
+                _buf = mojo_str_cat_free(_buf, _tw);
+                free(_tw);
+                continue;
+            }
             /* NOT owned -- `mojo_repr_obj`'s shared static. */
             _buf = mojo_str_cat_free(_buf, mojo_repr_obj(_p));
             continue;
@@ -18255,6 +18477,7 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
          * fast path this switch had is gone: the copy is on a debug print, and
          * one ownership rule is worth more than two saved allocations. */
         _s = mojo_repr_slot_kind(_k, mojo_list_get_int(l, _i));
+        if (!_s) _s = mojo_type_word_repr(mojo_list_get_int(l, _i));
         if (!_s) _s = mojo_repr_int(mojo_list_get_int(l, _i));
         _buf = mojo_str_cat_free(_buf, _s);
         free(_s);
@@ -20790,6 +21013,11 @@ int64_t mojo_getitem_word(int64_t w, int64_t i)
         if (i < 0) i += mojo_list_len(l);
         return mojo_box_word(mojo_list_get_boxed(l, i));
     }
+    if (_listsub_is_subclass_word(w)) {
+        MojoList *l = _listsub_unwrap((MojoList *)(intptr_t)w);
+        if (i < 0) i += mojo_list_len(l);
+        return mojo_box_word(mojo_list_get_boxed(l, i));
+    }
     if (mojo_boxed_is_str(w)) return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
     return 0;
@@ -21655,6 +21883,9 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * "object is not iterable" on a box that isinstance() had just called a list. */
     if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'l')
         return (MojoList *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
+    /* A list-subclass instance in an untyped word iterates its backing list. */
+    if (_listsub_is_subclass_word(v))
+        return _listsub_unwrap((MojoList *)(intptr_t)v);
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,
@@ -22166,8 +22397,11 @@ char *mojo_dict_slot_repr(int64_t v, int64_t kind)
              * stores, and only this tag tells them apart. */
             return strdup("None");
         default:
-            /* kind 0: an integer value. Always render as the integer; callers
-             * use this to repr a slot by its recorded kind. */
+            /* kind 0: an integer value, or a class word (`type(x)` stored as
+             * a word) which spells `<class 'NAME'>`; every other word renders
+             * as the integer. Callers use this to repr a slot by its recorded
+             * kind. */
+            { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
             return mojo_str_from_int(v);
     }
 }
@@ -22189,6 +22423,9 @@ static char *_dict_val_repr_int(int64_t v)
      * decimal. Decline exactly those words — the registered-container probe,
      * NOT a range test, so a large INTEGER stored under kind 0 (2^40) still
      * renders as itself rather than being read as a pointer. */
+    /* A class word stored under kind 0 (`{'t': type(1)}`) spells
+     * `<class 'NAME'>` rather than its integer handle. */
+    { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     if (v > 65536 && (mojo_is_registered_list(v) || mojo_is_registered_dict(v)
                       || mojo_is_registered_set(v)
                       || mojo_is_registered_bytes(v)))
@@ -22236,6 +22473,7 @@ static char *_dict_key_repr(_DictSlot *sl)
     if (sl->keykind == 2) {
         if (sl->keybool) return strdup(sl->ikey ? "True" : "False");
         if (sl->key_from_str) return mojo_repr_str(_slot_key(sl));
+        { char *_tw = mojo_type_word_repr(sl->ikey); if (_tw) return _tw; }
         return mojo_repr_int(sl->ikey);
     }
     if (sl->keykind == 3) return strdup("None");
@@ -26042,6 +26280,7 @@ static char *_key_slot_str(int64_t v) {
        kinds row. Measured: with a 0-is-None rule here, `(('x', 0), 'y')`
        keyed as `(('x', None), 'y')` and disagreed with itself between the two
        branches. */
+    { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     return mojo_repr_int(v);
 }
 
@@ -26149,12 +26388,12 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 }
 
 char *mojo_cstr_or_int_str(int64_t v) {
-    /* A builtin type handle spells CPython's `<class 'NAME'>` (the same text
-     * for str() and repr() -- CPython's type objects have no separate
-     * spellings). A fresh block, released by `mojo_cstr_or_int_release`'s
-     * plain `free` arm: a handle is not a pool block, not a box, and not a
-     * registered container. */
-    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
+    /* A class word (builtin handle, class object or static tag) spells
+     * CPython's `<class 'NAME'>` (the same text for str() and repr() --
+     * CPython's type objects have no separate spellings). A fresh block,
+     * released by `mojo_cstr_or_int_release`'s plain `free` arm: a class word
+     * is not a pool block, a box, or a registered container. */
+    { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     char *tstr = _tstr_word_repr(v);
     if (tstr) return tstr;
     /* A kind-'v' box is a real INTEGER VALUE in a tagged word: unbox it to its
@@ -29364,7 +29603,7 @@ char *mojo_double_key_str(double v) {
  * treats its argument as its own. */
 char *mojo_func_value_repr(void *fp, const char *fname) {
     int64_t w = (int64_t)(intptr_t)fp;
-    if (mojo_is_builtin_type(w)) return mojo_builtin_type_repr(w);
+    { char *_tw = mojo_type_word_repr(w); if (_tw) return _tw; }
     char tmp[256];
     int n = snprintf(tmp, sizeof tmp, "<function %s at %p>", fname ? fname : "", fp);
     if (n < 0) n = 0;
@@ -30712,10 +30951,10 @@ int64_t mojo_re_m_group(int64_t mh, int64_t g)
  * or an integer). Unlike mojo_cstr_or_int_str, which is str(), a str is quoted. */
 char *mojo_repr_word(int64_t v)
 {
-    /* A builtin type handle: repr() and str() are the same `<class 'NAME'>`
-     * text (CPython's type objects), the same fresh block `print`'s release
+    /* A class word: repr() and str() are the same `<class 'NAME'>` text
+     * (CPython's type objects), the same fresh block `print`'s release
      * protocol frees. */
-    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
+    { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     char *tstr = _tstr_word_repr(v);
     if (tstr) return tstr;
     if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
@@ -31406,6 +31645,28 @@ int64_t mojo_type_new(char *name)
     _class_get(tag)->handle = (int64_t)(intptr_t)o;
     return (int64_t)(intptr_t)o;
 }
+/* CPython's `<class 'NAME'>` text for a CLASS WORD: a builtin type handle, a
+ * run-time class-object handle (`Foo = type(...)`), or a static class's type
+ * tag from the class table (including the builtin exception/object classes).
+ * A fresh block the caller owns, or NULL when `w` is not a class word. The
+ * one renderer every word/int spelling asks, so a class word inside a list,
+ * as a dict key/value, or on its own cannot print as its integer tag. */
+char *mojo_type_word_repr(int64_t w)
+{
+    if (mojo_is_builtin_type(w)) return mojo_builtin_type_repr(w);
+    int64_t tag;
+    if (mojo_is_classobj(w)) {
+        tag = ((MojoClassObj *)(intptr_t)w)->tag;
+    } else {
+        /* Static class tags are 31-bit `_struct_type_id` hashes; a larger
+         * word (a pointer, a large integer) cannot name a class record. */
+        if ((uint64_t)w > 0x7fffffffULL) return 0;
+        _ensure_builtin_exc_classes();
+        tag = w;
+    }
+    MojoClassRec *c = _class_find(tag);
+    return (c && c->name) ? _class_type_repr(c->name) : 0;
+}
 /* A registry, not a magic-number read: `mojo_fnptr_call_N` asks this of EVERY dynamically
  * called word, and a plain function pointer's first bytes are code, which must never be able
  * to look like a handle. */
@@ -31576,6 +31837,90 @@ int mojo_isinstance_type(int64_t w)
     _ensure_builtin_exc_classes();
     return _class_find(w) != 0;
 }
+/* `isinstance(obj, T)` for a builtin type `T`, by its name. The numbers are
+ * the codegen's `_TYPE_IDS`. */
+static int _isinstance_builtin(int64_t obj, const char *name)
+{
+    static const struct { const char *name; int id; } ids[] = {
+        {"bool", 1}, {"int", 2}, {"float", 3}, {"str", 4}, {"list", 5},
+        {"dict", 6}, {"set", 7}, {"frozenset", 7}, {"tuple", 8},
+        {"bytes", 9}, {"bytearray", 9},
+    };
+    if (!strcmp(name, "NoneType"))
+        return obj == 0 || (mojo_is_boxed(obj)
+                            && ((MojoBox *)(intptr_t)obj)->kind == 'n');
+    if (!strcmp(name, "type")) return mojo_isinstance_type(obj);
+    /* An instance of `class Name(str)` and the like: its class derives from
+     * the tag of the builtin's name. */
+    if (mojo_struct_isinst(obj, _builtin_exc_class_tag(name))) return 1;
+    if (mojo_is_instobj(obj) || mojo_isinstance_type(obj)) return 0;
+    for (size_t i = 0; i < sizeof ids / sizeof *ids; i++)
+        if (!strcmp(ids[i].name, name)) return mojo_isinstance_p(obj, ids[i].id);
+    return 0;
+}
+int64_t mojo_exc_text_type(int64_t w)
+{
+    /* A string box (kind 'p') is the text pointer it carries: `isinstance(x,
+     * cls)` boxes a char* before its runtime question. */
+    if (mojo_is_boxed(w) && ((MojoBox *)(intptr_t)w)->kind == 'p')
+        w = ((MojoBox *)(intptr_t)w)->bits;
+    _MojoExcTextHdr *h = _mojo_exc_text_hdr(w);
+    return h ? h->type : 0;
+}
+static int _isinstance_word(int64_t obj, int64_t cls)
+{
+    if (mojo_is_boxed(cls) && ((MojoBox *)(intptr_t)cls)->kind != 'n')
+        cls = ((MojoBox *)(intptr_t)cls)->bits;
+    if (mojo_is_registered_list(cls) && mojo_is_tuple((MojoList *)(intptr_t)cls)) {
+        MojoList *any = (MojoList *)(intptr_t)cls;
+        int64_t n = mojo_list_len(any);
+        for (int64_t i = 0; i < n; i++)
+            if (_isinstance_word(obj, mojo_list_get_int(any, i))) return 1;
+        return 0;
+    }
+    if (mojo_is_builtin_type(cls)) return _isinstance_builtin(obj, _builtin_type_name_of(cls));
+    _ensure_builtin_exc_classes();
+    if (cls == _builtin_exc_class_tag("object")) return 1;
+    if (mojo_is_classobj(cls) || _class_find(cls)) {
+        int64_t etag = mojo_exc_text_type(obj);
+        if (etag) {
+            const char *ename = mojo_exc_class_name(etag);
+            if (!ename) return 0;
+            return _class_derives(_builtin_exc_class_tag(ename),
+                                  mojo_classobj_tag(cls), 0);
+        }
+        return mojo_struct_isinst(obj, mojo_classobj_tag(cls))
+            || mojo_isinstance_rtclass(obj, cls);
+    }
+    /* What is known to be a value is CPython's TypeError. The word 0 and a
+     * number stay False: they are also what a class this compiler has no word
+     * for, or one no module filed, is read as. */
+    if (mojo_is_boxed(cls) || mojo_is_registered_list(cls) || mojo_is_registered_dict(cls)
+        || mojo_is_registered_set(cls) || mojo_is_registered_bytes(cls)
+        || mojo_boxed_is_str(cls) || mojo_is_instobj(cls)
+        || (cls > 65536 && !(cls & 7) && _mojo_is_struct_word(cls)))
+        mojo_raise_type_error((char *)"isinstance() arg 2 must be a type, "
+                                      "a tuple of types, or a union");
+    return cls != 0 && mojo_struct_isinst(obj, cls);
+}
+/* `isinstance(obj, cls)` where `cls` is a value: a class handle, the tag of a
+ * static class, the word of a builtin type, or a tuple of any of these. `obj`
+ * is a tagged word. A 'v' box around the address of an object is that object:
+ * the compiler boxes a word it took for an integer. */
+int mojo_isinstance_word(int64_t obj, int64_t cls, int found)
+{
+    if (found) return 1;
+    if (mojo_is_boxed(obj) && ((MojoBox *)(intptr_t)obj)->kind == 'v') {
+        int64_t w = ((MojoBox *)(intptr_t)obj)->bits;
+        if (mojo_is_registered_list(w) || mojo_is_registered_dict(w)
+            || mojo_is_registered_set(w) || mojo_is_registered_bytes(w)
+            || mojo_is_instobj(w) || mojo_is_boxed(w) || mojo_isinstance_type(w)
+            || (w > 65536 && (mojo_boxed_is_str(w)
+                              || (!(w & 7) && _mojo_is_struct_word(w)))))
+            obj = w;
+    }
+    return _isinstance_word(obj, cls);
+}
 /* 1 when `w` names a class: a run-time class handle, or a static class's type
  * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind
  * `issubclass(<word>, object)`, which is True for exactly those words. */
@@ -31626,6 +31971,11 @@ static int64_t _builtin_type_handle_of_word(int64_t w)
  * struct tag `type(x)` has always been. */
 int64_t mojo_type_of(int64_t w)
 {
+    int64_t etag = mojo_exc_text_type(w);
+    if (etag) {
+        const char *ename = mojo_exc_class_name(etag);
+        if (ename) return _builtin_exc_class_tag(ename);
+    }
     if (mojo_is_classobj(w)) {
         MojoClassRec *c = _class_find(((MojoClassObj *)(intptr_t)w)->tag);
         MojoClassRec *m = c && c->meta ? _class_find(c->meta) : 0;
@@ -31635,6 +31985,11 @@ int64_t mojo_type_of(int64_t w)
         MojoClassRec *c = _class_find(((MojoInstObj *)(intptr_t)w)->tag);
         if (c && c->handle) return c->handle;
     }
+    /* A static class word is an instance of `type` (or its recorded
+     * metaclass): `type(object)` and `type(SomeClass)` answer `<class 'type'>`
+     * rather than being read as a plain int word below. */
+    _ensure_builtin_exc_classes();
+    if (_class_find(w)) return (int64_t)(intptr_t)mojo_type;
     {
         int64_t _bh = _builtin_type_handle_of_word(w);
         if (_bh) return _bh;
@@ -31975,6 +32330,10 @@ static int _struct_word_truthy(int64_t w, int *known)
         m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
         if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m) != 0;
     }
+    /* A builtin-list subclass inherits list's truthiness (its backing list's
+     * length) when it defines neither `__bool__` nor `__len__`. */
+    if (_listsub_is_subclass_word(w))
+        return mojo_list_len(_listsub_unwrap((MojoList *)(intptr_t)w)) != 0;
     return 1;
 }
 
@@ -31993,6 +32352,10 @@ static int64_t _struct_word_len(int64_t w, int *known)
         int64_t m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
         if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m);
     }
+    /* A builtin-list subclass inherits list's `__len__` (its backing list's
+     * length) when it does not define one of its own. */
+    if (_listsub_is_subclass_word(w))
+        return mojo_list_len(_listsub_unwrap((MojoList *)(intptr_t)w));
     /* CPython's `object of type 'NAME' has no len()`, NAME the struct's
      * class when the class table knows it (a registered class); the bare
      * wording this raise has always used otherwise -- the runtime cannot
@@ -32419,3 +32782,22 @@ __attribute__((constructor)) static void _mojo_csv_reader_init(void)
     mojo_csv_reader_w = (void *)_csv_reader_vfn;
 }
 #endif
+
+/* Render a struct value through its `write_to`/`write_repr_to` method by
+ * handing it a memory-backed writer word. Used by the compiled repr path
+ * for plain structs that define a Writable method but no `__repr__`. */
+char *mojo_repr_from_method(void (*fn)(void *, int64_t), void *obj) {
+    if (!obj) return strdup("None");
+    if (!fn) return mojo_repr_obj((int64_t)(intptr_t)obj);
+    size_t sz = 0;
+    char *buf = NULL;
+    FILE *f = open_memstream(&buf, &sz);
+    if (!f) return strdup("");
+    fn(obj, (int64_t)(intptr_t)f);
+    fflush(f);
+    fclose(f);
+    if (!buf) return strdup("");
+    char *r = strdup(buf);
+    free(buf);
+    return r;
+}

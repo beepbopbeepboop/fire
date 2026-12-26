@@ -359,6 +359,27 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                                 ctx, bstmt.value,
                                 _var_spelling(ctx, bstmt.value.obj.name, ''))):
                         t = 'MojoBoundMethod *'
+                    # UnsafePointer/Pointer(to=x): _quick_type returns int64_t but the
+                    # real lowering gives a typed pointer (e.g. Point *). Preserve it
+                    # for closure captures so ptr[]/field access lowers correctly.
+                    _rv = bstmt.value
+                    if (isinstance(_rv, CallExpr) and isinstance(_rv.func, IdentExpr)
+                            and _rv.func.name in ('UnsafePointer', 'Pointer', 'OwnedPointer', 'ArcPointer')):
+                        _to = None
+                        for _kw in (_rv.kwargs or []):
+                            if len(_kw) == 2 and _kw[0] == 'to':
+                                _to = _kw[1]
+                                break
+                        if _to is None and _rv.args:
+                            _to = _rv.args[0]
+                        if isinstance(_to, IdentExpr):
+                            _tot = _var_spelling(ctx, _as_str(_to.name), '')
+                            if _tot and TypeLattice.ends_in_star(_tot):
+                                t = _tot
+                            elif _tot and _tot in getattr(ctx, 'struct_field_types', {}):
+                                t = _tot + ' *'
+                            elif _as_str(_to.name) == 'self' and getattr(ctx, '_current_struct_name', None):
+                                t = _as_str(ctx._current_struct_name) + ' *'
                     if TypeLattice.is_void(t):
                         t = 'int64_t'
                     enriched_scope[name] = t
@@ -389,6 +410,24 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             elif isinstance(bstmt, VarDecl):
                 if bstmt.name not in enriched_scope:
                     t = ctx._quick_type(bstmt.value) if bstmt.value else 'int64_t'
+                    _rv = bstmt.value
+                    if (isinstance(_rv, CallExpr) and isinstance(_rv.func, IdentExpr)
+                            and _rv.func.name in ('UnsafePointer', 'Pointer', 'OwnedPointer', 'ArcPointer')):
+                        _to = None
+                        for _kw in (_rv.kwargs or []):
+                            if len(_kw) == 2 and _kw[0] == 'to':
+                                _to = _kw[1]
+                                break
+                        if _to is None and _rv.args:
+                            _to = _rv.args[0]
+                        if isinstance(_to, IdentExpr):
+                            _tot = _var_spelling(ctx, _as_str(_to.name), '')
+                            if _tot and TypeLattice.ends_in_star(_tot):
+                                t = _tot
+                            elif _tot and _tot in getattr(ctx, 'struct_field_types', {}):
+                                t = _tot + ' *'
+                            elif _as_str(_to.name) == 'self' and getattr(ctx, '_current_struct_name', None):
+                                t = _as_str(ctx._current_struct_name) + ' *'
                     if TypeLattice.is_void(t):
                         t = 'int64_t'
                     enriched_scope[bstmt.name] = t
@@ -732,6 +771,8 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             # that never ran that pass (formal).
             _cs_all = getattr(ctx, '_closure_call_site_types', None) or {}
             ci.call_site_param_types = dict(_cs_all.get(lifted) or {})
+            _meta = enriched_scope.get('__capture_meta__', {})
+            ci.capture_meta = {n: _meta[n] for n,_ in captures if n in _meta}
             _inner_dflts = getattr(inner, 'param_defaults', None) or {}
             if _inner_dflts:
                 ctx._func_param_defaults[lifted] = [

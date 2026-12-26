@@ -7368,16 +7368,6 @@ def _cpx_call_ident(gen, e) -> Ex:
         # case for a list argument and yielded the raw MojoList*
         # pointer as an int; see bugs/hard/
         # CODEGEN_generator_recursive_yield_from_no_arg_forwarding).
-        _tnames = None
-        if isinstance(e.args[1], gimple_ctypes.IdentExpr):
-            _tnames = [e.args[1].name]
-        elif isinstance(e.args[1], gimple_ctypes.TupleExpr):
-            _tnames = [t.name for t in e.args[1].elements
-                       if isinstance(t, gimple_ctypes.IdentExpr)]
-        if _tnames is None:
-            # Complex/dynamic type arg: same honest stub as the
-            # plain path's `_lower_builtin_isinstance` fallback.
-            return _as_ex('0')
         _obj = e.args[0]
         _obj_e = gen._cpp_expr(_obj)
         _obj_ct = _cpp_expr_static_ctype(gen, _obj)
@@ -7400,8 +7390,28 @@ def _cpx_call_ident(gen, e) -> Ex:
             'dict':  ('MojoDict *',),
             'set':   ('MojoSet *',),
         }
+        # Collect alternatives (handles tuple / PEP-604 union). A dynamic
+        # class operand (a variable/expression holding a class word, not a
+        # statically-named type) must be answered by the runtime — the
+        # same mojo_isinstance_word question the default lowering uses —
+        # not by taking the operand's spelling as a type name (which makes
+        # `isinstance(x, cls)` where `cls` is a variable always False).
+        _alts: list = []
+        ggc._isinstance_alternatives(e.args[1], _alts)
+        if not _alts:
+            return _as_ex('0')
         _fmts = []
-        for _tn in _tnames:
+        for _a in _alts:
+            if ggc._isinstance_names_value(gen, _a):
+                _cls_e = gen._cpp_expr(_a)
+                _cls_s = _as_str(_cls_e.show() if isinstance(_cls_e, Ex) else _cls_e)
+                _fmts.append(
+                    "mojo_isinstance_word((int64_t)({v}), (int64_t)(" + _cls_s + "), 0)")
+                continue
+            _tn = ggc._isinstance_type_name(_a)
+            if _tn is None:
+                _fmts.append(None)
+                continue
             if _tn == 'type':
                 _fmts.append(None)  # constant-false alternative
                 continue

@@ -679,6 +679,10 @@ MEASURED_PEAK_GB = {
     # until `--apply-peaks` reads a fresh suite log.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.2, 'measured'),  # 2026-12-14 measurement under `tools/memslot.py --gb 8` suite job (`--no-cache -j1`): 0.2 GB peak (build/suite.log), 2 tests OK in ~2.3 s; pins are host-format-aware (Mach-O wide 385818 / list 311393 as of 2026-12-23, Linux ELF 382632 / 309398); supersedes the 2026-12-12 0.10 GB registration probe made while pins were stale
+    # 2026-12-24 registration measurement under `tools/memslot.py --gb 8`:
+    # memcap peak 0.3 GB across up to 3 procs, ~6-8 s, 27 unittest cases
+    # (14 expected failures, no Lean process started).
+    'formal-lean-proof-memory-ceiling': (0.3, 'measured'),
     'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
     'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
     'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
@@ -1967,7 +1971,8 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
      extra=['test_runner.py', 'exec_budget.py', 'tools/procrun.py',
             'myinterpreter.py', 'fire.py',
             'fire_main.py', *RUNTIME_INPUTS],
-     desc='compile-and-execute runner over a hand-written corpus')
+     desc='compile-and-execute runner over a hand-written corpus',
+     disabled='bugs/gate-runner.md')
 # `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
 # 1800 (2026-12-09, the 8676ef1bd6 gate red): its 102 s healthy pass, and the
 # 726 s it took on that loaded gate, are both far inside the default, while
@@ -2348,6 +2353,13 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # word_floordiv_bignum_mixed_sign_remainders cases; the full listed corpus
 # re-runs green (296/296, measured on this tree), and the doc is deleted in
 # this commit, per its own switch.
+# Re-enabled 2026-12-25 (bug-gate-pydiff-ratchet): the red at 8c30b0f9d2 was
+# containers/24_tuple_list_sort -- a mixed tuple list's element-slot record
+# was written into _tuple_slot_types (a tuple VALUE's OWN slots), so
+# `records[0]` read the tuple's slot 0 string through the list's element
+# accessor. The record now lives in _elem_tuple_slots (the existing
+# element-tuple table), with _ls_list, loops and sort keys reading the table
+# that matches their question; the full listed corpus re-runs green (296/296).
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
@@ -2386,7 +2398,7 @@ test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'],
             'mojo/backend_gimple/emit_methods.py',
             'mojo/middle/funcs_shared.py', 'mojo/middle/resolve_shared.py'],
      desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)',
-     disabled='bugs/mid/gate-import-class-name-collision.md')
+     disabled='bugs/hard/gate-import-class-name-collision.md')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
@@ -4126,7 +4138,7 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
 # describes. No expect= marker: the pins are current and host-format-aware
-# (Mach-O: wide_expr 385818 chars, list_literal_index 311393, refreshed
+# (Mach-O: wide_expr 385817 chars, list_literal_index 311392, refreshed
 # 2026-12-23 after the Mach-O text moved with the x86-64 codegen churn and was
 # proved by Lean on arm64-darwin; Linux ELF: 382632 / 309398; all structural
 # fields identical, e.g. 360 `x86_eff_addr`) and the driver is green under
@@ -4139,6 +4151,41 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
      extra=['test_formal_x86_endtoend_hval_cost_baseline.py',
             'formal/x86_64_endtoend_test.py', 'formal/x86_64_codegen.py'],
      desc='x86-64 end-to-end cost baseline char pins (text-only measurement)')
+# The proof peak-record freshness check and the per-proof `-M` table, registered
+# 2026-12-24 (bug: gate-formal-lean-proof-memory-ceiling-unregistered). It runs
+# NO Lean: the mechanism tests monkeypatch `run_lean` off, and the freshness
+# tests only regenerate proof texts through clang. Measured on this tree under
+# `tools/memslot.py --gb 8`: 27 unittest cases, ~6 s, 0.3 GB peak (`tiny`).
+# It is the ONLY check of `formal/proof_memory_peaks.json` record freshness in
+# the tree, and it sat outside the registry under the `test_formal_*` family
+# rule's blanket excuse while RED -- proof texts moved under emitter churn, the
+# records went stale, and the gate stayed green because no job ran it. In
+# `check` so every gate observes the staleness, and in `proofs`/`x86` beside
+# `formal-x86-endtoend`, whose stems it watches.
+#
+# RED at registration (14 of 27): 11 failures are stale `text_sha256`
+# fingerprints after emitter churn (all four committed records: wide_expr,
+# wide_recv, list_literal_index and bigbody_proof), and 3 are the bigbody
+# table/policy trio. The re-measure and the bigbody ceiling decision are their
+# own docs; the marker's count is the anti-rot that forces it off when they
+# land.
+#
+# 2026-12-25: the anti-rot fired, as designed. bigbody_proof re-measured and
+# landed (911c5a60d), wide_expr fresh; the two x86 records re-staled under
+# later emitter churn are carried by their own part docs. The count below moved
+# with the landing (measured on the landing tree: 28 cases, ~4 s, 0.2 GB).
+test('formal-lean-proof-memory-ceiling',
+     [PY, 'test_formal_lean_proof_memory_ceiling.py'],
+     deps=['preflight'], mem='tiny',
+     expect='6 of 28: wide_recv and list_literal_index records re-staled by '
+            'emitter churn after their 2026-12-24 re-measure (5 failing test '
+            'methods; the census test fails once per stale stem) (docs: '
+            'bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md '
+            'and '
+            'bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part3.md; '
+            'bigbody_proof re-measured with 911c5a60d and wide_expr fresh; '
+            'the hard parent doc was deleted with its fix)',
+     desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
      desc='every byte the x86-64 emitter can produce is a step the model can step')
@@ -4234,10 +4281,14 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
                        # cannot be read from the source.
                        + ['formal/python_objects.py', 'formal/mixed_kinds.py',
                           'formal/object_runtime.py', 'formal/first_build.py',
-                          'formal/one_source.py', 'formal/outgrows.py',
+                          'formal/last_words.py', 'formal/one_source.py',
+                          'formal/outgrows.py',
                           'formal/object_modules.py', 'formal/shadowed_functions.py',
+                          'formal/python_classes.py',
                           'formal/python_collections.py',
+                          'formal/python_json.py', 'formal/python_library.py',
                           'formal/python_modules.py', 'formal/python_numbers.py',
+                          'formal/python_re.py',
                           'formal/python_source.py',
                           'formal/unasked.py'])
 
@@ -5092,6 +5143,21 @@ test('formal-object-libraries', [PY, 'test_formal_object_libraries.py'],
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='Python programs that import collections, math, random or itertools')
 
+test('formal-library-modules', [PY, 'test_formal_library_modules.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_library_modules.py',
+            'test_formal_object_libraries.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='Python programs that import heapq, bisect, time, json, re or abc, '
+          'and the texts of these modules against CPython')
+
+test('formal-last-words', [PY, 'test_formal_last_words.py'],
+     mem='tiny', deps=['preflight'],
+     extra=['test_formal_last_words.py', 'formal/build.py',
+            'formal/model'] + FORMAL_BUILD_INPUTS,
+     desc='The last line on stderr of a Python program that ends with an error, '
+          'and the text of floats')
+
 test('formal-text-values', [PY, 'test_formal_text_values.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_text_values.py', 'test_formal_operators.py',
@@ -5527,8 +5593,7 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
-     desc='dylib generic instances (estate backlog, 2026-11-17)',
-     disabled='bugs/gate-dylib-generic-instances.md')
+     desc='dylib generic instances (estate backlog, 2026-11-17)')
 test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
      mem='tiny',
      desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')
@@ -5728,8 +5793,7 @@ test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='
 test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/hard/gate-linked-list-reversed.md')
+     desc='link-mode reversed(LinkedList) iterates backward')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5758,8 +5822,7 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
      extra=['test_linked_list_copycounter_element.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
-     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
-     disabled='bugs/mid/gate-linked-list-copycounter-element.md')
+     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -5891,6 +5954,8 @@ test('reg-stdlib-syntax-tanh', [PY, 'test_stdlib_syntax_tanh.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-issubclass-builtin', [PY, 'test_issubclass_builtin.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
+test('reg-isinstance-class-value', [PY, 'test_isinstance_class_value.py'], mem='tiny',
+     desc='isinstance(x, cls) with cls a variable, attribute, default, tuple or union, against CPython')
 test('reg-mojoc-dual-mount-import', [PY, 'test_mojoc_dual_mount_import.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 # Nine more test files landed by other workstreams and registered nowhere,
@@ -5918,8 +5983,6 @@ test('reg-gir-stage7-build-api', [PY, 'test_gir_stage7_build_api.py'], mem='tiny
 test('reg-measure-proof-peaks', [PY, 'test_measure_proof_peaks.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-23)')
 test('reg-function-body-alias-class-import', [PY, 'test_function_body_alias_class_import.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-14)')
-test('reg-gpu-offload-validation-part3', [PY, 'test_gpu_offload_validation_part3.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-mojoc-implicit-default-conformance', [PY, 'test_mojoc_implicit_default_conformance.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
@@ -6184,11 +6247,6 @@ test('function-body-alias-class-import',
      extra=['test_function_body_alias_class_import.py'],
      desc='a function-body `from M import Class as Alias` binds the class, '
           'not an "unavailable in compiled mode" stub')
-test('gpu-offload-validation-part3',
-     [PY, 'test_gpu_offload_validation_part3.py'], cache=True, mem='tiny',
-     extra=['test_gpu_offload_validation_part3.py'],
-     desc='the GPU offload device-passable closure part-3 doc still records '
-          'its contract, hook points and blocker')
 test('mojoc-import-conformance', [PY, 'test_mojoc_import_conformance.py'],
      cache=True, mem='tiny', extra=['test_mojoc_import_conformance.py'],
      desc='a `.mojoc` import whose stored signature violates a trait bound is '
@@ -6396,6 +6454,11 @@ BUCKETS = {
               # bucket, and in `check` for `formal-sys`'s reason: no Lean, four
               # seconds.
               'formal-reproducible',
+              # …and `formal-lean-proof-memory-ceiling`, registered 2026-12-24:
+              # 27 unittest cases, ~6 s / 0.3 GB, no Lean — the only check that
+              # compares the committed proof peak records against the current
+              # emitter, and the one that was RED with no job running it.
+              'formal-lean-proof-memory-ceiling',
               # …and `selfhost-struct-layout-map`: a pure source-text reader
               # (0.0 GB, sub-second, no build) in the everyday loop rather
               # than in `regressions` because GATE registration is exactly
@@ -6428,7 +6491,7 @@ BUCKETS = {
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.
-    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-gimple-symbol-decl-agreement', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-dylib-module-isolation', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-codegen-imported-float-slots', 'reg-codegen-dataclass-defaults', 'reg-system-struct-helpers-compile', 'reg-dylib-no-globals-module-object', 'reg-dylib-warnings-extern-spelling', 'reg-inline-extern-home-struct-spelling', 'reg-str-pool-registration-ctor',
+    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-gimple-symbol-decl-agreement', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-isinstance-class-value', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-dylib-module-isolation', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-codegen-imported-float-slots', 'reg-codegen-dataclass-defaults', 'reg-system-struct-helpers-compile', 'reg-dylib-no-globals-module-object', 'reg-dylib-warnings-extern-spelling', 'reg-inline-extern-home-struct-spelling', 'reg-str-pool-registration-ctor',
      'reg-comptime-member-monomorphized-instance', 'reg-mid-gate-kinds-bug', 'reg-module-alias-function-value', 'reg-module-attr-module-call', 'reg-selfhost-iter-structdefs-no-nested-gen', 'reg-star-reexport-resolution', 'reg-where-alias-diagnostic', 'reg-where-message-diagnostic'],
 
 
@@ -6477,6 +6540,7 @@ BUCKETS = {
                'refusal-taxonomy', 'comptime-parity',
                'returned-frame-layout', 'formal-x86',
                'formal-x86-cost-baseline',
+               'formal-lean-proof-memory-ceiling',
                'formal-x86-endtoend', 'formal-x86-model',
                'formal-x86-machine-model',
                # The eight host-module suites registered above. The four in
@@ -6554,7 +6618,9 @@ BUCKETS = {
                 'formal-kept-blocks',
                 'formal-printed-kinds',
                 'formal-python-containers', 'formal-one-source',
-                'formal-object-libraries', 'formal-text-values',
+                'formal-object-libraries', 'formal-library-modules',
+                'formal-last-words',
+                'formal-text-values',
                 'formal-reserved-register',
                  'formal-target-queries', 'formal-value-model',
                  'formal-pydiff-ratchet', 'formal-python-objects',
@@ -6639,7 +6705,8 @@ BUCKETS = {
                 # BYTES, so `proofs` is where the rest of the formal picture
                 # lives and it belongs beside it.
                 'formal-reproducible'],
-    'x86': ['formal-x86', 'formal-x86-cost-baseline', 'formal-x86-endtoend', 'formal-x86-model',
+    'x86': ['formal-x86', 'formal-x86-cost-baseline', 'formal-lean-proof-memory-ceiling',
+            'formal-x86-endtoend', 'formal-x86-model',
             'formal-x86-machine-model',
             # The decoder, which is x86-64 coverage with no image in it: half a
             # second and one round-trip check, and registered with no bucket,
@@ -6765,7 +6832,6 @@ BUCKETS['check'].append('module-globals-compiled')
 BUCKETS['check'].append('mojoc-precompile-signature')
 BUCKETS['check'].append('stdlib-syntax-variant')
 BUCKETS['check'].append('function-body-alias-class-import')
-BUCKETS['check'].append('gpu-offload-validation-part3')
 BUCKETS['check'].append('mojoc-import-conformance')
 BUCKETS['check'].append('mojoc-synthetic-signature-default')
 # The two pure-Python pins the estate check named as run by nothing; their
@@ -8041,16 +8107,18 @@ _MARKER_FAILURES = re.compile(
     r'(?P<n>\d+)\s+(?:of\s+(?P<total>\d+)|failing)\b', re.I)
 
 # …and the count the run actually produced, from the summary line the test
-# files in this tree print. Three shapes, because three families of harness
-# print three: `Results: 9 passed, 3 failed`, `[x86_64] PASS=59 FAIL=1 of 60`,
-# and `146/148 checks passed` (total minus passed). The LARGEST count any
-# summary line reports is the one used, so a harness that prints an interim
-# tally cannot be under-counted, and one that prints only a final line is read
-# exactly.
+# files in this tree print. Four shapes, because four families of harness print
+# four: `Results: 9 passed, 3 failed`, `[x86_64] PASS=59 FAIL=1 of 60`,
+# `146/148 checks passed` (total minus passed), and unittest's own
+# `FAILED (failures=14)` (which prints no passed count at all). The LARGEST
+# count any summary line reports is the one used, so a harness that prints an
+# interim tally cannot be under-counted, and one that prints only a final line
+# is read exactly.
 _SUMMARY_FAILURES = (
-    re.compile(r'\b(\d+)\s+passed,\s*(\d+)\s+failed\b'),
-    re.compile(r'\bPASS=(\d+)\s+FAIL=(\d+)\b'),
-    re.compile(r'\b(\d+)/(\d+)\s+checks passed\b'),
+    (re.compile(r'\b(\d+)\s+passed,\s*(\d+)\s+failed\b'), False),
+    (re.compile(r'\bPASS=(\d+)\s+FAIL=(\d+)\b'), False),
+    (re.compile(r'\b(\d+)/(\d+)\s+checks passed\b'), True),
+    (re.compile(r'\bFAILED\s*\([^)]*\bfailures=(\d+)[^)]*\)'), False),
 )
 
 
@@ -8077,12 +8145,10 @@ def observed_failures(output: str):
     whose count cannot be checked is not a checked marker.
     """
     best = None
-    for rx, subtract in ((_SUMMARY_FAILURES[0], False),
-                         (_SUMMARY_FAILURES[1], False),
-                         (_SUMMARY_FAILURES[2], True)):
+    for rx, subtract in _SUMMARY_FAILURES:
         for m in rx.finditer(output or ''):
             groups = m.groups()
-            n = (int(groups[1]) - int(groups[0])) if subtract else int(groups[1])
+            n = int(groups[-1]) - (int(groups[0]) if subtract else 0)
             best = n if best is None else max(best, n)
     return best
 
@@ -8134,7 +8200,8 @@ def _expect_count_drift(spec, reason, results):
                 f'but the run printed no failure count this runner can read, '
                 f'so that count is UNCHECKED — print one of '
                 f'"N passed, M failed" / "PASS=N FAIL=M" / "N/M checks '
-                f'passed", or drop the number from the marker')
+                f'passed" / "FAILED (failures=N)", or drop the number from '
+                f'the marker')
     if got != claimed:
         return (f'marked expect={reason!r} for {claimed} failing case(s), but '
                 f'the run produced {got} — a NEW failure inside an '

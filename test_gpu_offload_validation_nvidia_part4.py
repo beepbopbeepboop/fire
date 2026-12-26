@@ -320,6 +320,57 @@ def main():
     print(1)
 '''
 
+# Round 13 (2026-12-22): return-valued exported device functions. Before,
+# both device emitters refused any `return` with a value -- even on a
+# `@export` `.func` with a declared scalar return type, where there is no
+# compute-kernel void restriction -- so such an export fell back to host-only
+# on the NVIDIA build path and refused under `--emit asm`.
+RETURN_EXPORTED = '''@export
+def add_one(x: Float32) -> Float32:
+    return x + 1.0
+'''
+
+RETURN_INT_EXPORTED = '''@export
+def bump(x: Int) -> Int:
+    return x + 1
+'''
+
+RETURN_BOOL_EXPORTED = '''@export
+def is_pos(x: Float32) -> Bool:
+    return x > 0.0
+'''
+
+RETURN_POINTER_EXPORTED = '''@export
+def identity(p: Pointer[Float32, MutAnyOrigin]) -> Pointer[Float32, MutAnyOrigin]:
+    return p
+'''
+
+RETURN_LIST_EXPORTED = '''@export
+def bad_list(x: Float32) -> List[Float32]:
+    return x
+'''
+
+RETURN_FLOAT8_EXPORTED = '''@export
+def bad_f8(x: Float32) -> Float8_e3m4:
+    return x.cast[Float8_e3m4]()
+'''
+
+RETURN_VOID_VALUE = '''@export
+def bad(x: Float32):
+    return x
+'''
+
+RETURN_MISSING_VALUE = '''@export
+def bad(x: Float32) -> Float32:
+    return
+'''
+
+RETURN_EXPORTED_WITH_MAIN = RETURN_EXPORTED + '''
+
+def main():
+    print(add_one(1.0))
+'''
+
 CONVERSION_MESSAGE = "conversion from 'f8e3m4' to 'f32' is not implemented"
 OPERATION_MESSAGE = "operation with a type 'f8e3m4' is not implemented"
 INTERNAL_SPELLINGS = ("__mojo_f8e3m4", "resolves to the C type")
@@ -517,6 +568,19 @@ class TestNvidiaEmitAsmExportedFunctions(unittest.TestCase):
         self.assertNotIn(".entry", r.stdout, msg=combined)
         self.assertIn("st.global.f32", r.stdout, msg=combined)
 
+    def test_return_valued_exported_function_emits_returning_func(self) -> None:
+        r = self._emit_asm(RETURN_EXPORTED, "gpu-part4-return")
+        combined = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, msg=combined)
+        self.assertRegex(
+            r.stdout,
+            r"\.func \(\.param \.f32 func_retval0\) add_one\(",
+            msg=combined)
+        self.assertIn("st.param.f32 [func_retval0],", r.stdout, msg=combined)
+        self.assertNotIn(".entry", r.stdout, msg=combined)
+        self.assertNotIn("Traceback (most recent call last)", combined,
+                         msg=combined)
+
 
 class TestNvidiaEmitAsmCompileInfoRouting(unittest.TestCase):
     """`--emit asm` of `compile_info[target=A100]`-named kernels (round 11).
@@ -659,6 +723,15 @@ class TestNvidiaBuildPathRouting(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             _generate_build(CI_NOLEN_DIRECT_CALL, 'nvidia')
         self.assertIn("no recorded parameter types", str(cm.exception))
+
+    def test_return_valued_exported_gets_a_func_and_keeps_host_definition(self) -> None:
+        c = _generate_build(RETURN_EXPORTED_WITH_MAIN, 'nvidia')
+        j = _joined_literals(c)
+        self.assertRegex(
+            j, r"\.func \(\.param \.f32 func_retval0\) add_one\(")
+        self.assertIn("st.param.f32 [func_retval0],", j)
+        self.assertIn("float add_one (float x)", c)
+        self.assertEqual(_kernel_count(c), "0")
 
     def test_good_exported_gets_a_func_and_keeps_its_host_definition(self) -> None:
         c = _generate_build(GOOD_EXPORTED_WITH_MAIN, 'nvidia')
@@ -816,6 +889,78 @@ class TestDeviceEmitterVarDecl(unittest.TestCase):
                 self.assertIn("conversion from 'f8e3m4'", msg, msg=msg)
                 for bad in INTERNAL_SPELLINGS:
                     self.assertNotIn(bad, msg, msg=msg)
+
+
+class TestDeviceEmitterReturnValues(unittest.TestCase):
+    """Device `.func` scalar returns on both emitters (round 13).
+
+    A non-kernel device function's declared return type is part of its
+    signature and a `return value` stores/hands that value back; an entry
+    kernel still returns void and refuses a value return.
+    """
+
+    def test_ptx_returning_device_func_signature_and_store(self) -> None:
+        ptx = emit_nvidia.emit_kernel(_parse(RETURN_EXPORTED)[0], kernel=False)
+        self.assertRegex(
+            ptx, r"\.func \(\.param \.f32 func_retval0\) add_one\(")
+        self.assertIn("add.f32", ptx, msg=ptx)
+        self.assertIn("st.param.f32 [func_retval0],", ptx, msg=ptx)
+        self.assertIn("ret;", ptx, msg=ptx)
+        self.assertNotIn(".entry", ptx, msg=ptx)
+
+    def test_msl_returning_device_func_signature_and_return(self) -> None:
+        msl = emit_metal.emit_kernel(_parse(RETURN_EXPORTED)[0], kernel=False)
+        self.assertIn("float add_one(", msl, msg=msl)
+        self.assertIn("return (x + 1.0);", msl, msg=msl)
+        self.assertNotIn("void add_one", msl, msg=msl)
+
+    def test_ptx_scalar_return_widths_and_bool_predicate(self) -> None:
+        ptx_i = emit_nvidia.emit_kernel(
+            _parse(RETURN_INT_EXPORTED)[0], kernel=False)
+        self.assertRegex(
+            ptx_i, r"\.func \(\.param \.b32 func_retval0\) bump\(")
+        self.assertIn("st.param.b32 [func_retval0],", ptx_i, msg=ptx_i)
+        ptx_b = emit_nvidia.emit_kernel(
+            _parse(RETURN_BOOL_EXPORTED)[0], kernel=False)
+        self.assertIn("selp.b32", ptx_b, msg=ptx_b)
+        self.assertIn("st.param.b8 [func_retval0],", ptx_b, msg=ptx_b)
+        self.assertIn("ret;", ptx_b, msg=ptx_b)
+
+    def test_msl_scalar_return_type_is_honoured(self) -> None:
+        msl_i = emit_metal.emit_kernel(
+            _parse(RETURN_INT_EXPORTED)[0], kernel=False)
+        self.assertIn("int bump(", msl_i, msg=msl_i)
+        msl_b = emit_metal.emit_kernel(
+            _parse(RETURN_BOOL_EXPORTED)[0], kernel=False)
+        self.assertIn("bool is_pos(", msl_b, msg=msl_b)
+        self.assertIn("return (x > 0.0);", msl_b, msg=msl_b)
+
+    def test_kernel_value_return_still_refused_with_kernel_wording(self) -> None:
+        for em in (emit_nvidia, emit_metal):
+            msg = _refusal(em, RETURN_EXPORTED, kernel=True)
+            self.assertIn("a compute kernel returns void", msg, msg=msg)
+            self.assertIn("return has a value", msg, msg=msg)
+
+    def test_pointer_or_host_or_float8_returns_refuse_on_both_emitters(self) -> None:
+        for em in (emit_nvidia, emit_metal):
+            msg = _refusal(em, RETURN_POINTER_EXPORTED, kernel=False)
+            self.assertIn("return type 'Pointer[Float32,MutAnyOrigin]'", msg, msg=msg)
+            self.assertIn('is a pointer', msg, msg=msg)
+            msg = _refusal(em, RETURN_LIST_EXPORTED, kernel=False)
+            self.assertIn("return type 'List[Float32]'", msg, msg=msg)
+            self.assertIn('is a heap object', msg, msg=msg)
+            msg = _refusal(em, RETURN_FLOAT8_EXPORTED, kernel=False)
+            self.assertIn("return type 'Float8_e3m4' is a float8 value", msg, msg=msg)
+            for bad in INTERNAL_SPELLINGS:
+                self.assertNotIn(bad, msg, msg=msg)
+
+    def test_void_or_missing_return_values_refuse_on_both_emitters(self) -> None:
+        for em in (emit_nvidia, emit_metal):
+            msg = _refusal(em, RETURN_VOID_VALUE, kernel=False)
+            self.assertIn("returns void", msg, msg=msg)
+            self.assertIn("return has a value", msg, msg=msg)
+            msg = _refusal(em, RETURN_MISSING_VALUE, kernel=False)
+            self.assertIn("return has no value", msg, msg=msg)
 
 
 class TestNvidiaEmitAsmVarDecl(unittest.TestCase):

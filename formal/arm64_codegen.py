@@ -30,7 +30,9 @@ import os
 import fire_compiler as F
 import mojo.middle.comptime as comptime_eval
 from formal import model as M
+from formal import last_words as LW
 from formal import monomorph
+from formal.last_words import Arm64LastWords
 from mojo.middle.boundnames import (
     bound_names_in_order, _lbn_target_names,
 )
@@ -164,7 +166,8 @@ _FLOAT_REPR_HELPER_LABELS = (
     "fr_copy", "fr_copy1", "fr_ret", "fr_general", "fr_scan", "fr_found",
     "fr_parse", "fr_parse_done", "fr_inc_dot", "fr_sig_test", "fr_store",
     "fr_set_p", "fr_inc_sig", "fr_set_e", "fr_set_dot", "fr_set_q", "fr_exp",
-    "fr_exp_m", "fr_exp_d", "fr_pnxt", "fr_fix_e", "L_e_pos", "L_sci_test",
+    "fr_exp_m", "fr_exp_d", "fr_pnxt", "fr_last", "fr_bump", "fr_next",
+    "fr_fix_e", "L_e_pos", "L_sci_test",
     "L_fix_frac", "L_write_sign", "L_nosign", "fr_sci", "L_sci_d", "L_sci_e",
     "L_exp_neg", "L_ae", "L_ae_ok", "L_exp2", "L_tail", "L_fix_body",
     "L_fix_neg", "L_fix_pos", "L_fz", "L_fd", "L_fd1", "L_c1", "L_dot",
@@ -704,7 +707,7 @@ def _emit_sub_imm(asm, xd: int, xn: int, imm: int) -> None:
 CCMP_LOWERING = os.environ.get("FIRE_CCMP_LOWERING", "1") != "0"
 
 
-class ARM64Codegen:
+class ARM64Codegen(Arm64LastWords):
     """ARM64 code generator over the fire_compiler AST."""
 
     def __init__(self, test_input: int = 10, dylib_syms: dict = None,
@@ -953,6 +956,11 @@ dylib_exports: list = None, globals_base: int = None,
         # list here — but asked by a different question: a tuple is
         # IMMUTABLE, so a subscript store into one is refused.
         self._tuple_vars = set()
+        # Names bound to a RANGE.  A range materialises as a [count][ints]
+        # blob like a list of ints, so nothing but this table tells
+        # `r = range(3)` from a mutable list — and `del` on a range is a
+        # TypeError in CPython (a range is immutable), not a list deletion.
+        self._range_vars = set()
         # Names bound to a list/tuple/set blob.  This is what makes `a + b` on
         # two LOCALS a concatenation: without it two bare idents are
         # indistinguishable from two integers and the operator silently lowers
@@ -1997,6 +2005,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._dict_vars = set()
         self._set_vars = set()
         self._tuple_vars = set()
+        self._range_vars = set()
         self._blob_vars = set()
         self._blob_var_est = {}
         self._blob_loop_stack = []
@@ -2278,6 +2287,7 @@ dylib_exports: list = None, globals_base: int = None,
             if falls:
                 self._emit_b_to(falls)
             self.asm.label(self._lb_unbound_label)
+            self._say_unbound(self._lb_flags)
             self._emit_exit(1)
             if falls:
                 self.asm.label(falls)
@@ -3224,9 +3234,12 @@ dylib_exports: list = None, globals_base: int = None,
             self._emit_b_to(ok_label)
             self.asm.label(fail_label)
             msg = getattr(stmt, "msg", None)
-            if msg is not None:
-                self._emit_expr(msg)
-            self._emit_diverge()
+
+            def leave():
+                if msg is not None:
+                    self._emit_expr(msg)
+                self._emit_diverge()
+            self._emit_leaving(self._assert_line(msg), leave)
             self.asm.label(ok_label)
             return
 
@@ -3910,6 +3923,7 @@ dylib_exports: list = None, globals_base: int = None,
         a word held in a register would not be guaranteed to.
         """
         self._flush_pending_finally()
+        self._say_leaving()
         self._emit_exit(status)
 
     def _emit_diverge_computed(self, value) -> None:
@@ -3947,7 +3961,7 @@ dylib_exports: list = None, globals_base: int = None,
             self._emit_expr(arg)
         self._emit_diverge(None)
 
-    def _emit_raise(self, stmt: F.RaiseStmt) -> None:
+    def _emit_raise_as_it_is(self, stmt: F.RaiseStmt) -> None:
         """`raise <expr>` — run the expression's effects, then leave the process.
 
         Two shapes, and the difference is whether the raised expression is an
@@ -4157,6 +4171,7 @@ dylib_exports: list = None, globals_base: int = None,
         self.asm.label(fail_label)
         # Darwin arm64 exit(1) — same signal as a failed assert, through the
         # one exit every site on this backend shares.
+        self._say_unpacked(1, n_t)
         self._emit_exit(1)
         self.asm.label(ok_label)
         # Push e0..e(n-1); pop assigns last target first.
@@ -4665,6 +4680,9 @@ dylib_exports: list = None, globals_base: int = None,
         self.asm.emit_label_rel(fail_label, here_offset=-4)
         self._emit_b_to(ok_label)
         self.asm.label(fail_label)
+        if self.python_source:
+            self.asm.emit(encode_ldr_xt_xn_imm(1, 9, 0))
+            self._say_unpacked(1, n_t)
         self._emit_exit(1)
         self.asm.label(ok_label)
         for i, child in enumerate(tree):
@@ -5085,6 +5103,16 @@ dylib_exports: list = None, globals_base: int = None,
                 # would answer with an array pointer. x86-64's twin asks
                 # the same kind question at the same place.
                 raise CodegenError(M.template_member_refusal(expr))
+            if isinstance(expr.obj, F.IdentExpr) and expr.member == "length":
+                info = M.simd_bound_info(self._cur_fn, expr.obj)
+                if info is not None:
+                    try:
+                        n = int(info[1])
+                    except Exception:
+                        n = None
+                    if n is not None:
+                        self._emit_mov_imm("X0", n)
+                        return
 
             # Handle enum variant access: EnumType.VariantName
             # Check if the base is an IdentExpr (type name) and that type is an enum
@@ -6026,41 +6054,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             # why an unbounded loop is not made into a build failure.
             trips = trips_by_id.get(id(node), 1) or 1
             appends[recv.name] = appends.get(recv.name, 0) + trips
-        by_node: dict = {}
-        by_name: dict = {}
-        for name, count in appends.items():
-            # A list the function appends to must also BE a list: if the name
-            # is bound to something else anywhere, the capacity would be a
-            # promise about the wrong blob, so the entry is dropped and the
-            # append site refuses instead.
-            if not M.is_list_kind(vkinds.name_kind(name)):
-                continue
-            literals = M.blob_nodes_bound_to(fn, name)
-            if not literals:
-                continue
-            # `blob_reserved_slots`, not `len(lit.elements)`: a literal with a
-            # `*` operand builds its blob by appending and occupies the cap it
-            # reserved, so counting the `*` as ONE element made
-            # `xs = [*a]; xs.append(3)` overflow the guard with `a` of length 2.
-            # It is also the reader that answers for a CONSTRUCTOR node
-            # (`bytearray()` occupies 0 slots and `bytearray(3)` occupies 3),
-            # which is what makes a constructor-built blob appendable. One
-            # rule, in the model, read by both backends.
-            base = min(M.blob_reserved_slots(lit) for lit in literals)
-            want = base + count
-            for literal in literals:
-                prev = by_node.get(id(literal))
-                by_node[id(literal)] = want if prev is None else min(prev, want)
-            by_name[name] = (base, count)
-        for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            room = M.dict_room(node)
-            if room and isinstance(node, F.ListExpr):
-                by_node[id(node)] = max(room, by_node.get(id(node), 0))
-            elif room and isinstance(node, F.IdentExpr) \
-                    and node.name in by_name:
-                base, count = by_name[node.name]
-                by_name[node.name] = base, max(count, room - base)
-        return by_node, by_name
+        # A list the function appends to must also BE a list: if the name is
+        # bound to something else anywhere, the capacity would be a promise
+        # about the wrong blob, so the entry is dropped and the append site
+        # refuses instead. The alias-aware reservation itself is shared with
+        # x86-64 in the model so both backends agree on it.
+        return M.list_append_capacities(
+            fn, appends, lambda name: M.is_list_kind(vkinds.name_kind(name)))
 
     def _note_global_kinds(self, fn) -> None:
         """Mark the module globals `fn` mentions, from their SLOTS.
@@ -6249,6 +6249,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._tuple_vars.add(name)
         else:
             self._tuple_vars.discard(name)
+        # And RANGE-NESS.  A range materialises as a [count][ints] blob like a
+        # list of ints, so only this table distinguishes `r = range(3)` from a
+        # mutable list; `del` on a range is a TypeError in CPython.
+        if self._expr_is_range_like(value):
+            self._range_vars.add(name)
+        else:
+            self._range_vars.discard(name)
 
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this
@@ -6949,6 +6956,8 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         self.asm.label(miss_label)
         if cap is None:
+            if self.python_source:
+                self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))    # X6 = key
             _pop_scan()
             # A bounded stop NAMES its bound, and this one had nothing to name
             # it with: the three dict STORE messages all need a capacity, and a
@@ -6960,6 +6969,8 @@ ctor_field_value=self._ctor_field_value_for(name),
                 why_no_room if why_no_room is not None else M.dict_lookup_miss_message(
                     M.spelled(getattr(e, "obj", None)),
                     M.spelled(getattr(e, "index", None))))
+            if why_no_room is None:
+                self._say_key(e.index, 6)
             self._emit_exit(1)
         else:
             # THE INSERT. `X1` = base and `X2` = count come off the scan's own
@@ -7499,6 +7510,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_stop_diagnostic(
             M.subscript_out_of_range_message(
                 M.spelled(e), M.subscript_container_name(e.obj, obj_kind)))
+        self._storing_at = self._storing_at or for_store
+        self._say_out_of_range(e)
+        self._storing_at = False
         self._emit_exit(1)
         self.asm.label(end_label)
 
@@ -8458,6 +8472,48 @@ ctor_field_value=self._ctor_field_value_for(name),
         a.emit(encode_b_cond("eq", 0))
         a.emit_label_rel("fr_found", -4)
         a.emit(encode_ldr_xt_xn_imm(13, 31, 104))    # x13 = n, back from the frame
+        # Below a power of two the numbers are closer together than above it:
+        # the 16 digits that are x again can be the ones after the nearest.
+        a.emit(encode_cmp_xn_imm(13, 16))
+        a.emit(encode_b_cond("ne", 0))
+        a.emit_label_rel("fr_next", -4)
+        a.emit(encode_add_xd_xn_imm(0, 31, 16))      # x0 = buf
+        a.emit(encode_movz_xd_imm(1, 32))            # x1 = size
+        self.asm.emit_adrp_add(2, self._intern_string("%.15e"))
+        a.emit(encode_ldr_xt_xn_imm(11, 31, 72))
+        a.emit(encode_sub_xd_xn_imm(31, 31, 64))     # variadic area
+        a.emit(encode_str_xt_xn_imm(11, 31, 0))
+        a.emit_extern_bl("snprintf")
+        self._float_repr_call_addrs.append(a.extern_refs[-1][1])
+        a.emit(encode_add_xd_xn_imm(31, 31, 64))
+        a.emit(encode_add_xd_xn_imm(10, 31, 16))     # x10 = cursor
+        a.label("fr_last")                           # behind the last digit
+        a.emit(encode_ldrb_wd_wn(8, 10, 0))
+        a.emit(encode_cmp_xn_imm(8, 0x65))           # 'e'
+        a.emit(encode_b_cond("eq", 0))
+        a.emit_label_rel("fr_bump", -4)
+        a.emit(encode_add_xd_xn_imm(10, 10, 1))
+        a.emit(encode_b(0))
+        a.emit_label_rel("fr_last", -4)
+        a.label("fr_bump")
+        a.emit(encode_sub_xd_xn_imm(10, 10, 1))
+        a.emit(encode_ldrb_wd_wn(8, 10, 0))
+        a.emit(encode_cmp_xn_imm(8, 0x39))           # '9' has none after it
+        a.emit(encode_b_cond("eq", 0))
+        a.emit_label_rel("fr_next", -4)
+        a.emit(encode_add_xd_xn_imm(8, 8, 1))
+        a.emit(encode_strb_wd_wn(8, 10, 0))
+        a.emit(encode_add_xd_xn_imm(0, 31, 16))      # x0 = buf
+        a.emit(encode_add_xd_xn_imm(1, 31, 64))      # x1 = &endptr
+        a.emit_extern_bl("strtod")
+        self._float_repr_call_addrs.append(a.extern_refs[-1][1])
+        a.emit(encode_fmov_v_to_gpr(14, 0))
+        a.emit(encode_ldr_xt_xn_imm(11, 31, 72))
+        a.emit(encode_cmp_xn_xm(14, 11))
+        a.emit(encode_b_cond("eq", 0))
+        a.emit_label_rel("fr_found", -4)
+        a.label("fr_next")
+        a.emit(encode_ldr_xt_xn_imm(13, 31, 104))
         a.emit(encode_add_xd_xn_imm(13, 13, 1))
         a.emit(encode_cmp_xn_imm(13, 18))
         a.emit(encode_b_cond("ne", 0))
@@ -9088,6 +9144,13 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self._emit_expr(F.StringLiteral(payload))
                 return
             accept = payload
+        if method == "to_bits" and not e.args and not e.kwargs:
+            if M.simd_bound_info(self._cur_fn, obj) is not None:
+                # to_bits() on an integer SIMD is the identity (same bit
+                # pattern); the formal value model represents the vector as its
+                # value on this path.
+                self._emit_expr(obj)
+                return
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),
@@ -10008,6 +10071,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         `STDERR_EXACT_CASES` compares each stop's stderr against the message
         byte for byte so the class is a red row rather than a shorter sentence.
         """
+        if self.python_source and not text.endswith("\n"):
+            text += "\n"
         label = self._intern_string(text)
         # X2 is the interned blob's BYTE length, not `len(text)`; the text is
         # UTF-8 and several of the stop messages are not ASCII, which is the
@@ -10238,6 +10303,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_b_to(end)
         self.asm.label(trap)
         self._emit_stop_diagnostic(M.int_parse_trap_message(base))
+        if self.python_source:
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))
+            self._say_text("ValueError: invalid literal for int() with base "
+                           f"{base}: ", 6)
         self._emit_exit(M.SHIFT_TRAP_STATUS)
         self.asm.label(end)
 
@@ -11946,6 +12015,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # The same `_emit_exit(1)` an integer divide-by-zero and a failed
         # `assert` leave behind, so "the program stopped here" has one shape
         # and the status one value on this path.
+        self._say(LW.DIVISION)
         self._emit_exit(1)
         self.asm.label(ok_label)
 
@@ -15767,6 +15837,7 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self.asm.emit(encode_b(0))
                 self.asm.emit_label_rel(ok_label, here_offset=-4)
                 self.asm.label(div0_label)
+                self._say(LW.DIVISION)
                 self._emit_exit(1)
                 self.asm.label(ok_label)
             return
@@ -16354,6 +16425,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         zstep = f"{self.func_name}_slz{self._while_counter}"
         self.asm.emit(encode_cbnz_xn(0, 8))
         self.asm.emit_label_rel(zstep, here_offset=-4)
+        self._say(LW.NO_STEP)
         self._emit_exit(1)
         self.asm.label(zstep)
 
@@ -16762,6 +16834,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # three instructions — as the divide-by-zero arm of
         # `_emit_div_shift_pow` above.
         self.asm.label(neg_label)
+        self._say(LW.NEGATIVE_SHIFT)
         self._emit_exit(M.SHIFT_TRAP_STATUS)
         self.asm.label(end_label)
 
@@ -17086,6 +17159,21 @@ ctor_field_value=self._ctor_field_value_for(name),
                     and self._expr_is_tuple_like(e.right))
         if isinstance(e, F.SliceExpr):
             return self._expr_is_tuple_like(e.obj)
+        return False
+
+    def _expr_is_range_like(self, e) -> bool:
+        """True when `e` is a range() call or a NAME this function has bound
+        to one.
+
+        The flow-sensitive half of `model.is_range_expr`, beside
+        `_tuple_vars`: a range materialises as a [count][ints] blob like a
+        list of ints, so only this table distinguishes `r = range(3)` from a
+        mutable list.  `del` on a range is a TypeError in CPython.
+        """
+        if M.is_range_expr(e):
+            return True
+        if isinstance(e, F.IdentExpr):
+            return e.name in self._range_vars
         return False
 
     def _refuse_tuple_store(self, target) -> None:
@@ -18050,6 +18138,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit_label_rel(zstep, here_offset=-4)
         self._emit_b_to(zok)
         self.asm.label(zstep)
+        self._say(LW.NO_RANGE_STEP)
         self._emit_exit(1)
         self.asm.label(zok)
         # loop
@@ -18190,11 +18279,16 @@ ctor_field_value=self._ctor_field_value_for(name),
                     0 if M.is_apart(target) else self._for_list_depth)
                 if walk is not None:
                     raise CodegenError(walk)
+            _del_obj = getattr(target, "obj", None)
             why = M.del_refusal(
                 target,
                 self._is_string_subscript(target.obj)
                 if isinstance(target, F.SubscriptExpr) else False,
-                self._del_base_is_pointer(target))
+                self._del_base_is_pointer(target),
+                self._expr_is_tuple_like(_del_obj)
+                if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) else False,
+                self._expr_is_range_like(_del_obj)
+                if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) else False)
             if why is not None:
                 raise CodegenError(why)
             if isinstance(target, F.SliceExpr):
@@ -18241,7 +18335,9 @@ ctor_field_value=self._ctor_field_value_for(name),
             raise CodegenError(
                 "del on a non-name list is not supported on the formal "
                 "arm64 path")
+        self._storing_at = True
         self._emit_subscript_addr(target)   # X0 = &elem (bounds-checked)
+        self._storing_at = False
         self.asm.emit(encode_stp_sp_pre(0, 2))  # elem addr
         self._emit_expr(target.obj)
         self.asm.emit(encode_mov_zr_xn(10, 0))  # X10 = base
@@ -18386,6 +18482,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.label(miss)
         self._emit_stop_diagnostic(M.dict_lookup_miss_message(
             base_name or "<expr>", M.spelled(target.index)))
+        if self.python_source:
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))
+            self._say_key(target.index, 6)
         self._emit_exit(1)
         self.asm.label(end)
 

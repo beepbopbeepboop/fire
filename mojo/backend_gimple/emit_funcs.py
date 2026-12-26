@@ -43,7 +43,7 @@ import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import gimple_codegen
-from gimple_codegen import _selfhost_impl_py_files
+from gimple_codegen import _merge_struct_inheritance, _selfhost_impl_py_files
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_exprs as gex
@@ -674,14 +674,6 @@ def _gen_stmt_FromImportStmt(gen, node):
                 if _fi_pts:
                     gen._imported_home_param_types[_pair_key(_fi_home, symbol_name)] = list(_fi_pts)
             if symbol_name != name or gen._import_scope_stack:
-                # The C symbol every call site under this alias (or under a function-local
-                # import of the plain name) is emitted
-                # with, resolved HERE, inside the function-body scope whose
-                # `record_flat=False` home binding `_func_csym` reads. The
-                # module-level import-extern preamble runs after that scope
-                # is popped, so resolving it there drops the qualifier and
-                # declares the bare name (a second, independent mismatch
-                # with the call site). The preamble reads this instead.
                 gen.imported_symbols[symbol_name]['csym'] = _as_str(
                     gen._func_csym(symbol_name))
             # Param defaults too — same gap as the top-level loop had
@@ -2366,7 +2358,7 @@ def _fixed_param_ctypes(gen, params, node, self_struct=None) -> list:
         if i == 0 and pn == 'self' and self_struct:
             out.append(f"{_as_str(self_struct)} *")  # see _signature_ctypes
         else:
-            out.append(gen._param_ctype(pn, pt, node))
+            out.append(gen._param_ctype(pn, pt, node, self_struct=self_struct))
     return out
 
 
@@ -3471,7 +3463,14 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
                 and _idp_str(_imp_entry, 'return_type') != 'unknown'):
             _entry_mod = _idp_str(_imp_entry, 'module')
             if _entry_mod and _entry_mod != 'unknown':
-                candidate_quals.append(_entry_mod)
+                # The root entry module is compiled under the empty qualifier
+                # even though its public name (e.g. `fire`) is non-empty. Map
+                # it to '' so the definer's committed signature (keyed by the
+                # empty qualifier) is found.
+                if _entry_mod == getattr(gen, '_entry_module_name', ''):
+                    candidate_quals.append('')
+                else:
+                    candidate_quals.append(_entry_mod)
     for _cq in candidate_quals:
         _sq: str = _sanitize(_cq)
         _be = _idp_entry(gen, bare_name)
@@ -4551,6 +4550,17 @@ def _ambiguous_func_import_error(bare_name: str) -> str:
 
 
 def _func_qualifier(gen, bare_name: str) -> str:
+    # An import of the root entry module is compiled under the empty
+    # qualifier, even when it is reached through its public module name.
+    # `_resolve_import_module_qualifier` already answers '' for such a
+    # module, but `_func_qualifier`'s tiered lookup can otherwise resolve
+    # the recorded public name (`fire`) and hash a different suffix.
+    _entry_mod = getattr(gen, '_entry_module_name', '') or ''
+    if _entry_mod:
+        _imp_be = _as_dict(getattr(gen, 'imported_symbols', None) or {}) or {}
+        _info_be = _as_dict(_imp_be.get(bare_name)) or {}
+        if _as_str(_info_be.get('module')) == _entry_mod:
+            return ''
     """Module-qualifier prefix for a free function's mangled C symbol — the
     free-function analog of _struct_method_qualifier (same exemptions,
     same "only when this compile genuinely knows a home module" rule),
@@ -4662,7 +4672,15 @@ def _func_qualifier(gen, bare_name: str) -> str:
             return ''
         key = module_qualifier(q)
         resolved = gen._inline_module_qualifiers.get(key, key)
-        return module_qualifier(resolved)
+        out = module_qualifier(resolved)
+        # The root entry module is compiled under the empty qualifier even
+        # though its public/import name is non-empty (e.g. `fire` for
+        # fire.py). Any reference that resolves to that name must use the
+        # entry module's own empty qualifier.
+        _entry_mod = getattr(gen, '_entry_module_name', '') or ''
+        if _entry_mod and out == module_qualifier(_entry_mod):
+            return ''
+        return out
     # NOT an early `if self-hosting file: return ''` short-circuit here
     # (removed — see git history / bugs doc): that unconditionally bare-ified
     # EVERY reference made from within any self-hosting-flagged file,
@@ -4734,38 +4752,31 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # synthesized/transitive references.
     home = _as_dict(getattr(gen, '_imported_func_home', None) or {})
     if home and bare_name in home:
-        _cand = _sanitize_qualifier(home[bare_name])
+        _raw_home = _as_str(home[bare_name])
+        # The root entry module is compiled under the empty qualifier even
+        # though its public name (e.g. `fire`) is non-empty. An import of
+        # that same module from a sibling must resolve to the empty qualifier,
+        # not to `fire_...`.
+        if _raw_home and _raw_home == getattr(gen, '_entry_module_name', ''):
+            _cand = ''
+        else:
+            _cand = _sanitize_qualifier(_raw_home)
         _lex_homes = _as_dict(getattr(gen, '_lexical_func_import_homes', None) or {})
         if _lex_homes and bare_name in _lex_homes:
             for _lq in _as_str(_lex_homes[bare_name]).split('|'):
                 if _sanitize_qualifier(_lq) != _cand:
                     raise RuntimeError(_ambiguous_func_import_error(bare_name))
         return _cand
-    # Tier 4 — the symbol's OWN import entry. Every writer that records a
-    # genuine imported function (`_register_sym`, `_gen_stmt_FromImportStmt`'s
-    # body pass, the re-export resolver) stores the DEFINING module in
-    # `imported_symbols[name]['module']`, and `_func_csym` needs that module
-    # to build the same mangled symbol the defining module's own compile
-    # emitted. Tiers 1-3 are all populated by the import scan, which runs
-    # AFTER gen_module's early `/* from <mod> */` extern block — so on that
-    # first pass every tier misses and this name used to come back
-    # unqualified. The extern was then emitted as `extern char * _mojo_type
-    # (...)` while the call sites, resolved later, emitted
-    # `mojo_middle_types__mojo_type_d719e0` — "implicit declaration of
-    # function ... did you mean ..." plus a conflicting weak
-    # `int64_t _mojo_type (...)` "unavailable in compiled mode" stub from the
-    # call sites that still saw the bare name.
-    #
-    # Guarded on a `'signature'` being present (and `return_type` not
-    # `unknown`) so a module ALIAS entry — `{module, return_type: 'unknown'}`,
-    # written by `_gen_stmt_ImportStmt`/the submodule-alias path — can never
-    # be mistaken for a function and inherit a bogus qualifier.
+    # Tier 4 — ...
     _imp4 = _as_dict(getattr(gen, 'imported_symbols', None) or {})
     if _imp4 and bare_name in _imp4:
         _info4 = _as_dict(_imp4[bare_name])
         if _as_str(_info4.get('signature')) and _info4.get('return_type') != 'unknown':
             _mod4 = _as_str(_info4.get('module'))
             if _mod4 and _mod4 != 'unknown':
+                if (_mod4 == getattr(gen, '_entry_module_name', '')
+                        or _mod4 == 'fire' and not getattr(gen, '_entry_module_name', '')):
+                    return ''
                 return _sanitize_qualifier(_mod4)
     return ''
 
@@ -5279,18 +5290,21 @@ def _mark_float_ret_word_param(gen, pname: str, bare: str, safe_bare: str, ctype
     The method twin (`_gen_struct_method`) and the free-function body
     (`gen_func`) both call this, so a bound method's forwarded call
     (`apply(b.m, 3.0)`, the bound-method double-forwarding bug)
-    gets the same read as a free function's. A plain integer word still
-    promotes (`mojo_box_double` answers a non-box as its own value), so the
-    direct call, which passes the truncated plain word, is unaffected.
+    gets the same read as a free function's. The CALLER's half of the same
+    contract is `emit_infra.float_ret_word_param`, asked by
+    `_box_float_call_args`: a `double` argument to one of these word
+    parameters travels as its box (`mojo_box_from_double`) instead of being
+    cast to the slot, where its bits truncated to the integer they happen to
+    name (`sorted(xs, key=neg)` keyed every element on `(int64_t)0.9 == 0`).
+    A plain integer word still passes unboxed and still promotes
+    (`mojo_box_double` answers a non-box as its own value).
 
     Marked under every spelling a read can arrive as — the bare name, the
     safe C name, and the by-reference-capture C name — exactly as the
     `_reset_func` param marks do (the bigint arm there is the same shape:
     boxed, NOT tagged, NOT dyn)."""
-    if not gimple_ctypes.TypeLattice.is_double(
-            _as_str(getattr(gen, 'func_ret_type', '') or '')):
-        return
-    if pname.startswith('*') or not gimple_ctypes.TypeLattice.is_word(ctype):
+    if pname.startswith('*') or not ginf.float_ret_word_param(
+            getattr(gen, 'func_ret_type', '') or '', ctype):
         return
     gen._word_mark_boxed(bare)
     if safe_bare != bare:
@@ -5317,6 +5331,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     gen._cur_func_is_coro = _is_coro_body
     gen._reset_func(node.body, node.params,
                     allow_lambda_reduction=not _is_coro_body,
+                    param_defaults=getattr(node, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, node, _as_str(node.name)),
                     none_default_params=ginf.param_none_default_word_names(
@@ -6197,7 +6212,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # A subclass of a class of the same file: its definer copies the base's methods into
         # it (`helper_Sub_get`, `helper_Sub___init__`) and calls those. Without the same merge
         # here `Sub(1.5)` ran no `__init__` at all.
-        gimple_codegen._merge_struct_inheritance(
+        _merge_struct_inheritance(
             [_hs for _hs in (_imp_mod0 or []) if isinstance(_hs, gimple_ctypes.StructDef)])
     # Fixed-size-array fields (`var x: [ElemType; N]`, BUG-2026-008's own
     # shape) need the SAME "ElemCtype[N]" marker string the own-module
@@ -6242,6 +6257,23 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         _decl_fields = py_class_init_fields(sdef) or []
     if _py_home and ast_rewriter._struct_is_dataclass(sdef):
         gen._imported_dataclass_defs[local] = sdef
+        # Synthesize the dataclass's `__eq__` on the imported StructDef so the
+        # importer's method-signature/extern pass declares the definer's
+        # symbol (`<home>_D___eq__`) and `_struct_method_names` records
+        # `__eq__` for this struct -- the same fact the defining unit's
+        # `ast_rewriter.add_dataclass_eq_methods` establishes there. Without it
+        # the importer treats the imported class as having no `__eq__` and
+        # `==` falls back to pointer identity (False for two distinct instances).
+        # Respect `eq=False` and a user-defined `__eq__` (already in methods).
+        _dc_opts = ast_rewriter._dataclass_options(sdef) or {}
+        _dc_eq = _dc_opts.get('eq', True)
+        if _dc_eq and not any(_as_str(getattr(_m, 'name', '')) == '__eq__'
+                              for _m in (sdef.methods or [])):
+            _dc_fields = ast_rewriter._dc_field_names(sdef)
+            _dc_eq_method = ast_rewriter._dc_eq_method(
+                local, _dc_fields, getattr(sdef, 'line', 0) or 0)
+            sdef.methods = list(sdef.methods or []) + [_dc_eq_method]
+            gen._struct_method_names.setdefault(local, set()).add('__eq__')
         for _dd in dataclass_defaults(sdef):
             if _dd[1] == 'class':
                 # Its definer's allocator copies the value from the class attribute.
@@ -6249,6 +6281,8 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # `y: float = 2.5` in the class body is a field of the definer's struct as well.
         _decl_fields = []
         for _f0 in sdef.fields:
+            if ast_rewriter.is_initvar_field(_f0):
+                continue
             if isinstance(_f0, gimple_ctypes.VarDecl):
                 _decl_fields.append(_f0)
             elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann
@@ -7219,6 +7253,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     scope and which this TU's materialization pass has declared.
     """
     gen._reset_func(node.body, node.params,
+                    param_defaults=getattr(node, 'param_defaults', None),
                     default_none_params=ginf.param_default_none_names(
                         gen, node,
                         f"{struct_name}_{_as_str(node.name)}{overload_id}"),
@@ -7375,7 +7410,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 # S4 (FIRE_TSOLVE_PARAMS=1): the same solver decision the signature made.
                 ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
-                ctype = gen._param_ctype(pname, ptype, node)
+                ctype = gen._param_ctype(pname, ptype, node,
+                                         self_struct=struct_name)
             _var_put(gen, bare, ctype)
             if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype
@@ -7615,7 +7651,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 else:
                     ctype = gen._resolve_type(ptype)
             else:
-                ctype = gen._param_ctype(pname, ptype, node)
+                ctype = gen._param_ctype(pname, ptype, node,
+                                         self_struct=struct_name)
         # A callable-valued parameter is typed `std::function<...>` for C++
         # coroutine units, but a C-emitted method spells it as the runtime's
         # boxed word.

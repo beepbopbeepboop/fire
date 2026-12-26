@@ -1196,7 +1196,7 @@ def main() -> int:
     ap.add_argument('--write-baseline', action='store_true',
                     help='regenerate that ledger from the census and report '
                          'what moved')
-    ap.add_argument('--skip', action='append', default=(),
+    ap.add_argument('--skip', action='append', default=[],
                     help='a repo-relative path to leave out of the walk '
                          '(repeatable)')
     ap.add_argument('--stale', action='store_true',

@@ -39,7 +39,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_set, _ann_absent, _as_funcdef_node
+from fire_compiler import for_target_is_tuple, for_target_single_name, target_slots, _as_dict, _as_list, _as_set, _ann_absent, _as_funcdef_node
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias
@@ -73,7 +73,7 @@ from mojo.middle.types import _BOXED_CONTAINER_CTYPES
 # The one answer to "the function `f` as a bare C value". Re-exported through
 # emit_calls the way its other callers reach it, rather than imported here, so
 # there is exactly one spelling of it in the tree.
-from mojo.middle.calls_shared import _callable_value_symbol
+from mojo.middle.calls_shared import _callable_value_symbol, names_type_word
 # "Does the module `<alias>` holds define `<member>` as a class?" — the
 # class-as-value stub in `_lower_MemberExpr` asks the module, not the TU-wide
 # `struct_field_types`.
@@ -1551,7 +1551,8 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # carried onto the global's NAME at the store. Without the copy a read of
     # the global mints a temp with no slot kinds, and the destructure / index /
     # spread of it treat a dict slot as a plain word.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if name in _tbl:
             _tbl[t] = _tbl[name]
     # Same for the list element type of a boxed MojoList * global:
@@ -1704,6 +1705,14 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
             gen._dyn_word_locals.add(t)
         if gen._word_is_maybe_none(_k):
             gen._word_mark_maybe_none(t)
+        # `refs_none` travels the same hop as `maybe_none`, and the two must
+        # arrive together: a global stored from a refs field read (`x =
+        # g.head`) carries both on its NAME (`_note_global_store_types`), and
+        # `_lbt_boxed_none_compare`'s both-conventions union arm answers such
+        # a word -- a name with `maybe_none` alone would route the refs
+        # bare-0 None to the kind read, which answers False for it.
+        if gen._word_is_refs_none(_k):
+            gen._word_mark_refs_none(t)
         if gen._word_is_dyn(_k):
             gen._word_mark_dyn(t)
     # Resolve the C decl type through the same own-overlay helper the
@@ -2157,6 +2166,18 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
             and name not in gen.var_types
             and not bare_global_read_plan(gen, name)[0]):
         return _lie_builtin_value_map_fastpath(gen, name)
+    # A builtin type with no constructor to take the address of: the runtime's
+    # handle, which `type(x)` answers for it (`object` is a class of the
+    # run-time class table, as in `issubclass`).
+    if (name in ('bytes', 'bytearray', 'frozenset', 'object')
+            and name not in gen.var_types
+            and not bare_global_read_plan(gen, name)[0]):
+        if name == 'object':
+            t = gen._new_temp('int64_t')
+            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(name)}LL', '  /* class object as value */')
+            return 'int64_t', t
+        _bl = gen._new_val('char *', gen._intern_string(_as_str(name)))
+        return 'int64_t', _as_str(gen._rt_call('int64_t', 'mojo_builtin_type_handle', [f"{_bl}"]))
     # C function name used as a value (e.g. tokenize, MojoParser passed to
     # Scope_define). Can't use a function name as rvalue in GIMPLE -- use the
     # pre-declared static void* this codegen uses for every such site.
@@ -2441,9 +2462,18 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
                     or ov in gen._cur_untyped_params
                     or ov in gen._capture_word_reads
+                    or (gen._word_is_maybe_none(ov)
+                        and ov not in gen._tagged_opt_read)
                     or _as_str(ov) in (getattr(gen, '_dict_read_src', None) or {})))):
             # Delegate to _ensure_bool_cond for real Python truthiness
             # (container length / non-empty string), then negate.
+            # MAYBE-NONE joins the unknown-kind words: a typed read of a
+            # field some store gives `None` to carries the shared None BOX,
+            # which `word != 0` read as truthy (`not obj.field` answered
+            # False for a field holding None,
+            # bugs/mid/CODEGEN_none_in_word_field_reads_true). A tagged
+            # Optional's read keeps its is_some side-band (the word arm
+            # below).
             # GIMPLE doesn't accept `!x`; cast-and-compare instead
             # (mirrors the existing _Bool branch below).
             cond = gen._ensure_bool_cond(ot, ov)
@@ -2941,6 +2971,24 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
             gen._word_mark_refs_none(t)
             if _param_box:
                 gen._word_mark_maybe_none(t)
+        # A field SOME store gives `None` to (the defining module's stores,
+        # `field_may_hold_none` -- an importer asks the definer's StructDef
+        # the same way): its word can BE the None, and for a word field that
+        # None is the shared BOX -- a non-zero pointer a `!= 0` condition
+        # read as truthy (`if obj.field:` printed for a field holding None,
+        # bugs/mid/CODEGEN_none_in_word_field_reads_true). Mark the read
+        # maybe-none so the truth tests (`_ensure_bool_cond`, the `not` arm,
+        # `bool()`) ask `mojo_truthy_word`, which answers the box, the refs
+        # bare 0 and every other kind the field can hold alike. The mark
+        # travels with a copy (`carry` moves FLAG_MAYBE_NONE), so
+        # `x = obj.field` keeps it. A tagged-Optional field keeps its
+        # is_some side-band instead -- the dedicated mechanism, recorded
+        # just below, whose Some(0) is truthy where any word dispatch is
+        # not.
+        _tag_opt_f = (struct_name in gen._tagged_optional_fields
+                      and node.member in gen._tagged_optional_fields[struct_name])
+        if not _tag_opt_f and ginf.field_may_hold_none(gen, struct_name, node.member):
+            gen._word_mark_maybe_none(t)
     # PART 6 (2026-10-22, family C): record a READ of a tagged-Optional
     # field so the boolean-context conversions (_ensure_bool_cond /
     # `not`) consult the is_some side-band instead of the raw word.
@@ -3104,8 +3152,10 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'set'
     if gimple_ctypes.TypeLattice.is_bytes(_t):
         return 'bytes'
-    if gimple_ctypes.TypeLattice.is_cstr(_t):
-        return 'str'
+    # A `char *` is NOT statically a str: it is also the representation of an
+    # exception value, whose class lives in its header (`type(e) is KeyError`,
+    # `type(ValueError("q")) == str` is False). The runtime word helper (or
+    # `mojo_type_of`) answers that question; see `_lc_type_arm`.
     # ONLY the plain `int` C type names a Python int. An `int64_t` is this
     # backend's word: it is also every erased pointer and every MIXED return
     # (`describe(True)` yields 42 or "forty-two"), so answering 'int' for it
@@ -3497,6 +3547,14 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
         _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
         return 'char *', gen._new_val(
             'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
+    if gimple_ctypes.TypeLattice.is_cstr(_at):
+        # A char* variable may be an exception text block whose header names
+        # its class (`type(x).__name__` for `x = ValueError("q")`). Ask the
+        # runtime word helper, which checks the exception header before
+        # falling back to the word's regular kind ("str").
+        gen._needs_type_name_table = True
+        _w = gen._cast('int64_t', _av)
+        return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
     _tn = _static_type_name(gen, arg)
     if _tn:
         return 'char *', gen._new_val('char *', gen._intern_string(_tn))
@@ -5772,6 +5830,23 @@ def _homogeneous_literal_inner_elem(gen, elements) -> str:
     return _ct
 
 
+def _is_type_union(gen, node) -> bool:
+    """Whether `node` is `A | B` of names of types, one of which may be None."""
+    if isinstance(node, gimple_ctypes.BinaryOp) and _as_str(node.op) == '|':
+        if _is_none_name(node.left):
+            return _is_type_union(gen, node.right)
+        if not _is_type_union(gen, node.left):
+            return False
+        return _is_none_name(node.right) or _is_type_union(gen, node.right)
+    return names_type_word(gen, node)
+
+
+def _is_none_name(node) -> bool:
+    return isinstance(node, gimple_ctypes.NoneLiteral) or (
+        isinstance(node, gimple_ctypes.IdentExpr)
+        and gimple_ctypes.TypeLattice.is_none_type(_as_str(node.name)))
+
+
 def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     if node.op == ':=':
         vtype, vv = gen.lower_expr(node.right)
@@ -5852,6 +5927,14 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 # token"). `eq` is a `_Bool` temp by construction.
                 return '_Bool', gen._bool_not('_Bool', eq)
             return '_Bool', eq
+
+    # `Word = int | str`: a union of types as a value is the tuple of them, which
+    # `isinstance` takes for the same question (`mojo_isinstance_word`).
+    if node.op == '|' and _is_type_union(gen, node):
+        _alts: list = []
+        ggc._isinstance_alternatives(node, _alts)
+        _ut, _uv = gen.lower_expr(gimple_ctypes.TupleExpr(elements=_alts))
+        return 'int64_t', gen._to_int64(_ut, _uv)
 
     # BUG-2026-035: constant folding. `N - 1` over a comptime binding,
     # `5 + 3 * 2`, `2 ** 62` — every arithmetic expression whose operands
@@ -9609,9 +9692,27 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _none_default = (isinstance(_other_node, gimple_ctypes.IdentExpr)
                      and _as_str(_other_node.name)
                      in getattr(gen, '_cur_none_default_params', ()))
+    _untyped_ref_both = False
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
+        # ...but an unannotated parameter the body uses as a REFERENCE keeps
+        # the NULL/0 convention (`param_none_box_names` excludes it, so the
+        # imported or specialized caller passes the bare 0 for None). Ask
+        # BOTH conventions -- the shared None box and the bare word 0 -- so a
+        # NULL/0 None and a boxed None both answer the test.
+        _ref_used = getattr(gen, '_cur_ref_used_params', None)
+        if _ref_used is None:
+            try:
+                _ref_used = ginf_mid.reference_used_untyped_params(
+                    getattr(gen, '_cur_func_body', None),
+                    gen._cur_untyped_params)
+            except Exception:
+                _ref_used = set()
+            gen._cur_ref_used_params = _ref_used
+        if _as_str(_other_node.name) in _ref_used:
+            gen._word_mark_refs_none(_other)
+            _untyped_ref_both = True
     # A local bound from a field read (`nargs = action.nargs` in
     # `_get_nargs_pattern`, `choices = action.choices` in `_check_value`):
     # the local's word is that read's word -- the shared None box when the
@@ -9836,8 +9937,9 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # compare-site fact (--the local-binding arm's, from a DIFFERENT binding
     # of the name--, would answer False for its bare 0).
     _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
-                         and gen._word_is_refs_none(_other)
-                         and gen._word_is_maybe_none(_other))
+                         and ((gen._word_is_refs_none(_other)
+                               and gen._word_is_maybe_none(_other))
+                              or _untyped_ref_both))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions
@@ -13027,10 +13129,20 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
         rv = gen._new_val('MojoBytes *', f"{rv}->_data")
         rt = 'MojoBytes *'
 
+    # `x in <list-subclass instance>`: membership against the backing
+    # MojoList — rewrite the receiver to it and fall through to the
+    # plain-list arm below (same shape as the bytes redirect above). The
+    # element kind is a runtime fact there, so the needle-type arms pick
+    # the per-slot compare exactly as they do for an untyped list.
+    _lsub_in = gen._list_subclass_of(rt)
+    if _lsub_in and not gen._struct_defines_method(_lsub_in, '__contains__'):
+        rv = gen._new_val('MojoList *', f"{rv}->_data")
+        rt = 'MojoList *'
+
     _dsub_in = gen._dict_subclass_of(rt)
     if _dsub_in and not gen._struct_defines_method(_dsub_in, '__contains__'):
         _dsub_dp = gen._new_val('MojoDict *', f"{rv}->_data")
-        xt, xv = gen._char_to_cstr(xt, xv, True, True)
+        xt, xv = gen._char_to_cstr(xt, xv, True, True, left_node)
         gen._emit_call('int', ti, 'mojo_dict_contains',
                        [('MojoDict *', _dsub_dp), (xt, xv)])
     elif gimple_ctypes.TypeLattice.is_list(rt):
@@ -13760,8 +13872,18 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
-            if not _nested_invalid and ev in gen._tuple_slot_types:
-                gen._tuple_slot_types.setdefault(t, gen._tuple_slot_types[ev])
+            # The per-slot tuple record rides ALONGSIDE the nested element
+            # type, not behind it: `_nested_invalid` above guards the JOINED
+            # type a mixed tuple's slots have none of, while the record IS
+            # the per-slot answer — and a heterogeneous tuple list is exactly
+            # the shape that needs it. It lives in `_elem_tuple_slots` (the
+            # list's ELEMENT-tuple record), NOT `_tuple_slot_types`, whose
+            # entries describe a tuple VALUE's OWN slots: putting a list's
+            # element-slot list there made `records[0]` read slot 0 of the
+            # tuple as the list's element (`mojo_list_get_str_checked` over
+            # a tuple handle). Agree-or-drop is the `note_elem_tuple_slots`
+            # rule, shared with append and comprehension builds.
+            ginf.note_elem_tuple_slots(gen, t, ev)
         # Propagate dict value type from appended dict elements to the
         # list temp, so subsequent list[0]["key"] knows the dict value
         # type (char * vs int64_t vs double) — see BUG-2026-044.
@@ -15172,8 +15294,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # only in the `mojo_mark_as_tuple` at the end.
         if gimple_ctypes.TypeLattice.is_list(et) and ev in gen._elem_types:
             gen._nested_elem_types.setdefault(t, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[t] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, t, ev)
     # The ELEMENT REPR, exactly as `_lower_list_literal` records it and for
     # exactly the same reason: a tuple is the same MojoList with a marker, so a
     # tuple of structs printed `(4347419344,)` where CPython prints `(R<a>,)`.
@@ -15492,6 +15613,8 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # statement form, whose flag reads the ORIGINAL name).
             if _old_it_val in gen._tuple_slot_types:
                 gen._tuple_slot_types[it_val] = gen._tuple_slot_types[_old_it_val]
+            if _old_it_val in gen._elem_tuple_slots:
+                gen._elem_tuple_slots[it_val] = gen._elem_tuple_slots[_old_it_val]
             if _old_it_val in gen._generator_var_api:
                 gen._generator_var_api[it_val] = gen._generator_var_api[_old_it_val]
                 # Ownership follows the value onto the cast temp: the drain
@@ -15548,6 +15671,11 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             ginf.free_fresh_container(gen, _keys_view, 'MojoList *')
         else:
             gen._compr_dict_loop(node, gen0, res, res_type, it_val)
+    elif (gimple_ctypes.TypeLattice.is_set(it_type)
+            and for_target_is_tuple(_as_str(gen0.target))):
+        _rows_view = ginf.lower_set_rows_view(gen, it_val)
+        gen._compr_list_loop(node, gen0, res, res_type, _rows_view)
+        ginf.free_fresh_container(gen, _rows_view, 'MojoList *')
     elif gimple_ctypes.TypeLattice.is_set(it_type):
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):

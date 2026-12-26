@@ -344,7 +344,7 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
                 # S4: name the class of a method for `_solver_param_adoption` (the solver keys a
                 # method `Cls.m`; `_current_struct_name` is only set while a body is emitted).
                 gen._tsolve_param_struct = _as_str(self_struct)
-                out.append(gen._param_ctype(pn, pt, node))
+                out.append(gen._param_ctype(pn, pt, node, self_struct=self_struct))
                 gen._tsolve_param_struct = ''
     return out
 
@@ -723,7 +723,8 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
     _m[_as_str(pname).lstrip('*')] = _as_str(cname)
 
 
-def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
+def _default_literal_param_ctype(ctype, pname: str, ptype, defaults, body=None,
+                                 gen=None) -> str:
     """Apply DEFAULT-VALUE evidence to an unannotated parameter's C type.
 
     The default expression is type evidence exactly as strong as an
@@ -739,6 +740,11 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     prototype. They must answer identically or gcc rejects the pair with
     "conflicting types" (measured on `add_output_cli(parser, *,
     default='summary')`: `int64_t` prototype against a `char *` definition).
+
+    `body` is the function's: a parameter it binds to a value of another
+    kind (`def f(roots=()): roots = set(roots or ())`, or a string/scalar
+    bound beside the container default) keeps the word (the box), so the
+    runtime tag can say which kind the one slot holds.
     """
     _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
     # `_ann_absent`, not `ptype is None`: an absent annotation is the word 0
@@ -772,11 +778,22 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
         # `set(no_mangle)` was a "conflicting types" that took out
         # bootstrap-stage2-cc, selfhost, mojoc and stdlib-syntax together.
         _pdflt_name = type(_pdflt).__name__
+        _dct: str = 'MojoDict *'
         if _pdflt_name in ('TupleExpr', 'ListExpr'):
-            return 'MojoList *'
-        if _pdflt_name == 'SetExpr':
-            return 'MojoSet *'
-        return 'MojoDict *'
+            _dct = 'MojoList *'
+        elif _pdflt_name == 'SetExpr':
+            _dct = 'MojoSet *'
+        # Imported here for the cycle `_param_ctype` describes.
+        from mojo.middle.infra_infer import (
+            _rebound_to_other_container, _param_binds_kind_other_than)
+        if _rebound_to_other_container(body or [], _as_str(pname), _dct):
+            return ctype
+        _default_kind = {'MojoList *': 'list', 'MojoDict *': 'dict',
+                         'MojoSet *': 'set'}.get(_dct, '')
+        if _default_kind and _param_binds_kind_other_than(
+                gen, body or [], _as_str(pname), _default_kind):
+            return ctype
+        return _dct
     return ctype
 
 
@@ -1200,13 +1217,24 @@ def _solver_loop_target_ctype(gen, varname: str) -> str:
 
 
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
-                 is_self: bool = False) -> str:
-    """Resolve parameter C type, applying argument convention qualifiers."""
+                 is_self: bool = False, self_struct=None) -> str:
+    """Resolve parameter C type, applying argument convention qualifiers.
+
+    A METHOD's tables are keyed by its qualified symbol `Struct_method`
+    (`_inferred_param_types`, `_param_container_types`), never its bare
+    method name: a free function of the same name in the same unit owns the
+    bare row (`def names(stmt, roots)` beside `C.names` made the method read
+    the function's `char * stmt`). `self_struct` is the owning class; when
+    absent the signature pass may have set `gen._tsolve_param_struct`."""
     if is_self:
         return f"{node.name} *"
     _sh = _selfhost_gen_self_param_ctype(gen, pname, ptype, node)
     if _sh is not None:
         return _sh
+    _owner = _as_str(self_struct) if self_struct else ''
+    if not _owner:
+        _owner = _as_str(getattr(gen, '_tsolve_param_struct', '') or '')
+    _fn_key = (_owner + '_' + _as_str(node.name)) if _owner else _as_str(node.name)
     # Check inferred parameter types first (for unannotated parameters).
     # `.get` into a local (typed MojoDict* via the field's declared
     # `dict[str, dict[str, str]]` shape), NOT a double `[fn][pname]`
@@ -1217,7 +1245,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # `_ann_absent`: an absent annotation is the word 0 in the compiled compiler, so `ptype is None` never held
     # and every unannotated free-function parameter was int64_t at its definition (prototype said char *).
     if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
-        _ipt_v = _inferred_param_entry(gen, node.name, pname)
+        _ipt_v = _inferred_param_entry(gen, _fn_key, pname)
         if _ipt_v:
             ctype = _ipt_v
     # An UNANNOTATED generator parameter that usage inference could not type
@@ -1242,7 +1270,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # depend on that pass having run. Scalar and conflicting evidence is not a
     # container kind and leaves the default alone.
     if ctype is None and _ann_absent(ptype):
-        ctype = _callsite_container_ctype(gen, node.name, pname)
+        ctype = _callsite_container_ctype(gen, _fn_key, pname)
     if ctype is None:
         # Convert annotation AST node to string for _resolve_type
         from mojo.middle.types import _walk_type_expr
@@ -1273,7 +1301,8 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # bare declared name (the parser stores no star prefixes there),
     # matching how dup_def_signature_key looks the same table up.
     ctype = _default_literal_param_ctype(
-        ctype, pname, ptype, getattr(node, 'param_defaults', None) or {})
+        ctype, pname, ptype, getattr(node, 'param_defaults', None) or {},
+        getattr(node, 'body', None), gen=gen)
     # Compile-time string types (StaticString, StringLiteral, StringRef,
     # StringSlice) are REAL strings in this codegen — a NUL-terminated
     # `char *`. The general resolver boxes them as opaque int64_t handles
@@ -1361,7 +1390,8 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # keep the kind the body disproves. Star params are the packed
         # MojoList/MojoDict slots, not words of unknown kind.
         from mojo.middle.infra_infer import untyped_param_mixed_kinds
-        if untyped_param_mixed_kinds(gen, pname, getattr(node, 'body', None)):
+        if untyped_param_mixed_kinds(gen, pname, getattr(node, 'body', None),
+                                     getattr(node, 'param_defaults', None)):
             ctype = 'int64_t'
     conv  = (getattr(node, 'param_convs', {}) or {}).get(pname)
     # PART 6 (2026-10-23, family D piece 2): a read-only-conv SCALAR param is
@@ -1469,9 +1499,25 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
             # the module string itself, matching the do_imports
             # inline-compile loop, which keys its registrations by the
             # module string.
+            # The root entry module is not resolvable through module_loader
+            # (it is not stdlib/test), but it is compiled under the empty
+            # qualifier, so an import of it must resolve there.
+            if mod and mod == getattr(gen, '_entry_module_name', ''):
+                return ''
             return mod
+    # The root entry module is compiled under the EMPTY qualifier even
+    # though its public name (module_name_for_path) is non-empty (e.g.
+    # `fire` for fire.py). An import of that same module from a sibling
+    # must resolve to the same empty qualifier, or the extern is emitted
+    # under `fire_...` against a definition under the bare name.
     try:
+        _entry_fn = getattr(gen, '_entry_filename', '') or ''
+        if _entry_fn and os.path.abspath(path) == os.path.abspath(_entry_fn):
+            return ''
+        _entry_mod = getattr(gen, '_entry_module_name', '') or ''
         q = _mlmod.module_name_for_path(path)
+        if _entry_mod and q == _entry_mod:
+            return ''
     except Exception:
         return mod
     return q or mod
@@ -1810,8 +1856,12 @@ def register_imported_symbol(gen, name: str, info: dict,
             import mojo.middle.infra_infer as _ginf
             _int_tested = _ginf.param_default_int_tested_names(
                 gen, _fn_node, _sk)
+            _none_tested = _ginf.param_none_test_names(gen, _fn_node)
+            _none_box = _ginf.param_none_box_names(gen, _fn_node)
         except Exception:
             _int_tested = set()
+            _none_tested = set()
+            _none_box = set()
         # A parameter that holds ints and floats receives a float as its box, as in the
         # definer's own calls; an int stays the plain word, so it is not a kind test's.
         _numbers: set = number_params(_fn_node)
@@ -1832,7 +1882,40 @@ def register_imported_symbol(gen, name: str, info: dict,
             if _dbt is not None:
                 _as_dict(_dbt).setdefault(_sk, {}).update(
                     _ginf.param_tagged_defaults(_fn_node, _int_tested))
-            # The `_func_param_names` slot alignment for an imported bare
+        # Imported callee parameters that TEST against None (`param_none_test_names`):
+        # the definer holds them as the tagged word so `v is None` tells None apart
+        # from 0. The importer must box a None (and other) argument the same way.
+        # Preserve the reference-word exception: `param_none_test_names` already
+        # excludes parameters used as a reference (attribute/subscript/for).
+        if _none_tested:
+            _nbt2 = getattr(gen, '_param_box_names', None)
+            if _nbt2 is not None:
+                _as_dict(_nbt2).setdefault(_sk, set()).update(_none_tested)
+            _ntt2 = getattr(gen, '_param_none_test_names', None)
+            if _ntt2 is not None:
+                _as_dict(_ntt2).setdefault(_sk, set()).update(_none_tested)
+            _dbt2 = getattr(gen, '_param_box_defaults', None)
+            if _dbt2 is not None:
+                _as_dict(_dbt2).setdefault(_sk, {}).update(
+                    _ginf.param_tagged_defaults(_fn_node, _none_tested))
+            try:
+                _ginf.record_none_defaults(gen, _sk, _fn_node,
+                                          _ginf.param_tagged_defaults(
+                                              _fn_node, _none_tested))
+            except Exception:
+                pass
+        # Every unannotated non-reference parameter also takes a literal None
+        # as the shared None BOX (param_none_box_names): the body prints or
+        # consumes the word even when it never tests `is None`, and unboxing
+        # the literal to the bare 0 erased None (`show_pair(None, 0)` printed
+        # `0` for the None argument). These names only join the None-box table
+        # (`_param_none_test_names`), not the full boxed set, so non-None
+        # arguments keep the word they already had.
+        if _none_box:
+            _ntt3 = getattr(gen, '_param_none_test_names', None)
+            if _ntt3 is not None:
+                _as_dict(_ntt3).setdefault(_sk, set()).update(_none_box)
+        # The `_func_param_names` slot alignment for an imported bare
             # name is recorded by module_gen's `_gmh_record_param_box_names`
             # sweep (this registration can run before that table exists on
             # this gen); the module-qualified symbol's row is written by
@@ -2104,13 +2187,17 @@ def in_library_dylib(path) -> bool:
 
 
 def has_post_init(gen, struct_name: str) -> bool:
-    """Has the dataclass `struct_name` a `__post_init__(self)`? One that takes `InitVar`s is
-    not modelled."""
+    """Has the dataclass `struct_name` a `__post_init__` whose parameters match?
+    `__post_init__(self)` when the class has no `InitVar`, or
+    `__post_init__(self, *initvars)` taking one parameter per `InitVar` in
+    declaration order."""
     m = class_method_def(gen, struct_name, '__post_init__')
     if m is None or in_library_dylib(gen._current_filename):
         return False
     fn: FunctionDef = _as_funcdef_node(m)
-    return len(fn.params) == 1
+    sdef = dataclass_def(gen, struct_name)
+    n_initvar = len(ast_rewriter.dataclass_initvars(sdef)) if sdef is not None else 0
+    return len(fn.params) == 1 + n_initvar
 
 
 def returns_number(fn) -> bool:

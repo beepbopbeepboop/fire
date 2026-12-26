@@ -763,7 +763,10 @@ def clang_module_flags(arch: str = '') -> tuple:
     on what "compile with clang" means.
     """
     return (('-std=gnu17', '-fPIC', '-D__MOJO_STDLIB_MODE__', '-D__GIMPLE=',
-             f'-I{RUNTIME}') + arch_flags(arch))
+             f'-I{RUNTIME}',
+             '-Werror=int-conversion', '-Werror=incompatible-pointer-types',
+             '-Werror=int-to-pointer-cast', '-Werror=pointer-to-int-cast',
+             '-Werror=implicit-function-declaration') + arch_flags(arch))
 
 
 class _DylibGeneratedCppError(RuntimeError):
@@ -3159,7 +3162,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1150
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1158
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

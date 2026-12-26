@@ -78,6 +78,19 @@ def test_wall_run_lines_honours_a_wider_exempt_set():
         assert wider == [1, 3], wider
 
 
+def test_interp_call_kwargs_printf_run_is_cpu_bounded():
+    """The compiled-binary run in test_interp_call_kwargs_and_printf.py goes
+    through `run_captured` (CPU-bounded), not a wall `timeout=RUN_TIMEOUT_S`.
+
+    Regression for the gate exec-budget-check red: 314db5813 spelled the
+    literals as `SWEEP_TIMEOUT_S`/`RUN_TIMEOUT_S`, which made the run site
+    visible to `exec_budget.py --check-tree` and turned the gate job red.
+    Before the conversion `wall_run_lines` reports line 128."""
+    from exec_budget import wall_run_lines
+    path = os.path.join(HERE, 'test_interp_call_kwargs_and_printf.py')
+    assert wall_run_lines(path) == [], wall_run_lines(path)
+
+
 def test_no_file_keeps_its_own_pin_walk():
     """Every per-file CPU-bound pin walks through `exec_budget.wall_run_lines`.
 

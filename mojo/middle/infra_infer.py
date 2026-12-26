@@ -2791,7 +2791,37 @@ _PARAM_ISINSTANCE_KIND = {
 _PARAM_BYTES_ONLY_METHODS = ('decode', 'hex')
 
 
-def _untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
+def _param_binds_kind_other_than(gen, body: list, pname: str, kind: str) -> bool:
+    """Does a binding in `body` (not inside a nested def) assign `pname` a
+    value whose provable kind (`_param_value_binding_kind`) contradicts `kind`?
+
+    `None` (unknown) and `'none'` are compatible with every kind, and the
+    numeric family (`int`/`bool`) is one kind. Used for a DEFAULT-VALUE
+    evidence question (`funcs_shared._default_literal_param_ctype`): a
+    container-literal default no longer describes the slot when the body
+    rebinds the parameter to a value of another kind (a string beside `()`)."""
+    for n in _each_binding(body or []):
+        value = None
+        if isinstance(n, AssignStmt):
+            if not isinstance(n.target, IdentExpr) or _as_str(n.target.name) != pname:
+                continue
+            value = n.value
+        elif isinstance(n, VarDecl):
+            if _as_str(getattr(n, 'name', '')) != pname:
+                continue
+            value = n.value
+        else:
+            continue
+        val_kind = _param_value_binding_kind(gen, value)
+        if val_kind is None or val_kind == 'none' or val_kind == kind:
+            continue
+        if _param_kinds_are_numeric(kind, val_kind):
+            continue
+        return True
+    return False
+
+
+def _untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | None:
     """The category of disagreement an UNANNOTATED parameter's OWN body use
     proves between the kinds it holds, or None.
 
@@ -2817,6 +2847,14 @@ def _untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
     """
     _pn = _as_str(pname)
     _kinds: set = set()
+    # The declared DEFAULT is the parameter's first binding: a container
+    # default beside a body store of a scalar (`def g(r=()): r = "a"`) is the
+    # same mixed-kind slot as two body bindings, and needs the same tag.
+    _pdefs = defaults or {}
+    if _pn in _pdefs:
+        _dk = _param_value_binding_kind(gen, _pdefs[_pn])
+        if _dk is not None and _dk != 'none':
+            _kinds.add(_dk)
     for n in _each_binding(body or []):
         value = None
         if isinstance(n, gimple_ctypes.AssignStmt):
@@ -2880,7 +2918,7 @@ def _untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
     return None
 
 
-def _untyped_param_mixed_kinds_cached(gen, pname: str, body) -> str | None:
+def _untyped_param_mixed_kinds_cached(gen, pname: str, body, defaults=None) -> str | None:
     """`_untyped_param_mixed_kinds`, memoized per (body identity, name).
 
     The signature, the forward declaration, the return-type seeds and the
@@ -2899,21 +2937,102 @@ def _untyped_param_mixed_kinds_cached(gen, pname: str, body) -> str | None:
     # container (a nested tuple), and a list cannot be a dict key -- on the
     # self-hosted path that raised `unhashable type: 'list'` for every program
     # with a function. The address is a unique spelling of the body's identity.
-    key = (str(id(body)) if body is not None else '<none>', _as_str(pname))
+    key = (str(id(body)) if body is not None else '<none>', _as_str(pname),
+           str(id(defaults)) if defaults else '<none>')
     got = cache.get(key)
     if got is not None:
         return got if got != '<none>' else None
-    ans = _untyped_param_mixed_kinds(gen, pname, body or [])
+    ans = _untyped_param_mixed_kinds(gen, pname, body or [], defaults)
     cache[key] = '<none>' if ans is None else ans
     return ans
 
 
-def untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
+def untyped_param_mixed_kinds(gen, pname: str, body, defaults=None) -> str | None:
     """Public spelling of `_untyped_param_mixed_kinds_cached` for the
     codegen's parameter-type resolver and boxed-name scans (the middle tier
     owns the rule; the backend only consumes its answer, so the
-    binding/read classification cannot drift between the two)."""
-    return _untyped_param_mixed_kinds_cached(gen, pname, body)
+    binding/read classification cannot drift between the two). `defaults` is
+    the function's `param_defaults` map: the declared default is a binding
+    like any in the body."""
+    return _untyped_param_mixed_kinds_cached(gen, pname, body, defaults)
+
+
+def _untyped_param_names(params) -> set:
+    """UNANNOTATED, non-star parameter names of a FunctionDef's `params`."""
+    out: set = set()
+    for _p in (params or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        if _ann_absent(_ann):
+            out.add(_pn)
+    return out
+
+
+def _untyped_param_usage(body, untyped: set) -> tuple:
+    """The body uses, in ONE walk, that decide an unannotated parameter's
+    None-word convention: the names tested against `None`, and the names
+    used as a reference (attribute read, subscript, `for` iterable)."""
+    _none_tested: set = set()
+    _reference_used: set = set()
+    for _n in gimple_exprtypes._walk_ast(body or []):
+        if isinstance(_n, gimple_ctypes.BinaryOp) and _as_str(_n.op) in ('is', 'is not', '==', '!='):
+            for _a, _b in ((_n.left, _n.right), (_n.right, _n.left)):
+                if isinstance(_a, gimple_ctypes.IdentExpr) \
+                        and _as_str(_a.name) in untyped \
+                        and (isinstance(_b, gimple_ctypes.NoneLiteral)
+                             or (isinstance(_b, gimple_ctypes.IdentExpr)
+                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
+                    _none_tested.add(_as_str(_a.name))
+        elif isinstance(_n, gimple_ctypes.MemberExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.SubscriptExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.ForStmt) \
+                and isinstance(_n.iterable, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.iterable.name) in untyped:
+            _reference_used.add(_as_str(_n.iterable.name))
+    return _none_tested, _reference_used
+
+
+def reference_used_untyped_params(body, untyped: set) -> set:
+    """The unannotated parameter names (from `untyped`) `body` uses as a
+    REFERENCE (attribute/subscript/for). Used by the body-side None compare
+    of a function whose parameter set was already established."""
+    if not untyped:
+        return set()
+    _, _ref = _untyped_param_usage(body or [], untyped)
+    return _ref
+
+
+def param_none_box_names(gen, func) -> set:
+    """UNANNOTATED, non-star parameters whose `None` crosses an imported
+    call as the shared None BOX: every unannotated parameter the body does
+    NOT use as a reference.
+
+    This is the imported-callee superset of `param_none_test_names`: the
+    importer must keep a literal `None` boxed for a parameter whose body
+    prints/consumes the word even when the body never asks `is None`
+    (`show_pair(None, 0)` printed `0` for the None argument when the
+    importer unboxed it to the bare 0). Parameters used as a reference keep
+    the NULL/0 convention, where the bare 0 IS None (`v[0]` must still
+    dereference a NULL/0 None), so they are excluded exactly as
+    `param_none_test_names` excludes them."""
+    _untyped = _untyped_param_names(getattr(func, 'params', None) or [])
+    if not _untyped:
+        return set()
+    _, _reference_used = _untyped_param_usage(
+        getattr(func, 'body', None) or [], _untyped)
+    out: set = set()
+    for _pn in _untyped:
+        if _pn not in _reference_used:
+            out.add(_pn)
+    return out
 
 
 def param_none_test_names(gen, func) -> set:
@@ -2943,39 +3062,11 @@ def param_none_test_names(gen, func) -> set:
     dereferenced address 0). The box is the answer only for a WORD whose
     kinds are all values (`def type_name(v): ... type(v) ...`)."""
     out: set = set()
-    _untyped = set()
-    for _p in (getattr(func, 'params', None) or []):
-        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
-        if _pn.startswith('*'):
-            continue
-        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
-            _untyped.add(_pn)
+    _untyped = _untyped_param_names(getattr(func, 'params', None) or [])
     if not _untyped:
         return out
-    _none_tested: set = set()
-    _reference_used: set = set()
-    for _n in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
-        if isinstance(_n, gimple_ctypes.BinaryOp) and _as_str(_n.op) in ('is', 'is not', '==', '!='):
-            for _a, _b in ((_n.left, _n.right), (_n.right, _n.left)):
-                if isinstance(_a, gimple_ctypes.IdentExpr) \
-                        and _as_str(_a.name) in _untyped \
-                        and (isinstance(_b, gimple_ctypes.NoneLiteral)
-                             or (isinstance(_b, gimple_ctypes.IdentExpr)
-                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
-                    _none_tested.add(_as_str(_a.name))
-        elif isinstance(_n, gimple_ctypes.MemberExpr) \
-                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
-                and _as_str(_n.obj.name) in _untyped:
-            _reference_used.add(_as_str(_n.obj.name))
-        elif isinstance(_n, gimple_ctypes.SubscriptExpr) \
-                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
-                and _as_str(_n.obj.name) in _untyped:
-            _reference_used.add(_as_str(_n.obj.name))
-        elif isinstance(_n, gimple_ctypes.ForStmt) \
-                and isinstance(_n.iterable, gimple_ctypes.IdentExpr) \
-                and _as_str(_n.iterable.name) in _untyped:
-            _reference_used.add(_as_str(_n.iterable.name))
+    _none_tested, _reference_used = _untyped_param_usage(
+        getattr(func, 'body', None) or [], _untyped)
     for _pn in _none_tested:
         if _pn not in _reference_used:
             out.add(_pn)
@@ -3345,7 +3436,8 @@ def param_boxed_names(gen, func, func_key: str = None,
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
         if _ann_absent(_ann):
             try:
-                _conf = untyped_param_mixed_kinds(gen, _pn, body)
+                _conf = untyped_param_mixed_kinds(
+                    gen, _pn, body, getattr(func, 'param_defaults', None))
             except Exception:
                 _conf = None
         elif _pn in (getattr(func, '_mojo_dynamic_params', None) or ()):

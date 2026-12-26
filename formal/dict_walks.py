@@ -150,7 +150,7 @@ def _note_kinds(nodes, whole, TD) -> None:
                 and getattr(n.func, "name", None) == "len" \
                 and isinstance(n.args[0], reads):
             held = whole.unit().of(n.args[0]) - TD._N
-            if held == TD._S:
+            if held in (TD._S, TD._BY):
                 M.note_length(n.args[0], M.STR_KIND)
             elif _all_boxes(held):
                 M.note_length(n.args[0], M.LIST_PREFIX)
@@ -158,18 +158,20 @@ def _note_kinds(nodes, whole, TD) -> None:
                 and isinstance(n.func, F.MemberExpr) \
                 and M.is_string_method(n.func.member):
             for text in (n.func.obj, *n.args):
-                if isinstance(text, reads) and whole.unit().of(text) == TD._S:
+                if isinstance(text, reads) \
+                        and whole.unit().of(text) in (TD._S, TD._BY):
                     M.note_text(text)
         elif words and isinstance(n, F.BinaryOp) and n.op in (
                 "+", "==", "!="):
             for side in (n.left, n.right, *([n] if n.op == "+" else ())):
                 if isinstance(side, (*reads, F.BinaryOp)) \
-                        and whole.unit().of(side) == TD._S:
+                        and whole.unit().of(side) in (TD._S, TD._BY):
                     M.note_text(side)
         elif words and isinstance(n, (F.ForStmt, F.Generator)) \
                 and isinstance(n.iterable, reads):
             held = whole.unit().of(n.iterable)
-            if _all_boxes(held) and whole.unit()._elements(held) == TD._S:
+            if _all_boxes(held) \
+                    and whole.unit()._elements(held) in (TD._S, TD._BY):
                 M.note_items(n.iterable, M.STR_KIND)
 
 

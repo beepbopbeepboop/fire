@@ -5085,7 +5085,7 @@ def lower_interpolated_literals(stmts) -> int:
     uses do not need the value:
 
       * an argument of `print`, whose pieces can be written one after another;
-      * the message of a `raise`. Nothing on this path prints or reads it (an
+      * the message of a `raise`. No program on this path reads it (an
         uncaught raise ends the process with status 1), so it becomes the empty
         text. A field that calls something is left to the refusal, because the
         call would no longer happen.
@@ -5113,6 +5113,8 @@ def lower_interpolated_literals(stmts) -> int:
                     node.value.args[n] = F.StringLiteral(
                         "", line=getattr(arg, "line", 0),
                         col=getattr(arg, "col", 0))
+                    # `formal/last_words.py` writes them if it can.
+                    node.value.args[n]._fields_said = pieces
                     lowered += 1
         elif isinstance(node, F.BinaryOp) and node.op == "+" \
                 and _adjacent_literals(node.left, node.right):

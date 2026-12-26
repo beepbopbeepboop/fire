@@ -70,6 +70,26 @@ def given(d, k):
     return 1 if k in d else 0
 
 
+def set_eq(a, b):
+    return 1 if a == b else 0
+
+
+def set_le(a, b):
+    return 1 if a <= b else 0
+
+
+def set_lt(a, b):
+    return 1 if a < b else 0
+
+
+def set_ge(a, b):
+    return 1 if a >= b else 0
+
+
+def set_gt(a, b):
+    return 1 if a > b else 0
+
+
 class Box:
     def __init__(self):
         self.d = {"ab": 8, "cd": 9}
@@ -273,6 +293,22 @@ print(t.has(mk("a", "b")), t.has(mk("z", "q")))
 k = mk("a", "b")
 print(table("ab"), table(k), table(mk("z", "q")))
 print("ab" in b.d, k in b.d, "zq" in b.d)
+""",
+    "a_library_compares_containers": """from lib_key import (
+    set_eq, set_le, set_lt, set_ge, set_gt)
+
+
+def mk(a, b):
+    return a + b
+
+
+a = {"ab"}
+b = {mk("a", "b")}
+c = {mk("a", "b"), "cd"}
+print(set_eq(a, a), set_eq(a, b), set_eq(b, a), set_eq(a, c))
+print(set_le(a, b), set_le(a, c), set_le(c, a))
+print(set_lt(a, c), set_lt(a, a), set_gt(c, a), set_ge(a, a))
+print(set_eq({1, 2}, {2, 1}), set_le({1}, {1, 2}), set_lt({1}, {1}))
 """,
 }
 

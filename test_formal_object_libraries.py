@@ -8,6 +8,59 @@ import sys
 import tempfile
 
 PROGRAMS = {
+    "a_field_that_is_not_set": {
+        "p.py": r'''from collections import namedtuple
+import typing
+P=namedtuple("P","x y"); p=P(1,2)
+class Q(typing.NamedTuple):
+    a:int
+    b:int=3
+def t(f):
+    try: f()
+    except Exception as e: print(type(e).__name__, e)
+def s1(): p.x=3
+def s2(): p.z=3
+def s3(): del p.x
+def s4(): Q(1).a=3
+def s5(): Q(1).z=3
+def s6(): p[0]=1
+def s7(): del p.z
+def s8(): p.count=1
+def s9(): p._fields=1
+def sa(): p.z
+def sb(): del p[0]
+def sc(): p.x+=1
+class R(P): pass
+r=R(1,2)
+def sd(): r.x=3
+def se(): r.z=3; print(r.z)
+for f in (s1,s2,s3,s4,s5,s6,s7,s8,s9,sa,sb,sc,sd,se): t(f)
+''',
+    },
+    "a_property_that_is_not_set": {
+        "p.py": r'''class A:
+    @property
+    def x(self): return 1
+    def m(self): pass
+class B(A): pass
+def t(f):
+    try: f()
+    except Exception as e: print(type(e).__name__, e)
+def s1(): A().x=1
+def s2(): B().x=1
+def s3(): del A().x
+def s4(): del A().z
+def s5(): del A.z
+def s6(): del A().m
+def sf(): raise ValueError
+def sg():
+    try: sf()
+    except ValueError as e: e.z=1; print(e.z)
+def sj(): setattr(A(),"x",1)
+def sk(): A().x+=1
+for f in (s1,s2,s3,s4,s5,s6,sg,sj,sk): t(f)
+''',
+    },
     "what_errors_say": {
         "p.py": r'''from collections import deque, defaultdict, Counter, OrderedDict, namedtuple
 import math
@@ -383,9 +436,10 @@ print(list(itertools.zip_longest([1, 2], "a", fillvalue="-")), len(list(itertool
 REFUSED = {
     "random_numbers_without_a_seed":
         "import random\n\nprint(random.choices('abc', k=2))\n",
-    "a_named_tuple_with_fields_of_a_variable":
-        "from collections import namedtuple\n\nfields = ['a', 'b']\n"
-        "P = namedtuple('P', fields)\nprint(P(1, 2))\n",
+    "a_named_tuple_with_fields_of_a_run":
+        "from collections import namedtuple\n\ndef fields():\n"
+        "    return ['a', 'b']\nP = namedtuple('P', fields())\n"
+        "print(P(1, 2))\n",
 }
 
 

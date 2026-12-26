@@ -338,11 +338,24 @@ class TestRegistrationVerdict(unittest.TestCase):
         return M.registration_line(stem, rec)
 
     def test_a_fitting_peak_names_the_exact_table_entry(self):
-        # bigbody's decision line: 6554 MB fits under CEILING_MAX_MB and needs
-        # the 8192 entry; 6555 MB does not fit and must stay out of the table.
-        fits = self._line("bigbody_proof", 6554)
-        self.assertIn('PROOF_MEMORY_MB["bigbody_proof"] = 8192', fits)
-        over = self._line("bigbody_proof", 6555)
+        # bigbody's decision line AT the policy's own boundary: the fit
+        # line (the largest registering peak) names its exact entry, and
+        # one MB past it stays out of the table. The boundary is DERIVED
+        # here, not hardcoded -- a CEILING_MAX_MB/CEILING_MARGIN move
+        # retires any spelled pair (the old 6554/6555 pair went stale
+        # when the max was raised for bug
+        # FORMAL_bigbody_proof_peak_over_per_proof_ceiling); the exact
+        # boundary values are pinned once, in
+        # test_formal_lean_proof_memory_ceiling's
+        # test_bigbody_registration_boundary.
+        from formal import lean as L
+        fit = 0
+        while L.proof_ceiling_mb(fit + 1) is not None:
+            fit += 1
+        fits = self._line("bigbody_proof", fit)
+        self.assertIn('PROOF_MEMORY_MB["bigbody_proof"] = %d'
+                      % L.proof_ceiling_mb(fit), fits)
+        over = self._line("bigbody_proof", fit + 1)
         self.assertIn("stays out of PROOF_MEMORY_MB", over)
         self.assertIn("needs more than CEILING_MAX_MB", over)
 

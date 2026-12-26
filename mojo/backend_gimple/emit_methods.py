@@ -2709,13 +2709,41 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                                      [('int64_t', _fac)])
             return 'int64_t', _dd_res
         if method[:1].isupper() and len(_widened) <= 8:
+            _tag = str(gimple_exprtypes._struct_type_id(method))
+            _res = gen._new_temp('int64_t')
+            _bb_dc = gen._new_bb()
+            _bb_alloc = gen._new_bb()
+            _bb_done = gen._new_bb()
+            # A dataclass has no emitted `__init__`: its home TU registers a
+            # tag builder that allocates through `_init_<S>`/`_alloc_<S>` and
+            # runs the same field/default/post-init construction a local
+            # `D(...)` call does. Consult it before the `__init__` lookup;
+            # ordinary classes have no builder and keep the old path.
+            _dc_has = gen._call_expr(
+                'int', 'mojo_dc_construct_registered', [('int64_t', _tag)])
+            _dc_nz = gen._new_temp('_Bool')
+            gen._binop_into(_dc_nz, _dc_has, '!=', '0')
+            gen._cond_goto(_dc_nz, _bb_dc, _bb_alloc)
+            gen._emit_label(_bb_dc)
+            _dc_pairs = [('int64_t', _tag), ('int64_t', str(len(_widened)))]
+            for _w in _widened:
+                _dc_pairs.append(('int64_t', _w))
+            for _pi in range(8 - len(_widened)):
+                _dc_pairs.append(('int64_t', '0'))
+            if _kwv is not None:
+                _dc_pairs.append(('void *', gen._cast('void *', f"{_kwv}")))
+            else:
+                _dc_pairs.append(('void *', '0'))
+            _dc_obj = gen._call_expr(
+                'int64_t', 'mojo_dc_construct_words', _dc_pairs)
+            build.assign(gen, f'{_res}', f'{_dc_obj}')
+            gen._goto(_bb_done)
+            gen._emit_label(_bb_alloc)
             _alloc_v = gen._call_expr(
                 'int64_t', 'mojo_struct_alloc_by_tag',
-                [('int64_t', str(gimple_exprtypes._struct_type_id(method)))])
-            _res = gen._new_temp('int64_t')
+                [('int64_t', _tag)])
             _bb_ok = gen._new_bb()
             _bb_raise = gen._new_bb()
-            _bb_done = gen._new_bb()
             _nz = gen._new_temp('_Bool')
             gen._binop_into(_nz, _alloc_v, '!=', '0')
             gen._cond_goto(_nz, _bb_ok, _bb_raise)
@@ -2968,6 +2996,42 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                 or _hash_ut is not None
                 or gimple_ctypes.TypeLattice.is_cstr(_recv_vt)):
             _ht, _hv = gen.lower_expr(node.args[0])
+            # Concrete struct hasher (not the erased runtime-hasher int64_t
+            # word): dispatch to the hasher's own update method instead of the
+            # hardcoded AHasher runtime replication.  This is the minimal safe
+            # step toward true Some[Hasher] monomorphization: when the hasher
+            # argument is a concrete struct type (e.g. a user-defined hasher
+            # passed as a concrete param), honour it.  The default/erased path
+            # (hasher is the int64_t word from mojo_hasher_new / Some[Hasher]
+            # erased to a word) keeps the runtime replication below.
+            _hsn = (gimple_exprtypes._struct_name_of(_ht)
+                    if isinstance(_ht, str)
+                    and gimple_ctypes.TypeLattice.ends_in_star(_ht) else '')
+            if _hsn and (_hsn in getattr(gen, 'struct_field_types', {})
+                         or _hsn in getattr(gen, '_struct_method_names', {})):
+                _ucsym = gen._struct_method_csym(_hsn, 'update', '')
+                _uparams = (gen.func_param_types.get(_ucsym) or [])
+                if (_ucsym in gen.func_return_types
+                        and len(_uparams) >= 2):
+                    _uv_t = _as_str(_uparams[1])
+                    # Only handle scalar-compatible update(value) shapes;
+                    # real trait update(Span[UInt8]) / _update_with_simd(SIMD)
+                    # need full monomorphization (see focus doc).
+                    if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_uv_t)
+                            or gimple_ctypes.TypeLattice.is_double(_uv_t)
+                            or gimple_ctypes.TypeLattice.is_c_float(_uv_t)
+                            or gimple_ctypes.TypeLattice.is_cstr(_uv_t)):
+                        if gimple_ctypes.TypeLattice.is_cstr(_recv_vt):
+                            _uv = gen._cast(_uv_t, ov)
+                        else:
+                            _uv = gen._cast(_uv_t, ov_local)
+                        gen._emit_call('void', '', _ucsym,
+                                       [(_ht, _hv), (_uv_t, _uv)])
+                        return 'int64_t', gen._new_val('int64_t', '0')
+                # Concrete struct hasher but no scalar-compatible update:
+                # fall through to runtime replication only as a last resort
+                # would be wrong for custom hashers; report and keep the
+                # runtime path so default/erased cases remain unchanged.
             _hw = gen._cast('int64_t', _hv)
             if gimple_ctypes.TypeLattice.is_double(ot):
                 gen._emit_call('void', '', 'mojo_hasher_update_double',
@@ -3315,6 +3379,130 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         gen._emit_call(ot, _fraw, _fsym,
                        [(ot, ov_local), (ot, av_local), (ot, _fbv_local)])
         return ot, _fraw
+    # FormatStruct handle (erased writer word): support params/fields.
+    if (method in ('params', 'fields')
+            and gimple_ctypes.TypeLattice.is_int_word(ot)
+            and ov_local in getattr(gen, '_format_struct_words', set())):
+        _wlocal = gen._ensure_local('int64_t', ov_local)
+        def _cstr(s):
+            return ('char *', gen._emit_string_literal(s))
+        if method == 'params':
+            def _typenames_str(_node):
+                # TypeNames[*Ts]() is a zero-field struct whose write_to is
+                # an empty no-op (the size-param write_sequence_to overload
+                # is not lowered). Render the compile-time type parameter
+                # names directly so FormatStruct.params(TypeNames[T]()) emits
+                # the type name instead of a stringified zero word.
+                if not isinstance(_node, gimple_ctypes.CallExpr):
+                    return None
+                _callee = getattr(_node, 'func', None)
+                if _callee is None:
+                    _callee = getattr(_node, 'value', None)
+                _base = None
+                _targs = []
+                if isinstance(_callee, getattr(gimple_ctypes, 'SubscriptExpr', ())):
+                    _bv = getattr(_callee, 'obj', None)
+                    if _bv is None:
+                        _bv = getattr(_callee, 'value', None)
+                    if isinstance(_bv, gimple_ctypes.IdentExpr):
+                        _base = _as_str(_bv.name)
+                    _sl = getattr(_callee, 'index', None)
+                    if _sl is None:
+                        _sl = getattr(_callee, 'slice', None)
+                    if isinstance(_sl, (list, tuple)):
+                        _targs = list(_sl)
+                    elif isinstance(_sl, getattr(gimple_ctypes, 'TupleExpr', ())):
+                        _targs = list(getattr(_sl, 'elements', []) or [])
+                    elif _sl is not None:
+                        _targs = [_sl]
+                elif isinstance(_callee, gimple_ctypes.IdentExpr):
+                    _base = _as_str(_callee.name)
+                if _base != 'TypeNames':
+                    return None
+                _names = []
+                for _ta in _targs:
+                    if isinstance(_ta, gimple_ctypes.IdentExpr):
+                        _names.append(_as_str(_ta.name))
+                    elif isinstance(_ta, getattr(gimple_ctypes, 'StringLiteral', ())):
+                        _names.append(_as_str(getattr(_ta, 'value', '')))
+                    elif isinstance(_ta, getattr(gimple_ctypes, 'MemberExpr', ())):
+                        _names.append(_as_str(getattr(_ta, 'member', '')))
+                    else:
+                        _nm = _as_str(getattr(_ta, 'name', None) or '')
+                        if _nm:
+                            _names.append(_nm)
+                        else:
+                            return None
+                return ', '.join(_names)
+            gen._void_call('int_write', [('int64_t', _wlocal), _cstr('[')])
+            for _pi, _pa in enumerate(node.args):
+                if _pi:
+                    gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
+                _tns = _typenames_str(_pa)
+                if _tns is not None:
+                    gen._void_call('int_write', [('int64_t', _wlocal), ('char *', gen._emit_string_literal(_tns))])
+                else:
+                    _pt, _pv = gen.lower_expr(_pa)
+                    _pstr = gen._stringify_value(_pt, _pv)
+                    gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+            gen._void_call('int_write', [('int64_t', _wlocal), _cstr(']')])
+            return ot, ov_local
+        gen._void_call('int_write', [('int64_t', _wlocal), _cstr('(')])
+        # Callback form: fields(write_fields) where write_fields is a closure
+        # or callable value that takes (mut w: Some[Writer]). The LinkedList
+        # repr/write_repr_to path uses this (see stdlib collections/linked_list.mojo).
+        _cb_handled = False
+        if len(node.args) == 1:
+            _a0 = node.args[0]
+            if isinstance(_a0, gimple_ctypes.IdentExpr):
+                _cb = _as_str(_a0.name)
+                _closures = (getattr(gen, '_all_closures', {}).get(getattr(gen, 'current_func_name', ''), {}) or {})
+                _ci = _closures.get(_cb)
+                _env_var = (getattr(gen, '_closure_envs', {}) or {}).get(_cb)
+                if _ci is not None and _env_var is not None:
+                    _lifted = _as_str(_ci.lifted_name)
+                    _fname_c = gimple_ctypes._safe_name(_lifted)
+                    _arg_pairs = [('int64_t', _wlocal)]
+                    if len(_env_var) > 0:
+                        _env_base = _env_var[1:]
+                        _env_type = (getattr(gen, 'func_param_types', {}).get(_lifted) or [f"{_env_base} *" if '_env_' in _env_var else 'void *'])[0]
+                        _full = [(_env_type, _env_var)] + _arg_pairs
+                    else:
+                        _full = _arg_pairs
+                    _ret = (getattr(gen, 'func_return_types', {}) or {}).get(_lifted, 'void')
+                    gen._emit_call(_ret, None, _fname_c, _full)
+                    _cb_handled = True
+            if not _cb_handled:
+                # Callable value (bound method / fnptr) passed as arg.
+                _pt, _pv = gen.lower_expr(node.args[0])
+                _pv_local = gen._ensure_local(_pt, _pv)
+                if _pt == 'MojoBoundMethod *':
+                    # Callback takes (writer_word) as int64_t.
+                    gen._rt_void('mojo_bound_method_call_1', [('MojoBoundMethod *', _pv_local), ('int64_t', _wlocal)])
+                    _cb_handled = True
+                elif _pt == 'MojoVarargFn *':
+                    # Vararg callable: route through generic fnptr call with 1 arg.
+                    # Bind writer to a temp so the synthetic CallExpr can reference it.
+                    _wtmp = gen._ensure_local('int64_t', _wlocal)
+                    # Build a synthetic call; _lower_fnptr_call_value lowers args itself.
+                    # We pass an arg expr that lowers to the writer word.
+                    # Use an IntLiteral placeholder is wrong; instead emit directly.
+                    gen._rt_void('mojo_fnptr_call_1', [('void *', _pv_local), ('int64_t', _wtmp)])
+                    _cb_handled = True
+                else:
+                    # Normal single value: stringify.
+                    _pstr = gen._stringify_value(_pt, _pv)
+                    gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+                    _cb_handled = True
+        if not _cb_handled:
+            for _pi, _pa in enumerate(node.args):
+                if _pi:
+                    gen._void_call('int_write', [('int64_t', _wlocal), _cstr(', ')])
+                _pt, _pv = gen.lower_expr(_pa)
+                _pstr = gen._stringify_value(_pt, _pv)
+                gen._void_call('int_write', [('int64_t', _wlocal), ('char *', _pstr)])
+        gen._void_call('int_write', [('int64_t', _wlocal), _cstr(')')])
+        return 'void', '0'
     # Other scalar methods: pass the receiver through unchanged
     for ea in node.args[1:]: gen.lower_expr(ea)
     return gen._stub_result(ot, ov_local, f'{ot}.{method}() stubbed')
@@ -3402,27 +3590,27 @@ def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov
     if method == 'read' and not node.args:
         t = gen._rt_call('char *', 'int_read', [f"{ov}"])
         return 'char *', t
-    if method == 'write' and node.args:
-        data_type, data_val = gen.lower_expr(node.args[0])
-        # Generic coercion: int_write expects (int64_t, char*)
+    if (method == 'write' or method == 'write_string') and node.args:
         ov_cast = gen._coerce_to_type(ot, 'int64_t', ov)
-        if gimple_ctypes.TypeLattice.is_float(data_type):
-            # This receiver type (int64_t) most often means a real fd +
-            # char*/string-like payload, but an existential Writer
-            # parameter (`mut writer: Some[Writer]`) erases to the same
-            # int64_t here and can legitimately be asked to write a
-            # Float64 (see test_interval.mojo's MyType.write_to). A
-            # direct double -> char* cast is invalid C (hard error on
-            # GCC 14+); no float-to-string formatting is available in
-            # this generic dispatch, so box the value through int64_t
-            # (explicit casts, so this only ever produces valid C —
-            # correctness for this rare path is tracked separately).
-            bits = gen._cast('int64_t', data_val)
-            data_val_cast = gen._cast('char *', bits)
-        else:
-            data_val_cast = gen._coerce_to_type(data_type, 'char *', data_val)
-        t = gen._rt_call('int64_t', 'int_write', [ov_cast, data_val_cast])
-        return 'int64_t', t
+        # Write every argument in order: a real `Writer.write(...)` is
+        # variadic, and the file-handle (erased-word) model renders each
+        # value through int_write. Non-string scalars go through
+        # mojo_repr_int / mojo_repr_float so the buffer receives their
+        # textual form rather than an (invalid) bit-cast pointer.
+        for _arg in node.args:
+            _dt, _dv = gen.lower_expr(_arg)
+            if gimple_ctypes.TypeLattice.is_float(_dt):
+                _dv_cast = gen._rt_call('char *', 'mojo_repr_float', [_dv])
+            elif (gimple_ctypes.TypeLattice.is_int_word(_dt)
+                  or gimple_ctypes.TypeLattice.is_c_int(_dt)):
+                _dv_cast = gen._rt_call('char *', 'mojo_repr_int',
+                                        [gen._coerce_to_type(_dt, 'int64_t', _dv)])
+            elif gimple_ctypes.TypeLattice.is_cstr(_dt):
+                _dv_cast = gen._coerce_to_type(_dt, 'char *', _dv)
+            else:
+                _dv_cast = gen._coerce_to_type(_dt, 'char *', _dv)
+            gen._rt_void('int_write', [ov_cast, _dv_cast])
+        return 'int64_t', '0'
     if method == 'close':
         # Stub: mojo_close is defined by stdlib and may not be visible here,
         # so the handle is not actually closed (a pre-existing gap; the
@@ -5293,7 +5481,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         t = gen._call_expr('MojoList *', _wsym, [('char *', arg_val)])
         if method_name == 'walk':
             _elem_put(gen, t, 'MojoList *')
-            gen._tuple_slot_types[t] = ['char *', 'MojoList *', 'MojoList *']
+            gen._elem_tuple_slots[t] = ['char *', 'MojoList *', 'MojoList *']
         else:
             _elem_put(gen, t, 'char *')
         return 'MojoList *', t
@@ -7884,6 +8072,27 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_str_first_codepoint', [('char *', _ord_av)])
 
+    # A method named by a class of this program (`Base.k(self, n)`): the
+    # receiver is the class's value word (its type tag), not an instance of
+    # unknown kind. The word-receiver path below treated it as a dynamic
+    # object and went through `mojo_getattr` + a bound call with only the
+    # written arguments, so a parameter left out (a default) arrived as 0 —
+    # or a NULL pointer for a container default that the callee followed.
+    # Lower it as the static call `super()` makes: `_lower_struct_method_call`'s
+    # class-ref arm keeps the written arguments (the first is `self` for an
+    # instance method, or the prepended class tag for a classmethod) and pads
+    # every omitted slot from the class's own default table.
+    if (isinstance(func, gimple_ctypes.MemberExpr)
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(func.obj.name) in gen.struct_field_types
+            and _as_str(func.obj.name) not in gen.var_types
+            and _as_str(func.obj.name) not in getattr(gen, '_global_var_types', ())
+            and _lmc_defining_struct(gen, _as_str(func.obj.name),
+                                     _as_str(func.member))):
+        _cr_ot, _cr_ov = gen.lower_expr(func.obj)
+        return gen._lower_struct_method_call(
+            _cr_ov, _cr_ot, _as_str(func.member), node)
+
     ot, ov = gen.lower_expr(func.obj)
     # `self._decolor(x)` where `_decolor` is a @property RETURNING a callable
     # (Lib/argparse.py >= 3.15: the getter returns `self._cached_decolor`):
@@ -8318,6 +8527,23 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
                 and not gen._struct_defines_method(_bsub_m, method)):
             _bsub_bp = gen._new_val('MojoBytes *', f"{ov}->_data")
             return gen._lower_bytes_method(_bsub_bp, method, node.args, node.kwargs)
+        # ── Builtin-`list` subclass method delegation ──────────────────
+        # An inherited list method (`.append`/`.extend`/`.insert`/`.pop`/
+        # `.remove`/`.sort`/`.reverse`/`.index`/`.count`/`.clear`/`.copy`/
+        # `.popleft`/`.appendleft`) on a `class B(list)` instance routes to
+        # the backing MojoList, unless the subclass defines its own override
+        # (the MRO walk is the dict arm's `_dict_subclass_defines`, which is
+        # kind-agnostic). Without this arm the call fell to the dynamic
+        # dispatch stub, which answers 0 — `b.append(x)` was a silent no-op
+        # (the CODEGEN_list_subclass_has_no_container_backing_store bug).
+        _lsub_m = gen._list_subclass_of(ot)
+        if (_lsub_m
+                and method in ('append', 'extend', 'insert', 'pop', 'remove',
+                               'sort', 'reverse', 'index', 'count', 'clear',
+                               'copy', 'popleft', 'appendleft')
+                and not gen._dict_subclass_defines(_lsub_m, method)):
+            _lsub_dp = gen._new_val('MojoList *', f"{ov}->_data")
+            return gen._lower_list_method(_lsub_dp, method, node.args, node.kwargs)
 
     # ── UNBOUND BUILTIN-TYPE method call: `str.lower(s)`, `list.append(l, x)` ──
     # Python's `TypeName.method` is a plain function whose first parameter is
@@ -10618,15 +10844,8 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
                 gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
             # Per-slot tuple types of the appended element (see
-            # `_elem_tuple_slots` in gimple_codegen.py): recorded when every
-            # append so far agrees, dropped on disagreement.
-            _ets = gen._tuple_slot_types.get(av)
-            if _ets:
-                _prev_ets = gen._elem_tuple_slots.get(ov)
-                if _prev_ets is None or _prev_ets == _ets:
-                    gen._elem_tuple_slots[ov] = list(_ets)
-                else:
-                    gen._elem_tuple_slots.pop(ov, None)
+            # `note_elem_tuple_slots`): agree-or-drop across appends.
+            ginf.note_elem_tuple_slots(gen, ov, av)
             # A CALLABLE appended to a list, so a later `lst[0](...)` can
             # dispatch. The list literal records through the same helper (see
             # `_lower_list_literal`), and this is the `append` half: without
@@ -10652,13 +10871,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 _refine_list_elem(gen, ov, actual_elem, recv_global)
                 if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
                     gen._nested_elem_types[ov] = _elem_name(gen._elem_types[av])
-                _ets = gen._tuple_slot_types.get(av)
-                if _ets:
-                    _prev_ets = gen._elem_tuple_slots.get(ov)
-                    if _prev_ets is None or _prev_ets == _ets:
-                        gen._elem_tuple_slots[ov] = list(_ets)
-                    else:
-                        gen._elem_tuple_slots.pop(ov, None)
+                ginf.note_elem_tuple_slots(gen, ov, av)
                 # Propagate to _field_elem_types when ov originated from a
                 # struct field (e.g. self.errors / self.blocks). The
                 # field-access read path in _lower_MemberExpr checks
@@ -13210,17 +13423,22 @@ def _lsmc_dict_spread_pairs(gen, mangled, struct_name, method, node,
         kwslot=_kwslot, kwonly=_kwonly_src, star_slot=-1)
 
 
-def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool, callee_label: str = '') -> tuple | None:
+def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool, callee_label: str = '', _self_in_args: bool = False) -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
     One arm of `_lower_struct_method_call`, which tests the condition and calls this.
 
     `_method_dflt_map` is the callee's recorded defaults keyed by PARAMETER NAME,
     and `_slot_names` the slot-aligned names (`*args` as `'*'`, see
-    `_slot_param_names`). Each omitted slot is resolved by its own name: an
-    offset into the defaults list counted the star slot, which has no default, so
-    every later default shifted by one, and a `*args` method call padded its
-    pack slot with a bare 0 (test_gir_selfhost_worklist_part8_part3.py)."""
+    `_slot_param_names`, which excludes the receiver). Each omitted slot is
+    resolved by its own name: an offset into the defaults list counted the star
+    slot, which has no default, so every later default shifted by one, and a
+    `*args` method call padded its pack slot with a bare 0
+    (test_gir_selfhost_worklist_part8_part3.py).
+
+    `_self_in_args` is the unbound spelling `Class.method(self, ...)`: the
+    written arguments include the receiver in slot 0, so `_slot_names` (which
+    never carries the receiver) is indexed one lower than `_pos`."""
     # Pad missing trailing args with the method's OWN recorded defaults
     # (`def _emit_label(self, label, freq_hint='')` called as
     # `gen._emit_label(label)` must pad with `""`, not `0`), mirroring
@@ -13229,6 +13447,7 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
     # static method reached through an instance, and `arg_pairs` does
     # not — so a padded slot's declared type is read at `_pos + shift`.
     _recv_shift = 0 if (is_class_ref and not _is_cls_receiver) else 1
+    _slot_off = 1 if _self_in_args else 0
     _pos = len(arg_pairs)
     while len(arg_pairs) < expected_non_self:
         # "No value" for a POINTER parameter is a typed NULL, not the
@@ -13250,7 +13469,8 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
         if _as_str(_pct) == '...':
             _pos += 1
             continue
-        _pname = _as_str(_slot_names[_pos]) if 0 <= _pos < len(_slot_names) else None
+        _pname = (_as_str(_slot_names[_pos - _slot_off])
+                  if 0 <= _pos - _slot_off < len(_slot_names) else None)
         # The `*args` slot with no argument is an EMPTY marked pack, never a
         # bare 0: a NULL `MojoList *` reads back as a one-element/garbage pack
         # downstream (`_lower_varargs_pack([])` is the one place that builds
@@ -13290,8 +13510,9 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
             if _pname is not None:
                 _miss_m: list = []
                 for _mi3 in range(_pos, expected_non_self):
-                    if 0 <= _mi3 < len(_slot_names):
-                        _mn3 = _as_str(_slot_names[_mi3])
+                    _si3 = _mi3 - _slot_off
+                    if 0 <= _si3 < len(_slot_names):
+                        _mn3 = _as_str(_slot_names[_si3])
                         if _mn3 != '*' and not _mn3.startswith('**') and _mn3 not in _method_dflt_map:
                             _miss_m.append(_mn3)
                 if _miss_m:
@@ -13930,6 +14151,12 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     _defining_struct = _lmc_defining_struct(gen, struct_name, method)
     if _defining_struct and _defining_struct != _gmm_as_str(struct_name):
         struct_name = _defining_struct
+    # A classmethod called through its class (`Class.cm(x)`) binds `cls` to
+    # the class tag exactly as `cls.cm(x)` does: prepend it, instead of
+    # treating the written arguments as if they included `cls`.
+    if (is_class_ref and not _is_cls_receiver
+            and f"{struct_name}_{gimple_ctypes._safe_name(method)}" in gen._classmethod_names):
+        _is_cls_receiver = True
     # Decorated method: the class attribute is the DECORATOR'S RESULT, not
     # the raw function — `@contextual def inst_def(self)` installs
     # `contextual(inst_def)`, a closure holding the raw function, and the
@@ -14433,7 +14660,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         if _slot_cand is None and _method_candidates is not None and len(_method_candidates) == 1:
             _slot_cand = _method_candidates[0]
         _slot_names = _slot_param_names(_slot_cand) if _slot_cand is not None else []
-        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref, callee_label=f"{struct_name}.{method}")
+        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref, callee_label=f"{struct_name}.{method}", _self_in_args=(is_class_ref and not _is_cls_receiver and not _mb_static))
         if _arm_r is not None:
             return _arm_r
     # Auto-stub if the mangled method name has no known declaration. Check

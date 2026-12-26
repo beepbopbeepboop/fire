@@ -11140,6 +11140,44 @@ def main():
         print(v)
 """, "0.5\n1.5\n2.5\n")
 
+    # ── true division in a yielded expression ────────────────────────────
+    # (CODEGEN_function_value_result_kind_is_guessed)
+    # Python's `/` is TRUE division and the emitter lowers it to a double
+    # division, but the yield-kind lattice did not say so: a lambda's body
+    # kind (`_lambda_ret_kind` -> `_yield_kind`) fell through to 'i', so
+    # `r = h(5)` was an integer slot and both yields truncated -- the compiled
+    # program printed 2 and 3 where CPython prints 2.5 and 3.5. The lattice
+    # now answers 'd' for a `/` over plain-scalar / unknown words, through the
+    # emitter's own gate (`gimple_ctypes._true_div_cotype`).
+    test_generator_stdout("generator_yields_lambda_true_division", """\
+def gen():
+    h = lambda x: x / 2
+    r = h(5)
+    yield r
+    yield r + 1
+
+def main():
+    for v in gen():
+        print(v)
+
+main()
+""", "2.5\n3.5\n")
+
+    # The same rule on the direct spelling (no lambda env hop): the yield
+    # expression itself is the division.
+    test_generator_stdout("generator_yields_true_division", """\
+def halve(n):
+    yield n / 2
+
+def main():
+    for v in halve(5):
+        print(v)
+    for v in halve(7):
+        print(v)
+
+main()
+""", "2.5\n3.5\n")
+
     # ── non-plain assignment targets inside a generator body ──────────
     # (CODEGEN_generator_non_plain_assignment_target_refused)
     # The A3 stack-switch path routes the desugared body through ordinary

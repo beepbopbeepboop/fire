@@ -1,6 +1,6 @@
 """Part 5: an under-supplied specialization is a diagnostic, not a `None`.
 
-Parent: `bugs/x86/GPU_offload_validation_modular.md` (row
+Parent: the deleted modular GPU doc (row
 `compile_offload_unbound_param_error.mojo`, interpreted half). This part's own
 doc was deleted with the fix; it is pinned by this file.
 

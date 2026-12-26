@@ -9727,6 +9727,94 @@ def main():
         print(k)
 """, "override\n1\nx\ny\n")
 
+    # Dict-subclass `del d[k]` -- see
+    # bug:CODEGEN_del_on_dict_subclass_is_noop. The struct type matched none
+    # of `_gen_stmt_DelStmt`'s container arms, so the delete fell to the
+    # unsupported-container fallback and was a SILENT NO-OP (`len` stayed 1),
+    # and `del d["missing"]` raised nothing where CPython raises a catchable
+    # KeyError. The store/read arms already routed to the hidden `_data`
+    # backing store; the delete now mirrors them, with the subclass's own
+    # (or inherited) `__delitem__` winning as protocol dispatch -- CPython's
+    # item deletion never consults `__missing__` (that is the read's
+    # protocol), so a miss is a KeyError, not a `"miss"` answer.
+    test_gimple_stdout("gimple_dict_subclass_del_item", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss"
+
+def main():
+    d = D()
+    d["x"] = 1
+    del d["x"]
+    print(len(d))
+""", "0\n")
+
+    test_gimple_stdout("gimple_dict_subclass_del_missing_raises", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss"
+
+def main():
+    d = D()
+    d["x"] = 1
+    try:
+        del d["missing"]
+    except KeyError:
+        print("keyerror")
+    print(len(d))
+""", "keyerror\n1\n")
+
+    test_gimple_stdout("gimple_dict_subclass_del_item_override", """\
+class D(dict):
+    def __delitem__(self, k):
+        print("custom del", k)
+
+def main():
+    d = D()
+    d["x"] = 1
+    del d["x"]
+""", "custom del x\n")
+
+    # 21e. A dict-subclass instance subscripted behind an opaque (untyped)
+    # parameter word -- CODEGEN_dict_subclass_opaque_word_subscript_crashes.
+    # The receiver is a D struct pointer passed as an int64_t word, so the
+    # read goes through mojo_word_subscript (not the typed static arm).
+    # The runtime must recognize the dict-subclass word and key it by the
+    # word key (int here), not only by a boxed str.
+    test_gimple_stdout("gimple_dict_subclass_opaque_word_subscript", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss"
+
+def f(d, k):
+    return d[k]
+
+def main():
+    d = D()
+    d[7] = "seven"
+    print(f(d, 7))
+""", "seven\n")
+
+    # 21e. A builtin-container subclass inherits the container's repr, not
+    # the generic `<module.Name object at 0x...>` object repr: a
+    # `class D(dict)` / `class X(bytes)` with no __repr__ of its own prints
+    # like the base container (CPython behaviour).
+    # case 21: dict-subclass backing store (CODEGEN_dict_subclass_repr_is_object_repr).
+    test_gimple_stdout("gimple_dict_subclass_repr_uses_container_repr", """\
+class D(dict):
+    pass
+
+class X(bytes):
+    pass
+
+def main():
+    o = 3 > 4
+    d = D()
+    d[o] = "v"
+    print(d)
+    print(X(b"hi"))
+""", "{False: 'v'}\nb'hi'\n")
+
     # 21d. Builtin `bytes` subclassing (`class _Extra(bytes)`, zipfile) --
     # see COMPILE_FAIL_zipfile___init__. `super().__new__(cls, v)`
     # populates the synthesized `_data: MojoBytes *` payload; inherited
@@ -20509,6 +20597,216 @@ main()
 """)
 
 
+def test_dict_subclass_bool_key_iteration_preserves_boolness():
+    """A dict subclass key iteration must keep a bool key's boolness (a plain
+    dict does). The store records the key domain under the instance name and the
+    for-loop consults it, like the plain-dict branch."""
+    test_gimple_matches_cpython("gimple_dict_subclass_bool_key_iter", """\
+class D(dict):
+    pass
+
+def main():
+    o = 3 > 4
+    d = D()
+    d[o] = "v"
+    for k in d:
+        print(k)
+    print(list(d.keys()))
+
+main()
+""")
+
+
+def test_dict_subclass_missing_receives_bool_key_as_text():
+    """__missing__ receives the key's display spelling, not the dict-lookup
+    canonical (a bool key is "0"/"1" for lookup but str(False) is "False")."""
+    test_gimple_matches_cpython("gimple_dict_subclass_missing_bool_key_text", """\
+class D(dict):
+    def __missing__(self, k):
+        return "miss:" + str(k)
+
+def main():
+    o = 3 > 4
+    d = D()
+    d["x"] = "v"
+    print(d[o])
+main()
+""")
+
+
+def test_standalone_tests_are_invoked_by_the_driver():
+    """Every zero-argument top-level `test_*` function is a standalone
+    regression pin, not a `run_tests()` case: the only thing that executes it
+    is the driver (`main()`'s late list, the `if __name__ == '__main__':`
+    block, or a function reachable from them). A `def` that nothing reachable
+    from the driver calls is dead coverage, so pin the wiring itself with an
+    AST reachability check rather than trusting a grep. Parameterized helpers
+    (e.g. `test_gimple_diagnostic(name, ...)`) are not standalone tests and are
+    excluded by the zero-argument filter."""
+    import ast
+    with open(os.path.abspath(__file__), encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=__file__)
+    funcs = {n.name: n for n in tree.body
+             if isinstance(n, ast.FunctionDef)}
+    standalone = sorted(
+        name for name, fn in funcs.items()
+        if name.startswith('test_')
+        and not (fn.args.posonlyargs or fn.args.args or fn.args.vararg
+                 or fn.args.kwonlyargs or fn.args.kwarg))
+
+    def loaded_names(node):
+        return {n.id for n in ast.walk(node)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+
+    reachable = set()
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.If)
+                and isinstance(stmt.test, ast.Compare)
+                and any(isinstance(c, ast.Constant)
+                        and c.value == '__main__' for c in stmt.test.comparators)):
+            reachable |= loaded_names(stmt)
+        elif isinstance(stmt, ast.FunctionDef) and stmt.name == 'main':
+            reachable |= loaded_names(stmt)
+
+    visited = set()
+    changed = True
+    while changed:
+        changed = False
+        for name in list(reachable):
+            fn = funcs.get(name)
+            if fn is not None and name not in visited:
+                visited.add(name)
+                before = len(reachable)
+                reachable |= loaded_names(fn)
+                changed = changed or len(reachable) != before
+
+    unwired = sorted(set(standalone) - reachable)
+    assert not unwired, (
+        f"standalone zero-argument tests are defined but never invoked "
+        f"reachably from the driver: {unwired}")
+
+
+def test_list_subclass_container_backing_store():
+    """A builtin-`list` subclass gets the same hidden `_data: MojoList *`
+    backing store a `dict`/`bytes` subclass gets: `append`/`len`/repr operate
+    on list storage instead of falling to the dynamic-dispatch stub (a silent
+    no-op), the zero answer, and the generic `<module.B object at 0x...>`
+    object repr. The doc's quick test (CODEGEN_list_subclass_has_no_container_
+    backing_store): CPython prints `2` then `[1, 2]`."""
+    test_gimple_matches_cpython("gimple_list_subclass_container_backing_store", """\
+class B(list):
+    pass
+
+def main():
+    b = B()
+    b.append(1)
+    b.append(2)
+    print(len(b))
+    print(b)
+
+main()
+""")
+
+
+def test_list_subclass_inherited_ops_route_to_backing_store():
+    """The rest of the list-subclass wiring: extend/insert/index reads/
+    subscript store/iteration/`in`/index()/count() all route through the
+    hidden `_data` backing store, and a subclass's own method override still
+    beats the delegation. Compared against CPython on the same source, so
+    the expected values cannot rot."""
+    test_gimple_matches_cpython("gimple_list_subclass_inherited_ops", """\
+class B(list):
+    pass
+
+class O(list):
+    def append(self, x):
+        return "OVR"
+
+def main():
+    b = B()
+    b.append(1)
+    b.extend([2, 3])
+    b.insert(0, 0)
+    print(len(b))
+    print(b)
+    print(b[1])
+    print(b[-1])
+    b[1] = 100
+    print(b[1])
+    total = 0
+    for x in b:
+        total += x
+    print(total)
+    if 100 in b:
+        print("has 100")
+    if 7 not in b:
+        print("no 7")
+    print(b.index(3))
+    print(b.count(2))
+    o = O()
+    o.append(5)
+    print(o)
+
+main()
+""")
+
+
+def test_list_subclass_opaque_word_ops():
+    """A builtin-`list` subclass instance passed through an untyped (opaque
+    word) parameter: len/subscript/iteration/membership must unwrap the hidden
+    `_data` backing list through the runtime registry instead of raising
+    "object of type 'B' has no len()" (CODEGEN_list_subclass_opaque_word_ops_
+    raise). The doc's quick test prints `2`; the variant pins the rest against
+    CPython."""
+    test_gimple_stdout("gimple_list_subclass_opaque_word_len", """\
+class B(list):
+    pass
+
+def f(x):
+    return len(x)
+
+def main():
+    b = B()
+    b.append(1)
+    b.append(2)
+    print(f(b))
+
+main()
+""", "2\n")
+    test_gimple_matches_cpython("gimple_list_subclass_opaque_word_ops", """\
+class B(list):
+    pass
+
+def f_len(x):
+    return len(x)
+
+def f_get(x, i):
+    return x[i]
+
+def f_iter(x):
+    total = 0
+    for v in x:
+        total += v
+    return total
+
+def f_in(x, v):
+    return v in x
+
+def main():
+    b = B()
+    b.append(1)
+    b.append(2)
+    print(f_len(b))
+    print(f_get(b, 0))
+    print(f_get(b, 1))
+    print(f_iter(b))
+    print(f_in(b, 2))
+    print(f_in(b, 9))
+
+main()
+""")
+
+
 def test_star_unpack_of_generator_expression_in_call():
     """Star-unpacking a generator expression in a call argument is an ITERABLE
     spread, not a C pointer dereference: `f(*(... for ...))` used to lower the
@@ -22570,6 +22868,78 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_genexp_over_range_next_shapes_match_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_container_backing_store()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_inherited_ops_route_to_backing_store()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_opaque_word_ops()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_missing_value_not_reread_as_zero()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_bool_key_iteration_preserves_boolness()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_missing_receives_bool_key_as_text()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_module_class_attr_call_value_regression()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_none_held_beside_an_unproven_binding_is_a_needle_by_value()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_init_zeroes_storage_before_setting_type_id()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_equality_by_value_for_integer_keys()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_for_loop_is_lazy()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_fresh_string_is_not_leaked_per_element()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_fresh_single_value_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_field_dump_fresh_repr_field_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_str_and_repr_of_fresh_repr_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_mixed_return_shapes_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_bytes_set_element_repr_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_standalone_tests_are_invoked_by_the_driver()
     except Exception as e:
         print(f"ERR: {e}")
     main()

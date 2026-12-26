@@ -2,10 +2,11 @@
 
 Each name, result, parameter, field and container element has one kind of word:
 
-  * RAW: this path's own word, for one that is never a float;
-  * DOUBLE: for one that always is;
+  * RAW: this path's own word, for one that is never a float or an `int |
+    None`;
+  * DOUBLE: for one that always is a float;
   * TAGGED: `formal/number_words.py`'s word, for one that is a float and
-    something else, depending on the path or the call.
+    something else, or an `int` and `None`, depending on the path or the call.
 
 A value is converted where it enters one of another kind, and every use of a
 TAGGED word is a helper call. An expression that has no lowering, or that CPython
@@ -1428,16 +1429,24 @@ class Rewrite:
                         f"of floats, which this path compares as words: 2 and "
                         f"2.0 are equal and theirs differ")
         node.left, node.right = left, right
+        if op.startswith("is") and (_N == l_types or _N == r_types):
+            other_types = r_types if l_types == _N else l_types
+            ask = op == "is"
+            if NONE not in other_types:
+                # One side is the literal `None` and the other can never be
+                # it: `x is None` is False for every value of an `int` dtype.
+                return _at(node, F.BoolLiteral, value=not ask)
+            if kinds == (RAW, RAW):
+                return node
+            other = left if r_types == _N else right
+            found = self.num("is_none", node, other)
+            return found if ask else _at(node, F.UnaryOp, op="not",
+                                         operand=found)
         if kinds == (RAW, RAW):
             return node
         if op.startswith("is"):
-            if _N not in (l_types, r_types):
-                _refuse(f"`{_spell(node)}` asks which object a number is; "
-                        f"compare it with `==`")
-            other = left if r_types == _N else right
-            found = self.num("is_none", node, other)
-            return found if op == "is" else _at(node, F.UnaryOp, op="not",
-                                                operand=found)
+            _refuse(f"`{_spell(node)}` asks which object a number is; "
+                    f"compare it with `==`")
         plain = [t if rep(t) == TAGGED else t - _N
                  for t in (l_types, r_types)]
         if TAGGED not in kinds and plain[0] == l_types and plain[1] == r_types \

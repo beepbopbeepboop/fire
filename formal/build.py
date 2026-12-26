@@ -2517,6 +2517,12 @@ def _build_imports(source_path: str, stmts: list, arch: str) -> list:
                 [path for _mod, path in resolved], closure=closure,
                 project_root=source_path,
                 clones=(_clones[0], _clones[1][0], _clones[2][0]))
+        # Fold GPU-target-only comptime branches before the exempt-edge
+        # check reads the bodies: a CPU image never compiles them, so a call
+        # inside one (e.g. is_amd_gpu() guarded) must not trigger a
+        # library-free refusal. (build.drop_gpu_target_branches is also applied
+        # later to the emitted image; folding here is idempotent.)
+        drop_gpu_target_branches([stmts])
         # The same PER-EDGE rule the recursion applies to its own imports
         # (`formal/imports.py::library_free_edges`), asked here for the program's
         # OWN imports rather than left to the first level of the closure below.
@@ -2686,6 +2692,10 @@ def compile_formal(source_path: str, output: str = None,
     except SyntaxError as e:
         raise FormalBuildError(f"parse error: {e}")
     drop_gpu_target_branches([stmts])
+    if str(source_path or "").endswith(".py"):
+        # Lower starred assignment targets before any pass reads the target's
+        # bound names; see `_lower_starred_unpack_targets`.
+        _lower_starred_unpack_targets(stmts)
 
     # The target this image is FOR, published BEFORE anything that can build a
     # module — `_imported_structs` below compiles each imported module into a
@@ -3687,6 +3697,10 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
             stmts = parse_module(source, filename=source_path)
         except SyntaxError as e:
             raise FormalBuildError(f"{source_path}: parse error: {e}")
+    if str(source_path or "").endswith(".py") and stmts:
+        # The same lowering the executable front end applies, before the
+        # template filter or any binding-reading pass sees the target.
+        _lower_starred_unpack_targets(stmts)
     # The module's own GENERIC TEMPLATE bodies leave here, and this is the
     # module path's half of the same rule `compile_formal` applies to an
     # executable: a template's own body is in no image, its instantiated bodies
@@ -3728,12 +3742,35 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     # the body is lowered here like any other function and the library carries a
     # `__init_offsets` section (Mach-O) or `.init_array` (ELF) entry pointing at
     # it.
+    # The functions this library imports, read the same way `compile_formal`
+    # reads them: `PATHS.settle` makes a copy of an imported function for a
+    # struct this file OWNS — it has to see the declaration to copy it, exactly
+    # as it does for a same-image function, or a call giving the struct to an
+    # imported callee is treated as a word parameter and `if x:` inside the
+    # library answers the word's truth instead of asking `T.__bool__`.
+    # `_prepare_functions` gets the same tables so the imported callee's own
+    # declaration is visible to the rest of the analysis, again as on the
+    # executable path (`extra_functions` / `extra_module_functions`).
+    def imported_definitions():
+        if not fmt_wants_macho(arch):
+            return {}, {}
+        from formal.imports import (imported_function_defs,
+                                    imported_module_function_defs)
+        return (imported_function_defs(source_path, stmts,
+                                       project_root=source_path),
+                imported_module_function_defs(source_path, stmts,
+                                              project_root=source_path))
+
+    imported_functions, imported_module_functions = imported_definitions()
     PATHS.settle(stmts, _unit_structs(stmts, extra_structs), source_path,
-                 skip_compare=_compared_by_field(stmts, extra_structs),
-                 library=True)
+                 imported_functions, imported_module_functions,
+                 _compared_by_field(stmts, extra_structs),
+                 library=True, reload=imported_definitions)
     functions, structs, symbols, slots = _prepare_functions(
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
         source_path=source_path,
+        extra_functions=imported_functions,
+        extra_module_functions=imported_module_functions,
         link=(link_manifests or [],
               _linked_import_aliases(stmts, source_path, link_manifests)),
         left_out=left_out)
@@ -16126,9 +16163,15 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
         if not isinstance(body, list):
             continue
         count = [0]
-        _rewrite_dialect_in(
-            body, lambda node: _scalar_cast_replacement(node, fn, fields),
-            count)
+        def _replace(node):
+            r = _size_of_simd_dtype_replacement(node, fn)
+            if r is not None:
+                return r
+            r = _scalar_cast_replacement(node, fn, fields)
+            if r is not None:
+                return r
+            return _type_of_ctor_replacement(node, fn, fields)
+        _rewrite_dialect_in(body, _replace, count)
         done += count[0]
     return done
 
@@ -16220,15 +16263,100 @@ def _scalar_cast_replacement(node, fn, fields: dict):
         args=[node.func.obj.obj], kwargs=[], line=node.line, col=node.col)
 
 
+def _type_of_ctor_replacement(node, fn, fields: dict):
+    """Rewrite `type_of(v)(x)` to `Ctor(x)` when v's scalar type is known."""
+    if not isinstance(node, F.CallExpr) or len(node.args) != 1 or node.kwargs:
+        return None
+    f = node.func
+    if not (isinstance(f, F.CallExpr) and isinstance(f.func, F.IdentExpr)
+            and f.func.name == "type_of" and len(f.args) == 1 and not f.kwargs):
+        return None
+    ctor = _scalar_type_of(fn, f.args[0], fields)
+    if not isinstance(ctor, str):
+        return None
+    return F.CallExpr(
+        func=F.IdentExpr(name=ctor, line=node.line, col=node.col),
+        args=[node.args[0]], kwargs=[], line=node.line, col=node.col)
+
+
+_DTYPE_SIZES = {
+    "bool": 1, "int8": 1, "uint8": 1, "int16": 2, "uint16": 2,
+    "int32": 4, "uint32": 4, "float32": 4, "int64": 8, "uint64": 8,
+    "float64": 8, "int": 8, "uint": 8, "float16": 2, "bfloat16": 2,
+}
+
+
+def _size_of_simd_dtype_replacement(node, fn):
+    """Fold `size_of[value.dtype]()` when value is a bound SIMD name."""
+    if not isinstance(node, F.CallExpr) or node.args or node.kwargs:
+        return None
+    f = node.func
+    if not isinstance(f, F.SubscriptExpr):
+        return None
+    if not (isinstance(f.obj, F.IdentExpr) and f.obj.name == "size_of"):
+        return None
+    idx = f.index
+    if not (isinstance(idx, F.MemberExpr) and idx.member == "dtype"
+            and isinstance(idx.obj, F.IdentExpr)):
+        return None
+    info = M.simd_bound_info(fn, idx.obj)
+    if info is None:
+        return None
+    size = _DTYPE_SIZES.get(info[0].lower())
+    if size is None:
+        return None
+    return F.IntLiteral(value=size, line=node.line, col=node.col)
+
+
 def _scalar_annotation(ann) -> str | None:
     """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
     base = M.annotation_base_name(ann)
-    if base == "Scalar":
+    if base in ("Scalar", "SIMD"):
         args = M._split_type_args(ann)
         name = args[0].strip().removeprefix("DType").lstrip(".") \
-            if len(args) == 1 else ""
-        return _CAST_CONSTRUCTORS.get(name)
+            if args else ""
+        return _CAST_CONSTRUCTORS.get(name.lower()) if name else None
     return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
+
+
+def _simd_annotation(ann) -> tuple[str, str] | None:
+    """(dtype_name, length) for a bound `SIMD[...]` annotation, else None."""
+    if not isinstance(ann, str):
+        return None
+    if M.annotation_base_name(ann) != "SIMD":
+        return None
+    args = M._split_type_args(ann)
+    if len(args) < 2:
+        return None
+    dtype = args[0].strip().removeprefix("DType").lstrip(".")
+    length = args[1].strip()
+    if not dtype or not length or length in ("_", "..."):
+        return None
+    return (dtype, length)
+
+
+def _simd_binding_annotation(fn, name: str, seen=()) -> str | None:
+    """SIMD annotation for `name` when it is bound from `x.to_bits()`/identity.
+
+    Handles the fnv1a pattern: `bits = value.to_bits()` where `value` is a
+    bound SIMD. `to_bits()` on an integer vector is the identity (same bits),
+    so the result carries the same SIMD type.
+    """
+    if name in seen:
+        return None
+    values = _only_plain_bindings(fn, name)
+    anns = set()
+    for v in values or ():
+        if not isinstance(v, F.CallExpr) or v.kwargs or len(v.args) != 0:
+            continue
+        if not isinstance(v.func, F.MemberExpr) or v.func.member != "to_bits":
+            continue
+        recv = v.func.obj
+        if isinstance(recv, F.IdentExpr):
+            ann = _declared_annotations(fn).get(recv.name)
+            if _simd_annotation(ann):
+                anns.add(ann)
+    return anns.pop() if len(anns) == 1 else None
 
 
 def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
@@ -16255,8 +16383,21 @@ def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
                 or isinstance(e.index, (F.SliceExpr, F.TupleExpr)):
             return None
         ann = _declared_annotations(fn).get(e.obj.name)
-        if not isinstance(ann, str) \
-                or M.annotation_base_name(ann) not in _SCALAR_SEQUENCES:
+        if not isinstance(ann, str):
+            # bits = value.to_bits() where value: SIMD[D, n] — the to_bits()
+            # of an integer SIMD is the identity (same bits), so bits[i] has
+            # the same element scalar type as value.
+            ann = _simd_binding_annotation(fn, e.obj.name, seen)
+            if not isinstance(ann, str):
+                return None
+        base = M.annotation_base_name(ann)
+        if base == 'SIMD':
+            args = M._split_type_args(ann)
+            if args:
+                name = args[0].strip().removeprefix('DType').lstrip('.')
+                return _CAST_CONSTRUCTORS.get(name.lower())
+            return None
+        if base not in _SCALAR_SEQUENCES:
             return None
         args = M._split_type_args(ann)
         return _scalar_annotation(args[0]) if args else None
@@ -16267,7 +16408,14 @@ def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
                 fn, e.func.obj.obj, fields, seen) else None
         if isinstance(e.func, F.IdentExpr) and len(e.args) == 1 \
                 and not e.kwargs:
+            if e.func.name == "type_of":
+                return _scalar_type_of(fn, e.args[0], fields, seen)
             return _SCALAR_ANNOTATIONS.get(e.func.name)
+        # type_of(v)(expr) — construct scalar of same type as v.
+        if isinstance(e.func, F.CallExpr) and isinstance(e.func.func, F.IdentExpr) \
+                and e.func.func.name == "type_of" and len(e.func.args) == 1 \
+                and len(e.args) == 1 and not e.kwargs:
+            return _scalar_type_of(fn, e.func.args[0], fields, seen)
         return None
     if isinstance(e, F.UnaryOp) and e.op in ("-", "+", "~"):
         return _scalar_type_of(fn, e.operand, fields, seen)
@@ -20517,6 +20665,14 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # backend's `compile()` because that is handed the prepared FUNCTION list
     # and never sees the module statements, and here rather than at either
     # front end because this is the one pipeline both of them go through.
+    # A starred assignment target in Python is lowered to the ordinary
+    # subscript/slice assignments the value model and both backends already
+    # know, before any pass reads a binding target: `x, *rest = many()` must
+    # bind `rest` to the tail list, not leave a star a name walk cannot place
+    # (`'rest' has no home`).  Idempotent, so the front ends' earlier call and
+    # this fallback for a direct `_prepare_functions` caller cannot disagree.
+    if str(source_path or "").endswith(".py"):
+        _lower_starred_unpack_targets(stmts)
     M.refuse_module_level_mlir_templates(stmts)
     # An f-string/t-string LITERAL, asked HERE for the same reason and in the
     # same place as the line above: the parser keeps an interpolated literal's
@@ -21262,8 +21418,13 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # see as one. A `.py` source is not handled (CPython's rule differs).
             # Refused candidates are left as they were, by design: refusing them
             # here would refuse programs that build today (see `formal/destructors.py`).
-            DS.insert_destructor_calls(fn.body, _destructible,
-                                       enabled=not _is_python_source)
+            # A `.py` source follows CPython's rule (a local lives until its
+            # frame ends), so its destructors are placed at frame end by a
+            # separate pass; a `.mojo` source uses Mojo's ASAP rule.
+            if _is_python_source:
+                DS.insert_destructor_calls_python(fn.body, _destructible)
+            else:
+                DS.insert_destructor_calls(fn.body, _destructible, enabled=True)
             # A `with` is CPython's context-manager PROTOCOL, and this path used to
             # lower its first line and drop the two calls that ARE it — the emitters
             # said so in their own docstrings, which is how `with
@@ -22733,6 +22894,213 @@ def _rewrite_stmt_lists(stmts: list, visit) -> list:
         pieces = visit(stmt)
         out.extend(pieces if isinstance(pieces, list) else [pieces])
     return out
+
+
+def _starred_target(target) -> bool:
+    """Whether an assignment target contains a `*name` starred element."""
+    if isinstance(target, F.UnaryOp) and target.op == "*":
+        return True
+    if isinstance(target, (F.TupleExpr, F.ListExpr)):
+        return any(_starred_target(el) for el in target.elements)
+    return False
+
+
+def _all_spelled_names(tree) -> set:
+    """Every identifier-like string in `tree`, for a collision-free temp.
+
+    Over-collecting is harmless and exactly the safe direction: a name this
+    misses could be shadowed by a generated temporary, while a name it
+    includes only costs one more number in the fresh-name search."""
+    out = set()
+
+    def walk(node):
+        if isinstance(node, str):
+            text = node.strip()
+            if text.startswith("*"):
+                text = text[1:].strip()
+            if text.isidentifier():
+                out.add(text)
+            return
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(key)
+                walk(value)
+            return
+        if hasattr(node, "__dataclass_fields__"):
+            for field in M._node_subtree_fields(node):
+                walk(getattr(node, field, None))
+
+    walk(tree)
+    return out
+
+
+def _lower_starred_unpack_targets(stmts: list) -> None:
+    """Lower Python `x, *rest = value` into subscripts and slices, in place.
+
+    The typed path's register allocator and name check read targets as plain
+    names through `bound_names_in_order` / `for_target_names`, and neither
+    knows a `UnaryOp('*', …)` assignment target: the starred name got no home
+    and the build refused `'rest' has no home`. Both backends' tuple-assignment
+    paths also had no starred-target arm. The value language already has
+    everything a starred unpack means: one field by subscript, and the tail as
+    a slice (a fresh list blob). Lowering here, once, before any pass reads a
+    binding, gives both architectures the same semantics without a second
+    implementation in either emitter.
+
+    The RHS is evaluated once into a fresh local. A tuple target without a
+    top-level star (only a nested group contains one) is first unpacked with
+    an ordinary all-name tuple target, so the existing exact-arity check still
+    fires before its children are lowered. A starred element at the top level
+    takes the slice `tmp[star_i : len(tmp) - n_after]` and fixed elements after
+    it read from the end with `tmp[len(tmp) - k]`.
+    """
+    if not stmts:
+        return
+    # Only Python sources reach this pass, and a tree with no starred target is
+    # left byte-identical and costs one walk.
+    has_star = any(
+        (isinstance(node, F.AssignStmt) and _starred_target(node.target))
+        or (isinstance(node, F.MultiAssignStmt)
+            and any(_starred_target(t) for t in (node.targets or [])))
+        for node in M.iter_nodes(stmts))
+    if not has_star:
+        return
+    used = _all_spelled_names(stmts)
+    counter = [0]
+
+    def fresh() -> str:
+        while True:
+            counter[0] += 1
+            name = f"_unpack_star{counter[0]}"
+            if name not in used:
+                used.add(name)
+                return name
+
+    def ident(name, line, col):
+        return F.IdentExpr(name=name, line=line, col=col)
+
+    def subscript(obj, index, line, col):
+        return F.SubscriptExpr(obj=obj, index=index, line=line, col=col)
+
+    def length_of(obj, line, col):
+        return F.CallExpr(func=ident("len", line, col), args=[obj],
+                          kwargs=[], line=line, col=col)
+
+    def lower(target, value, line, col, out):
+        if not _starred_target(target):
+            out.append(F.AssignStmt(target=target, value=value,
+                                    line=line, col=col))
+            return
+        if not isinstance(target, (F.TupleExpr, F.ListExpr)):
+            raise CodegenError(
+                "a starred assignment target must be a tuple or list of "
+                f"targets (got {type(target).__name__})")
+        elements = list(target.elements)
+        stars = [i for i, el in enumerate(elements)
+                 if isinstance(el, F.UnaryOp) and el.op == "*"]
+        if len(stars) > 1:
+            raise CodegenError(
+                "a starred assignment target may contain only one `*name`")
+        if not stars:
+            # A nested group holds the star. When the value is a display of
+            # the same arity, take its elements directly — no container value
+            # this heterogeneous tuple has to be classified as a whole for the
+            # nested group's own value to stay a container.
+            if isinstance(value, (F.TupleExpr, F.ListExpr)) \
+                    and len(value.elements) == len(elements):
+                for elem, sub in zip(elements, value.elements):
+                    if _starred_target(elem):
+                        lower(elem, sub, line, col, out)
+                    else:
+                        out.append(F.AssignStmt(target=elem, value=sub,
+                                                line=line, col=col))
+                return
+            tmp_name = fresh()
+            tmp = ident(tmp_name, line, col)
+            out.append(F.AssignStmt(target=tmp, value=value,
+                                    line=line, col=col))
+            # Select each outer element by position (the same subscript path a
+            # top-level star uses) and lower the groups that contain a star.
+            for i, elem in enumerate(elements):
+                picked = subscript(
+                    tmp, F.IntLiteral(value=i, line=line, col=col),
+                    line, col)
+                if _starred_target(elem):
+                    lower(elem, picked, line, col, out)
+                else:
+                    out.append(F.AssignStmt(target=elem, value=picked,
+                                            line=line, col=col))
+            return
+        tmp_name = fresh()
+        tmp = ident(tmp_name, line, col)
+        out.append(F.AssignStmt(target=tmp, value=value, line=line, col=col))
+        star_i = stars[0]
+        n_after = len(elements) - star_i - 1
+        for i, elem in enumerate(elements):
+            if i == star_i:
+                inner = elem.operand if isinstance(elem, F.UnaryOp) else elem
+                stop = None if n_after == 0 else F.BinaryOp(
+                    op="-", left=length_of(tmp, line, col),
+                    right=F.IntLiteral(value=n_after, line=line, col=col),
+                    line=line, col=col)
+                start = None if star_i == 0 else F.IntLiteral(
+                    value=star_i, line=line, col=col)
+                rest = F.SliceExpr(obj=tmp, start=start, stop=stop,
+                                   step=None, line=line, col=col)
+                if _starred_target(inner):
+                    lower(inner, rest, line, col, out)
+                else:
+                    out.append(F.AssignStmt(target=inner, value=rest,
+                                            line=line, col=col))
+                continue
+            if i < star_i:
+                idx = F.IntLiteral(value=i, line=line, col=col)
+            else:
+                idx = F.BinaryOp(
+                    op="-", left=length_of(tmp, line, col),
+                    right=F.IntLiteral(value=len(elements) - i,
+                                       line=line, col=col),
+                    line=line, col=col)
+            picked = subscript(tmp, idx, line, col)
+            if _starred_target(elem):
+                lower(elem, picked, line, col, out)
+            else:
+                out.append(F.AssignStmt(target=elem, value=picked,
+                                        line=line, col=col))
+
+    def visit(stmt):
+        line = getattr(stmt, "line", 0)
+        col = getattr(stmt, "col", 0)
+        if isinstance(stmt, F.AssignStmt) and _starred_target(stmt.target):
+            out = []
+            lower(stmt.target, stmt.value, line, col, out)
+            return out
+        if isinstance(stmt, F.MultiAssignStmt) and any(
+                _starred_target(t) for t in (stmt.targets or [])):
+            tmp_name = fresh()
+            tmp = ident(tmp_name, line, col)
+            out = [F.AssignStmt(target=tmp, value=stmt.value,
+                                line=line, col=col)]
+            for target in (stmt.targets or []):
+                if _starred_target(target):
+                    lower(target, ident(tmp_name, line, col),
+                          line, col, out)
+                else:
+                    out.append(F.AssignStmt(
+                        target=target, value=ident(tmp_name, line, col),
+                        line=line, col=col))
+            return out
+        return stmt
+
+    functions = [node for node in M.iter_nodes(stmts)
+                 if isinstance(node, F.FunctionDef)]
+    stmts[:] = _rewrite_stmt_lists(stmts, visit)
+    for fn in functions:
+        fn.body = _rewrite_stmt_lists(fn.body, visit)
 
 
 def _fn_spelled_names(fn) -> set:
@@ -24268,7 +24636,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1271 entry points, 630 of them word-shaped,
+    §3.1 for the word-shaped surface (1279 entry points, 637 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

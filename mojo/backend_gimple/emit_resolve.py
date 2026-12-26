@@ -610,7 +610,8 @@ def _register_closure_struct_inits(gen, stmts: list) -> None:
                     for _i, (_pn, _pt) in enumerate(m.params):
                         if _i == 0 and _pn == 'self':
                             continue
-                        _ctypes.append(gen._param_ctype(_pn, _pt, m))
+                        _ctypes.append(gen._param_ctype(_pn, _pt, m,
+                                                        self_struct=s.name))
                     gen.func_param_types[_mangled] = _ctypes
 
 
@@ -1180,6 +1181,8 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # consults it to decide whether a packaged importer may search
                 # its own directory (it may not — see the rule there).
                 temp_gen._entry_dir = getattr(gen, '_entry_dir', '')
+                temp_gen._entry_filename = getattr(gen, '_entry_filename', '')
+                temp_gen._entry_module_name = getattr(gen, '_entry_module_name', '')
                 # Record which FILE this module's statements really came
                 # from, on the SHARED gen (and hand the same dict to the
                 # temp_gen), so an ancestor that later re-emits one of
@@ -1364,6 +1367,12 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._c_helpers_needed = gen._c_helpers_needed
                 temp_gen._emitted_c_helpers = gen._emitted_c_helpers
                 temp_gen._module_stmts = gen._module_stmts  # share: track all transitive stmts
+                if getattr(gen, '_class_attr_rebinds', None) is None:
+                    gen._class_attr_rebinds = {}
+                if getattr(gen, '_class_attr_rebinds_scanned_ids', None) is None:
+                    gen._class_attr_rebinds_scanned_ids = set()
+                temp_gen._class_attr_rebinds = gen._class_attr_rebinds
+                temp_gen._class_attr_rebinds_scanned_ids = gen._class_attr_rebinds_scanned_ids
                 temp_gen._all_transitive_stmts_ordered = gen._all_transitive_stmts_ordered
                 temp_gen._all_transitive_stmts_ids = gen._all_transitive_stmts_ids
                 # share: Phase 2 per-statement field-access-scan caches
@@ -3275,13 +3284,27 @@ def _widen_operand(gen, want: str, v: str) -> str:
     return v
 
 
+def _literal_as(ctype: str, text: str) -> str:
+    """`text`, with the suffix of a 64-bit constant if it is a bare integer
+    literal, for a comparison with a variable of `ctype`: a literal without one
+    is an `int`, and GIMPLE wants the two sides to have one type."""
+    if not text.lstrip('-').isdigit():
+        return text
+    if ctype == 'int64_t':
+        return text + 'LL'
+    if ctype == 'uint64_t':
+        return text + 'ULL'
+    return text
+
+
 def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
     """The two operand spellings of `a op b`, converted as GIMPLE requires.
 
     Arithmetic: both operands must have the result's type, so a narrower or
     differently-classed variable is widened to `ctype`.  Comparison: the two
     operands must have each other's type, so the narrower is widened to the
-    wider (and an integer to a `double`); `ctype` (`_Bool`) is not consulted.
+    wider (and an integer to a `double`), and a bare literal gets the suffix of
+    a 64-bit variable's type (`_literal_as`); `ctype` (`_Bool`) is not consulted.
 
     Returned as a list rather than joined text so the builder can make the
     operation a statement shape; `_binop_text` is the joined form for the
@@ -3299,6 +3322,10 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
                 a = gen._cast(bts, a)
             elif _side == 2:
                 b = gen._cast(ats, b)
+        elif at is not None:
+            b = _literal_as(_as_str(at), b)
+        elif bt is not None:
+            a = _literal_as(_as_str(bt), a)
     elif ctype != '':
         a = _widen_operand(gen, ctype, a)
         b = _widen_operand(gen, ctype, b)
@@ -4092,10 +4119,47 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         # change, recorded rather than smuggled in here.
         _rsn = rat[:-2].strip() if gimple_ctypes.TypeLattice.ends_in_star(rat) else ''
         if _rsn:
+            # Writable fallback FIRST: a struct with write_to/write_repr_to
+            # but no __repr__ renders through a memory-backed writer word.
+            _wto = gen._struct_method_csym(_rsn, 'write_to', '')
+            _wrepr = gen._struct_method_csym(_rsn, 'write_repr_to', '')
+            _wmethod = ''
+            _fpt = getattr(gen, 'func_param_types', {}) or {}
+            _frt = getattr(gen, 'func_return_types', {}) or {}
+            if (_wrepr in _frt
+                    and len(_fpt.get(_wrepr, [])) == 2):
+                _wmethod = _wrepr
+            elif _wto in _frt:
+                _wmethod = _wto
+            if _wmethod:
+                _vp = gen._cast('void *', rav_local)
+                _fp = f"(void (*)(void *, int64_t)){_wmethod}"
+                return gen._call_expr('char *', 'mojo_repr_from_method',
+                                      [('void (*)(void *, int64_t)', _fp),
+                                       ('void *', _vp)])
             _rcall = ginf.struct_repr_owned_call(gen, _rsn, rat, rav_local,
                                                  ('__repr__',))
             if _rcall is not None:
                 return _rcall
+        # __repr__ can still render itself through a memory-backed writer
+        # word (mojo_repr_from_method). Prefer write_repr_to when its
+        # recorded arity is the (self, writer) shape.
+        _wto = gen._struct_method_csym(_rsn, 'write_to', '')
+        _wrepr = gen._struct_method_csym(_rsn, 'write_repr_to', '')
+        _wmethod = ''
+        _fpt = getattr(gen, 'func_param_types', {}) or {}
+        _frt = getattr(gen, 'func_return_types', {}) or {}
+        if (_wrepr in _frt
+                and len(_fpt.get(_wrepr, [])) == 2):
+            _wmethod = _wrepr
+        elif _wto in _frt:
+            _wmethod = _wto
+        if _wmethod:
+            _vp = gen._cast('void *', rav_local)
+            _fp = f"(void (*)(void *, int64_t)){_wmethod}"
+            return gen._call_expr('char *', 'mojo_repr_from_method',
+                                  [('void (*)(void *, int64_t)', _fp),
+                                   ('void *', _vp)])
         # Dispatch through the per-struct field-by-field reprs generated
         # in gen_module (see reflect_structs) when the runtime type tag
         # is one this program actually allocates — falls back to the
@@ -5420,10 +5484,10 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
             except Exception:
                 continue
     out: dict = {}
-    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
-        base = _m.group(1)
-        if base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
-            continue
+
+    def _add_base(base: str) -> None:
+        if not base or base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+            return
         src = None
         # The callee module's own file first (a struct declared beside the
         # generic), then its own `from M import Base` hops, then the PRELUDE
@@ -5436,11 +5500,26 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
                 src = _module_declares_generic_struct(gen, _m2, base)
                 if src:
                     break
+        if not src and module_src and gimple_ctypes.source_declares(module_src, ['struct'], base, '['):
+            # decl name could not be resolved, but the callee's own source
+            # file is known (the function is being instantiated from it).
+            src = source
         if not src and base in _PRELUDE_STRUCT_MODULES:
             src = _module_declares_generic_struct(
                 gen, _PRELUDE_STRUCT_MODULES[base], base)
         if src:
             out[base] = src
+
+    # Type-parameterized mentions (`Span[T]`, `Optional[...]`) in the template.
+    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
+        _add_base(_m.group(1))
+    # Bare constructor/struct-name uses in the body (`_SequenceWriter(...)`,
+    # `SomeStruct(...)`) where the generic struct is declared in the same
+    # module as the callee but is not mentioned with brackets in this
+    # template. Only resolves names that are actually generic structs in the
+    # callee's own module/imports, so ordinary type names are ignored.
+    for _m in re.finditer(r'\b([A-Z_]\w*)\s*\(', tmpl):
+        _add_base(_m.group(1))
     return out
 
 
@@ -7240,6 +7319,8 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # print. Same keying as the single-clause tuple branch below.
         if _iv_raw in gen._tuple_slot_types:
             gen._tuple_slot_types[res] = gen._tuple_slot_types[_iv_raw]
+        if _iv_raw in gen._elem_tuple_slots:
+            gen._elem_tuple_slots[res] = gen._elem_tuple_slots[_iv_raw]
         return
 
     if _inner is not None and node.kind == 'set':
@@ -7385,8 +7466,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
                 # `_elem_types[res]` above stays 'MojoList *' (what res
                 # CONTAINS); `_nested_elem_types` says what those hold.
                 gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, res, ev)
         elif (gimple_ctypes.TypeLattice.is_word(et) and ev in gen._elem_types
                 and not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, ev))):
             # A BOXED tuple element: a call annotated `-> tuple[str, str]`
@@ -7400,8 +7480,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # where the reference prints `(int64_t)tokens;`).
             _elem_put(gen, res, 'MojoList *')
             gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, res, ev)
     elif node.kind == 'set':
         # Index the 2-tuple, NOT `et, ev = gen.lower_expr(...)`: the
         # unpack boxes `et` on the self-hosted path, so `et == 'char *'`

@@ -484,6 +484,7 @@ SHOWN_CHARACTER = "character"
 CHARACTER_QUESTIONS = frozenset({"isdigit", "isalpha", "isalnum", "isupper",
                                  "islower", "isspace"})
 SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
+SHOWN_NUMBER_OR_NONE = "number or None"
 
 
 def note_holds(stmt, kind) -> None:
@@ -3608,7 +3609,8 @@ C_DOUBLE_FUNCTIONS = {
     **{name: 1 for name in (
         "sqrt", "cbrt", "exp", "expm1", "log", "log2", "log10", "log1p",
         "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
-        "asinh", "acosh", "atanh", "exp2", "erf", "erfc")},
+        "asinh", "acosh", "atanh", "exp2", "erf", "erfc", "tgamma", "lgamma",
+        "trunc")},
     **{name: 2 for name in (
         "pow", "fmod", "atan2", "copysign", "nextafter", "remainder")},
     "fma": 3}

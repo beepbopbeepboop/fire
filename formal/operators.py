@@ -67,6 +67,39 @@ class Items:
         self.item = item
 
 
+class Tuple:
+    """A tuple display whose elements are `items`, by position.
+
+    What an unpacking reads: `(a, b), c = three()` asks the tuple `three()`
+    answers for the type of each name, the way `a, b = x, y` reads the display
+    beside the target. It is a value of `of` and of `Unit.returned` and nothing
+    else: no operation is spelled on a tuple, so everywhere else it is the None
+    it was before."""
+
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = tuple(items)
+
+
+class Mixed:
+    """A value that is one of `structs` on some paths and a word on others.
+
+    A name bound to a struct in one place and a number in another: `if v:`
+    asks the struct's method on one path and the word's truth on the other,
+    and no compile-time fact says which. `formal/paths.py` keeps a number per
+    binding and an operation calls a function that reads it. Everywhere else
+    a `Mixed` is the None it replaces: no operation is spelled on one.
+
+    `lists` is true when a list or tuple is among the possibilities: its truth
+    is its length, not its word, so the dispatch needs its own branch."""
+
+    __slots__ = ("structs", "lists")
+
+    def __init__(self, structs, lists=False):
+        self.structs, self.lists = tuple(structs), lists
+
+
 def _join(a, b):
     if a is BOTTOM:
         return b
@@ -78,12 +111,34 @@ def _join(a, b):
         other = b if a is NONE else a
         if isinstance(other, Obj):
             return Obj(other.structs, True, other.exact, other.soft)
+        if isinstance(other, Mixed):
+            return other              # None's word is 0, on Mixed's word side
         return NONE if other is NONE else None
     if isinstance(a, Obj) and isinstance(b, Obj):
         return Obj({s.name: s for s in (*a.structs, *b.structs)}.values(),
                    a.none or b.none, a.exact and b.exact, a.soft or b.soft)
+    if isinstance(a, Mixed) or isinstance(b, Mixed) \
+            or isinstance(a, Obj) and b is WORD \
+            or isinstance(b, Obj) and a is WORD \
+            or isinstance(a, (Obj, Mixed)) and isinstance(b, (Items, Tuple)) \
+            or isinstance(b, (Obj, Mixed)) and isinstance(a, (Items, Tuple)) \
+            or isinstance(a, (Items, Tuple)) and b is WORD \
+            or isinstance(b, (Items, Tuple)) and a is WORD:
+        # A struct on one side and a word on the other, or two sides that
+        # each mix the two, or a list/tuple mixed in: an operation has to
+        # choose at run time, which the numbers `formal/paths.py` keeps beside
+        # a name do. A list's truth is its length, not its word, so the list
+        # side is carried and not collapsed into the word.
+        structs = {s.name: s for side in (a, b)
+                   if isinstance(side, (Obj, Mixed)) for s in side.structs}
+        lists = any(isinstance(side, (Items, Tuple)) for side in (a, b)) \
+            or any(isinstance(side, Mixed) and side.lists for side in (a, b))
+        return Mixed(structs.values(), lists=lists) if structs or lists else None
     if isinstance(a, Items) and isinstance(b, Items):
         return Items(_join(a.item, b.item))
+    if isinstance(a, Tuple) and isinstance(b, Tuple):
+        return Tuple([_join(x, y) for x, y in zip(a.items, b.items)]) \
+            if len(a.items) == len(b.items) else None
     return a if a is b else None
 
 
@@ -94,6 +149,10 @@ class Unit:
                  modules=None, skip_compare=(), local=()):
         self.local = frozenset(local)
         self.stored: dict = {}          # name -> [(scope, value put in it)]
+        self.constructions: dict = {}   # struct name -> [(scope, call)]
+        self.field_stores: dict = {}    # field name -> [(scope, assign)]
+        self.unsupported_field_stores: set = set()
+        self._fields_reading: set = set()
         self.structs = structs_by_name
         self.python = python
         self.foreign = foreign or {}
@@ -106,6 +165,7 @@ class Unit:
         self.library = False            # and others may call it
         self._trials: dict = {}
         self.homes = lambda fn: {}      # the functions beside an imported one
+        self.statements_of = lambda fn: None  # and their module's statements
         self._overloads: dict = {}
         self.enter_function = None      # takes one more function of the unit
         self.source = (), None          # its statements, and their file
@@ -166,6 +226,25 @@ class Unit:
             if isinstance(node, F.CallExpr) and isinstance(
                     node.func, F.IdentExpr):
                 self.calls.setdefault(node.func.name, []).append((scope, node))
+                if node.func.name in self.structs \
+                        and not scope.bound_anywhere(node.func.name):
+                    self.constructions.setdefault(
+                        node.func.name, []).append((scope, node))
+            elif isinstance(node, F.AssignStmt):
+                target = node.target
+                if isinstance(target, F.MemberExpr):
+                    self.field_stores.setdefault(
+                        target.member, []).append((scope, node))
+                else:
+                    self.unsupported_field_stores.update(
+                        m.member for m in M.iter_nodes(target)
+                        if isinstance(m, F.MemberExpr))
+            elif isinstance(node, (F.AugAssignStmt, F.MultiAssignStmt)):
+                targets = [node.target] if isinstance(
+                    node, F.AugAssignStmt) else node.targets
+                self.unsupported_field_stores.update(
+                    m.member for t in targets for m in M.iter_nodes(t)
+                    if isinstance(m, F.MemberExpr))
 
     def escapes(self, nodes):
         """A function that is a value somewhere has callers nothing lists."""
@@ -261,8 +340,23 @@ class Unit:
             if isinstance(held, Obj) and held.soft \
                     and self.functions.get(fn.name) is not fn:
                 continue
-            if isinstance(held, Obj) and self.answers(fn, name, held, through):
+            if isinstance(held, Obj) and (
+                    self.answers(fn, name, held, through)
+                    or through and self.asks_truth_through_variable(
+                        fn, name, held)):
                 yield fn, index, name, arg, held
+
+    def asks_truth_through_variable(self, fn, name, held) -> bool:
+        """Whether `fn`'s only use of its undeclared parameter `name` is a
+        module variable every use of asks only for its truth."""
+        if not self.python:
+            return False
+        stmts = self.statements_of(fn)
+        if stmts is None:
+            return False
+        from formal import truth_only as TRUTH            # lazy — cycle
+        return TRUTH.is_all_that_is_asked(fn, name, stmts) and TRUTH.stays(
+            held.structs, self.structs, self.source[0], stmts)
 
     def like_none(self, fn, ann, held):
         """What an imported function is given for a parameter that declares a
@@ -342,6 +436,28 @@ class Scope:
     def own_nodes(self):
         return _own_nodes(self.body)
 
+    def aliases(self, name):
+        """The names in this scope bound to the same value as `name` through
+        direct `other = name` assignments, transitively.
+
+        A list's element kinds are changed through any name that stands for
+        the same list: `xs = [1]; ys = xs; ys.append(R(1))` appends an `R` to
+        `xs` as well as to `ys`, so both names' types have to see the store.
+        """
+        neighbours: dict = {}
+        for other, hows in self._bound.items():
+            for how in hows:
+                if isinstance(how, F.IdentExpr):
+                    neighbours.setdefault(other, set()).add(how.name)
+                    neighbours.setdefault(how.name, set()).add(other)
+        found, stack = {name}, [name]
+        while stack:
+            for other in neighbours.get(stack.pop(), ()):
+                if other not in found:
+                    found.add(other)
+                    stack.append(other)
+        return found
+
     def _add(self, name, how):
         if name in self.globals:
             self.module()._add(name, ("soft", self, how))
@@ -389,6 +505,15 @@ class Scope:
         elif self.unit.python and unpacks(target, value):
             for elem, item in zip(target.elements, value.elements):
                 self._add(elem.name, ("soft", self, item))
+        elif self.unit.python and isinstance(target, (*_TUPLES, *_LISTS)) \
+                and any(isinstance(el, (*_TUPLES, *_LISTS))
+                        for el in target.elements) \
+                and _target_paths(target) is not None:
+            # A nested group in the target: each name reads the element at its
+            # path out of the tuple the value answers, resolved when the name
+            # is read because the callee's own scope is not built yet.
+            for name, path in _target_paths(target):
+                self._add(name, ("split", self, value, path))
         elif isinstance(target, str):
             self._add(target, value)
         elif isinstance(target, (*_TUPLES, *_LISTS)):
@@ -469,9 +594,10 @@ class Scope:
             if out is None:
                 break
         if isinstance(out, Items):
-            for scope, value in self.unit.stored.get(name, ()):
-                if scope.home(name) is self:
-                    out = _join(out, Items(scope._held(value)))
+            for other in self.aliases(name):
+                for scope, value in self.unit.stored.get(other, ()):
+                    if scope.home(other) is self:
+                        out = _join(out, Items(scope._held(value)))
         self._reading.discard(name)
         if not self._reading:
             self._types[name] = out
@@ -485,6 +611,17 @@ class Scope:
                 return self.unit.handed(*how[1:])
             if how[0] == "soft":
                 held = how[1]._held(how[2])
+                return Obj(held.structs, held.none, held.exact, True) \
+                    if isinstance(held, Obj) else held
+            if how[0] == "split":
+                # An unpacked name: the element at `how[3]`'s path out of the
+                # tuple the value answers, soft as the display's own names are.
+                held = how[1]._held(how[2])
+                for index in how[3]:
+                    if not isinstance(held, Tuple) \
+                            or index >= len(held.items):
+                        return None
+                    held = held.items[index]
                 return Obj(held.structs, held.none, held.exact, True) \
                     if isinstance(held, Obj) else held
             held = self.of(as_list(how[1]))
@@ -535,8 +672,31 @@ class Scope:
             held = self.of(node.obj)
             if isinstance(held, Items):
                 return held.item
+            if isinstance(held, Tuple):
+                # `x = t[0]` on a returned or displayed tuple: the element at
+                # a literal position carries that element's own type, so a
+                # lowered starred unpack (`tmp = value; x = tmp[0]`) keeps the
+                # struct type `if x:` asks.
+                index = M.integer_literal_value(node.index)
+                if isinstance(index, int) \
+                        and not isinstance(index, bool) \
+                        and -len(held.items) <= index < len(held.items):
+                    return held.items[index]
+                return None
             found = _method(self.unit, held, "__getitem__")
             return self.unit.returned(found[1], found[0]) if found else None
+        if isinstance(node, F.SliceExpr):
+            # A slice of a list/tuple is a list of the same element type; a
+            # lowered starred unpack binds `rest = tmp[i:]` this way.
+            held = self.of(node.obj)
+            if isinstance(held, Items):
+                return Items(held.item)
+            if isinstance(held, Tuple):
+                out = BOTTOM
+                for item in held.items:
+                    out = _join(out, item)
+                return Items(out)
+            return None
         if isinstance(node, F.TernaryExpr):
             return _join(self.of(node.then_val), self.of(node.else_val))
         if isinstance(node, F.BinaryOp):
@@ -556,6 +716,8 @@ class Scope:
             for elem in node.elements:
                 out = _join(out, self.of(elem))
             return Items(out)
+        if isinstance(node, _TUPLES):
+            return Tuple([self.of(elem) for elem in node.elements])
         return None
 
     def _call(self, node):
@@ -594,8 +756,64 @@ class Scope:
             inner = M.init_stores_a_parameter_struct(st, name, unit.structs)
         out = unit.obj(inner) if inner is not None \
             else unit.declared(base) if base else None
+        if out is None:
+            out = self._field_from_values(st, name)
         return Obj(out.structs, out.none, out.exact, True) \
             if held.soft and isinstance(out, Obj) else out
+
+    def _field_from_values(self, st, name):
+        """The type of `st.<name>` read from the values stored there.
+
+        A field an undeclared `__init__` parameter fills (`self.r = r`) has no
+        declared type and no `struct_init_field_types` row: the parameter's
+        annotation is the only static statement of its type and it has none.
+        What every construction `H(arg)` passes for that parameter and every
+        explicit store `<obj>.<name> = value` do state is the field's value,
+        so joining those is the same lattice answer `Scope.name` gives names.
+        The join of a construction's argument type and a store's word is a
+        `Mixed`, which `formal/paths.py` dispatches per value at run time.
+        """
+        if M.init_field_parameter(st, name) is None \
+                or name in M.struct_fields_written_outside_init(st):
+            return None
+        unit = self.unit
+        calls = unit.constructions.get(st.name, ())
+        if not calls:
+            return None
+        key = (st.name, name)
+        if key in unit._fields_reading:
+            return None
+        unit._fields_reading.add(key)
+        try:
+            out = BOTTOM
+            for scope, call in calls:
+                arg = M.init_field_argument(st, name, call)
+                if arg is None:
+                    return None
+                held = scope.of(arg)
+                if held is None or held is BOTTOM:
+                    return None
+                out = _join(out, held)
+                if out is None:
+                    return None
+            for scope, node in unit.field_stores.get(name, ()):
+                if getattr(scope.owner, "name", None) == st.name \
+                        and scope.fn is not None \
+                        and scope.fn.name == "__init__":
+                    continue                 # the constructor's own store
+                base = scope.of(node.target.obj)
+                if not isinstance(base, Obj) or st.name not in {
+                        s.name for s in base.structs}:
+                    continue
+                value = scope.of(node.value)
+                if value is None or value is BOTTOM:
+                    return None
+                out = _join(out, value)
+                if out is None:
+                    return None
+            return None if out is BOTTOM else out
+        finally:
+            unit._fields_reading.discard(key)
 
 
 class Held(Scope):
@@ -631,6 +849,24 @@ class Held(Scope):
         known = super().name(name)
         return Obj(kept, not isinstance(known, Obj) or known.none,
                    isinstance(known, Obj) and known.exact)
+
+
+def _target_paths(target):
+    """`(name, path)` for each name of a tuple/list target, None otherwise.
+
+    A path is the sequence of element indices from the value's root to the
+    name; only a target every leaf of which is a plain name has one."""
+    if isinstance(target, F.IdentExpr):
+        return [(target.name, ())]
+    if isinstance(target, (*_TUPLES, *_LISTS)):
+        out = []
+        for index, elem in enumerate(target.elements):
+            sub = _target_paths(elem)
+            if sub is None:
+                return None
+            out.extend((name, (index,) + path) for name, path in sub)
+        return out
+    return None
 
 
 def unpacks(target, value) -> bool:

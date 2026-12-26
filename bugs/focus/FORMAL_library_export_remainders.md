@@ -20,6 +20,12 @@ predicates are folded when an image is compiled (`build.drop_gpu_target_branches
 but the check reads the module's own parse, before that. Next step: give it the
 folded statements.
 
+**2026-12-24 partial (uncommitted):** `formal/build.py` now folds GPU-target
+branches (`drop_gpu_target_branches([stmts])`) before `library_free_edges` /
+`check_library_free_calls` on the program import-check path. Syntax-checked only;
+not end-to-end verified because `std._gpu.primitives.id` still stops earlier at
+`_builtin_targets.mojo`'s `_metal_m1_target` (per this doc).
+
 `std._gpu.primitives.id` does not get this far today. It stops at
 `_builtin_targets.mojo`'s `_metal_m1_target`, an MLIR attribute template.
 
@@ -46,6 +52,13 @@ The call itself works (`build._imported_frame_returns`,
 - **Two modules' structs of one name.** An image keys its structs by bare name,
   so a program holding `base.P` and `other.P` is refused by name. Next step: key
   the struct table by `(declaring path, name)`.
+
+  **2026-12-25 probe (reverted):** a name-collision refusal in
+  `imported_struct_defs` / build merge was tried (caught a synthetic two-module
+  wrong-answer repro) but also fired on stdlib same-basename imports
+  (`test_formal_imports.py` sweep hit `RTLD` collision from `bindings.mojo`), so
+  the code change was stashed. The collision problem is real; the fix needs to
+  distinguish true same-name collisions from benign cases before landing.
 - **`len(argv())`, `argv()[1]`, `for a in argv()`.** The result is a
   `Span[StaticString, …]` instantiation. `len` emits a call to its `__len__`,
   which the library that instantiated it does not export, and the other two are

@@ -60,6 +60,59 @@ CASES = [
     # bool-marked key. The unmarked `(char *)o` cast of a 1 segfaulted.
     ("bool_local_key_in_present",
      'def main():\n    o = 3 > 4\n    d = {o: "v", "k": 2}\n    print(o in d, (not o) in d)\n', "True False\n"),
+    # A dict SUBCLASS instance: the subscript READ spelled the key through
+    # `_ls_dict_subclass`, which dropped the key expression like the plain-dict
+    # read did before it -- a `_Bool` key fell to the `(char *)o` cast, so the
+    # store and the read disagreed (a miss for `o = False`, a segfault for
+    # `o = True`). Fixed 2026-12-24: the read passes the key node and the
+    # transient ownership, and the `__missing__` arm resolves the key to a
+    # stable form (its method receives the key and may keep it).
+    ("bool_local_key_dict_subclass_read",
+     'class D(dict):\n    def __missing__(self, k):\n        return "miss"\n\n'
+     'def run(n):\n    o = n > 100\n    d = D()\n    d[o] = "v"\n    print(d[o])\nrun(0)\n',
+     "v\n"),
+    # The True-valued bool key: the `(char *)o` cast of a 1 was a wild pointer
+    # the contains probe dereferenced.
+    ("bool_key_true_dict_subclass",
+     'class D(dict):\n    def __missing__(self, k):\n        return "miss"\n\n'
+     'def main():\n    o = 3 > 2\n    d = D()\n    d[o] = "yes"\n    print(d[o], d[o] == "yes")\n',
+     "yes True\n"),
+    # `in` on a subclass instance: the same dropped key expression on the
+    # needle (the plain-dict `in` arm already passed it).
+    ("bool_local_key_dict_subclass_in",
+     'class D(dict):\n    def __missing__(self, k):\n        return "miss"\n\n'
+     'def main():\n    o = 3 > 4\n    d = D()\n    d[o] = "v"\n'
+     '    print(o in d, (not o) in d, len(d))\n',
+     "True False 1\n"),
+    # Repeat reads: the `__missing__` arm's key is used by the contains probe
+    # AND the slot read, so it is resolved to a stable form first and the hit
+    # branch's slot read releases it after its last use -- the pool recycles
+    # the block and every read still finds the entry.
+    ("bool_local_key_dict_subclass_loop",
+     'class D(dict):\n    def __missing__(self, k):\n        return "miss"\n\n'
+     'def main():\n    o = 3 > 4\n    d = D()\n    d[o] = "v"\n'
+     '    for i in range(3):\n        print(d[o])\n',
+     "v\nv\nv\n"),
+    # A genuinely absent bool key still reaches `__missing__` (the stable key
+    # survives the contains probe without crashing).
+    ("bool_key_dict_subclass_absent_missing",
+     'class D(dict):\n    def __missing__(self, k):\n        return "miss"\n\n'
+     'def main():\n    o = 3 > 4\n    d = D()\n    d["x"] = "v"\n    print(d[o])\n',
+     "miss\n"),
+    # A subclass WITHOUT `__missing__`: the boxed-subscript arm spells the key
+    # the same way (and keeps it alive for the read's record).
+    ("bool_key_dict_subclass_no_missing",
+     'class D(dict):\n    pass\n\n'
+     'def main():\n    o = 3 > 4\n    d = D()\n    d[o] = "v"\n    print(d[o])\n',
+     "v\n"),
+    # A TUPLE key on a subclass with `__missing__`: the read side now passes
+    # word_ok, and the arm's lookups go through the `_kw` twins -- the same
+    # CONTENT key the store wrote (it used to probe the tuple's address).
+    ("tuple_key_dict_subclass_read",
+     'class D(dict):\n    def __missing__(self, k):\n        return "miss"\n\n'
+     'def main():\n    d = D()\n    k = ("a", "b")\n    d[k] = "tv"\n'
+     '    print(d[k], k in d)\n',
+     "tv True\n"),
 ]
 
 

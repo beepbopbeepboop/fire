@@ -42,5 +42,46 @@ so the method is a template and the compiled copy has neither.
 3. Teach `_scalar_type_of` that a subscript of a bound `SIMD[D, n]` is a
    `Scalar[D]`. The cast then lowers as the first one does.
 
+### 2026-12-24 partial (uncommitted)
+- `formal/build.py::_scalar_annotation` now recognizes `SIMD[...]` dtype arg;
+  `_scalar_type_of` now returns element scalar type for a subscript of a
+  SIMD-typed name. Syntax-checked only; no end-to-end fnv1a proof/run verified yet.
+
+### 2026-12-24 partial (uncommitted, this session)
+Targeted bound-SIMD progress (steps 2/3 on a *bound* `SIMD[DType.*, n]`; step 1
+unbound-parameter monomorphization still missing):
+
+- `formal/build.py`: added `_simd_annotation` / `_simd_binding_annotation` and
+  taught `_scalar_type_of` to resolve `bits[i]` when `bits = value.to_bits()` and
+  `value` is a bound SIMD-typed name (identity for integer-vector `to_bits()`).
+- `formal/build.py`: taught `_scalar_type_of` to resolve `type_of(v)(x)` when
+  `v` has a known scalar type; added `_type_of_ctor_replacement` and
+  `_size_of_simd_dtype_replacement` (folds `size_of[value.dtype]()` for a bound
+  SIMD name) in the scalar-cast rewrite pass.
+- `formal/model/methods.py`: added `simd_annotation_of_name` / `simd_bound_info`
+  helpers.
+- `formal/arm64_codegen.py` + `formal/x86_64_codegen.py`: lower `value.length`
+  as an immediate for a bound SIMD name; lower `value.to_bits()` as identity for
+  a bound SIMD name.
+
+Evidence (arm64, `python3 fire.py build --formal --no-prove`):
+- Bound repro (no `size_of`, no call) now builds: `/tmp/fnv_bound.mojo` ->
+  `Built /tmp/fnv_bound [arm64/macho]` (before: failed at `value.to_bits()` as
+  unsupported method call on a value).
+- Bound repro including `size_of[value.dtype]()` and `type_of(v)(...)`/cast now
+  builds: `/tmp/fnv_bound3.mojo` -> `Built /tmp/fnv_bound3 [arm64/macho]`.
+- Unbound original repro still blocked by step 1 (and by SIMD explicit-ctor
+  construction syntax in the formal path); not end-to-end runnable because
+  constructing a bound SIMD value is separately refused by the formal path.
+
+Still missing / next:
+- Step 1: instantiate method per caller's concrete `(dtype, length)` for
+  unbound `SIMD[_, _]` params (no monomorphization yet).
+- End-to-end proof/run against real `std/hashlib/_fnv1a.mojo` (blocked by step 1
+  and by unrelated stdlib deps noted above: `std.sys.info`, `Slice.write_to`,
+  `FormatStruct` existential).
+- Confirm the bound case on x86_64 codegen by running a built artifact (not run
+  here; only arm64 build verified).
+
 Test: hash `SIMD[.uint32, 4](1, 2, 3, 4)` on arm64 and x86_64 and compare with
 the value computed by the same loop in CPython.

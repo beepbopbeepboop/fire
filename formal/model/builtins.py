@@ -2500,7 +2500,7 @@ COMPILER_RT_PREFIX = "KGEN_CompilerRT_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1271 entry
+# a list that rots, and the shape answers the same question for all 1279 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2682,7 +2682,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1271 entry points for that reason looks
+    scalar — and a rule that refuses all 1279 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -5282,6 +5282,16 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                     f"`is None` first.\n")))))
             n_values += 1
             continue
+        if shown == SHOWN_NUMBER_OR_NONE:
+            # Every word but 0 is the number itself; 0 is None or the number
+            # zero, and this image holds both the same way.
+            parts.append(("value", "%lld", GuardedPrintOperand(a, (0,), (
+                f"print({spelled(a)}): the value is None or 0, and this "
+                f"formal image holds both as the same word. CPython prints "
+                f"them differently, so it stops here. Test it with `is None` "
+                f"first.\n"))))
+            n_values += 1
+            continue
         # A `bytes`, which is `STR_KIND` and would print its bare text through
         # the arm below. Asked here, after the bool arm and before the kind
         # switch, for the same reason that arm is where it is: the kind answers
@@ -5969,9 +5979,12 @@ def _kind_of_nested_elements(elems, resolve=None) -> str | None:
         k = _pair_value_kind(el)
         if k is None and resolve is not None and isinstance(el, F.IdentExpr):
             k = resolve(el.name)
-        if k is not None:
-            kinds.add(k)
-    kinds.discard(None)
+        if k is None:
+            # One element says nothing, so no single element kind is stated
+            # for the container: the earlier elements' kinds are not evidence
+            # about the word this one wrote.
+            return None
+        kinds.add(k)
     if not kinds:
         return None
     return kinds.pop() if len(kinds) == 1 else None
