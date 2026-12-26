@@ -95,9 +95,13 @@ def _base_of(name, structs):
                         "args", "__init__") for n in M.iter_nodes(m.body)):
                 return None
         name = str(s.bases[0])
+    return getattr(builtins, name) if _is_exception_class(name) else None
+
+
+def _is_exception_class(name) -> bool:
+    """Whether `name` is a builtin exception class."""
     cls = getattr(builtins, name, None)
-    return cls if isinstance(cls, type) \
-        and issubclass(cls, BaseException) else None
+    return isinstance(cls, type) and issubclass(cls, BaseException)
 
 
 def _own_init(name, structs) -> bool:
@@ -235,6 +239,24 @@ class LastWords:
         return value if name in (self._structs or {}) \
             and _own_init(name, self._structs) else None
 
+    def _held_construction(self, name):
+        """The call that made the instance `name` holds, or None.
+
+        The value-kinds scan keeps every binding of a local: one construction
+        site is recorded as `{site: (callee, call)}`, and anything else that
+        binds the name leaves a `None` tombstone. Only a single construction
+        with literal arguments is answered: its arguments are evaluated where
+        the construction is, and writing the line at the `raise` would read
+        them again, after the program may have changed them."""
+        sites = (getattr(getattr(self, "_vkinds", None), "_ctor_calls", None)
+                 or {}).get(name)
+        if not isinstance(sites, dict) or len(sites) != 1:
+            return None
+        _callee, call = next(iter(sites.values()))
+        if call.kwargs or any(_constant(a) is None for a in call.args):
+            return None
+        return call
+
     def _line_of(self, value):
         """The last line for `raise value`: a text, `Words`, or None if it is
         not known here."""
@@ -243,6 +265,12 @@ class LastWords:
             name, args = value.name, []
             if name in structs and _own_init(name, structs):
                 return None
+            if name not in structs and not _is_exception_class(name):
+                # `e = E("boom")` and then `raise e`: the name holds the
+                # instance its one construction made, and CPython's line is
+                # the line of that construction.
+                held = self._held_construction(name)
+                return None if held is None else self._line_of(held)
         elif isinstance(value, F.CallExpr) \
                 and isinstance(value.func, F.IdentExpr) \
                 and not value.kwargs and not any(
