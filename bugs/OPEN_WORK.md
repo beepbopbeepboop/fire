@@ -95,7 +95,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_structs_method_is_not_asked-part9.md` | **unclaimed** | a list grown through a second name asks its elements' methods (part 9) |
 
 ### `formal/operators` — 2 documents, 0 claimed
 
