@@ -2471,6 +2471,9 @@ def string_binary_refusal(op: str, left_kind, right_kind,
         # the language's answer, not a missing lowering. `==`/`!=`/`is`
         # are allowed through: Template equality IS identity in
         # CPython, and a word compare is exactly that.
+        if op == "+" and left_kind == TEMPLATE_KIND \
+                and right_kind == TEMPLATE_KIND:
+            return None
         if op in ("==", "!=", "is", "is not"):
             return None
         return (
