@@ -23026,7 +23026,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     _sk = (None if (gen._word_has_slot_kinds(ov)
                     or gen._word_is_runtime_kinded(ov))
            else gen._struct_slot_kinds.get(ov))
-    if isinstance(_sk, ginf._RuntimeKinded):
+    if _sk is ginf._RUNTIME_KINDED_ROW:
         _sk = None      # kinds only known at run time: the boxed read below
     if _sk and isinstance(node.index, gimple_ctypes.IntLiteral):
         _si = node.index.value
@@ -24022,10 +24022,8 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
     if src is None:
         gen._struct_slot_kinds.pop(t, None)
         return
-    # The flag is asked first: in the compiled compiler the row is the
-    # sentinel 0 (`_RuntimeKinded` lowers to it), so `list(src)` below would
-    # fail on it. A runtime-kinded row has no static slots to slice.
-    if gen._word_is_runtime_kinded(ov) or isinstance(src, ginf._RuntimeKinded):
+    # A runtime-kinded row has no static slots to slice.
+    if gen._word_is_runtime_kinded(ov) or src is ginf._RUNTIME_KINDED_ROW:
         # The slice keeps the source's runtime kinds row, and the caller has
         # already marked `t` slot-kinded (see `_lower_slice`), so the helper's
         # marks are the ones already true of this value.

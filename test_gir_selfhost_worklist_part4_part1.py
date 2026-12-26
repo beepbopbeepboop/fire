@@ -3,9 +3,7 @@
 
 `mojo/backend_gimple/emit_infra.py::_list_repr_fn` routes a container to
 `mojo_repr_list_kinds` when `gen._word_is_runtime_kinded(rav)` or when
-`_struct_slot_kinds[rav]` is a `_RuntimeKinded`. The compiled compiler lowers
-`_RuntimeKinded([...])` to a sentinel 0, so only the WordFacts flag
-(`FLAG_RUNTIME_KINDED`) survives self-hosting. The list-literal writers used to
+`_struct_slot_kinds[rav]` is `_RUNTIME_KINDED_ROW`. The list-literal writers used to
 set the row without the flag, so `print(str([True, None, False]))` fell through
 to the generic `_mojo_repr_list` in the self-hosted build.
 
@@ -63,8 +61,8 @@ class _Gen:
 def test_helper_sets_row_and_both_word_marks():
     gen = _Gen()
     emit_infra.mark_runtime_kinded_container(gen, 'lst')
-    assert isinstance(gen._struct_slot_kinds.get('lst'), emit_infra._RuntimeKinded), \
-        'the _struct_slot_kinds row is not a _RuntimeKinded'
+    assert gen._struct_slot_kinds.get('lst') is emit_infra._RUNTIME_KINDED_ROW, \
+        'the _struct_slot_kinds row is not _RUNTIME_KINDED_ROW'
     assert gen._word_has_slot_kinds('lst'), 'FLAG_SLOT_KINDS not set'
     assert gen._word_is_runtime_kinded('lst'), \
         'FLAG_RUNTIME_KINDED not set: the flag is the tag that survives self-hosting'
@@ -78,13 +76,13 @@ def _function_nodes(path):
 
 
 def _runtime_kinded_writes(fn):
-    """Each `<...>._struct_slot_kinds[...] = ..._RuntimeKinded(...)` in `fn`."""
+    """Each `<...>._struct_slot_kinds[...] = ..._RUNTIME_KINDED_ROW` in `fn`."""
     hits = []
     for node in ast.walk(fn):
-        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+        if not isinstance(node, ast.Assign):
             continue
-        callee = node.value.func
-        if not (isinstance(callee, ast.Attribute) and callee.attr == '_RuntimeKinded'):
+        row = node.value
+        if not (isinstance(row, ast.Attribute) and row.attr == '_RUNTIME_KINDED_ROW'):
             continue
         for tgt in node.targets:
             if isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Attribute) \
@@ -105,7 +103,7 @@ def test_list_side_writers_use_the_helper():
         assert name in fns, f'{name} not found in emit_exprs.py'
         fn = fns[name]
         assert _runtime_kinded_writes(fn) == [], \
-            f'{name} still writes the _RuntimeKinded row open-coded (lines {_runtime_kinded_writes(fn)})'
+            f'{name} still writes the _RUNTIME_KINDED_ROW row open-coded (lines {_runtime_kinded_writes(fn)})'
         assert _calls_helper(fn), f'{name} never calls mark_runtime_kinded_container'
 
 
@@ -116,7 +114,7 @@ def test_comprehension_append_uses_the_helper():
     fn = _function_nodes(path).get('_gen_compr_append')
     assert fn is not None, '_gen_compr_append not found in emit_resolve.py'
     assert _runtime_kinded_writes(fn) == [], \
-        f'_gen_compr_append still writes the _RuntimeKinded row open-coded (lines {_runtime_kinded_writes(fn)})'
+        f'_gen_compr_append still writes the _RUNTIME_KINDED_ROW row open-coded (lines {_runtime_kinded_writes(fn)})'
     assert _calls_helper(fn), '_gen_compr_append never calls mark_runtime_kinded_container'
 
 

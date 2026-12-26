@@ -650,47 +650,6 @@ def _sibling_member_decl(gen, module_name: str, member_name: str) -> None:
         pass
 
 
-def _selfhost_container_subclass_marker(gen, module_name: str,
-                                       member_name: str) -> bool:
-    """Is `<module>.<member>` a class in a self-host sibling module whose base
-    is a builtin CONTAINER (`class _RuntimeKinded(list)`)?
-
-    Such a class has no C representation of its own. The value must stay the
-    container, and the subclass TAG is what a consumer tests
-    (`isinstance(kinds, _RuntimeKinded)` = "this list's slot kinds are only
-    known at run time"). A whole-closure compile cannot carry that tag on a
-    MojoList, and the weak stub this call used to reach answered a falsy 0 —
-    which every consumer already treats as "no static table" (`if not kinds:
-    return None` in `_struct_slot_kind_bytes`). The caller lowers the
-    construction to that same sentinel, so the compiled behavior does not move;
-    a real run-time list marker is a separate item (see the GIR plan)."""
-    _cache = getattr(gen, '_container_subclass_marker_cache', None)
-    if _cache is None:
-        _cache = {}
-        gen._container_subclass_marker_cache = _cache
-    _ck = module_name + '.' + member_name
-    if _ck in _cache:
-        return _cache[_ck]
-    _hit = False
-    try:
-        _hm = _module_member_home(gen, module_name, member_name, 'struct')
-        if not _hm:
-            _cache[_ck] = False
-            return False
-        _sd = gen._find_imported_struct(_as_str(_hm[1]), member_name)
-        if _sd is None:
-            return False
-        for _b in (getattr(_sd, 'bases', None) or []):
-            if _as_str(_b) in ('list', 'dict', 'set', 'frozenset',
-                               'tuple', 'str', 'bytes'):
-                _hit = True
-                break
-    except Exception:
-        return False
-    _cache[_ck] = _hit
-    return _hit
-
-
 def _register_sibling_module_member(gen, module_name: str, method_name: str,
                                     sub_ref=None):
     """Record `<module_name>.<method_name>` as an imported top-level FUNCTION
@@ -5046,16 +5005,6 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
     # generalized). Gated to this compiler's own `gimple*.py` sources
     # so it can never intercept a real stdlib module method.
     if _selfhost_sibling_member_kind(gen, module_name, method_name) is not None:
-        if _selfhost_container_subclass_marker(gen, module_name, method_name):
-            # A container-subclass marker (see the helper) is not a function
-            # and not a plain struct: constructing it into a struct pointer
-            # would hand a non-list to code that calls `set(kinds)`/
-            # `''.join(kinds)`. Lower to the falsy sentinel the consumers
-            # already read as "runtime kinds", after evaluating the argument
-            # for its side effects.
-            for _rk_a in node.args:
-                gen.lower_expr(_rk_a)
-            return 'int64_t', gen._new_val('int64_t', '0')
         # Pin the member's home to the sibling module the alias names AND
         # register the member itself, so bare-name resolution below can
         # qualify it even when that module is compiled later in a cycle
@@ -7447,24 +7396,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         _fc_t, _fc_v = gen.lower_expr(func.obj)
         gen._void_call('mojo_frame_clear', [('int64_t', gen._to_int64(_fc_t, _fc_v))])
         return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
-
-    # A compiler-internal container-subclass MARKER reached through a module
-    # alias (`ginf._RuntimeKinded(['int', 'str'])`): the class subclasses a
-    # builtin container, so the compiled value must stay a container and the
-    # subclass tag — which a MojoList cannot carry — is what the consumer
-    # tests to mean "no static kinds table". The weak stub this call used to
-    # reach answered a falsy 0, which those consumers already read as the same
-    # thing (`if not kinds: return None`), so lower to that sentinel and keep
-    # the compiled behavior exactly. See
-    # `_selfhost_container_subclass_marker`; a real run-time list marker is a
-    # separate item.
-    if (isinstance(func.obj, gimple_ctypes.IdentExpr)
-            and func.obj.name in gen.imported_symbols
-            and _selfhost_container_subclass_marker(gen, func.obj.name,
-                                                    func.member)):
-        for _rk_a in node.args:
-            gen.lower_expr(_rk_a)
-        return 'int64_t', gen._new_val('int64_t', '0')
 
     # `mod_a.Dialog(...)` — a QUALIFIED CONSTRUCTOR CALL: the receiver names
     # a real module marker and the member names a real, already-inlined
@@ -10781,7 +10712,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                     # the repr printed the nested list's address
                     # (containers/07). `append_kinded` creates/extends the
                     # row, and the two marks make the repr ask the value's
-                    # own row (`_RuntimeKinded`) instead of the typed int
+                    # own row (`_RUNTIME_KINDED_ROW`) instead of the typed int
                     # walker.
                     _prior = gimple_ctypes.TypeLattice.slot_kind_byte(
                         gen._elem_types.get(ov) or 'int64_t')

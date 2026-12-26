@@ -8899,7 +8899,7 @@ def fold_kinds_may_mix(gen, dst, src) -> bool:
             return True
         if _nm in gen._struct_slot_kinds:
             _sk = gen._struct_slot_kinds[_nm]
-            if isinstance(_sk, _RuntimeKinded):
+            if _sk is _RUNTIME_KINDED_ROW:
                 return True
             if len(set(_sk)) > 1:
                 return True
@@ -10508,13 +10508,8 @@ def _list_repr_fn_pick(gen, rav: str) -> str:
     if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav):
         return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
-    # The WordFacts flag is the form that survives self-hosting: the compiled
-    # compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so the isinstance
-    # answers False there and the comprehension's runtime kinds went unused
-    # (classes/20: `titles = [e.title() for e in staff]`). The isinstance stays
-    # for the Python-driven path's tagged rows written elsewhere.
     if (gen._word_is_runtime_kinded(rav)
-            or isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded)):
+            or gen._struct_slot_kinds.get(rav) is _RUNTIME_KINDED_ROW):
         return 'mojo_repr_list_kinds'
     # A list of 2-element PAIR lists (what `enumerate(x)` and `zip(a, b)`
     # build): the generic repr reads each inner slot through the
@@ -10636,13 +10631,15 @@ _TUPLE_SLOT_KIND_BYTE = {'int': 'i', 'int64_t': 'i', 'char': 'i', '_Bool': 'i',
                          'MojoDict *': 'l', 'MojoSet *': 'l'}
 
 
-class _RuntimeKinded(list):
-    """The `_struct_slot_kinds` row of a list whose slot kinds are only known at
-    RUN time (a list drained from a tagged-word generator): the list carries its
-    own per-slot kinds string (`mojo_list_append_word`), so the repr reads THAT
-    (`mojo_repr_list_kinds` handed the value's own row) instead of a static kinds
-    string. Two distinct entries, so every `len(set(kinds)) > 1` "this list is
-    mixed" test classifies it as mixed."""
+# The `_struct_slot_kinds` row of a list whose slot kinds are only known at RUN
+# time (a list drained from a tagged-word generator): the list carries its own
+# per-slot kinds string (`mojo_list_append_word`), so the repr reads THAT
+# (`mojo_repr_list_kinds` handed the value's own row) instead of a static kinds
+# string. Two distinct entries, so every `len(set(kinds)) > 1` "this list is
+# mixed" test classifies it as mixed. Recognised by IDENTITY, not by a `list`
+# subclass: a subclass instance read through a `dict[str, list]` value is its
+# struct, not a list, and the self-hosted compiler crashed unpacking one.
+_RUNTIME_KINDED_ROW: list = ['int', 'str']
 
 
 def mark_runtime_kinded_container(gen, t: str) -> None:
@@ -10651,13 +10648,10 @@ def mark_runtime_kinded_container(gen, t: str) -> None:
     runtime-kinded tag: it sets the `_struct_slot_kinds` row AND both WordFacts
     marks (`FLAG_SLOT_KINDS`, `FLAG_RUNTIME_KINDED`) on the same value.
 
-    The row alone is not the tag that survives self-hosting: the compiled
-    compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so
-    `_list_repr_fn`'s isinstance answers False there, and only the
-    `FLAG_RUNTIME_KINDED` mark routes the repr to `mojo_repr_list_kinds`.
+    `_list_repr_fn` reads the `FLAG_RUNTIME_KINDED` mark as well as the row.
     Every list/tuple/set/dict element append that stores a runtime-kinded
     word goes through here so the two forms cannot drift apart."""
-    gen._struct_slot_kinds[t] = _RuntimeKinded(['int', 'str'])
+    gen._struct_slot_kinds[t] = _RUNTIME_KINDED_ROW
     gen._word_mark_slot_kinds(t)
     gen._word_mark_runtime_kinded(t)
 
@@ -10672,7 +10666,7 @@ def _struct_slot_kind_bytes(gen, rav: str) -> str | None:
     kinds = gen._struct_slot_kinds.get(rav)
     if not kinds or len(set(kinds)) == 1:
         return None
-    if isinstance(kinds, _RuntimeKinded):
+    if kinds is _RUNTIME_KINDED_ROW:
         return None          # no static table: the value's own row (see the args builder)
     return ''.join(_STRUCT_KIND_BYTE[k] for k in kinds)
 

@@ -84,10 +84,9 @@ FLAG_STRUCT_UNION = 128   # a word holding a RAW struct pointer of one of
                           # question asks the box's kind like MAYBE_NONE.
 FLAG_RUNTIME_KINDED = 256  # a container whose slot kinds are known only at
                           # run time: it carries its own kinds row (a list
-                          # built by `mojo_list_append_word`). The compiled
-                          # compiler cannot carry the `_RuntimeKinded` list
-                          # subclass tag (it lowers to a sentinel), so the
-                          # fact lives here, where it survives self-hosting.
+                          # built by `mojo_list_append_word`). The fact
+                          # lives on the value as well as in its
+                          # `_struct_slot_kinds` row.
 
 
 class ValueInfo:

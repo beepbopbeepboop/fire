@@ -5431,11 +5431,11 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         # `gimple_genexp_struct_receiver_still_correct`.
         # A list drained from a tagged-word generator carries its own per-slot
         # kinds at run time: record that THIS FUNCTION returns such a list, so
-        # a call site marks its result runtime-kinded too (`ginf._RuntimeKinded`).
-        # The flag is the form that survives self-hosting (the row is the
-        # sentinel 0 there); `isinstance` stays for rows no writer has paired.
+        # a call site marks its result runtime-kinded too (`ginf._RUNTIME_KINDED_ROW`).
+        # The flag is the value's own fact; the row test stays for rows no
+        # writer has paired.
         if (gen._word_is_runtime_kinded(v)
-                or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
+                or gen._struct_slot_kinds.get(v) is ginf._RUNTIME_KINDED_ROW):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             # `_elem_types` holds interned `Type`s; `_return_elem_types` is a

@@ -10636,7 +10636,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # statically too: without the mark a later `res.append(x)` took the
         # plain int/str append and left the new slot undescribed, and
         # `nums = nums + [3]; nums.append([])` printed the nested list's
-        # ADDRESS (`containers/07`). `_RuntimeKinded` makes the repr/readers
+        # ADDRESS (`containers/07`). `_RUNTIME_KINDED_ROW` makes the repr/readers
         # ask the value's own row.
         #
         # The question is the shared fold predicate -- the same one the
@@ -15213,7 +15213,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             _emit_star_spread(gen, t, et, ev)
             continue
         if _boxes_beside and _append_kinded_slot(gen, t, _el, et, _as_str(ev)):
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15231,7 +15231,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, _el, ev, False):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15242,7 +15242,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             _nn = gen._call_expr('int64_t', 'mojo_box_none', [])
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', _nn)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15259,7 +15259,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                 and not _provably_int_word(gen, _el, ev)):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
