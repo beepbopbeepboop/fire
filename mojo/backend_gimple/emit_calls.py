@@ -9937,8 +9937,22 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         # SomeNodeType)` during `fire_compiler._scan_yield_bearing`'s
         # generic recursive walk) as well as a semantically wrong result
         # even when it happened not to fault. Statically false, no read.
-        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type) or gimple_ctypes.TypeLattice.is_list(obj_type)):
+        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type)):
             return gen._new_val('_Bool', '0')
+        if gimple_ctypes.TypeLattice.is_list(obj_type):
+            # A list-subclass instance read through a `list`-typed slot
+            # arrives here as its hidden `_data` list (`mojo_listsub_word` in
+            # emit_resolve._subclass_word_for_container), so the struct pointer
+            # a tag check needs is gone. The runtime owner registry maps that
+            # backing list back to the subclass's tag; a plain list has no
+            # owner entry and answers 0.
+            iv = gen._to_int64(obj_type, obj_val)
+            target = gen._cast('int64_t', f"{target_id}")
+            res = gen._call_expr('int', 'mojo_listsub_isinst',
+                                 [('int64_t', iv), ('int64_t', target)])
+            cmp_t = gen._new_temp('_Bool')
+            gen._binop_into(cmp_t, res, '!=', '0')
+            return cmp_t
         if gimple_ctypes.TypeLattice.is_cstr(obj_type):
             # A `char *` may be an exception text block (a user exception
             # class derived from a builtin is carried as one). The runtime
@@ -22303,6 +22317,18 @@ def _lower_struct_constructor(gen, struct_name: str,
             elem_ct = gen._elem_types.get(args[0].name)
         if elem_ct:
             _elem_put(gen, t, elem_ct)
+    if struct_name in getattr(gen, '_list_subclass_structs', ()):
+        # `_init_<S>` registered its freshly allocated `_data` list against
+        # the struct tag, but the constructor's field init (or a user
+        # `__init__`) may have replaced that backing list with the argument's
+        # list. Re-point the owner registry at the list the instance carries
+        # so `isinstance(x, Subclass)` on a `list`-typed read still answers.
+        _lsub_reg_dl = gen._new_val('MojoList *', f"{t}->_data")
+        _lsub_reg_dw = gen._to_int64('MojoList *', _lsub_reg_dl)
+        _lsub_reg_dt = gen._new_val(
+            'int64_t', f"{gimple_exprtypes._struct_type_id(struct_name)}LL")
+        gen._rt_void('mojo_register_listsub_owner',
+                     [_lsub_reg_dw, _lsub_reg_dt])
     return ctype, t
 
 

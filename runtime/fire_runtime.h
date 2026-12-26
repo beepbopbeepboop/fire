@@ -1173,6 +1173,14 @@ void mojo_register_dictsub_data(int64_t tag, void *getter);
  * getter by tag for a list-subclass struct, so the word-dispatch entry
  * points unwrap an erased-word subclass instance to its backing MojoList. */
 void mojo_register_listsub_data(int64_t tag, void *getter);
+/* List-subclass owner registry (see fire_runtime.c): each instance's
+ * `_init_<Struct>` registers its hidden `_data` MojoList pointer against the
+ * struct's type tag, so a `list`-typed read that unwrapped the instance to its
+ * backing list can still answer `isinstance(x, Subclass)` through the runtime.
+ * `mojo_listsub_isinst(w, tag)` is that question (1 when the list's owning
+ * instance has `tag` or derives from it, 0 for a plain list). */
+void mojo_register_listsub_owner(int64_t data, int64_t tag);
+int mojo_listsub_isinst(int64_t w, int64_t want);
 /* `collections.defaultdict(factory)` backing (see fire_runtime.c):
  * a plain MojoDict plus a factory side table, built here because no
  * TU in the dylib defines the class. */
