@@ -296,15 +296,18 @@ class _Look:
     # ── which struct a value is ──
 
     def kind(self, scope, node):
-        """An expression for the number of the struct `node` holds, read after
-        `node` is evaluated; 0 is None or a word, -1 is a list/tuple."""
+        """An expression for the SCALAR kind number of `node`, read after it is
+        evaluated: 0 is None or a word, 1..N a struct, -1 a list/tuple.
+
+        A list's per-element kinds are a separate shadow (`_list_kinds`),
+        because a name bound only to a list is also a possible list in a
+        Mixed; the scalar number says which path it is on, and the element
+        kinds say what an element is on the list path."""
         held = scope._held(node) if isinstance(node, F.AugAssignStmt) \
             else scope.of(node)
         if held is OPS.NONE or held is OPS.WORD:
             return _number(0)
-        if isinstance(held, OPS.Items):
-            return _number(_LIST_KIND)
-        if isinstance(held, OPS.Tuple):
+        if isinstance(held, (OPS.Items, OPS.Tuple)):
             return _number(_LIST_KIND)
         elif isinstance(held, OPS.Mixed):
             pass                    # a name's number is kept beside it below
@@ -339,10 +342,15 @@ class _Look:
         raise _Unknown
 
     def _list_kinds(self, scope, node):
-        """The per-element kind structure of a list value, for indexing."""
+        """The per-element kind structure of a list value, for indexing.
+
+        Distinct from `kind`: a list's scalar kind is always `_LIST_KIND`, while
+        this expression is the parallel list of each element's scalar kind."""
         if isinstance(node, OPS._LISTS):
             return F.ListExpr([self.kind(scope, e) for e in node.elements])
         if isinstance(node, F.IdentExpr):
+            if not isinstance(scope.of(node), OPS.Items):
+                raise _Unknown
             self.need_name(scope.home(node.name), node.name)
             return F.IdentExpr(_KIND + node.name)
         if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
@@ -493,13 +501,16 @@ class _Look:
         self.split[id(stmt)] = node
         self.waits = True
 
-    def value_kind(self, scope, stmt, value):
+    def value_kind(self, scope, stmt, value, list_name=False):
         """`kind` of what `stmt` binds; a choice is spelled out as an `if`
-        first, and the operation waits for the next round."""
+        first, and the operation waits for the next round. A name that holds
+        only a list keeps its elements' kinds, not the scalar `_LIST_KIND`."""
         if isinstance(value, F.TernaryExpr) or isinstance(value, F.BinaryOp) \
                 and value.op in ("and", "or"):
             self.postpone(stmt, stmt)
             return _number(0)
+        if list_name:
+            return self._list_kinds(scope, value)
         return self.kind(scope, value)
 
     def name_writes(self, scope, name, writes):
@@ -519,21 +530,24 @@ class _Look:
             for other in sorted(scope.aliases(name) - {name}):
                 if isinstance(scope.name(other), OPS.Items):
                     self.need_name(scope, other)
+        list_name = isinstance(scope.name(name), OPS.Items)
         bound = 0
         if name in scope.params:
             bound += self.parameter_writes(scope, name, writes)
         for place in places:
-            bound += self.place_writes(place, name, kept, writes)
+            bound += self.place_writes(place, name, kept, writes,
+                                       list_name=list_name)
             if place is not scope:       # a function that says `global`
                 writes.append(lambda body=place.body: body.insert(
                     0, F.GlobalStmt([kept])))
         if bound != len(scope._bound[name]):
             raise _Unknown               # something else binds it too
 
-    def place_writes(self, scope, name, kept, writes) -> int:
+    def place_writes(self, scope, name, kept, writes,
+                     list_name=False) -> int:
         """The writes for the statements of `scope` that bind `name`."""
         def follow(stmt, value):
-            number = self.value_kind(scope, stmt, value)
+            number = self.value_kind(scope, stmt, value, list_name)
             writes.append(lambda: self.after(
                 scope.body, stmt, F.AssignStmt(F.IdentExpr(kept), number)))
 
@@ -564,7 +578,10 @@ class _Look:
             elif isinstance(node, F.AugAssignStmt) \
                     and _names(node.target, name):
                 bound += 1
-                follow(node, node)
+                if list_name:
+                    self.list_aug_writes(scope, node, kept, writes)
+                else:
+                    follow(node, node)
             elif isinstance(node, F.Generator) and _names(node.target, name):
                 bound += 1
                 self.indexed(scope, node)
@@ -581,7 +598,7 @@ class _Look:
         """`for x in xs:` reads the numbers of `xs` in step."""
         if loop.is_async:
             raise _Unknown
-        numbers = self.kind(scope, OPS.as_list(loop.iterable))
+        numbers = self._list_kinds(scope, OPS.as_list(loop.iterable))
         at = self.fresh("at")
         first = [F.AssignStmt(F.IdentExpr(at), _number(0))]
         kinds = numbers.name if isinstance(numbers, F.IdentExpr) else None
@@ -605,7 +622,7 @@ class _Look:
         """`[f(x) for x in xs]` reads `xs` by index first, since a number has
         nowhere to be kept inside it. The operation waits for that."""
         loop.iterable = OPS.as_list(loop.iterable)
-        self.kind(scope, loop.iterable)
+        self._list_kinds(scope, loop.iterable)
         for stmts in _statement_lists(scope.body):
             for stmt in stmts:
                 if isinstance(stmt, (F.AssignStmt, F.VarDecl, F.ReturnStmt,
@@ -640,6 +657,18 @@ class _Look:
         node.generators = kept
         return [*before, stmt]
 
+    def list_aug_writes(self, scope, node, kept, writes):
+        """`xs += v` on a list appends the kinds `v` holds to the list's kinds.
+
+        `v` must be a list whose kinds are already written (a display or a list
+        name); anything else is left for the unknown direction."""
+        if node.op != "+=" or not isinstance(scope.of(node.value), OPS.Items):
+            raise _Unknown
+        added = self._list_kinds(scope, node.value)
+        writes.append(lambda: self.after(scope.body, node, F.AssignStmt(
+            F.IdentExpr(kept), F.BinaryOp(
+                "+", F.IdentExpr(kept), added))))
+
     def stored_writes(self, scope, node, kept, value, writes):
         """`xs.append(v)` and `xs[i] = v`, done to the numbers as well."""
         if isinstance(value, tuple):
@@ -670,11 +699,14 @@ class _Look:
         for node in M.iter_nodes(scope.body):
             own += isinstance(node, F.IdentExpr) and node.name in group
         for node in scope.own_nodes():
-            if isinstance(node, F.AssignStmt) \
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)) \
                     and _any_name(node.target, group):
                 seen += 1
                 if _any_name(node.value, group):
                     seen += 1                  # `ys = xs` reads it too
+            elif isinstance(node, F.AugAssignStmt) \
+                    and _any_name(node.value, group):
+                seen += 1                      # `other += xs` reads `xs`
             elif isinstance(node, (F.ForStmt, F.Generator)) \
                     and _any_name(node.iterable, group):
                 seen += 1
@@ -714,11 +746,13 @@ class _Look:
                 or scope.owner is not None or fn.kwonly:
             raise _Unknown
         given = []
+        list_param = isinstance(scope.name(name), OPS.Items)
         for at, call in calls:
             arg = OPS._argument(call, index, fn)
             if arg is None:
                 raise _Unknown
-            given.append((call, self.kind(at, arg)))
+            given.append((call, self._list_kinds(at, arg) if list_param
+                          else self.kind(at, arg)))
 
         def write():
             fn.params.append((_KIND + name, None))
