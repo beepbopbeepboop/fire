@@ -61,9 +61,10 @@ WHAT IS DELIBERATELY NOT IN HERE
   `xs.count(v)`, `xs.insert(i, v)`, `xs.extend(v)`, `xs.sort()`, `xs.reverse()`,
   `xs.copy()`, `d.get(k)`, `d.setdefault(k, v)`, `d.pop(k)`, `d.popitem()`,
   `d.update(o)`, `d.items()`, `d.keys()`, `d.values()`, `s.add(v)`,
-  `s.discard(v)`, `s.pop()`, `s.union(…)` and the rest are all refused by
+  `s.pop()`, `s.union(…)` and the rest are all refused by
   `formal/model.py`'s `BUILTIN_VALUE_METHODS`, which holds `append`, `clear`,
-  `write` and `close` and the five string methods. Every one of them has a case
+  `write`, `close`, the five string methods, and the set methods that this
+  path lowers (`add`, `remove`, `discard`). Every one of them has a case
   here anyway, asserted as a REFUSAL naming that table, because a construct that
   silently stopped being refused would otherwise never be noticed — and because
   the set of refusals is a CLAIM about the target, which is a thing to keep true
@@ -703,10 +704,14 @@ SET_CASES = [
      "a container element is not a word-comparable set element"),
     ("s_add_after_dedup_literal", ["s = {1, 1, 2}", "s.add(3)"], "len(s)",
      "the append capacity survives the compile-time literal dedup"),
-    ("s_discard_r", ["s = {1, 2}", "s.discard(1)"], None,
-     "`discard` removes a pair from the blob, a shift"),
-    ("s_remove_r", ["s = {1, 2}", "s.remove(1)"], None,
-     "`remove` is `discard` plus a membership test and a KeyError"),
+    ("s_discard_present", ["s = {1, 2}", "s.discard(1)"], "len(s)",
+     "`set.discard` drops a present word (a scan, then a shift-delete, count-1)"),
+    ("s_discard_missing", ["s = {1, 2}", "s.discard(9)"], "len(s)",
+     "`set.discard` of an absent word is a no-op, as in CPython"),
+    ("s_remove_present", ["s = {1, 2}", "s.remove(1)"], "len(s)",
+     "`set.remove` drops a present word (the same shift-delete as discard)"),
+    ("s_remove_missing", ["s = {1, 2}", "s.remove(9)"], NO_ANSWER,
+     "`set.remove` of an absent word is a KeyError in CPython and a stop here"),
     ("s_pop_r", ["s = {1, 2}", "v = s.pop()"], None,
      "`pop` removes an ARBITRARY element, so it needs an order this path does "
      "not define for a set"),
