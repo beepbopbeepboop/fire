@@ -7640,12 +7640,15 @@ def field_may_hold_none(gen, struct_name, field_name) -> bool:
     _ans = 0
     _structs: dict = _as_dict(getattr(gen, '_pv_structs', None) or {})
     _st = _structs[_sn] if _sn in _structs else None
-    if _st is None:
+    # Truthiness, not `is None`: `_imported_struct_def`'s miss is a NULL
+    # `StructDef *`, which stored into this word is 0, and compiled `is None`
+    # knows only the boxed None -- the NULL was dereferenced for its `.name`.
+    if not _st:
         try:
             _st = _imported_struct_def(gen, _sn)
         except Exception:
             _st = None
-    if _st is not None:
+    if _st:
         try:
             _ans = _as_int(struct_member_none_store(gen, _st, _mem))
         except Exception:
