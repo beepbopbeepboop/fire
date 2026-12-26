@@ -506,12 +506,12 @@ class Scope:
             for elem, item in zip(target.elements, value.elements):
                 self._add(elem.name, ("soft", self, item))
         elif self.unit.python and isinstance(target, (*_TUPLES, *_LISTS)) \
-                and any(isinstance(el, (*_TUPLES, *_LISTS))
-                        for el in target.elements) \
                 and _target_paths(target) is not None:
-            # A nested group in the target: each name reads the element at its
-            # path out of the tuple the value answers, resolved when the name
-            # is read because the callee's own scope is not built yet.
+            # A target every leaf of which is a plain name — `x, y = pair()`,
+            # `(a, b), c = three()`: each name reads the element at its path
+            # out of the tuple the value answers, resolved when the name is
+            # read because the callee's own scope is not built yet. A display
+            # written beside the target was taken by `unpacks` above.
             for name, path in _target_paths(target):
                 self._add(name, ("split", self, value, path))
         elif isinstance(target, str):
@@ -648,10 +648,14 @@ class Scope:
                 # tuple the value answers, soft as the display's own names are.
                 held = how[1]._held(how[2])
                 for index in how[3]:
-                    if not isinstance(held, Tuple) \
-                            or index >= len(held.items):
+                    if isinstance(held, Items):
+                        # A list answers its element kind at any position.
+                        held = held.item
+                    elif isinstance(held, Tuple) \
+                            and index < len(held.items):
+                        held = held.items[index]
+                    else:
                         return None
-                    held = held.items[index]
                 return Obj(held.structs, held.none, held.exact, True) \
                     if isinstance(held, Obj) else held
             held = self.of(as_list(how[1]))

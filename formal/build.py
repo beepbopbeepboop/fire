@@ -20696,6 +20696,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
     M.lower_tstring_specs(stmts)
+    _mojo_source = str(source_path or "").endswith(".mojo")
+    if _mojo_source:
+        M.mark_mojo_rendered_tstrings(stmts)
     WL.lower(stmts, source_path)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
@@ -20721,6 +20724,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             M.fold_constant_interpolated_literals(_values)
             M.lower_interpolated_literals(_values)
             M.lower_tstring_specs(_values)
+            if _mojo_source:
+                M.mark_mojo_rendered_tstrings(_values)
             M.refuse_interpolated_literals(_values)
     # `/` in Python source answers a float. Here because this is the last point
     # where the statements are still the source's own: a module-level value is
@@ -24504,7 +24509,7 @@ def _runtime_word_calls(ordered: list) -> list:
     saw_print = []
     saw_tstring = []
     saw_template_text_call = []
-    saw_binop_plus = []
+    saw_plus_op = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -24563,8 +24568,12 @@ def _runtime_word_calls(ordered: list) -> list:
                         _e = abi.get(_h)
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
-        if isinstance(node, F.BinaryOp) and getattr(node, "op", None) == "+":
-            saw_binop_plus.append(True)
+        # `+` and `+=` on two Templates both emit `mojo_template_concat`;
+        # `+=` is an AugAssignStmt, a separate node from BinaryOp, so both
+        # spellings have to be seen here.
+        if isinstance(node, (F.BinaryOp, F.AugAssignStmt)) \
+                and getattr(node, "op", None) == "+":
+            saw_plus_op.append(True)
         if isinstance(node, F.TstringLiteral):
             saw_tstring.append(True)
             # A t-string BUILD invents these calls at emission (one
@@ -24633,7 +24642,7 @@ def _runtime_word_calls(ordered: list) -> list:
         # and refuses honestly at the bind audit until a reader with
         # provenance exists — named in the bug doc's Status.
         found.add(M.TSTRING_REPR_HELPER)
-    if saw_tstring and saw_binop_plus \
+    if saw_tstring and saw_plus_op \
             and abi.get(M.TSTRING_CONCAT_HELPER) is not None \
             and M.TSTRING_CONCAT_HELPER not in local:
         found.add(M.TSTRING_CONCAT_HELPER)
@@ -24645,7 +24654,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1279 entry points, 637 of them word-shaped,
+    §3.1 for the word-shaped surface (1286 entry points, 643 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

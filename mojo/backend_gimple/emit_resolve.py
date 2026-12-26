@@ -3239,7 +3239,7 @@ def _cast(gen, ctype: str, val: str) -> str:
     could say one type and declare another).  Do not spell a cast as text
     inside `gen._new_val(...)` (GIR stage 2)."""
     ctype = gimple_ctypes._elem_name(ctype)
-    val = _listsub_word_for_list(gen, ctype, val)
+    val = _subclass_word_for_container(gen, ctype, val)
     val = _ptr_cast_widen(gen, ctype, val)
     _vs: str = _as_str(val)
     if gimple_ctypes.TypeLattice.is_double(ctype) and _is_number_word(gen, _vs):
@@ -3249,35 +3249,41 @@ def _cast(gen, ctype: str, val: str) -> str:
     return gen._new_val(ctype, '(' + ctype + ')' + _vs)
 
 
-def _listsub_word_for_list(gen, ctype: str, val: str) -> str:
-    """`val`, unwrapped through `mojo_listsub_word` when a WORD is about to be
-    cast to `MojoList *`.
+def _subclass_word_for_container(gen, ctype: str, val: str) -> str:
+    """`val`, unwrapped through the runtime's subclass-word entry point when a
+    WORD is about to be cast to `MojoList *` or `MojoDict *`.
 
-    A `list`-typed slot can hold a list-subclass instance: `g.rows['x'] =
-    Kinded([...])` with `rows: dict[str, list]` stores the instance's struct
-    pointer, and the dict read hands it back as an int64 word. Cast straight
-    to `MojoList *` the list accessors read the instance's type tag as the
-    list header and crash (SIGSEGV in `mojo_list_get_boxed`). The runtime
-    answers the instance's hidden `_data` list for such a word and the word
-    unchanged for everything else, so a real list word is untouched.
+    A `list`- or `dict`-typed slot can hold a subclass instance: `g.rows['x'] =
+    Kinded([...])` with `rows: dict[str, list]` (or `Kd()` with `rows:
+    dict[str, dict]`) stores the instance's struct pointer, and the outer dict
+    read hands it back as an int64 word. Cast straight to the container type
+    the accessors read the instance's type tag as the container header (a
+    SIGSEGV in `mojo_list_get_boxed`; `len` returned an address for a dict).
+    `mojo_listsub_word` / `mojo_dictsub_word` answer the instance's backing
+    container for such a word and the word unchanged for everything else, so a
+    real container word is untouched.
 
     Both casts into a container go through here (`_cast`, `_cast_into`), the
     same as the pointer-width widening above."""
-    if not gimple_ctypes.TypeLattice.is_list(ctype):
+    if gimple_ctypes.TypeLattice.is_list(ctype):
+        unwrap = 'mojo_listsub_word'
+    elif gimple_ctypes.TypeLattice.is_dict(ctype):
+        unwrap = 'mojo_dictsub_word'
+    else:
         return val
     src = gimple_ctypes._elem_name(gen.var_types.get(_as_str(val)))
     if not isinstance(src, str) or not gimple_ctypes.TypeLattice.is_word(src):
         return val
-    _lsw = gen._new_temp('int64_t')
-    gen._rt_into(_lsw, 'mojo_listsub_word', [_as_str(val)])
-    return _lsw
+    _sw = gen._new_temp('int64_t')
+    gen._rt_into(_sw, unwrap, [_as_str(val)])
+    return _sw
 
 
 def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     """`dst = (ctype) val;` into an existing temp, which must be declared
     `ctype`."""
     _ct = gimple_ctypes._elem_name(ctype)
-    val = _listsub_word_for_list(gen, _ct, val)
+    val = _subclass_word_for_container(gen, _ct, val)
     val = _ptr_cast_widen(gen, _ct, val)
     if gimple_ctypes.TypeLattice.is_double(_ct) and _is_number_word(gen, _as_str(val)):
         gen._rt_into(_as_str(dst), 'mojo_box_double', [_as_str(val)])

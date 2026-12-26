@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-a-structs-method-is-not-9 land?
+# Land: should finished branch fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2 land?
 
-**Branch:** `work/bug-land-formal-a-structs-method-is-not-9` (task `bug-land-formal-a-structs-method-is-not-9`; its tip is also saved as `refs/archive/work/bug-land-formal-a-structs-method-is-not-9`, so dropping it loses nothing).
-**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 16 behind it; task started 2026-12-25 23:42:49
-**Original work:** Fix the bug in bugs/LAND-formal-a-structs-method-is-not-5.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or re
-**Original claims:** bug:LAND-formal-a-structs-method-is-not-5
+**Branch:** `work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2` (task `fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 14 behind it; task started 2026-12-26 03:29:44
+**Original work:** Branch work/bug-formal-a-word-does-not-say-what-it-i-4 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_a_word_does_not_say_what_it_is-part19.md at its ROOT CAUSE. Read the doc's S
+**Original claims:** bug:FORMAL_a_word_does_not_say_what_it_is-part19
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-26 00:31:57: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 16 behind it; task started 2026-12-25 23:42:49)
-  Branch: work/bug-land-formal-a-structs-method-is-not-9
+- 2026-12-26 04:03:44: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 14 behind it; task started 2026-12-26 03:29:44)
+  Branch: work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2
   Conflicting files: bugs/OPEN_WORK.md

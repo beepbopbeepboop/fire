@@ -761,6 +761,30 @@ def dict_update_sites(fn) -> list:
     return out
 
 
+def dict_setdefault_sites(fn) -> list:
+    """`[(node, name, key, default), ...]` — this function's
+    `d.setdefault(key, default)` sites.
+
+    `setdefault` inserts at most one pair when the key is missing, so it needs
+    room the same way a subscript store does. The lowering answers the one
+    spelling a bare NAME receiver with two positional arguments and no keywords.
+    """
+    out = []
+    for node in iter_nodes(getattr(fn, "body", None) or []):
+        if not isinstance(node, F.CallExpr):
+            continue
+        func = node.func
+        if not isinstance(func, F.MemberExpr) or func.member != "setdefault":
+            continue
+        if not isinstance(func.obj, F.IdentExpr):
+            continue
+        args = list(getattr(node, "args", None) or [])
+        if len(args) != 2 or getattr(node, "kwargs", None):
+            continue
+        out.append((node, func.obj.name, args[0], args[1]))
+    return out
+
+
 def _update_arg_pairs(fn, arg):
     """How many pairs one execution of `fn`'s `update` on `arg` can insert,
     or None when the argument's size is not stated by this build.
@@ -810,6 +834,19 @@ def _update_name_demand(fn) -> dict:
             total += pairs
         if ok:
             out[name] = total
+    # `setdefault` inserts at most one pair per site. It uses the same
+    # name-bound-to-dict-literals guard as `update`: only a name this
+    # function owns (bound only to dict literals) has room reserved here.
+    sd: dict = {}
+    for _node, name, _key, _default in dict_setdefault_sites(fn):
+        sd.setdefault(name, 0)
+        sd[name] += 1
+    for name, n in sd.items():
+        bound = _literals_bound_to(fn, name)
+        literals = [lit for lit in bound if isinstance(lit, F.DictExpr)]
+        if not literals or len(literals) != len(bound):
+            continue
+        out[name] = out.get(name, 0) + n
     return out
 
 
@@ -834,6 +871,11 @@ def _update_param_demand(defs, param):
             if pairs is None:
                 return None
             total += pairs
+        for _node, name, _key, _default in dict_setdefault_sites(fn):
+            if name != param:
+                continue
+            found = True
+            total += 1
         seen.add(total if found else 0)
     return seen.pop() if len(seen) == 1 else None
 
@@ -914,11 +956,12 @@ def dict_update_room(functions):
         name = getattr(fn, "name", None)
         if name:
             defs_by_name.setdefault(name, []).append(fn)
-    # The callices whose body holds at least one `update` site — the only
-    # ones a call site can feed room to.
+    # The callices whose body holds at least one `update` or `setdefault`
+    # site — the only ones a call site can feed room to (both may insert).
     updating: dict = {}
     for name, defs in defs_by_name.items():
-        updating[name] = any(dict_update_sites(fn) for fn in defs)
+        updating[name] = any(dict_update_sites(fn) or dict_setdefault_sites(fn)
+                             for fn in defs)
     # `(callee, param) -> [site records]`, one record per call site that
     # feeds it: `(literals, base, extra, proven)`.
     sites: dict = {}
@@ -1134,32 +1177,32 @@ def dict_update_arg_refusal(dotted: str, spelled_arg) -> str:
             f"that is not a blob's header as a pair count.")
 
 
-def dict_update_container_key_refusal(dotted: str) -> str:
-    """`update` on a dict whose keys are established CONTAINERS.
+def dict_method_container_key_refusal(dotted: str, method: str) -> str:
+    """A dict method on a dict whose keys are established CONTAINERS.
 
-    The merge compares the argument's key words against the receiver's by
-    WORD (or by text where `key_comparison` says the keys are strings), and a
-    container key's word is its blob's ADDRESS: two equal tuples made at two
-    places are two blobs, so the word compare misses a key CPython holds and
-    the merge would insert a duplicate instead of overwriting — a plausible-
-    looking wrong answer behind a clean build. The store's element-wise scan
-    (`_emit_key_blob_eq`) answers that table, and its admission needs a needle
-    this build can unroll against; an `update` argument's keys are run-time
-    words of a blob this walk only counts, so the honest answer here is the
-    refusal, not the compare.
+    The method compares key words (or text for string keys), and a container
+    key's word is its blob's ADDRESS: two equal tuples built at two places are
+    two words, so the compare would miss a key the receiver holds. The dict
+    subscript's element-wise scan answers that table, but its admission needs a
+    needle this build can unroll against; a method's key is a run-time word, so
+    the honest answer is the refusal, not the compare.
     """
-    return (f"{dotted}() is a method call on a value, and `update` merges by "
-            f"comparing the argument's key words against the receiver's — but "
-            f"this receiver's keys are established to be CONTAINERS: a "
-            f"container key's word is its blob's address, so two equal tuples "
-            f"built at two places are two words, and the compare would miss a "
-            f"key the receiver holds and insert a duplicate where CPython "
-            f"overwrites. The dict subscript answers that table with its "
-            f"element-wise scan, whose admission needs a needle this build can "
-            f"unroll against; an update argument's keys are run-time words of "
-            f"a blob, so `update` on a container-keyed dict is refused rather "
-            f"than merged by address. Use scalar keys (text or numbers) for a "
-            f"table an `update` merges into.")
+    return (f"{dotted}() is a method call on a value, and `{method}` compares "
+            f"key words against the receiver's — but this receiver's keys are "
+            f"established to be CONTAINERS: a container key's word is its blob's "
+            f"address, so two equal tuples built at two places are two words, "
+            f"and the compare would miss a key the receiver holds. The dict "
+            f"subscript answers that table with its element-wise scan, whose "
+            f"admission needs a needle this build can unroll against; a "
+            f"method's key is a run-time word, so `{method}` on a "
+            f"container-keyed dict is refused rather than compared by address. "
+            f"Use scalar keys (text or numbers) for a table a `{method}` "
+            f"operates on.")
+
+
+def dict_update_container_key_refusal(dotted: str) -> str:
+    """`update` on a dict whose keys are established CONTAINERS."""
+    return dict_method_container_key_refusal(dotted, "update")
 
 
 def dict_update_no_room_message(name: str) -> str:
@@ -1184,6 +1227,64 @@ def dict_update_no_room_message(name: str) -> str:
             f"for a new key, give the table the key where it is built — a dict "
             f"literal with the entry already in it — or make every call site "
             f"hand over a dict literal this build can size.")
+
+
+def dict_pop_receiver_refusal(dotted: str, shape) -> str:
+    return (f"{dotted}() is a method call on a value, and `pop` lowers only as "
+            f"`dict.pop`, which removes a key from a pair blob and returns its "
+            f"value (or a default). Its receiver is {shape or 'a plain word'}, "
+            f"which this build cannot establish to be a dict: a dict and a list "
+            f"are the same counted blob here, so only the evidence `is_dict_value` "
+            f"reads says which one a word is — a dict literal or comprehension, "
+            f"a `Dict[…]` annotation, a name bound to a dict, or (in a program "
+            f"with imports) every call site of the function agreeing it is handed "
+            f"one. Refused rather than removing from whatever blob the word "
+            f"addresses, which for a list would shift the wrong storage.")
+
+
+def dict_pop_receiver_shape_refusal(dotted: str, shape) -> str:
+    return (f"{dotted}() is a method call on a value whose receiver is a dict "
+            f"this build can see but not a NAME it can key by: the receiver "
+            f"must be a bare name so the operation can be lowered against the "
+            f"dict's blob. This receiver is {shape or 'a plain word'}. Bind the "
+            f"dict to a name and call the method on the name.")
+
+
+def dict_setdefault_receiver_refusal(dotted: str, shape) -> str:
+    return (f"{dotted}() is a method call on a value, and `setdefault` lowers "
+            f"only as `dict.setdefault`, which returns the value for a key if "
+            f"present and otherwise inserts a default and returns it. Its "
+            f"receiver is {shape or 'a plain word'}, which this build cannot "
+            f"establish to be a dict: a dict and a list are the same counted "
+            f"blob here, so only the evidence `is_dict_value` reads says which "
+            f"one a word is — a dict literal or comprehension, a `Dict[…]` "
+            f"annotation, a name bound to a dict, or (in a program with "
+            f"imports) every call site of the function agreeing it is handed "
+            f"one. Refused rather than inserting into whatever blob the word "
+            f"addresses.")
+
+
+def dict_setdefault_receiver_shape_refusal(dotted: str, shape) -> str:
+    return (f"{dotted}() is a method call on a value whose receiver is a dict "
+            f"this build can see but not a NAME it can key room by: the "
+            f"insert arm needs the room the receiver's blob reserved, and that "
+            f"room is keyed by the name the blob is bound under — the dict "
+            f"literal's census in the function that built it, or the call "
+            f"sites of the function that receives it. This receiver is "
+            f"{shape or 'a plain word'}. Bind the dict to a name and call the "
+            f"method on the name.")
+
+
+def dict_setdefault_no_room_message(name: str) -> str:
+    return (f"formal: a dict setdefault into {name!r} needs a pair this build "
+            f"cannot reserve, because no call site of this function establishes "
+            f"room behind the blob it is handed: the insert writes at the "
+            f"receiver's count, and the count's room is the least any call site "
+            f"reserved — which is nothing when a site hands over something this "
+            f"build cannot size, or when the function is never called here. "
+            f"Overwrites of keys the receiver holds need no room and never "
+            f"reach this. Give the dict the key where it is built, or pass a "
+            f"dict literal whose room this call site can count.")
 
 
 def dict_update_overflow_message(name: str, capacity: int) -> str:

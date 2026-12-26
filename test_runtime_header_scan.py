@@ -817,7 +817,14 @@ def test_every_declaration_is_seen():
     # exception type tag question in `_isinstance_word`, `type(e)` and
     # `raise x`; `--fix` wrote every quoted figure from the live scan, which
     # also absorbed one pre-existing unledgered declaration).
-    for header, want in (('fire_runtime.h', 1158),   # --fix writes the live figure
+    # 1162 -> 1165 (2026-12-26, Mojo-source t-strings render TString text):
+    # THREE names, the runtime render helpers the formal emitters call for a
+    # `.mojo` t-string's fields: `mojo_tstring_render_part_int` (int64_t in,
+    # char * out) and `_bool` (int64_t in, char * out) are word-shaped, and
+    # `_double` (double in, char * out) is box-shaped by the live rule (a
+    # double crosses as a box). Word 641 -> 643, box 642 -> 643, total
+    # 1283 -> 1286. `--fix` wrote every quoted figure from the live scan.
+    for header, want in (('fire_runtime.h', 1165),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double

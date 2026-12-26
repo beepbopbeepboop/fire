@@ -10678,7 +10678,8 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
                           f"  _p->_data = (MojoDict *) _dd;\n")
         elif _is_list_sub:
             _dsub_init = ("  _dd = mojo_list_new ();\n"
-                          f"  _p->_data = (MojoList *) _dd;\n")
+                          f"  _p->_data = (MojoList *) _dd;\n"
+                          f"  mojo_register_listsub_owner ((int64_t)(intptr_t)_dd, (int64_t){_struct_type_id(sn)});\n")
         else:
             _dsub_init = ""
         # `_init_S` puts a block of `sizeof(S)` bytes into the state a fresh
@@ -21885,6 +21886,13 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'parts': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            # Filled by the formal lowerer (`formal.model.strings.lower_tstring_specs`)
+            # before type analysis: the parsed interpolation expression nodes and the
+            # evaluated format-spec expression nodes (one per interpolation; the spec
+            # entry is None when the spec has no nested field). Lists of AST nodes,
+            # same shape as `parts`.
+            'expr_nodes': 'MojoList *',
+            'spec_exprs': 'MojoList *',
         }
         self.struct_field_types['ImagLiteral'] = {
             'value': 'double',

@@ -334,22 +334,26 @@ class LastWords:
 
     # The two that have the value in a register, at a check that stops.
     def _say_text(self, head, reg):
-        """`head` and the `repr` of the text in `reg`. One that needs an escape
-        in it is left out: what was said before is all there is."""
+        """`head` and the `repr` of the text in `reg`."""
         if not self.python_source:
             return
-        end, double = self._word_label("end"), self._word_label("double")
+        end = self._word_label("end")
+        double = self._word_label("double")
+        escaped = self._word_label("escaped")
         self._keep_word(reg)
         self._ask_kept("strpbrk", "\\\x7f" + "".join(map(chr, range(1, 32))))
-        self._jump_if_word(end)
+        self._jump_if_word(escaped)
         self._ask_kept("strpbrk", "'")
         self._jump_if_word(double)
         self._write_kept(head + "'%s'\n")
         self._jump(end)
         self.asm.label(double)
         self._ask_kept("strpbrk", '"')
-        self._jump_if_word(end)
+        self._jump_if_word(escaped)
         self._write_kept(head + '"%s"\n')
+        self._jump(end)
+        self.asm.label(escaped)
+        self._emit_say_text_escaped(head)
         self.asm.label(end)
 
     def _say_number(self, head, reg, tail=""):
@@ -503,6 +507,125 @@ class Arm64LastWords(LastWords):
     def _jump(self, label):
         self._emit_b_to(label)
 
+    def _emit_say_text_escaped(self, head):
+        """Write `head` and the repr of the kept string, escaping as needed."""
+        a = self.asm
+        keep_single = self._word_label("esc_sq")
+        loop = self._word_label("esc_loop")
+        done = self._word_label("esc_done")
+        next_ch = self._word_label("esc_next")
+        is_backslash = self._word_label("esc_bs")
+        is_quote = self._word_label("esc_q")
+        is_nl = self._word_label("esc_nl")
+        is_tab = self._word_label("esc_tab")
+        is_cr = self._word_label("esc_cr")
+        is_ctrl = self._word_label("esc_ctrl")
+        emit_char = self._word_label("esc_ch")
+
+        # Quote choice: use " only when the string has ' and no ".
+        a.emit(A.encode_movz_xd_imm(21, ord("'")))
+        self._ask_kept("strpbrk", "'")
+        a.emit(A.encode_cbz_xn(0, 0))
+        a.emit_label_rel(keep_single, here_offset=-4)
+        self._ask_kept("strpbrk", '"')
+        a.emit(A.encode_cbnz_xn(0, 0))
+        a.emit_label_rel(keep_single, here_offset=-4)
+        a.emit(A.encode_movz_xd_imm(21, ord('"')))
+        a.label(keep_single)
+
+        def emit_lit(s):
+            def emit():
+                a.emit(A.encode_movz_xd_imm(0, 2))
+                self.asm.emit_adrp_add(1, self._intern_string(s))
+                self._emit_extern_call("dprintf", 2)
+            self._trap_calls(emit)
+
+        def emit_fmt(fmt, reg, is_char=False):
+            def emit():
+                a.emit(A.encode_movz_xd_imm(0, 2))
+                self.asm.emit_adrp_add(1, self._intern_string(fmt))
+                a.emit(A.encode_mov_zr_xn(2, reg))
+                self._emit_extern_call("dprintf", 3)
+            self._trap_calls(emit)
+
+        # Print head.
+        emit_lit(head)
+        # Print opening quote.
+        emit_fmt("%c", 21)
+
+        # Loop over bytes.
+        a.emit(A.encode_mov_zr_xn(20, 19))
+        a.label(loop)
+        a.emit(A.encode_ldrb_wd_wn(22, 20, 0))
+        a.emit(A.encode_cbz_xn(0, 22))
+        a.emit_label_rel(done, here_offset=-4)
+
+        # backslash
+        a.emit(A.encode_cmp_xn_imm(22, 92))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_backslash, here_offset=-4)
+        # quote char
+        a.emit(A.encode_cmp_xn_xm(22, 21))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_quote, here_offset=-4)
+        # newline
+        a.emit(A.encode_cmp_xn_imm(22, 10))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_nl, here_offset=-4)
+        # tab
+        a.emit(A.encode_cmp_xn_imm(22, 9))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_tab, here_offset=-4)
+        # carriage return
+        a.emit(A.encode_cmp_xn_imm(22, 13))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_cr, here_offset=-4)
+        # control char (< 0x20) or DEL (0x7f)
+        a.emit(A.encode_cmp_xn_imm(22, 0x20))
+        a.emit(A.encode_b_cond("cc", 0))
+        a.emit_label_rel(is_ctrl, here_offset=-4)
+        a.emit(A.encode_cmp_xn_imm(22, 0x7f))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_ctrl, here_offset=-4)
+        # normal char
+        emit_fmt("%c", 22)
+        self._emit_b_to(next_ch)
+
+        a.label(is_backslash)
+        emit_lit("\\\\")
+        self._emit_b_to(next_ch)
+
+        a.label(is_quote)
+        # print backslash then quote char
+        emit_lit("\\")
+        emit_fmt("%c", 21)
+        self._emit_b_to(next_ch)
+
+        a.label(is_nl)
+        emit_lit("\\n")
+        self._emit_b_to(next_ch)
+
+        a.label(is_tab)
+        emit_lit("\\t")
+        self._emit_b_to(next_ch)
+
+        a.label(is_cr)
+        emit_lit("\\r")
+        self._emit_b_to(next_ch)
+
+        a.label(is_ctrl)
+        emit_fmt("\\x%02x", 22)
+        self._emit_b_to(next_ch)
+
+        a.label(next_ch)
+        a.emit(A.encode_add_xd_xn_imm(20, 20, 1))
+        self._emit_b_to(loop)
+
+        a.label(done)
+        # Print closing quote and newline.
+        emit_fmt("%c", 21)
+        emit_lit("\n")
+
 
 class X8664LastWords(LastWords):
     """The machine half for x86-64, with RBX for the word."""
@@ -586,3 +709,126 @@ class X8664LastWords(LastWords):
 
     def _jump(self, label):
         self._emit_jmp(label)
+
+    def _emit_say_text_escaped(self, head):
+        """Write `head` and the repr of the kept string, escaping as needed."""
+        a = self.asm
+        R = X.Reg
+        keep_single = self._word_label("esc_sq")
+        loop = self._word_label("esc_loop")
+        done = self._word_label("esc_done")
+        next_ch = self._word_label("esc_next")
+        is_backslash = self._word_label("esc_bs")
+        is_quote = self._word_label("esc_q")
+        is_nl = self._word_label("esc_nl")
+        is_tab = self._word_label("esc_tab")
+        is_cr = self._word_label("esc_cr")
+        is_ctrl = self._word_label("esc_ctrl")
+
+        # Quote choice: use " only when the string has ' and no ".
+        self._emit_mov_imm(R.R13, ord("'"))
+        self._ask_kept("strpbrk", "'")
+        a.emit(X.encode_test_r64_r64(R.RAX, R.RAX))
+        a.emit(X.encode_jcc_rel32(0x4, 0))  # je -> no single quote
+        a.emit_label_rel32(keep_single, -4)
+        self._ask_kept("strpbrk", '"')
+        a.emit(X.encode_test_r64_r64(R.RAX, R.RAX))
+        a.emit(X.encode_jcc_rel32(0x5, 0))  # jne -> has both
+        a.emit_label_rel32(keep_single, -4)
+        self._emit_mov_imm(R.R13, ord('"'))
+        a.label(keep_single)
+
+        def emit_lit(s):
+            def emit():
+                self._emit_mov_imm(R.RDI, 2)
+                self._load_text(R.RSI, s)
+                self._emit_mov_imm(R.RAX, 0)
+                self._emit_extern_call("dprintf")
+            self._trap_calls(emit)
+
+        def emit_fmt(fmt, reg):
+            def emit():
+                self._emit_mov_imm(R.RDI, 2)
+                self._load_text(R.RSI, fmt)
+                a.emit(X.encode_mov_r64_r64(R.RDX, reg))
+                self._emit_mov_imm(R.RAX, 0)
+                self._emit_extern_call("dprintf")
+            self._trap_calls(emit)
+
+        # Print head.
+        emit_lit(head)
+        # Print opening quote.
+        emit_fmt("%c", R.R13)
+
+        # Loop over bytes.
+        a.emit(X.encode_mov_r64_r64(R.R12, R.RBX))
+        a.label(loop)
+        a.emit(X.encode_movzx_r64_rm8(R.R14, R.R12, 0))
+        a.emit(X.encode_test_r64_r64(R.R14, R.R14))
+        a.emit(X.encode_jcc_rel32(0x4, 0))  # je -> done
+        a.emit_label_rel32(done, -4)
+
+        # backslash
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 92))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_backslash, -4)
+        # quote char
+        a.emit(X.encode_cmp_r64_r64(R.R14, R.R13))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_quote, -4)
+        # newline
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 10))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_nl, -4)
+        # tab
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 9))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_tab, -4)
+        # carriage return
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 13))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_cr, -4)
+        # control char (< 0x20) or DEL (0x7f)
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 0x20))
+        a.emit(X.encode_jcc_rel32(0x2, 0))  # jb
+        a.emit_label_rel32(is_ctrl, -4)
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 0x7f))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_ctrl, -4)
+        # normal char
+        emit_fmt("%c", R.R14)
+        self._emit_jmp(next_ch)
+
+        a.label(is_backslash)
+        emit_lit("\\\\")
+        self._emit_jmp(next_ch)
+
+        a.label(is_quote)
+        emit_lit("\\")
+        emit_fmt("%c", R.R13)
+        self._emit_jmp(next_ch)
+
+        a.label(is_nl)
+        emit_lit("\\n")
+        self._emit_jmp(next_ch)
+
+        a.label(is_tab)
+        emit_lit("\\t")
+        self._emit_jmp(next_ch)
+
+        a.label(is_cr)
+        emit_lit("\\r")
+        self._emit_jmp(next_ch)
+
+        a.label(is_ctrl)
+        emit_fmt("\\x%02x", R.R14)
+        self._emit_jmp(next_ch)
+
+        a.label(next_ch)
+        a.emit(X.encode_add_r64_imm32(R.R12, 1))
+        self._emit_jmp(loop)
+
+        a.label(done)
+        # Print closing quote and newline.
+        emit_fmt("%c", R.R13)
+        emit_lit("\n")

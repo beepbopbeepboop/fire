@@ -4220,6 +4220,34 @@ TSTRING_REPR_HELPER = "mojo_template_repr"
 # link-line scan (`formal/build.py::_runtime_word_calls`) and both
 # emitters cannot disagree about the symbol.
 TSTRING_CONCAT_HELPER = "mojo_template_concat"
+# The runtime entry points a `.mojo` t-string's rendered text calls: each
+# interpolation value is converted to a fresh `char *` by one of these (a
+# string value needs no helper — it is already `char *`). Named once here so
+# the link-line scan (`formal/build.py::_runtime_word_calls`) and both emitters
+# cannot disagree about which symbols a rendered t-string needs.
+TSTRING_RENDER_INT_HELPER = "mojo_tstring_render_part_int"
+TSTRING_RENDER_BOOL_HELPER = "mojo_tstring_render_part_bool"
+TSTRING_RENDER_DOUBLE_HELPER = "mojo_tstring_render_part_double"
+TSTRING_RENDER_HELPERS = (TSTRING_RENDER_INT_HELPER,
+                          TSTRING_RENDER_BOOL_HELPER,
+                          TSTRING_RENDER_DOUBLE_HELPER)
+
+
+def mark_mojo_rendered_tstrings(stmts) -> int:
+    """Mark t-string literals in a Mojo source for rendered-string lowering.
+
+    A `.mojo` t-string is the language's rendered TString text (a string),
+    not a PEP 750 Template object. The formal backend's Template/TEMPLATE_KIND
+    arms build a Template and only apply to Python-source t-strings; for a Mojo
+    source the literal must be rendered as its text. This marker is the
+    source-language answer those arms consult. Returns the number marked.
+    """
+    marked = 0
+    for node in iter_nodes(stmts):
+        if is_tstring_literal(node):
+            node.mojo_rendered = True
+            marked += 1
+    return marked
 
 
 def tstring_runtime_helpers(node) -> tuple:
@@ -4234,6 +4262,16 @@ def tstring_runtime_helpers(node) -> tuple:
     program binding `t = t"n={n}"` with the scan unaware built on both
     architectures and died with "the image would bind 2 symbol(s) that
     nothing provides"."""
+    if getattr(node, "mojo_rendered", False):
+        # A Mojo-source t-string is rendered as text, not built as a
+        # Template, so it needs none of the template constructors; with fields
+        # it calls the render helpers the emitters invoke to stringify each
+        # value. The scan has no kind map, so it names all three helpers for
+        # any field-bearing literal (a superset of what one literal calls,
+        # like every other arm of `_runtime_word_calls`). A field-less one
+        # concatenates no value and calls no helper.
+        _strings, interpolations = tstring_template_parts(node)
+        return TSTRING_RENDER_HELPERS if interpolations else ()
     _strings, interpolations = tstring_template_parts(node)
     if interpolations:
         return (TSTRING_INTERPOLATION_HELPER, TSTRING_TEMPLATE_HELPER)

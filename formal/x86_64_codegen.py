@@ -5263,6 +5263,75 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.R11, M.BLOB_HEADER_BYTES + stride * i))
         self._emit_blob_base(offset, Reg.RAX)
 
+    def _emit_str_concat_stack(self) -> None:
+        """Concat left=[RSP+16], right=[RSP+0] (pushed slots) -> RAX.
+
+        Consumes both slots. Same malloc+strcpy+strcat as `_emit_str_concat`.
+        """
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # right
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._push_slot(Reg.RAX)  # len_right
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 2 * _SLOT))  # left
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._pop_slot(Reg.RDI)  # len_right
+        self.asm.emit(encode_add_r64_r64(Reg.RDI, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm32(Reg.RDI, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))  # dest
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, _SLOT))  # left
+        self._emit_extern_call("strcpy")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))  # dest
+        self._pop_slot(Reg.RSI)  # right
+        self._emit_extern_call("strcat")
+        self._pop_slot(Reg.R11)  # left
+
+    def _emit_tstring_stringify(self, node) -> None:
+        """Render one t-string interpolation value as a C string in RAX."""
+        kind = self._expr_str_kind(node)
+        if kind == M.STR_KIND:
+            self._emit_expr(node)
+            return
+        if kind == M.FLOAT_KIND:
+            self._emit_expr(node)
+            # double bit pattern in RAX; SysV passes double args in XMM0.
+            self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
+            self._emit_extern_call(M.TSTRING_RENDER_DOUBLE_HELPER)
+            return
+        self._emit_expr(node)
+        if isinstance(node, F.BoolLiteral):
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call(M.TSTRING_RENDER_BOOL_HELPER)
+        else:
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call(M.TSTRING_RENDER_INT_HELPER)
+
+    def _emit_tstring_rendered(self, expr) -> None:
+        """A Mojo-source t-string rendered as its TString text (a string).
+
+        Mojo's `t"..."` renders to the interpolated string text (not a PEP 750
+        Template object — that is the Python-source case). Concatenate the
+        literal parts with the rendered form of each interpolation value.
+        """
+        strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        # Accumulator string in RAX.
+        self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+        self.asm.emit_label_rip(self._intern_string(strings[0] if strings else ""),
+                                here_offset=-4)
+        for i, (_expr_text, _spec, _conv) in enumerate(interpolations):
+            # acc = concat(acc, rendered(value))
+            self._push_slot(Reg.RAX)  # left = acc
+            self._emit_tstring_stringify(expr_nodes[i])
+            self._push_slot(Reg.RAX)  # right = rendered
+            self._emit_str_concat_stack()
+            # acc = concat(acc, next literal)
+            self._push_slot(Reg.RAX)  # left = acc
+            next_lit = strings[i + 1] if i + 1 < len(strings) else ""
+            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+            self.asm.emit_label_rip(self._intern_string(next_lit), here_offset=-4)
+            self._push_slot(Reg.RAX)  # right = literal
+            self._emit_str_concat_stack()
+
     def _emit_tstring(self, expr) -> None:
         """A t-string literal → a real Template, built by the runtime.
 
@@ -5391,7 +5460,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
         if isinstance(expr, F.TstringLiteral):
-            return True
+            # A Mojo-source t-string renders as a string, not a Template.
+            return bool(self.python_source)
         if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
             return True
         return self._template_base_by_construction(expr)
@@ -6098,6 +6168,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
+        # A Mojo-source t-string is the language's rendered TString TEXT (a
+        # string), not a PEP 750 Template. The source decides; a Python-source
+        # t-string keeps TEMPLATE_KIND (from the model / template field reads).
+        if isinstance(expr, F.TstringLiteral) and not self.python_source:
+            return M.STR_KIND
         # A Template's `strings[i]` and `.expression` are `char *` words; asked
         # first, because the shapes are Template-rooted and no name table holds
         # them (`_template_field_kind`), exactly as arm64's twin does.
@@ -7458,6 +7533,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # says which one a word is — the same shape of guard as `set_add`'s,
             # and the arm itself (`_emit_dict_update`) asks it.
             self._emit_dict_update(e)
+        elif how == "dict_pop":
+            self._emit_dict_pop(e)
+        elif how == "dict_setdefault":
+            self._emit_dict_setdefault(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -11065,6 +11144,212 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_call_exit(1)
         self.asm.label(end_label)
 
+    def _emit_dict_pop(self, e: F.CallExpr) -> None:
+        """`d.pop(k, default)` — remove k and return its value, or return default."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_pop_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_pop_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "pop"))
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dpop{wid}_loop"
+        hit_label = f"{fn}_dpop{wid}_hit"
+        miss_label = f"{fn}_dpop{wid}_miss"
+        shift_label = f"{fn}_dpop{wid}_shift"
+        shift_done = f"{fn}_dpop{wid}_sdone"
+        done_label = f"{fn}_dpop{wid}_done"
+
+        # slots: [RSP+0]=base, [RSP+16]=key, [RSP+32]=default
+        self._emit_expr(default_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(key_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)
+        self._push_slot(Reg.RAX)
+        # RSI = base, R10 = count, R11 = i
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        # candidate key at base + 8 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))  # needle
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(hit_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.pop(...)`",
+                "REMOVES a pair"))
+            self._emit_call_exit(1)
+        # return value = value slot at base + 16 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+        # stash return value in default slot
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))
+        # shift: j = i+1; while j < count: copy pair j -> j-1
+        self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.R11))
+        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))   # j = i+1
+        self.asm.label(shift_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.RCX, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, shift_done)
+        # src key/value at base+8+16*j / base+16+16*j
+        self._emit_elem_addr(Reg.RSI, Reg.RCX, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 8))
+        # dst index = j-1
+        self.asm.emit(encode_mov_r64_r64(Reg.RDX, Reg.RCX))
+        self.asm.emit(encode_sub_r64_imm8(Reg.RDX, 1))
+        self._emit_elem_addr(Reg.RSI, Reg.RDX, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RDI))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
+        self._emit_jmp(shift_label)
+        self.asm.label(shift_done)
+        # decrement count
+        self.asm.emit(encode_sub_r64_imm8(Reg.R10, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+        # return stashed value
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))
+        self._emit_jmp(done_label)
+
+        self.asm.label(miss_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))  # default
+        self.asm.label(done_label)
+        for _ in range(3):
+            self._pop_slot(Reg.R11)
+
+    def _emit_dict_setdefault(self, e: F.CallExpr) -> None:
+        """`d.setdefault(k, default)` — return existing value or insert default."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_setdefault_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_setdefault_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "setdefault"))
+        name = recv.name
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dsd{wid}_loop"
+        hit_label = f"{fn}_dsd{wid}_hit"
+        miss_label = f"{fn}_dsd{wid}_miss"
+        oob_label = f"{fn}_dsd{wid}_oob"
+        done_label = f"{fn}_dsd{wid}_done"
+
+        # slots: [RSP+0]=base, [RSP+16]=key, [RSP+32]=default
+        self._emit_expr(default_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(key_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)
+        self._push_slot(Reg.RAX)
+        # RSI = base, R10 = count, R11 = i
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(hit_label)
+        # return existing value
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+        self._emit_jmp(done_label)
+
+        self.asm.label(miss_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.setdefault(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_call_exit(1)
+        if cap == 0:
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_setdefault_no_room_message(name))
+            self._emit_call_exit(1)
+        else:
+            self.asm.emit(encode_cmp_r64_imm32(Reg.R10, cap))
+            self._emit_setcc_bool(Reg.R8, "setae")
+            self._emit_jcc_bool(Reg.R8, COND_NE, oob_label)
+            # insert at end: base + 8 + 16*count
+            self._emit_elem_addr(Reg.RSI, Reg.R10, Reg.R9, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))  # key
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 32))  # default
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.R11))
+            self.asm.emit(encode_add_r64_imm32(Reg.R10, 1))
+            self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))  # return default
+            self._emit_jmp(done_label)
+            self.asm.label(oob_label)
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(
+                M.dict_store_overflow_message(name, cap))
+            self._emit_call_exit(1)
+
+        self.asm.label(done_label)
+        for _ in range(3):
+            self._pop_slot(Reg.R11)
+
     def _emit_dict_update(self, e: F.CallExpr) -> None:
         """`d.update(o)` — merge o's pairs into d, one pair at a time.
 
@@ -11545,7 +11830,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
+            # A `.mojo` t-string is the language's rendered TString text (a
+            # string), not a PEP 750 Template object; a `.py` t-string builds a
+            # Template. The source language decides which.
+            if not self.python_source:
+                self._emit_tstring_rendered(expr)
+            else:
+                self._emit_tstring(expr)
             return
 
         # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]

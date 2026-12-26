@@ -4948,7 +4948,13 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
+            # A `.mojo` t-string is the language's rendered TString text (a
+            # string), not a PEP 750 Template object; a `.py` t-string builds a
+            # Template. The source language decides which.
+            if not self.python_source:
+                self._emit_tstring_rendered(expr)
+            else:
+                self._emit_tstring(expr)
             return
 
         # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]
@@ -7123,6 +7129,219 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_exit(1)
         self.asm.label(end_label)
 
+    def _emit_dict_pop(self, e: F.CallExpr) -> None:
+        """`d.pop(k, default)` — remove k and return its value, or return default.
+
+        The scan is the same linear pair-blob scan and key comparison as the
+        other dict operations. A hit returns the value, shifts the tail down one
+        pair and decrements the count; a miss returns the default.
+        """
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_pop_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_pop_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "pop"))
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dpop{sid}_loop"
+        hit_label = f"{fn}_dpop{sid}_hit"
+        miss_label = f"{fn}_dpop{sid}_miss"
+        shift_label = f"{fn}_dpop{sid}_shift"
+        shift_done = f"{fn}_dpop{sid}_sdone"
+        done_label = f"{fn}_dpop{sid}_done"
+
+        # stack: [SP+32]=default, [SP+16]=key, [SP+0]=base
+        self._emit_expr(default_expr)
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        self._emit_expr(key_expr)
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        self._emit_expr(recv)
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        # X9 = base, X2 = count, X3 = i
+        self.asm.emit(encode_ldr_xt_xn_imm(9, 31, 0))    # base
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 9, 0))      # count
+        self.asm.emit(encode_movz_wd_imm(3, 0))           # i = 0
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_xn_xm(3, 2))
+        self.asm.emit(encode_cset_xd_cond(4, "ge"))
+        self.asm.emit(encode_cbnz_xn(0, 4))
+        self.asm.emit_label_rel(miss_label, here_offset=-4)
+        # X5 = &key_i = base + 8 + 16*i
+        self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 3))
+        self.asm.emit(encode_ldr_xt_xn_imm(6, 5, 0))      # candidate key
+        self.asm.emit(encode_ldr_xt_xn_imm(7, 31, 16))    # needle key
+        self._emit_key_word_eq(6, 7, 8, text)
+        self.asm.emit(encode_cbnz_xn(0, 8))
+        self.asm.emit_label_rel(hit_label, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(3, 3, 1))
+        self._emit_b_to(loop_label)
+
+        self.asm.label(hit_label)
+        if self._for_list_depth > 0 and not M.is_apart(e):
+            # pop removes a pair, which mutates the dict size during a walk.
+            self.asm.emit(encode_add_xd_xn_imm(31, 31, 48))
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.pop(...)`",
+                "REMOVES a pair"))
+            self._emit_exit(1)
+        # X0 = value to return
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 5, 8))
+        # stash return value in default slot
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 32))
+        # shift pairs down: j = i+1; while j < count: copy pair j to j-1
+        self.asm.emit(encode_add_xd_xn_imm(4, 3, 1))      # j = i+1
+        self.asm.label(shift_label)
+        self.asm.emit(encode_cmp_xn_xm(4, 2))
+        self.asm.emit(encode_cset_xd_cond(6, "ge"))       # j >= count
+        self.asm.emit(encode_cbnz_xn(0, 6))
+        self.asm.emit_label_rel(shift_done, here_offset=-4)
+        # src = base + 8 + 16*j
+        self.asm.emit(encode_add_xd_xn_imm(10, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 4))
+        self.asm.emit(encode_ldr_xt_xn_imm(6, 10, 0))
+        self.asm.emit(encode_ldr_xt_xn_imm(7, 10, 8))
+        # dst = base + 8 + 16*(j-1)
+        self.asm.emit(encode_sub_xd_xn_imm(11, 4, 1))
+        self.asm.emit(encode_add_xd_xn_imm(12, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(12, 12, 11))
+        self.asm.emit(encode_str_xt_xn_imm(6, 12, 0))
+        self.asm.emit(encode_str_xt_xn_imm(7, 12, 8))
+        self.asm.emit(encode_add_xd_xn_imm(4, 4, 1))
+        self._emit_b_to(shift_label)
+        self.asm.label(shift_done)
+        # decrement count
+        self.asm.emit(encode_sub_xd_xn_imm(2, 2, 1))
+        self.asm.emit(encode_str_xt_xn_imm(2, 9, 0))
+        # return stashed value
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 32))
+        self._emit_b_to(done_label)
+
+        self.asm.label(miss_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 32))    # default
+        self.asm.label(done_label)
+        # pop base, key, default
+        self.asm.emit(encode_add_xd_xn_imm(31, 31, 48))
+
+    def _emit_dict_setdefault(self, e: F.CallExpr) -> None:
+        """`d.setdefault(k, default)` — return existing value or insert default.
+
+        A hit returns the existing value. A miss inserts (k, default) at the
+        count (the same room/capacity bargain as a dict store/update insert) and
+        returns default.
+        """
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_setdefault_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_setdefault_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "setdefault"))
+        name = recv.name
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dsd{sid}_loop"
+        hit_label = f"{fn}_dsd{sid}_hit"
+        miss_label = f"{fn}_dsd{sid}_miss"
+        oob_label = f"{fn}_dsd{sid}_oob"
+        done_label = f"{fn}_dsd{sid}_done"
+
+        # stack: [SP+32]=default, [SP+16]=key, [SP+0]=base
+        self._emit_expr(default_expr)
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        self._emit_expr(key_expr)
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        self._emit_expr(recv)
+        self.asm.emit(encode_stp_sp_pre(0, 31))
+        # X9 = base, X2 = count, X3 = i
+        self.asm.emit(encode_ldr_xt_xn_imm(9, 31, 0))    # base
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 9, 0))      # count
+        self.asm.emit(encode_movz_wd_imm(3, 0))           # i = 0
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_xn_xm(3, 2))
+        self.asm.emit(encode_cset_xd_cond(4, "ge"))
+        self.asm.emit(encode_cbnz_xn(0, 4))
+        self.asm.emit_label_rel(miss_label, here_offset=-4)
+        # X5 = &key_i = base + 8 + 16*i
+        self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 3))
+        self.asm.emit(encode_ldr_xt_xn_imm(6, 5, 0))      # candidate key
+        self.asm.emit(encode_ldr_xt_xn_imm(7, 31, 16))    # needle key
+        self._emit_key_word_eq(6, 7, 8, text)
+        self.asm.emit(encode_cbnz_xn(0, 8))
+        self.asm.emit_label_rel(hit_label, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(3, 3, 1))
+        self._emit_b_to(loop_label)
+
+        self.asm.label(hit_label)
+        # return existing value
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 5, 8))
+        self._emit_b_to(done_label)
+
+        self.asm.label(miss_label)
+        if self._for_list_depth > 0 and not M.is_apart(e):
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.setdefault(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_exit(1)
+        if cap == 0:
+            self.asm.emit(encode_add_xd_xn_imm(31, 31, 48))
+            self._emit_stop_diagnostic(M.dict_setdefault_no_room_message(name))
+            self._emit_exit(1)
+        else:
+            self._emit_mov_imm("X3", cap)
+            self.asm.emit(encode_cmp_xn_xm(2, 3))
+            self.asm.emit(encode_cset_xd_cond(4, "cs"))   # count >= cap
+            self.asm.emit(encode_cbnz_xn(0, 4))
+            self.asm.emit_label_rel(oob_label, here_offset=-4)
+            # insert at end: addr = base + 8 + 16*count
+            self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 2))
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 16))   # key
+            self.asm.emit(encode_str_xt_xn_imm(6, 5, 0))
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 32))   # default/value
+            self.asm.emit(encode_str_xt_xn_imm(6, 5, 8))
+            self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+            self.asm.emit(encode_str_xt_xn_imm(2, 9, 0))
+            # return default
+            self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 32))
+            self._emit_b_to(done_label)
+            self.asm.label(oob_label)
+            self.asm.emit(encode_add_xd_xn_imm(31, 31, 48))
+            self._emit_stop_diagnostic(
+                M.dict_store_overflow_message(name, cap))
+            self._emit_exit(1)
+
+        self.asm.label(done_label)
+        self.asm.emit(encode_add_xd_xn_imm(31, 31, 48))
+
     def _emit_dict_update(self, e: F.CallExpr) -> None:
         """`d.update(o)` — merge o's pairs into d, one pair at a time.
 
@@ -8201,6 +8420,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
+        # A Mojo-source t-string is the language's rendered TString TEXT (a
+        # string), not a PEP 750 Template. The source decides; a Python-source
+        # t-string keeps TEMPLATE_KIND (from the model / template field reads).
+        if isinstance(expr, F.TstringLiteral) and not self.python_source:
+            return M.STR_KIND
         # A Template's `strings[i]` and `.expression` are `char *` words; asked
         # first, because the shapes are Template-rooted and no name table holds
         # them (`_template_field_kind`).
@@ -9508,6 +9732,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             # one a word is — the same shape of guard as `set_add`'s, and the
             # arm itself (`_emit_dict_update`) asks it.
             self._emit_dict_update(e)
+        elif how == "dict_pop":
+            self._emit_dict_pop(e)
+        elif how == "dict_setdefault":
+            self._emit_dict_setdefault(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -11112,6 +11340,76 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_ldr_xt_xn_xm(
             val, base, self._BLOB_OFFSET_REG))
 
+    def _emit_str_concat_stack(self) -> None:
+        """Concat two C strings at [SP+0] (left) and [SP+8] (right) -> X0.
+
+        Same malloc+strcpy+strcat sequence as `_emit_str_concat`, but the
+        operands are already on the stack.
+        """
+        _emit_sub_imm(self.asm, 31, 31, 16)
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 16))  # left (caller frame)
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))   # len(left)
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 24))  # right
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))
+        self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))
+        self.asm.emit(encode_add_xd_xn_imm(0, 0, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))   # save buffer
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))  # left
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))
+        self._emit_extern_call("strcpy")
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 24))  # right
+        self._emit_extern_call("strcat")
+        _emit_add_imm(self.asm, 31, 31, 16)
+
+    def _emit_tstring_stringify(self, node) -> None:
+        """Render one t-string interpolation value as a C string in X0."""
+        kind = self._expr_str_kind(node)
+        if kind == M.STR_KIND:
+            self._emit_expr(node)
+            return
+        if kind == M.FLOAT_KIND:
+            self._emit_expr(node)
+            self.asm.emit(encode_fmov_gpr_to_v(0, 0))  # D0 = double bits in X0
+            self._emit_extern_call(M.TSTRING_RENDER_DOUBLE_HELPER)
+            return
+        # Int / bool / other scalar word.
+        self._emit_expr(node)
+        if isinstance(node, F.BoolLiteral):
+            self._emit_extern_call(M.TSTRING_RENDER_BOOL_HELPER)
+        else:
+            self._emit_extern_call(M.TSTRING_RENDER_INT_HELPER)
+
+    def _emit_tstring_rendered(self, expr) -> None:
+        """A Mojo-source t-string rendered as its TString text (a string).
+
+        Mojo's `t"..."` renders to the interpolated string text (not a PEP 750
+        Template object — that is the Python-source case). Concatenate the
+        literal parts with the rendered form of each interpolation value.
+        """
+        strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        # Accumulator string in X0.
+        self.asm.emit_adrp_add(0, self._intern_string(strings[0] if strings else ""))
+        for i, (_expr_text, _spec, _conv) in enumerate(interpolations):
+            # acc = concat(acc, rendered(value))
+            _emit_sub_imm(self.asm, 31, 31, 16)
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))  # save acc
+            self._emit_tstring_stringify(expr_nodes[i])      # X0 = rendered value
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))  # save rendered
+            self._emit_str_concat_stack()                    # X0 = concat([sp+0],[sp+8])
+            _emit_add_imm(self.asm, 31, 31, 16)
+            # acc = concat(acc, next literal)
+            next_lit = strings[i + 1] if i + 1 < len(strings) else ""
+            _emit_sub_imm(self.asm, 31, 31, 16)
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
+            self.asm.emit_adrp_add(0, self._intern_string(next_lit))
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+            self._emit_str_concat_stack()
+            _emit_add_imm(self.asm, 31, 31, 16)
+
     def _emit_tstring(self, expr) -> None:
         """A t-string literal → a real Template, built by the runtime.
 
@@ -11256,7 +11554,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
         if isinstance(expr, F.TstringLiteral):
-            return True
+            # A Mojo-source t-string renders as a string, not a Template.
+            return bool(self.python_source)
         if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
             return True
         return self._template_base_by_construction(expr)
