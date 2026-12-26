@@ -2028,6 +2028,10 @@ dylib_exports: list = None, globals_base: int = None,
         # question, and the two are combined (never contradicted) in
         # _expr_str_kind.
         self._vkinds = self._scan_value_kinds(f)
+        # A parameter that call sites pass a set to is a set — but it has no
+        # binding in the body, so `_note_binding` never marks it.  Seed it
+        # before the body's walks, the same point `_note_global_kinds` runs.
+        self._seed_set_like_params(f)
         # `{name: DictExpr}` for the locals of THIS function whose only binding
         # is a dict literal — the evidence `S(a=1, **d)` needs to un-spread `d`
         # the same way it un-spreads a literal (`model._unspread_keyword_mappings`).
@@ -6257,6 +6261,80 @@ ctor_field_value=self._ctor_field_value_for(name),
         else:
             self._range_vars.discard(name)
 
+    def _seed_set_like_params(self, fn) -> None:
+        """Mark params that call sites pass a set to as set-like.
+
+        A parameter has no binding in the body, so `_note_binding` never marks
+        it; but when a visible call site passes a set literal / set
+        comprehension for a position, the parameter is a set.  Conservative:
+        any clearly-non-set container arg at that position opts out.
+        """
+        params = list(getattr(fn, "params", None) or [])
+        if not params:
+            return
+        fn_name = getattr(fn, "name", None)
+        if not fn_name:
+            return
+        candidates = {}
+        for i, p in enumerate(params):
+            name = p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+            if isinstance(name, str) and name not in self._set_vars:
+                candidates[i] = name
+        if not candidates:
+            return
+        saw = {i: False for i in candidates}
+        bad = set()
+        for other in (self._functions or {}).values():
+            for node in M.iter_nodes(getattr(other, "body", None) or []):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = node.func
+                if isinstance(func, F.IdentExpr):
+                    callee = func.name
+                else:
+                    continue
+                if callee != fn_name:
+                    continue
+                for i, name in list(candidates.items()):
+                    if i in bad or i >= len(node.args):
+                        continue
+                    arg = node.args[i]
+                    if M.is_set_expr(arg):
+                        saw[i] = True
+                    elif isinstance(arg, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+                        bad.add(i)
+                    elif isinstance(arg, F.Comprehension) and getattr(arg, "kind", "list") != "set":
+                        bad.add(i)
+        for i, name in candidates.items():
+            if saw[i] and i not in bad:
+                self._set_vars.add(name)
+
+    def _set_like_param_fallback(self, e) -> bool:
+        """Conservative fallback: a list-kind param with no local list/tuple
+        binding may be a set passed from another module (cross-module call
+        sites are not visible to `_seed_set_like_params`)."""
+        if not isinstance(e, F.IdentExpr):
+            return False
+        fn = self._cur_fn
+        if fn is None:
+            return False
+        params = {p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+                  for p in getattr(fn, "params", [])}
+        if e.name not in params:
+            return False
+        if e.name in self._tuple_vars:
+            return False
+        if not M.is_list_kind(self._vkinds.name_kind(e.name)):
+            return False
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)):
+                tgt = getattr(node, "target", None)
+                if isinstance(tgt, F.IdentExpr) and tgt.name == e.name:
+                    val = getattr(node, "value", None)
+                    if isinstance(val, (F.ListExpr, F.TupleExpr)):
+                        return False
+        return True
+
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this
         function has bound to one.
@@ -9168,10 +9246,20 @@ ctor_field_value=self._ctor_field_value_for(name),
         if how == "list_append":
             self._emit_list_append(e)
         elif how == "set_add":
-            if not self._expr_is_set_like(obj):
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
                 raise CodegenError(M.set_add_receiver_refusal(
                     _dotted(e.func), M.receiver_shape(obj)))
             self._emit_list_append(e, distinct=True)
+        elif how == "set_remove":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_remove_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=False)
+        elif how == "set_discard":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_discard_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=True)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -10015,6 +10103,89 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_movz_wd_imm(2, 0))    # X2 = 0
         self.asm.emit(encode_str_xt_xn_imm(2, 1, 0))   # [X1+0] = X2
         self.asm.emit(encode_movz_wd_imm(0, 0))    # None
+
+    def _emit_set_remove(self, e: F.CallExpr, *, discard: bool = False) -> None:
+        """`s.remove(x)` / `s.discard(x)` — find the element and shift-delete it.
+
+        A set is a [count][elem0]...[elemN-1] blob (8-byte words).  The scan is
+        the same word/text comparison `_emit_set_contains` uses for membership;
+        the removal is a left shift of the tail by one slot and a count
+        decrement — the same shape as a dict key delete, but on 8-byte elements.
+
+        Missing element: `discard` is a no-op; `remove` stops with a KeyError
+        diagnostic, as CPython does.  Returns 0, this model's `None`.
+        """
+        name = "discard" if discard else "remove"
+        args = list(e.args)
+        if len(args) != 1:
+            raise CodegenError(
+                f"set.{name}() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        recv = e.func.obj
+        self._require_set_word_element(args[0], recv)
+        base_name = recv.name if isinstance(recv, F.IdentExpr) else "<set>"
+        self._emit_expr(recv)
+        # [sp+0] = the blob base, [sp+8] = the value (the needle).
+        self.asm.emit(encode_stp_sp_pre(0, 2))
+        self._emit_expr(args[0])
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+        self.asm.emit(encode_ldr_xt_xn_imm(9, 31, 0))       # X9 = base
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))       # X0 = needle
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 9, 0))        # X1 = count
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop = f"{fn}_srm{sid}"
+        miss = f"{fn}_srm{sid}_miss"
+        found = f"{fn}_srm{sid}_found"
+        shift = f"{fn}_srm{sid}_shift"
+        shd = f"{fn}_srm{sid}_shd"
+        end = f"{fn}_srm{sid}_end"
+        text = self._key_is_compared_by_text(recv, args[0])
+        self.asm.emit(encode_movz_wd_imm(2, 0))             # i = 0
+        self.asm.label(loop)
+        self.asm.emit(encode_cmp_xn_xm(2, 1))
+        self.asm.emit(encode_cset_xd_cond(3, "ge"))
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(miss, here_offset=-4)       # i >= count -> miss
+        self.asm.emit(encode_add_xd_xn_imm(4, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl3(4, 4, 2))
+        self.asm.emit(encode_ldr_xt_xn_imm(4, 4, 0))        # elem = base[8+i*8]
+        self._emit_key_word_eq(4, 0, 3, text)               # X3 = (elem == needle)
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(found, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+        self._emit_b_to(loop)
+        self.asm.label(found)
+        # shift elements [i+1, count) -> [i, count-1); count--
+        self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))        # j = i+1
+        self.asm.label(shift)
+        self.asm.emit(encode_cmp_xn_xm(2, 1))
+        self.asm.emit(encode_cset_xd_cond(3, "ge"))
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(shd, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(4, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl3(4, 4, 2))
+        self.asm.emit(encode_ldr_xt_xn_imm(5, 4, 0))        # elem = [j]
+        self.asm.emit(encode_sub_xd_xn_imm(4, 4, 8))
+        self.asm.emit(encode_str_xt_xn_imm(5, 4, 0))        # [j-1] = elem
+        self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+        self._emit_b_to(shift)
+        self.asm.label(shd)
+        self.asm.emit(encode_sub_xd_xn_imm(1, 1, 1))
+        self.asm.emit(encode_str_xt_xn_imm(1, 9, 0))        # count = count - 1
+        self.asm.emit(encode_ldp_sp_post(0, 1))
+        self._emit_b_to(end)
+        self.asm.label(miss)
+        if discard:
+            self.asm.emit(encode_ldp_sp_post(0, 1))
+        else:
+            self.asm.emit(encode_ldp_sp_post(0, 1))
+            self._emit_stop_diagnostic(M.set_remove_missing_message(
+                base_name, M.spelled(args[0])))
+            self._emit_exit(1)
+        self.asm.label(end)
+        self.asm.emit(encode_movz_wd_imm(0, 0))             # None
 
     def _emit_stop_diagnostic(self, text: str) -> None:
         """`write(2, text, len)` — say WHAT was hit before stopping.
