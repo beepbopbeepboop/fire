@@ -115,6 +115,34 @@ PROGRAMS = {
     "raise_message_container": ({
         "p.py": "print(1)\nraise ValueError([1, 2])\n",
     }, "p.py"),
+    # part15b: a nested container and a one-element tuple in a raise, on both
+    # architectures, rendered by the source rewrite of `shown_containers.py`.
+    "raise_message_nested_container": ({
+        "p.py": "print(1)\nraise ValueError([[1, 2], [3]])\n",
+    }, "p.py"),
+    "raise_message_tuple_container": ({
+        "p.py": "raise ValueError((7,))\n",
+    }, "p.py"),
+    # the dict's `key: value` pairs, with a bool element (CPython's `True`,
+    # not the word's 1).
+    "raise_message_dict_container": ({
+        "p.py": "raise ValueError({1: True, 2: False})\n",
+    }, "p.py"),
+    # a bool list held in a name: its elements must survive inference even
+    # though the value escapes into the exception.
+    "raise_message_bool_name_container": ({
+        "p.py": "print(1)\nflags = [True, False]\nraise ValueError(flags)\n",
+    }, "p.py"),
+    # an int list held in a name.
+    "raise_message_name_container": ({
+        "p.py": "print(1)\nxs = [1, 2]\nraise ValueError(xs)\n",
+    }, "p.py"),
+    # part15c: `print` of containers on stdout, nested and with a one-element
+    # tuple, through the source rewrite of `shown_containers.py` (a guard that
+    # the print path still renders them on both backends).
+    "print_container_stdout": ({
+        "p.py": "print([1, 2], (3,), [[True], []])\n",
+    }, "p.py"),
     # part16: a KeyError whose text needs an escape.
     "raise_key_needs_escape": ({
         "p.py": "d = {\"x\": 1}\nprint(d[\"x\"])\nprint(d[\"a\\nb\"])\n",

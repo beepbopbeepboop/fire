@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-a-mixed-name-answers-a-lists land?
+# Land: should finished branch fix-proof-bug-tstring-what-differs-from-the-langua land?
 
-**Branch:** `work/bug-formal-a-mixed-name-answers-a-lists` (task `bug-formal-a-mixed-name-answers-a-lists`; its tip is also saved as `refs/archive/work/bug-formal-a-mixed-name-answers-a-lists`, so dropping it loses nothing).
-**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 1 commit(s) ahead of master, 19 behind it; task started 2026-12-25 16:36:08
-**Original work:** Fix the bug in bugs/FORMAL_a_mixed_name_answers_a_lists_truth_as_a_word.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinni
-**Original claims:** bug:FORMAL_a_mixed_name_answers_a_lists_truth_as_a_word
+**Branch:** `work/fix-proof-bug-tstring-what-differs-from-the-langua` (task `fix-proof-bug-tstring-what-differs-from-the-langua`; its tip is also saved as `refs/archive/work/fix-proof-bug-tstring-what-differs-from-the-langua`, so dropping it loses nothing).
+**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 42 behind it; task started 2026-12-25 21:08:57
+**Original work:** Branch work/bug-tstring-what-differs-from-the-langua (a finished worker branch; original task: An earlier attempt left 2 commit(s) on branch work/fix-proof-bug-tstring-what-differs-from-the-langua-2, 
+**Original claims:** bug:TSTRING_what_differs_from_the_languages-part10
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-25 17:47:19: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 1 commit(s) ahead of master, 19 behind it; task started 2026-12-25 16:36:08)
-  Branch: work/bug-formal-a-mixed-name-answers-a-lists
+- 2026-12-25 21:51:23: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 42 behind it; task started 2026-12-25 21:08:57)
+  Branch: work/fix-proof-bug-tstring-what-differs-from-the-langua
   Conflicting files: bugs/OPEN_WORK.md

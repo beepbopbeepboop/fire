@@ -658,7 +658,7 @@ def _reset_func(gen, body: list = None, params: list = None,
                         and _dwn not in ('object', 'Self', 'self', 'Any', 'None', 'NoneType')
                         and not gimple_ctypes.type_map_has(_dwn)
                         and _dwn not in (gen.struct_field_types or {})
-                        and _dwn not in (getattr(gen, '_compiled_modules', None) or {})):
+                        and _dwn not in (getattr(gen, '_compiled_modules', None) or set())):
                     gen._dyn_word_locals.add(_as_str(_dwp[0]))
     # Names of values whose per-slot element kinds are recorded ON THE VALUE
     # (`struct.unpack` of a mixed format, and a local bound from one) — the

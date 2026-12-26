@@ -19,6 +19,7 @@ decorator, a module used as a value). There these are still answered from the wo
   `PATHS.settle` without the imported functions that `compile_formal` passes.
 * A name bound by unpacking anything but a display of the same length written
   beside it: `x, y = pair()`.
+* A list changed through a second name for it.
 
 ## What is refused
 

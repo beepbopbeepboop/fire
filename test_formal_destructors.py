@@ -20,7 +20,7 @@ Two kinds of test, and they answer different questions:
   which candidates are placed and which are refused and WHY, so a refusal cannot
   silently become a placement, or a placement a refusal, without this file
   noticing. The refused shapes are not built end-to-end because they are wrong
-  today and that is the open work `bugs/mid/FORMAL_del_is_never_run.md` names.
+  today and that is the open work the destructors bug doc names.
 """
 import os
 import platform

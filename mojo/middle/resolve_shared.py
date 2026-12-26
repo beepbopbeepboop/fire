@@ -667,6 +667,32 @@ def _quick_type_raw(gen, node) -> str:
             if (node.op == 'and' and lt in gimple_ctypes._CONTAINER_KIND_TYPES
                     and gimple_ctypes.TypeLattice.is_word(rt)):
                 return 'int64_t'
+            # TWO DIFFERENT POINTER KINDS, one a container or a str (`s or {}`
+            # where `s` is a set): the lowering selects a word of unknown kind,
+            # so the local it is bound to must be one. Declared as the join's
+            # pointer, a set was read back as a dict.
+            if (lt != rt
+                    and gimple_ctypes.TypeLattice.ends_in_star(lt)
+                    and gimple_ctypes.TypeLattice.ends_in_star(rt)
+                    and (lt in gimple_ctypes._CONTAINER_KIND_TYPES
+                         or rt in gimple_ctypes._CONTAINER_KIND_TYPES
+                         or gimple_ctypes.TypeLattice.is_cstr(lt)
+                         or gimple_ctypes.TypeLattice.is_cstr(rt))):
+                return 'int64_t'
+            # `getattr(x, 'field', None) or {}` where the field is another kind
+            # of container. This pass runs before `x` has a type, so `lt` is the
+            # unknown word and the join would take the fallback's pointer type;
+            # the lowering reads the field's own type and selects a word. A
+            # same-named field of an unrelated class only costs a word here.
+            if (rt in gimple_ctypes._CONTAINER_KIND_TYPES
+                    and isinstance(node.left, gimple_ctypes.CallExpr)
+                    and isinstance(node.left.func, gimple_ctypes.IdentExpr)
+                    and _as_str(node.left.func.name) == 'getattr'
+                    and len(node.left.args) == 3
+                    and isinstance(node.left.args[1], gimple_ctypes.StringLiteral)):
+                _kf = gen._known_field_type(_as_str(node.left.args[1].value))
+                if isinstance(_kf, str) and _kf in gimple_ctypes._CONTAINER_KIND_TYPES and _kf != rt:
+                    return 'int64_t'
             return gimple_ctypes._elem_name(
                 gimple_ctypes.TypeLattice.join(lt, rt))
         if node.op == '|':

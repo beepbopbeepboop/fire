@@ -13,7 +13,7 @@ No program of `tools/pydiff_corpus` needs any of these, which are not lowered
   `IntEnum`, `auto`, `unique`), and those of `formal/python_modules.py` and
   `formal/python_files.py`: `datetime`, `csv`, `io`; of `os` the directories, all
   of `environ` at once and processes; files that are read and written, and `tell`
-  and `seek`; `collections.UserDict`, `math.gamma`, `lgamma` and `sumprod`; the
+  and `seek`; `collections.UserDict`; the
   calendar of `time` (`localtime`, `strftime`); `json.dump` and `load`, and
   `cls=` stops; a `namedtuple` whose fields only a run says; a name of `abc` as a
   value and `register`; `random` without a seed or from one that is no integer;
@@ -204,6 +204,23 @@ and the programs it unlocks in `tools/pydiff_formal_ok.txt`.
 
 ## Status
 
+**2026-12-25 — `math.gamma` and `math.lgamma` are lowered.** `math.gamma(x)`
+and `math.lgamma(x)` are exposed as native libm calls (`tgamma`/`lgamma`)
+through `formal/python_modules.py` `NATIVE` and `P_math_gamma`/`P_math_lgamma`
+in `formal/object_runtime.py`. Poles (non-positive integers, including `-0.0`)
+and `gamma(-inf)` raise `ValueError: expected a noninteger or positive
+integer, got ...`; overflow raises `OverflowError: math range error`; `inf` and
+`nan` propagate. `tgamma`, `lgamma`, and `trunc` (used for lgamma's integer
+pole check) are registered in `formal/model/layout.py` `C_DOUBLE_FUNCTIONS` so
+the formal compiler accepts the `external_call` return type. The case is
+`math_gamma_lgamma` of `test_formal_python_objects.py`, both architectures.
+
+**2026-12-25 — `math.sumprod` is lowered.** `math.sumprod(p, q)` returns the
+sum of the pairwise products of `p` and `q`, raising ValueError when the two
+are not the same length, and is defined in Python in `SOURCES["math"]` of
+`formal/python_modules.py`. The case is `math_sumprod` of
+`test_formal_python_objects.py`, both architectures.
+
 **2026-12-25 — `bytes.splitlines()` is lowered.** The object words lower
 `bytes.splitlines([keepends])` through `P_bytes_splitlines` in
 `formal/object_runtime.py`, called directly for the bytes kind (not through
@@ -228,7 +245,8 @@ cases are `slice_removed`, `slice_replaced`, `slice_methods`,
 `slice_of_several_kinds` and `slice_stop_0` to `slice_stop_8` of
 `test_formal_python_objects.py`, both architectures.
 
-What the typed path itself answers for a `del` of a tuple's or a range's
-slice is a wrong answer of its own, on both and one architecture, and it is
-filed at `bugs/FORMAL_typed_del_of_a_non_list_base.md`. The rest of the list
-above stands.
+What the typed path itself answered for a `del` of a tuple's or a range's
+slice or element was a wrong answer of its own (a tuple's header corrupted,
+a range's start/stop/step words overwritten as a list header); the typed
+path now refuses a non-list base in `formal/model/values.py::del_refusal`.
+The rest of the list above stands.

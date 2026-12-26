@@ -1333,8 +1333,8 @@ def _method_registered_return(gen, node) -> str:
     if isinstance(_f.obj, IdentExpr):
         _nm = _as_str_node(_f.obj.name)
         _imp = getattr(gen, 'imported_symbols', None) or {}
-        _cmods = getattr(gen, '_compiled_modules', None) or {}
-        _malias = getattr(gen, '_module_alias_names', None) or ()
+        _cmods = getattr(gen, '_compiled_modules', None) or set()
+        _malias = getattr(gen, '_module_alias_names', None) or set()
         if _nm in _imp or _nm in _cmods or _nm in _malias:
             return ''
     _owners = []

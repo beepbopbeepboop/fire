@@ -201,31 +201,49 @@ class Shown:
 
     def write(self) -> None:
         for n in self.w.nodes:
+            if isinstance(n, F.RaiseStmt):
+                # `raise E(x)` writes `E: <what print(x) writes>` as its last
+                # line (`last_words`), so the value's text is composed here,
+                # with the same inference `print` uses (`last_words` has no
+                # container loop of its own).
+                call = n.value
+                if isinstance(call, F.CallExpr) and not call.kwargs \
+                        and not any(isinstance(a, F.UnaryOp)
+                                    and a.op in ("*", "**")
+                                    for a in call.args):
+                    self._args(n, call.args, "raise")
+                continue
             name = getattr(n.func, "name", None) \
                 if isinstance(n, F.CallExpr) else None
             if name not in ("print", "str", "repr") or name in self.w.own:
                 continue
             if name != "print" and (len(n.args) != 1 or n.kwargs):
                 continue
-            for i, x in enumerate(n.args):
-                held = self.unit.of(x)
-                if self.walks.shape(held) in (None, "set"):
-                    continue
-                self.at = n
-                said = self.say(x)
-                if said is None:
-                    continue
-                self.w.changed = True
-                if any(isinstance(c, F.CallExpr) and getattr(
-                        c.func, "name", None) == _REPR for c in M.iter_nodes(
-                            [said, *self.w.added])) and not any(
-                        getattr(s, "name", None) == _REPR
-                        for s in (*self.w.added, *self.w.stmts)):
-                    self.w.added += self.w._at(n, _REPR_SOURCE)
-                if name == "print":
-                    n.args[i] = said
-                else:
-                    n.__class__, n.__dict__ = said.__class__, said.__dict__
+            self._args(n, n.args, name)
+
+    def _args(self, anchor, args, name) -> None:
+        """Replace each container argument of `args` by its text; `anchor` is
+        the statement or call the text is placed at."""
+        for i, x in enumerate(args):
+            held = self.unit.of(x)
+            if self.walks.shape(held) in (None, "set"):
+                continue
+            self.at = anchor
+            said = self.say(x)
+            if said is None:
+                continue
+            self.w.changed = True
+            if any(isinstance(c, F.CallExpr) and getattr(
+                    c.func, "name", None) == _REPR for c in M.iter_nodes(
+                        [said, *self.w.added])) and not any(
+                    getattr(s, "name", None) == _REPR
+                    for s in (*self.w.added, *self.w.stmts)):
+                self.w.added += self.w._at(anchor, _REPR_SOURCE)
+            if name in ("print", "raise"):
+                args[i] = said
+            else:
+                anchor.__class__, anchor.__dict__ = (
+                    said.__class__, said.__dict__)
 
 
 def write(writer) -> None:

@@ -12301,11 +12301,33 @@ class Interpreter:
         return MojoString(N.decoded_literal(expr))
 
     def eval_TstringLiteral(self, expr):
-        """A template string literal (PEP 750) as a Template: its text, and
-        for each field the value, the source text, the conversion and the
-        format spec, whose own fields are filled in here."""
-        template_type, interpolation_type = _template_types()
         python = bool(self.filename) and str(self.filename).endswith('.py')
+        if not python:
+            out = []
+            for kind, text, spec, conv in expr.parts:
+                if kind == 'lit':
+                    out.append(N.decode_c_escapes(text))
+                    continue
+                try:
+                    value = self._eval_tstring_expr(text)
+                except Exception:
+                    value = text
+                if spec:
+                    spec = N.decode_c_escapes(spec)
+                    if '{' in spec:
+                        spec = self._format_fstring_body(spec)
+                conv = conv or None
+                if conv == 'r':
+                    rendered = repr(value)
+                elif conv == 'a':
+                    rendered = _ascii_repr(value)
+                else:
+                    rendered = str(value)
+                if spec:
+                    rendered = self._apply_fstring_format_spec(rendered, spec)
+                out.append(rendered)
+            return MojoString(''.join(out))
+        template_type, interpolation_type = _template_types()
         parts = []
         for kind, text, spec, conv in expr.parts:
             if kind == 'lit':
@@ -12316,7 +12338,7 @@ class Interpreter:
             except Exception:
                 if python:
                     raise
-                value = text     # a compile-time name of Mojo's: its text
+                value = text
             if spec:
                 spec = N.decode_c_escapes(spec)
                 if '{' in spec:

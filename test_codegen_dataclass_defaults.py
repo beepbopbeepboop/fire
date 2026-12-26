@@ -24,7 +24,7 @@ from test_codegen_imported_method_none_return import (
     RUNTIME_C, RUNTIME_DIR, link_mode_output, run_per_file)
 from test_gir_spread_static_literal_args import compile_two_files
 
-HEAD = 'from dataclasses import dataclass, field\nfrom typing import Optional\n\n'
+HEAD = 'from dataclasses import dataclass, field, InitVar\nfrom typing import Optional\n\n'
 
 # name -> (class definitions, body of main())
 ROWS = {
@@ -128,6 +128,19 @@ try:
     R(-1)
 except ValueError as e:
     print("err", e)'''),
+    # `__post_init__` taking an `InitVar`: one signature authority reads the
+    # real parameter list (InitVar included) for the definition, the call site
+    # and the cross-module constructor builder alike.
+    'post_init_initvar': ('''@dataclass
+class D:
+    x: int
+    scale: InitVar[int] = 2
+    y: int = 0
+
+    def __post_init__(self, scale):
+        self.y = self.x * scale
+''', '''print(D(3).y, D(3, 4).y, D(3, scale=5).y, D(x=4, y=1).y)
+print(D(3) == D(3, 2), D(3) == D(3, 9))'''),
     # The factory is looked up where the class is written, and called only for an omitted field.
     'factories': ('''made = []
 def mk():
@@ -184,7 +197,7 @@ class D:
 ''', 'd = D(1)\ne = D(d.y)\nprint(e.x is None)'),
 }
 
-WHOLE = ('scalars', 'float_or_none', 'post_init', 'factories')
+WHOLE = ('scalars', 'float_or_none', 'post_init', 'post_init_initvar', 'factories')
 
 
 def cpython(td: str, src: str) -> str:
