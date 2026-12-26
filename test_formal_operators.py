@@ -586,6 +586,14 @@ def cases():
                    {"lib_ops.py": PICK, "p.py": "from lib_ops import "
                     + ", ".join(names[1:7]) + "\n\n\n" + structs
                     + beside[len(PICK):] + text}, "p.py", runs, want)
+    # Names unpacked from a returned tuple display are the structs themselves:
+    # the typed first build has no other type for them, so `if x:` asks R's
+    # method and does not keep the word's own truth.
+    yield ("unpacked_from_a_returned_tuple", {
+        "p.py": EITHER.replace("{pad}", "")
+        + "def pair():\n    return R(1), R(9)\n\n\n"
+        "x, y = pair()\nprint(1 if x else 0, 1 if y else 0)\n"},
+        "p.py", runs_first, "0 1\n")
     yield ("a_library_chooses", {
         "lib_ops.py": EITHER.replace("{pad}", "") + PICK + BRANCH
         + "    return pick(x, 5) * 100 + pick(R(v), 7)\n",
