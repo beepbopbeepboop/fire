@@ -4138,9 +4138,11 @@ def tstring_template_parts(node):
     `r` (`{n=}` means `n=` as literal text and `repr(n)` as the value).
 
     A nested replacement field inside a format spec (`t"{n:>{w}}"`) is
-    NOT normalised away: `tstring_build_refusal` refuses it, because
-    CPython EVALUATES the spec's own fields and the runtime struct holds
-    only the resulting string.
+    NOT normalised away here: CPython EVALUATES the spec's own fields and
+    the runtime struct holds only the resulting string, so the build
+    pipeline turns the spec into an expression (`lower_tstring_specs`,
+    stored on `node.spec_exprs`) and the emitters evaluate it before the
+    constructor call.
     """
     strings = []
     interpolations = []
@@ -4167,33 +4169,17 @@ def tstring_build_refusal(node) -> str | None:
     whichever route reached it — the same one-message discipline as
     `interpolated_literal_refusal` for its f-string sibling.
 
-    The one shape refused today is a format spec carrying its own nested
-    replacement field (`t"{n:>{w}}"`): CPython substitutes `w` into the
-    spec BEFORE the Interpolation is constructed, so the spec the struct
-    would hold is a run-time string this lowering cannot spell as the
-    source text — storing the raw `>{w}` would build a Template whose
-    `format_spec` field is not the one the source means. A conversion
-    character outside the language's set is refused the same way rather
-    than passed to the C constructor, whose coercion to `0` (none) would
-    silently change the field's meaning.
+    A format spec with its own replacement field (`t"{n:>{w}}"`) is no
+    longer refused: `lower_tstring_specs` turns the spec text into the
+    expression CPython evaluates (the spec is an f-string body), the
+    emitters evaluate that expression before calling
+    `mojo_interpolation_new`, and the constructor receives the substituted
+    text. The one shape still refused is a conversion character outside
+    the language's set, rather than passing it to the C constructor whose
+    coercion to `0` (none) would silently change the field's meaning.
     """
     _strings, interpolations = tstring_template_parts(node)
     for expr_text, spec, conv in interpolations:
-        if "{" in (spec or "") or "}" in (spec or ""):
-            return (
-                f"a t-string literal carries a FORMAT SPEC with its own "
-                f"nested field (`{{{expr_text}:{spec}}}`), and a nested "
-                f"field is EVALUATED by CPython before the Interpolation "
-                f"is built — the spec the Template holds is the "
-                f"substituted text, not the source spelling. This path "
-                f"builds a Template by calling the runtime constructors "
-                f"with the parts as written (`mojo_template_new` / "
-                f"`mojo_interpolation_new`), which has nowhere to put "
-                f"the substitution, so storing the raw spec would build "
-                f"a Template whose `format_spec` is not the one the "
-                f"source means. Bind the width to a name and use it "
-                f"outside the spec, or compute the spec into a variable "
-                f"the field reads")
         if conv not in ("", "r", "s", "a"):
             return (
                 f"a t-string literal carries the conversion `!{conv}` on "
@@ -4276,6 +4262,136 @@ def tstring_expr_node(expr_text: str, node=None):
             f"Interpolation's `expression` by CPython, but its VALUE is "
             f"the evaluated expression, and a value that cannot be "
             f"parsed cannot be evaluated")
+
+
+def tstring_spec_expr(spec: str, node=None):
+    """The AST evaluating a t-string format spec's nested fields, or None.
+
+    CPython evaluates a format spec as an f-string body BEFORE building the
+    Interpolation (`t"{x:>{w}}"` holds the spec `>5`), so the spec text
+    `tstring_template_parts` returns is parsed by the same reader
+    `interpolated_literal_segments` uses (`interpolated_body_segments`) into
+    literal chunks and `{field}`s, and composed into the string expression
+    formal already lowers: literals as interned strings, each plain field as
+    `str(<expr>)`, joined with `+`. `str(...)` is what an f-string's field with
+    no conversion/spec means on this path (the same call `formal/text_values`
+    makes when it composes a fielded f-string), and the build pipeline's
+    `TV.write` rewrites it to a runtime helper for the value's kind.
+
+    Returns None for a spec with no brace at all: those stay the interned
+    literal pointer the emitters placed before, with no AST work. Escaped
+    braces (`{{` / `}}`) go through the segment reader and fold to their
+    literal text. A nested field carrying its own conversion or format spec
+    is refused by name here: there is no value-position lowering for a
+    formatted field on this path, and dropping the conversion/spec would
+    build a Template with a different spec from CPython's.
+    """
+    if "{" not in spec and "}" not in spec:
+        return None
+    line = getattr(node, "line", 0) if node is not None else 0
+    col = getattr(node, "col", 0) if node is not None else 0
+    at = {"line": line, "col": col}
+    parts = []
+    for seg in interpolated_body_segments(spec):
+        if seg[0] == "lit":
+            if seg[1]:
+                parts.append(F.StringLiteral(seg[1], is_raw=True, **at))
+            continue
+        _kind, inner, inner_spec, inner_conv = seg
+        if inner_conv or inner_spec:
+            shown = f"{{{inner}" + (f"!{inner_conv}" if inner_conv else "") \
+                    + (f":{inner_spec}" if inner_spec else "") + "}"
+            raise CodegenError(
+                f"a t-string format spec contains the nested field `{shown}`, "
+                f"which itself carries a conversion or format spec — a "
+                f"formatted value inside a spec — and this path has no "
+                f"value-position lowering for that (a format spec is only "
+                f"lowered for `print` operands). Write the nested field with "
+                f"no `!`/`:` inside the spec so it is its `str()` text")
+        field = tstring_expr_node(inner, node)
+        parts.append(F.CallExpr(
+            F.IdentExpr("str", **at), [field], [], **at))
+    if not parts:
+        return F.StringLiteral("", is_raw=True, **at)
+    if not isinstance(parts[0], F.StringLiteral) and len(parts) > 1:
+        parts.insert(0, F.StringLiteral("", is_raw=True, **at))
+    made = parts[0]
+    for part in parts[1:]:
+        made = F.BinaryOp("+", made, part, **at)
+    return made
+
+
+def tstring_has_spec_fields(node) -> bool:
+    """Whether any interpolation's format spec carries a replacement field.
+
+    The proof generator's Template terms spell a spec as a literal string, so a
+    spec whose text is only known at run time (`t"{x:>{w}}"`) is refused there
+    rather than modelled with its raw `>{w}` spelling; the code generators
+    evaluate it through `tstring_spec_nodes` instead."""
+    _strings, interpolations = tstring_template_parts(node)
+    return any("{" in (spec or "") or "}" in (spec or "")
+               for _expr, spec, _conv in interpolations)
+
+
+def tstring_expr_nodes(node) -> list:
+    """The parsed field expression per interpolation of a t-string literal.
+
+    The build lowerer (`lower_tstring_specs`) fills `node.expr_nodes` before
+    type analysis so every pass — module-constant substitution, `TV.write`,
+    the frame/register walk — sees the same nodes the emitter will emit. The
+    emitter's fallback parses them fresh for a synthetic node that skipped the
+    pass; both routes use `tstring_expr_node` so the text is read once.
+    """
+    _strings, interpolations = tstring_template_parts(node)
+    stored = getattr(node, "expr_nodes", None)
+    if isinstance(stored, list) and len(stored) == len(interpolations):
+        return stored
+    return [tstring_expr_node(expr_text, node)
+            for expr_text, _spec, _conv in interpolations]
+
+
+def tstring_spec_nodes(node) -> list:
+    """The spec expression (or None) per interpolation of a t-string literal.
+
+    The build lowerer (`lower_tstring_specs`) fills `node.spec_exprs` before
+    type analysis so `TV.write` sees the `str(...)` calls; a caller that reaches
+    an emitter without that pass (a synthetic node, a unit test) gets the same
+    expressions built here rather than the raw `{w}` spelling. Both backends
+    and the proof generator read this one list, so they cannot disagree about
+    which fields a spec evaluates.
+    """
+    _strings, interpolations = tstring_template_parts(node)
+    stored = getattr(node, "spec_exprs", None)
+    if isinstance(stored, list) and len(stored) == len(interpolations):
+        return stored
+    return [tstring_spec_expr(spec, node)
+            for _expr, spec, _conv in interpolations]
+
+
+def lower_tstring_specs(stmts) -> int:
+    """Populate each `TstringLiteral`'s field and spec expression nodes.
+
+    Runs in the build pipeline before type analysis and `TV.write`, for the
+    same reason `lower_interpolated_literals` runs there: a t-string field, and
+    a spec with a nested field (`">{w}"` is `">" + str(w)`), are expressions
+    that have to be walked by the passes that substitute module constants, type
+    `str(...)` and rewrite it to a runtime helper — not synthesized at emit
+    time where no type table or constant substitution exists for them.
+
+    Returns how many literals carried at least one nested spec.
+    """
+    lowered = 0
+    for node in iter_nodes(stmts):
+        if not is_tstring_literal(node):
+            continue
+        _strings, interpolations = tstring_template_parts(node)
+        node.expr_nodes = [tstring_expr_node(expr_text, node)
+                           for expr_text, _spec, _conv in interpolations]
+        node.spec_exprs = [tstring_spec_expr(spec, node)
+                           for _expr, spec, _conv in interpolations]
+        if any(s is not None for s in node.spec_exprs):
+            lowered += 1
+    return lowered
 
 
 def template_member_refusal(expr) -> str:
@@ -4511,6 +4627,24 @@ def interpolated_literal_segments(spelled: str) -> list:
             f"with {term} and does not end with {term}, so where its text "
             f"stops is not knowable from the token")
     body = spelled[quote_at + len(term):-len(term)]
+    return interpolated_body_segments(body, spelled)
+
+
+def interpolated_body_segments(body: str, spelled: str | None = None) -> list:
+    """The segments of an already-unquoted interpolated literal BODY.
+
+    The body scanner `interpolated_literal_segments` uses after it has taken
+    the prefix and quotes off the token. Split out so a t-string format spec,
+    which is itself an f-string body (`t"{x:>{w}}"` has the spec `>{w}`),
+    parses with the SAME brace-aware reader rather than a second approximation:
+    the spec is not a source token with its own quotes, so it cannot be handed
+    to `interpolated_literal_segments` without inventing a delimiter that might
+    collide with the spec's own text.
+
+    `spelled` is only for the diagnostic wording; when absent the body stands
+    in for it.
+    """
+    shown = body if spelled is None else spelled
     out: list = []
     lit: list = []
     i, n = 0, len(body)
@@ -4532,7 +4666,7 @@ def interpolated_literal_segments(spelled: str) -> list:
             # built rather than parsed — and a reader that silently dropped it
             # would compose a string with a character missing from it.
             raise CodegenError(
-                f"cannot read the interpolated literal {spelled!r}: a single "
+                f"cannot read the interpolated literal {shown!r}: a single "
                 f"'}}' is not allowed in an f-string — CPython's own tokenizer "
                 f"refuses it — so this is not source text a program could have "
                 f"written, and guessing where it was meant to end would "
@@ -4555,7 +4689,7 @@ def interpolated_literal_segments(spelled: str) -> list:
                 j += 1
             if depth:
                 raise CodegenError(
-                    f"cannot read the interpolated literal {spelled!r}: the "
+                    f"cannot read the interpolated literal {shown!r}: the "
                     f"'{{' opened at character {i} is never closed, so the "
                     f"field's text is not knowable")
             inner = body[i + 1:j - 1]

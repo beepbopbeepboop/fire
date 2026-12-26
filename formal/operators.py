@@ -590,7 +590,7 @@ class Scope:
         self._reading.add(name)
         out = BOTTOM
         for how in self._bound[name]:
-            out = _join(out, self._held(how))
+            out = _join(out, self._binding_held(name, how, out))
             if out is None:
                 break
         if isinstance(out, Items):
@@ -601,6 +601,36 @@ class Scope:
         self._reading.discard(name)
         if not self._reading:
             self._types[name] = out
+        return out
+
+    def _binding_held(self, name, how, before):
+        """What binding `how` of `name` holds, given what `before` says it held.
+
+        An augmented assignment to the name itself reads what earlier bindings
+        left in it, not the value of the name being resolved now (`name` is
+        still on `_reading`): `xs = [1]; xs += [R(1)]` holds a list of the
+        numbers and the struct's instances. A `soft` binding is the same store
+        written inside a function that declares the name `global`.
+        """
+        scope, inner = (how[1], how[2]) if isinstance(how, tuple) \
+            and how[0] == "soft" else (self, how)
+        if isinstance(inner, F.AugAssignStmt) \
+                and isinstance(inner.target, F.IdentExpr) \
+                and inner.target.name == name:
+            held = self._in_place(inner.op.rstrip("="), before,
+                                  scope.of(inner.value))
+            if scope is not self and isinstance(held, Obj):
+                return Obj(held.structs, held.none, held.exact, True)
+            return held
+        return self._held(how)
+
+    def _in_place(self, op, left, right):
+        """The type `left op= right` leaves, asking `op=` where it has one."""
+        out = BOTTOM
+        for one in _each(left):
+            out = _join(out, one if isinstance(one, Obj) and _method(
+                self.unit, one, f"__i{M.BINARY_DUNDERS.get(op)}__")
+                else self._operation(op, one, right))
         return out
 
     def _held(self, how):
@@ -628,13 +658,8 @@ class Scope:
             return held.item if isinstance(held, Items) else (
                 BOTTOM if held is BOTTOM else None)
         if isinstance(how, F.AugAssignStmt):
-            left, right = self.of(how.target), self.of(how.value)
-            op, out = how.op.rstrip("="), BOTTOM
-            for one in _each(left):
-                out = _join(out, one if isinstance(one, Obj) and _method(
-                    self.unit, one, f"__i{M.BINARY_DUNDERS.get(op)}__")
-                    else self._operation(op, one, right))
-            return out
+            return self._in_place(how.op.rstrip("="), self.of(how.target),
+                                  self.of(how.value))
         return self.of(how)
 
     def _operation(self, op, left, right):
@@ -642,6 +667,10 @@ class Scope:
             return BOTTOM
         if op in M.COMPARE_DUNDERS or op in ("in", "not in", "is", "is not"):
             return WORD
+        if op == "+" and isinstance(left, Items) and isinstance(right, Items):
+            # List concatenation (and `+=` on a list) holds the elements of
+            # both sides: `[1] + [R(1)]` is a list of a word and R.
+            return Items(_join(left.item, right.item))
         if not isinstance(left, Obj) and not isinstance(right, Obj):
             return WORD if left is right is WORD else None
         found = decide(self.unit, op, left, right)

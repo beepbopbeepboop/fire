@@ -2,7 +2,7 @@
 
 **Branch:** `work/fix-proof-bug-land-formal-a-structs-method-is-not-4` (task `fix-proof-bug-land-formal-a-structs-method-is-not-4`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-structs-method-is-not-4`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 9 commit(s) ahead of master, 18 behind it; task started 2026-12-25 16:44:38
-**Original work:** Branch work/bug-land-formal-a-structs-method-is-not-4 (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-a-structs-method-is-not-2-2.md at its ROOT CAUSE. Read the doc's Status/
+**Original work:** Branch work/bug-land-formal-a-structs-method-is-not-4 (a finished worker branch; original task: Fix the bug bug:LAND-formal-a-structs-method-is-not-2-2 at its ROOT CAUSE. Read the doc's Status/
 **Original claims:** bug:LAND-formal-a-structs-method-is-not-2-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

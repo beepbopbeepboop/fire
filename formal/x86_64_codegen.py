@@ -5255,6 +5255,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if refusal is not None:
             raise CodegenError(refusal)
         strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        spec_nodes = M.tstring_spec_nodes(expr)
         count = len(interpolations)
         strs_off = self._reserve_blob(8 * (len(strings) + count),
                                       "the arrays of a t-string literal")
@@ -5272,11 +5274,26 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_blob_base(strs_off, Reg.R11)
             self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.R10))
         for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-            _lea_text(Reg.RSI, expr_text)
-            self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
-            _lea_text(Reg.RCX, spec)
+            self._emit_expr(expr_nodes[i])
+            spec_node = spec_nodes[i]
+            if spec_node is None:
+                self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+                _lea_text(Reg.RSI, expr_text)
+                self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
+                _lea_text(Reg.RCX, spec)
+            else:
+                # A spec with nested fields is a runtime expression (`">" +
+                # str(w)`); evaluating it clobbers RAX, which holds the field
+                # VALUE. Keep it in a 16-byte stack slot across the spec's
+                # emission (the _SLOT rule keeps RSP 16-byte aligned at CALLs),
+                # then place value/expression/conversion/spec in
+                # RDI/RSI/RDX/RCX for the constructor.
+                self._push_slot(Reg.RAX)
+                self._emit_expr(spec_node)
+                self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.RAX))
+                _lea_text(Reg.RSI, expr_text)
+                self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
+                self._pop_slot(Reg.RDI)
             self._emit_extern_call("mojo_interpolation_new")
             self._emit_blob_base(interps_off, Reg.R11)
             self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.RAX))

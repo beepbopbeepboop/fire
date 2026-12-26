@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-a-structs-method-is-not-10 land?
+# Land: should finished branch bug-formal-a-structs-method-is-not-asked-4 land?
 
-**Branch:** `work/bug-land-formal-a-structs-method-is-not-10` (task `bug-land-formal-a-structs-method-is-not-10`; its tip is also saved as `refs/archive/work/bug-land-formal-a-structs-method-is-not-10`, so dropping it loses nothing).
-**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 1 commit(s) ahead of master, 10 behind it; task started 2026-12-25 19:27:30
-**Original work:** Fix the bug in bugs/LAND-formal-a-structs-method-is-not-3-2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
-**Original claims:** bug:LAND-formal-a-structs-method-is-not-3-2
+**Branch:** `work/bug-formal-a-structs-method-is-not-asked-4` (task `bug-formal-a-structs-method-is-not-asked-4`; its tip is also saved as `refs/archive/work/bug-formal-a-structs-method-is-not-asked-4`, so dropping it loses nothing).
+**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 260 behind it; task started 2026-12-25 22:38:18
+**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-formal-a-structs-method-is-not-asked-13, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch delete
+**Original claims:** bug:FORMAL_a_structs_method_is_not_asked-part20
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-25 20:15:19: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 1 commit(s) ahead of master, 10 behind it; task started 2026-12-25 19:27:30)
-  Branch: work/bug-land-formal-a-structs-method-is-not-10
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-25 23:11:07: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 260 behind it; task started 2026-12-25 22:38:18)
+  Branch: work/bug-formal-a-structs-method-is-not-asked-4
+  Conflicting files: test_cpp_coro_isinstance_var.py

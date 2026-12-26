@@ -74,7 +74,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part13.md` | `fix-proof-bug-formal-a-word-does-not-say-what-it-i-2` | a raise message with a formatted field of an object writes no last line (part 13) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part14.md` | **unclaimed** | a raise message with a formatted untyped library parameter prints an address (part 14) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part16.md` | **unclaimed** | a KeyError whose text needs an escape writes the wrong last line (part 16) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part17.md` | **unclaimed** | a sequence that may be a list or a tuple writes the wrong IndexError line (part 17) |

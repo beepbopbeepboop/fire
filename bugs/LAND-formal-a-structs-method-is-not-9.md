@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-land-formal-a-structs-method-is-not-2 land?
+# Land: should finished branch fix-proof-bug-land-formal-a-structs-method-is-not-9 land?
 
-**Branch:** `work/fix-proof-bug-land-formal-a-structs-method-is-not-2` (task `fix-proof-bug-land-formal-a-structs-method-is-not-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-structs-method-is-not-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 6 commit(s) ahead of master, 12 behind it; task started 2026-12-25 14:40:44
-**Original work:** Branch work/bug-land-formal-a-structs-method-is-not (a finished worker branch; original task: An earlier attempt left 5 commit(s) on branch work/fix-proof-bug-land-formal-a-structs-method-is-not, whic
-**Original claims:** bug:LAND-formal-a-structs-method-is-not-asked-20
+**Branch:** `work/fix-proof-bug-land-formal-a-structs-method-is-not-9` (task `fix-proof-bug-land-formal-a-structs-method-is-not-9`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-structs-method-is-not-9`, so dropping it loses nothing).
+**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 10 commit(s) ahead of master, 134 behind it; task started 2026-12-25 23:18:43
+**Original work:** Branch work/bug-land-formal-a-structs-method-is-not-9 (a finished worker branch; original task: An earlier attempt left 13 commit(s) on branch work/fix-proof-bug-land-formal-a-structs-method-is-not-15
+**Original claims:** bug:LAND-formal-a-structs-method-is-not
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,9 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-25 14:43:06: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 6 commit(s) ahead of master, 12 behind it; task started 2026-12-25 14:40:44)
-  Branch: work/fix-proof-bug-land-formal-a-structs-method-is-not-2
-  Conflicting files: bugs/OPEN_WORK.md, bugs/hard/FORMAL_a_structs_method_is_not_asked.md
-- 2026-12-25 19:47:07: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 12 commit(s) ahead of master, 26 behind it; task started 2026-12-25 18:53:10)
-  Branch: work/bug-land-formal-a-structs-method-is-not-2
-  Conflicting files: bugs/LAND-formal-a-structs-method-is-not-asked-20.md, bugs/OPEN_WORK.md, formal/paths.py
+- 2026-12-25 23:22:53: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 10 commit(s) ahead of master, 134 behind it; task started 2026-12-25 23:18:43)
+  Branch: work/fix-proof-bug-land-formal-a-structs-method-is-not-9
+  Conflicting files: bugs/LAND-formal-a-structs-method-is-not-2-3.md, bugs/OPEN_WORK.md

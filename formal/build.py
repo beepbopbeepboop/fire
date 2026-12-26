@@ -20695,6 +20695,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
+    M.lower_tstring_specs(stmts)
     WL.lower(stmts, source_path)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
@@ -20719,6 +20720,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             _values = list(_defaults.values())
             M.fold_constant_interpolated_literals(_values)
             M.lower_interpolated_literals(_values)
+            M.lower_tstring_specs(_values)
             M.refuse_interpolated_literals(_values)
     # `/` in Python source answers a float. Here because this is the last point
     # where the statements are still the source's own: a module-level value is
