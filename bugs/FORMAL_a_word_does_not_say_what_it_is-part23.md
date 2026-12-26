@@ -1,8 +1,9 @@
 # FORMAL: an exception held in a name with non-literal arguments writes no last line (part 23)
 
-Split from `bugs/FORMAL_a_word_does_not_say_what_it_is-part18.md`, which fixed
-`e = E("boom"); raise e` for LITERAL arguments by reading the one construction
-that binds `e` (`LastWords._held_construction`, `formal/last_words.py`).
+Split from the held-exception fix (commit 7ceae6543), which made
+`e = E("boom"); raise e` write its last line for LITERAL arguments by reading
+the one construction that binds `e` (`LastWords._held_construction`,
+`formal/last_words.py`).
 
 ## Remaining case
 
