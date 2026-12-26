@@ -1287,64 +1287,6 @@ def dict_setdefault_no_room_message(name: str) -> str:
             f"dict literal whose room this call site can count.")
 
 
-def dict_pop_receiver_refusal(dotted: str, shape) -> str:
-    return (f"{dotted}() is a method call on a value, and `pop` lowers only as "
-            f"`dict.pop`, which removes a key from a pair blob and returns its "
-            f"value (or a default). Its receiver is {shape or 'a plain word'}, "
-            f"which this build cannot establish to be a dict: a dict and a list "
-            f"are the same counted blob here, so only the evidence `is_dict_value` "
-            f"reads says which one a word is — a dict literal or comprehension, "
-            f"a `Dict[…]` annotation, a name bound to a dict, or (in a program "
-            f"with imports) every call site of the function agreeing it is handed "
-            f"one. Refused rather than removing from whatever blob the word "
-            f"addresses, which for a list would shift the wrong storage.")
-
-
-def dict_pop_receiver_shape_refusal(dotted: str, shape) -> str:
-    return (f"{dotted}() is a method call on a value whose receiver is a dict "
-            f"this build can see but not a NAME it can key by: the receiver "
-            f"must be a bare name so the operation can be lowered against the "
-            f"dict's blob. This receiver is {shape or 'a plain word'}. Bind the "
-            f"dict to a name and call the method on the name.")
-
-
-def dict_setdefault_receiver_refusal(dotted: str, shape) -> str:
-    return (f"{dotted}() is a method call on a value, and `setdefault` lowers "
-            f"only as `dict.setdefault`, which returns the value for a key if "
-            f"present and otherwise inserts a default and returns it. Its "
-            f"receiver is {shape or 'a plain word'}, which this build cannot "
-            f"establish to be a dict: a dict and a list are the same counted "
-            f"blob here, so only the evidence `is_dict_value` reads says which "
-            f"one a word is — a dict literal or comprehension, a `Dict[…]` "
-            f"annotation, a name bound to a dict, or (in a program with "
-            f"imports) every call site of the function agreeing it is handed "
-            f"one. Refused rather than inserting into whatever blob the word "
-            f"addresses.")
-
-
-def dict_setdefault_receiver_shape_refusal(dotted: str, shape) -> str:
-    return (f"{dotted}() is a method call on a value whose receiver is a dict "
-            f"this build can see but not a NAME it can key room by: the "
-            f"insert arm needs the room the receiver's blob reserved, and that "
-            f"room is keyed by the name the blob is bound under — the dict "
-            f"literal's census in the function that built it, or the call "
-            f"sites of the function that receives it. This receiver is "
-            f"{shape or 'a plain word'}. Bind the dict to a name and call the "
-            f"method on the name.")
-
-
-def dict_setdefault_no_room_message(name: str) -> str:
-    return (f"formal: a dict setdefault into {name!r} needs a pair this build "
-            f"cannot reserve, because no call site of this function establishes "
-            f"room behind the blob it is handed: the insert writes at the "
-            f"receiver's count, and the count's room is the least any call site "
-            f"reserved — which is nothing when a site hands over something this "
-            f"build cannot size, or when the function is never called here. "
-            f"Overwrites of keys the receiver holds need no room and never "
-            f"reach this. Give the dict the key where it is built, or pass a "
-            f"dict literal whose room this call site can count.")
-
-
 def dict_update_overflow_message(name: str, capacity: int) -> str:
     """The stop a `update` INSERT makes when the room is used up.
 
