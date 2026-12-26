@@ -216,12 +216,36 @@ def note(stmts, whole) -> None:
         return
     walks = _Walks(whole.unit(), nodes)
     for n in nodes:
+        # A METHOD CALL's receiver joins the walked shapes: `d.update(o)` in a
+        # library function the inference follows from its call sites is the
+        # same question `d[k]` and `k in d` ask of `d`, and the answer has to
+        # reach the emitter's dict-method guard the same way — a note on the
+        # NODE, read by `is_dict_value`'s `is_noted_dict` arm. Measured on the
+        # part19 program (`def go(d): d.update({"cd": 5})`, called
+        # `go({"ab": 1})`): the unit answers `d` a dict box in the unit that
+        # sees the call site, and without this arm the note never lands on the
+        # receiver node, so `is_dict_value` reads None and `update` is refused
+        # for want of an evidence the inference already has.
         held = n.obj if isinstance(n, F.SubscriptExpr) else n.right \
             if isinstance(n, F.BinaryOp) and n.op in ("in", "not in") \
             else n.iterable if isinstance(n, (F.ForStmt, F.Generator)) \
+            else n.func.obj if isinstance(n, F.CallExpr) \
+            and isinstance(n.func, F.MemberExpr) \
             else None
         if held is not None and not isinstance(held, F.DictExpr) \
                 and walks.is_dict(held):
             M.note_dict(held)
+        # A METHOD CALL's ARGUMENTS join the same shapes, for the same reason
+        # and through the same reader: `d.update(o)` asks "is o a dict" of
+        # exactly the evidence the receiver question uses, and a note on the
+        # argument NODE is what carries it — measured on the self-merge
+        # (`d.update(d)`, which CPython answers as the no-op it is): the
+        # receiver node is noted and passes the guard, the argument node is a
+        # different node of the same name and was not, so the very call the
+        # receiver guard admitted was refused at its argument.
+        if isinstance(n, F.CallExpr) and isinstance(n.func, F.MemberExpr):
+            for a in (getattr(n, "args", None) or ()):
+                if not isinstance(a, F.DictExpr) and walks.is_dict(a):
+                    M.note_dict(a)
     walks.note_stores(stmts, [], {id(n) for n in walks.unit._own(stmts)}
                       if not whole.library else set())

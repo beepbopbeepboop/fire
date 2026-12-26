@@ -60,15 +60,18 @@ WHAT IS DELIBERATELY NOT IN HERE
 * Nothing that needs a heap. `xs.pop()`, `xs.remove(v)`, `xs.index(v)`,
   `xs.count(v)`, `xs.insert(i, v)`, `xs.extend(v)`, `xs.sort()`, `xs.reverse()`,
   `xs.copy()`, `d.get(k)`, `d.setdefault(k, v)`, `d.pop(k)`, `d.popitem()`,
-  `d.update(o)`, `d.items()`, `d.keys()`, `d.values()`, `s.add(v)`,
-  `s.pop()`, `s.union(…)` and the rest are all refused by
-  `formal/model.py`'s `BUILTIN_VALUE_METHODS`, which holds `append`, `clear`,
-  `write`, `close`, the five string methods, and the set methods that this
-  path lowers (`add`, `remove`, `discard`). Every one of them has a case
-  here anyway, asserted as a REFUSAL naming that table, because a construct that
-  silently stopped being refused would otherwise never be noticed — and because
-  the set of refusals is a CLAIM about the target, which is a thing to keep true
-  rather than a list of things to delete from.
+  `d.items()`, `d.keys()`, `d.values()`, `s.pop()`, `s.union(…)` and the rest
+  are all refused by `formal/model.py`'s `BUILTIN_VALUE_METHODS`, which holds
+  `append`, `clear`, `write`, `close`, the five string methods, the set methods
+  that this path lowers (`add`, `remove`, `discard`), and `update`. Every one
+  of them has a case here anyway, asserted as a REFUSAL naming that table,
+  because a construct that silently stopped being refused would otherwise never
+  be noticed — and because the set of refusals is a CLAIM about the target,
+  which is a thing to keep true rather than a list of things to delete from.
+  `d.update(o)` WAS in this list until the merge lowering landed: it is an
+  ANSWER row now (`d_update`), and the room its insert needs is the census's
+  bargain — the pairs the literal wrote plus the pairs each update site's
+  argument states.
 * `print(container)`. It is refused (`formal/build.py` will not guess whether a
   name is text or a number, and a blob is neither), so every case prints
   `len`, an element or a subscript. The list/set/dict/tuple VALUES are observed
@@ -578,8 +581,23 @@ DICT_CASES = [
     ("d_popitem_r", ['d = {"a": 1}', 'v = d.popitem()'], None,
      "`popitem` removes an ARBITRARY pair, which on this path would mean an "
      "order this path does not define"),
-    ("d_update_r", ['d = {"a": 1}', 'd.update({"b": 2})'], None,
-     "`update` is a merge under another name"),
+    ("d_update", ['d = {"a": 1}', 'd.update({"b": 2})'], "len(d)",
+     "`update` is a merge under another name: a key the dict holds takes the "
+     "argument's value, a key it does not is INSERTED at the count, and the "
+     "room is the census's — the pairs the literal wrote plus the pairs this "
+     "update site's argument states"),
+    ("d_update_overwrite", ['d = {"a": 1}', 'd.update({"a": 9})'],
+     ("%d %d\\n", ['d["a"]', 'len(d)']),
+     "the HIT arm of the merge: a key the dict holds takes the argument's "
+     "VALUE and the count does not move, so a merge that inserted instead "
+     "would answer `1 2` where CPython answers `9 1` — the two readings in "
+     "one line, the same shape `d_store_overwrite` uses"),
+    ("d_update_name_arg", ['d = {"a": 1}', 'o = {"b": 2}', 'd.update(o)'],
+     "len(d)",
+     "the argument through a NAME bound to a dict literal in the same "
+     "function: the merge walks the name's blob at run time, and the room is "
+     "the argument's own census (`_update_arg_pairs` reads it the way the "
+     "store census reads a literal)"),
     ("d_items_r", ['d = {"a": 1}', "for k, v in d.items():", "    t = len(k)"],
      None,
      "`items` yields PAIRS, so it needs a stride-16 walk producing two values; "
