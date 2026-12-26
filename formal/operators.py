@@ -89,12 +89,15 @@ class Mixed:
     asks the struct's method on one path and the word's truth on the other,
     and no compile-time fact says which. `formal/paths.py` keeps a number per
     binding and an operation calls a function that reads it. Everywhere else
-    a `Mixed` is the None it replaces: no operation is spelled on one."""
+    a `Mixed` is the None it replaces: no operation is spelled on one.
 
-    __slots__ = ("structs",)
+    `lists` is true when a list or tuple is among the possibilities: its truth
+    is its length, not its word, so the dispatch needs its own branch."""
 
-    def __init__(self, structs):
-        self.structs = tuple(structs)
+    __slots__ = ("structs", "lists")
+
+    def __init__(self, structs, lists=False):
+        self.structs, self.lists = tuple(structs), lists
 
 
 def _join(a, b):
@@ -116,13 +119,21 @@ def _join(a, b):
                    a.none or b.none, a.exact and b.exact, a.soft or b.soft)
     if isinstance(a, Mixed) or isinstance(b, Mixed) \
             or isinstance(a, Obj) and b is WORD \
-            or isinstance(b, Obj) and a is WORD:
+            or isinstance(b, Obj) and a is WORD \
+            or isinstance(a, (Obj, Mixed)) and isinstance(b, (Items, Tuple)) \
+            or isinstance(b, (Obj, Mixed)) and isinstance(a, (Items, Tuple)) \
+            or isinstance(a, (Items, Tuple)) and b is WORD \
+            or isinstance(b, (Items, Tuple)) and a is WORD:
         # A struct on one side and a word on the other, or two sides that
-        # each mix the two: an operation has to choose at run time, which
-        # the numbers `formal/paths.py` keeps beside a name do.
+        # each mix the two, or a list/tuple mixed in: an operation has to
+        # choose at run time, which the numbers `formal/paths.py` keeps beside
+        # a name do. A list's truth is its length, not its word, so the list
+        # side is carried and not collapsed into the word.
         structs = {s.name: s for side in (a, b)
                    if isinstance(side, (Obj, Mixed)) for s in side.structs}
-        return Mixed(structs.values()) if structs else None
+        lists = any(isinstance(side, (Items, Tuple)) for side in (a, b)) \
+            or any(isinstance(side, Mixed) and side.lists for side in (a, b))
+        return Mixed(structs.values(), lists=lists) if structs or lists else None
     if isinstance(a, Items) and isinstance(b, Items):
         return Items(_join(a.item, b.item))
     if isinstance(a, Tuple) and isinstance(b, Tuple):
