@@ -105,7 +105,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_typed_del_of_a_non_list_base.md` | `bug-formal-typed-del-of-a-non-list-base` | the typed path deletes a slice or an element of a tuple or a range, and answers wrong |
+| `FORMAL_typed_del_of_a_non_list_base` (doc deleted) | `bug-formal-typed-del-of-a-non-list-base` | the typed path deletes a slice or an element of a tuple or a range, and answers wrong |
 
 ### `formal/object_runtime` — 1 document, 1 claimed
 
