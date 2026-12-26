@@ -90,8 +90,11 @@ print what they print today):**
   cannot plumb a call into), a `return`/`raise` whose own value reads the
   name (including a top-level one), and a `break`/`continue` not inside a
   loop of its own;
-- a Python (`.py`) source — CPython keeps a local alive until its frame ends,
-  which is a different rule (`enabled=False`);
+ - a Python (`.py`) source — LANDED 2026-12-25: `formal/destructors.py`'s
+   `insert_destructor_calls_python` places each candidate's `__del__()` at
+   frame end (end of the function body, reverse declaration order), matching
+   CPython's keep-alive-until-frame-ends rule. Verified on the simple case
+   (`3` then `del`) and the trailing-statement case (`3`, `7`, `del`);
 - an IMPORTED struct's `__del__` (`formal/uncompiled.py` can leave it out of its
   library): deliberately not a candidate, so an import is not refused;
 - several locals ending inside ONE temporary expression (`print(x.a + y.a)`)

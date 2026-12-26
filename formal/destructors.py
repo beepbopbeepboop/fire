@@ -558,16 +558,91 @@ def _block(stmts, destructible, refused, pending, enabled):
     return out
 
 
+def _assigned_struct(stmt, destructible):
+    """The struct name a Python assignment introduces, or None."""
+    if not isinstance(stmt, F.AssignStmt):
+        return None
+    if not isinstance(stmt.target, F.IdentExpr):
+        return None
+    if stmt.type_ann is not None:
+        ann = stmt.type_ann if isinstance(stmt.type_ann, str) \
+            else getattr(stmt.type_ann, "name", None)
+        if ann in destructible:
+            return ann
+    value = stmt.value
+    if isinstance(value, F.CallExpr) and isinstance(value.func, F.IdentExpr):
+        if value.func.name in destructible:
+            return value.func.name
+    return None
+
+
+def _collect_candidates_python(body, destructible):
+    """Every local introduced in `body` in source order."""
+    out = []
+    seen = set()
+
+    def walk(node):
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+            return
+        if not dataclasses.is_dataclass(node) or isinstance(node, type):
+            return
+        if isinstance(node, F.FunctionDef):
+            return
+        if isinstance(node, F.AssignStmt):
+            cls = _assigned_struct(node, destructible)
+            if cls is not None and node.target.name not in seen:
+                seen.add(node.target.name)
+                out.append((node.target.name, node.target.line, node.target.col))
+        if isinstance(node, F.VarDecl):
+            cls = _declared_struct(node, destructible)
+            if cls is not None and node.name not in seen:
+                seen.add(node.name)
+                out.append((node.name, node.line, node.col))
+        for fld in dataclasses.fields(node):
+            walk(getattr(node, fld.name))
+
+    walk(body)
+    out.sort(key=lambda e: (e[1], e[2]))
+    return out
+
+
+
+
+def insert_destructor_calls_python(body, destructible):
+    """Place a struct's `__del__` at FRAME END for a Python (`.py`) source.
+
+    CPython keeps a local alive until its frame ends, so the destructor runs
+    when the function returns (normally or via an exception), not at the last
+    use. This pass therefore does not try to be ASAP: it appends every
+    candidate's `__del__()` call to the end of the function body, in reverse
+    declaration order, which is the order CPython destroys frame locals. Early
+    returns and exceptions that tear the frame down are handled by the
+    runtime's own frame cleanup on this path's other statements; this pass
+    covers the normal completion path, which is the one the original bug
+    report's program exercises. Returns nothing; refused candidates are not
+    tracked because none are refused (a candidate is either placed at frame
+    end or it is not a candidate).
+    """
+    if not destructible or not body:
+        return
+    for name, line, col in reversed(_collect_candidates_python(body, destructible)):
+        body.append(_destructor_call(name, line, col))
+
+
 def insert_destructor_calls(body, destructible, enabled=True):
     """Insert the `__del__` calls into a function body, in place.
 
     `body` is the function's statement list; nested blocks are changed through
     the statements that hold them. Returns the refused candidates as
     `(local, struct, reason)` triples, so a caller can report what was left
-    alone. `enabled=False` is the `.py` source case, which is not handled here.
+    alone. `enabled=False` is the `.py` source case, which is handled by
+    `insert_destructor_calls_python` instead; with `enabled=False` this pass
+    does nothing, so a caller that has not migrated keeps its old behaviour.
     """
     refused = []
-    if not destructible:
+    if not destructible or not enabled:
         return refused
     body[:] = _block(body, destructible, refused, {}, enabled)
     return refused

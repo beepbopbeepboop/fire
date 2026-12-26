@@ -646,5 +646,57 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(len(fn.body), before)
 
 
+# ── Python (.py) sources: CPython's frame-end rule ────────────────────────────
+
+class PythonSourceTests(unittest.TestCase):
+    def _build_and_run_py(self, src, backend="arm64"):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as td:
+            path = os.path.join(td, "prog.py")
+            with open(path, "w") as f:
+                f.write(src)
+            out = os.path.join(td, "prog")
+            cmd = [sys.executable, FIRE, "build", "--formal", "--no-prove",
+                   f"--backend={backend}", "-o", out, path]
+            p = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=BUILD_TIMEOUT, cwd=HERE)
+            if p.returncode != 0:
+                return None, (p.stderr or p.stdout or "")
+            r = subprocess.run([out], capture_output=True, text=True, timeout=60)
+            return r.stdout, f"exit {r.returncode}"
+
+    def test_python_simple_case_runs_destructor_at_frame_end(self):
+        src = (
+            "class D:\n"
+            "    def __init__(self, a):\n"
+            "        self.a = a\n"
+            "    def __del__(self):\n"
+            "        print('del')\n"
+            "\n"
+            "def main():\n"
+            "    d = D(3)\n"
+            "    print(d.a)\n"
+        )
+        got, note = self._build_and_run_py(src)
+        self.assertIsNotNone(got, f"build refused: {note}")
+        self.assertEqual(got, "3\ndel\n", note)
+
+    def test_python_trailing_statement_runs_destructor_after_it(self):
+        src = (
+            "class D:\n"
+            "    def __init__(self, a):\n"
+            "        self.a = a\n"
+            "    def __del__(self):\n"
+            "        print('del')\n"
+            "\n"
+            "def main():\n"
+            "    d = D(3)\n"
+            "    print(d.a)\n"
+            "    print(7)\n"
+        )
+        got, note = self._build_and_run_py(src)
+        self.assertIsNotNone(got, f"build refused: {note}")
+        self.assertEqual(got, "3\n7\ndel\n", note)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
