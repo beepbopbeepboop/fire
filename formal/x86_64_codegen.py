@@ -5257,6 +5257,75 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.R11, M.BLOB_HEADER_BYTES + stride * i))
         self._emit_blob_base(offset, Reg.RAX)
 
+    def _emit_str_concat_stack(self) -> None:
+        """Concat left=[RSP+16], right=[RSP+0] (pushed slots) -> RAX.
+
+        Consumes both slots. Same malloc+strcpy+strcat as `_emit_str_concat`.
+        """
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # right
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._push_slot(Reg.RAX)  # len_right
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 2 * _SLOT))  # left
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._pop_slot(Reg.RDI)  # len_right
+        self.asm.emit(encode_add_r64_r64(Reg.RDI, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm32(Reg.RDI, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))  # dest
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, _SLOT))  # left
+        self._emit_extern_call("strcpy")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))  # dest
+        self._pop_slot(Reg.RSI)  # right
+        self._emit_extern_call("strcat")
+        self._pop_slot(Reg.R11)  # left
+
+    def _emit_tstring_stringify(self, node) -> None:
+        """Render one t-string interpolation value as a C string in RAX."""
+        kind = self._expr_str_kind(node)
+        if kind == M.STR_KIND:
+            self._emit_expr(node)
+            return
+        if kind == M.FLOAT_KIND:
+            self._emit_expr(node)
+            # double bit pattern in RAX; SysV passes double args in XMM0.
+            self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
+            self._emit_extern_call("mojo_tstring_render_part_double")
+            return
+        self._emit_expr(node)
+        if isinstance(node, F.BoolLiteral):
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call("mojo_tstring_render_part_bool")
+        else:
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call("mojo_tstring_render_part_int")
+
+    def _emit_tstring_rendered(self, expr) -> None:
+        """A Mojo-source t-string rendered as its TString text (a string).
+
+        Mojo's `t"..."` renders to the interpolated string text (not a PEP 750
+        Template object — that is the Python-source case). Concatenate the
+        literal parts with the rendered form of each interpolation value.
+        """
+        strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        # Accumulator string in RAX.
+        self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+        self.asm.emit_label_rip(self._intern_string(strings[0] if strings else ""),
+                                here_offset=-4)
+        for i, (_expr_text, _spec, _conv) in enumerate(interpolations):
+            # acc = concat(acc, rendered(value))
+            self._push_slot(Reg.RAX)  # left = acc
+            self._emit_tstring_stringify(expr_nodes[i])
+            self._push_slot(Reg.RAX)  # right = rendered
+            self._emit_str_concat_stack()
+            # acc = concat(acc, next literal)
+            self._push_slot(Reg.RAX)  # left = acc
+            next_lit = strings[i + 1] if i + 1 < len(strings) else ""
+            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+            self.asm.emit_label_rip(self._intern_string(next_lit), here_offset=-4)
+            self._push_slot(Reg.RAX)  # right = literal
+            self._emit_str_concat_stack()
+
     def _emit_tstring(self, expr) -> None:
         """A t-string literal → a real Template, built by the runtime.
 
@@ -5385,7 +5454,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
         if isinstance(expr, F.TstringLiteral):
-            return True
+            # A Mojo-source t-string renders as a string, not a Template.
+            return bool(self.python_source)
         if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
             return True
         return self._template_base_by_construction(expr)
@@ -6092,6 +6162,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
+        # A Mojo-source t-string is the language's rendered TString TEXT (a
+        # string), not a PEP 750 Template. The source decides; a Python-source
+        # t-string keeps TEMPLATE_KIND (from the model / template field reads).
+        if isinstance(expr, F.TstringLiteral) and not self.python_source:
+            return M.STR_KIND
         # A Template's `strings[i]` and `.expression` are `char *` words; asked
         # first, because the shapes are Template-rooted and no name table holds
         # them (`_template_field_kind`), exactly as arm64's twin does.
@@ -11539,7 +11614,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
+            # A `.mojo` t-string is the language's rendered TString text (a
+            # string), not a PEP 750 Template object; a `.py` t-string builds a
+            # Template. The source language decides which.
+            if not self.python_source:
+                self._emit_tstring_rendered(expr)
+            else:
+                self._emit_tstring(expr)
             return
 
         # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]

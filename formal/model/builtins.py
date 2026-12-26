@@ -6132,6 +6132,13 @@ def _kind_of_simple(e) -> str | None:
         # question (`%s`, `len`, `+`, a method receiver) would answer
         # from the struct's bytes. `TEMPLATE_KIND` is what makes each of
         # those rows name the value instead.
+        #
+        # A `.mojo` source t-string is the language's rendered TString
+        # TEXT, not a PEP 750 Template object (the `.py` case is). The
+        # source language is the marker's answer; the Template kind is
+        # only for the Python-source Template value.
+        if getattr(e, "mojo_rendered", False):
+            return STR_KIND
         return TEMPLATE_KIND
     if isinstance(e, F.StringLiteral):
         return STR_KIND

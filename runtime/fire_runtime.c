@@ -25844,6 +25844,26 @@ char *mojo_interpolation_repr(MojoTStrInterpolation *in) {
     return out;
 }
 
+char *mojo_tstring_render_part_int(int64_t v) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    return strdup(buf);
+}
+
+char *mojo_tstring_render_part_bool(int64_t v) {
+    return strdup(v ? "True" : "False");
+}
+
+char *mojo_tstring_render_part_double(double v) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%g", v);
+    return strdup(buf);
+}
+
+char *mojo_tstring_render_part_str(const char *v) {
+    return strdup(v ? v : "");
+}
+
 /* `Template(strings=(...), interpolations=(...))` — the interpreter's
  * MojoTemplate.__str__ spelling. One-element tuples carry the trailing
  * comma CPython's tuple repr requires (`('plain',)`, `(interp,)`). */
