@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-25 14:43:06: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 6 commit(s) ahead of master, 12 behind it; task started 2026-12-25 14:40:44)
   Branch: work/fix-proof-bug-land-formal-a-structs-method-is-not-2
   Conflicting files: bugs/OPEN_WORK.md, bugs/hard/FORMAL_a_structs_method_is_not_asked.md
+- 2026-12-25 19:47:07: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 12 commit(s) ahead of master, 26 behind it; task started 2026-12-25 18:53:10)
+  Branch: work/bug-land-formal-a-structs-method-is-not-2
+  Conflicting files: bugs/LAND-formal-a-structs-method-is-not-asked-20.md, bugs/OPEN_WORK.md, formal/paths.py
