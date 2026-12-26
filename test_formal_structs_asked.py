@@ -137,6 +137,14 @@ PROGRAMS = {
         "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
                     "    return [1 if x else 0 for x in xs]\nprint(f())\n",
     }, "p.py"),
+    # The same aliased list read by an explicit `for`, not a comprehension: the
+    # per-element kind shadows must still follow the alias and the append.
+    "list_alias_object_loop": ({
+        "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
+                    "    out = []\n    for x in xs:\n"
+                    "        out.append(1 if x else 0)\n    return out\n"
+                    "print(f())\n",
+    }, "p.py"),
     # part10: a copied library function's module dict with a tuple key.
     "copied_dict_tuple_key": ({
         "lib.py": "D = {\"a\": 1, (1, 2): 3}\n\n\ndef ask(x):\n"
