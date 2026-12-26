@@ -4137,6 +4137,26 @@ BUILTIN_VALUE_METHODS = {
     # backend; the value model cannot tell a set from a list), which is what
     # keeps a struct's own `add` method and a list's missing one out of here.
     "add": "set_add",
+    # `set.remove(x)`: drop the matching word from the set blob by a word scan
+    # and a shift-delete, decrementing the count.  The receiver must be a SET
+    # (the same gate as `add`), and a missing element is a KeyError in CPython
+    # — so the miss stops with a diagnostic rather than mutating nothing.
+    "remove": "set_remove",
+    # `set.discard(x)`: the same removal, but a missing element is a no-op
+    # (CPython's `discard` never raises).
+    "discard": "set_discard",
+    # `d.update(o)`: merge o's pairs into d — a key d holds takes o's value,
+    # a key it does not is INSERTED at the count, which is the dict store's
+    # insert arm and its room bargain (`model.dict_store_capacity`, extended by
+    # `model.dict_update_room` for the pairs an `update` site can add). The
+    # receiver must be a DICT and the argument a dict this build can establish
+    # (`_is_dict_subscript`'s precedence on both, in each backend's arm): a
+    # dict and a list are the same pair-blob word, so the kind guard cannot
+    # tell them apart and the DICT-NESS evidence is the flow map, the dict
+    # shapes and the note/annotation/binding/call-site one `is_dict_value`
+    # reads — the same shape of guard as `add`'s, and for the same reason it
+    # lives in the emitter and not in a kind table.
+    "update": "dict_update",
     # `list.clear()`: the count word is the blob's header, so emptying a list is
     # ONE store of zero at offset 0 of it. `std/collections/binary_heap.mojo`'s
     # `clear`, and it is the whole of that method:

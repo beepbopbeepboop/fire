@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-land-formal-a-word-does-not-say-what-2-2 land?
+# Land: should finished branch bug-land-tstring-what-differs-from-the-l-5 land?
 
-**Branch:** `work/fix-proof-bug-land-formal-a-word-does-not-say-what-2-2` (task `fix-proof-bug-land-formal-a-word-does-not-say-what-2-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-word-does-not-say-what-2-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 28 behind it; task started 2026-12-25 22:04:41
-**Original work:** Branch work/bug-land-formal-a-word-does-not-say-what-2 (a finished worker branch; original task: An earlier attempt left 2 commit(s) on branch work/fix-proof-bug-land-formal-a-word-does-not-say-what-2
-**Original claims:** bug:LAND-formal-a-word-does-not-say-what-it-i-4
+**Branch:** `work/bug-land-tstring-what-differs-from-the-l-5` (task `bug-land-tstring-what-differs-from-the-l-5`; its tip is also saved as `refs/archive/work/bug-land-tstring-what-differs-from-the-l-5`, so dropping it loses nothing).
+**Age:** last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 21 behind it; task started 2026-12-26 01:20:07
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-land-tstring-what-differs-from-the-l-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:LAND-tstring-what-differs-from-the-l-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-25 22:10:22: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 3 commit(s) ahead of master, 28 behind it; task started 2026-12-25 22:04:41)
-  Branch: work/fix-proof-bug-land-formal-a-word-does-not-say-what-2-2
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-26 01:57:31: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 21 behind it; task started 2026-12-26 01:20:07)
+  Branch: work/bug-land-tstring-what-differs-from-the-l-5
+  Conflicting files: formal/build.py, test_tstring_concat_augassign.py

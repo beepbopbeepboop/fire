@@ -766,6 +766,16 @@ dylib_exports: list = None, globals_base: int = None,
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless` and for the same reason.
         self._text_measured = None
+        # Lazily filled by `_emit_function` with `model.dict_update_room`'s
+        # `(incoming, room)` tables for the whole image: the pairs each dict
+        # literal must reserve beyond its own census because a call site hands
+        # it to a function that updates the parameter it lands in, and the room
+        # each function's `update` arm may insert with per (function,
+        # parameter). One walk over every body, so once per compile like
+        # `_returnless` — and the same model function on both backends, so the
+        # two architectures reserve and check the same numbers.
+        self._update_room_tables = None
+        self._update_room: dict = {}
         self._handed_back: dict = {}
         # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
         self.python_source = False
@@ -2028,6 +2038,10 @@ dylib_exports: list = None, globals_base: int = None,
         # question, and the two are combined (never contradicted) in
         # _expr_str_kind.
         self._vkinds = self._scan_value_kinds(f)
+        # A parameter that call sites pass a set to is a set — but it has no
+        # binding in the body, so `_note_binding` never marks it.  Seed it
+        # before the body's walks, the same point `_note_global_kinds` runs.
+        self._seed_set_like_params(f)
         # `{name: DictExpr}` for the locals of THIS function whose only binding
         # is a dict literal — the evidence `S(a=1, **d)` needs to un-spread `d`
         # the same way it un-spreads a literal (`model._unspread_keyword_mappings`).
@@ -2036,8 +2050,20 @@ dylib_exports: list = None, globals_base: int = None,
         self._spread_mappings = self._vkinds.dict_inits()
         self._list_caps, self._list_caps_by_name = self._scan_list_caps(
             f, self._vkinds)
+        # The `update` room census, once per compile (see `__init__`): what
+        # each dict literal of the image must reserve beyond its own census
+        # because a call site hands it to a function that updates the
+        # parameter it lands in. `dict_store_capacity` adds it to the
+        # reservation `_emit_dict` reads, so an insert the store census never
+        # saw still has room, and the run-time check in each arm is the net
+        # for the executions a site-count cannot bound.
+        if self._update_room_tables is None:
+            self._update_room_tables = M.dict_update_room(
+                self._functions.values())
+        self._update_room = self._update_room_tables[1]
         self._dict_caps, self._dict_caps_by_name = M.dict_store_capacity(
-            f, M.dict_store_sites(f))
+            f, M.dict_store_sites(f),
+            incoming=self._update_room_tables[0])
 
         # Prologue: save FP/LR, set FP, save callee-saved var regs, move each
         # incoming argument into ITS OWN callee-saved home (always arg0 into
@@ -3406,6 +3432,12 @@ dylib_exports: list = None, globals_base: int = None,
             # refused by the shared gate. `model.aug_assign_operands_are_blobs`
             # is the one question and both backends ask it; the measurements
             # that make it necessary are in that function's docstring.
+            if op == "+" and self._expr_str_kind(stmt.target) == M.TEMPLATE_KIND \
+                    and self._expr_str_kind(stmt.value) == M.TEMPLATE_KIND:
+                self._emit_binop(F.BinaryOp(op=op, left=stmt.target,
+                                            right=stmt.value))
+                self._store_var(name, 0)
+                return
             if M.aug_assign_operands_are_blobs(
                     self._expr_str_kind(stmt.target),
                     self._expr_str_kind(stmt.value)):
@@ -6257,6 +6289,80 @@ ctor_field_value=self._ctor_field_value_for(name),
         else:
             self._range_vars.discard(name)
 
+    def _seed_set_like_params(self, fn) -> None:
+        """Mark params that call sites pass a set to as set-like.
+
+        A parameter has no binding in the body, so `_note_binding` never marks
+        it; but when a visible call site passes a set literal / set
+        comprehension for a position, the parameter is a set.  Conservative:
+        any clearly-non-set container arg at that position opts out.
+        """
+        params = list(getattr(fn, "params", None) or [])
+        if not params:
+            return
+        fn_name = getattr(fn, "name", None)
+        if not fn_name:
+            return
+        candidates = {}
+        for i, p in enumerate(params):
+            name = p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+            if isinstance(name, str) and name not in self._set_vars:
+                candidates[i] = name
+        if not candidates:
+            return
+        saw = {i: False for i in candidates}
+        bad = set()
+        for other in (self._functions or {}).values():
+            for node in M.iter_nodes(getattr(other, "body", None) or []):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = node.func
+                if isinstance(func, F.IdentExpr):
+                    callee = func.name
+                else:
+                    continue
+                if callee != fn_name:
+                    continue
+                for i, name in list(candidates.items()):
+                    if i in bad or i >= len(node.args):
+                        continue
+                    arg = node.args[i]
+                    if M.is_set_expr(arg):
+                        saw[i] = True
+                    elif isinstance(arg, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+                        bad.add(i)
+                    elif isinstance(arg, F.Comprehension) and getattr(arg, "kind", "list") != "set":
+                        bad.add(i)
+        for i, name in candidates.items():
+            if saw[i] and i not in bad:
+                self._set_vars.add(name)
+
+    def _set_like_param_fallback(self, e) -> bool:
+        """Conservative fallback: a list-kind param with no local list/tuple
+        binding may be a set passed from another module (cross-module call
+        sites are not visible to `_seed_set_like_params`)."""
+        if not isinstance(e, F.IdentExpr):
+            return False
+        fn = self._cur_fn
+        if fn is None:
+            return False
+        params = {p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+                  for p in getattr(fn, "params", [])}
+        if e.name not in params:
+            return False
+        if e.name in self._tuple_vars:
+            return False
+        if not M.is_list_kind(self._vkinds.name_kind(e.name)):
+            return False
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)):
+                tgt = getattr(node, "target", None)
+                if isinstance(tgt, F.IdentExpr) and tgt.name == e.name:
+                    val = getattr(node, "value", None)
+                    if isinstance(val, (F.ListExpr, F.TupleExpr)):
+                        return False
+        return True
+
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this
         function has bound to one.
@@ -7016,6 +7122,218 @@ ctor_field_value=self._ctor_field_value_for(name),
                     cap))
             self._emit_exit(1)
         self.asm.label(end_label)
+
+    def _emit_dict_update(self, e: F.CallExpr) -> None:
+        """`d.update(o)` — merge o's pairs into d, one pair at a time.
+
+        The dict store's two answers applied to every pair of the argument: a
+        key d holds takes o's value (the HIT arm's store, at the matched
+        pair's own value slot), and a key it does not is INSERTED at the
+        count (the MISS arm's insert, with its capacity bargain). The scan is
+        `_emit_dict_lookup_addr`'s — the same stride, the same
+        `_emit_key_word_eq` compare with the same text-or-word decision — and
+        the room is the same room: a local dict's is `_dict_caps_by_name`
+        (extended with the pairs its own `update` sites state,
+        `dict_store_capacity`), and a dict this function RECEIVES is the least
+        any of its call sites reserved behind it (`dict_update_room`'s C),
+        which is nothing when a site hands it something this build cannot
+        size — and the arm then stops on a miss with a message that says the
+        room is not established, exactly as a `d[k] = v` on a blob built
+        elsewhere does. Overwrites need no room and never reach that.
+
+        The argument's blob is walked at RUN time (its count word, then pairs
+        at the 16-byte stride), so the argument must be a dict this build can
+        establish (`_is_dict_subscript`'s precedence on it, as on the
+        receiver); the receiver must be a NAME, because the room is keyed by
+        the name the blob was reserved under. Both refusals are the model's,
+        shared with x86-64.
+
+        Stack on entry to the merge loop (four 16-byte STP pushes):
+          [SP+0]  pair index i, [SP+16] the argument's count,
+          [SP+32] the receiver's base, [SP+48] the argument's base.
+        The scan below uses X2-X9 and X11-X14 exactly as `_emit_dict_lookup_addr`
+        does, so every word the merge loop keeps lives on the stack across it.
+        X0 exits holding 0, which is this model's `None`: `update` returns
+        None, and nothing in the language can observe the difference."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 1:
+            raise CodegenError(
+                f"dict.update() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        arg = args[0]
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_update_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        # DICT-NESS on both halves, asked through the emitter's one precedence
+        # (`_is_dict_subscript`: the flow-sensitive `_dict_vars` first, then
+        # the dict literal/comprehension shapes, then `ValueKinds.is_dict_value`
+        # — the note the unit inference puts on the receiver, an annotation, a
+        # binding, every call site agreeing). A dict and a list are the same
+        # pair-blob word, so this is the only evidence that says which one a
+        # word is; the model's refusal says what it found when it is none.
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_update_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(arg):
+            raise CodegenError(M.dict_update_arg_refusal(
+                dotted, M.spelled(arg)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_update_container_key_refusal(dotted))
+        name = recv.name
+        # The room: a local dict's own census first (the name this function
+        # bound to a dict literal), and the call-site minimum for a dict this
+        # function receives. 0 is "not established", and the miss arm says so.
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        # One compare for the whole argument: TEXT only where every pair's key
+        # is established a string against this receiver (`key_comparison`'s own
+        # rule, per key), and the word otherwise — a word compare dereferences
+        # nothing, so it is the safe default for keys of unstated kind, the
+        # same default the subscript's raw arm runs on.
+        if isinstance(arg, F.DictExpr):
+            static = [(k, v) for k, v in (arg.pairs or ())
+                      if not (isinstance(k, F.UnaryOp)
+                              and k.op in ("**", "*")) and v is not None]
+            text = all(self._key_is_compared_by_text(recv, k)
+                       for k, _v in static)
+        else:
+            text = self._key_is_compared_by_text(recv, arg)
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dup{sid}_loop"
+        scan_label = f"{fn}_dup{sid}_scan"
+        hit_label = f"{fn}_dup{sid}_hit"
+        miss_label = f"{fn}_dup{sid}_miss"
+        oob_label = f"{fn}_dup{sid}_oob"
+        next_label = f"{fn}_dup{sid}_next"
+        done_label = f"{fn}_dup{sid}_done"
+
+        def _pop_all():
+            for _ in range(4):
+                self.asm.emit(encode_ldp_sp_post(0, 31))
+
+        # The argument's blob, then the receiver's: both pushed before the
+        # loop so the scan's own registers cannot reach them.
+        self._emit_expr(arg)                              # X0 = the argument
+        self.asm.emit(encode_stp_sp_pre(0, 31))           # [SP+0] = A
+        self._emit_expr(recv)                             # X0 = R
+        self.asm.emit(encode_stp_sp_pre(0, 31))           # [SP+0] = R, [SP+16] = A
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))    # X1 = A
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 1, 0))      # X2 = the argument's count
+        self.asm.emit(encode_stp_sp_pre(2, 31))           # [SP+0] = nA, [SP+16] = R, [SP+32] = A
+        self.asm.emit(encode_movz_wd_imm(3, 0))           # X3 = i
+        self.asm.emit(encode_stp_sp_pre(3, 31))           # [SP+0] = i, [SP+16] = nA, [SP+32] = R, [SP+48] = A
+
+        self.asm.label(loop_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 16))    # X1 = nA
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 31, 0))     # X2 = i
+        self.asm.emit(encode_cmp_xn_xm(2, 1))
+        self.asm.emit(encode_cset_xd_cond(3, "ge"))       # X3 = i >= nA
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(done_label, here_offset=-4)
+        # k = [A + 8 + 16*i] — the argument's pair, its key the scan's needle.
+        self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))   # X10 = A
+        self.asm.emit(encode_add_xd_xn_imm(10, 10, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 2))
+        self.asm.emit(encode_ldr_xt_xn_imm(7, 10, 0))     # X7 = k, the needle
+        # The scan: X9 = R, X2 = the receiver's count, X3 = the scan index,
+        # X6 = the candidate key, X8 = the compare's answer.
+        self.asm.emit(encode_ldr_xt_xn_imm(9, 31, 32))    # X9 = R
+        self.asm.emit(encode_ldr_xt_xn_imm(2, 9, 0))      # X2 = count
+        self.asm.emit(encode_movz_wd_imm(3, 0))           # X3 = scan i
+        self.asm.label(scan_label)
+        self.asm.emit(encode_cmp_xn_xm(3, 2))
+        self.asm.emit(encode_cset_xd_cond(4, "ge"))       # X4 = scan i >= count
+        self.asm.emit(encode_cbnz_xn(0, 4))
+        self.asm.emit_label_rel(miss_label, here_offset=-4)
+        # key_i addr = R + 8 + 16*i
+        self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 3))
+        self.asm.emit(encode_ldr_xt_xn_imm(6, 5, 0))      # X6 = key_i
+        self._emit_key_word_eq(6, 7, 8, text)
+        self.asm.emit(encode_cbnz_xn(0, 8))
+        self.asm.emit_label_rel(hit_label, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(3, 3, 1))
+        self.asm.emit(encode_b(0))
+        self.asm.emit_label_rel(scan_label, here_offset=-4)
+
+        self.asm.label(hit_label)
+        # X5 = the matched candidate's key address, so X5 + 8 is its value
+        # slot; the value comes from the argument's pair i, recomputed from
+        # the stack because the scan owns X2-X9.
+        self.asm.emit(encode_add_xd_xn_imm(4, 5, 8))      # X4 = &value slot
+        self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))   # X10 = A
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))     # X1 = i
+        self.asm.emit(encode_add_xd_xn_imm(10, 10, 16))
+        self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 1))
+        self.asm.emit(encode_ldr_xt_xn_imm(5, 10, 0))     # X5 = v
+        self.asm.emit(encode_str_xt_xn_imm(5, 4, 0))      # the value slot = v
+        self._emit_b_to(next_label)
+
+        self.asm.label(miss_label)
+        if self._for_list_depth > 0 and not M.is_apart(e):
+            # The store arm's rule, for the method that does the same insert:
+            # a miss under a walk over the receiver's own blob changes its
+            # size, and CPython raises there. Emitted while the depth is known
+            # and read at run time only on the arm that inserts.
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.update(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_exit(1)
+        if cap == 0:
+            # No call site establishes room behind this blob: the miss is a
+            # stop that NAMES that, and the overwrites above are untouched.
+            _pop_all()
+            self._emit_stop_diagnostic(M.dict_update_no_room_message(name))
+            self._emit_exit(1)
+        else:
+            # THE INSERT, the store arm's bargain: the count is checked
+            # against the room before the pair is written at it, so an update
+            # in a loop stops loudly instead of writing past the blob.
+            self._emit_mov_imm("X3", cap)
+            self.asm.emit(encode_cmp_xn_xm(2, 3))
+            self.asm.emit(encode_cset_xd_cond(4, "cs"))    # X4 = count >= cap
+            self.asm.emit(encode_cbnz_xn(0, 4))
+            self.asm.emit_label_rel(oob_label, here_offset=-4)
+            # X9 = R, X2 = the receiver's count; the pair lands at
+            # R + 8 + 16*count, the same address the scan's hit arm computes.
+            self.asm.emit(encode_add_xd_xn_imm(5, 9, 8))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(5, 5, 2))
+            self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))    # X10 = A
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))      # X6 = i
+            self.asm.emit(encode_add_xd_xn_imm(10, 10, 8))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 6))
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 10, 0))      # X6 = k
+            self.asm.emit(encode_str_xt_xn_imm(6, 5, 0))       # the key slot = k
+            self.asm.emit(encode_ldr_xt_xn_imm(10, 31, 48))    # X10 = A
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 31, 0))      # X6 = i
+            self.asm.emit(encode_add_xd_xn_imm(10, 10, 16))
+            self.asm.emit(encode_add_xd_xn_xm_lsl4(10, 10, 6))
+            self.asm.emit(encode_ldr_xt_xn_imm(6, 10, 0))      # X6 = v
+            self.asm.emit(encode_str_xt_xn_imm(6, 5, 8))       # the value slot = v
+            self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+            self.asm.emit(encode_str_xt_xn_imm(2, 9, 0))       # count = n + 1
+            self._emit_b_to(next_label)
+            self.asm.label(oob_label)
+            _pop_all()
+            self._emit_stop_diagnostic(
+                M.dict_update_overflow_message(name, cap))
+            self._emit_exit(1)
+
+        self.asm.label(next_label)
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 0))     # X1 = i
+        self.asm.emit(encode_add_xd_xn_imm(1, 1, 1))
+        self.asm.emit(encode_str_xt_xn_imm(1, 31, 0))     # i += 1
+        self.asm.emit(encode_b(0))
+        self.asm.emit_label_rel(loop_label, here_offset=-4)
+
+        self.asm.label(done_label)
+        _pop_all()
+        self.asm.emit(encode_movz_wd_imm(0, 0))           # X0 = 0, the None
 
     def _is_dict_key_subscript(self, e: F.SubscriptExpr) -> bool:
         """True when this subscript is a dict lookup, key compare included.
@@ -9168,10 +9486,28 @@ ctor_field_value=self._ctor_field_value_for(name),
         if how == "list_append":
             self._emit_list_append(e)
         elif how == "set_add":
-            if not self._expr_is_set_like(obj):
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
                 raise CodegenError(M.set_add_receiver_refusal(
                     _dotted(e.func), M.receiver_shape(obj)))
             self._emit_list_append(e, distinct=True)
+        elif how == "set_remove":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_remove_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=False)
+        elif how == "set_discard":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_discard_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=True)
+        elif how == "dict_update":
+            # The guard is DICT-NESS, not a kind: a dict and a list are the
+            # same pair-blob word, so `is_dict_value`'s evidence (the note the
+            # unit inference puts on the receiver, an annotation, a binding,
+            # or every call site agreeing) is the only thing that says which
+            # one a word is — the same shape of guard as `set_add`'s, and the
+            # arm itself (`_emit_dict_update`) asks it.
+            self._emit_dict_update(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -10015,6 +10351,89 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_movz_wd_imm(2, 0))    # X2 = 0
         self.asm.emit(encode_str_xt_xn_imm(2, 1, 0))   # [X1+0] = X2
         self.asm.emit(encode_movz_wd_imm(0, 0))    # None
+
+    def _emit_set_remove(self, e: F.CallExpr, *, discard: bool = False) -> None:
+        """`s.remove(x)` / `s.discard(x)` — find the element and shift-delete it.
+
+        A set is a [count][elem0]...[elemN-1] blob (8-byte words).  The scan is
+        the same word/text comparison `_emit_set_contains` uses for membership;
+        the removal is a left shift of the tail by one slot and a count
+        decrement — the same shape as a dict key delete, but on 8-byte elements.
+
+        Missing element: `discard` is a no-op; `remove` stops with a KeyError
+        diagnostic, as CPython does.  Returns 0, this model's `None`.
+        """
+        name = "discard" if discard else "remove"
+        args = list(e.args)
+        if len(args) != 1:
+            raise CodegenError(
+                f"set.{name}() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        recv = e.func.obj
+        self._require_set_word_element(args[0], recv)
+        base_name = recv.name if isinstance(recv, F.IdentExpr) else "<set>"
+        self._emit_expr(recv)
+        # [sp+0] = the blob base, [sp+8] = the value (the needle).
+        self.asm.emit(encode_stp_sp_pre(0, 2))
+        self._emit_expr(args[0])
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+        self.asm.emit(encode_ldr_xt_xn_imm(9, 31, 0))       # X9 = base
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 8))       # X0 = needle
+        self.asm.emit(encode_ldr_xt_xn_imm(1, 9, 0))        # X1 = count
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop = f"{fn}_srm{sid}"
+        miss = f"{fn}_srm{sid}_miss"
+        found = f"{fn}_srm{sid}_found"
+        shift = f"{fn}_srm{sid}_shift"
+        shd = f"{fn}_srm{sid}_shd"
+        end = f"{fn}_srm{sid}_end"
+        text = self._key_is_compared_by_text(recv, args[0])
+        self.asm.emit(encode_movz_wd_imm(2, 0))             # i = 0
+        self.asm.label(loop)
+        self.asm.emit(encode_cmp_xn_xm(2, 1))
+        self.asm.emit(encode_cset_xd_cond(3, "ge"))
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(miss, here_offset=-4)       # i >= count -> miss
+        self.asm.emit(encode_add_xd_xn_imm(4, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl3(4, 4, 2))
+        self.asm.emit(encode_ldr_xt_xn_imm(4, 4, 0))        # elem = base[8+i*8]
+        self._emit_key_word_eq(4, 0, 3, text)               # X3 = (elem == needle)
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(found, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+        self._emit_b_to(loop)
+        self.asm.label(found)
+        # shift elements [i+1, count) -> [i, count-1); count--
+        self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))        # j = i+1
+        self.asm.label(shift)
+        self.asm.emit(encode_cmp_xn_xm(2, 1))
+        self.asm.emit(encode_cset_xd_cond(3, "ge"))
+        self.asm.emit(encode_cbnz_xn(0, 3))
+        self.asm.emit_label_rel(shd, here_offset=-4)
+        self.asm.emit(encode_add_xd_xn_imm(4, 9, 8))
+        self.asm.emit(encode_add_xd_xn_xm_lsl3(4, 4, 2))
+        self.asm.emit(encode_ldr_xt_xn_imm(5, 4, 0))        # elem = [j]
+        self.asm.emit(encode_sub_xd_xn_imm(4, 4, 8))
+        self.asm.emit(encode_str_xt_xn_imm(5, 4, 0))        # [j-1] = elem
+        self.asm.emit(encode_add_xd_xn_imm(2, 2, 1))
+        self._emit_b_to(shift)
+        self.asm.label(shd)
+        self.asm.emit(encode_sub_xd_xn_imm(1, 1, 1))
+        self.asm.emit(encode_str_xt_xn_imm(1, 9, 0))        # count = count - 1
+        self.asm.emit(encode_ldp_sp_post(0, 1))
+        self._emit_b_to(end)
+        self.asm.label(miss)
+        if discard:
+            self.asm.emit(encode_ldp_sp_post(0, 1))
+        else:
+            self.asm.emit(encode_ldp_sp_post(0, 1))
+            self._emit_stop_diagnostic(M.set_remove_missing_message(
+                base_name, M.spelled(args[0])))
+            self._emit_exit(1)
+        self.asm.label(end)
+        self.asm.emit(encode_movz_wd_imm(0, 0))             # None
 
     def _emit_stop_diagnostic(self, text: str) -> None:
         """`write(2, text, len)` — say WHAT was hit before stopping.
@@ -11325,6 +11744,23 @@ ctor_field_value=self._ctor_field_value_for(name),
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two Templates is LOWERED onto `mojo_template_concat` —
+        # CPython's Template + Template concatenation. The gate above
+        # answers None for exactly this shape (see
+        # `model.string_binary_refusal`); every other Template operator
+        # and every Template + non-Template shape is still refused.
+        if (op == "+" and self._expr_str_kind(e.left) == M.TEMPLATE_KIND
+                and self._expr_str_kind(e.right) == M.TEMPLATE_KIND):
+            _emit_sub_imm(self.asm, 31, 31, 16)
+            self._emit_expr(e.left)
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
+            self._emit_expr(e.right)
+            self.asm.emit(encode_str_xt_xn_imm(0, 31, 8))
+            self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))
+            self.asm.emit(encode_ldr_xt_xn_imm(1, 31, 8))
+            self._emit_extern_call(M.TSTRING_CONCAT_HELPER)
+            _emit_add_imm(self.asm, 31, 31, 16)
+            return
         # `+` on two strings is LOWERED onto the runtime string buffer —
         # the gate above answers None for exactly this shape
         # (`model.string_concat_refusal`), and asking it here, after the

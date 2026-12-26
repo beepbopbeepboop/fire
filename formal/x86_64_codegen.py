@@ -824,6 +824,17 @@ class X86_64Codegen(X8664LastWords):
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless`.
         self._text_measured = None
+        # Lazily filled by `_emit_function` with `model.dict_update_room`'s
+        # `(incoming, room)` tables for the whole image: the pairs each dict
+        # literal must reserve beyond its own census because a call site hands
+        # it to a function that updates the parameter it lands in, and the room
+        # each function's `update` arm may insert with per (function,
+        # parameter). One walk over every body, so once per compile like
+        # `_returnless` — and the same model function on both backends, so the
+        # two architectures reserve and check the same numbers (arm64's twin
+        # comment says the same, and the two have to keep agreeing).
+        self._update_room_tables = None
+        self._update_room: dict = {}
         self._handed_back: dict = {}
         # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
         self.python_source = False
@@ -2062,14 +2073,29 @@ class X86_64Codegen(X8664LastWords):
         # list literal needs for `append`. Whole-function properties, so they
         # are computed once here rather than guessed at each use site.
         self._vkinds = self._scan_value_kinds(f)
+        # A parameter that call sites pass a set to is a set — but it has no
+        # binding in the body, so `_note_binding` never marks it.
+        self._seed_set_like_params(f)
         # The same whole-function property as `_vkinds`, for the same reason:
         # `{name: DictExpr}` for the locals whose only binding is a dict
         # literal, so a `**d` spread is un-spread exactly like a literal.
         self._spread_mappings = self._vkinds.dict_inits()
         self._list_caps, self._list_caps_by_name = self._scan_list_caps(
             f, self._vkinds)
+        # The `update` room census, once per compile (see `__init__`): what
+        # each dict literal of the image must reserve beyond its own census
+        # because a call site hands it to a function that updates the
+        # parameter it lands in. `dict_store_capacity` adds it to the
+        # reservation `_emit_dict` reads, so an insert the store census never
+        # saw still has room, and the run-time check in each arm is the net
+        # for the executions a site-count cannot bound.
+        if self._update_room_tables is None:
+            self._update_room_tables = M.dict_update_room(
+                self._functions.values())
+        self._update_room = self._update_room_tables[1]
         self._dict_caps, self._dict_caps_by_name = M.dict_store_capacity(
-            f, M.dict_store_sites(f))
+            f, M.dict_store_sites(f),
+            incoming=self._update_room_tables[0])
 
         # Prologue: establish the frame pointer, reserve the frame, spill the
         # callee-saved registers this function borrows into the frame's tail
@@ -4258,6 +4284,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # both backends ask it; the measurements that make it necessary — `a +=
         # [3]` was 0 on arm64 and a SIGSEGV here, `a *= 3` a SIGSEGV on both —
         # are in that function's docstring.
+        if op == "+" and self._expr_str_kind(stmt.target) == M.TEMPLATE_KIND \
+                and self._expr_str_kind(stmt.value) == M.TEMPLATE_KIND:
+            self._emit_binop(F.BinaryOp(op=op, left=stmt.target,
+                                        right=stmt.value))
+            self._store_var(name, Reg.RAX)
+            return
         if M.aug_assign_operands_are_blobs(
                 self._expr_str_kind(stmt.target),
                 self._expr_str_kind(stmt.value)):
@@ -7404,10 +7436,28 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if how == "list_append":
             self._emit_list_append(e)
         elif how == "set_add":
-            if not self._expr_is_set_like(obj):
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
                 raise CodegenError(M.set_add_receiver_refusal(
                     _dotted(e.func), M.receiver_shape(obj)))
             self._emit_list_append(e, distinct=True)
+        elif how == "set_remove":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_remove_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=False)
+        elif how == "set_discard":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_discard_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=True)
+        elif how == "dict_update":
+            # The guard is DICT-NESS, not a kind: a dict and a list are the
+            # same pair-blob word, so `_is_dict_subscript`'s precedence (the
+            # flow-sensitive `_dict_vars`, the dict shapes, then
+            # `ValueKinds.is_dict_value`'s evidence) is the only thing that
+            # says which one a word is — the same shape of guard as `set_add`'s,
+            # and the arm itself (`_emit_dict_update`) asks it.
+            self._emit_dict_update(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -8252,6 +8302,86 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
         self.asm.emit(encode_mov_r64_imm64(Reg.RAX, 0))       # count = 0
         self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.RAX))
+
+    def _emit_set_remove(self, e, *, discard: bool = False) -> None:
+        """`s.remove(x)` / `s.discard(x)` — find the element and shift-delete it.
+
+        The x86-64 twin of arm64's `_emit_set_remove`: a linear scan with the
+        same word/text comparison `_emit_set_contains` uses, then a left shift
+        of the tail by one 8-byte slot and a count decrement.  Missing element:
+        `discard` is a no-op; `remove` stops with a KeyError diagnostic, as
+        CPython does.  Returns 0, this model's `None`.
+        """
+        name = "discard" if discard else "remove"
+        args = list(e.args)
+        if len(args) != 1:
+            raise CodegenError(
+                f"set.{name}() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        recv = e.func.obj
+        self._require_set_word_element(args[0], recv)
+        base_name = recv.name if isinstance(recv, F.IdentExpr) else "<set>"
+        self._push_slot(Reg.RAX)                      # scratch
+        self._emit_expr(recv)                         # RAX = base
+        self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
+        self._push_slot(Reg.R11)                      # base
+        self._emit_expr(args[0])                      # RAX = needle
+        self._push_slot(Reg.RAX)                      # [rsp] = needle
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))    # needle
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))   # base
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.R11, 0))    # count
+        self._emit_mov_imm(Reg.RDX, 0)                              # i = 0
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop = f"{fn}_srm{sid}"
+        miss = f"{fn}_srm{sid}_miss"
+        found = f"{fn}_srm{sid}_found"
+        shift = f"{fn}_srm{sid}_shift"
+        shd = f"{fn}_srm{sid}_shd"
+        end = f"{fn}_srm{sid}_end"
+        text = self._key_is_compared_by_text(recv, args[0])
+        self.asm.label(loop)
+        self.asm.emit(encode_cmp_r64_r64(Reg.RDX, Reg.RCX))
+        self._emit_jcc(COND_AE, miss)                 # i >= count -> miss
+        self._emit_elem_addr(Reg.R11, Reg.RDX, Reg.R9, 8, 3)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))      # elem
+        if text:
+            self._emit_same_text(Reg.R9, Reg.R10, found)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
+            self._emit_jcc(COND_E, found)
+        self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
+        self._emit_jmp(loop)
+        self.asm.label(found)
+        # j = i + 1; shift [j, count) -> [j-1, count-1)
+        self.asm.emit(encode_mov_r64_r64(Reg.R8, Reg.RDX))
+        self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
+        self.asm.label(shift)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R8, Reg.RCX))
+        self._emit_jcc(COND_AE, shd)
+        self._emit_elem_addr(Reg.R11, Reg.R8, Reg.R9, 8, 3)        # &elem[j]
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))     # tmp = elem[j]
+        self.asm.emit(encode_sub_r64_imm8(Reg.R9, 8))              # &elem[j-1]
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RAX))     # elem[j-1] = tmp
+        self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
+        self._emit_jmp(shift)
+        self.asm.label(shd)
+        self.asm.emit(encode_sub_r64_imm8(Reg.RCX, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.RCX))    # count--
+        # pop needle, base, scratch
+        self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+        self._emit_jmp(end)
+        self.asm.label(miss)
+        if discard:
+            self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+        else:
+            self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+            self._emit_stop_diagnostic(M.set_remove_missing_message(
+                base_name, M.spelled(args[0])))
+            self._emit_call_exit(1)
+        self.asm.label(end)
+        self._emit_mov_imm(Reg.RAX, 0)                              # None
 
     def _emit_list_append(self, e, *, distinct: bool = False) -> None:
         """`xs.append(v)` — store v at the blob's count and bump the count.
@@ -10935,6 +11065,204 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_call_exit(1)
         self.asm.label(end_label)
 
+    def _emit_dict_update(self, e: F.CallExpr) -> None:
+        """`d.update(o)` — merge o's pairs into d, one pair at a time.
+
+        The x86-64 twin of `ARM64Codegen._emit_dict_update`, and it answers
+        the same questions with the same model readers: the dict store's two
+        arms applied to every pair of the argument (a held key takes the
+        argument's value, a missing key is INSERTED at the count with the
+        store's capacity bargain), the scan `_emit_dict_lookup_addr`'s with
+        the same `_emit_same_text`/word-compare decision, the room
+        `_dict_caps_by_name` for a local dict or `dict_update_room`'s C for a
+        dict this function receives. The two architectures must not diverge
+        here — a merge that inserts on one machine and stops (or corrupts) on
+        the other is the failure mode this pair exists to prevent — which is
+        why every decision below is a model function both ask.
+
+        The argument's blob is walked at RUN time (its count word, then pairs
+        at the 16-byte stride), so the argument must be a dict this build can
+        establish (`_is_dict_subscript`'s precedence on it, as on the
+        receiver); the receiver must be a NAME, because the room is keyed by
+        the name the blob was reserved under.
+
+        Stack across the merge loop (four 16-byte SLOTS, so RSP stays aligned
+        for the diagnostic's `write` call — the same bargain
+        `_emit_stop_diagnostic`'s docstring states):
+          [RSP+0]  pair index i,   [RSP+16] the argument's count,
+          [RSP+32] the receiver's base, [RSP+48] the argument's base.
+        RSI holds the receiver's base and RDI the argument's key across each
+        scan, exactly as `_emit_dict_lookup_addr` does; everything else the
+        scan touches is reloaded from the slots. RAX exits holding 0, which
+        is this model's `None`: `update` returns None."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 1:
+            raise CodegenError(
+                f"dict.update() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        arg = args[0]
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_update_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        # DICT-NESS on both halves, asked through the emitter's one precedence
+        # (`_is_dict_subscript` — arm64's twin comment says the same, and the
+        # two have to keep agreeing): the dict literal/comprehension shapes,
+        # the flow-sensitive `_dict_vars`, then `ValueKinds.is_dict_value` —
+        # the note the unit inference puts on the receiver, an annotation, a
+        # binding, every call site agreeing.
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_update_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(arg):
+            raise CodegenError(M.dict_update_arg_refusal(
+                dotted, M.spelled(arg)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_update_container_key_refusal(dotted))
+        name = recv.name
+        # The room: a local dict's own census first, and the call-site minimum
+        # for a dict this function receives. 0 is "not established", and the
+        # miss arm says so.
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        # One compare for the whole argument: TEXT only where every pair's key
+        # is established a string against this receiver (`key_comparison`'s own
+        # rule, per key), and the word otherwise — arm64's decision, per key,
+        # with the same readers.
+        if isinstance(arg, F.DictExpr):
+            static = [(k, v) for k, v in (arg.pairs or ())
+                      if not (isinstance(k, F.UnaryOp)
+                              and k.op in ("**", "*")) and v is not None]
+            text = all(self._key_is_compared_by_text(recv, k)
+                       for k, _v in static)
+        else:
+            text = self._key_is_compared_by_text(recv, arg)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dup{wid}_loop"
+        scan_label = f"{fn}_dup{wid}_scan"
+        hit_label = f"{fn}_dup{wid}_hit"
+        miss_label = f"{fn}_dup{wid}_miss"
+        oob_label = f"{fn}_dup{wid}_oob"
+        next_label = f"{fn}_dup{wid}_next"
+        done_label = f"{fn}_dup{wid}_done"
+
+        # The argument's blob, then the receiver's: both in slots before the
+        # loop so the scan's own registers cannot reach them. The final
+        # layout, from the four pushes: [RSP+0] = i, [RSP+16] = nA,
+        # [RSP+32] = R, [RSP+48] = A.
+        self._emit_expr(arg)                              # RAX = A
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)                             # RAX = R
+        self._push_slot(Reg.RAX)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.R10, 0))
+        self._push_slot(Reg.R11)                          # nA
+        self._emit_mov_imm(Reg.RAX, 0)                    # i = 0
+        self._push_slot(Reg.RAX)
+
+        self.asm.label(loop_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))
+        self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.R11))
+        self._emit_setcc_bool(Reg.R8, "setae")            # R8 = i >= nA
+        self._emit_jcc_bool(Reg.R8, COND_NE, done_label)
+        # k = [A + 8 + 16*i] — the argument's pair, its key the scan's needle.
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+        self._emit_elem_addr(Reg.RCX, Reg.R10, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.R9, 0))
+        # The scan: RSI = R, R10 = the receiver's count, R11 = the scan index,
+        # R9 = the candidate, RDI = the needle — `_emit_dict_lookup_addr`'s
+        # own registers, so `_emit_same_text`'s save/restore covers them.
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 32))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(scan_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")            # R8 = scan i >= count
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        # key at R + 8 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(scan_label)
+
+        self.asm.label(hit_label)
+        # RSI = R and R11 = the matched pair's index (`_emit_same_text`
+        # restores every register it touched), so R9 = the value slot is
+        # arithmetic on them; the value comes from the argument's pair i,
+        # recomputed from the slots because the scan owns R10/R11.
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))
+        self._emit_elem_addr(Reg.RCX, Reg.R10, Reg.RAX, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RAX, 0))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RCX))
+        self._emit_jmp(next_label)
+
+        self.asm.label(miss_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            # The store arm's rule, for the method that does the same insert:
+            # a miss under a walk over the receiver's own blob changes its
+            # size, and CPython raises there. Emitted while the depth is known
+            # and read at run time only on the arm that inserts.
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.update(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_call_exit(1)
+        if cap == 0:
+            # No call site establishes room behind this blob: the miss is a
+            # stop that NAMES that, and the overwrites above are untouched.
+            self._emit_stop_diagnostic(M.dict_update_no_room_message(name))
+            self._emit_call_exit(1)
+        else:
+            # THE INSERT, the store arm's bargain: the count is checked
+            # against the room before the pair is written at it, so an update
+            # in a loop stops loudly instead of writing past the blob.
+            self.asm.emit(encode_cmp_r64_imm32(Reg.R10, cap))
+            self._emit_setcc_bool(Reg.R8, "setae")        # R8 = count >= cap
+            self._emit_jcc_bool(Reg.R8, COND_NE, oob_label)
+            # RSI = R, R10 = the count; the pair lands at R + 8 + 16*count.
+            self._emit_elem_addr(Reg.RSI, Reg.R10, Reg.R9, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+            self._emit_elem_addr(Reg.RCX, Reg.R11, Reg.RAX, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RAX, 0))
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+            self._emit_elem_addr(Reg.RCX, Reg.R11, Reg.RAX,
+                                 header=16, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RAX, 0))
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.R11))
+            self.asm.emit(encode_add_r64_imm32(Reg.R10, 1))
+            self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+            self._emit_jmp(next_label)
+            self.asm.label(oob_label)
+            self._emit_stop_diagnostic(
+                M.dict_update_overflow_message(name, cap))
+            self._emit_call_exit(1)
+
+        self.asm.label(next_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 0))
+        self.asm.emit(encode_add_r64_imm8(Reg.RAX, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 0, Reg.RAX))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(done_label)
+        for _ in range(4):
+            self._pop_slot(Reg.RAX)
+        self._emit_mov_imm(Reg.RAX, 0)                    # RAX = 0, the None
+
     def _emit_for_unpack(self, targets: list, blob_reg: Reg, tag: str,
                          stride: int = 0) -> None:
         """Bind a tuple target's elements from the blob pointer in `blob_reg`.
@@ -11606,6 +11934,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two Templates is LOWERED onto `mojo_template_concat`.
+        if (op == "+" and self._expr_str_kind(e.left) == M.TEMPLATE_KIND
+                and self._expr_str_kind(e.right) == M.TEMPLATE_KIND):
+            self._emit_expr(e.left)
+            self._push_slot(Reg.RAX)          # save left
+            self._emit_expr(e.right)
+            self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))  # right -> RSI
+            self._pop_slot(Reg.RDI)           # left -> RDI
+            self._emit_extern_call(M.TSTRING_CONCAT_HELPER)
+            return
         # `+` on two strings is LOWERED onto the runtime string buffer —
         # the gate above answers None for exactly this shape
         # (`model.string_concat_refusal`), and asking it here, after the
@@ -15137,6 +15475,80 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._range_vars.add(name)
         else:
             self._range_vars.discard(name)
+
+    def _seed_set_like_params(self, fn) -> None:
+        """Mark params that call sites pass a set to as set-like.
+
+        A parameter has no binding in the body, so `_note_binding` never marks
+        it; but when a visible call site passes a set literal / set
+        comprehension for a position, the parameter is a set.  Conservative:
+        any clearly-non-set container arg at that position opts out.
+        """
+        params = list(getattr(fn, "params", None) or [])
+        if not params:
+            return
+        fn_name = getattr(fn, "name", None)
+        if not fn_name:
+            return
+        candidates = {}
+        for i, p in enumerate(params):
+            name = p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+            if isinstance(name, str) and name not in self._set_vars:
+                candidates[i] = name
+        if not candidates:
+            return
+        saw = {i: False for i in candidates}
+        bad = set()
+        for other in (self._functions or {}).values():
+            for node in M.iter_nodes(getattr(other, "body", None) or []):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = node.func
+                if isinstance(func, F.IdentExpr):
+                    callee = func.name
+                else:
+                    continue
+                if callee != fn_name:
+                    continue
+                for i, name in list(candidates.items()):
+                    if i in bad or i >= len(node.args):
+                        continue
+                    arg = node.args[i]
+                    if M.is_set_expr(arg):
+                        saw[i] = True
+                    elif isinstance(arg, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+                        bad.add(i)
+                    elif isinstance(arg, F.Comprehension) and getattr(arg, "kind", "list") != "set":
+                        bad.add(i)
+        for i, name in candidates.items():
+            if saw[i] and i not in bad:
+                self._set_vars.add(name)
+
+    def _set_like_param_fallback(self, e) -> bool:
+        """Conservative fallback: a list-kind param with no local list/tuple
+        binding may be a set passed from another module (cross-module call
+        sites are not visible to `_seed_set_like_params`)."""
+        if not isinstance(e, F.IdentExpr):
+            return False
+        fn = self._cur_fn
+        if fn is None:
+            return False
+        params = {p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+                  for p in getattr(fn, "params", [])}
+        if e.name not in params:
+            return False
+        if e.name in self._tuple_vars:
+            return False
+        if not M.is_list_kind(self._vkinds.name_kind(e.name)):
+            return False
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)):
+                tgt = getattr(node, "target", None)
+                if isinstance(tgt, F.IdentExpr) and tgt.name == e.name:
+                    val = getattr(node, "value", None)
+                    if isinstance(val, (F.ListExpr, F.TupleExpr)):
+                        return False
+        return True
 
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this

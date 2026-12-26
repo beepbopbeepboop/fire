@@ -6649,7 +6649,7 @@ def _resolve_dotted_case_pattern(gen, subj_type: str, pattern):
 
 
 def _is_python_source(gen) -> bool:
-    return _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
+    return gimple_ctypes.is_python_source(gen)
 
 
 def _flatten_or_patterns(patterns) -> list:

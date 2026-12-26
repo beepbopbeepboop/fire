@@ -2,7 +2,7 @@
 
 **Branch:** `work/fix-proof-bug-land-formal-a-structs-method-is-not` (task `fix-proof-bug-land-formal-a-structs-method-is-not`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-structs-method-is-not`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 5 commit(s) ahead of master, 7 behind it; task started 2026-12-25 13:34:29
-**Original work:** Branch work/bug-land-formal-a-structs-method-is-not (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-a-structs-method-is-not-asked-20.md at its ROOT CAUSE. Read the doc's Stat
+**Original work:** Branch work/bug-land-formal-a-structs-method-is-not (a finished worker branch; original task: Fix the bug in the LAND-formal-a-structs-method-is-not-asked-20 decision (deleted: branch already on master) at its ROOT CAUSE. Read the doc's Stat
 **Original claims:** bug:LAND-formal-a-structs-method-is-not-asked-20
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
@@ -37,3 +37,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-25 21:51:23: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 30 behind it; task started 2026-12-25 21:08:49)
   Branch: work/fix-proof-fix-proof-bug-land-formal-a-structs-method-is-not
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-26 01:08:29: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-25; 11 commit(s) ahead of master, 164 behind it; task started 2026-12-26 00:27:55)
+  Branch: work/bug-land-formal-a-structs-method-is-not
+  Conflicting files: bugs/LAND-formal-a-word-does-not-say-what-it-i-4.md, bugs/OPEN_WORK.md

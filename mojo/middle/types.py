@@ -3375,6 +3375,15 @@ _NUL_SPELLING = re.compile(
     r'\\\\|\x00|\\x00|\\u0{4}|\\U0{8}|\\N\{NULL\}|\\0{1,3}(?![0-7])')
 
 
+def is_python_source(gen) -> bool:
+    """True when the source currently being lowered is Python (`.py`).
+
+    The source language is decided by the source filename, the same rule the
+    interpreter uses (`self.filename.endswith('.py')`): a `.mojo` source — or
+    no filename, for a synthesized/bootstrap unit — is Mojo."""
+    return _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
+
+
 def _c_escape(s: str) -> str:
     """Escape a Mojo string-literal's content for the body of a C string literal.
 

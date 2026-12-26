@@ -45,6 +45,7 @@ A `.mojo` unit is not touched. Its `Int` is `Scalar[DType.int]`, whose
 4 there and the host modules rely on that.
 """
 
+import builtins
 import copy
 
 import fire_compiler as F
@@ -1975,7 +1976,7 @@ def _split_name(unit, scope, body, name) -> bool:
 #: before this one have not seen the copy.
 _COPIED_STMTS = (F.AssignStmt, F.AugAssignStmt, F.IfStmt, F.WhileStmt, F.ForStmt,
                  F.ReturnStmt, F.ExprStmt, F.PassStmt, F.BreakStmt,
-                 F.ContinueStmt, F.AssertStmt)
+                 F.ContinueStmt, F.AssertStmt, F.RaiseStmt)
 _COPIED_CALLS = frozenset({"print", "int", "float", "len", "range", "min", "max",
                            "abs", "bool"})
 #: And of what may be copied before the passes over containers and strings run.
@@ -2071,6 +2072,23 @@ def _copied(path, name, told=""):
     return list(out.values())
 
 
+def _field_nodes(nodes):
+    """The expressions that the f-strings in `nodes` read. `_everything` does not
+    reach them: an f-string is its text until `lower_interpolated_literals` makes
+    its fields nodes, and a copy is made before that."""
+    for n in _everything(nodes):
+        if M.is_interpolated_literal(n):
+            for piece in M.interpolated_print_pieces(n) or ():
+                yield from _everything(piece)
+
+
+def _builtin_exception(name) -> bool:
+    """Whether `name` is one of Python's exception classes, which a `raise` in
+    a copied body names and which needs no declaration of its own."""
+    cls = getattr(builtins, name, None)
+    return isinstance(cls, type) and issubclass(cls, BaseException)
+
+
 def _needs(s, source, calls=_COPIED_CALLS):
     """The functions and classes the declaration `s` names, or None where it is
     not one `_copied` can place."""
@@ -2084,7 +2102,15 @@ def _needs(s, source, calls=_COPIED_CALLS):
         if fn.decorators:
             return None
         own = {p[0].lstrip("*") for p in fn.params} | {s.name}
-        nodes = list(_everything([fn.body, fn.param_defaults]))
+        fields = list(_field_nodes([fn.body, fn.param_defaults]))
+        for n in fields:
+            # The copy renames the names it reads, and not those inside an
+            # f-string's fields: a module's name there cannot be followed.
+            if isinstance(n, F.IdentExpr) and (n.name in source.there
+                                               or n.name in source.imported
+                                               or n.name in source.constants):
+                return None
+        nodes = list(_everything([fn.body, fn.param_defaults])) + fields
         for n in nodes:
             if isinstance(n, F.IdentExpr) or isinstance(n, F.WalrusExpr):
                 continue
@@ -2102,13 +2128,20 @@ def _needs(s, source, calls=_COPIED_CALLS):
                            if isinstance(e, F.IdentExpr))
             elif isinstance(t, str):
                 own.update(F.for_target_names(t))
+        # The exception classes this body raises: the only builtin names
+        # that a copy may name without a declaration of its own.
+        raised = {v.name for v in (
+            r.value.func if isinstance(r.value, F.CallExpr) else r.value
+            for r in nodes if isinstance(r, F.RaiseStmt))
+            if isinstance(v, F.IdentExpr)}
         for n in nodes:
             if not isinstance(n, F.IdentExpr) or n.name in own \
-                    or n.name in ("None", "True", "False"):
+                    or n.name in ("None", "True", "False", M.FORMAT_FIELD_CALL):
                 continue
             if n.name in source.there or n.name in source.imported:
                 needs.append(n.name)
-            elif n.name not in source.constants and n.name not in calls:
+            elif n.name not in source.constants and n.name not in calls \
+                    and not (n.name in raised and _builtin_exception(n.name)):
                 return None
     return needs
 
@@ -2141,7 +2174,7 @@ def _typed_given(unit, call, scope) -> str:
              if ann is None}
     names = {name for name, kind in kinds.items() if kind != "0"}
     if not any(isinstance(n, F.IdentExpr) and n.name in names
-               for n in _everything(fn.body)):
+               for n in [*_everything(fn.body), *_field_nodes(fn.body)]):
         return ""
     return "_given_" + "".join(kinds.get(name, "0")
                                for name, _ann in shape.fixed)

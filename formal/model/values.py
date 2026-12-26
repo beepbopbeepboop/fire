@@ -653,7 +653,7 @@ def _target_binds_name(target, name: str) -> bool:
     return False
 
 
-def dict_store_capacity(fn, sites) -> tuple:
+def dict_store_capacity(fn, sites, incoming=None) -> tuple:
     """`({id(literal): pairs}, {name: pairs})` — the room a dict literal must
     reserve for the `d[k] = v` that follow it.
 
@@ -676,6 +676,19 @@ def dict_store_capacity(fn, sites) -> tuple:
     the wrong blob is a write past the end of the right one. The same guard as
     `_scan_list_caps`'s `is_list_kind` test, for the same reason — the store
     then says it cannot insert rather than inserting into a list.
+
+    **`incoming` is the `update` census's half of the same bargain**
+    (`dict_update_room`): a list of `(dict literal node, pairs)` for the dict
+    literals a call site of THIS function hands to a function that updates the
+    parameter it lands in, on top of this function's own `name.update(arg)`
+    sites' pairs (computed here, from the same readers the walk used). An
+    insert the store census never saw still writes a pair, and the reservation
+    is the one number both ends read — so the update pairs are added here, to
+    whatever the census reserved, and the run-time check in each arm is the net
+    for the executions a site-count cannot bound (a loop). A literal whose
+    block `module_variables.note_room` already sizes takes no incoming: its
+    room is that census's, and the walk withholds the matching C for the same
+    reason (see `dict_update_room`).
     """
     by_node: dict = {}
     by_name: dict = {}
@@ -698,7 +711,280 @@ def dict_store_capacity(fn, sites) -> tuple:
                 and isinstance(node.target, F.SubscriptExpr) \
                 and dict_room(node.target.obj):
             by_name[node.target.obj.name] = dict_room(node.target.obj)
+    # The `update` pairs, added to whatever the census above reserved. This
+    # function's OWN update sites first — `d = {"ab": 1}` then `d.update(o)`
+    # has no store site at all, so the name would have no entry and the insert
+    # would have no room to be checked against — and then the room the call
+    # sites hand it (`incoming`, from `dict_update_room`). A literal the room
+    # census already sizes takes no incoming (the walk withheld it), and the
+    # own-site bump still applies: its pairs are not in the room formula.
+    for name, pairs in _update_name_demand(fn).items():
+        literals = [lit for lit in _literals_bound_to(fn, name)
+                    if isinstance(lit, F.DictExpr)]
+        base = min(dict_literal_static_pairs(lit) for lit in literals)
+        by_name[name] = by_name.get(name, base) + pairs
+        for lit in literals:
+            by_node[id(lit)] = by_node.get(
+                id(lit), dict_literal_static_pairs(lit)) + pairs
+    # `incoming` is `dict_update_room`'s list of `(literal node, pairs)` —
+    # the walk withholds the literals `module_variables.note_room` already
+    # sizes (its `_update_site_blob` marks those sites unproven), so every
+    # pair here lands on a literal whose reservation is the census's.
+    for lit, pairs in (incoming or ()):
+        by_node[id(lit)] = by_node.get(
+            id(lit), dict_literal_static_pairs(lit)) + pairs
     return by_node, by_name
+
+
+def dict_update_sites(fn) -> list:
+    """`[(node, name, arg), ...]` — this function's `d.update(arg)` sites.
+
+    The one spelling the lowering answers: a member call named `update` on a
+    bare NAME, with exactly one argument and no keywords. A site of any other
+    shape is not counted here — the emitter's arm refuses it by name, and a
+    room census that reserved for a call that never lowers would promise room
+    no insert can use.
+    """
+    out = []
+    for node in iter_nodes(getattr(fn, "body", None) or []):
+        if not isinstance(node, F.CallExpr):
+            continue
+        func = node.func
+        if not isinstance(func, F.MemberExpr) or func.member != "update":
+            continue
+        if not isinstance(func.obj, F.IdentExpr):
+            continue
+        args = list(getattr(node, "args", None) or [])
+        if len(args) != 1 or getattr(node, "kwargs", None):
+            continue
+        out.append((node, func.obj.name, args[0]))
+    return out
+
+
+def _update_arg_pairs(fn, arg):
+    """How many pairs one execution of `fn`'s `update` on `arg` can insert,
+    or None when the argument's size is not stated by this build.
+
+    A dict LITERAL states its own pairs. A NAME bound to dict literals in the
+    same function states the least of them — the same min the store census
+    takes over a name's literals, for the same reason: the bound is only sound
+    if it holds for whichever blob is live. A call, a parameter, an opaque
+    expression states nothing, and None is that nothing — the census's veto,
+    not a zero.
+    """
+    if isinstance(arg, F.DictExpr):
+        return dict_literal_static_pairs(arg)
+    if isinstance(arg, F.IdentExpr):
+        literals = [lit for lit in _literals_bound_to(fn, arg.name)
+                    if isinstance(lit, F.DictExpr)]
+        if literals:
+            return min(dict_literal_static_pairs(lit) for lit in literals)
+    return None
+
+
+def _update_name_demand(fn) -> dict:
+    """`{name: pairs}` — what fn's own `name.update(arg)` sites can insert
+    into the dict literals fn binds `name` to, per name.
+
+    A name whose sites' arguments are not all stated claims nothing (the
+    census's veto — one opaque argument and the bound is a guess), and a name
+    not bound ONLY to dict literals is not here at all: its blob is not this
+    function's to reserve for, the same guard `dict_store_capacity` carries
+    for its own store sites.
+    """
+    sites: dict = {}
+    for _node, name, arg in dict_update_sites(fn):
+        sites.setdefault(name, []).append(arg)
+    out: dict = {}
+    for name, args in sites.items():
+        bound = _literals_bound_to(fn, name)
+        literals = [lit for lit in bound if isinstance(lit, F.DictExpr)]
+        if not literals or len(literals) != len(bound):
+            continue
+        total, ok = 0, True
+        for arg in args:
+            pairs = _update_arg_pairs(fn, arg)
+            if pairs is None:
+                ok = False
+                break
+            total += pairs
+        if ok:
+            out[name] = total
+    return out
+
+
+def _update_param_demand(defs, param):
+    """The pairs one execution of a function named alike in `defs` can insert
+    into its parameter `param` through its `update` sites, or None when any
+    site's argument is not stated or the defs disagree.
+
+    Unanimity across the defs of one name is the rule every other table in
+    this model runs on: two definitions of `go` that update `d` by different
+    amounts have no single bound, and the bound is what the callers reserve
+    against.
+    """
+    seen = set()
+    for fn in defs or ():
+        total, found = 0, False
+        for _node, name, arg in dict_update_sites(fn):
+            if name != param:
+                continue
+            found = True
+            pairs = _update_arg_pairs(fn, arg)
+            if pairs is None:
+                return None
+            total += pairs
+        seen.add(total if found else 0)
+    return seen.pop() if len(seen) == 1 else None
+
+
+def _update_site_blob(caller, arg, stores, updates):
+    """`(literals, base, extra, proven)` for one call-site argument — the
+    blob a site hands over, its static size, the caller's own growth for it,
+    and whether this build can size the blob at all.
+
+    `stores` and `updates` are the caller's two censuses, memoized by the
+    walk: `dict_store_sites(caller)` and `_update_name_demand(caller)`. They
+    are passed in rather than read here because both are whole-body scans and
+    a unit with many call sites must not pay them per site.
+
+    `proven` is False for everything that is not a dict literal or a name
+    bound only to dict literals in the caller: a parameter, a call result, a
+    name also bound to a non-dict, a display `module_variables.note_room`
+    already sizes. An unproven site is a claim of nothing — the C it would
+    contribute to is the least room any site reserves, and a site this build
+    cannot size makes that least room unknown, which the arm answers by
+    stopping on a miss rather than writing past a blob it cannot bound.
+    """
+    if isinstance(arg, F.DictExpr):
+        if dict_room(arg):
+            return ([], 0, 0, False)
+        return ([arg], dict_literal_static_pairs(arg), 0, True)
+    if isinstance(arg, F.IdentExpr):
+        bound = _literals_bound_to(caller, arg.name)
+        literals = [lit for lit in bound if isinstance(lit, F.DictExpr)]
+        if not literals or len(literals) != len(bound):
+            return ([], 0, 0, False)
+        if any(dict_room(lit) for lit in literals):
+            return ([], 0, 0, False)
+        base = min(dict_literal_static_pairs(lit) for lit in literals)
+        return (literals, base,
+                stores.get(arg.name, 0) + updates.get(arg.name, 0), True)
+    return ([], 0, 0, False)
+
+
+def dict_update_room(functions):
+    """`(incoming, room)` — the room the `update` lowering needs, from ONE
+    walk over the image's call sites.
+
+    `d.update(o)` INSERTS the pairs o holds that d does not, and an insert
+    writes at the receiver's count — so the receiver's blob must have been
+    reserved with room for them, exactly as a `d[k] = v` site's room is
+    (`dict_store_capacity`). The reservation of a blob a CALL SITE hands over
+    is not in that function's census, though: the literal is built by the
+    caller and the insert runs in the callee. This walk is where the two meet:
+
+      * `incoming` — a list of `(dict literal node, pairs)`: the pairs each
+        literal must reserve BEYOND its own census, because a call site of the
+        function that reserves it hands it (or a name bound to it) to a
+        function that updates the parameter it lands in. `dict_store_capacity`
+        adds these to the reservation `_emit_dict` reads.
+      * `room` — `{(callee name, parameter): pairs}`, the room the callee's
+        `update` arm may insert with on that parameter: the LEAST any of its
+        call sites reserves behind it. Least, because the callee is emitted
+        once and every site's blob shares that one run-time check; a site this
+        walk cannot size, or no site at all, makes the answer 0 — and the arm
+        then stops on a miss with a message that says the room is not
+        established, which is what a `d[k] = v` on a blob built elsewhere
+        already does.
+
+    The binding of an argument to a parameter is `parameter_kinds_by_call_site`'s
+    own (positional names in binding order, keywords-only by name, a mixed call
+    and a `*`/`**` argument claiming nothing), so the two tables cannot disagree
+    about which parameter a call site feeds.
+
+    The walk runs on EVERY compile, so it short-circuits on the construct:
+    only a call whose callee's body holds an `update` site can feed room to
+    anything, and every other call is skipped whole. A unit that uses no
+    `update` — the stdlib sweep, the whole corpus but a handful of files —
+    pays one scan of its own bodies and nothing per call site.
+    """
+    defs_by_name: dict = {}
+    for fn in functions or ():
+        name = getattr(fn, "name", None)
+        if name:
+            defs_by_name.setdefault(name, []).append(fn)
+    # The callices whose body holds at least one `update` site — the only
+    # ones a call site can feed room to.
+    updating: dict = {}
+    for name, defs in defs_by_name.items():
+        updating[name] = any(dict_update_sites(fn) for fn in defs)
+    # `(callee, param) -> [site records]`, one record per call site that
+    # feeds it: `(literals, base, extra, proven)`.
+    sites: dict = {}
+    store_census: dict = {}
+    name_demand: dict = {}
+    for caller in functions or ():
+        body = getattr(caller, "body", None) or []
+        for call in iter_nodes(body):
+            if not isinstance(call, F.CallExpr) \
+                    or isinstance(call.func, F.SubscriptExpr):
+                continue          # a specialization: the brackets shift
+            callee = call_callee_name(call.func)
+            if callee is None or not updating.get(callee):
+                continue
+            args = list(getattr(call, "args", None) or [])
+            kwargs = list(getattr(call, "kwargs", None) or [])
+            if any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+                   for a in args):
+                continue
+            names = _positional_parameter_names(defs_by_name[callee])
+            if kwargs and args:
+                continue          # mixed: the positionals bind the rest
+            pairs = list(zip(names, args)) if not kwargs else \
+                [(k[0], k[1]) for k in kwargs if k[0] in names]
+            if not pairs:
+                continue
+            if id(caller) not in store_census:
+                store_census[id(caller)] = dict_store_sites(caller)
+            if id(caller) not in name_demand:
+                name_demand[id(caller)] = _update_name_demand(caller)
+            for pname, arg in pairs:
+                sites.setdefault((callee, pname), []).append(
+                    _update_site_blob(caller, arg,
+                                      store_census[id(caller)],
+                                      name_demand[id(caller)]))
+    # The bumps first: every site of a (callee, param) whose demand is stated
+    # adds it to each literal its blob is, so a name handed to two updating
+    # functions reserves for both. Keyed by `id` because a literal NODE is a
+    # mutable dataclass and no dict key: the value carries the node back, so
+    # `dict_store_capacity` can read its static size for the default.
+    bumps: dict = {}
+    for (callee, pname), site_list in sites.items():
+        demand = _update_param_demand(defs_by_name[callee], pname)
+        if demand is None:
+            continue
+        for literals, _base, _extra, _proven in site_list:
+            for lit in literals:
+                lit_id = id(lit)
+                got = bumps.get(lit_id)
+                bumps[lit_id] = (lit, (got[1] if got else 0) + demand)
+    # Then the C: the least a (callee, param) has reserved behind it, and 0
+    # when any site is unproven or there is no site at all.
+    room: dict = {}
+    for (callee, pname), site_list in sites.items():
+        if not site_list or any(not rec[3] for rec in site_list):
+            room[(callee, pname)] = 0
+            continue
+        best = None
+        for literals, base, extra, _proven in site_list:
+            total = base + extra
+            for lit in literals:
+                got = bumps.get(id(lit))
+                total += got[1] if got else 0
+            best = total if best is None else min(best, total)
+        room[(callee, pname)] = best
+    return list(bumps.values()), room
 
 
 def note_dict_room(node, pairs: int) -> None:
@@ -785,6 +1071,138 @@ def dict_store_other_blob_message(name: str, key: str) -> str:
             f"store would bump has no room behind it. Give the table the key "
             f"where it is built — a dict literal with the entry already in it "
             f"— or copy it into one built here first.")
+
+
+def dict_update_receiver_refusal(dotted: str, shape) -> str:
+    """`dotted(...)` named `update` on a receiver this build cannot establish
+    to be a DICT.
+
+    The guard is `is_dict_value`'s — the note/annotation/binding/call-site
+    evidence, the same reader the dict subscript and the membership test ask —
+    and the message says what that reader found, because a dict and a list are
+    the same pair-blob word on this path and the kind cannot tell them apart:
+    refusing on the kind would be refusing on a fact the model does not have.
+    """
+    return (f"{dotted}() is a method call on a value, and `update` lowers "
+            f"only as `dict.update`, which merges another dict's pairs into a "
+            f"pair blob — overwriting a key the receiver holds and inserting "
+            f"the pairs it does not. Its receiver is {shape or 'a plain word'}, "
+            f"which this build cannot establish to be a dict: a dict and a list "
+            f"are the same counted blob here, so only the evidence `is_dict_value` "
+            f"reads says which one a word is — a dict literal or comprehension, "
+            f"a `Dict[…]` annotation, a name bound to a dict, or (in a program "
+            f"with imports) every call site of the function agreeing it is handed "
+            f"one. Refused rather than merging pairs into whatever blob the word "
+            f"addresses, which for a list would write a key where an element "
+            f"belongs.")
+
+
+def dict_update_receiver_shape_refusal(dotted: str, shape) -> str:
+    """`update` on a receiver that is a dict but not a NAME.
+
+    The room an insert needs is keyed by the name the blob was reserved under —
+    the literal's census in the function that built it, or the call sites of
+    the function that receives it — and a frame slot, a call result or a
+    literal receiver has no name for either table to key on. The refusal names
+    the missing key rather than merging into a blob whose room nobody counted.
+    """
+    return (f"{dotted}() is a method call on a value whose receiver is a dict "
+            f"this build can see but not a NAME it can key room by: the "
+            f"insert arm needs the room the receiver's blob reserved, and that "
+            f"room is keyed by the name the blob is bound under — the dict "
+            f"literal's census in the function that built it, or the call "
+            f"sites of the function that receives it. This receiver is "
+            f"{shape or 'a plain word'}. Bind the dict to a name and call the "
+            f"method on the name.")
+
+
+def dict_update_arg_refusal(dotted: str, spelled_arg) -> str:
+    """`update` whose argument is not a dict this build can establish.
+
+    The merge walks the argument's pair blob at run time, so the argument has
+    to be one: a dict literal, a dict comprehension, or a name/call the
+    evidence establishes as a dict. An argument that is not says nothing about
+    what its pairs are, and walking a word that is not a blob header reads a
+    number as a count.
+    """
+    return (f"{dotted}() is a method call on a value whose argument merges "
+            f"pairs into the receiver, and this argument — {spelled_arg} — is "
+            f"not a dict this build can establish: the merge walks its pair "
+            f"blob at run time, so the argument has to be a dict literal, a "
+            f"dict comprehension, or a name or call every piece of evidence "
+            f"agrees is handed a dict. Refused rather than reading a word "
+            f"that is not a blob's header as a pair count.")
+
+
+def dict_update_container_key_refusal(dotted: str) -> str:
+    """`update` on a dict whose keys are established CONTAINERS.
+
+    The merge compares the argument's key words against the receiver's by
+    WORD (or by text where `key_comparison` says the keys are strings), and a
+    container key's word is its blob's ADDRESS: two equal tuples made at two
+    places are two blobs, so the word compare misses a key CPython holds and
+    the merge would insert a duplicate instead of overwriting — a plausible-
+    looking wrong answer behind a clean build. The store's element-wise scan
+    (`_emit_key_blob_eq`) answers that table, and its admission needs a needle
+    this build can unroll against; an `update` argument's keys are run-time
+    words of a blob this walk only counts, so the honest answer here is the
+    refusal, not the compare.
+    """
+    return (f"{dotted}() is a method call on a value, and `update` merges by "
+            f"comparing the argument's key words against the receiver's — but "
+            f"this receiver's keys are established to be CONTAINERS: a "
+            f"container key's word is its blob's address, so two equal tuples "
+            f"built at two places are two words, and the compare would miss a "
+            f"key the receiver holds and insert a duplicate where CPython "
+            f"overwrites. The dict subscript answers that table with its "
+            f"element-wise scan, whose admission needs a needle this build can "
+            f"unroll against; an update argument's keys are run-time words of "
+            f"a blob, so `update` on a container-keyed dict is refused rather "
+            f"than merged by address. Use scalar keys (text or numbers) for a "
+            f"table an `update` merges into.")
+
+
+def dict_update_no_room_message(name: str) -> str:
+    """The stop a `update` INSERT makes when no call site establishes room.
+
+    The `dict_store_other_blob_message` sibling for the method: a miss here is
+    CPython's insert, and the insert writes at the receiver's count, so it
+    needs the reservation behind that count — and for a blob this function
+    receives rather than builds, the reservation is the least any of its call
+    sites made (`dict_update_room`), which is nothing when a site hands it
+    something this build cannot size, or when the function has no call site
+    here at all. Overwrites of keys the receiver holds need no room and never
+    reach this.
+    """
+    return (f"formal: a dict update into {name!r} needs a pair this build "
+            f"cannot reserve, because no call site of this function establishes "
+            f"room behind the blob it is handed: the insert writes at the "
+            f"receiver's count, and the count's room is the least any call site "
+            f"reserved — which is nothing when a site hands over something this "
+            f"build cannot size, or when the function is never called here. "
+            f"Keys the receiver already holds are overwritten and need no room; "
+            f"for a new key, give the table the key where it is built — a dict "
+            f"literal with the entry already in it — or make every call site "
+            f"hand over a dict literal this build can size.")
+
+
+def dict_update_overflow_message(name: str, capacity: int) -> str:
+    """The stop a `update` INSERT makes when the room is used up.
+
+    The `dict_store_overflow_message` sibling, and the same bargain: the
+    capacity is a compile-time number — the pairs the blob's builder reserved,
+    plus the pairs each `update` site's argument states — and every EXECUTION
+    of a site counts against it, so an update in a loop outgrows the room the
+    frame reserved and stops loudly instead of writing past the blob.
+    """
+    return (f"formal: a dict update into {name!r} overflowed its pair blob: "
+            f"its capacity is {capacity} pairs — the number the build reserved "
+            f"for it, including the pairs each `update` site's argument states "
+            f"— and every EXECUTION of a site counts against it, so an update "
+            f"in a loop outgrows the room the frame reserved. There is no heap "
+            f"on this path, so the blob cannot grow. Build the dict with the "
+            f"keys it needs at construction time, or move the updates into a "
+            f"function of their own so the capacity each one sees is its own.")
 
 
 def list_literal_reserved_slots(literal) -> int:
@@ -2471,6 +2889,9 @@ def string_binary_refusal(op: str, left_kind, right_kind,
         # the language's answer, not a missing lowering. `==`/`!=`/`is`
         # are allowed through: Template equality IS identity in
         # CPython, and a word compare is exactly that.
+        if op == "+" and left_kind == TEMPLATE_KIND \
+                and right_kind == TEMPLATE_KIND:
+            return None
         if op in ("==", "!=", "is", "is not"):
             return None
         return (
