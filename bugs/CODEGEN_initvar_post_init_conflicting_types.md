@@ -93,3 +93,47 @@ test_codegen_dataclass_defaults_remainder.py --case post_init_with_initvar`
 (FAILs on master 7548e7968 with the gcc errors above; it must PASS and match
 CPython after). Re-run `test_codegen_dataclass_defaults.py` (the `post_init`
 row) to keep the plain case green.
+
+## Status (2026-12-25, review of branch work/bug-codegen-initvar-post-init-conflictin)
+
+**PARTIALLY FIXED. The doc is kept because the cross-module case is still wrong.**
+
+What landed (commit 883e1399c, `mojo/backend_gimple/module_gen.py`): one signature
+authority for `__post_init__` (`_struct_method_target`, `_dc_ctor_slots`,
+`_dc_initvar_default_c`). The prototype, the definition and the constructor's
+InitVar arguments now agree. Measured on this branch:
+
+- `test_codegen_dataclass_defaults_remainder.py --case post_init_with_initvar`: PASS
+  (one file). On master 7548e7968 the same run FAILS with the gcc errors above.
+- `test_codegen_dataclass_defaults.py` (all rows, including `post_init`): PASS.
+
+What remains: the same program split across two files (`helper.py` defines `D`
+with the InitVar, `main.py` constructs it) compiles, and then silently skips
+`__post_init__`. Output on the branch: `0 0 0 1` / `True False`; CPython prints
+`6 12 15 8` / `True False`. On master the two-file build also fails at gcc, so
+the branch fixes the compile error in both builds but not the wrong output in
+the two-file build. The hard doc's silent-skip symptom
+(`bugs/hard/CODEGEN_dataclass_defaults_remainder.md`) is still there across
+modules.
+
+Next step: locate why the constructor in the importing module does not emit the
+`__post_init__` call for a dataclass defined in another module. Check
+`funcs_shared.has_post_init` and `_dataclass_post_init_call` when the dataclass
+comes through the cross-module snapshot. Then add the two-file case as a row of
+`test_codegen_dataclass_defaults.py` `ROWS` (with `InitVar` in its `HEAD` import)
+and add it to `WHOLE`. The row must PASS in one-file, two-files, same-C-in-either-order,
+whole-program and link-mode. The row text used in review:
+
+    'post_init_initvar': ('''@dataclass
+    class D:
+        x: int
+        scale: InitVar[int] = 2
+        y: int = 0
+
+        def __post_init__(self, scale):
+            self.y = self.x * scale
+    ''', '''print(D(3).y, D(3, 4).y, D(3, scale=5).y, D(x=4, y=1).y)
+    print(D(3) == D(3, 2), D(3) == D(3, 9))'''),
+
+Run it with `python3 test_codegen_dataclass_defaults.py` (it is the registered
+`reg-codegen-dataclass-defaults` gate job, so it must pass before this doc is deleted).

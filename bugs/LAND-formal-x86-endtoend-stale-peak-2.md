@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-25 14:43:06: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 8 behind it; task started 2026-12-25 14:03:57)
   Branch: work/fix-proof-bug-land-formal-x86-endtoend-stale-peak-2
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-25 17:47:20: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 1 commit(s) ahead of master, 20 behind it; task started 2026-12-25 16:55:35)
+  Branch: work/bug-land-formal-x86-endtoend-stale-peak-2
+  Conflicting files: bugs/OPEN_WORK.md

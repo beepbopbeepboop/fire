@@ -21418,8 +21418,13 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # see as one. A `.py` source is not handled (CPython's rule differs).
             # Refused candidates are left as they were, by design: refusing them
             # here would refuse programs that build today (see `formal/destructors.py`).
-            DS.insert_destructor_calls(fn.body, _destructible,
-                                       enabled=not _is_python_source)
+            # A `.py` source follows CPython's rule (a local lives until its
+            # frame ends), so its destructors are placed at frame end by a
+            # separate pass; a `.mojo` source uses Mojo's ASAP rule.
+            if _is_python_source:
+                DS.insert_destructor_calls_python(fn.body, _destructible)
+            else:
+                DS.insert_destructor_calls(fn.body, _destructible, enabled=True)
             # A `with` is CPython's context-manager PROTOCOL, and this path used to
             # lower its first line and drop the two calls that ARE it — the emitters
             # said so in their own docstrings, which is how `with

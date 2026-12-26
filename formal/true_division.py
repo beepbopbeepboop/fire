@@ -9,6 +9,11 @@ assignments, parameters, returns, fields and containers.
 So this is ONE inference over the whole unit, made here, and one rewrite of the
 AST both backends compile, made from it in `formal/number_rewrite.py`:
 
+  * a name that is an `int` on one path and `None` on another holds a tagged
+    word too, with no float anywhere: `None` is the word 0, so a stored `0`
+    would otherwise answer `x is None` as `None` would. The same word
+    (`formal/number_words.py`) tells the two apart;
+
   * `int / int` becomes a call to `_fire_int_truediv`, which gives the correctly
     rounded quotient. Converting both operands first is right only while both
     are exact, up to 2**53; past it the helper divides in integers. Two literals
@@ -132,11 +137,19 @@ def scalars(types):
                      if not (isinstance(a, tuple) and a[0] == "par"))
 
 
+def _tagged_none(types) -> bool:
+    """Whether `types` is `None` beside an int-like word, so the two need a
+    word that says which (`formal/number_words.py`). A pointer beside `None`
+    does not: the null pointer is the only zero an address can be."""
+    types = scalars(types)
+    return NONE in types and bool(types - _N) and types - _N <= _I
+
+
 def rep(types) -> str:
     """Which kind of word holds a value of `types`: `formal/number_rewrite.py`."""
     types = scalars(types)
     if FLOAT not in types:
-        return RAW
+        return TAGGED if _tagged_none(types) else RAW
     return DOUBLE if types == _FL else TAGGED
 
 
@@ -298,6 +311,9 @@ class _Unit:
         self.reached: dict = {}
         self.foreign: dict = {}
         self.foreign_floats: set = set()        # fields and methods, by name
+        #: A call into a rewritten unit answers `None` or an int, whose word
+        #: says which.
+        self.foreign_none = False
         for st in foreign_structs or ():
             self.foreign[st.name] = st
             self.foreign_floats.update(_float_members(st))
@@ -1433,6 +1449,8 @@ class _Unit:
             # An integer to that unit, and a float to CPython.
             self.either.add(id(node))
             types |= _FL
+        if abi.strict and _tagged_none(types):
+            self.foreign_none = True
         return self._stated(types)
 
     def _given_at_call(self, fn, args, kwargs, node, skip=0):
@@ -1758,10 +1776,26 @@ def _everything(node):
             yield from _everything(getattr(node, name))
 
 
+def _has_none_compare(stmts) -> bool:
+    """Whether the unit compares a value with `None`, the one operation whose
+    answer a raw word 0 cannot tell from the integer 0 for `int | None`."""
+    return any(
+        isinstance(n, F.BinaryOp) and n.op in ("is", "is not", "==", "!=")
+        and (M.is_none_expr(n.left) or M.is_none_expr(n.right))
+        for n in _everything(stmts))
+
+
 def _converts(unit, stmts) -> bool:
     """Whether the unit makes a float this path did not use to make: an integer
-    `/`, a mixed operation, or a call to another unit that answers one."""
+    `/`, a mixed operation, or a call to another unit that answers one; or a
+    value that is `None` or an int, whose word has to say which."""
     if unit.foreign_float:
+        return True
+    if unit.python and (_has_none_compare(stmts) or unit.foreign_none) and (
+            any(_tagged_none(t) for t in unit.types.values())
+            or any(_tagged_none(t) for t in unit.vars.values())
+            or any(_tagged_none(b.elem) or _tagged_none(b.key)
+                   for b in unit.boxes.values())):
         return True
     for n in _everything(stmts):
         if unit.python and isinstance(n, (F.IdentExpr, F.CallExpr)) \
@@ -2062,10 +2096,20 @@ def _needs(s, source, calls=_COPIED_CALLS):
     return needs
 
 
-def _strings_given(unit, call, scope) -> str:
-    """Which parameters `call` hands a string to, as the end of a name, where
-    the function is another Python unit's, declares none of them and reads one.
-    "" for any other call."""
+def _given_kind(held) -> str:
+    """One digit for what a caller hands an untyped parameter: a string (`1`),
+    a container (`2`), or anything else (`0`, which is not copied for)."""
+    if held - _N and held - _N <= _S | _C | _BY:
+        return "1"
+    if any(isinstance(a, tuple) and a[0] == "box" for a in held):
+        return "2"
+    return "0"
+
+
+def _typed_given(unit, call, scope) -> str:
+    """Which parameters `call` hands a string or a container to, as the end of a
+    name, where the function is another Python unit's, declares none of them and
+    reads one. "" for any other call."""
     fn = unit.callee(call, scope)
     if not isinstance(fn, F.FunctionDef) or fn.name == "__init__" \
             or getattr(fn, "_home_path", None) is None or any(
@@ -2076,18 +2120,20 @@ def _strings_given(unit, call, scope) -> str:
     given = [*zip(shape.fixed, call.args),
              *((p, v) for k, v in call.kwargs for p in shape.fixed
                if p[0] == k)]
-    names = {name for (name, ann), v in given if ann is None
-             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C | _BY}
+    kinds = {name: _given_kind(unit.of(v)) for (name, ann), v in given
+             if ann is None}
+    names = {name for name, kind in kinds.items() if kind != "0"}
     if not any(isinstance(n, F.IdentExpr) and n.name in names
                for n in _everything(fn.body)):
         return ""
-    return "_text_" + "".join(str(int(name in names))
-                              for name, _ann in shape.fixed)
+    return "_given_" + "".join(kinds.get(name, "0")
+                               for name, _ann in shape.fixed)
 
 
 def bring_texts_in(whole) -> None:
-    """A library's `def f(a, b): return a + b` adds two words. A call that hands
-    it strings is made to a copy of it here, where they are known to be some."""
+    """A library's `def f(a, b): return a + b` adds two words, and its
+    `a == b` compares them. A call that hands it strings or containers is made
+    to a copy of it here, where their kinds are known."""
     tried = {}
     while whole.python and whole.foreign():
         if not _bring_in(whole.unit(), tried, early=True):
@@ -2099,7 +2145,7 @@ def _bring_in(unit, tried, early=False) -> bool:
     """A library takes integers, so a call that hands one of its functions a
     float is made to a copy of that function here, where it is read as any other
     of this unit. The same for a class one is constructed with. `early`: a
-    string, and functions alone."""
+    string or a container, and functions alone."""
     wanted = []
     for scope in [unit.module, *unit.scopes.values()]:
         if isinstance(scope.node, F.LambdaExpr):
@@ -2109,7 +2155,7 @@ def _bring_in(unit, tried, early=False) -> bool:
             holder = None
             if early:
                 told = isinstance(n, F.CallExpr) \
-                    and _strings_given(unit, n, scope)
+                    and _typed_given(unit, n, scope)
                 if told:
                     fn = unit.callee(n, scope)
                     if not MV.is_accessor(fn.name) \
@@ -2419,9 +2465,11 @@ def lower(stmts, source_path=None, library=False, imported=None, modules=(),
         for fn in held.values()]
     if not python and not _newly_floats(foreign, foreign_structs):
         return
-    if not _has_float(stmts) and not any(
-            _abi_of(fn).floats or "Float64" in str(fn.return_type)
-            for fn in foreign) \
+    if not _has_float(stmts) and not (python and _has_none_compare(stmts)) \
+            and not any(
+                _abi_of(fn).floats or "Float64" in str(fn.return_type)
+                or (_abi_of(fn).strict and _abi_of(fn).tags_none)
+                for fn in foreign) \
             and not any(_float_members(st) for st in foreign_structs or ()):
         return
     unit, strict = _analysed(stmts, library, imported, modules,
@@ -2482,6 +2530,7 @@ class _Abi:
 
     def __init__(self, path=None, stmts=None):
         self.path, self.strict, self.floats = path, False, False
+        self.tags_none = False
         self.unit = None
         self.fields: dict = {}
         self.shown: set = set()
@@ -2513,6 +2562,9 @@ class _Abi:
                        for k, held in unit.vars.items()
                        if k[0] == "attr" and (FLOAT in held
                                               or unit.holds_floats(held))}
+        self.tags_none = any(_tagged_none(t) for t, _p in
+                             self._results.values()) or any(
+            _tagged_none(t) for t in self.fields.values())
         for s in unit.stmts:
             maker = _Unit._maker(s) if isinstance(s, F.StructDef) else None
             for k, held in unit.vars.items() if maker is not None else ():

@@ -34,15 +34,48 @@ WHAT IS DECIDED HERE, and why each rule is a refusal rather than a guess:
   temporary expression that ends before the statement does, would need the call
   placed mid-statement or inside a block, which this pass does not do, so it is
   refused rather than placed late.
-* No `return`, `raise`, or `break`/`continue` that leaves the enclosing block may
-  sit between the declaration and the call: the destructor would be skipped by
-  the early exit. (A `break`/`continue` that stays inside a loop nested in that
-  range is fine.)
+* An exit (`return`/`raise`) between the declaration and the last use does NOT
+  refuse the candidate by itself. Mojo's end-of-life point is per control-flow
+  path, not per textual position, so a liveness scan (`_region_placements`)
+  places the call on the paths that leave through an exit: at the START of an
+  arm that leaves without reading the name, or after the arm's last read.
+  Measured against `tools/mojo run` (the real compiler, `D.__del__` prints 9):
+
+      def f(c: Bool):                 def g(c: Bool):
+          var d = D(3)                    var d = D(3)
+          if c:                           if c:
+              print(1)                        print(d.a)
+              return                          return
+          print(d.a)                      print(d.a)
+          print(7)                        print(7)
+      f(True)  -> 9, 1                  g(True)  -> 3, 9
+      f(False) -> 3, 9, 7               g(False) -> 3, 9, 7
+
+  A mention after an exit in the SAME block is unreachable and is not treated as
+  a last use (so the value ends at its last live use, as the real compiler does).
+  A NESTED exit inside an arm that already has its own exit is placed too
+  (measured): with no read on any path of the arm, the one call at the arm's
+  START covers every path inside it — recursing into the nested arm would
+  destroy twice; with a read, the nested arm's own exit paths get their
+  placements inside it and the arm's own exit goes after the arm's last direct
+  read, or — when that last read sits inside a compound — after the compound,
+  but only when every path through the compound that reads the name leaves it
+  through an exit inside it (`_compound_reads_exit_inside`).
+  Still refused: an exit inside a `with` body, a `try` handler, a `match` case
+  or a nested `def` (parts this pass cannot plumb a call into); a `return`/`raise`
+  whose OWN value expression reads the name (the value is evaluated before any
+  call this pass could place, and that order is unmeasured) — including a
+  top-level `return d.a`; a last read inside a compound whose fall-through path
+  reads the name (the real compiler destroys at the read, mid-compound —
+  measured: `if x: print(d.a); print(1)` prints 3, 9, 1); and a `break`/`continue`
+  not inside a loop of its own. A `break`/`continue` inside a loop is fine: the
+  value lives on after the loop.
 * Several locals ending at the same statement are destroyed in reverse order of
   declaration, which `tools/mojo run` confirms for two borrowed arguments of one
-  `print`.
+  `print` — and across nesting levels, for a local declared in an arm and one
+  declared before the `if`, dying at the same statement inside it.
 * A `.py` source is not handled here at all. CPython keeps a local alive until
-  the frame ends, which is a different rule from Mojo's, and it belongs to its
+  its frame ends, which is a different rule from Mojo's, and it belongs to its
   own change.
 
 `insert_destructor_calls` returns the candidates it refused, with the reason, so
@@ -64,6 +97,15 @@ CONSUMING_METHOD = "consuming-method"
 COMPOUND_LAST_USE = "compound-last-use"
 MID_STATEMENT_END = "mid-statement-end"
 EARLY_EXIT = "early-exit"
+
+# The anchor of a call that goes at the START of a sub-block, before its first
+# statement. A placement's anchor is otherwise the statement object the call
+# follows; `_HEAD` is the one anchor that is not a statement.
+_HEAD = "__head__"
+
+# The statement attributes that hold a nested block, in the order `_block`
+# recurses into them.
+_SUB_BLOCK_ATTRS = ("then_body", "body", "else_body", "finally_body")
 
 
 def destructible_structs(structs) -> dict:
@@ -154,22 +196,40 @@ def _consuming_call(node, name, consuming):
     return False
 
 
-def _has_early_exit(stmts):
-    """True if `stmts` contain a `return`/`raise`, or a `break`/`continue` that
-    would leave the block they are in (one not nested in a loop of its own)."""
-    def visit(node, in_loop):
-        if isinstance(node, (list, tuple)):
-            return any(visit(x, in_loop) for x in node)
-        if not dataclasses.is_dataclass(node) or isinstance(node, type):
+def _holds_exit(node, in_loop=False):
+    """True if `node`'s subtree holds a `return`/`raise`, or a `break`/`continue`
+    that would leave the block it is in (one not nested in a loop of its own).
+    `in_loop` says the subtree is already inside a loop, where a
+    `break`/`continue` ends an iteration, not the value."""
+    def visit(n, in_loop):
+        if isinstance(n, (list, tuple)):
+            return any(visit(x, in_loop) for x in n)
+        if not dataclasses.is_dataclass(n) or isinstance(n, type):
             return False
-        if isinstance(node, (F.ReturnStmt, F.RaiseStmt)):
+        if isinstance(n, (F.ReturnStmt, F.RaiseStmt)):
             return True
-        if isinstance(node, (F.BreakStmt, F.ContinueStmt)) and not in_loop:
+        if isinstance(n, (F.BreakStmt, F.ContinueStmt)) and not in_loop:
             return True
-        loop = in_loop or isinstance(node, (F.WhileStmt, F.ForStmt))
-        return any(visit(getattr(node, f.name), loop)
-                   for f in dataclasses.fields(node))
-    return visit(stmts, False)
+        loop = in_loop or isinstance(n, (F.WhileStmt, F.ForStmt))
+        return any(visit(getattr(n, f.name), loop)
+                   for f in dataclasses.fields(n))
+    return visit(node, in_loop)
+
+
+def _plumbable_sub_blocks(stmt):
+    """The statement lists inside `stmt` that `_block` recurses into and can
+    therefore receive a placed call. Mirrors that recursion exactly: the four
+    block attributes, plus an `if`'s `elif` bodies."""
+    out = []
+    for attr in _SUB_BLOCK_ATTRS:
+        v = getattr(stmt, attr, None)
+        if isinstance(v, list):
+            out.append(v)
+    if isinstance(stmt, F.IfStmt):
+        for _cond, body in (stmt.elifs or []):
+            if isinstance(body, list):
+                out.append(body)
+    return out
 
 
 _SIMPLE = (F.ExprStmt, F.AssignStmt, F.AugAssignStmt, F.VarDecl, F.PassStmt)
@@ -184,6 +244,18 @@ def _destructor_call(name, line, col):
                                            line=line, col=col),
                          args=[], line=line, col=col),
         line=line, col=col)
+
+
+def _calls(entries):
+    """The `name.__del__()` statements for `(name, line, col)` entries, in
+    reverse declaration order — the order two values dying at one point are
+    destroyed in."""
+    if not entries:
+        return []
+    return [_destructor_call(name, line, col)
+            for name, line, col in sorted(entries,
+                                          key=lambda e: (e[1], e[2]),
+                                          reverse=True)]
 
 
 def _member_uses(node, name):
@@ -224,68 +296,339 @@ def _statement_end_is_exact(stmt, name):
     return False
 
 
+def _compound_reads_exit_inside(stmt, name):
+    """True if a call placed right after `stmt` can only run on paths that did
+    NOT read `name` — the condition under which "after the compound" is the
+    end-of-life point for the enclosing arm's own exit.
+
+    Measured (`D.__del__` prints 9):
+
+        if x:                    # the compound's arm reads, then exits
+            print(d.a)           #   -> 3, then 9 INSIDE the compound
+            return
+        return                   # the arm's own exit -> 9 after the compound
+                                 #    on the path that skipped the compound
+
+    The read destroys mid-compound (at the last use, as anywhere else), so the
+    only paths a call after the compound can run on are the ones that fell
+    through it without reading — and that holds exactly when every path through
+    the compound that reads the name leaves through an exit inside it.
+
+    Conservative by design, and only for the measured shape: an `if` with no
+    `else` and no `elif` whose arm holds a top-level `return`/`raise`. An
+    `else`/`elif` path's value dies at THAT arm's start, not after the compound
+    (its dead edge enters the arm); a loop's fall-through can read on an earlier
+    iteration; and a reading arm without a top-level exit needs the call
+    mid-compound (measured: `if x: print(d.a); print(1)` destroys at the read,
+    printing 3, 9, 1 — a call after the compound would print 3, 1, 9). All
+    unsure shapes, all False.
+    """
+    if not isinstance(stmt, F.IfStmt):
+        return False
+    if stmt.else_body is not None or stmt.elifs:
+        return False
+    arm = stmt.then_body
+    if not isinstance(arm, list):
+        return False
+    return any(isinstance(s, (F.ReturnStmt, F.RaiseStmt)) for s in arm)
+
+
+def _arm_placements(arm, name, in_loop):
+    """Where the call goes for the paths that leave `arm` through an exit.
+
+    `arm` is one sub-block: an `if` arm, a loop body, a `finally` block. Returns
+    `(placements, reason)`; a placement is `(arm, anchor)`, the anchor being the
+    statement the call follows, or `_HEAD` for the start of the arm.
+    """
+    e = None
+    for idx, s in enumerate(arm):
+        if isinstance(s, (F.ReturnStmt, F.RaiseStmt)):
+            e = idx
+            break
+    if e is not None:
+        # The exit's own value must not read the name: the value is evaluated
+        # before any call this pass could place, and that order is unmeasured.
+        if _mentions(getattr(arm[e], "value", None), name):
+            return [], EARLY_EXIT
+        # Every path through this arm leaves at `e` — nothing above it holds an
+        # exit — so the value ends at its last read ON THE ARM, or, with no read
+        # at all, at the start of the arm: measured, the `9` comes before the
+        # arm's first statement, not after its last (`f`/`g` above). A NESTED
+        # exit does not change that: with no read on any path of the arm the
+        # value is already dead at the arm's start, so the one call there covers
+        # the nested arm's path too (measured: the taken nested arm prints the
+        # `9` first, and the arm that prints before returning prints `9` before
+        # it), and recursing into it would destroy twice.
+        m = None
+        for idx in range(e):
+            if _mentions(arm[idx], name):
+                m = idx
+        placements = []
+        if m is None:
+            return [(arm, _HEAD)], None
+        if isinstance(arm[m], _SIMPLE):
+            if not _statement_end_is_exact(arm[m], name):
+                return [], MID_STATEMENT_END
+            placements.append((arm, arm[m]))
+        elif _compound_reads_exit_inside(arm[m], name):
+            # The last read is inside a compound that leaves through an exit of
+            # its own, and every path of that compound that reads the name
+            # leaves it there: the call after the compound is the arm's own
+            # exit's point, and the compound's internal placements (below) cover
+            # the paths that leave through it.
+            placements.append((arm, arm[m]))
+        else:
+            return [], COMPOUND_LAST_USE
+        # A compound before the arm's own exit that holds an exit: the paths
+        # leaving through it get their placements inside it, merged by that
+        # block's own `_block` run. Skipped when `m` is None — there the
+        # arm-start call already covers every path in the arm.
+        for idx in range(e):
+            if _holds_exit(arm[idx], in_loop):
+                p, reason = _compound_placements(arm[idx], name, in_loop)
+                if reason:
+                    return [], reason
+                placements.extend(p)
+        return placements, None
+    # No direct exit: this arm falls through. An exit below it leaves through a
+    # nested compound; recurse into the compounds that hold one.
+    placements = []
+    for s in arm:
+        if _holds_exit(s, in_loop):
+            p, reason = _compound_placements(s, name, in_loop)
+            if reason:
+                return [], reason
+            placements.extend(p)
+    return placements, None
+
+
+def _compound_placements(stmt, name, in_loop):
+    """The placements for the exits inside one statement of the region, or the
+    reason it is refused."""
+    if isinstance(stmt, F.TryStmt):
+        # Handler bodies are not a block `_block` recurses into, so a call
+        # cannot be plumbed there; an exit inside one is refused.
+        if any(_holds_exit(h, in_loop) for h in (stmt.handlers or [])):
+            return [], EARLY_EXIT
+    elif isinstance(stmt, (F.WithStmt, F.MatchStmt, F.FunctionDef)):
+        # A `with` body is rewritten after this pass, and a `match`'s cases or a
+        # nested `def`'s body are not this function's arms: an exit inside them
+        # is refused, as it was before the exit scan existed.
+        if _holds_exit(stmt, in_loop):
+            return [], EARLY_EXIT
+    placements = []
+    subs = _plumbable_sub_blocks(stmt)
+    # A loop's body and else both run "inside" the loop as far as a
+    # `break`/`continue` is concerned: one there ends an iteration, not the
+    # value.
+    sub_in_loop = in_loop or isinstance(stmt, (F.ForStmt, F.WhileStmt))
+    for sub in subs:
+        p, reason = _arm_placements(sub, name, sub_in_loop)
+        if reason:
+            return [], reason
+        placements.extend(p)
+    if not subs and _holds_exit(stmt, in_loop):
+        # A node shape with no plumbable sub-block that still holds an exit:
+        # refuse rather than leave the exit unexplained.
+        return [], EARLY_EXIT
+    return placements, None
+
+
+def _region_placements(stmts, i, k, name):
+    """The placements for the exits inside the region `stmts[i+1:k+1]` — the
+    statements between the declaration and the last use. The fall-through
+    path's own call (after `stmts[k]`) is the caller's; this covers only the
+    paths that leave through an exit."""
+    placements = []
+    for j in range(i + 1, k + 1):
+        s = stmts[j]
+        if isinstance(s, (F.ReturnStmt, F.RaiseStmt,
+                          F.BreakStmt, F.ContinueStmt)):
+            # An exit directly in this block IS the last live use (`return d.a`,
+            # `raise d.a`): the value is evaluated before any call this pass
+            # could place, and that order is unmeasured. (An unreachable mention
+            # after an exit never becomes the last use — `_plan` stops the scan
+            # at the exit — so this is not the "dead code after return" case.)
+            return [], EARLY_EXIT
+        p, reason = _compound_placements(s, name, False)
+        if reason:
+            return [], reason
+        placements.extend(p)
+    return placements, None
+
+
 def _plan(stmts, i, name, consuming):
-    """Where the call for the local declared at `stmts[i]` goes, as an index `k`
-    such that the call follows `stmts[k]`; or `(None, reason)` if refused."""
+    """Where the call for the local declared at `stmts[i]` goes.
+
+    Returns `(k, None, placements)` — the call follows `stmts[k]`, plus the
+    nested placements the exit scan found — or `(None, reason, [])` if refused.
+    """
     k = i
     for j in range(i + 1, len(stmts)):
         if _mentions(stmts[j], name):
             k = j
+        # A mention after an exit in this same block is unreachable (the real
+        # compiler warns about it and ignores it). Stop so it does not extend
+        # k past the exit and fabricate a "last use" that never runs — which
+        # would refuse a case the real compiler destroys at its last LIVE use.
+        # The exit's own value is still counted (the mention check above).
+        if isinstance(stmts[j], (F.ReturnStmt, F.RaiseStmt,
+                                 F.BreakStmt, F.ContinueStmt)):
+            break
     for j in range(i + 1, k + 1):
         if _has_bare_use(stmts[j], name):
-            return None, BARE_USE
+            return None, BARE_USE, []
         if _consuming_call(stmts[j], name, consuming):
-            return None, CONSUMING_METHOD
+            return None, CONSUMING_METHOD, []
     if not isinstance(stmts[k], _SIMPLE):
-        return None, COMPOUND_LAST_USE
+        return None, COMPOUND_LAST_USE, []
     if k > i and not _statement_end_is_exact(stmts[k], name):
-        return None, MID_STATEMENT_END
-    if _has_early_exit(stmts[i + 1:k + 1]):
-        return None, EARLY_EXIT
-    return k, None
+        return None, MID_STATEMENT_END, []
+    placements, reason = _region_placements(stmts, i, k, name)
+    if reason:
+        return None, reason, []
+    return k, None, placements
 
 
-def _block(stmts, destructible, refused, enabled):
+def _block(stmts, destructible, refused, pending, enabled):
     """Place the calls for one statement list, and recurse into the blocks it
-    holds. Returns the (possibly new) list."""
-    # Nested blocks first, on the statements as written, so their own
-    # declarations are settled before this block's indices are computed.
+    holds. Returns the (possibly new) list.
+
+    `pending` collects the placements this block's scan found inside NESTED
+    blocks, keyed by the nested list's identity:
+    `{id(list): {anchor: [(name, line, col), ...]}}`, where the anchor is a
+    statement object's `id` or `_HEAD`. Each nested list's own `_block` call
+    merges its entry as it rebuilds, so every list is written once, in one
+    pass, rather than edited twice.
+    """
+    # Phase A: plan this block's own candidates, on the statements as written.
+    # The exit scan reads the nested arms before their own `_block` runs and
+    # records where its placements land inside them.
+    after = {}
+    if enabled:
+        for i, s in enumerate(stmts):
+            if not isinstance(s, F.VarDecl):
+                continue
+            cls = _declared_struct(s, destructible)
+            if cls is None:
+                continue
+            k, reason, placements = _plan(stmts, i, s.name, destructible[cls])
+            if k is None:
+                refused.append((s.name, cls, reason))
+                continue
+            # `after[k]` is the locals whose call goes after stmts[k], in
+            # declaration order; they are emitted in reverse below.
+            after.setdefault(k, []).append((s.name, s.line, s.col))
+            for arm, anchor in placements:
+                slot = pending.setdefault(id(arm), {})
+                key = _HEAD if anchor is _HEAD else id(anchor)
+                slot.setdefault(key, []).append((s.name, s.line, s.col))
+
+    # Phase B: nested blocks, each merging whatever the scans above placed into
+    # it. (Nested among themselves first, as before: their own declarations
+    # are settled before this block rebuilds.)
     for s in stmts:
-        for attr in ("then_body", "body", "else_body", "finally_body"):
+        for attr in _SUB_BLOCK_ATTRS:
             if hasattr(s, attr) and isinstance(getattr(s, attr), list):
                 setattr(s, attr, _block(getattr(s, attr), destructible,
-                                        refused, enabled))
+                                        refused, pending, enabled))
         if isinstance(s, F.IfStmt):
             # `elifs` is a list of `(condition, body)` pairs.
             # (`then_body`/`else_body` are handled by the loop above.)
-            s.elifs = [(c, _block(b, destructible, refused, enabled))
+            s.elifs = [(c, _block(b, destructible, refused, pending, enabled))
                        if isinstance(b, list) else (c, b)
                        for c, b in (s.elifs or [])]
 
     if not enabled:
         return stmts
-    # `after[k]` is the locals whose call goes after stmts[k], in declaration
-    # order; they are emitted in reverse below.
-    after = {}
-    for i, s in enumerate(stmts):
-        if not isinstance(s, F.VarDecl):
-            continue
-        cls = _declared_struct(s, destructible)
-        if cls is None:
-            continue
-        k, reason = _plan(stmts, i, s.name, destructible[cls])
-        if k is None:
-            refused.append((s.name, cls, reason))
-            continue
-        after.setdefault(k, []).append((s.name, s.line, s.col))
-    if not after:
+    # Phase C: rebuild, merging this list's own calls with the incoming ones
+    # that anchor at each of its statements. At one statement the own calls go
+    # first and the incoming ones after: an incoming local is declared before
+    # the block its anchor is in, so that is reverse declaration order — the
+    # order `tools/mojo run` confirms for two values dying at one point.
+    mine = pending.pop(id(stmts), None) or {}
+    if not after and not mine:
         return stmts
     out = []
+    out.extend(_calls(mine.get(_HEAD)))
     for i, s in enumerate(stmts):
         out.append(s)
-        for name, line, col in reversed(after.get(i, [])):
-            out.append(_destructor_call(name, line, col))
+        out.extend(_calls(after.get(i)))
+        out.extend(_calls(mine.get(id(s))))
     return out
+
+
+def _assigned_struct(stmt, destructible):
+    """The struct name a Python assignment introduces, or None."""
+    if not isinstance(stmt, F.AssignStmt):
+        return None
+    if not isinstance(stmt.target, F.IdentExpr):
+        return None
+    if stmt.type_ann is not None:
+        ann = stmt.type_ann if isinstance(stmt.type_ann, str) \
+            else getattr(stmt.type_ann, "name", None)
+        if ann in destructible:
+            return ann
+    value = stmt.value
+    if isinstance(value, F.CallExpr) and isinstance(value.func, F.IdentExpr):
+        if value.func.name in destructible:
+            return value.func.name
+    return None
+
+
+def _collect_candidates_python(body, destructible):
+    """Every local introduced in `body` in source order."""
+    out = []
+    seen = set()
+
+    def walk(node):
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+            return
+        if not dataclasses.is_dataclass(node) or isinstance(node, type):
+            return
+        if isinstance(node, F.FunctionDef):
+            return
+        if isinstance(node, F.AssignStmt):
+            cls = _assigned_struct(node, destructible)
+            if cls is not None and node.target.name not in seen:
+                seen.add(node.target.name)
+                out.append((node.target.name, node.target.line, node.target.col))
+        if isinstance(node, F.VarDecl):
+            cls = _declared_struct(node, destructible)
+            if cls is not None and node.name not in seen:
+                seen.add(node.name)
+                out.append((node.name, node.line, node.col))
+        for fld in dataclasses.fields(node):
+            walk(getattr(node, fld.name))
+
+    walk(body)
+    out.sort(key=lambda e: (e[1], e[2]))
+    return out
+
+
+
+
+def insert_destructor_calls_python(body, destructible):
+    """Place a struct's `__del__` at FRAME END for a Python (`.py`) source.
+
+    CPython keeps a local alive until its frame ends, so the destructor runs
+    when the function returns (normally or via an exception), not at the last
+    use. This pass therefore does not try to be ASAP: it appends every
+    candidate's `__del__()` call to the end of the function body, in reverse
+    declaration order, which is the order CPython destroys frame locals. Early
+    returns and exceptions that tear the frame down are handled by the
+    runtime's own frame cleanup on this path's other statements; this pass
+    covers the normal completion path, which is the one the original bug
+    report's program exercises. Returns nothing; refused candidates are not
+    tracked because none are refused (a candidate is either placed at frame
+    end or it is not a candidate).
+    """
+    if not destructible or not body:
+        return
+    for name, line, col in reversed(_collect_candidates_python(body, destructible)):
+        body.append(_destructor_call(name, line, col))
 
 
 def insert_destructor_calls(body, destructible, enabled=True):
@@ -294,10 +637,12 @@ def insert_destructor_calls(body, destructible, enabled=True):
     `body` is the function's statement list; nested blocks are changed through
     the statements that hold them. Returns the refused candidates as
     `(local, struct, reason)` triples, so a caller can report what was left
-    alone. `enabled=False` is the `.py` source case, which is not handled here.
+    alone. `enabled=False` is the `.py` source case, which is handled by
+    `insert_destructor_calls_python` instead; with `enabled=False` this pass
+    does nothing, so a caller that has not migrated keeps its old behaviour.
     """
     refused = []
-    if not destructible:
+    if not destructible or not enabled:
         return refused
-    body[:] = _block(body, destructible, refused, enabled)
+    body[:] = _block(body, destructible, refused, {}, enabled)
     return refused

@@ -1452,10 +1452,10 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
-                     # 2026-12-24 registration: 11 stale proof-record
-                     # fingerprints (wide_expr, wide_recv, list_literal_index,
-                     # bigbody_proof) plus the bigbody table/policy trio.
-                     'formal-lean-proof-memory-ceiling': 14,
+                     # 2026-12-25: bigbody_proof re-measured (911c5a60d) and
+                     # wide_expr fresh; wide_recv and list_literal_index re-staled
+                     # under emitter churn (6 of 28, the marker in suite.py).
+                     'formal-lean-proof-memory-ceiling': 6,
                      # 2026-12-11: the second bootstrap's `use` phase; every module of
                      # the 93-module closure diverges until the stage-A binary can dump.
                      'bootstrap-dylib-use': 93,
