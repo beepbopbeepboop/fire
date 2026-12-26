@@ -422,10 +422,13 @@ def _quick_type_raw(gen, node) -> str:
     if isinstance(node, gimple_ctypes.StringLiteral):
         return 'MojoBytes *' if getattr(node, 'is_bytes', False) else 'char *'
     if isinstance(node, gimple_ctypes.TstringLiteral):
-        # A t-string lowers to a Template object, never a plain string:
-        # without this arm the estimator defaulted it to int64_t, so a
-        # `t.strings` read was typed as a word and a container holding one
+        # In Mojo source a t-string lowers to rendered text (char *); only
+        # Python source lowers it to a PEP 750 Template object. Without this
+        # arm the estimator defaulted an untyped container slot to int64_t, so
+        # a `t.strings` read was typed as a word and a container holding one
         # appended the pointer bits as an integer.
+        if not gimple_ctypes.is_python_source(gen):
+            return 'char *'
         return 'MojoTStrTemplate *'
     if isinstance(node, gimple_ctypes.IdentExpr):
         if node.name in gen.var_types:

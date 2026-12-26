@@ -548,6 +548,16 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # F-string: for now, just extract literal parts and return as plain string
     # Full f-string formatting with snprintf requires static buffers, which aren't allowed in __GIMPLE
     parts = gen._parse_fstring_parts(val)
+    return _lower_fstring_parts(gen, parts)
+
+
+def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
+    """Lower parsed f-string parts to a rendered `char *`.
+
+    Shared by `StringLiteral` f-strings and Mojo-source t-strings (which render
+    like f-strings); Python-source t-strings keep their PEP 750 Template
+    lowering in `_lower_TstringLiteral`.
+    """
     # Explicit loops, NOT `all(... for k, _v, _s, _c in parts)` /
     # `''.join(v for k, v, _s, _c in parts)` — a genexpr's 4-way tuple-
     # unpack target boxes every slot to int64_t self-hosted, and joining
@@ -609,7 +619,7 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
                 # codegen. At module scope `Parser(...)` is a recognised
                 # struct constructor and `py_tokenize(...)` a recognised
                 # function.
-                expr_node = Parser(py_tokenize(text))._parse_expr(0)
+                expr_node = Parser(py_tokenize(_as_str(text).strip()))._parse_expr(0)
                 # This is parsed fresh from raw source text at codegen
                 # time (unlike the rest of the module), so it never went
                 # through ast_rewriter.rewrite() — do that here, or e.g.
@@ -853,14 +863,29 @@ def _tstring_box_folded(gen, v) -> str:
 
 
 def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
-    """Lower a TstringLiteral (PEP 750 t-string) to a MojoTStrTemplate *.
-    
-    Builds the strings array (count + 1 entries) and the interpolations
-    array (count entries) via mojo_interpolation_new, then calls
+    """Lower a TstringLiteral.
+
+    In Mojo source a `t"..."` literal is rendered text like an f-string,
+    matching the interpreter's `eval_TstringLiteral`; Python source keeps the
+    PEP 750 `MojoTStrTemplate *` lowering below.
+
+    The Template form builds the strings array (count + 1 entries) and the
+    interpolations array (count entries) via mojo_interpolation_new, then calls
     mojo_template_new. Comptime folding is supported: folded interpolations
     are boxed and added to the interpolations array just like runtime ones.
     """
     parts = node.parts  # List of (kind, text, spec, conv) tuples
+    if not gimple_ctypes.is_python_source(gen):
+        # t-string parts keep the interpolation source's spaces, while
+        # `_parse_fstring_parts` strips; normalize so the shared f-string
+        # lowering sees the same shape from both parsers.
+        _fparts = []
+        for _kind, _text, _spec, _conv in parts:
+            if _kind == 'lit':
+                _fparts.append((_kind, _text, '', ''))
+            else:
+                _fparts.append((_kind, _as_str(_text).strip(), _spec, _conv))
+        return _lower_fstring_parts(gen, _fparts)
     
     # Collect string parts and interpolation info
     # The parser emits parts like:
