@@ -3897,6 +3897,110 @@ PROGRAMS = [("powers", POWERS), ("small_integers", SMALL),
             ("big_literals", BIG_LITERALS),
             ("library_and_mixin", LIBRARY_AND_MIXIN)]
 
+BYTES_SPLITLINES = [
+    ("bytes_splitlines", r'''
+for b in (b"a\nb\r\nc\rd", b"a\nb\n", b"", b"\n", b"one line", b"\r\n",
+          b"a\rb\nc\r\nd\n", b"a\x0bb\x0cc", b"a\x1cb\x1dc\x1ed", b"a\x85b"):
+    print(b.splitlines(), b.splitlines(True), b.splitlines(False), b.splitlines(1))
+'''),
+]
+
+# A list a slice is removed from or put into, a step and all: the typed path
+# lowers neither a step nor a removal, so the object words build these, and the
+# last of them is of several kinds in one place, which they build first
+# (`formal/mixed_kinds.py`). Before they took a slice, the last one was
+# refused by them and answered by the first build, which reads a word of one
+# kind for another's.
+SLICES = [
+    ("slice_removed", """\
+xs = [1, 2, 3, 4, 5]
+del xs[1:3]
+print(xs)
+del xs[::2]
+print(xs)
+del xs[-2:]
+print(xs)
+del xs[10:20]
+print(xs)
+del xs[3:1]
+print(xs)
+"""),
+    ("slice_replaced", """\
+xs = [1, 2, 3, 4]
+xs[::2] = [9, 8]
+print(xs)
+xs[::-1] = [1, 2, 3, 4]
+print(xs)
+xs[1:3:2] = [7]
+print(xs)
+xs[::1] = [5, 6, 7, 8]
+print(xs)
+xs = [1, 2, 3, 4, 5]
+xs[4:0:-1] = [9, 8, 7, 6]
+print(xs)
+xs = [1, 2, 3]
+xs[::2] = (9, 8)
+print(xs)
+xs = [1, 2, 3, 4]
+xs[::2] = "ab"
+print(xs)
+xs = [1, 2, 3]
+xs[::2] = iter([9, 8])
+print(xs)
+"""),
+    ("slice_methods", """\
+class Box:
+    def __init__(self):
+        self.xs = [1, 2, 3, 4, 5]
+    def __setitem__(self, k, v):
+        print("set", k.start, k.stop, k.step)
+    def __delitem__(self, k):
+        print("del", k.start, k.stop, k.step)
+b = Box()
+b[1:3] = [9]
+del b[::2]
+del b[-1:]
+class Keep:
+    def __init__(self):
+        self.keep = []
+    def __delitem__(self, k):
+        self.keep.append((k.start, k.stop, k.step))
+d = Keep()
+del d[1:3]
+del d[::2]
+print(d.keep)
+"""),
+    ("slice_of_several_kinds", """\
+def g(a, b):
+    return a + b
+print(g(1, 2))
+print(g("a", "b"))
+xs = [1, 2, 3, 4, 5]
+del xs[1:3]
+del xs[::2]
+xs[::2] = [9]
+print(xs, g(1.5, 2.5))
+"""),
+]
+
+# Each of these stops with the exception CPython raises for it.
+SLICE_STOPS = [
+    "xs = [1, 2, 3, 4, 5]\nxs[::2] = [9]\nprint(xs)",
+    "xs = [1, 2, 3]\nxs[::0] = [1]\nprint(xs)",
+    "xs = [1, 2, 3]\nxs[::2] = 5\nprint(xs)",
+    "xs = [1, 2, 3]\ndel xs[::0]\nprint(xs)",
+    "xs = 'abc'\ndel xs[0:1]\nprint(xs)",
+    "xs = (1, 2)\ndel xs[0:1]\nprint(xs)",
+    "xs = b'ab'\ndel xs[0:1]\nprint(xs)",
+    # Of several kinds in one place, so that the object words build it on both
+    # architectures: the typed path of x86_64 lowers `del` of a slice of a
+    # range as a slice of a list and answers `[1, 2]` instead of stopping
+    # (bugs/FORMAL_typed_del_of_a_non_list_base.md).
+    "def g(a, b):\n    return a + b\nprint(g(1, 2))\nprint(g(\"a\", \"b\"))\n"
+    "xs = range(3)\ndel xs[0:1]\nprint(xs)",
+    "xs = {1: 'a'}\ndel xs[1:2]\nprint(xs)",
+]
+
 # One statement each, after a first line of output: the exception named last on
 # stderr and the exit status are CPython's.
 STOPS = [
@@ -4190,10 +4294,13 @@ def main():
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
     cases = [(n, lambda d, n=n, s=s: against_cpython(n, s, d))
-             for n, s in PROGRAMS + MIXED]
+             for n, s in PROGRAMS + MIXED + SLICES + BYTES_SPLITLINES]
     for i, e in enumerate(STOPS):
         cases.append((f"stop_{i}", lambda d, i=i, e=e: against_cpython(
             f"stop_{i}", STOP % e, d, stops=True)))
+    for i, s in enumerate(SLICE_STOPS):
+        cases.append((f"slice_stop_{i}", lambda d, i=i, s=s: against_cpython(
+            f"slice_stop_{i}", s, d, stops=True)))
     for i, s in enumerate(STATEMENTS):
         body = STOP.replace("print(%s)", s.replace("\n", "\n    "))
         cases.append((f"statement_{i}", lambda d, i=i, b=body:

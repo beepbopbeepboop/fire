@@ -26,9 +26,9 @@ No program of `tools/pydiff_corpus` needs any of these, which are not lowered
   subclass of a builtin type, statements in a class body, `__getattr__`,
   `__setattr__`, `__new__`, `__slots__`, `__dict__`, `super` with arguments,
   an attribute set on a function (stops by name);
-- a generator expression with two `for`s, a deleted slice, an assignment to a
-  slice with a step, `.format` of a string that is no literal, `input`,
-  `id`, `vars`, `bytearray`, complex numbers, `%` and `splitlines` of bytes;
+- a generator expression with two `for`s, `.format` of a string that is no
+  literal, `input`, `id`, `vars`, `bytearray`, complex numbers, and `%` of
+  bytes;
 - names outside ASCII, and encodings other than UTF-8, ASCII and Latin-1.
 
 ## Wrong answers that remain
@@ -197,3 +197,38 @@ of a method call, 16 bytes, in the frame of the caller.
   refused (`_Lift`), and so is a generator expression with two `for`s.
 Each goes with a case in `test_formal_python_objects.py`, both architectures,
 and the programs it unlocks in `tools/pydiff_formal_ok.txt`.
+
+## Done when
+
+- `python3 tools/memslot.py --gb 8 --label bytes-splitlines -- python3 test_formal_python_objects.py -v bytes_splitlines` passes (bytes.splitlines lowered in object words). Met 2026-12-25; this doc stays open for the rest of the gap list below, so it is not deleted.
+
+## Status
+
+**2026-12-25 — `bytes.splitlines()` is lowered.** The object words lower
+`bytes.splitlines([keepends])` through `P_bytes_splitlines` in
+`formal/object_runtime.py`, called directly for the bytes kind (not through
+the latin-string bridge, which would split on unicode line boundaries that
+bytes does not). CPython's bytes line boundaries are `\n`, `\r` and `\r\n`
+only; `\v`, `\f`, `\x1c`-`\x1e` and `\x85` are not separators for bytes. The
+case is `bytes_splitlines` of `test_formal_python_objects.py`, both
+architectures.
+
+**2026-12-24 — a slice removed or put into, a step and all, is lowered.**
+`del xs[a:b:c]` and `xs[a:b:c] = …` reach `P_delete_slice` and
+`P_replace_slice` of `formal/object_runtime.py`, with CPython's answers: the
+positions of the slice and the step of it, the ValueError of a size that does
+not match an extended slice, the step of zero, the TypeError of a kind that
+has no such operation, and the `__delitem__` and `__setitem__` of a class,
+which is given the slice itself. The typed path lowers neither a step nor a
+removal, so these are the object words' own. A program of several kinds in one
+place that needs one of them is no longer refused by them and answered by the
+first build, which reads a word of one kind for another's — the wrong answer
+of the first section above, closed for the programs that need a slice. The
+cases are `slice_removed`, `slice_replaced`, `slice_methods`,
+`slice_of_several_kinds` and `slice_stop_0` to `slice_stop_8` of
+`test_formal_python_objects.py`, both architectures.
+
+What the typed path itself answers for a `del` of a tuple's or a range's
+slice is a wrong answer of its own, on both and one architecture, and it is
+filed at `bugs/FORMAL_typed_del_of_a_non_list_base.md`. The rest of the list
+above stands.
