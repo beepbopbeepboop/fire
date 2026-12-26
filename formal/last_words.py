@@ -183,6 +183,39 @@ class LastWords:
             for k, v in held.items()]
         try:
             for e in words:
+                # A field read of a one-word struct is the struct's own word
+                # (`_rewrite_self_fields` collapses it in the main tree); the
+                # f-string's pieces were captured before that rewrite, so the
+                # MemberExpr has to be collapsed here too, or `_emit_expr`
+                # refuses it as a field access through a base it cannot
+                # classify. Both backends share this loop.
+                if isinstance(e, F.MemberExpr) and isinstance(e.obj, F.IdentExpr):
+                    cands = self._one_word_candidates.get(e.obj.name) or []
+                    for st in cands:
+                        if (M.struct_is_one_field(st)
+                                and M.struct_sole_field_name(st) == e.member):
+                            e = e.obj
+                            break
+                    else:
+                        # A local bound to a one-word struct's constructor
+                        # (`r = B()`): `_one_word_candidates` is seeded from the
+                        # frame analysis and may not name a bare constructor
+                        # binding, so fall back to the value-kinds table.
+                        cc = getattr(self._vkinds, "_ctor_calls", {}).get(
+                            e.obj.name if isinstance(e, F.MemberExpr) else "")
+                        if isinstance(cc, dict):
+                            for _site, val in cc.items():
+                                if not isinstance(val, tuple) or not val:
+                                    continue
+                                st = self._structs.get(val[0])
+                                if (st is not None
+                                        and M.struct_is_one_field(st)
+                                        and M.struct_sole_field_name(st)
+                                        == (e.member if isinstance(
+                                            e, F.MemberExpr) else None)):
+                                    if isinstance(e, F.MemberExpr):
+                                        e = e.obj
+                                    break
                 self._emit_expr(e)
                 self._push_word()
             return True
