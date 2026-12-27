@@ -6185,10 +6185,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
                 and len(expr.args) == 1 and not expr.kwargs \
-                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
-            # arm64's twin arm: `String(t)` over a Template yields the repr
-            # helper's `char *`, so its flow kind is text; without it the
-            # operand's TEMPLATE_KIND reaches printf's `%s` scrutiny and
+                and self._expr_str_kind(expr.args[0]) in (
+                    M.TEMPLATE_KIND, M.FLOAT_KIND):
+            # arm64's twin arm: `String(t)` over a Template and `str(x)` over
+            # a float yield the repr helper's `char *`, so their flow kind is
+            # text; without it the operand's TEMPLATE_KIND / FLOAT_KIND
+            # reaches printf's `%s` scrutiny and
             # the call is refused before the intercept can lower it.
             return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
@@ -6956,6 +6958,28 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_expr(fp.expr)
         self.asm.emit(encode_lea_r64_rm64(Reg.RSI, Reg.RSP, imm))
         self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._float_repr_used = True
+        self.asm.emit(encode_call_rel32(0))
+        self.asm.emit_label_rel32(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
+    def _emit_float_text_operand(self, expr) -> None:
+        """`str(x)` over a double in VALUE position: the repr helper's text
+        over a `malloc`ed buffer, as the call's `char *`.
+
+        SysV: RDI=bits, RSI=buffer; returns RAX=buffer (out). arm64's twin
+        strikes the same bargain and for the same reason: the print arm's
+        reserved slots live for the `printf` call, and a composed string
+        value outlives the expression that made it, so the buffer is
+        `malloc`ed for the program's life (`STRING_BUFFER_LIFETIME`, the same
+        as `_emit_str_concat`'s). The bits are spilled to a 16-byte slot
+        (`_push_slot`, which keeps RSP 16-byte aligned) across the `malloc`,
+        then RDI takes them back and RSI the buffer for the `bl`."""
+        self._emit_expr(expr)                             # RAX = the bits
+        self._push_slot(Reg.RAX)
+        self._emit_mov_imm(Reg.RDI, 64)                   # malloc(64)
+        self._emit_extern_call("malloc")                  # RAX = the buffer
+        self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))   # RSI = buffer
+        self._pop_slot(Reg.RDI)                           # RDI = the bits
         self._float_repr_used = True
         self.asm.emit(encode_call_rel32(0))
         self.asm.emit_label_rel32(M.FLOAT_REPR_SYMBOL, here_offset=-4)
@@ -15730,8 +15754,10 @@ ctor_field_value=self._ctor_field_value_for(name),
                 and isinstance(value.func, F.IdentExpr) \
                 and value.func.name in ("str", "repr", "String") \
                 and len(value.args) == 1 and not value.kwargs \
-                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
-            # arm64's twin arm: `s = str(t)` binds the repr helper's fresh
+                and self._expr_str_kind(value.args[0]) in (
+                    M.TEMPLATE_KIND, M.FLOAT_KIND):
+            # arm64's twin arm: `s = str(t)` / `s = str(x)` over a float binds
+            # the repr helper's fresh
             # `char *` as a string name, mirroring the `_emit_call`
             # intercept that lowers the call.
             self._string_vars.add(name)
@@ -16471,6 +16497,19 @@ ctor_field_value=self._ctor_field_value_for(name),
                     and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
                 self._emit_template_print_operand(
                     M.TemplatePrintOperand(e.args[0]))
+                return
+            # arm64's FLOAT twin of the same question: `str(x)` over a double
+            # is the conversion this path CAN answer — the identity arm's
+            # refusal stands for every other kind, but a float has the
+            # validated CPython spelling in the `FLOAT_REPR_SYMBOL` helper
+            # `print` already renders through. `_emit_float_text_operand` is
+            # that arm: the bits to the helper over a `malloc`ed buffer,
+            # whose address is the call's word. Asked on the operand kind, so
+            # every other operand keeps its existing arm on both backends.
+            if name in ("str", "repr", "String") and len(e.args) == 1 \
+                    and not e.kwargs \
+                    and self._expr_str_kind(e.args[0]) == M.FLOAT_KIND:
+                self._emit_float_text_operand(e.args[0])
                 return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(

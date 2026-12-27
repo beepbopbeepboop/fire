@@ -198,6 +198,18 @@ PROGRAMS = {
     "fstring_float_field_value": ({
         "p.py": "x = 1.5\ns = f\"{x}\"\nprint(s)\n",
     }, "p.py"),
+    # part22's mechanism, pinned beyond the one shape above: a composed
+    # string value with a float field and literal pieces, so the field's
+    # text is one operand of a `+` rather than the whole value.
+    "fstring_float_field_concat_value": ({
+        "p.py": "x = 1.5\ns = f\"v={x}\"\nprint(s)\n",
+    }, "p.py"),
+    # part22's mechanism, pinned beyond the one shape above: a bare `str()`
+    # of a float held in a name and concatenated — the same value-position
+    # lowering the f-string field reaches, spelled without the f-string.
+    "str_float_value_concat": ({
+        "p.py": "x = -2.25\ns = str(x)\nprint(s + \"!\")\n",
+    }, "p.py"),
 }
 
 
