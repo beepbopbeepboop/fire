@@ -647,8 +647,8 @@ _SELFHOST_SIGS = {
     'WordFacts_is_tagged': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_may_be_box': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_boxed': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
-    'WordFacts_mark_boxed_container': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
-    'WordFacts_mark_dyn': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
+    'WordFacts_mark_boxed_nobind': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
+    'WordFacts_mark_boxed_container': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),    'WordFacts_mark_dyn': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_struct_union': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_int_word': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_slot_kinds': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
@@ -7367,6 +7367,8 @@ class GimpleGen:
         return self._words.is_boxed_container(name)
     def _word_mark_boxed(self, name: str) -> None:
         self._words.mark_boxed(name)
+    def _word_mark_boxed_nobind(self, name: str) -> None:
+        self._words.mark_boxed_nobind(name)
     def _word_is_mixed_field(self, name: str) -> bool:
         return self._words.is_mixed_field(name)
     def _word_mark_mixed_field(self, name: str) -> None:
