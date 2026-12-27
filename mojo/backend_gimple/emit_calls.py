@@ -7451,6 +7451,18 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `argv()[0].byte_length()`).
     if _is_sys_argv_call(gen, node):
         return _lower_sys_argv_call(gen, node)
+    # `string.templatelib` import names: the runtime's t-string types and
+    # the `convert` helper, neither of which is compiled from CPython's
+    # source.
+    _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+    if (isinstance(node.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.name) == 'Interpolation'
+            and _as_str(node.func.name) in _unres):
+        return _lower_tstr_interpolation_ctor(gen, node)
+    if (isinstance(node.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.name) == 'convert'
+            and _as_str(node.func.name) in _unres):
+        return _lower_tstr_convert(gen, node)
     _c = _try_lower_constrained(gen, node)
     if _c:
         return _c
@@ -9909,6 +9921,19 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         r = gen._call_expr('int', 'mojo_isinstance_word', [
             ('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw), ('int', '0')])
         return gen._cast('_Bool', r)
+    if type_name == 'Template':
+        # `string.templatelib.Template` is the runtime's
+        # `MojoTStrTemplate` -- a C struct this compiler never compiles as
+        # a Python class, so answer by the value's static C type.
+        if gimple_ctypes.TypeLattice.is_tstr_template(obj_type):
+            iv = gen._cast('int64_t', obj_val)
+            return gen._cmp(iv, '!=', '(int64_t)0')
+        return gen._new_val('_Bool', '0')
+    if type_name == 'Interpolation':
+        if gimple_ctypes.TypeLattice.is_tstr_interpolation(obj_type):
+            iv = gen._cast('int64_t', obj_val)
+            return gen._cmp(iv, '!=', '(int64_t)0')
+        return gen._new_val('_Bool', '0')
     if type_name in gen.struct_field_types:
         # A real user-defined struct/dataclass type: compare the
         # object's runtime type tag (see mojo_read_type_tag in
@@ -24373,3 +24398,115 @@ def _lower_inlined_assembly_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str
         gen, asm_template, constraints, has_side_effect, result_type,
         lambda: [gen.lower_expr(arg)[1] for arg in node.args],
         '/* inlined_assembly: no asm template */')
+
+
+def _lower_tstr_interpolation_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """Lower `Interpolation(...)` from `string.templatelib` to a runtime
+    `MojoTStrInterpolation *`."""
+    # Collect positional + keyword arguments into a slot map.
+    vals = {'value': None, 'expression': None, 'conversion': None,
+            'format_spec': None}
+    args = list(getattr(node, 'args', None) or [])
+    kwargs = list(getattr(node, 'kwargs', None) or [])
+    # Positional mapping follows CPython's signature.
+    _pos_names = ['value', 'expression', 'conversion', 'format_spec']
+    for i, a in enumerate(args):
+        if i < len(_pos_names):
+            vals[_pos_names[i]] = a
+    for k, v in kwargs:
+        if k in vals:
+            vals[k] = v
+
+    # value
+    v_node = vals['value']
+    if v_node is None:
+        et, ev = 'int64_t', '0'
+    else:
+        et, ev = gen.lower_expr(v_node)
+    boxed = gex._tstring_box_value(gen, _as_str(et), ev, v_node)
+
+    # expression
+    e_node = vals['expression']
+    if e_node is None:
+        expr_str = gen._intern_string('')
+    else:
+        e_et, e_ev = gen.lower_expr(e_node)
+        if gimple_ctypes.TypeLattice.is_cstr(_as_str(e_et)):
+            expr_str = e_ev
+            if _as_str(expr_str).startswith('_slit_'):
+                expr_str = gen._new_val('char *', f'{expr_str}')
+        else:
+            expr_str = gen._coerce_to_type(_as_str(e_et), 'char *', e_ev)
+
+    # conversion: None -> 0 char; str/char -> first char
+    c_node = vals['conversion']
+    if c_node is None or gen._is_none_literal(c_node):
+        conv_val = gen._new_val('char', '0')
+    elif isinstance(c_node, gimple_ctypes.StringLiteral):
+        _cv = getattr(c_node, 'value', '') or ''
+        conv_val = gen._new_val('char', str(ord(_cv[0])) if _cv else '0')
+    else:
+        c_et, c_ev = gen.lower_expr(c_node)
+        # take first char of the resulting string word
+        conv_val = gen._new_val('char', '0')
+
+    # format_spec
+    f_node = vals['format_spec']
+    if f_node is None:
+        spec_str = gen._intern_string('')
+    elif gen._is_none_literal(f_node):
+        spec_str = gen._intern_string('')
+    else:
+        f_et, f_ev = gen.lower_expr(f_node)
+        if gimple_ctypes.TypeLattice.is_cstr(_as_str(f_et)):
+            spec_str = f_ev
+            if _as_str(spec_str).startswith('_slit_'):
+                spec_str = gen._new_val('char *', f'{spec_str}')
+        else:
+            spec_str = gen._coerce_to_type(_as_str(f_et), 'char *', f_ev)
+
+    interp_ptr = gen._call_expr(
+        'MojoTStrInterpolation *', 'mojo_interpolation_new',
+        [('void *', gen._cast('void *', boxed)),
+         ('char *', expr_str if not _as_str(expr_str).startswith('_slit_') else gen._new_val('char *', f'{expr_str}')),
+         ('char', conv_val),
+         ('char *', spec_str if not _as_str(spec_str).startswith('_slit_') else gen._new_val('char *', f'{spec_str}'))]
+    )
+    return 'MojoTStrInterpolation *', interp_ptr
+
+
+def _lower_tstr_convert(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """Lower `convert(obj, conversion)` from `string.templatelib`."""
+    args = list(getattr(node, 'args', None) or [])
+    if not args:
+        return 'int64_t', gen._new_val('int64_t', '0')
+    # Evaluate obj.
+    o_et, o_ev = gen.lower_expr(args[0])
+    o_word = gen._to_int64(_as_str(o_et), o_ev)
+    # conversion
+    if len(args) < 2:
+        conv_node = None
+    else:
+        conv_node = args[1]
+    if conv_node is None or gen._is_none_literal(conv_node):
+        # return obj unchanged
+        return _as_str(o_et), o_ev
+    if isinstance(conv_node, gimple_ctypes.StringLiteral):
+        _cv = getattr(conv_node, 'value', '') or ''
+        _c = _cv[0] if _cv else ''
+        if _c == 'r':
+            return 'char *', gen._call_expr('char *', 'mojo_repr_word',
+                                            [('int64_t', o_word)])
+        if _c == 's':
+            return 'char *', gen._call_expr('char *', 'mojo_str_word',
+                                            [('void *', gen._cast('void *', o_word))])
+        if _c == 'a':
+            return 'char *', gen._call_expr('char *', 'mojo_repr_word',
+                                            [('int64_t', o_word)])
+        # invalid conversion specifier
+        return 'char *', gen._new_val('char *', gen._intern_string(
+            'invalid conversion specifier: ' + _cv))
+    # variable conversion: runtime helper not available; default to str.
+    c_et, c_ev = gen.lower_expr(conv_node)
+    return 'char *', gen._call_expr('char *', 'mojo_str_word',
+                                    [('void *', gen._cast('void *', o_word))])
