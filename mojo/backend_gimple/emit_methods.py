@@ -14750,6 +14750,35 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                  or _as_str(mangled) in getattr(gen, '_ret_refs_names', ())
                  or _as_str(mangled) in getattr(gen, '_imported_refs_ret_syms', ())):
         gen._word_mark_refs_none(t)
+    # A METHOD whose return slot is a word of unknown kind: its own body's
+    # return handler observed a BOX/DYN word there and recorded the function
+    # name in `_ret_boxed_word_funcs` (emit_stmts' ReturnStmt) -- the shape
+    # `def stored(self, k): return self.d.get(k)`, whose boxed get answers a
+    # miss (and a stored `None`) with the shared None BOX. The FREE-function
+    # call site consults that set (`emit_calls._lnc_boxed_word_ret`); the
+    # method call site did not, so `v = s.stored(k)` handed an UNMARKED word
+    # to the bind and `if not v` lowered to `v == 0`: the None box is a
+    # non-zero pointer, so the condition read truthy where CPython reads
+    # falsy (and `bool(v)` / `while v:` / `v is None` disagreed with it too,
+    # bugs/CODEGEN_not_on_unannotated_none_typed_as_int). The mark is
+    # MAYBE-NONE alone -- the narrow fact whose whole contract is "only the
+    # None question asks the box": the truthiness consumers (`_ensure_bool_cond`,
+    # the `not` arm, the `bool()` builtin) then answer through
+    # `mojo_truthy_word`, and `_lbt_boxed_none_compare` reads the box's kind.
+    # NOT the free channel's boxed+tagged triple: `mark_boxed` sets the
+    # BIND-side flag, and a bind of a BIND-box word takes the unwrap path
+    # (`mojo_box_word`), which turns the None box into its bare 0 bits --
+    # the very conflation this mark exists to avoid, for `is None` this time.
+    # The flag travels with the bind (`carry` moves FLAG_MAYBE_NONE) and
+    # through the module-global store/read hop (`_note_global_store_types` /
+    # `_lie_global_window`), so a local or global `v` keeps it to its
+    # consumers. Both the bare `Struct_method` key the return handler
+    # records and the qualified C symbol are asked, as the arms above are.
+    if gimple_ctypes.TypeLattice.is_word(ret_type) \
+            and (_as_str(struct_name) + '_' + _as_str(method)
+                 in getattr(gen, '_ret_boxed_word_funcs', ())
+                 or _as_str(mangled) in getattr(gen, '_ret_boxed_word_funcs', ())):
+        gen._word_mark_maybe_none(t)
     if _mret_api is not None:
         gen._generator_var_api[t] = _mret_api
         gen._actual_types[t] = 'MojoGenerator *'
