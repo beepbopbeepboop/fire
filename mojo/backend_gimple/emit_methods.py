@@ -5072,12 +5072,12 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         arg_type, arg_val = gen.lower_expr(node.args[0])
         if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
             # A boxed/opaque string field (`node.name`, a param the
-            # self-hosted backend erased to int64_t) — cast the bits back
-            # to char* so the call's pointer parameter type-checks, the
-            # same cast every other imported-string arg site uses.
-            arg_cast = gen._new_temp('char *')
-            gen._cast_into(arg_cast, 'char *', f"{arg_val}")
-            arg_type, arg_val = 'char *', arg_cast
+            # self-hosted backend erased to int64_t), or a string BOX out of a
+            # mixed-return function: the view unwraps the box, where a bare
+            # cast handed the box's header bytes to be escaped.
+            arg_val = gen._call_expr('char *', 'mojo_word_str_view',
+                                     [('int64_t', arg_val)])
+            arg_type = 'char *'
         t = gen._call_expr('char *', 'mojo_re_escape', [(arg_type, arg_val)])
         return 'char *', t
     if _canon_mod == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer') \
