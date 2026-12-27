@@ -5762,8 +5762,8 @@ class GimpleGen:
         return gmp._lower_bound_method_value(self, struct_name, method, self_type, self_val)
     def _lower_bound_method_call(self, fname_raw: str, node: CallExpr, stored_ctype: str='MojoBoundMethod *') -> tuple[str, str]:
         return gmp._lower_bound_method_call(self, fname_raw, node, stored_ctype)
-    def _lower_bound_method_call_value(self, bm: str, node: CallExpr, ret_type: str='int64_t') -> tuple[str, str]:
-        return gmp._lower_bound_method_call_value(self, bm, node, ret_type)
+    def _lower_bound_method_call_value(self, bm: str, node: CallExpr, ret_type: str='int64_t', _callee_name=None) -> tuple[str, str]:
+        return gmp._lower_bound_method_call_value(self, bm, node, ret_type, _callee_name)
     def _lower_maybe_bound_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
         return gmp._lower_maybe_bound_call(self, fname_raw, node)
     def _lower_builtin_method_value(self, ot: str, ov: str, method: str) -> tuple[str, str]:

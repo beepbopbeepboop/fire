@@ -170,6 +170,36 @@ if not v:
 else:
     print('BAD')
 """,
+    # A call through a BOUND METHOD VALUE (`f = s.stored; f('a')`): the
+    # value-call path must consult the same _ret_boxed_word_funcs record
+    # the named method-call path does, or the result stays an unmarked
+    # word and `not v` tests the box pointer bits (truthy for a boxed
+    # None). The callee is recorded; only the value-call path missed it.
+    # (CODEGEN_bound_method_call_result_unmarked, 2026-12-27)
+    'bound_method_value': WRAPPER + """
+s = Store()
+s.d['a'] = None
+f = s.stored
+v = f('a')
+if not v:
+    print('not-v-ok')
+else:
+    print('BAD')
+print(v is None)
+print(not v)
+""",
+    # The miss convention through a bound method value: same path, miss
+    # (not a stored None) must also read as None.
+    'bound_method_value_miss': WRAPPER + """
+s = Store()
+f = s.stored
+v = f('zz')
+print(v is None)
+if not v:
+    print('miss-falsy-ok')
+else:
+    print('BAD')
+""",
 }
 
 
