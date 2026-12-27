@@ -12088,6 +12088,18 @@ static char _ikey_lazy[1] = {0};
  * it, exactly as they do for a borrowed boxed string. */
 static char _none_probe_key[7] = {1, 'N', 'o', 'n', 'e', 0, 0};
 
+/* A None key may arrive as the sentinel probe text, or as a None box pointer
+ * (e.g. a boxed None read from a mixed dict and passed through a `-> str`
+ * function, which returns the box word unchanged). Both spell the None-key
+ * domain (keykind 3). */
+static int _key_is_none_box(char *key)
+{
+    if (!key) return 0;
+    if (key == _none_probe_key) return 1;
+    if (!mojo_is_boxed((int64_t)(intptr_t)key)) return 0;
+    return ((MojoBox *)(intptr_t)key)->kind == 'n';
+}
+
 static char *_slot_key(_DictSlot *sl)
 {
     if (sl->keykind == 3) {
@@ -12579,7 +12591,7 @@ static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
     /* The None KEY domain: `mojo_dict_key_word` spells a None-box key as this
      * sentinel (see `_none_probe_key`), and the probe must ask the keykind-3
      * arm below rather than look for a str key of its bytes. */
-    if (key == _none_probe_key) keykind = 3;
+    if (_key_is_none_box(key)) keykind = 3;
     /* Only text the INT-key conversion produced enters the integer domain: a
      * STR key that happens to spell a decimal is its own key (`"5"` is not
      * `5`), which is Python's rule and what keeps `{1: 'one', '1': 1}` two
@@ -12628,7 +12640,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
     if (d->used * 2 >= d->cap) _dict_grow(d);
     /* A None-box key arrives as `mojo_dict_key_word`'s sentinel: store it in
      * the keykind-3 domain, the same entry `mojo_dict_set_none_key_*` writes. */
-    if (key == _none_probe_key) keykind = 3;
+    if (_key_is_none_box(key)) keykind = 3;
     if (keykind == 2) keykind = 0;   /* a re-insert of an integer slot: the string domain, re-normalised below */
     _DictSlot *sl = _dict_find_k(d, key, keykind);
     if (!sl->key) {
@@ -13008,7 +13020,7 @@ static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
     if (!d || !d->cap || !d->slots) return NULL;
     /* A None-box key arrives as the sentinel `mojo_dict_key_word` returns;
      * probe the keykind-3 domain, not a str key of its bytes. */
-    if (key == _none_probe_key) keykind = 3;
+    if (_key_is_none_box(key)) keykind = 3;
     if (keykind == 3) {
         uint64_t mask = (uint64_t)d->cap - 1;
         uint64_t h = _ik_hash(0) & mask;
@@ -13150,7 +13162,7 @@ static void _raise_key_error_text(char *key)
     /* A None-box key's probe text is the static sentinel, not its spelling:
      * CPython's `KeyError: None` names the key object, so spell it None and
      * use the None args element rather than repr-quoting "\x01None". */
-    if (key == _none_probe_key) {
+    if (_key_is_none_box(key)) {
         _raise_key_error_owned(strdup("None"), _key_args_none());
         return;
     }
