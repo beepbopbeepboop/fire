@@ -113,13 +113,72 @@ def order_sets(stmts) -> None:
                 "{" + ", ".join(map(str, held)) + "}")] if held else []
 
 
-def compose(stmts) -> None:
-    """Write each f-string that is a value as `"a" + str(x) + "b"`.
+def _compose_formatted_field(call):
+    """Turn one `__format_field__(value, spec, conv)` piece into the string
+    expression it denotes, or None when this path has no value-position lowering
+    for it (the refusal then stands)."""
+    if not (isinstance(call, F.CallExpr) and isinstance(call.func, F.IdentExpr)
+            and call.func.name == M.FORMAT_FIELD_CALL and len(call.args) == 3):
+        return None
+    value, spec_node, conv_node = call.args
+    spec = spec_node.value if isinstance(spec_node, F.StringLiteral) else ""
+    conv = conv_node.value if isinstance(conv_node, F.StringLiteral) else ""
+    at = {"line": getattr(call, "line", 0), "col": getattr(call, "col", 0)}
+    if conv not in ("", "s", "r", "a"):
+        return None
+    if conv == "r":
+        converted = F.CallExpr(F.IdentExpr("repr", **at), [copy.copy(value)],
+                               [], **at)
+    elif conv == "a":
+        converted = F.CallExpr(F.IdentExpr("ascii", **at), [copy.copy(value)],
+                               [], **at)
+    else:
+        converted = F.CallExpr(F.IdentExpr("str", **at), [copy.copy(value)],
+                               [], **at)
+    if not spec:
+        return converted
+    m = M._FORMAT_SPEC.fullmatch(spec)
+    if m is None:
+        return None
+    g = m.groupdict()
+    if g.get("group"):
+        return None
+    if g.get("align") in ("^", "="):
+        return None
+    if g.get("fill") not in (None, " ", "0"):
+        return None
+    if g.get("alt"):
+        return None
+    if g.get("sign") not in (None, "", "-"):
+        return None
+    if g.get("prec") is not None:
+        return None
+    if g.get("type") not in (None, "", "s", "d"):
+        return None
+    width_str = g.get("width") or ""
+    width = int(width_str) if width_str else 0
+    align = g.get("align")
+    zero = bool(g.get("zero"))
+    fill = g.get("fill")
+    if fill is None:
+        fill = "0" if zero else " "
+    if align is None:
+        align = ">" if zero else "<"
+    if width <= 0:
+        return converted
+    length_call = F.CallExpr(F.IdentExpr("len", **at), [copy.copy(converted)],
+                             [], **at)
+    count = F.BinaryOp("-", F.IntLiteral(width, **at), length_call, **at)
+    padding = F.BinaryOp("*", F.StringLiteral(fill, **at), count, **at)
+    if align == "<":
+        return F.BinaryOp("+", converted, padding, **at)
+    return F.BinaryOp("+", padding, converted, **at)
 
-    A field with a conversion of its own is `str(x)` for `!s` and `repr(x)` for
-    `!r`, which `Texts` lowers by the operand's kind (`formal/text_values.py`'s
-    `_says`). One with a format spec or an `!a` conversion is left to the
-    refusal."""
+
+def compose(stmts) -> None:
+    """Write each f-string that is a value as `"a" + str(x) + "b"`. A field
+    with a conversion or a format spec is composed where this path can express
+    it; otherwise the f-string is left for the refusal."""
     nodes = list(M.iter_nodes(stmts))
     if any(getattr(n, "name", None) in ("str", "repr", "__format__")
            for n in nodes if isinstance(n, (F.FunctionDef, F.StructDef))):
@@ -131,26 +190,22 @@ def compose(stmts) -> None:
         if not pieces:
             continue
         at = {"line": n.line, "col": n.col}
-        parts, ok = [], True
+        parts, skip = [], False
         for p in pieces:
             if isinstance(p, F.StringLiteral):
                 parts.append(p)
                 continue
             if isinstance(p, F.CallExpr) and getattr(
                     p.func, "name", None) == M.FORMAT_FIELD_CALL:
-                expr, spec_node, conv_node = p.args
-                spec = getattr(spec_node, "value", "") or ""
-                conv = getattr(conv_node, "value", "") or ""
-                if spec or conv not in ("r", "s"):
-                    ok = False
+                composed = _compose_formatted_field(p)
+                if composed is None:
+                    skip = True
                     break
-                named = "str" if conv == "s" else "repr"
-                parts.append(F.CallExpr(
-                    F.IdentExpr(named, **at), [expr], [], **at))
+                parts.append(composed)
                 continue
             parts.append(F.CallExpr(
                 F.IdentExpr("str", **at), [p], [], **at))
-        if not ok:
+        if skip:
             continue
         if not isinstance(parts[0], F.StringLiteral) and len(parts) > 1:
             parts.insert(0, F.StringLiteral("", **at))

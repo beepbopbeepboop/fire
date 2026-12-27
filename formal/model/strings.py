@@ -4059,23 +4059,17 @@ def fold_interpolated_literal(node) -> bool:
         elif seg[0] == "field":
             # field is ('field', expr, spec, conv)
             _kind, expr, spec, conv = seg
-            # Don't fold if there are format specs or conversions
-            if spec or conv:
-                return False
             ok, val = _eval_constant_field_expr(expr)
             if not ok:
                 return False
-            # Convert to string as f-strings do by default
-            if val is None:
-                result_parts.append('None')
-            elif isinstance(val, bool):
-                result_parts.append('True' if val else 'False')
-            elif isinstance(val, str):
-                result_parts.append(val)
-            elif isinstance(val, (int, float)):
-                result_parts.append(str(val))
-            else:
-                result_parts.append(str(val))
+            if conv not in ("", "s", "r", "a"):
+                return False
+            try:
+                shown = {"": lambda v: v, "s": str, "r": repr,
+                         "a": ascii}[conv](val)
+                result_parts.append(format(shown, spec))
+            except (KeyError, ValueError):
+                return False
             continue
         else:
             return False
