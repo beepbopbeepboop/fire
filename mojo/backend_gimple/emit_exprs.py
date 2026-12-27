@@ -15034,6 +15034,14 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
         if (gimple_ctypes.TypeLattice.is_set(kt) or gimple_ctypes.TypeLattice.is_dict(kt) or gimple_ctypes.TypeLattice.is_list(kt)):
             kt, kv = gen._char_to_cstr(kt, kv, True, True)
             _kw_key = True
+        elif (gimple_ctypes.TypeLattice.is_tstr_template(kt)
+                or gimple_ctypes.TypeLattice.is_tstr_interpolation(kt)):
+            # Identity-keyed object (CPython: two Template objects with the
+            # same text are different keys), so it must NOT fall to
+            # `_repr_value` which renders the template's text and would
+            # collide distinct objects. Route through _char_to_cstr /
+            # mojo_dict_key_word to key by the pointer's identity.
+            kt, kv = gen._char_to_cstr(kt, kv, True, True)
         elif gimple_ctypes.TypeLattice.is_double(kt) or gimple_ctypes.TypeLattice.is_c_float(kt):
             # A float key is rendered by `mojo_double_key_str`, not `repr`:
             # an INTEGRAL float is the same key as its int (`1.0` == 1), so

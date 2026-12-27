@@ -5484,8 +5484,14 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
             # the same idiom elsewhere in this file is not affected. Same bits
             # on LP64, and `_cast` is the one place a C representation change
             # is spelled.
+            #
+            # `mojo_dict_key_word` (not `mojo_cstr_or_int_str`): this is a
+            # dict KEY, and the dict-key spelling must preserve object
+            # identity for identity-keyed pointers (a t-string Template's
+            # repr text would collide distinct objects). Same choice the
+            # dyn-word key path above makes.
             word = gen._cast('int64_t', val)
-            key = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+            key = gen._call_expr('char *', 'mojo_dict_key_word',
                                  [('int64_t', word)])
             gen._cstr_key_src[key] = word
             return 'char *', key

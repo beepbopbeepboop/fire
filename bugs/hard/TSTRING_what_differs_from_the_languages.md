@@ -1,4 +1,4 @@
-SPLIT: TSTRING_what_differs_from_the_languages-part1, TSTRING_what_differs_from_the_languages-part2, TSTRING_what_differs_from_the_languages-part3, TSTRING_what_differs_from_the_languages-part4, TSTRING_what_differs_from_the_languages-part5, TSTRING_what_differs_from_the_languages-part6, TSTRING_what_differs_from_the_languages-part7, TSTRING_what_differs_from_the_languages-part8, TSTRING_what_differs_from_the_languages-part9, TSTRING_what_differs_from_the_languages-part10, TSTRING_what_differs_from_the_languages-part11
+SPLIT: TSTRING_what_differs_from_the_languages-part1, TSTRING_what_differs_from_the_languages-part2, TSTRING_what_differs_from_the_languages-part3, TSTRING_what_differs_from_the_languages-part4, TSTRING_what_differs_from_the_languages-part5, TSTRING_what_differs_from_the_languages-part7, TSTRING_what_differs_from_the_languages-part8, TSTRING_what_differs_from_the_languages-part9, TSTRING_what_differs_from_the_languages-part10, TSTRING_what_differs_from_the_languages-part11
 # Template strings: what still differs
 
 The interpreter uses the host's `string.templatelib` classes, or its own of the
@@ -24,8 +24,10 @@ f-string is, as `mojo/middle/comptime.py` treats it already.
   names have to be the runtime's `MojoTStrTemplate` and `MojoTStrInterpolation`.
 * A function that binds a name to a t-string and later to a number crashes: the
   name has the one C type `MojoTStrTemplate *`.
-* A Template as a key of a dict: `d[t]` raises KeyError. The key is filed by its
-  text, where CPython uses the object itself.
+* A Template as a key of a dict: the key is filed by the object and lookup
+  agrees with CPython, but reading the key back yields its spelling —
+  `for k in d` gives an `int` (the identity decimal) where CPython gives the
+  `Template` (`bugs/TSTRING_dict_key_readback_is_not_the_object.md`).
 * `t"..." if c else 1` types the whole as a Template and crashes on the 1.
 
 ## The formal backend
