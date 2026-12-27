@@ -2136,7 +2136,14 @@ class GimpleGen:
         # and print ask the word's kind instead of comparing its address.
         # Module scope for the same reason as `_return_slot_types`.
         self._ret_boxed_word_funcs: set = set()
-        # Callee key -> per-slot C types its `-> tuple[...]` ANNOTATION
+        # Functions whose returned word carries the maybe-none FLAG (not a
+        # box/dyn kind): a method returning a field that may hold None, or a
+        # method forwarding an already maybe-none result. The method call site
+        # consults this and marks the result `maybe_none` (same as the boxed
+        # arm). The free-function channel does NOT consult it -- it applies the
+        # boxed+tagged+dyn triple to `_ret_boxed_word_funcs` only, so the free
+        # channel's behaviour stays frozen.
+        self._ret_maybe_none_flagged_word_funcs: set = set()        # Callee key -> per-slot C types its `-> tuple[...]` ANNOTATION
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
         self._return_ann_slot_types: dict[str, list] = {}

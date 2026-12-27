@@ -14792,9 +14792,12 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # consumers. Both the bare `Struct_method` key the return handler
     # records and the qualified C symbol are asked, as the arms above are.
     if gimple_ctypes.TypeLattice.is_word(ret_type) \
-            and (_as_str(struct_name) + '_' + _as_str(method)
+            and ((_as_str(struct_name) + '_' + _as_str(method)
                  in getattr(gen, '_ret_boxed_word_funcs', ())
-                 or _as_str(mangled) in getattr(gen, '_ret_boxed_word_funcs', ())):
+                 or _as_str(mangled) in getattr(gen, '_ret_boxed_word_funcs', ()))
+                or (_as_str(struct_name) + '_' + _as_str(method)
+                 in getattr(gen, '_ret_maybe_none_flagged_word_funcs', ())
+                 or _as_str(mangled) in getattr(gen, '_ret_maybe_none_flagged_word_funcs', ()))):
         gen._word_mark_maybe_none(t)
     if _mret_api is not None:
         gen._generator_var_api[t] = _mret_api

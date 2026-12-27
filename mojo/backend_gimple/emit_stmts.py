@@ -5583,6 +5583,34 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
                     _as_str(getattr(gen, 'func_ret_type', '') or ''))
                 and (gen._word_may_be_box(_as_str(v)) or gen._word_is_dyn(_as_str(v)))):
             gen._ret_boxed_word_funcs.add(gen.current_func_name)
+        # A returned word carrying the maybe-none FLAG (but not a box/dyn kind):
+        # a method returning a field that may hold None, or a method
+        # forwarding an already maybe-none result. Recorded separately so
+        # the free-function channel's boxed+tagged+dyn triple never applies
+        # to these names; the method call site consults this set and marks
+        # the result `maybe_none` (same mark as the boxed arm).
+        if (gen.current_func_name
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                and gimple_ctypes.TypeLattice.is_word(
+                    _as_str(getattr(gen, 'func_ret_type', '') or ''))
+                and gen._word_is_maybe_none(_as_str(v))
+                and not (gen._word_may_be_box(_as_str(v))
+                         or gen._word_is_dyn(_as_str(v)))):
+            gen._ret_maybe_none_flagged_word_funcs.add(gen.current_func_name)
+        # A returned word carrying the maybe-none FLAG (but not a box/dyn
+        # kind): a method returning a field that may hold None, or a method
+        # forwarding an already maybe-none result. Recorded separately so the
+        # free-function channel's boxed+tagged+dyn triple never applies to
+        # these names; the method call site consults this set and marks the
+        # result `maybe_none` (same mark as the boxed arm).
+        if (gen.current_func_name
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                and gimple_ctypes.TypeLattice.is_word(
+                    _as_str(getattr(gen, 'func_ret_type', '') or ''))
+                and gen._word_is_maybe_none(_as_str(v))
+                and not (gen._word_may_be_box(_as_str(v))
+                         or gen._word_is_dyn(_as_str(v)))):
+            gen._ret_maybe_none_flagged_word_funcs.add(gen.current_func_name)
         # Same idea for a returned CALLABLE: `def mk(): return lambda: False`
         # hands back a `void *`, and the `mk()(...)` call site would then read
         # the homogenized int64_t box. The lowered value is what
