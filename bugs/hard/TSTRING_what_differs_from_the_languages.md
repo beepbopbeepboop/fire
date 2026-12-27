@@ -25,9 +25,9 @@ f-string is, as `mojo/middle/comptime.py` treats it already.
 * A function that binds a name to a t-string and later to a number crashes: the
   name has the one C type `MojoTStrTemplate *`.
 * A Template as a key of a dict: the key is filed by the object and lookup
-  agrees with CPython, but reading the key back yields its spelling —
-  `for k in d` gives an `int` (the identity decimal) where CPython gives the
-  `Template` (`bugs/TSTRING_dict_key_readback_is_not_the_object.md`).
+  agrees with CPython, but reading the key back yielded its spelling —
+  `for k in d` gave an `int` (the identity decimal) where CPython gives the
+  `Template` (the slot lacked Template/Interpolation key-object provenance; fixed).
 * `t"..." if c else 1` types the whole as a Template and crashes on the 1.
 
 ## The formal backend
