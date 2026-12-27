@@ -22282,8 +22282,25 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
 
 static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
 
+/* Set while `_getattr_any_lookup` iterates the registered dispatchers.
+ * `mojo_obj_getattr`'s class-table fallback for an instance read must stay
+ * silent inside that window: a dispatcher's own fallthrough lands back in
+ * `mojo_obj_getattr`, and answering the class table from inside the
+ * iteration would hand the read back as that dispatcher's answer before
+ * later dispatchers — the owning unit's, which binds methods — get their
+ * turn, making the answer depend on dispatcher registration order. */
+static int _mojo_attr_lookup_active = 0;
+
 /* A CLASS attribute read through an instance whose static type is unknown
- * (`gen.SKIP` where `gen` is an untyped parameter). */
+ * (`gen.SKIP` where `gen` is an untyped parameter). The class table's word
+ * for a METHOD is a bare function pointer, and only the owning unit's
+ * dispatcher can hand back the BOUND method (`mojo_bound_method_new`) a call
+ * site needs — a raw pointer called through `mojo_maybe_bound_call_N` reads
+ * its receiver from an unset register (the `Box.get()` gate fixture printed
+ * garbage that way). So this answer is `mojo_obj_getattr`'s LAST resort,
+ * after every dispatcher has declined: it exists for what no dispatcher
+ * knows (class-body data attributes), and it stays silent while a dispatcher
+ * iteration is in flight (`_mojo_attr_lookup_active`). */
 static int _mojo_instance_class_attr(void *obj, const char *attr, int64_t *out) {
     int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
     return tag > 0xffff && _class_lookup(tag, attr, out, 0);
@@ -22307,7 +22324,6 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
     { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
-    { int64_t _ca; if (_mojo_instance_class_attr(obj, attr, &_ca)) return _ca; }
     /* Cross-TU dispatchers: every compiled unit registers its own
      * tag-table dispatch (`mojo_register_getattr_dispatch`), but a
      * TU-local dispatch fallthrough lands HERE, not in
@@ -22319,6 +22335,8 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
      * back into this function from recursing. */
     { int _found; int64_t _dw = _getattr_any_lookup(obj, attr, &_found);
       if (_found) return _dw; }
+    { int64_t _ca; if (!_mojo_attr_lookup_active
+                    && _mojo_instance_class_attr(obj, attr, &_ca)) return _ca; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
@@ -32457,21 +32475,23 @@ static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
     /* Reentrancy guard: a TU dispatcher's fallthrough lands in
      * `mojo_obj_getattr`, which now consults this lookup too — without
      * the guard the consult re-enters the iteration already running and
-     * recurses through the same dispatchers forever. */
-    static int _lookup_active = 0;
-    if (_lookup_active) { *found = 0; return 0; }
-    _lookup_active = 1;
-    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _lookup_active = 0; return _cw; } }
+     * recurses through the same dispatchers forever. The same flag keeps
+     * `mojo_obj_getattr`'s class-table instance fallback (below the
+     * dispatchers) silent inside the iteration, so a fallthrough cannot
+     * answer the class table before later dispatchers get their turn. */
+    if (_mojo_attr_lookup_active) { *found = 0; return 0; }
+    _mojo_attr_lookup_active = 1;
+    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _mojo_attr_lookup_active = 0; return _cw; } }
     int saved = _mojo_getattr_nothrow;
     _mojo_getattr_nothrow = 1;
     for (int i = 0; i < _n_getattr_dispatchers; i++) {
         _mojo_getattr_missed = 0;
         int64_t r = _getattr_dispatchers[i](obj, attr);
-        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _lookup_active = 0; return r; }
+        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _mojo_attr_lookup_active = 0; return r; }
     }
     _mojo_getattr_nothrow = saved;
     *found = 0;
-    _lookup_active = 0;
+    _mojo_attr_lookup_active = 0;
     return 0;
 }
 /* A struct INSTANCE used as a callable (`action(parser, namespace, ...)`
