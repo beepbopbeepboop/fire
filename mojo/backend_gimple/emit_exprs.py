@@ -3116,7 +3116,9 @@ _STATIC_CTYPE_NAMES = {'double': 'float', '_Bool': 'bool',
                        # wrong. Literal/tuple shapes are named earlier, so
                        # those keep their exact names.
                        'int64_t': 'int', 'int': 'int',
-                       'MojoList *': 'list'}
+                       'MojoList *': 'list',
+                        'MojoTStrTemplate *': 'MojoTStrTemplate',
+                        'MojoTStrInterpolation *': 'MojoTStrInterpolation'}
 
 
 def _static_type_name(gen, arg) -> str:
@@ -3130,6 +3132,14 @@ def _static_type_name(gen, arg) -> str:
         return 'NoneType'
     if isinstance(arg, gimple_ctypes.StringLiteral):
         return 'bytes' if getattr(arg, 'is_bytes', False) else 'str'
+    if (isinstance(arg, gimple_ctypes.CallExpr)
+            and isinstance(arg.func, gimple_ctypes.IdentExpr)):
+        _fn = _as_str(arg.func.name)
+        _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+        if _fn == 'Interpolation' and _fn in _unres:
+            return 'MojoTStrInterpolation'
+        if _fn == 'Template' and _fn in _unres:
+            return 'MojoTStrTemplate'
     try:
         _t = _elem_name(gen._quick_type(arg))
     except Exception:
@@ -3158,6 +3168,14 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'NoneType'
     if isinstance(arg, gimple_ctypes.StringLiteral):
         return 'bytes' if getattr(arg, 'is_bytes', False) else 'str'
+    if (isinstance(arg, gimple_ctypes.CallExpr)
+            and isinstance(arg.func, gimple_ctypes.IdentExpr)):
+        _fn = _as_str(arg.func.name)
+        _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+        if _fn == 'Interpolation' and _fn in _unres:
+            return 'MojoTStrInterpolation'
+        if _fn == 'Template' and _fn in _unres:
+            return 'MojoTStrTemplate'
     try:
         _t = _elem_name(gen._quick_type(arg))
     except Exception:
@@ -3753,6 +3771,20 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         _rn = _lme_type_call_name(gen, node.obj.args[0])
         if _rn is not None:
             return _rn
+    # `string.templatelib.Interpolation.__match_args__`: the imported
+    # `Interpolation` name is not a compiled class, so its class attribute is
+    # supplied here as the fixed tuple CPython defines.
+    if (isinstance(node.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.obj.name) == 'Interpolation'
+            and _as_str(node.obj.name) in (getattr(gen, '_unresolved_import_aliases', ()) or ())
+            and _as_str(node.member) == '__match_args__'):
+        _t = gimple_ctypes.TupleExpr(elements=[
+            gimple_ctypes.StringLiteral('value'),
+            gimple_ctypes.StringLiteral('expression'),
+            gimple_ctypes.StringLiteral('conversion'),
+            gimple_ctypes.StringLiteral('format_spec'),
+        ])
+        return gen.lower_expr(_t)
     # `super(...).method` as a VALUE (not called at this site):
     # `superinit = super(ArgumentParser, self).__init__` in
     # Lib/argparse.py's ArgumentParser.__init__. Bind the resolved
