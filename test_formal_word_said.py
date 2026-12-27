@@ -89,6 +89,27 @@ PROGRAMS = {
                   "    except ValueError:\n        return s\n",
         "p.py": "from lib import use\nprint(use(\"x\"))\n",
     }, "p.py"),
+    # part4's mechanism, pinned beyond the one shape above: a tuple of
+    # exception types, which the copy carries as text the same way.
+    "library_text_try_tuple": ({
+        "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
+                  "    except (ValueError, TypeError):\n        return s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part4's mechanism, pinned beyond the one shape above: a bare `except:`.
+    "library_text_try_bare": ({
+        "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
+                  "    except:\n        return s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part4's mechanism, pinned beyond the one shape above: a `finally` with
+    # an effect, whose line CPython writes before the caller's own.
+    "library_text_try_finally": ({
+        "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
+                  "    except ValueError:\n        return s\n"
+                  "    finally:\n        print(\"f\")\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
     # part5: a decorated library function.
     "library_text_decorator": ({
         "lib.py": "def tag(f):\n    return f\n\n\n@tag\ndef use(s):\n"
