@@ -10121,6 +10121,15 @@ def _dc_field_names(self, sn: str) -> list:
     return out
 
 
+def _register_literal(text: str) -> str:
+    """The C statement that registers one bare class-attribute literal with the
+    runtime. A string read back out of the attribute travels as a word, and
+    `mojo_boxed_is_str` takes an unregistered __TEXT address for an integer
+    (identical literals merge within a translation unit, so this names the
+    object the initialiser stores)."""
+    return f'  mojo_str_register ((char *)"{_c_escape(text)}");'
+
+
 def _dc_dict_setters(self, sn: str, varname: str) -> str:
     """C statements storing `sn`'s dataclass field names into the MojoDict
     named `varname`: `varname["usage"] = "usage";` per field.
@@ -11773,6 +11782,7 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                 for k, vv in _pairs)
                             if _all_str:
                                 for k, vv in _pairs:
+                                    _di.append(_register_literal(vv.value))
                                     _di.append(
                                         f'  mojo_dict_set_str ({mangled}, "{_c_escape(k.value)}", '
                                         f'"{_c_escape(vv.value)}");')
@@ -11786,8 +11796,10 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                     _sl = f'{mangled}__sl{_sig_tmp}'
                                     _di.append(f'  MojoList *{_pl} = mojo_list_new();')
                                     for _pe in vv.elements[1].elements:
+                                        _di.append(_register_literal(_pe.value))
                                         _di.append(f'  mojo_list_append_str ({_pl}, "{_c_escape(_pe.value)}");')
                                     _di.append(f'  MojoList *{_sl} = mojo_list_new();')
+                                    _di.append(_register_literal(vv.elements[0].value))
                                     _di.append(f'  mojo_list_append_str ({_sl}, "{_c_escape(vv.elements[0].value)}");')
                                     _di.append(f'  mojo_list_append_int ({_sl}, (int64_t){_pl});')
                                     _di.append(f'  mojo_dict_set_int ({mangled}, "{_c_escape(k.value)}", (int64_t){_sl});')
@@ -11801,6 +11813,7 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                          else [])
                             for elt in _lst_elts:
                                 if isinstance(elt, StringLiteral):
+                                    _lit_init_lines.append(_register_literal(elt.value))
                                     _lit_init_lines.append(f'  mojo_list_append_str ({mangled}, "{_c_escape(elt.value)}");')
                                 elif isinstance(elt, IntLiteral):
                                     _lit_init_lines.append(f'  mojo_list_append_int ({mangled}, {_signed_int64_c_literal(elt.value)});')

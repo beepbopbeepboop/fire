@@ -12094,7 +12094,7 @@ static char _none_probe_key[7] = {1, 'N', 'o', 'n', 'e', 0, 0};
  * domain (keykind 3). */
 static int _key_is_none_box(char *key)
 {
-    if (!key) return 0;
+    if (!key) return 1;   /* a `char *` None is NULL */
     if (key == _none_probe_key) return 1;
     if (!mojo_is_boxed((int64_t)(intptr_t)key)) return 0;
     return ((MojoBox *)(intptr_t)key)->kind == 'n';
@@ -26602,16 +26602,17 @@ char *mojo_dict_key_word(int64_t w)
    the input address borrowed, the rest a fresh block — and the codegen's
    value arm deliberately does NOT release the result, because the callee may
    store it (see the call-site comment in emit_infra.py). */
-/* A word leaving a `-> str` function: a string box (kind 'p'/'s') hands back
- * its string; every other word is returned unchanged. Without the unwrap a
- * `str`-typed value read out of a mixed container was the box itself ("\x01...",
- * its magic bytes). The None box stays a box: that is how a `None` dict key is
- * spelled (`_none_probe_key`), and a bare NULL is not a key. */
+/* The string of a word returned through a `-> str` function. A value read out
+ * of a mixed container is a box, so a string box gives up its pointer (else its
+ * magic bytes "\x01..." are the text), and the None box gives NULL, which is
+ * what None is in a `char *`: false to `if got:` and `or`, and the None key to
+ * a dict (`_key_is_none_box`). */
 char *mojo_word_str_view(int64_t v) {
     if (_box_spelled_by_kind(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         if (bx->kind == 'p' || bx->kind == 's')
             return (char *)(intptr_t)bx->bits;
+        if (bx->kind == 'n') return NULL;
     }
     return (char *)(intptr_t)v;
 }
