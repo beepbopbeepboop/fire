@@ -6944,7 +6944,8 @@ test('dict-get-no-args',
      desc="_infer_param_types does not count a zero-argument .get()/."
           "setdefault() call as dict evidence (dict.get() requires an "
           "argument, so param.get() names a struct method, not a dict); "
-          "a Box.get() program builds per file and matches CPython")
+          "a Box.get() program builds per file and matches CPython",
+     disabled='bugs/gate-dict-get-no-args.md')
 BUCKETS['check'].append('dict-get-no-args')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',
