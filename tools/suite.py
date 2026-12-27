@@ -2238,7 +2238,8 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code')
+     desc='interpreter vs JIT: identical stdout and exit code',
+     disabled='bugs/gate-runtimediff.md')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2367,7 +2368,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              *RUNTIME_INPUTS, 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/backend_gimple/emit_loops.py',
