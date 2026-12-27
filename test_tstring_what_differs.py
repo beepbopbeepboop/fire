@@ -115,6 +115,17 @@ print(d[t])
 same = t"a"
 print(1 if same in d else 0)
 ''', None),
+    # A Template dict key must read back as the Template object (identity),
+    # not as its pointer-decimal spelling or its rendered text.
+    'template_dict_key_readback': ('''\
+t = t"a"
+d = {t: 1}
+for k in d:
+    print(type(k).__name__ == type(t).__name__)
+print(len(d))
+print(type(list(d.keys())[0]).__name__ == type(t).__name__)
+print(type(list(d.items())[0][0]).__name__ == type(t).__name__)
+''', None),
     # `t"..." if c else 1` is a value that can be either Template or int;
     # taking the int arm must print 1, not crash reading a Template.
     'template_or_int_conditional': ('''\

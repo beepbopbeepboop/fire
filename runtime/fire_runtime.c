@@ -11392,6 +11392,14 @@ int mojo_truthy_cstr(char *s) {
        probe changes no str's answer. */
     int64_t w = (int64_t)(intptr_t)s;
     if (mojo_is_registered_bytes(w)) return mojo_bytes_truthy((MojoBytes *)(intptr_t)w);
+    /* A None word carried in a `char *` slot: a function inferred as
+     * returning `char *` (it returns strings) may also return None, which
+     * arrives here as the None box pointer (`mojo_word_str_view` leaves a
+     * None box unchanged so a None dict key stays spelled as None). Reading
+     * s[0] would probe the box struct's bytes and treat None as a non-empty
+     * string (truthy) — `return None` from a str-returning function then made
+     * `x or default` keep the None. */
+    if (mojo_word_is_none(w)) return 0;
     return s[0] != '\0';
 }
 
@@ -12100,6 +12108,37 @@ static int _key_is_none_box(char *key)
     return ((MojoBox *)(intptr_t)key)->kind == 'n';
 }
 
+/* Sentinel for a t-string Template/Interpolation identity dict key. The text is
+ * "\x01I<decimal-pointer>" so it is not a canonical int text, not the None
+ * sentinel ("\x01None"), and not any real str key. The decimal is the pointer
+ * identity, but the prefix keeps the slot in the str domain so it cannot
+ * collide with a real int key whose numeric value happens to equal that
+ * address. The block is a plain malloc (not a pool block) and is freed by the
+ * normal release path. */
+static char *_tstr_id_str(int64_t w)
+{
+    char tmp[_INT_STR_BLOCK];
+    char *p = _fmt_int(w, tmp);
+    size_t n = (size_t)(tmp + sizeof tmp - p); /* includes NUL */
+    char *out = (char *)malloc(n + 2);
+    if (!out) return NULL;
+    out[0] = 1;
+    out[1] = 'I';
+    memcpy(out + 2, p, n);
+    return out;
+}
+
+static int _key_is_tstr_id(const char *key)
+{
+    return key && (unsigned char)key[0] == 1 && key[1] == 'I';
+}
+
+static int64_t _tstr_id_word(const char *key)
+{
+    if (!key) return 0;
+    return (int64_t)strtoll(key + 2, NULL, 10);
+}
+
 static char *_slot_key(_DictSlot *sl)
 {
     if (sl->keykind == 3) {
@@ -12125,12 +12164,15 @@ static void _slot_free_key(_DictSlot *sl)
      * bytes key (see `_DictSlot.keyobj`). The domain says which: `mojo_list_free`
      * on a `MojoBytes *` would read the bytes header as a list and crash, and
      * the bytes case is a no-op: the key object is shared with the caller, who
-     * owns it, so it is not `mojo_bytes_free`'s to release. Cleared as well as freed: the
+     * owns it, so it is not `mojo_bytes_free`'s to release. A t-string identity
+     * key (keyid != 0) stores the Template/Interpolation word in keyobj; it is
+     * registry-owned and never freed. Cleared as well as freed: the
      * callers (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`)
      * reuse or inspect the slot afterwards, and a stale pointer there would be
      * freed a second time. */
     if (sl->keyobj) {
-        if (sl->keykind != 1) mojo_list_free((MojoList *)sl->keyobj);
+        if (sl->keyid == 0 && sl->keykind != 1)
+            mojo_list_free((MojoList *)sl->keyobj);
         sl->keyobj = NULL;
     }
 }
@@ -12147,6 +12189,12 @@ char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
     if (!d || i < 0 || i >= d->cap) return strdup("None");
     _DictSlot *sl = &d->slots[i];
     if (sl->keykind == 3) return strdup("None");
+    if (sl->keyid != 0 && sl->keyobj) {
+        int64_t w = (int64_t)(intptr_t)sl->keyobj;
+        if (sl->keyid == 2)
+            return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)w);
+        return mojo_template_repr((MojoTStrTemplate *)(intptr_t)w);
+    }
     if (sl->keykind == 2 && !sl->key_from_str) {
         /* `True`/`False` when the key OBJECT is a bool (see
          * `_DictSlot.keybool`), a class word as `<class 'NAME'>`, the integer
@@ -12266,6 +12314,8 @@ void mojo_dict_clear(MojoDict *d)
     for (int64_t i = 0; i < d->cap; i++) {
         _slot_free_key(&d->slots[i]);
         d->slots[i].key = NULL;
+        d->slots[i].keyid = 0;
+        d->slots[i].keybool = 0;
     }
     d->used = 0;
     d->next_seq = 0;
@@ -12652,6 +12702,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
          * CPython's keep-the-first-key-object rule. */
         sl->keyobj = NULL;
         sl->keybool = 0;
+        sl->keyid = 0;
         if (keykind == 3) {
             sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
             sl->keykind = 3;
@@ -12662,6 +12713,20 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
             sl->keykind = 2;
             sl->ikey = iv;
             sl->keybool = _key_is_bool_text(key);
+            /* A t-string Template/Interpolation identity key arrives as the
+             * pointer's decimal (mojo_dict_key_word). Record the object so
+             * readback yields the Template/Interpolation, not the address.
+             * Theoretical collision with a real int of the same numeric value
+             * is unreachable from source (no way to obtain a pointer as int). */
+            if (!sl->keybool && iv >= 65536) {
+                if (mojo_is_registered_interp(iv)) {
+                    sl->keyobj = (void *)(intptr_t)iv;
+                    sl->keyid = 2;
+                } else if (_pr_has(&_reg_template, (uint64_t)iv)) {
+                    sl->keyobj = (void *)(intptr_t)iv;
+                    sl->keyid = 1;
+                }
+            }
         } else {
             sl->key = strdup(key ? key : "");
             sl->keykind = keykind;
@@ -14470,7 +14535,10 @@ int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
 MojoList *mojo_dict_iter_unpack_list(MojoDictIter *it)
 {
     _DictSlot *sl = &it->dict->slots[it->order[it->pos]];
-    if (sl->keykind == 0) return (MojoList *)sl->keyobj;
+    if (sl->keykind == 0) {
+        if (sl->keyid != 0) return NULL; /* tstr identity key, not a tuple */
+        return (MojoList *)sl->keyobj;
+    }
     if (sl->keykind == 1 && sl->keyobj)
         return mojo_bytes_unpack_list((MojoBytes *)sl->keyobj);
     return NULL;
@@ -22659,6 +22727,7 @@ static int _dict_uniform_val_kind(MojoDict *d)
  *  - everything else is a str key whose object IS its text, so 'p'. */
 static char _dict_key_kind_byte(_DictSlot *sl)
 {
+    if (sl->keyid != 0 && sl->keyobj) return MOJO_KIND_OBJ;
     if (sl->keyobj) return sl->keykind == 1 ? MOJO_KIND_BYTES : MOJO_KIND_LIST;
     if (sl->keykind == 2) return sl->keybool ? MOJO_KIND_BOOL : MOJO_KIND_INT;
     if (sl->keykind == 3) return MOJO_KIND_NONE;
@@ -22712,7 +22781,10 @@ MojoList *mojo_dict_keys(MojoDict *d) {
      * leaked. */
     for (int64_t oi = 0; oi < d->used; oi++) {
         _DictSlot *sl = &d->slots[order[oi]];
-        if (sl->keyobj) {
+        if (sl->keyid != 0 && sl->keyobj) {
+            mojo_list_append_kinded(out, (int64_t)(intptr_t)sl->keyobj, MOJO_KIND_OBJ, 'i');
+        }
+        else if (sl->keyobj) {
             if (sl->keykind == 1) mojo_list_append_kinded_bytes(out, (int64_t)(intptr_t)sl->keyobj);
             else mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
         }
@@ -27152,6 +27224,9 @@ static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_
     if (!d || !ck) return;
     _DictSlot *sl = _dict_lookup_k(d, ck, keykind);
     if (!sl || !sl->key) return;
+    /* A t-string identity key already carries its object in keyobj/keyid;
+     * don't treat the word as a tuple/list to free or copy. */
+    if (sl->keyid != 0) return;
     /* An overwrite of the same key must not leak the object already there. An
      * existing bytes object is not freed (there is no free), and the tuple
      * case frees its copy. */
@@ -27184,7 +27259,17 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
         sl->keykind = 2;
         sl->ikey = k;
         sl->keybool = keybool ? 1 : 0;
+        sl->keyid = 0;
         sl->keyobj = NULL;
+        if (!sl->keybool && k >= 65536) {
+            if (mojo_is_registered_interp(k)) {
+                sl->keyobj = (void *)(intptr_t)k;
+                sl->keyid = 2;
+            } else if (_pr_has(&_reg_template, (uint64_t)k)) {
+                sl->keyobj = (void *)(intptr_t)k;
+                sl->keyid = 1;
+            }
+        }
         sl->seq = d->next_seq++;
         d->used++;
     }
@@ -29254,6 +29339,8 @@ char *mojo_box_kind_name(int64_t w)
     if (mojo_is_registered_list(w))
         return (char *)_str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
     if (mojo_boxed_is_str(w)) return (char *)_str_lit("str");
+    if (mojo_is_registered_interp(w)) return (char *)_str_lit("MojoTStrInterpolation");
+    if (w >= 65536 && _pr_has(&_reg_template, (uint64_t)w)) return (char *)_str_lit("MojoTStrTemplate");
     return (char *)_str_lit("int");
 }
 

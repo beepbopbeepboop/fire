@@ -1,4 +1,4 @@
-SPLIT: TSTRING_what_differs_from_the_languages-part1, TSTRING_what_differs_from_the_languages-part2, TSTRING_what_differs_from_the_languages-part3, TSTRING_what_differs_from_the_languages-part4, TSTRING_what_differs_from_the_languages-part5, TSTRING_what_differs_from_the_languages-part7, TSTRING_what_differs_from_the_languages-part8, TSTRING_what_differs_from_the_languages-part9, TSTRING_what_differs_from_the_languages-part10, TSTRING_what_differs_from_the_languages-part11
+SPLIT: TSTRING_what_differs_from_the_languages-part1, TSTRING_what_differs_from_the_languages-part2, TSTRING_what_differs_from_the_languages-part3, TSTRING_what_differs_from_the_languages-part4, TSTRING_what_differs_from_the_languages-part5, TSTRING_what_differs_from_the_languages-part9, TSTRING_what_differs_from_the_languages-part10, TSTRING_what_differs_from_the_languages-part11
 # Template strings: what still differs
 
 The interpreter uses the host's `string.templatelib` classes, or its own of the
@@ -25,12 +25,20 @@ f-string is, as `mojo/middle/comptime.py` treats it already.
 * A function that binds a name to a t-string and later to a number crashes: the
   name has the one C type `MojoTStrTemplate *`.
 * A Template as a key of a dict: the key is filed by the object and lookup
-  agrees with CPython, but reading the key back yields its spelling —
-  `for k in d` gives an `int` (the identity decimal) where CPython gives the
-  `Template` (`bugs/TSTRING_dict_key_readback_is_not_the_object.md`).
+  agrees with CPython, but reading the key back yielded its spelling —
+  `for k in d` gave an `int` (the identity decimal) where CPython gives the
+  `Template` (the slot lacked Template/Interpolation key-object provenance; fixed).
 * `t"..." if c else 1` types the whole as a Template and crashes on the 1.
 
 ## The formal backend
 
-Refused by name: iterating a Template, a bare `.strings`, `.interpolations` or
-`.values`, `+`, and a field inside a format spec.
+Refused by name: a bare `.strings`, `.interpolations` or `.values`, `+`, and a
+field inside a format spec. Iterating a Template is no longer a generic blob
+walk (fixed 2026-12-26, was part8): `for part in t` emits the runtime's parts
+view — `mojo_template_parts_list`, CPython's `Template.__iter__`: each
+non-empty literal chunk and each Interpolation, in order — and walks it as a
+heap `MojoList` (`{data; len; …}`, not the frame blob's `[count][elements…]`),
+and each part prints through the runtime's word spelling
+(`mojo_cstr_or_int_str`: the chunk's bare text, the Interpolation's
+`Interpolation(...)` repr — the same helper the compiled path prints a dynamic
+word with).

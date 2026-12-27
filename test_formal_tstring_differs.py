@@ -6,6 +6,7 @@ Each formal part split from that doc names one case here:
 
     python3 test_formal_tstring_differs.py mojo_source
     python3 test_formal_tstring_differs.py iterate_template
+    python3 test_formal_tstring_differs.py iterate_list
     python3 test_formal_tstring_differs.py bare_fields
     python3 test_formal_tstring_differs.py concat
     python3 test_formal_tstring_differs.py spec_field
@@ -46,6 +47,14 @@ PROGRAMS = {
         "p.py": "t = t\"n={5}\"\n"
                 "for part in t:\n"
                 "    print(part)\n",
+    }, "p.py", None),
+    # Iterating a LIST is untouched by the Template arm: the frame-blob
+    # walk reads the blob's own count, and the element prints as the
+    # integer it is (the acceptance's "non-Template iterables stay
+    # untouched" half, pinned end-to-end through the same harness).
+    "iterate_list": ({
+        "p.py": "for x in [10, 20, 30]:\n"
+                "    print(x)\n",
     }, "p.py", None),
     # The bare fields are sequences: .strings (tuple of text), .interpolations
     # (tuple of Interpolation) and .values (tuple of interpolation values).

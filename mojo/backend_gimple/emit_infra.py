@@ -5824,12 +5824,16 @@ def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
     integer stays the bare word, and every consumer (print, str, `==`,
     truthiness) already resolves that word by the kind it carries.
 
-    Deliberately narrow: only a NUMERIC arm beside a TEXT arm (or vice
-    versa) is re-represented. Two pointers of any kind, two numbers, or a
-    container beside anything keep the join's answer, because those are the
-    shapes where the joined C type is already the value's real type —
-    re-representing a container would hand a `for` loop a word where it needs
-    the container itself.
+    Deliberately narrow: only a NUMERIC arm beside a TEXT/TEMPLATE arm (or
+    vice versa), or a TEMPLATE arm beside a TEXT arm, is re-represented. A
+    Template/Interpolation is a registry-tracked runtime pointer
+    (`MojoTStrTemplate *` / `MojoTStrInterpolation *`): mixing it with a
+    number must not let `join` coerce the number into that pointer type, and
+    mixing it with a C string must not let `join` erase it to `char *`. Two
+    pointers of the same family, two numbers, or a container beside anything
+    keep the join's answer, because those are the shapes where the joined C
+    type is already the value's real type — re-representing a container would
+    hand a `for` loop a word where it needs the container itself.
 
     ONE predicate, two readers, by construction: `_lower_TernaryExpr`
     (emit_exprs) marks the result bind-tagged exactly when this answers True
@@ -5846,6 +5850,9 @@ def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
                 or gimple_ctypes.TypeLattice.is_dict(t)
                 or gimple_ctypes.TypeLattice.is_set(t)):
             return 'container'
+        if (gimple_ctypes.TypeLattice.is_tstr_template(t)
+                or gimple_ctypes.TypeLattice.is_tstr_interpolation(t)):
+            return 'tstr'
         if (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
                 or gimple_ctypes.TypeLattice.is_c_int(t)
                 or gimple_ctypes.TypeLattice.is_double(t)):
@@ -5856,7 +5863,16 @@ def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
     _ef = _fam(gen._quick_type(enode))
     if _tf is None or _ef is None or _tf == _ef:
         return False
-    return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
+    _kinds = {_tf, _ef}
+    # A numeric arm beside a text/template arm: the joined C type would
+    # reinterpret one of them (int-as-pointer, or template-as-char*).
+    if 'num' in _kinds and ('text' in _kinds or 'tstr' in _kinds):
+        return True
+    # A template arm beside a text arm: join picks char* (both pointers,
+    # one is cstr) and would treat the Template* as a C string.
+    if 'tstr' in _kinds and 'text' in _kinds:
+        return True
+    return False
 
 
 def tagged_mixed_name(gen, name, _seen=frozenset()) -> bool:
@@ -9114,6 +9130,16 @@ def box_word_value(gen, value_node, vtype: str, v: str,
                                    gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)):
             return _cw, 'int64_t'
         return gen._call_expr('int64_t', 'mojo_box_none_if_null', [('int64_t', _cw)]), 'int64_t'
+    if (gimple_ctypes.TypeLattice.is_tstr_template(vtype)
+            or gimple_ctypes.TypeLattice.is_tstr_interpolation(vtype)):
+        # A Template/Interpolation is a registry-tracked runtime pointer. Its
+        # word repr is resolved by registry (`_tstr_word_repr`), so the raw
+        # pointer value as an int64_t is the right boxed spelling; a non-literal
+        # read maps NULL to the shared None box like any other pointer object.
+        _tw = gen._to_int64(vtype, v)
+        if isinstance(value_node, gimple_ctypes.TstringLiteral):
+            return _tw, 'int64_t'
+        return gen._call_expr('int64_t', 'mojo_box_none_if_null', [('int64_t', _tw)]), 'int64_t'
     if gimple_ctypes.TypeLattice.is_double(vtype):
         return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', v)]), 'int64_t'
     if gimple_ctypes.TypeLattice.is_cstr(vtype):

@@ -24510,6 +24510,12 @@ def _runtime_word_calls(ordered: list) -> list:
     saw_tstring = []
     saw_template_text_call = []
     saw_plus_op = []
+    # The first half of the iterating-a-Template shape, recorded apart for
+    # the same reason: the LOOP is a `for` ForStmt and the iterable's
+    # provenance is a t-string literal somewhere in the program (bound, then
+    # iterated by name; or iterated directly). Asked together after the
+    # walk — see the arm at the end of this function.
+    saw_for = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -24574,6 +24580,11 @@ def _runtime_word_calls(ordered: list) -> list:
         if isinstance(node, (F.BinaryOp, F.AugAssignStmt)) \
                 and getattr(node, "op", None) == "+":
             saw_plus_op.append(True)
+        if isinstance(node, F.ForStmt):
+            # A `for` whose iterable turns out to be a Template emits the
+            # parts-list call at the emitter (no CallExpr in the source
+            # spells it), so the loop is the shape half of that conjunction.
+            saw_for.append(True)
         if isinstance(node, F.TstringLiteral):
             saw_tstring.append(True)
             # A t-string BUILD invents these calls at emission (one
@@ -24642,6 +24653,31 @@ def _runtime_word_calls(ordered: list) -> list:
         # and refuses honestly at the bind audit until a reader with
         # provenance exists — named in the bug doc's Status.
         found.add(M.TSTRING_REPR_HELPER)
+    if saw_for and saw_tstring \
+            and abi.get(M.TSTRING_PARTS_HELPER) is not None \
+            and M.TSTRING_PARTS_HELPER not in local:
+        # Iterating a Template invents this call at emission too (both
+        # emitters' `_emit_for_list` hand the struct pointer to
+        # `mojo_template_parts_list` and walk the parts list it answers),
+        # and no CallExpr in the source spells it. Same conjunction and
+        # same superset direction as the repr helper's arm above: the scan
+        # has no kind map to ask whether THIS loop's iterable is the
+        # Template, so a program that iterates only lists beside a bound
+        # t-string links one load command it never calls; missing a real
+        # one would dangle a symbol the audit refuses. The `word` filter is
+        # not applied, for the TstringLiteral arm's reason: the emitter
+        # calls it over a pointer it placed in a register itself.
+        found.add(M.TSTRING_PARTS_HELPER)
+    if saw_print and saw_tstring \
+            and abi.get(M.TSTRING_PART_STR_HELPER) is not None \
+            and M.TSTRING_PART_STR_HELPER not in local:
+        # `print(<template part>)` invents this call at emission too (the
+        # `TemplatePartPrintOperand` arm hands the part word to
+        # `mojo_cstr_or_int_str`, the runtime's word spelling), and no
+        # CallExpr in the source spells it. A part word exists only in a
+        # program that prints and holds a t-string, so the repr helper's
+        # conjunction covers it, in the same superset direction.
+        found.add(M.TSTRING_PART_STR_HELPER)
     if saw_tstring and saw_plus_op \
             and abi.get(M.TSTRING_CONCAT_HELPER) is not None \
             and M.TSTRING_CONCAT_HELPER not in local:

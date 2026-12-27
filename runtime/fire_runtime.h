@@ -2241,11 +2241,20 @@ typedef struct {
                      * integer" says "this one came from a bool", and every
                      * setter (literal, subscript, comprehension, update) gets
                      * it with no per-site bookkeeping. Zero-defaulted. */
-    /* Layout: the four small tags above (`kind`, `keykind`, `key_from_str`,
-     * `keybool`) are bytes and sit together, so a slot is still 7 words
-     * (56 B) rather than 9 (72 B): every dict carries 8 inline slots, and the
-     * whole-closure compile holds millions of dicts that are never freed.
-     * Every value they take is 0..6. */
+    int8_t   keyid;   /* Identity-object key provenance. 0 = none. 1 = the key is a
+                     * t-string Template identity (the object pointer lives in
+                     * `keyobj` as an int64_t word); 2 = a t-string Interpolation
+                     * identity. Used for keys that are keyed by pointer identity
+                     * (CPython: Template/Interpolation compare by identity) so
+                     * readback yields the key OBJECT, not the integer decimal of
+                     * its address. The lookup spelling is a sentinel string that
+                     * keeps this entry in the str domain (keykind 0) and cannot
+                     * collide with a real int or str key. FIRST WRITE WINS like
+                     * keybool. Zero-defaulted. */
+    /* Layout: the five small tags above (`kind`, `keykind`, `key_from_str`,
+     * `keybool`, `keyid`) are bytes and sit together, so a slot is still 7
+     * words (56 B): every dict carries 8 inline slots, and the whole-closure
+     * compile holds millions of dicts that are never freed. */
     int64_t  ikey;    /* the integer, for keykind == 2; otherwise unused */
     void    *repr;    /* kind 6 only: the repr function (int64_t -> char *) of THIS
                      * slot's struct type, recorded by mojo_dict_set_other_struct_repr.
