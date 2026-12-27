@@ -28,8 +28,13 @@ done
 [ $bad = 0 ] || exit 1
 echo "smoke ok"
 
-python3 tools/memslot.py --gb 55 --minutes 600 --label identity-files -- \
-    python3 tools/ratchet.py files "$EXE" -j 2 --timeout 1800 --update > "$OUT/files.log" 2>&1
+# Reserve what the jobs can use (each dump is capped at ratchet.DUMP_LIMIT_GB) and
+# no more: a larger claim sits at the head of the machine's queue and blocks every
+# other lane behind it.
+JOBS=${IDENTITY_JOBS:-2}
+GB=$(python3 -c "import sys; sys.path.insert(0, 'tools'); import ratchet; print($JOBS * ratchet.DUMP_LIMIT_GB)")
+python3 tools/memslot.py --gb "$GB" --minutes 600 --label identity-files -- \
+    python3 tools/ratchet.py files "$EXE" -j "$JOBS" --timeout 1800 --update > "$OUT/files.log" 2>&1
 tail -3 "$OUT/files.log"
 python3 tools/ratchet.py diffs --top 80 > "$OUT/diffs.txt"
 head -40 "$OUT/diffs.txt"
