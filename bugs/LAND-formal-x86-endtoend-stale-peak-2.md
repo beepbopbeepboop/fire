@@ -2,7 +2,7 @@
 
 **Branch:** `work/fix-proof-bug-land-formal-x86-endtoend-stale-peak-2` (task `fix-proof-bug-land-formal-x86-endtoend-stale-peak-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-x86-endtoend-stale-peak-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-25, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 8 behind it; task started 2026-12-25 14:03:57
-**Original work:** Branch work/bug-land-formal-x86-endtoend-stale-peak-2 (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-x86-endtoend-stale-peak-recor-3.md at its ROOT CAUSE. Read the doc's Sta
+**Original work:** Branch work/bug-land-formal-x86-endtoend-stale-peak-2 (a finished worker branch; original task: Fix the LAND doc for the part-3 list_literal_index stale peak record (deleted by its fix: c072826c3, the record re-measured fresh) at its ROOT CAUSE. Read the doc's Sta
 **Original claims:** bug:LAND-formal-x86-endtoend-stale-peak-recor-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

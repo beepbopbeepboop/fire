@@ -766,8 +766,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB (the x86 stem
         family; the record-staleness mechanism, and the stems still
         pending, are tracked per stem in
-        bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md
-        and bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part3.md;
+        bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md;
         the hard parent doc was deleted with its bigbody_proof fix).
         Each per-stem freshness test pins its own stem together with that
         stem's extra rules (the `list_literal_index` ran_at gate, the

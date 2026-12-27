@@ -4177,14 +4177,7 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
 test('formal-lean-proof-memory-ceiling',
      [PY, 'test_formal_lean_proof_memory_ceiling.py'],
      deps=['preflight'], mem='tiny',
-     expect='6 of 28: wide_recv and list_literal_index records re-staled by '
-            'emitter churn after their 2026-12-24 re-measure (5 failing test '
-            'methods; the census test fails once per stale stem) (docs: '
-            'bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md '
-            'and '
-            'bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part3.md; '
-            'bigbody_proof re-measured with 911c5a60d and wide_expr fresh; '
-            'the hard parent doc was deleted with its fix)',
+     expect='3 of 28: wide_recv and bigbody_proof records re-staled by emitter churn after their re-measure (2 failing test methods; the census test fails once per stale stem) (docs: bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md; the hard parent doc was deleted with its fix)',
      desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
