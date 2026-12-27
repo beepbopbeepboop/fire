@@ -1335,18 +1335,21 @@ def _scan_stmt(stmt, facts: _FuncFacts, funcs, methods):
                 and isinstance(val, N.IdentExpr)
                 and facts.struct_bound.get(_as_str(val.name), '') == ''):
             continue   # `if s:` / `while s:` reads the value; it does not keep it
-        if isinstance(val, list):
-            for item in val:
-                if _is_node(item):
-                    if _is_stmt_node(item):
-                        _scan_stmt(item, facts, funcs, methods)
-                    else:
-                        _scan_expr(item, facts, funcs, methods)
-        elif _is_node(val):
-            if _is_stmt_node(val):
-                _scan_stmt(val, facts, funcs, methods)
-            else:
-                _scan_expr(val, facts, funcs, methods)
+        _scan_stmt_part(val, facts, funcs, methods)
+
+
+def _scan_stmt_part(val, facts: _FuncFacts, funcs, methods) -> None:
+    """One field of a statement. Lists and tuples are walked to any depth:
+    `elifs` holds `(condition, body)` tuples, and skipping them left every
+    `elif` body unscanned, so a name aliased or stored there was still freed."""
+    if isinstance(val, (list, tuple)):
+        for item in val:
+            _scan_stmt_part(item, facts, funcs, methods)
+    elif _is_node(val):
+        if _is_stmt_node(val):
+            _scan_stmt(val, facts, funcs, methods)
+        else:
+            _scan_expr(val, facts, funcs, methods)
 
 
 def _intersect_all(sets: list) -> set:

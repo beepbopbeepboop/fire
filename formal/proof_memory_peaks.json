@@ -3,23 +3,23 @@
     "error": null,
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 7270,
-    "ran_at": "2026-12-24T05:40:22+00:00",
+    "peak_rss_mb": 7373,
+    "ran_at": "2026-12-25T21:39:29+00:00",
     "returncode": 0,
     "stem": "bigbody_proof",
-    "text_sha256": "e331cbeb488bb158de3f8ca568e6f3994659a31e15f8ed449f5b5aab6eca6be9",
-    "wall_s": 234.91
+    "text_sha256": "272802f4f23b763ffd125bf6d29da798a8872fa278633ae2e081ff89da41c486",
+    "wall_s": 206.05
   },
   "list_literal_index": {
     "error": null,
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
     "peak_rss_mb": 2662,
-    "ran_at": "2026-12-24T07:01:19+00:00",
+    "ran_at": "2026-12-25T19:51:43+00:00",
     "returncode": 0,
     "stem": "list_literal_index",
-    "text_sha256": "f8efc9edf35ba47816954996f14e5621b855b74d0edc0a0e71ac143acf2c7d3f",
-    "wall_s": 765.66
+    "text_sha256": "39fd39818886d6aaab0dbec451dbaaff0d2faa0fde63a99bb4614aa26f96ee78",
+    "wall_s": 228.48
   },
   "wide_expr": {
     "error": null,

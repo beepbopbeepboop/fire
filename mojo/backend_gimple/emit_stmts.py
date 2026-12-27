@@ -1561,7 +1561,8 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
     # a store whose value carries no record must clear the name's old one
     # rather than leave the previous tuple's slots describing this value.
     # Same rule the read-back arm in `_lower_IdentExpr` follows.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if v in _tbl:
             _tbl[tname] = _tbl[v]
         else:
@@ -3155,6 +3156,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # COMPILE_FAIL_Tools_check-c-api-docs_main.
             if v in gen._tuple_slot_types:
                 gen._tuple_slot_types[tname] = gen._tuple_slot_types[v]
+            if v in gen._elem_tuple_slots:
+                gen._elem_tuple_slots[tname] = gen._elem_tuple_slots[v]
+            elif tname in gen._elem_tuple_slots:
+                gen._elem_tuple_slots.pop(tname, None)
             if v in gen._tuple_bool_slots:
                 gen._tuple_bool_slots[tname] = gen._tuple_bool_slots[v]
             elif tname in gen._tuple_bool_slots:
@@ -3261,6 +3266,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         gen._track_pointer_actual_type(tname, dst, v, vtype,
                                        rhs_is_none=gen._is_none_literal(node.value),
                                        carry_elem=not _init_is_empty)
+        # A NULL pointer is the `None` a pointer-returning callee answers. In a
+        # box-holding word it has to be spelled as the None box: bare 0 is not
+        # None to `mojo_word_is_none`, so `if x is None` went on to use it.
+        if (gimple_ctypes.TypeLattice.is_word(dst)
+                and gimple_ctypes.TypeLattice.ends_in_star(_as_str(vtype))
+                and ginf.mixed_box_name(gen, tname)):
+            v = gen._call_expr('int64_t', 'mojo_box_none_if_null',
+                               [('int64_t', gen._to_int64(vtype, v))])
+            vtype = 'int64_t'
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
         # BUG-2026-035 residual D: the store hook. `_write_dest` (inside the
         # call above) just discarded this name's fw provenance — the store
@@ -5426,11 +5440,11 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         # `gimple_genexp_struct_receiver_still_correct`.
         # A list drained from a tagged-word generator carries its own per-slot
         # kinds at run time: record that THIS FUNCTION returns such a list, so
-        # a call site marks its result runtime-kinded too (`ginf._RuntimeKinded`).
-        # The flag is the form that survives self-hosting (the row is the
-        # sentinel 0 there); `isinstance` stays for rows no writer has paired.
+        # a call site marks its result runtime-kinded too (`ginf._RUNTIME_KINDED_ROW`).
+        # The flag is the value's own fact; the row test stays for rows no
+        # writer has paired.
         if (gen._word_is_runtime_kinded(v)
-                or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
+                or gen._struct_slot_kinds.get(v) is ginf._RUNTIME_KINDED_ROW):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             # `_elem_types` holds interned `Type`s; `_return_elem_types` is a
@@ -5569,6 +5583,34 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
                     _as_str(getattr(gen, 'func_ret_type', '') or ''))
                 and (gen._word_may_be_box(_as_str(v)) or gen._word_is_dyn(_as_str(v)))):
             gen._ret_boxed_word_funcs.add(gen.current_func_name)
+        # A returned word carrying the maybe-none FLAG (but not a box/dyn kind):
+        # a method returning a field that may hold None, or a method
+        # forwarding an already maybe-none result. Recorded separately so
+        # the free-function channel's boxed+tagged+dyn triple never applies
+        # to these names; the method call site consults this set and marks
+        # the result `maybe_none` (same mark as the boxed arm).
+        if (gen.current_func_name
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                and gimple_ctypes.TypeLattice.is_word(
+                    _as_str(getattr(gen, 'func_ret_type', '') or ''))
+                and gen._word_is_maybe_none(_as_str(v))
+                and not (gen._word_may_be_box(_as_str(v))
+                         or gen._word_is_dyn(_as_str(v)))):
+            gen._ret_maybe_none_flagged_word_funcs.add(gen.current_func_name)
+        # A returned word carrying the maybe-none FLAG (but not a box/dyn
+        # kind): a method returning a field that may hold None, or a method
+        # forwarding an already maybe-none result. Recorded separately so the
+        # free-function channel's boxed+tagged+dyn triple never applies to
+        # these names; the method call site consults this set and marks the
+        # result `maybe_none` (same mark as the boxed arm).
+        if (gen.current_func_name
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                and gimple_ctypes.TypeLattice.is_word(
+                    _as_str(getattr(gen, 'func_ret_type', '') or ''))
+                and gen._word_is_maybe_none(_as_str(v))
+                and not (gen._word_may_be_box(_as_str(v))
+                         or gen._word_is_dyn(_as_str(v)))):
+            gen._ret_maybe_none_flagged_word_funcs.add(gen.current_func_name)
         # Same idea for a returned CALLABLE: `def mk(): return lambda: False`
         # hands back a `void *`, and the `mk()(...)` call site would then read
         # the homogenized int64_t box. The lowered value is what
@@ -5637,6 +5679,13 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
             if not gen._block_scope_frames:
                 gen._function_ended = True
             return
+        # A word returned as `str` may be a string box (a value out of a mixed
+        # container, passed through `def _as_str(e: object) -> str`): hand the
+        # caller the string, not the box.
+        if (ret and gimple_ctypes.TypeLattice.is_cstr(_as_str(ret))
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))):
+            vtype, v = 'char *', gen._call_expr('char *', 'mojo_word_str_view',
+                                                [('int64_t', v)])
         if gimple_ctypes.TypeLattice.is_void(ret):
             gen._ret_void()
         elif ret and not gimple_ctypes.TypeLattice.is_void(ret) and vtype != ret:
@@ -6644,7 +6693,7 @@ def _resolve_dotted_case_pattern(gen, subj_type: str, pattern):
 
 
 def _is_python_source(gen) -> bool:
-    return _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
+    return gimple_ctypes.is_python_source(gen)
 
 
 def _flatten_or_patterns(patterns) -> list:

@@ -6809,12 +6809,17 @@ void mojo_unpack_list_elems(void *src, int64_t *dst, int64_t n, int64_t elem_siz
     }
 }
 
+/* Defined with the list-subclass registry below; a freed backing list must
+ * drop its owner entry so a recycled address cannot answer isinstance. */
+static void _listsub_owner_forget(void *l);
+
 void mojo_list_free(MojoList *l)
 {
     /* Ownership cleanup frees every list local at scope exit; a lazy
      * range record leaks instead (the box lifetime rule), because other
      * aliases may still hold it and it is one small allocation. */
     if (_range_is_lazy_ptr(l)) return;
+    _listsub_owner_forget(l);
     mojo_list_destroy(l);
     free(l);
 }
@@ -11387,6 +11392,14 @@ int mojo_truthy_cstr(char *s) {
        probe changes no str's answer. */
     int64_t w = (int64_t)(intptr_t)s;
     if (mojo_is_registered_bytes(w)) return mojo_bytes_truthy((MojoBytes *)(intptr_t)w);
+    /* A None word carried in a `char *` slot: a function inferred as
+     * returning `char *` (it returns strings) may also return None, which
+     * arrives here as the None box pointer (`mojo_word_str_view` leaves a
+     * None box unchanged so a None dict key stays spelled as None). Reading
+     * s[0] would probe the box struct's bytes and treat None as a non-empty
+     * string (truthy) — `return None` from a str-returning function then made
+     * `x or default` keep the None. */
+    if (mojo_word_is_none(w)) return 0;
     return s[0] != '\0';
 }
 
@@ -12083,6 +12096,49 @@ static char _ikey_lazy[1] = {0};
  * it, exactly as they do for a borrowed boxed string. */
 static char _none_probe_key[7] = {1, 'N', 'o', 'n', 'e', 0, 0};
 
+/* A None key may arrive as the sentinel probe text, or as a None box pointer
+ * (e.g. a boxed None read from a mixed dict and passed through a `-> str`
+ * function, which returns the box word unchanged). Both spell the None-key
+ * domain (keykind 3). */
+static int _key_is_none_box(char *key)
+{
+    if (!key) return 1;   /* a `char *` None is NULL */
+    if (key == _none_probe_key) return 1;
+    if (!mojo_is_boxed((int64_t)(intptr_t)key)) return 0;
+    return ((MojoBox *)(intptr_t)key)->kind == 'n';
+}
+
+/* Sentinel for a t-string Template/Interpolation identity dict key. The text is
+ * "\x01I<decimal-pointer>" so it is not a canonical int text, not the None
+ * sentinel ("\x01None"), and not any real str key. The decimal is the pointer
+ * identity, but the prefix keeps the slot in the str domain so it cannot
+ * collide with a real int key whose numeric value happens to equal that
+ * address. The block is a plain malloc (not a pool block) and is freed by the
+ * normal release path. */
+static char *_tstr_id_str(int64_t w)
+{
+    char tmp[_INT_STR_BLOCK];
+    char *p = _fmt_int(w, tmp);
+    size_t n = (size_t)(tmp + sizeof tmp - p); /* includes NUL */
+    char *out = (char *)malloc(n + 2);
+    if (!out) return NULL;
+    out[0] = 1;
+    out[1] = 'I';
+    memcpy(out + 2, p, n);
+    return out;
+}
+
+static int _key_is_tstr_id(const char *key)
+{
+    return key && (unsigned char)key[0] == 1 && key[1] == 'I';
+}
+
+static int64_t _tstr_id_word(const char *key)
+{
+    if (!key) return 0;
+    return (int64_t)strtoll(key + 2, NULL, 10);
+}
+
 static char *_slot_key(_DictSlot *sl)
 {
     if (sl->keykind == 3) {
@@ -12108,12 +12164,15 @@ static void _slot_free_key(_DictSlot *sl)
      * bytes key (see `_DictSlot.keyobj`). The domain says which: `mojo_list_free`
      * on a `MojoBytes *` would read the bytes header as a list and crash, and
      * the bytes case is a no-op: the key object is shared with the caller, who
-     * owns it, so it is not `mojo_bytes_free`'s to release. Cleared as well as freed: the
+     * owns it, so it is not `mojo_bytes_free`'s to release. A t-string identity
+     * key (keyid != 0) stores the Template/Interpolation word in keyobj; it is
+     * registry-owned and never freed. Cleared as well as freed: the
      * callers (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`)
      * reuse or inspect the slot afterwards, and a stale pointer there would be
      * freed a second time. */
     if (sl->keyobj) {
-        if (sl->keykind != 1) mojo_list_free((MojoList *)sl->keyobj);
+        if (sl->keyid == 0 && sl->keykind != 1)
+            mojo_list_free((MojoList *)sl->keyobj);
         sl->keyobj = NULL;
     }
 }
@@ -12130,6 +12189,12 @@ char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
     if (!d || i < 0 || i >= d->cap) return strdup("None");
     _DictSlot *sl = &d->slots[i];
     if (sl->keykind == 3) return strdup("None");
+    if (sl->keyid != 0 && sl->keyobj) {
+        int64_t w = (int64_t)(intptr_t)sl->keyobj;
+        if (sl->keyid == 2)
+            return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)w);
+        return mojo_template_repr((MojoTStrTemplate *)(intptr_t)w);
+    }
     if (sl->keykind == 2 && !sl->key_from_str) {
         /* `True`/`False` when the key OBJECT is a bool (see
          * `_DictSlot.keybool`), a class word as `<class 'NAME'>`, the integer
@@ -12249,6 +12314,8 @@ void mojo_dict_clear(MojoDict *d)
     for (int64_t i = 0; i < d->cap; i++) {
         _slot_free_key(&d->slots[i]);
         d->slots[i].key = NULL;
+        d->slots[i].keyid = 0;
+        d->slots[i].keybool = 0;
     }
     d->used = 0;
     d->next_seq = 0;
@@ -12397,10 +12464,61 @@ static int _dictsub_is_subclass_word(int64_t w)
  * The home TU registers a typed getter by tag at load (module_gen's
  * `mojo_register_listsub_data` constructor), and the word-dispatch entry
  * points below unwrap through it before answering len/subscript/iteration/
- * membership. No registration -> the word is used as-is, exactly as before. */
+ * membership. No registration -> the word is used as-is, exactly as before.
+ *
+ * The owner-tag table is the reverse direction for a `list`-typed slot, where
+ * `mojo_listsub_word` has already replaced the instance with its `_data` list
+ * (so the struct pointer is gone). `_init_<Struct>` registers each instance's
+ * `_data` pointer against its type tag; `mojo_listsub_isinst` and
+ * `_isinstance_word` consult it so `isinstance(x, Subclass)` still answers
+ * True for the unwrapped backing list. A plain list has no entry. */
 typedef MojoList *(*_ListsubDataFn)(void *);
 static struct { int64_t tag; _ListsubDataFn fn; } *_listsub_tab;
 static int64_t _n_listsub, _cap_listsub;
+
+typedef struct { uint64_t data; int64_t tag; } _ListsubOwnerRec;
+static _ListsubOwnerRec *_listsub_owner_tab;
+static int64_t _n_listsub_owner, _cap_listsub_owner;
+
+static void _listsub_owner_forget(void *l)
+{
+    uint64_t key = (uint64_t)(uintptr_t)l;
+    if (!key) return;
+    for (int64_t i = 0; i < _n_listsub_owner; i++)
+        if (_listsub_owner_tab[i].data == key) {
+            /* Swap-remove: order is irrelevant to the lookups. */
+            _listsub_owner_tab[i] = _listsub_owner_tab[--_n_listsub_owner];
+            return;
+        }
+}
+
+void mojo_register_listsub_owner(int64_t data, int64_t tag)
+{
+    if (data <= 0 || tag <= 0) return;
+    uint64_t key = (uint64_t)data;
+    for (int64_t i = 0; i < _n_listsub_owner; i++)
+        if (_listsub_owner_tab[i].data == key) {
+            _listsub_owner_tab[i].tag = tag;
+            return;
+        }
+    if (_n_listsub_owner == _cap_listsub_owner) {
+        _cap_listsub_owner = _cap_listsub_owner ? _cap_listsub_owner * 2 : 16;
+        _listsub_owner_tab = realloc(_listsub_owner_tab,
+            (size_t)_cap_listsub_owner * sizeof *_listsub_owner_tab);
+    }
+    _listsub_owner_tab[_n_listsub_owner].data = key;
+    _listsub_owner_tab[_n_listsub_owner].tag = tag;
+    _n_listsub_owner++;
+}
+
+static int64_t _listsub_owner_tag(int64_t w)
+{
+    if (w <= 0) return 0;
+    uint64_t key = (uint64_t)w;
+    for (int64_t i = 0; i < _n_listsub_owner; i++)
+        if (_listsub_owner_tab[i].data == key) return _listsub_owner_tab[i].tag;
+    return 0;
+}
 
 void mojo_register_listsub_data(int64_t tag, void *getter)
 {
@@ -12442,6 +12560,31 @@ static int _listsub_is_subclass_word(int64_t w)
     for (int64_t i = 0; i < _n_listsub; i++)
         if (_listsub_tab[i].tag == tag) return 1;
     return 0;
+}
+
+/* A word stored in a `list`-typed slot that holds a list-subclass instance
+ * (`g.rows['x'] = Kinded([...])` with `rows: dict[str, list]`): the slot
+ * keeps the instance's struct pointer, which the `MojoList *` accessors
+ * would read as a list header (SIGSEGV in `mojo_list_get_boxed`). Answers
+ * the instance's hidden `_data` list; any other word, including a real
+ * list pointer, comes back unchanged. Emitted wherever a word is coerced to
+ * `MojoList *` (`_safe_coerce_emit`). */
+int64_t mojo_listsub_word(int64_t w)
+{
+    return (int64_t)(intptr_t)_listsub_unwrap((MojoList *)(intptr_t)w);
+}
+
+/* The dict twin of `mojo_listsub_word`: a word stored in a `dict`-typed slot
+ * that holds a dict-subclass instance (`g.rows['x'] = Kd()` with `rows:
+ * dict[str, dict]`). The dict read hands back the instance's struct pointer,
+ * and `mojo_dict_len` would read its type tag as the dict header (len came
+ * back as an address). Answers the instance's backing dict via
+ * `_dictsub_unwrap`, which also covers the built-in subclass tags; any other
+ * word, including a real dict pointer, comes back unchanged. Emitted wherever
+ * a word is coerced to `MojoDict *` (`_subclass_word_for_container`). */
+int64_t mojo_dictsub_word(int64_t w)
+{
+    return (int64_t)(intptr_t)_dictsub_unwrap((MojoDict *)(intptr_t)w);
 }
 
 /* `collections.defaultdict` backing (a20n467): no TU in the dylib
@@ -12498,7 +12641,7 @@ static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
     /* The None KEY domain: `mojo_dict_key_word` spells a None-box key as this
      * sentinel (see `_none_probe_key`), and the probe must ask the keykind-3
      * arm below rather than look for a str key of its bytes. */
-    if (key == _none_probe_key) keykind = 3;
+    if (_key_is_none_box(key)) keykind = 3;
     /* Only text the INT-key conversion produced enters the integer domain: a
      * STR key that happens to spell a decimal is its own key (`"5"` is not
      * `5`), which is Python's rule and what keeps `{1: 'one', '1': 1}` two
@@ -12547,7 +12690,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
     if (d->used * 2 >= d->cap) _dict_grow(d);
     /* A None-box key arrives as `mojo_dict_key_word`'s sentinel: store it in
      * the keykind-3 domain, the same entry `mojo_dict_set_none_key_*` writes. */
-    if (key == _none_probe_key) keykind = 3;
+    if (_key_is_none_box(key)) keykind = 3;
     if (keykind == 2) keykind = 0;   /* a re-insert of an integer slot: the string domain, re-normalised below */
     _DictSlot *sl = _dict_find_k(d, key, keykind);
     if (!sl->key) {
@@ -12559,6 +12702,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
          * CPython's keep-the-first-key-object rule. */
         sl->keyobj = NULL;
         sl->keybool = 0;
+        sl->keyid = 0;
         if (keykind == 3) {
             sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
             sl->keykind = 3;
@@ -12569,6 +12713,20 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
             sl->keykind = 2;
             sl->ikey = iv;
             sl->keybool = _key_is_bool_text(key);
+            /* A t-string Template/Interpolation identity key arrives as the
+             * pointer's decimal (mojo_dict_key_word). Record the object so
+             * readback yields the Template/Interpolation, not the address.
+             * Theoretical collision with a real int of the same numeric value
+             * is unreachable from source (no way to obtain a pointer as int). */
+            if (!sl->keybool && iv >= 65536) {
+                if (mojo_is_registered_interp(iv)) {
+                    sl->keyobj = (void *)(intptr_t)iv;
+                    sl->keyid = 2;
+                } else if (_pr_has(&_reg_template, (uint64_t)iv)) {
+                    sl->keyobj = (void *)(intptr_t)iv;
+                    sl->keyid = 1;
+                }
+            }
         } else {
             sl->key = strdup(key ? key : "");
             sl->keykind = keykind;
@@ -12927,7 +13085,7 @@ static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
     if (!d || !d->cap || !d->slots) return NULL;
     /* A None-box key arrives as the sentinel `mojo_dict_key_word` returns;
      * probe the keykind-3 domain, not a str key of its bytes. */
-    if (key == _none_probe_key) keykind = 3;
+    if (_key_is_none_box(key)) keykind = 3;
     if (keykind == 3) {
         uint64_t mask = (uint64_t)d->cap - 1;
         uint64_t h = _ik_hash(0) & mask;
@@ -13069,7 +13227,7 @@ static void _raise_key_error_text(char *key)
     /* A None-box key's probe text is the static sentinel, not its spelling:
      * CPython's `KeyError: None` names the key object, so spell it None and
      * use the None args element rather than repr-quoting "\x01None". */
-    if (key == _none_probe_key) {
+    if (_key_is_none_box(key)) {
         _raise_key_error_owned(strdup("None"), _key_args_none());
         return;
     }
@@ -14377,7 +14535,10 @@ int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
 MojoList *mojo_dict_iter_unpack_list(MojoDictIter *it)
 {
     _DictSlot *sl = &it->dict->slots[it->order[it->pos]];
-    if (sl->keykind == 0) return (MojoList *)sl->keyobj;
+    if (sl->keykind == 0) {
+        if (sl->keyid != 0) return NULL; /* tstr identity key, not a tuple */
+        return (MojoList *)sl->keyobj;
+    }
     if (sl->keykind == 1 && sl->keyobj)
         return mojo_bytes_unpack_list((MojoBytes *)sl->keyobj);
     return NULL;
@@ -22121,6 +22282,30 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
 
 static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
 
+/* Set while `_getattr_any_lookup` iterates the registered dispatchers.
+ * `mojo_obj_getattr`'s class-table fallback for an instance read must stay
+ * silent inside that window: a dispatcher's own fallthrough lands back in
+ * `mojo_obj_getattr`, and answering the class table from inside the
+ * iteration would hand the read back as that dispatcher's answer before
+ * later dispatchers — the owning unit's, which binds methods — get their
+ * turn, making the answer depend on dispatcher registration order. */
+static int _mojo_attr_lookup_active = 0;
+
+/* A CLASS attribute read through an instance whose static type is unknown
+ * (`gen.SKIP` where `gen` is an untyped parameter). The class table's word
+ * for a METHOD is a bare function pointer, and only the owning unit's
+ * dispatcher can hand back the BOUND method (`mojo_bound_method_new`) a call
+ * site needs — a raw pointer called through `mojo_maybe_bound_call_N` reads
+ * its receiver from an unset register (the `Box.get()` gate fixture printed
+ * garbage that way). So this answer is `mojo_obj_getattr`'s LAST resort,
+ * after every dispatcher has declined: it exists for what no dispatcher
+ * knows (class-body data attributes), and it stays silent while a dispatcher
+ * iteration is in flight (`_mojo_attr_lookup_active`). */
+static int _mojo_instance_class_attr(void *obj, const char *attr, int64_t *out) {
+    int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
+    return tag > 0xffff && _class_lookup(tag, attr, out, 0);
+}
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
@@ -22150,6 +22335,8 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
      * back into this function from recursing. */
     { int _found; int64_t _dw = _getattr_any_lookup(obj, attr, &_found);
       if (_found) return _dw; }
+    { int64_t _ca; if (!_mojo_attr_lookup_active
+                    && _mojo_instance_class_attr(obj, attr, &_ca)) return _ca; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
@@ -22566,6 +22753,7 @@ static int _dict_uniform_val_kind(MojoDict *d)
  *  - everything else is a str key whose object IS its text, so 'p'. */
 static char _dict_key_kind_byte(_DictSlot *sl)
 {
+    if (sl->keyid != 0 && sl->keyobj) return MOJO_KIND_OBJ;
     if (sl->keyobj) return sl->keykind == 1 ? MOJO_KIND_BYTES : MOJO_KIND_LIST;
     if (sl->keykind == 2) return sl->keybool ? MOJO_KIND_BOOL : MOJO_KIND_INT;
     if (sl->keykind == 3) return MOJO_KIND_NONE;
@@ -22619,7 +22807,10 @@ MojoList *mojo_dict_keys(MojoDict *d) {
      * leaked. */
     for (int64_t oi = 0; oi < d->used; oi++) {
         _DictSlot *sl = &d->slots[order[oi]];
-        if (sl->keyobj) {
+        if (sl->keyid != 0 && sl->keyobj) {
+            mojo_list_append_kinded(out, (int64_t)(intptr_t)sl->keyobj, MOJO_KIND_OBJ, 'i');
+        }
+        else if (sl->keyobj) {
             if (sl->keykind == 1) mojo_list_append_kinded_bytes(out, (int64_t)(intptr_t)sl->keyobj);
             else mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
         }
@@ -25541,16 +25732,16 @@ int int_import_module(int importlib_obj, char *module_name) {
  * Uses POSIX regcomp/regexec for portability (no PCRE dependency).        */
 #include <regex.h>
 char *mojo_re_sub_fn(char *pattern, char *(*callback)(void *, char *), void *env, char *src) {
-    if (!pattern || !src) return src ? src : "";
+    if (!pattern || !src) return strdup(src ? src : "");
     regex_t re;
     /* Compile as extended regex (ERE); treat . as matching newlines via REG_NEWLINE off */
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return src;
+    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return strdup(src);
 
     size_t src_len = strlen(src);
     /* Result buffer: start with 4× source capacity, grow as needed */
     size_t out_cap = src_len * 4 + 64;
     char *out = (char *)malloc(out_cap);
-    if (!out) { regfree(&re); return src; }
+    if (!out) { regfree(&re); return strdup(src); }
     size_t out_len = 0;
 
     const char *pos = src;
@@ -25832,6 +26023,22 @@ char *mojo_interpolation_repr(MojoTStrInterpolation *in) {
     return out;
 }
 
+char *mojo_tstring_render_part_int(int64_t v) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    return strdup(buf);
+}
+
+char *mojo_tstring_render_part_bool(int64_t v) {
+    return strdup(v ? "True" : "False");
+}
+
+char *mojo_tstring_render_part_double(double v) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%g", v);
+    return strdup(buf);
+}
+
 /* `Template(strings=(...), interpolations=(...))` — the interpreter's
  * MojoTemplate.__str__ spelling. One-element tuples carry the trailing
  * comma CPython's tuple repr requires (`('plain',)`, `(interp,)`). */
@@ -26004,16 +26211,19 @@ char *mojo_re_escape(char *s) {
     return out;
 }
 
+/* Every return of the two `re.sub` entries is a string the caller owns and may
+ * free, so a pattern POSIX cannot compile answers a COPY of `src`: handing back
+ * `src` itself had `x = re.sub(p, r, x)` free the string it had just kept. */
 char *mojo_re_sub_str(char *pattern, char *repl, char *src) {
-    if (!pattern || !src) return src ? src : "";
+    if (!pattern || !src) return strdup(src ? src : "");
     if (!repl) repl = "";
     regex_t re;
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return src;
+    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return strdup(src);
 
     size_t src_len = strlen(src);
     size_t out_cap = src_len * 4 + 64;
     char *out = (char *)malloc(out_cap);
-    if (!out) { regfree(&re); return src; }
+    if (!out) { regfree(&re); return strdup(src); }
     size_t out_len = 0;
     size_t rlen = strlen(repl);
 
@@ -26466,6 +26676,14 @@ char *mojo_dict_key_word(int64_t w)
         if (bx->kind == 'v') return _int_str_transient(bx->bits);
         if (bx->kind == 'b') return _bool_str_transient(bx->bits);
     }
+    /* A t-string Template/Interpolation is identity-keyed (CPython:
+     * `t"a" == t"a"` is False, so a dict key is the object, not its
+     * rendered text). Key by pointer identity, not by rendered text;
+     * the pointer's decimal is the same identity spelling an unknown
+     * pointer falls back to, and it is stable for the object's life. */
+    if (mojo_is_registered_interp(w)
+        || (w >= 65536 && _pr_has(&_reg_template, (uint64_t)w)))
+        return _int_str_transient(w);
     return mojo_cstr_or_int_str(w);
 }
 
@@ -26485,6 +26703,29 @@ char *mojo_dict_key_word(int64_t w)
    the input address borrowed, the rest a fresh block — and the codegen's
    value arm deliberately does NOT release the result, because the callee may
    store it (see the call-site comment in emit_infra.py). */
+/* The string of a word returned through a `-> str` function. A value read out
+ * of a mixed container is a box, so a string box gives up its pointer (else its
+ * magic bytes "\x01..." are the text), and the None box gives NULL, which is
+ * what None is in a `char *`: false to `if got:` and `or`, and the None key to
+ * a dict (`_key_is_none_box`). */
+char *mojo_word_str_view(int64_t v) {
+    if (_box_spelled_by_kind(v)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)v;
+        if (bx->kind == 'p' || bx->kind == 's')
+            return (char *)(intptr_t)bx->bits;
+        if (bx->kind == 'n') return NULL;
+    }
+    return (char *)(intptr_t)v;
+}
+
+/* The left operand of `x in <str>` when `x` is a word of unknown kind. Python
+ * admits only a string there; the one other thing the codegen leaves in such a
+ * word is a character code, so anything past a byte is the string itself. */
+char *mojo_needle_str(int64_t v) {
+    if (v >= 0 && v < 256) return mojo_char_to_str((char)v);
+    return mojo_word_str_view(v);
+}
+
 char *mojo_word_cstr_value(int64_t v) {
     if (_box_spelled_by_kind(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
@@ -27017,6 +27258,9 @@ static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_
     if (!d || !ck) return;
     _DictSlot *sl = _dict_lookup_k(d, ck, keykind);
     if (!sl || !sl->key) return;
+    /* A t-string identity key already carries its object in keyobj/keyid;
+     * don't treat the word as a tuple/list to free or copy. */
+    if (sl->keyid != 0) return;
     /* An overwrite of the same key must not leak the object already there. An
      * existing bytes object is not freed (there is no free), and the tuple
      * case frees its copy. */
@@ -27049,7 +27293,17 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
         sl->keykind = 2;
         sl->ikey = k;
         sl->keybool = keybool ? 1 : 0;
+        sl->keyid = 0;
         sl->keyobj = NULL;
+        if (!sl->keybool && k >= 65536) {
+            if (mojo_is_registered_interp(k)) {
+                sl->keyobj = (void *)(intptr_t)k;
+                sl->keyid = 2;
+            } else if (_pr_has(&_reg_template, (uint64_t)k)) {
+                sl->keyobj = (void *)(intptr_t)k;
+                sl->keyid = 1;
+            }
+        }
         sl->seq = d->next_seq++;
         d->used++;
     }
@@ -29119,6 +29373,8 @@ char *mojo_box_kind_name(int64_t w)
     if (mojo_is_registered_list(w))
         return (char *)_str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
     if (mojo_boxed_is_str(w)) return (char *)_str_lit("str");
+    if (mojo_is_registered_interp(w)) return (char *)_str_lit("MojoTStrInterpolation");
+    if (w >= 65536 && _pr_has(&_reg_template, (uint64_t)w)) return (char *)_str_lit("MojoTStrTemplate");
     return (char *)_str_lit("int");
 }
 
@@ -31805,9 +32061,22 @@ static int _class_derives(int64_t tag, int64_t want, int depth)
  * profile as the generic dispatch. */
 int mojo_struct_isinst(int64_t obj, int64_t want)
 {
+    obj = mojo_unbox_plain(obj);   /* a mixed-container slot boxes the instance */
     int64_t tag = mojo_read_type_tag_safe(obj);
     if (tag == want) return 1;
     if (!_class_find(tag)) return 0;
+    return _class_derives(tag, want, 0);
+}
+/* `isinstance(list_slot_read, StaticStructCls)` where the value was a
+ * list-subclass instance unwrapped to its hidden `_data` list by
+ * `mojo_listsub_word`: the owner registry answers the owning class's tag, and
+ * the derivation walk answers subclass queries over the registered class
+ * table. A plain list has no owner entry, so it answers 0. */
+int mojo_listsub_isinst(int64_t w, int64_t want)
+{
+    int64_t tag = _listsub_owner_tag(w);
+    if (!tag) return 0;
+    if (tag == want) return 1;
     return _class_derives(tag, want, 0);
 }
 /* `isinstance(obj, Cls)` where `Cls` is a class made at run time: `obj` is an instance whose
@@ -31889,8 +32158,11 @@ static int _isinstance_word(int64_t obj, int64_t cls)
             return _class_derives(_builtin_exc_class_tag(ename),
                                   mojo_classobj_tag(cls), 0);
         }
-        return mojo_struct_isinst(obj, mojo_classobj_tag(cls))
-            || mojo_isinstance_rtclass(obj, cls);
+        if (mojo_struct_isinst(obj, mojo_classobj_tag(cls))
+            || mojo_isinstance_rtclass(obj, cls))
+            return 1;
+        int64_t otag = _listsub_owner_tag(obj);
+        return otag != 0 && _class_derives(otag, mojo_classobj_tag(cls), 0);
     }
     /* What is known to be a value is CPython's TypeError. The word 0 and a
      * number stay False: they are also what a class this compiler has no word
@@ -31901,7 +32173,12 @@ static int _isinstance_word(int64_t obj, int64_t cls)
         || (cls > 65536 && !(cls & 7) && _mojo_is_struct_word(cls)))
         mojo_raise_type_error((char *)"isinstance() arg 2 must be a type, "
                                       "a tuple of types, or a union");
-    return cls != 0 && mojo_struct_isinst(obj, cls);
+    if (cls != 0 && mojo_struct_isinst(obj, cls)) return 1;
+    if (cls != 0) {
+        int64_t otag = _listsub_owner_tag(obj);
+        if (otag != 0 && _class_derives(otag, cls, 0)) return 1;
+    }
+    return 0;
 }
 /* `isinstance(obj, cls)` where `cls` is a value: a class handle, the tag of a
  * static class, the word of a builtin type, or a tuple of any of these. `obj`
@@ -32198,21 +32475,23 @@ static int64_t _getattr_any_lookup(void *obj, char *attr, int *found)
     /* Reentrancy guard: a TU dispatcher's fallthrough lands in
      * `mojo_obj_getattr`, which now consults this lookup too — without
      * the guard the consult re-enters the iteration already running and
-     * recurses through the same dispatchers forever. */
-    static int _lookup_active = 0;
-    if (_lookup_active) { *found = 0; return 0; }
-    _lookup_active = 1;
-    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _lookup_active = 0; return _cw; } }
+     * recurses through the same dispatchers forever. The same flag keeps
+     * `mojo_obj_getattr`'s class-table instance fallback (below the
+     * dispatchers) silent inside the iteration, so a fallthrough cannot
+     * answer the class table before later dispatchers get their turn. */
+    if (_mojo_attr_lookup_active) { *found = 0; return 0; }
+    _mojo_attr_lookup_active = 1;
+    { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) { *found = 1; _mojo_attr_lookup_active = 0; return _cw; } }
     int saved = _mojo_getattr_nothrow;
     _mojo_getattr_nothrow = 1;
     for (int i = 0; i < _n_getattr_dispatchers; i++) {
         _mojo_getattr_missed = 0;
         int64_t r = _getattr_dispatchers[i](obj, attr);
-        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _lookup_active = 0; return r; }
+        if (!_mojo_getattr_missed) { _mojo_getattr_nothrow = saved; *found = 1; _mojo_attr_lookup_active = 0; return r; }
     }
     _mojo_getattr_nothrow = saved;
     *found = 0;
-    _lookup_active = 0;
+    _mojo_attr_lookup_active = 0;
     return 0;
 }
 /* A struct INSTANCE used as a callable (`action(parser, namespace, ...)`

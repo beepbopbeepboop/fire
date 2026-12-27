@@ -104,7 +104,7 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/cpp_core.py::_field_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_un_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/middle/valueinfo.py::WordFacts.mark_mixed_field": "writes `kind` of a `ValueInfo` record (mojo/middle/valueinfo.py), a plain class, not an AST node",
-    "ast_rewriter.py::Lit.__init__": "the rewriter's own pattern dataclass, not an AST node",
+    "mojo/middle/valueinfo.py::WordFacts.mark_boxed_nobind": "writes `kind` of a `ValueInfo` record (mojo/middle/valueinfo.py), a plain class, not an AST node",    "ast_rewriter.py::Lit.__init__": "the rewriter's own pattern dataclass, not an AST node",
     "ast_rewriter.py::Node.__init__": "ditto",
     "ast_rewriter.py::Optional_.__init__": "ditto",
     "ast_rewriter.py::RewriteRule.__init__": "ditto",

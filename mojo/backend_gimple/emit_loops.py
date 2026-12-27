@@ -330,6 +330,7 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     # today's word-dispatch body.
     _fw_var = False
     _int_var = False
+    _big_var = False
     _vcn = None
     if (isinstance(var, str)
             and _as_str(_loop_var_ctype) == 'int64_t'
@@ -373,6 +374,19 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
             # withdrawn at loop end, and the assignment carry discards it
             # on a non-integer store inside the body.
             _int_var = _clean and not gen._word_is_int_word(_vcn)
+            # Bignum mode (`not _plain_only`): the counter is a box word
+            # whenever a bound is a bignum (`mojo_box_int` / `mojo_range_big_
+            # next` hand back the 'I' box), so `var` holds a BOX address in
+            # the body, not an integer. Its name joins the shared unknown-
+            # kind set for the body, so `print(var)` / `str(var)` / f-strings
+            # render it by the runtime kind (`mojo_repr_word`) instead of as
+            # the decimal of the box's pointer. Scoped to the body and
+            # withdrawn at loop end, exactly like `_fw_var`.
+            _big_var = (not _plain_only) and _clean
+    _big_added = False
+    if _big_var and _as_str(var) not in gen._dyn_word_locals:
+        gen._dyn_word_locals.add(_as_str(var))
+        _big_added = True
     if _fw_var:
         gen._fw_locals.add(_as_str(var))
     if _int_var:
@@ -381,6 +395,8 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     gen._gen_loop_body(node.body)
     gen.loop_stack.pop()
     gen._loop_depth -= 1
+    if _big_added:
+        gen._dyn_word_locals.discard(_as_str(var))
     if _fw_var:
         gen._fw_locals.discard(_as_str(var))
     if _int_var:
@@ -925,7 +941,7 @@ def _gen_for_findall_loop(gen, node: gimple_ctypes.ForStmt) -> None:
     _close_regex_scan(gen, pieces)
     if ngroups >= 2:
         _elem_put(gen, res, 'MojoList *')
-        gen._tuple_slot_types[res] = ['char *'] * ngroups
+        gen._elem_tuple_slots[res] = ['char *'] * ngroups
 
     # `re.findall` returns a real list, and the consuming `for` loop must
     # iterate THAT list. Give the result a declared name (with its element
@@ -938,7 +954,7 @@ def _gen_for_findall_loop(gen, node: gimple_ctypes.ForStmt) -> None:
         _elem_put(gen, _tmp, 'char *')
     else:
         _elem_put(gen, _tmp, 'MojoList *')
-        gen._tuple_slot_types[_tmp] = ['char *'] * ngroups
+        gen._elem_tuple_slots[_tmp] = ['char *'] * ngroups
     gen._gen_for_list(node.target, _tmp, node.body, proven_real=True)
 
 
@@ -2550,6 +2566,8 @@ def _zip_carry_seq_types(gen, src: str, dst: str) -> None:
         gen._nested_elem_types[_dst] = gen._nested_elem_types[_src]
     if _src in gen._tuple_slot_types:
         gen._tuple_slot_types[_dst] = gen._tuple_slot_types[_src]
+    if _src in gen._elem_tuple_slots:
+        gen._elem_tuple_slots[_dst] = gen._elem_tuple_slots[_src]
 
 
 def _zip_slot_proven_int(gen, list_ptr: str, raw_elem) -> bool:
@@ -2674,7 +2692,8 @@ def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str,
         # tagged read boxes it as the shared 'v' VALUE box.
         _nested_boxed = bool(boxed_context) and (
             gen._word_has_slot_kinds(list_ptr)
-            or (_as_str(list_ptr) not in gen._tuple_slot_types
+            or (_as_str(list_ptr) not in gen._elem_tuple_slots
+                and _as_str(list_ptr) not in gen._tuple_slot_types
                 and _as_str(list_ptr) not in gen._nested_elem_types)
             or _tuple_slot_types_plain_int(gen, list_ptr))
         for j, nn in enumerate(_nested_names):
@@ -3498,6 +3517,14 @@ def _gen_for_enumerate(gen, node):
                     ip = gen._cast('int64_t', ts)
                     gen._copy(f"{cv}", f"{ip}")
                     gen._actual_types[vname] = 'char *'
+            elif gimple_ctypes.TypeLattice.is_double(suf_inner):
+                ds = gen._rt_call('double', 'mojo_list_get_double',
+                                  [tuple_ptr, f"{vi}"])
+                vt_in = _var_spelling(gen, vname, pair_elem)
+                if gimple_ctypes.TypeLattice.is_double(vt_in):
+                    gen._copy(f"{cv}", ds)
+                else:
+                    gen._safe_coerce_emit('double', vt_in, ds, cv)
             else:
                 if gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, vname, pair_elem)):
                     # The ONE shared unknown-kind slot bind
@@ -3843,6 +3870,15 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     else:
         var_names = None
         _fl_ctype = _as_str(elem) if elem is not None else elem
+        # A name the pre-pass marked conflicting (for/str reuse, etc.) has no
+        # single C type; do not let a wrong element-type guess override the
+        # boxed word the pre-pass chose.
+        _fn = _as_str(getattr(gen, 'current_func_name', '') or '')
+        _conf = (getattr(gen, '_multi_kind_locals', None) or {}).get(_fn)
+        if (not share_var_with_sibling_arm and _conf
+                and _as_str(var) in _conf):
+            _fl_ctype = 'int64_t'
+            elem = 'int64_t'
         # Same rebind hazard `_gen_for_set` documents and fixes: a loop
         # TARGET is not a read of an existing name, so `_declare_var`'s
         # first-decl-wins default is wrong here -- `for x in [1, 2]:`
@@ -4237,6 +4273,19 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                     # f-strings, method args) — otherwise the char* boxed
                     # into the int64_t loop var reads as %ld (decimal addr).
                     gen._actual_types[vn] = 'char *'
+            elif gimple_ctypes.TypeLattice.is_double(suf):
+                # A slot the record says is a raw double (`("a", 2.5)`):
+                # read it with the double accessor, not the int one, whose
+                # `_safe_coerce_emit('int64_t', 'double', ...)` turned the
+                # uint64 slot bits into a numeric double (4.6e18 for 2.5).
+                # `_tuple_elem_value` already did this for tuple unpacking;
+                # the loop-target twin reads `slot_elems` from the same
+                # `_elem_tuple_slots` record and must apply the same rule.
+                ds = gen._rt_call('double', 'mojo_list_get_double', [_as_str(ptr), f"{i}"])
+                if gimple_ctypes.TypeLattice.is_double(vt):
+                    gen._copy(f"{cvn}", ds)
+                else:
+                    gen._safe_coerce_emit('double', vt, ds, cvn)
             elif boxed_slots and gimple_ctypes.TypeLattice.is_word(vt):
                 # The tuples of this list record their own per-slot kinds (what a call through
                 # a function value yielded: a None, a string, a float beside an int): the ONE

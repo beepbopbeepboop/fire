@@ -269,6 +269,24 @@ PAST = '''def at(s, i):
 print(at("hey", {}))
 '''
 
+# Naming `bytes` anywhere in a unit used to keep every character of a string
+# an integer, because the inference told a `bytes` from a `str` only for the
+# whole unit. The two are told apart per value now, so a character stays text
+# beside a literal of bytes, and a byte of the `bytes` is still the integer
+# its word is.
+BYTES_BESIDE = '''s = "hello"
+B = b"xy"
+print(s[0], s[-1], B[0], B[1])
+print(s[0] + s[1], len(s), len(B))
+'''
+#: A `bytes` the inference answers from a call: its element is the integer
+#: CPython's, and `decode` answers the text again.
+ENCODED = '''def code(t):
+    return t.encode()
+
+print(code("hey")[0], "hey".encode()[1], code("hi").decode())
+'''
+
 #: What a library's parameter is given where the caller gives nothing.
 DEFAULTS = {
     "left_out": ('''def f(x, r=0.5, n=2):
@@ -367,6 +385,18 @@ def stops(arch, folder, file, _want):
     return None if out and "exit 1" in out else out or "it printed nothing"
 
 
+def stops_first(arch, folder, file, _want):
+    """`stops`, of the build that reads the kinds from the source."""
+    out, r = O.build(arch, folder, file, first=True)
+    if r.returncode:
+        return "did not build: " + (r.stderr or r.stdout).strip()[-400:]
+    ran = O.run_captured([out])
+    if ran.returncode and not ran.stdout.strip():
+        return None
+    return (f"printed {ran.stdout.strip()!r}, exit {ran.returncode}; "
+            f"want a stop with nothing printed")
+
+
 def cases():
     files = {"lib_kinds.py": LIB, "p.py": NAMES + HERE}
     yield "of_a_library", files, "p.py", O.runs, O.by_cpython(files, "p.py")
@@ -396,10 +426,21 @@ def cases():
                       'print(pick("x", 1), pick("y", 0))\n'}
     yield "a_library_picks_by_a_literal_argument", picked, "p.py", \
         O.runs_first, O.by_cpython(picked, "p.py")
+    noneint = {"lib_back.py": "def pick(n):\n    return None if n else 0\n",
+               "p.py": "from lib_back import pick\nn = 0\n"
+                       "print(pick(n))\n"}
+    yield "a_library_answer_that_is_none_or_an_int", noneint, "p.py", \
+        stops_first, None
     byte = {"p.py": "def f(b, s):\n    print(b[1], s[2] == s[0])\n\n\n"
             "f(b\"hey\", \"aba\")\n"}
     yield "an_element_of_bytes", byte, "p.py", O.runs, O.by_cpython(
         byte, "p.py")
+    beside = {"p.py": BYTES_BESIDE}
+    yield "characters_beside_bytes", beside, "p.py", O.runs, O.by_cpython(
+        beside, "p.py")
+    encoded = {"p.py": ENCODED}
+    yield "bytes_from_encode", encoded, "p.py", O.runs, O.by_cpython(
+        encoded, "p.py")
     for i in (3, -4):
         yield (f"past_the_end_{'after' if i > 0 else 'before'}",
                {"p.py": PAST.format(i)}, "p.py", stops, None)
@@ -411,6 +452,12 @@ def cases():
         files = {"p.py": text}
         yield "int_and_float_" + name, files, "p.py", O.runs_first, O.by_cpython(
             files, "p.py")
+    stored_zero = {"p.py": "d = {1: 0}\n\n\ndef f(k):\n"
+                           "    v = d[k] if k in d else None\n"
+                           "    if v is None:\n        return 1\n"
+                           "    return 0\nprint(f(1), f(2))\n"}
+    yield "a_stored_zero_is_not_none", stored_zero, "p.py", O.runs_first, \
+        O.by_cpython(stored_zero, "p.py")
     whole = {"lib_kinds.py": LIB,
              "p.py": "from lib_kinds import names\nprint(names())\n"}
     yield "a_library_s_container", whole, "p.py", O.runs, O.by_cpython(

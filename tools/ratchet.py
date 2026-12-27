@@ -14,18 +14,29 @@ fails when something NOT on the list breaks, or something on it starts passing
         `name` as a constant 0. No build and no run: it reads a fire.ci that an
         earlier self-build left in <dir>/work/.fire.build/.
 
-    python3 tools/ratchet.py files SHDIR [FILE...]  # make ratchet-files SH=...
-        Runs an ALREADY BUILT <SHDIR>/mojo_selfhost over single .py files (default:
-        every small program under tools/) and compares each `.ci` with the reference's.
-        Collects every failure in one pass; no rebuild.
+    python3 tools/ratchet.py files BINARY [FILE...]  # make ratchet-files
+        Runs an ALREADY BUILT self-hosted compiler (BINARY, or a directory
+        holding `mojo` or `mojo_selfhost`) with `--dump` over one file at a
+        time and compares each `.ci` with the Python compiler's: the same
+        identity `bootstrap-verify` checks, without building anything. With no
+        FILE: every module `fire.py` imports, every root source, and the small
+        programs under tools/. Collects every failure in one pass.
+
+    python3 tools/ratchet.py diffs                   # make ratchet-diffs
+        Groups what the last `files` run left in build/ratchet_files into
+        distinct differences (by function and declaration), most widespread
+        first, each with the smallest file that shows it. No build, no run.
 
 The working loop: collect failures with `files` and `markers`, reduce each to a
 small program in ratchet_cases/, fix until `ratchet` is green, and only then
 self-build again (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).
 """
 import argparse
+import ast
+import collections
 import concurrent.futures
 import difflib
+import filecmp
 import glob
 import os
 import re
@@ -141,69 +152,202 @@ def markers(args):
     return verdict(found, found | known, KNOWN_MARKERS, args.update)
 
 
+def import_closure(start):
+    """The repo's own modules reachable from `start` by import statements."""
+    seen, todo = set(), [start]
+    while todo:
+        rel = todo.pop()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        with open(os.path.join(ROOT, rel), errors='replace') as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                mods = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                mods = [node.module] + [node.module + '.' + a.name for a in node.names]
+            else:
+                continue
+            for mod in mods:
+                base = mod.replace('.', '/')
+                for cand in (base + '.py', base + '/__init__.py'):
+                    if os.path.exists(os.path.join(ROOT, cand)):
+                        todo.append(cand)
+    return seen
+
+
+DUMP_LIMIT_GB = 14
+
+
 def default_files():
-    """Every small program in the tree. NOT the compiler's own modules: each one
-    imports most of the compiler, so a single reference dump of
-    mojo/middle/calls_shared.py was still running after 9 CPU minutes."""
-    out = []
-    for pat in ('tools/selfhost_programs/*.mojo', 'tools/pydiff_corpus/**/*.py',
+    """The compiler's own modules, the root sources and the small programs."""
+    out = {os.path.join(ROOT, rel) for rel in import_closure('fire.py')}
+    for pat in ('*.mojo', 'tools/selfhost_programs/*.mojo', 'tools/pydiff_corpus/**/*.py',
                 'tools/ratchet_cases/*.py'):
-        out += sorted(glob.glob(os.path.join(ROOT, pat), recursive=True))
-    return out
+        out.update(glob.glob(os.path.join(ROOT, pat), recursive=True))
+    # Smallest first: most results arrive early, the large modules last.
+    return sorted(out, key=lambda p: (os.path.getsize(p), p))
 
 
-def run_file(exe, src, out_dir, keep):
-    rel = os.path.relpath(os.path.abspath(src), ROOT)
-    work = os.path.join(out_dir, rel.replace(os.sep, '__'))
-    os.makedirs(work, exist_ok=True)
+def dump(argv, src, work):
+    """One `--dump` in `work`; (return code, the `.ci` text or None)."""
     ci = os.path.join(work, os.path.splitext(os.path.basename(src))[0] + '.ci')
-
-    def take():
-        if not os.path.exists(ci):
-            return False, ''
-        with open(ci, encoding='utf8', errors='replace') as f:
-            text = f.read()
+    if os.path.exists(ci):
         os.unlink(ci)
-        return True, text
-
-    take()
+    env = dict(os.environ, MOJO_HOME=ROOT, PYTHONPATH=ROOT)
     try:
-        ref_run = selfhost_probe.run_reference(os.path.abspath(src), work)
+        # Each compile has its own ceiling: one oversized module is one FAILED
+        # line, not the end of the run.
+        rc = subprocess.run([sys.executable, os.path.join(HERE, 'memcap.py'), '--limit-gb',
+                             str(DUMP_LIMIT_GB), '--', *argv, '--dump', src],
+                            cwd=work, env=env, capture_output=True,
+                            timeout=selfhost_probe.MAX_SECONDS).returncode
     except subprocess.TimeoutExpired:
-        return rel, 'SKIP'
-    ref_has, ref = take()
-    rc, stderr, _ = selfhost_probe.run_bounded([exe, '--dump-full', os.path.abspath(src)], work)
-    got_has, got = take()
-    diff = list(difflib.unified_diff(ref.split('\n'), got.split('\n'), 'ref', 'self',
-                                     lineterm='', n=0))
-    res = selfhost_probe.classify(ref_run.returncode, (ref_run.stdout or '') + (ref_run.stderr or ''),
-                                  ref_has, rc, stderr, got_has, diff)
-    if res == 'DIFFERENT' and keep:
-        with open(os.path.join(work, 'diff.txt'), 'w') as f:
-            f.write('\n'.join(diff) + '\n' + stderr[-2000:])
-    return rel, res
+        return 'timeout', None
+    if rc != 0 or not os.path.exists(ci):
+        return rc, None
+    with open(ci, encoding='utf8', errors='replace') as f:
+        return rc, f.read()
+
+
+def run_file(exe, src, out_dir):
+    src = os.path.abspath(src)
+    rel = os.path.relpath(src, ROOT)
+    # One level per side below `out_dir`, so both see the same relative paths
+    # and the `#line` directives agree.
+    name = rel.replace(os.sep, '__')
+    ref_dir, got_dir = os.path.join(out_dir, 'ref', name), os.path.join(out_dir, 'self', name)
+    os.makedirs(ref_dir, exist_ok=True)
+    os.makedirs(got_dir, exist_ok=True)
+    _, ref = dump([sys.executable, os.path.join(ROOT, 'fire.py')], src, ref_dir)
+    rc, got = dump([exe], src, got_dir)
+    if ref is None:
+        return rel, 'SKIP', 'the Python compiler wrote no .ci'
+    if got is None:
+        return rel, 'FAILED', 'rc=%s' % rc
+    if got != ref:
+        return rel, 'DIFFERENT', '%d vs %d bytes' % (len(ref), len(got))
+    return rel, 'identical', ''
 
 
 def files(args):
-    shdir = os.path.abspath(args.shdir)
-    exe = os.path.join(shdir, 'mojo_selfhost')
-    if not os.path.exists(exe):
-        print('no binary at %s (tools/selfhost_probe.py build <dir>)' % exe)
+    exe = os.path.abspath(args.binary)
+    if os.path.isdir(exe):
+        found = [p for p in (os.path.join(exe, n) for n in ('mojo_selfhost', 'mojo'))
+                 if os.path.isfile(p)]
+        exe = found[0] if found else os.path.join(exe, 'mojo')
+    if not os.path.isfile(exe):
+        print('no binary at %s' % exe)
         return 2
-    out_dir = os.path.join(shdir, 'ratchet')
+    out_dir = os.path.join(ROOT, 'build', 'ratchet_files')
     selfhost_probe.MAX_SECONDS = args.timeout
     srcs = args.files or default_files()
     failing, ran = set(), set()
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        for rel, res in pool.map(lambda s: run_file(exe, s, out_dir, True), srcs):
-            print('%-60s %s' % (rel, res), flush=True)
+        jobs = [pool.submit(run_file, exe, s, out_dir) for s in srcs]
+        for job in concurrent.futures.as_completed(jobs):
+            rel, res, why = job.result()
+            print('%-60s %s %s' % (rel, res, why), flush=True)
             if res == 'SKIP':
                 continue
             ran.add(rel)
-            if res == 'DIFFERENT':
+            if res != 'identical':
                 failing.add(rel)
-    print('diffs under ' + out_dir)
+    print('outputs under ' + out_dir)
     return verdict(failing, ran, KNOWN_FILES, args.update)
+
+
+# Temporaries, string-literal slots and block labels number sequentially, so one
+# extra one renames everything after it.
+_NUMBERED = re.compile(r'\b_t\d+\b|\b_slit_\d+\b|\bbb_\d+\b')
+_LOCAL_DECL = re.compile(r'^\s+[\w ]+[ *]+_t\d+;$')
+_HEAD = re.compile(r'\b(\w+) ?\(')
+
+
+def split_ci(path):
+    """(top-level lines, {function name: [body lines]}) of one generated file,
+    with `#line` directives, temporary declarations and numbering removed."""
+    tops, funcs, body, prev = [], {}, None, ''
+    with open(path, encoding='utf8', errors='replace') as f:
+        for raw in f:
+            line = raw.rstrip('\n')
+            if line.startswith('#line') or _LOCAL_DECL.match(line) or not line.strip():
+                continue
+            line = _NUMBERED.sub('N', line)
+            if body is None:
+                if line.endswith('{') and line != '{' and '(' in line and not line[0].isspace() \
+                        and line.startswith(('static ', 'int', 'char', 'void', '__GIMPLE', 'Mojo')):
+                    head = _HEAD.search(line)
+                    body = funcs.setdefault(head.group(1) if head else line, [line])
+                elif line == '{':
+                    head = _HEAD.search(prev)
+                    name = head.group(1) if head else prev
+                    if tops and tops[-1] == prev:
+                        tops.pop()
+                    body = funcs.setdefault(name, [prev])
+                else:
+                    tops.append(line)
+                    prev = line
+            elif line == '}':
+                body = None
+            else:
+                body.append(line)
+    return tops, funcs
+
+
+def first_hunk(a, b):
+    """The first lines at which two function bodies disagree."""
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return tuple(x.strip() for x in a[i:i + 3]), tuple(x.strip() for x in b[i:i + 3])
+
+
+# One key for a whole family of per-name declarations.
+_FUNCPTR = re.compile(r'_funcptr_\w+ = \(void \*\)\w+')
+
+
+def file_faults(ref, got):
+    """The distinct ways two generated files differ, as hashable keys."""
+    (at, af), (bt, bf) = split_ci(ref), split_ci(got)
+    out = []
+    ac, bc = collections.Counter(at), collections.Counter(bt)
+    for side, extra in (('only python', ac - bc), ('only self', bc - ac)):
+        out.extend({(side + ' declaration', _FUNCPTR.sub('_funcptr_X = X', line)) for line in extra})
+    for side, names in (('only python', af.keys() - bf.keys()), ('only self', bf.keys() - af.keys())):
+        out.extend((side + ' function', n) for n in names)
+    for n in af.keys() & bf.keys():
+        if af[n] != bf[n]:
+            out.append(('body', n, first_hunk(af[n], bf[n])))
+    if not out and (at != bt or list(af) != list(bf)):
+        out.append(('order only', 'top-level' if at != bt else 'functions'))
+    if not out:
+        out.append(('numbering only', ''))
+    return out
+
+
+def diffs(args):
+    """Group the differences the last `files` run left under build/ratchet_files."""
+    base = os.path.join(ROOT, 'build', 'ratchet_files')
+    where = collections.defaultdict(list)
+    for name in sorted(os.listdir(os.path.join(base, 'ref'))):
+        ci = os.path.splitext(name.split('__')[-1])[0] + '.ci'
+        ref, got = os.path.join(base, 'ref', name, ci), os.path.join(base, 'self', name, ci)
+        if not (os.path.exists(ref) and os.path.exists(got)) or filecmp.cmp(ref, got, False):
+            continue
+        for key in file_faults(ref, got):
+            where[key].append((os.path.getsize(ref), name.replace('__', '/')))
+    ranked = sorted(where.items(), key=lambda kv: (-len(kv[1]), min(kv[1])))
+    print('%d distinct differences' % len(ranked))
+    for key, hits in ranked[:args.top]:
+        print('%4d files  %s  [smallest: %s]' % (len(hits), key[0], min(hits)[1]))
+        if key[0] == 'body':
+            print('      in ' + key[1])
+            for tag, lines in zip(('py  ', 'self'), key[2]):
+                for line in lines:
+                    print('      %s %s' % (tag, line[:150]))
+        elif key[1]:
+            print('      ' + key[1][:150])
+    return 0
 
 
 def main():
@@ -218,11 +362,14 @@ def main():
     p.add_argument('fire_ci')
     p.set_defaults(fn=markers)
     p = sub.add_parser('files')
-    p.add_argument('shdir')
+    p.add_argument('binary')
     p.add_argument('files', nargs='*')
     p.add_argument('-j', '--jobs', type=int, default=4)
     p.add_argument('--timeout', type=int, default=600)
     p.set_defaults(fn=files)
+    p = sub.add_parser('diffs')
+    p.add_argument('--top', type=int, default=40)
+    p.set_defaults(fn=diffs)
     for p in sub.choices.values():
         p.add_argument('--update', action='store_true', help='record this run as the known list')
     args = ap.parse_args()

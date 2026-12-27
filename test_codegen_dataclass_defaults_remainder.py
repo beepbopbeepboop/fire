@@ -203,6 +203,40 @@ is_none_list([1])
                    'True\nFalse\nTrue\nFalse\nFalse\nTrue\nFalse\n')
 
 
+# --------------------------------------- case 6b (imported None parameter shapes)
+
+def case_imported_reference_param_none() -> None:
+    helper = '''\
+def index_or_none(v):
+    if v is None:
+        return -1
+    return v[0]
+'''
+    main = '''\
+from helper import index_or_none
+print(index_or_none(None))
+print(index_or_none([7]))
+'''
+    check_per_file('imported_reference_param_none',
+                   {'helper': helper, 'main': main}, '-1\n7\n')
+
+
+def case_imported_printed_param_none() -> None:
+    helper = '''\
+def show_pair(a, b):
+    print(a is None)
+    print(b)
+'''
+    main = '''\
+from helper import show_pair
+show_pair(None, 0)
+show_pair(0, None)
+'''
+    check_per_file('imported_printed_param_none',
+                   {'helper': helper, 'main': main},
+                   'True\n0\nFalse\nNone\n')
+
+
 # ----------------------------------------------------------------- case 7 (row 12)
 
 def case_global_list_augassign_read() -> None:
@@ -255,6 +289,8 @@ CASES = {
     'imported_dataclass_module_alias_ctor': case_imported_dataclass_module_alias_ctor,
     'imported_dataclass_repr_eq': case_imported_dataclass_repr_eq,
     'imported_function_none_argument': case_imported_function_none_argument,
+    'imported_reference_param_none': case_imported_reference_param_none,
+    'imported_printed_param_none': case_imported_printed_param_none,
     'global_list_augassign_read': case_global_list_augassign_read,
     'post_init_with_initvar': case_post_init_with_initvar,
 }

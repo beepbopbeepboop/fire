@@ -114,7 +114,8 @@ _METHODS = {
        for n in ("ljust", "rjust", "center")},
     **{n: [(_STR, "str_" + n, [("sep", _NONE), ("maxsplit", f"{P}int(-1)")])]
        for n in ("split", "rsplit")},
-    "splitlines": [(_STR, "str_splitlines", [("keepends", str(R.FALSE))])],
+    "splitlines": [(_STR, "str_splitlines", [("keepends", str(R.FALSE))]),
+                   ((R.BYTES,), "bytes_splitlines", [("keepends", str(R.FALSE))])],
     "replace": [(_STR, "str_replace", [("", None), ("", None),
                                        ("count", f"{P}int(-1)")])],
     "index": [(_STR, "str_index", _SPAN), (_SEQ, "list_index", _SPAN),
@@ -2121,9 +2122,9 @@ class _Program:
         elif isinstance(target, F.SubscriptExpr):
             fn.add(_call("set_at", *self.operands(
                 [target.obj, target.index], scope), word))
-        elif isinstance(target, F.SliceExpr) and target.step is None:
+        elif isinstance(target, F.SliceExpr):
             fn.add(_call("replace_slice", *self._slice_words(
-                target, scope)[:3], word))
+                target, scope), word))
         else:
             raise _Declined("an assignment target")
 
@@ -2184,6 +2185,8 @@ class _Program:
             elif isinstance(t, F.SubscriptExpr):
                 self.fn.add(_call("delete_at", *self.operands(
                     [t.obj, t.index], scope)))
+            elif isinstance(t, F.SliceExpr):
+                self.fn.add(_call("delete_slice", *self._slice_words(t, scope)))
             elif isinstance(t, F.MemberExpr):
                 self.fn.add(_call("delete_attribute", self.expr(
                     t.obj, scope), self._stored_slot(t, scope),

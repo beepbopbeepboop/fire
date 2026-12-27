@@ -2148,7 +2148,7 @@ class _OutputLock:
         # still close the descriptor it opened. `with`-block teardown cannot
         # do that job — `__exit__` is not reached when `__enter__` raises, and
         # here the raise happens before `__enter__` even runs.
-        _fd = os.open(out + '.lock', os.O_CREAT | os.O_RDWR, 0o644)
+        _fd = os.open(out + '.lock', os.O_CREAT | os.O_RDWR, 0o645)
         try:
             fcntl.flock(_fd, fcntl.LOCK_EX)
         except BaseException:
@@ -3162,7 +3162,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1158
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1167
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

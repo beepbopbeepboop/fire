@@ -1875,6 +1875,30 @@ def replace_word(text: str, word: str, repl: str, before_close: bool = False) ->
     return ''.join(parts)
 
 
+def drop_qualifier_words(text: str, words: list) -> str:
+    """`re.sub(r'\\b(w1|w2|...)\\s+(?=\\w)', '', text)` without a run-time
+    regex: each of `words` that is followed by whitespace and then a word goes,
+    with that whitespace. The pattern's lookahead is beyond the compiled
+    compiler's regex engine, which left the text unchanged."""
+    for word in words:
+        w: str = word
+        n = len(text)
+        parts: list[str] = []
+        last = 0
+        for _st in word_starts(text, w):
+            st = int(_st)
+            j = st + len(w)
+            k = j
+            while k < n and _decl_scan_space(text[k]):
+                k += 1
+            if k > j and k < n and (text[k] == '_' or text[k].isalnum()):
+                parts.append(text[last:st])
+                last = k
+        parts.append(text[last:])
+        text = ''.join(parts)
+    return text
+
+
 def name_in_import_list(names_text: str, name: str) -> bool:
     """`re.search(rf'(?:^|[\\s,(]){re.escape(name)}(?:[\\s,)]|$)', names_text)`:
     `name` appears in an import's name list as a whole entry, delimited by
@@ -3373,6 +3397,15 @@ def _join_import_member(mod: str, name: str) -> str:
 # is matched first so a doubled backslash followed by `0` is not an escape.
 _NUL_SPELLING = re.compile(
     r'\\\\|\x00|\\x00|\\u0{4}|\\U0{8}|\\N\{NULL\}|\\0{1,3}(?![0-7])')
+
+
+def is_python_source(gen) -> bool:
+    """True when the source currently being lowered is Python (`.py`).
+
+    The source language is decided by the source filename, the same rule the
+    interpreter uses (`self.filename.endswith('.py')`): a `.mojo` source — or
+    no filename, for a synthesized/bootstrap unit — is Mojo."""
+    return _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
 
 
 def _c_escape(s: str) -> str:

@@ -279,7 +279,7 @@ def _hub_member_is_global(gen, hub_ref: str, member: str) -> bool:
     it as a constant 0."""
     if not hub_ref or member in gen.struct_field_types or _is_selfhost_module_name(member):
         return False
-    if gen._module_global_field_type(hub_ref, member) is not None:
+    if gen._module_global_field_type(hub_ref, member):
         return True
     return getattr(gen, '_global_to_module', {}).get(member) == hub_ref
 

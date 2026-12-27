@@ -39,6 +39,9 @@ from formal import truth_only as TRUTH
 
 #: The names written here. None of them is a name a program would spell.
 _KIND, _RESULT = "_fire_kind_", "_fire_kind_of_result"
+#: A list's kind number: truth is its length, not its word. 0 is word/None,
+#: 1..N are structs, so a negative sentinel cannot collide.
+_LIST_KIND = -1
 #: Each round settles what the last one made visible, one level at a time.
 _ROUNDS = 64
 
@@ -293,18 +296,19 @@ class _Look:
     # ── which struct a value is ──
 
     def kind(self, scope, node):
-        """An expression for the number of the struct `node` holds, read after
-        `node` is evaluated; 0 is None, and a word's too. For a list, the list
-        of its elements'."""
+        """An expression for the SCALAR kind number of `node`, read after it is
+        evaluated: 0 is None or a word, 1..N a struct, -1 a list/tuple.
+
+        A list's per-element kinds are a separate shadow (`_list_kinds`),
+        because a name bound only to a list is also a possible list in a
+        Mixed; the scalar number says which path it is on, and the element
+        kinds say what an element is on the list path."""
         held = scope._held(node) if isinstance(node, F.AugAssignStmt) \
             else scope.of(node)
         if held is OPS.NONE or held is OPS.WORD:
             return _number(0)
-        if isinstance(held, OPS.Items):
-            if isinstance(node, OPS._LISTS):
-                return F.ListExpr([self.kind(scope, e) for e in node.elements])
-            if held.item is OPS.WORD or held.item is None:
-                raise _Unknown
+        if isinstance(held, (OPS.Items, OPS.Tuple)):
+            return _number(_LIST_KIND)
         elif isinstance(held, OPS.Mixed):
             pass                    # a name's number is kept beside it below
         elif not isinstance(held, OPS.Obj):
@@ -322,7 +326,7 @@ class _Look:
             return self.need_field(scope, node)
         if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
                 and isinstance(scope.of(node.obj), OPS.Items):
-            return F.SubscriptExpr(self.kind(scope, node.obj),
+            return F.SubscriptExpr(self._list_kinds(scope, node.obj),
                                    copy.deepcopy(node.index))
         if isinstance(node, F.CallExpr) and isinstance(node.func, F.IdentExpr) \
                 and not isinstance(held, OPS.Items):
@@ -335,6 +339,24 @@ class _Look:
             # function does.
             self.plan["answer", id(node)] = []
             return F.IdentExpr(_RESULT)
+        raise _Unknown
+
+    def _list_kinds(self, scope, node):
+        """The per-element kind structure of a list value, for indexing.
+
+        Distinct from `kind`: a list's scalar kind is always `_LIST_KIND`, while
+        this expression is the parallel list of each element's scalar kind."""
+        if isinstance(node, OPS._LISTS):
+            return F.ListExpr([self.kind(scope, e) for e in node.elements])
+        if isinstance(node, F.IdentExpr):
+            if not isinstance(scope.of(node), OPS.Items):
+                raise _Unknown
+            self.need_name(scope.home(node.name), node.name)
+            return F.IdentExpr(_KIND + node.name)
+        if isinstance(node, F.SubscriptExpr) and OPS._simple(node.index) \
+                and isinstance(scope.of(node.obj), OPS.Items):
+            return F.SubscriptExpr(self._list_kinds(scope, node.obj),
+                                   copy.deepcopy(node.index))
         raise _Unknown
 
     def chooses(self, scope, node) -> bool:
@@ -479,13 +501,16 @@ class _Look:
         self.split[id(stmt)] = node
         self.waits = True
 
-    def value_kind(self, scope, stmt, value):
+    def value_kind(self, scope, stmt, value, list_name=False):
         """`kind` of what `stmt` binds; a choice is spelled out as an `if`
-        first, and the operation waits for the next round."""
+        first, and the operation waits for the next round. A name that holds
+        only a list keeps its elements' kinds, not the scalar `_LIST_KIND`."""
         if isinstance(value, F.TernaryExpr) or isinstance(value, F.BinaryOp) \
                 and value.op in ("and", "or"):
             self.postpone(stmt, stmt)
             return _number(0)
+        if list_name:
+            return self._list_kinds(scope, value)
         return self.kind(scope, value)
 
     def name_writes(self, scope, name, writes):
@@ -502,21 +527,27 @@ class _Look:
 
         if isinstance(scope.name(name), OPS.Items):
             self.check_list(scope, name)
+            for other in sorted(scope.aliases(name) - {name}):
+                if isinstance(scope.name(other), OPS.Items):
+                    self.need_name(scope, other)
+        list_name = isinstance(scope.name(name), OPS.Items)
         bound = 0
         if name in scope.params:
             bound += self.parameter_writes(scope, name, writes)
         for place in places:
-            bound += self.place_writes(place, name, kept, writes)
+            bound += self.place_writes(place, name, kept, writes,
+                                       list_name=list_name)
             if place is not scope:       # a function that says `global`
                 writes.append(lambda body=place.body: body.insert(
                     0, F.GlobalStmt([kept])))
         if bound != len(scope._bound[name]):
             raise _Unknown               # something else binds it too
 
-    def place_writes(self, scope, name, kept, writes) -> int:
+    def place_writes(self, scope, name, kept, writes,
+                     list_name=False) -> int:
         """The writes for the statements of `scope` that bind `name`."""
         def follow(stmt, value):
-            number = self.value_kind(scope, stmt, value)
+            number = self.value_kind(scope, stmt, value, list_name)
             writes.append(lambda: self.after(
                 scope.body, stmt, F.AssignStmt(F.IdentExpr(kept), number)))
 
@@ -547,7 +578,10 @@ class _Look:
             elif isinstance(node, F.AugAssignStmt) \
                     and _names(node.target, name):
                 bound += 1
-                follow(node, node)
+                if list_name:
+                    self.list_aug_writes(scope, node, kept, writes)
+                else:
+                    follow(node, node)
             elif isinstance(node, F.Generator) and _names(node.target, name):
                 bound += 1
                 self.indexed(scope, node)
@@ -564,7 +598,7 @@ class _Look:
         """`for x in xs:` reads the numbers of `xs` in step."""
         if loop.is_async:
             raise _Unknown
-        numbers = self.kind(scope, OPS.as_list(loop.iterable))
+        numbers = self._list_kinds(scope, OPS.as_list(loop.iterable))
         at = self.fresh("at")
         first = [F.AssignStmt(F.IdentExpr(at), _number(0))]
         kinds = numbers.name if isinstance(numbers, F.IdentExpr) else None
@@ -588,7 +622,7 @@ class _Look:
         """`[f(x) for x in xs]` reads `xs` by index first, since a number has
         nowhere to be kept inside it. The operation waits for that."""
         loop.iterable = OPS.as_list(loop.iterable)
-        self.kind(scope, loop.iterable)
+        self._list_kinds(scope, loop.iterable)
         for stmts in _statement_lists(scope.body):
             for stmt in stmts:
                 if isinstance(stmt, (F.AssignStmt, F.VarDecl, F.ReturnStmt,
@@ -623,6 +657,18 @@ class _Look:
         node.generators = kept
         return [*before, stmt]
 
+    def list_aug_writes(self, scope, node, kept, writes):
+        """`xs += v` on a list appends the kinds `v` holds to the list's kinds.
+
+        `v` must be a list whose kinds are already written (a display or a list
+        name); anything else is left for the unknown direction."""
+        if node.op != "+=" or not isinstance(scope.of(node.value), OPS.Items):
+            raise _Unknown
+        added = self._list_kinds(scope, node.value)
+        writes.append(lambda: self.after(scope.body, node, F.AssignStmt(
+            F.IdentExpr(kept), F.BinaryOp(
+                "+", F.IdentExpr(kept), added))))
+
     def stored_writes(self, scope, node, kept, value, writes):
         """`xs.append(v)` and `xs[i] = v`, done to the numbers as well."""
         if isinstance(value, tuple):
@@ -645,24 +691,34 @@ class _Look:
 
     def check_list(self, scope, name):
         """The numbers of a list are right while every change to it is seen: it
-        is read, stored into, or given to a function here that does the same."""
+        is read, stored into, or given to a function here that does the same.
+        An alias of the list is the same list, so its uses are asked the same
+        way."""
+        group = scope.aliases(name)
         seen, own = 0, 0
         for node in M.iter_nodes(scope.body):
-            own += isinstance(node, F.IdentExpr) and node.name == name
+            own += isinstance(node, F.IdentExpr) and node.name in group
         for node in scope.own_nodes():
-            if isinstance(node, F.AssignStmt) and _names(node.target, name):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)) \
+                    and _any_name(node.target, group):
                 seen += 1
+                if _any_name(node.value, group):
+                    seen += 1                  # `ys = xs` reads it too
+            elif isinstance(node, F.AugAssignStmt) \
+                    and _any_name(node.value, group):
+                seen += 1                      # `other += xs` reads `xs`
             elif isinstance(node, (F.ForStmt, F.Generator)) \
-                    and _names(node.iterable, name):
+                    and _any_name(node.iterable, group):
                 seen += 1
-            elif isinstance(node, F.SubscriptExpr) and _names(node.obj, name) \
+            elif isinstance(node, F.SubscriptExpr) \
+                    and _any_name(node.obj, group) \
                     and not isinstance(node.index, F.SliceExpr):
                 seen += 1
             elif isinstance(node, F.CallExpr):
-                if OPS.stored_item(node)[0] == name:
+                if OPS.stored_item(node)[0] in group:
                     seen += 1
                 for index, arg in enumerate(node.args):
-                    if not _names(arg, name) \
+                    if not _any_name(arg, group) \
                             or not isinstance(node.func, F.IdentExpr):
                         continue
                     if node.func.name in ("len", "print"):
@@ -690,11 +746,13 @@ class _Look:
                 or scope.owner is not None or fn.kwonly:
             raise _Unknown
         given = []
+        list_param = isinstance(scope.name(name), OPS.Items)
         for at, call in calls:
             arg = OPS._argument(call, index, fn)
             if arg is None:
                 raise _Unknown
-            given.append((call, self.kind(at, arg)))
+            given.append((call, self._list_kinds(at, arg) if list_param
+                          else self.kind(at, arg)))
 
         def write():
             fn.params.append((_KIND + name, None))
@@ -853,10 +911,15 @@ class _Look:
                 lines.append("    " * (len(picked) + 1)
                              + f"return {leaf}({', '.join(names)})")
                 return
-            for st in held[at].structs:
+            h = held[at]
+            for st in h.structs:
                 lines.append("    " * (len(picked) + 1)
                              + f"if k{at} == {self.numbers[st.name]}:")
                 choose(at + 1, {**picked, at: st})
+            if isinstance(h, OPS.Mixed) and h.lists:
+                lines.append("    " * (len(picked) + 1)
+                             + f"if k{at} == {_LIST_KIND}:")
+                choose(at + 1, {**picked, at: _LIST_KIND})
         choose(0, {})
         if truth:
             # What the numbers do not name is a word or None, whose truth is
@@ -868,9 +931,21 @@ class _Look:
             # None is false, and has no other operation.
             lines.append("    raise TypeError('unsupported operand type')")
         for leaf, picked in leaves:
-            typed = [f"{n}: {picked[i].name}" if i in picked else n
-                     for i, n in enumerate(names)]
-            body = text.format(*names)
+            typed = []
+            list_pick = False
+            for i, n in enumerate(names):
+                picked_i = picked.get(i)
+                if picked_i is _LIST_KIND:
+                    typed.append(f"{n}: list")
+                    list_pick = True
+                elif picked_i is not None:
+                    typed.append(f"{n}: {picked_i.name}")
+                else:
+                    typed.append(n)
+            if truth and list_pick:
+                body = "return len({0}) != 0".format(*names)
+            else:
+                body = text.format(*names)
             lines += [f"def {leaf}({', '.join(typed)}){tail}:",
                       *("    " + line for line in body.splitlines())]
         made = _parsed("\n".join(lines) + "\n")
@@ -878,9 +953,10 @@ class _Look:
                  if isinstance(n, F.CallExpr)
                  and isinstance(n.func, F.IdentExpr)}
         for (leaf, picked), fn in zip(leaves, made[1:]):
-            fn.holds_exactly = {names[i]: st for i, st in picked.items()}
+            fn.holds_exactly = {names[i]: st for i, st in picked.items()
+                                if st is not _LIST_KIND}
             for i, st in picked.items():
-                if self.unit.framed(st):
+                if st is not _LIST_KIND and self.unit.framed(st):
                     calls[leaf].args[i].frame_of = st.name
         for fn in made:
             fn.made_for = name
@@ -911,9 +987,11 @@ class _Look:
     def truth_chooses(self, held) -> bool:
         """Whether `if x:` is another test for each thing `x` can be."""
         if isinstance(held, OPS.Mixed):
-            # The struct side asks its method, or is true without one; the
-            # word side asks whether it is 0. Another test unless every
-            # struct's truth is the word's own.
+            # A list's truth is its length, not its word. The struct side asks
+            # its method, or is true without one; the word side asks whether it
+            # is 0. Another test unless every struct's truth is the word's own.
+            if held.lists:
+                return True
             found = [M.truth_method(st, self.unit.structs)
                      for st in held.structs]
             return any(f is None or self.unit.framed(st)
@@ -1129,6 +1207,10 @@ def _in_place(op) -> tuple:
 def _names(node, name) -> bool:
     return node == name if isinstance(node, str) else (
         isinstance(node, F.IdentExpr) and node.name == name)
+
+
+def _any_name(node, names) -> bool:
+    return isinstance(node, F.IdentExpr) and node.name in names
 
 
 def _statement_lists(body):

@@ -89,12 +89,15 @@ class Mixed:
     asks the struct's method on one path and the word's truth on the other,
     and no compile-time fact says which. `formal/paths.py` keeps a number per
     binding and an operation calls a function that reads it. Everywhere else
-    a `Mixed` is the None it replaces: no operation is spelled on one."""
+    a `Mixed` is the None it replaces: no operation is spelled on one.
 
-    __slots__ = ("structs",)
+    `lists` is true when a list or tuple is among the possibilities: its truth
+    is its length, not its word, so the dispatch needs its own branch."""
 
-    def __init__(self, structs):
-        self.structs = tuple(structs)
+    __slots__ = ("structs", "lists")
+
+    def __init__(self, structs, lists=False):
+        self.structs, self.lists = tuple(structs), lists
 
 
 def _join(a, b):
@@ -116,13 +119,21 @@ def _join(a, b):
                    a.none or b.none, a.exact and b.exact, a.soft or b.soft)
     if isinstance(a, Mixed) or isinstance(b, Mixed) \
             or isinstance(a, Obj) and b is WORD \
-            or isinstance(b, Obj) and a is WORD:
+            or isinstance(b, Obj) and a is WORD \
+            or isinstance(a, (Obj, Mixed)) and isinstance(b, (Items, Tuple)) \
+            or isinstance(b, (Obj, Mixed)) and isinstance(a, (Items, Tuple)) \
+            or isinstance(a, (Items, Tuple)) and b is WORD \
+            or isinstance(b, (Items, Tuple)) and a is WORD:
         # A struct on one side and a word on the other, or two sides that
-        # each mix the two: an operation has to choose at run time, which
-        # the numbers `formal/paths.py` keeps beside a name do.
+        # each mix the two, or a list/tuple mixed in: an operation has to
+        # choose at run time, which the numbers `formal/paths.py` keeps beside
+        # a name do. A list's truth is its length, not its word, so the list
+        # side is carried and not collapsed into the word.
         structs = {s.name: s for side in (a, b)
                    if isinstance(side, (Obj, Mixed)) for s in side.structs}
-        return Mixed(structs.values()) if structs else None
+        lists = any(isinstance(side, (Items, Tuple)) for side in (a, b)) \
+            or any(isinstance(side, Mixed) and side.lists for side in (a, b))
+        return Mixed(structs.values(), lists=lists) if structs or lists else None
     if isinstance(a, Items) and isinstance(b, Items):
         return Items(_join(a.item, b.item))
     if isinstance(a, Tuple) and isinstance(b, Tuple):
@@ -425,6 +436,28 @@ class Scope:
     def own_nodes(self):
         return _own_nodes(self.body)
 
+    def aliases(self, name):
+        """The names in this scope bound to the same value as `name` through
+        direct `other = name` assignments, transitively.
+
+        A list's element kinds are changed through any name that stands for
+        the same list: `xs = [1]; ys = xs; ys.append(R(1))` appends an `R` to
+        `xs` as well as to `ys`, so both names' types have to see the store.
+        """
+        neighbours: dict = {}
+        for other, hows in self._bound.items():
+            for how in hows:
+                if isinstance(how, F.IdentExpr):
+                    neighbours.setdefault(other, set()).add(how.name)
+                    neighbours.setdefault(how.name, set()).add(other)
+        found, stack = {name}, [name]
+        while stack:
+            for other in neighbours.get(stack.pop(), ()):
+                if other not in found:
+                    found.add(other)
+                    stack.append(other)
+        return found
+
     def _add(self, name, how):
         if name in self.globals:
             self.module()._add(name, ("soft", self, how))
@@ -476,12 +509,12 @@ class Scope:
             for elem, item in zip(target.elements, _elems):
                 self._add(elem.name, ("soft", self, item))
         elif self.unit.python and isinstance(target, (*_TUPLES, *_LISTS)) \
-                and any(isinstance(el, (*_TUPLES, *_LISTS))
-                        for el in target.elements) \
                 and _target_paths(target) is not None:
-            # A nested group in the target: each name reads the element at its
-            # path out of the tuple the value answers, resolved when the name
-            # is read because the callee's own scope is not built yet.
+            # A target every leaf of which is a plain name — `x, y = pair()`,
+            # `(a, b), c = three()`: each name reads the element at its path
+            # out of the tuple the value answers, resolved when the name is
+            # read because the callee's own scope is not built yet. A display
+            # written beside the target was taken by `unpacks` above.
             for name, path in _target_paths(target):
                 self._add(name, ("split", self, value, path))
         elif isinstance(target, str):
@@ -560,16 +593,47 @@ class Scope:
         self._reading.add(name)
         out = BOTTOM
         for how in self._bound[name]:
-            out = _join(out, self._held(how))
+            out = _join(out, self._binding_held(name, how, out))
             if out is None:
                 break
         if isinstance(out, Items):
-            for scope, value in self.unit.stored.get(name, ()):
-                if scope.home(name) is self:
-                    out = _join(out, Items(scope._held(value)))
+            for other in self.aliases(name):
+                for scope, value in self.unit.stored.get(other, ()):
+                    if scope.home(other) is self:
+                        out = _join(out, Items(scope._held(value)))
         self._reading.discard(name)
         if not self._reading:
             self._types[name] = out
+        return out
+
+    def _binding_held(self, name, how, before):
+        """What binding `how` of `name` holds, given what `before` says it held.
+
+        An augmented assignment to the name itself reads what earlier bindings
+        left in it, not the value of the name being resolved now (`name` is
+        still on `_reading`): `xs = [1]; xs += [R(1)]` holds a list of the
+        numbers and the struct's instances. A `soft` binding is the same store
+        written inside a function that declares the name `global`.
+        """
+        scope, inner = (how[1], how[2]) if isinstance(how, tuple) \
+            and how[0] == "soft" else (self, how)
+        if isinstance(inner, F.AugAssignStmt) \
+                and isinstance(inner.target, F.IdentExpr) \
+                and inner.target.name == name:
+            held = self._in_place(inner.op.rstrip("="), before,
+                                  scope.of(inner.value))
+            if scope is not self and isinstance(held, Obj):
+                return Obj(held.structs, held.none, held.exact, True)
+            return held
+        return self._held(how)
+
+    def _in_place(self, op, left, right):
+        """The type `left op= right` leaves, asking `op=` where it has one."""
+        out = BOTTOM
+        for one in _each(left):
+            out = _join(out, one if isinstance(one, Obj) and _method(
+                self.unit, one, f"__i{M.BINARY_DUNDERS.get(op)}__")
+                else self._operation(op, one, right))
         return out
 
     def _held(self, how):
@@ -587,23 +651,22 @@ class Scope:
                 # tuple the value answers, soft as the display's own names are.
                 held = how[1]._held(how[2])
                 for index in how[3]:
-                    if not isinstance(held, Tuple) \
-                            or index >= len(held.items):
+                    if isinstance(held, Items):
+                        # A list answers its element kind at any position.
+                        held = held.item
+                    elif isinstance(held, Tuple) \
+                            and index < len(held.items):
+                        held = held.items[index]
+                    else:
                         return None
-                    held = held.items[index]
                 return Obj(held.structs, held.none, held.exact, True) \
                     if isinstance(held, Obj) else held
             held = self.of(as_list(how[1]))
             return held.item if isinstance(held, Items) else (
                 BOTTOM if held is BOTTOM else None)
         if isinstance(how, F.AugAssignStmt):
-            left, right = self.of(how.target), self.of(how.value)
-            op, out = how.op.rstrip("="), BOTTOM
-            for one in _each(left):
-                out = _join(out, one if isinstance(one, Obj) and _method(
-                    self.unit, one, f"__i{M.BINARY_DUNDERS.get(op)}__")
-                    else self._operation(op, one, right))
-            return out
+            return self._in_place(how.op.rstrip("="), self.of(how.target),
+                                  self.of(how.value))
         return self.of(how)
 
     def _operation(self, op, left, right):
@@ -611,6 +674,10 @@ class Scope:
             return BOTTOM
         if op in M.COMPARE_DUNDERS or op in ("in", "not in", "is", "is not"):
             return WORD
+        if op == "+" and isinstance(left, Items) and isinstance(right, Items):
+            # List concatenation (and `+=` on a list) holds the elements of
+            # both sides: `[1] + [R(1)]` is a list of a word and R.
+            return Items(_join(left.item, right.item))
         if not isinstance(left, Obj) and not isinstance(right, Obj):
             return WORD if left is right is WORD else None
         found = decide(self.unit, op, left, right)

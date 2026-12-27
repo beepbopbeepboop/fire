@@ -1173,6 +1173,14 @@ void mojo_register_dictsub_data(int64_t tag, void *getter);
  * getter by tag for a list-subclass struct, so the word-dispatch entry
  * points unwrap an erased-word subclass instance to its backing MojoList. */
 void mojo_register_listsub_data(int64_t tag, void *getter);
+/* List-subclass owner registry (see fire_runtime.c): each instance's
+ * `_init_<Struct>` registers its hidden `_data` MojoList pointer against the
+ * struct's type tag, so a `list`-typed read that unwrapped the instance to its
+ * backing list can still answer `isinstance(x, Subclass)` through the runtime.
+ * `mojo_listsub_isinst(w, tag)` is that question (1 when the list's owning
+ * instance has `tag` or derives from it, 0 for a plain list). */
+void mojo_register_listsub_owner(int64_t data, int64_t tag);
+int mojo_listsub_isinst(int64_t w, int64_t want);
 /* `collections.defaultdict(factory)` backing (see fire_runtime.c):
  * a plain MojoDict plus a factory side table, built here because no
  * TU in the dylib defines the class. */
@@ -1473,6 +1481,13 @@ int     mojo_float_cmp_select(int64_t a, int64_t b, int ires, int dres);
  * kept the box answered `is None` false for a None slot and handed every
  * consumer the box's address instead of the value. */
 int64_t     mojo_box_word(int64_t v);
+/* A word holding a list-subclass instance, read as the list it carries: the
+ * instance's `_data` list, or the word unchanged for anything else. See
+ * fire_runtime.c's mojo_listsub_word. */
+int64_t     mojo_listsub_word(int64_t w);
+/* The dict twin of mojo_listsub_word: a word holding a dict-subclass
+ * instance, read as the dict it carries (see fire_runtime.c). */
+int64_t     mojo_dictsub_word(int64_t w);
 /* `x == None` / `x != None` on a possibly-boxed value (a tagged-word None is
  * the one shared kind-'n' box, which `mojo_box_word` unwraps to the NULL word
  * and an int 0 shares that word, so the kind is read from the box itself).
@@ -2226,11 +2241,20 @@ typedef struct {
                      * integer" says "this one came from a bool", and every
                      * setter (literal, subscript, comprehension, update) gets
                      * it with no per-site bookkeeping. Zero-defaulted. */
-    /* Layout: the four small tags above (`kind`, `keykind`, `key_from_str`,
-     * `keybool`) are bytes and sit together, so a slot is still 7 words
-     * (56 B) rather than 9 (72 B): every dict carries 8 inline slots, and the
-     * whole-closure compile holds millions of dicts that are never freed.
-     * Every value they take is 0..6. */
+    int8_t   keyid;   /* Identity-object key provenance. 0 = none. 1 = the key is a
+                     * t-string Template identity (the object pointer lives in
+                     * `keyobj` as an int64_t word); 2 = a t-string Interpolation
+                     * identity. Used for keys that are keyed by pointer identity
+                     * (CPython: Template/Interpolation compare by identity) so
+                     * readback yields the key OBJECT, not the integer decimal of
+                     * its address. The lookup spelling is a sentinel string that
+                     * keeps this entry in the str domain (keykind 0) and cannot
+                     * collide with a real int or str key. FIRST WRITE WINS like
+                     * keybool. Zero-defaulted. */
+    /* Layout: the five small tags above (`kind`, `keykind`, `key_from_str`,
+     * `keybool`, `keyid`) are bytes and sit together, so a slot is still 7
+     * words (56 B): every dict carries 8 inline slots, and the whole-closure
+     * compile holds millions of dicts that are never freed. */
     int64_t  ikey;    /* the integer, for keykind == 2; otherwise unused */
     void    *repr;    /* kind 6 only: the repr function (int64_t -> char *) of THIS
                      * slot's struct type, recorded by mojo_dict_set_other_struct_repr.
@@ -3470,6 +3494,8 @@ const char *mojo_word_type_name(int64_t w, const char *fallback);
    above. See mojo_word_cstr_value's comment in the .c for the glob bytes
    case that motivated it. */
 char *mojo_word_cstr_value(int64_t v);
+char *mojo_word_str_view(int64_t v);
+char *mojo_needle_str(int64_t v);
 /* The SAME conversion for a caller that already knows `v` is an integer, so
    the runtime is not asked to guess: mojo_boxed_is_str is a range test and
    misclassifies every positive int64 in [2^31, 2^47) as a pointer, which is
@@ -4021,6 +4047,11 @@ MojoTStrTemplate *mojo_template_concat(MojoTStrTemplate *a, MojoTStrTemplate *b)
 char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in);
 char *mojo_interpolation_repr(MojoTStrInterpolation *in);
 char *mojo_template_repr(MojoTStrTemplate *t);
+/* Render a t-string as its interpolated text (Mojo TString rendering):
+ * literal parts concatenated with the string form of each value. */
+char *mojo_tstring_render_part_int(int64_t v);
+char *mojo_tstring_render_part_bool(int64_t v);
+char *mojo_tstring_render_part_double(double v);
 
 /* Simplified Template construction from template text and evaluated parts.
  * `{digits}` markers in `template_text` are consumed IN TEXT ORDER: the Nth

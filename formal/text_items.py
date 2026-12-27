@@ -183,12 +183,17 @@ def note(stmts, whole) -> None:
     if not nodes:
         return
     unit = whole.unit()
-    nodes = [n for n in nodes if unit.of(n.obj) == TD._S]
+    # A `bytes` receiver is here too: its subscript reads one byte with the
+    # same bounds and negative-index answer a string's does, and the receiver
+    # is a `char *` the emitters must be told. What the characters may be
+    # ASKED is a different question, and `_Characters.holds` answers it per
+    # operand from the `{character}` atom, which a byte of a `bytes` does
+    # not carry.
+    nodes = [n for n in nodes
+             if unit.of(n.obj) in (TD._S, TD._BY)]
     for n in nodes:
         if not isinstance(n.obj, F.StringLiteral):
             M.note_text(n.obj)
-    if unit.character != TD._C:
-        return                                  # one may be a `bytes`
     texts = _Characters(TD, unit)
     texts.rewrite(everything)
     counted = set()

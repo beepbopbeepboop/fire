@@ -87,6 +87,32 @@ _SAME = {
         if a[k] != b[k]:
             return False
     return True
+""",
+    "set": """(a, b):
+    if len(a) != len(b):
+        return False
+    for x in a:
+        if x not in b:
+            return False
+    return True
+"""}
+#: And `a <= b` (or `a < b`, by length) of two sets, element by element.
+_SUBSET = {
+    "le": """(a, b):
+    if len(a) > len(b):
+        return False
+    for x in a:
+        if x not in b:
+            return False
+    return True
+""",
+    "lt": """(a, b):
+    if len(a) >= len(b):
+        return False
+    for x in a:
+        if x not in b:
+            return False
+    return True
 """}
 _COPIES = frozenset({"list", "set", "dict", "sorted"})
 #: A list of its own, put in order where it is.
@@ -686,14 +712,21 @@ class _Writer:
         return self.walks.shape(self.walks.of(node)) == "set"
 
     def equals(self) -> None:
-        """`a == b` and `a != b` of two lists, tuples or dicts."""
+        """`a == b` and `a != b` of two lists, tuples or dicts, and the set
+        comparisons by their elements."""
         TD, unit = self.TD, self.walks.unit
         for n in self.nodes:
-            if not isinstance(n, F.BinaryOp) or n.op not in ("==", "!="):
+            if not isinstance(n, F.BinaryOp) or n.op not in (
+                    "==", "!=", "<", "<=", ">", ">="):
                 continue
             sides = [self.walks.of(x) for x in (n.left, n.right)]
             shape = [self.walks.shape(held) for held in sides]
-            if shape[0] in (None, "set") or shape[0] != shape[1]:
+            if shape[0] is None or shape[0] != shape[1]:
+                continue
+            if shape[0] == "set":
+                self._set_comparison(n, sides)
+                continue
+            if n.op not in ("==", "!="):
                 continue
             each = [unit._elements(held) for held in sides]
             words = [each] if shape[0] != "dict" else [each, [
@@ -708,6 +741,29 @@ class _Writer:
             other = call if n.op == "==" else F.UnaryOp(
                 "not", call, line=n.line, col=n.col)
             n.__class__, n.__dict__ = other.__class__, dict(other.__dict__)
+
+    def _set_comparison(self, n, sides) -> None:
+        """`a == b`, `a <= b` and their kin between two sets, by their
+        elements: `>` and `>=` read the same helpers with the sides swapped."""
+        TD = self.TD
+        each = [self.walks.unit._elements(h) for h in sides]
+        if not all(a <= kind and b <= kind for a, b in [each]
+                   for kind in [TD._S if a <= TD._S else TD._I | TD._B]):
+            return
+        op = n.op
+        if op in ("==", "!="):
+            call = F.CallExpr(None, [], [], line=n.line, col=n.col)
+            self._asked(call, _GET, _SAME["set"], n.left, n.right)
+            other = call if op == "==" else F.UnaryOp(
+                "not", call, line=n.line, col=n.col)
+            n.__class__, n.__dict__ = other.__class__, dict(other.__dict__)
+            return
+        swapped = op in (">", ">=")
+        args = (n.right, n.left) if swapped else (n.left, n.right)
+        call = F.CallExpr(None, [], [], line=n.line, col=n.col)
+        self._asked(call, _GET, _SUBSET["lt" if op in ("<", ">") else "le"],
+                    *args)
+        n.__class__, n.__dict__ = call.__class__, dict(call.__dict__)
 
     def _viewed(self, xs):
         """`d.values()` as a list of them, and `d.keys()` as `d`."""
@@ -770,8 +826,11 @@ def write(stmts, whole) -> bool:
             getattr(n.func, "name", None) in _NAMES
             or getattr(n.func, "member", None) in (
                 "get", "keys", "values", "items", "join", "split", "strip", "rstrip", *_SET_METHODS))
-            or isinstance(n, F.BinaryOp) and n.op in ("==", "!=")
+            or isinstance(n, F.BinaryOp) and n.op in (
+                "==", "!=", "<", "<=", ">", ">=")
             or isinstance(n, F.SliceExpr)
+            or isinstance(n, F.RaiseStmt) and isinstance(n.value, F.CallExpr)
+            and n.value.args
             or isinstance(n, (F.ForStmt, F.Generator))
             and _may_be_text(n.iterable)
             for n in nodes):

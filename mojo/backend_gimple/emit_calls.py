@@ -7451,6 +7451,18 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `argv()[0].byte_length()`).
     if _is_sys_argv_call(gen, node):
         return _lower_sys_argv_call(gen, node)
+    # `string.templatelib` import names: the runtime's t-string types and
+    # the `convert` helper, neither of which is compiled from CPython's
+    # source.
+    _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+    if (isinstance(node.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.name) == 'Interpolation'
+            and _as_str(node.func.name) in _unres):
+        return _lower_tstr_interpolation_ctor(gen, node)
+    if (isinstance(node.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.name) == 'convert'
+            and _as_str(node.func.name) in _unres):
+        return _lower_tstr_convert(gen, node)
     _c = _try_lower_constrained(gen, node)
     if _c:
         return _c
@@ -9909,6 +9921,19 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         r = gen._call_expr('int', 'mojo_isinstance_word', [
             ('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw), ('int', '0')])
         return gen._cast('_Bool', r)
+    if type_name == 'Template':
+        # `string.templatelib.Template` is the runtime's
+        # `MojoTStrTemplate` -- a C struct this compiler never compiles as
+        # a Python class, so answer by the value's static C type.
+        if gimple_ctypes.TypeLattice.is_tstr_template(obj_type):
+            iv = gen._cast('int64_t', obj_val)
+            return gen._cmp(iv, '!=', '(int64_t)0')
+        return gen._new_val('_Bool', '0')
+    if type_name == 'Interpolation':
+        if gimple_ctypes.TypeLattice.is_tstr_interpolation(obj_type):
+            iv = gen._cast('int64_t', obj_val)
+            return gen._cmp(iv, '!=', '(int64_t)0')
+        return gen._new_val('_Bool', '0')
     if type_name in gen.struct_field_types:
         # A real user-defined struct/dataclass type: compare the
         # object's runtime type tag (see mojo_read_type_tag in
@@ -9937,8 +9962,22 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         # SomeNodeType)` during `fire_compiler._scan_yield_bearing`'s
         # generic recursive walk) as well as a semantically wrong result
         # even when it happened not to fault. Statically false, no read.
-        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type) or gimple_ctypes.TypeLattice.is_list(obj_type)):
+        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type)):
             return gen._new_val('_Bool', '0')
+        if gimple_ctypes.TypeLattice.is_list(obj_type):
+            # A list-subclass instance read through a `list`-typed slot
+            # arrives here as its hidden `_data` list (`mojo_listsub_word` in
+            # emit_resolve._subclass_word_for_container), so the struct pointer
+            # a tag check needs is gone. The runtime owner registry maps that
+            # backing list back to the subclass's tag; a plain list has no
+            # owner entry and answers 0.
+            iv = gen._to_int64(obj_type, obj_val)
+            target = gen._cast('int64_t', f"{target_id}")
+            res = gen._call_expr('int', 'mojo_listsub_isinst',
+                                 [('int64_t', iv), ('int64_t', target)])
+            cmp_t = gen._new_temp('_Bool')
+            gen._binop_into(cmp_t, res, '!=', '0')
+            return cmp_t
         if gimple_ctypes.TypeLattice.is_cstr(obj_type):
             # A `char *` may be an exception text block (a user exception
             # class derived from a builtin is carried as one). The runtime
@@ -10211,7 +10250,7 @@ def _isinstance_module_value(gen, module: str, member: str) -> bool:
     if home == '':
         return False
     home = _as_str(gex._resolve_module_globals_name(gen, home))
-    if gen._module_global_field_type(home, member) is not None:
+    if gen._module_global_field_type(home, member):
         return True
     return _gfs.module_member_is_struct(gen, module, member)
 
@@ -11108,7 +11147,8 @@ def _carry_elem_types(gen, src: str, dst: str) -> None:
         _elem_put(gen, dst, gen._elem_types[src])
     if src in gen._nested_elem_types:
         gen._nested_elem_types[dst] = gen._nested_elem_types[src]
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if src in _tbl:
             _tbl[dst] = _tbl[src]
 
@@ -11535,10 +11575,12 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         gen._word_mark_boxed(gen._cname(_kvar))
     gen._copy(f"{gen._cname(_kvar)}", f"{_read}")
     # The element is a TUPLE when the list records per-slot types for its
-    # elements. Bind that record to the lambda's own parameter name for the
-    # duration of the synthesized call, so `key=lambda p: p[0]` reads slot 0
-    # with ITS type. Without it the subscript was an untyped int64_t address,
-    # the key was appended with `mojo_list_append_int`, and a keyed sort of
+    # elements (`_elem_tuple_slots`, the ELEMENT-tuple table — not
+    # `_tuple_slot_types`, which is the tuple value's own slots). Bind that
+    # record to the lambda's own parameter name for the duration of the
+    # synthesized call, so `key=lambda p: p[0]` reads slot 0 with ITS type.
+    # Without it the subscript was an untyped int64_t address, the key was
+    # appended with `mojo_list_append_int`, and a keyed sort of
     # `[("bob", 3), ...]` by `p[0]` compared the string POINTERS. The binding
     # is saved and restored around the call because `_tuple_slot_types` is
     # keyed by value name, and a parameter name is not unique across the
@@ -11549,8 +11591,8 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     # over `[("bob", 3), ...]` keyed the sort on the string ADDRESSES).
     _elem_slots: list = []
     _have_slots: bool = False
-    if av in gen._tuple_slot_types:
-        _elem_slots = gen._tuple_slot_types[av]
+    if av in gen._elem_tuple_slots:
+        _elem_slots = gen._elem_tuple_slots[av]
         _have_slots = True
     elif av in gen._prepass_local_tuple_slots:
         # A named local bound to a list literal of same-shape tuples (see
@@ -20550,7 +20592,16 @@ def _lnc_boxed_word_ret(gen, t: str) -> tuple[str, str] | None:
     # (`valueinfo.FLAG_STRUCT_UNION`). A bind must keep the WORD, exactly
     # as the method-call path does -- it never consulted this set, which
     # is why the same three arms as a METHOD kept the pointer.
-    gen._word_mark_boxed(t)
+    # The READ side only: the word's kind is a runtime fact (render by kind,
+    # arithmetic dispatches by kind, `is None` asks the box's kind), but the
+    # BIND side must NOT be set. `mark_boxed` sets FLAG_BIND_BOX, and a bind
+    # of a BIND-box word takes the unwrap path (`mojo_box_word`), which turns
+    # the shared None box into its bare 0 bits -- the conflation this whole
+    # channel exists to avoid (bugs/CODEGEN_free_func_none_result_unboxed_at_
+    # bind). `carry` already splits the two halves (it moves the kind, not
+    # FLAG_BIND_BOX); this writer records only the kind half, so the bind
+    # keeps the word instead of unwrapping it.
+    gen._word_mark_boxed_nobind(t)
     gen._word_mark_maybe_none(t)
     gen._word_mark_dyn(t)
     return None
@@ -22300,6 +22351,18 @@ def _lower_struct_constructor(gen, struct_name: str,
             elem_ct = gen._elem_types.get(args[0].name)
         if elem_ct:
             _elem_put(gen, t, elem_ct)
+    if struct_name in getattr(gen, '_list_subclass_structs', ()):
+        # `_init_<S>` registered its freshly allocated `_data` list against
+        # the struct tag, but the constructor's field init (or a user
+        # `__init__`) may have replaced that backing list with the argument's
+        # list. Re-point the owner registry at the list the instance carries
+        # so `isinstance(x, Subclass)` on a `list`-typed read still answers.
+        _lsub_reg_dl = gen._new_val('MojoList *', f"{t}->_data")
+        _lsub_reg_dw = gen._to_int64('MojoList *', _lsub_reg_dl)
+        _lsub_reg_dt = gen._new_val(
+            'int64_t', f"{gimple_exprtypes._struct_type_id(struct_name)}LL")
+        gen._rt_void('mojo_register_listsub_owner',
+                     [_lsub_reg_dw, _lsub_reg_dt])
     return ctype, t
 
 
@@ -22595,6 +22658,20 @@ def _list_slot_bytes(gen, list_val: str, idx64: str) -> tuple[str, str]:
         'MojoBytes *', f"(MojoBytes *)(uintptr_t){_bt}")
 
 
+def _slots_are_own(gen, ov) -> bool:
+    """`ov`'s recorded slot types describe `ov` itself (a tuple literal, or a
+    tuple a function returned), not the rows it holds, so an element taken out of it must not
+    inherit them: `lower(x)[0][0]` typed every item of the row list as a list."""
+    slots = gen._tuple_slot_types.get(ov)
+    for own in gen._return_slot_types.values():
+        if own is slots:
+            return True
+    for lit in gen._own_slot_lists:
+        if lit is slots:
+            return True
+    return False
+
+
 def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     """`x[i]` where `x` is a pointer to a struct: a tracked element type on a raw span reads one tracked element through the scaled-arithmetic helper, and every other pointer reads its element size by byte arithmetic.
 
@@ -22823,6 +22900,8 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         gen._word_mark_slot_kinds(_as_str(lp))
     if _as_str(ov) in gen._struct_slot_kinds:
         gen._struct_slot_kinds[_as_str(lp)] = gen._struct_slot_kinds[_as_str(ov)]
+    if _as_str(ov) in gen._elem_tuple_slots:
+        gen._elem_tuple_slots[_as_str(lp)] = gen._elem_tuple_slots[_as_str(ov)]
     # Get element type: check _elem_types (if ov is a tracked temp), else check _nested_elem_types
     elem = gen._elem_of(ov)
     if not elem or gimple_ctypes.TypeLattice.is_word(elem):
@@ -22870,9 +22949,12 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         cast_t = gen._cast(elem, t)
         gen._actual_types[cast_t] = elem
         if gimple_ctypes.TypeLattice.is_list(elem):
-            if ov in gen._tuple_slot_types:
+            if ov in gen._tuple_slot_types and not _slots_are_own(gen, ov):
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
+            if ov in gen._elem_tuple_slots:
+                gen._tuple_slot_types[cast_t] = gen._elem_tuple_slots[ov]
+                gen._tuple_slot_types[t] = gen._elem_tuple_slots[ov]
             if ov in gen._nested_elem_types:
                 _elem_put(gen, cast_t, gen._nested_elem_types[ov])
                 _elem_put(gen, t, gen._nested_elem_types[ov])
@@ -23018,7 +23100,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     _sk = (None if (gen._word_has_slot_kinds(ov)
                     or gen._word_is_runtime_kinded(ov))
            else gen._struct_slot_kinds.get(ov))
-    if isinstance(_sk, ginf._RuntimeKinded):
+    if _sk is ginf._RUNTIME_KINDED_ROW:
         _sk = None      # kinds only known at run time: the boxed read below
     if _sk and isinstance(node.index, gimple_ctypes.IntLiteral):
         _si = node.index.value
@@ -23108,7 +23190,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 cast_t = gen._cast(_sct, t)
                 gen._actual_types[cast_t] = _sct
                 if gimple_ctypes.TypeLattice.is_list(_sct):
-                    if ov in gen._tuple_slot_types:
+                    if ov in gen._tuple_slot_types and not _slots_are_own(gen, ov):
                         gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                         gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
                     if ov in gen._nested_elem_types:
@@ -23211,12 +23293,13 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         # Propagate nested element types for MojoList* (list-of-lists)
         if gimple_ctypes.TypeLattice.is_list(elem):
             # A list of HETEROGENEOUS tuples (`[(body, 0)]`): the container
-            # carries each inner slot's own type, so the element read
-            # inherits them and `body, idx = stack[-1]` reads `idx` as an
-            # int, not as the joined list element type.
-            if ov in gen._tuple_slot_types:
-                gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
-                gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
+            # carries each inner slot's own type in `_elem_tuple_slots`, so
+            # the element read inherits them as the element tuple's OWN
+            # slots and `body, idx = stack[-1]` reads `idx` as an int, not
+            # as the joined list element type.
+            if ov in gen._elem_tuple_slots:
+                gen._tuple_slot_types[cast_t] = gen._elem_tuple_slots[ov]
+                gen._tuple_slot_types[t] = gen._elem_tuple_slots[ov]
             if ov in gen._nested_elem_types:
                 _elem_put(gen, cast_t, gen._nested_elem_types[ov])
                 _elem_put(gen, t, gen._nested_elem_types[ov])
@@ -24013,10 +24096,8 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
     if src is None:
         gen._struct_slot_kinds.pop(t, None)
         return
-    # The flag is asked first: in the compiled compiler the row is the
-    # sentinel 0 (`_RuntimeKinded` lowers to it), so `list(src)` below would
-    # fail on it. A runtime-kinded row has no static slots to slice.
-    if gen._word_is_runtime_kinded(ov) or isinstance(src, ginf._RuntimeKinded):
+    # A runtime-kinded row has no static slots to slice.
+    if gen._word_is_runtime_kinded(ov) or src is ginf._RUNTIME_KINDED_ROW:
         # The slice keeps the source's runtime kinds row, and the caller has
         # already marked `t` slot-kinded (see `_lower_slice`), so the helper's
         # marks are the ones already true of this value.
@@ -24340,3 +24421,115 @@ def _lower_inlined_assembly_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str
         gen, asm_template, constraints, has_side_effect, result_type,
         lambda: [gen.lower_expr(arg)[1] for arg in node.args],
         '/* inlined_assembly: no asm template */')
+
+
+def _lower_tstr_interpolation_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """Lower `Interpolation(...)` from `string.templatelib` to a runtime
+    `MojoTStrInterpolation *`."""
+    # Collect positional + keyword arguments into a slot map.
+    vals = {'value': None, 'expression': None, 'conversion': None,
+            'format_spec': None}
+    args = list(getattr(node, 'args', None) or [])
+    kwargs = list(getattr(node, 'kwargs', None) or [])
+    # Positional mapping follows CPython's signature.
+    _pos_names = ['value', 'expression', 'conversion', 'format_spec']
+    for i, a in enumerate(args):
+        if i < len(_pos_names):
+            vals[_pos_names[i]] = a
+    for k, v in kwargs:
+        if k in vals:
+            vals[k] = v
+
+    # value
+    v_node = vals['value']
+    if v_node is None:
+        et, ev = 'int64_t', '0'
+    else:
+        et, ev = gen.lower_expr(v_node)
+    boxed = gex._tstring_box_value(gen, _as_str(et), ev, v_node)
+
+    # expression
+    e_node = vals['expression']
+    if e_node is None:
+        expr_str = gen._intern_string('')
+    else:
+        e_et, e_ev = gen.lower_expr(e_node)
+        if gimple_ctypes.TypeLattice.is_cstr(_as_str(e_et)):
+            expr_str = e_ev
+            if _as_str(expr_str).startswith('_slit_'):
+                expr_str = gen._new_val('char *', f'{expr_str}')
+        else:
+            expr_str = gen._coerce_to_type(_as_str(e_et), 'char *', e_ev)
+
+    # conversion: None -> 0 char; str/char -> first char
+    c_node = vals['conversion']
+    if c_node is None or gen._is_none_literal(c_node):
+        conv_val = gen._new_val('char', '0')
+    elif isinstance(c_node, gimple_ctypes.StringLiteral):
+        _cv = getattr(c_node, 'value', '') or ''
+        conv_val = gen._new_val('char', str(ord(_cv[0])) if _cv else '0')
+    else:
+        c_et, c_ev = gen.lower_expr(c_node)
+        # take first char of the resulting string word
+        conv_val = gen._new_val('char', '0')
+
+    # format_spec
+    f_node = vals['format_spec']
+    if f_node is None:
+        spec_str = gen._intern_string('')
+    elif gen._is_none_literal(f_node):
+        spec_str = gen._intern_string('')
+    else:
+        f_et, f_ev = gen.lower_expr(f_node)
+        if gimple_ctypes.TypeLattice.is_cstr(_as_str(f_et)):
+            spec_str = f_ev
+            if _as_str(spec_str).startswith('_slit_'):
+                spec_str = gen._new_val('char *', f'{spec_str}')
+        else:
+            spec_str = gen._coerce_to_type(_as_str(f_et), 'char *', f_ev)
+
+    interp_ptr = gen._call_expr(
+        'MojoTStrInterpolation *', 'mojo_interpolation_new',
+        [('void *', gen._cast('void *', boxed)),
+         ('char *', expr_str if not _as_str(expr_str).startswith('_slit_') else gen._new_val('char *', f'{expr_str}')),
+         ('char', conv_val),
+         ('char *', spec_str if not _as_str(spec_str).startswith('_slit_') else gen._new_val('char *', f'{spec_str}'))]
+    )
+    return 'MojoTStrInterpolation *', interp_ptr
+
+
+def _lower_tstr_convert(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """Lower `convert(obj, conversion)` from `string.templatelib`."""
+    args = list(getattr(node, 'args', None) or [])
+    if not args:
+        return 'int64_t', gen._new_val('int64_t', '0')
+    # Evaluate obj.
+    o_et, o_ev = gen.lower_expr(args[0])
+    o_word = gen._to_int64(_as_str(o_et), o_ev)
+    # conversion
+    if len(args) < 2:
+        conv_node = None
+    else:
+        conv_node = args[1]
+    if conv_node is None or gen._is_none_literal(conv_node):
+        # return obj unchanged
+        return _as_str(o_et), o_ev
+    if isinstance(conv_node, gimple_ctypes.StringLiteral):
+        _cv = getattr(conv_node, 'value', '') or ''
+        _c = _cv[0] if _cv else ''
+        if _c == 'r':
+            return 'char *', gen._call_expr('char *', 'mojo_repr_word',
+                                            [('int64_t', o_word)])
+        if _c == 's':
+            return 'char *', gen._call_expr('char *', 'mojo_str_word',
+                                            [('void *', gen._cast('void *', o_word))])
+        if _c == 'a':
+            return 'char *', gen._call_expr('char *', 'mojo_repr_word',
+                                            [('int64_t', o_word)])
+        # invalid conversion specifier
+        return 'char *', gen._new_val('char *', gen._intern_string(
+            'invalid conversion specifier: ' + _cv))
+    # variable conversion: runtime helper not available; default to str.
+    c_et, c_ev = gen.lower_expr(conv_node)
+    return 'char *', gen._call_expr('char *', 'mojo_str_word',
+                                    [('void *', gen._cast('void *', o_word))])

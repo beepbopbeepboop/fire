@@ -548,6 +548,16 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # F-string: for now, just extract literal parts and return as plain string
     # Full f-string formatting with snprintf requires static buffers, which aren't allowed in __GIMPLE
     parts = gen._parse_fstring_parts(val)
+    return _lower_fstring_parts(gen, parts)
+
+
+def _lower_fstring_parts(gen, parts) -> tuple[str, str]:
+    """Lower parsed f-string parts to a rendered `char *`.
+
+    Shared by `StringLiteral` f-strings and Mojo-source t-strings (which render
+    like f-strings); Python-source t-strings keep their PEP 750 Template
+    lowering in `_lower_TstringLiteral`.
+    """
     # Explicit loops, NOT `all(... for k, _v, _s, _c in parts)` /
     # `''.join(v for k, v, _s, _c in parts)` — a genexpr's 4-way tuple-
     # unpack target boxes every slot to int64_t self-hosted, and joining
@@ -609,7 +619,7 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
                 # codegen. At module scope `Parser(...)` is a recognised
                 # struct constructor and `py_tokenize(...)` a recognised
                 # function.
-                expr_node = Parser(py_tokenize(text))._parse_expr(0)
+                expr_node = Parser(py_tokenize(_as_str(text).strip()))._parse_expr(0)
                 # This is parsed fresh from raw source text at codegen
                 # time (unlike the rest of the module), so it never went
                 # through ast_rewriter.rewrite() — do that here, or e.g.
@@ -853,14 +863,29 @@ def _tstring_box_folded(gen, v) -> str:
 
 
 def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
-    """Lower a TstringLiteral (PEP 750 t-string) to a MojoTStrTemplate *.
-    
-    Builds the strings array (count + 1 entries) and the interpolations
-    array (count entries) via mojo_interpolation_new, then calls
+    """Lower a TstringLiteral.
+
+    In Mojo source a `t"..."` literal is rendered text like an f-string,
+    matching the interpreter's `eval_TstringLiteral`; Python source keeps the
+    PEP 750 `MojoTStrTemplate *` lowering below.
+
+    The Template form builds the strings array (count + 1 entries) and the
+    interpolations array (count entries) via mojo_interpolation_new, then calls
     mojo_template_new. Comptime folding is supported: folded interpolations
     are boxed and added to the interpolations array just like runtime ones.
     """
     parts = node.parts  # List of (kind, text, spec, conv) tuples
+    if not gimple_ctypes.is_python_source(gen):
+        # t-string parts keep the interpolation source's spaces, while
+        # `_parse_fstring_parts` strips; normalize so the shared f-string
+        # lowering sees the same shape from both parsers.
+        _fparts = []
+        for _kind, _text, _spec, _conv in parts:
+            if _kind == 'lit':
+                _fparts.append((_kind, _text, '', ''))
+            else:
+                _fparts.append((_kind, _as_str(_text).strip(), _spec, _conv))
+        return _lower_fstring_parts(gen, _fparts)
     
     # Collect string parts and interpolation info
     # The parser emits parts like:
@@ -1364,7 +1389,7 @@ def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
     return None
 
 
-def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name: str) -> tuple[str, str]:
+def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_found, _imp_home, _imp_pending, name: str) -> tuple[str, str]:
     """`name` that a module-level global window can resolve: the read loads the field from the owning module's `_<mod>_globals` struct, following this module's own binding first and then the imported home.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
@@ -1414,19 +1439,14 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # Strictly additive: a module that declares the name keeps reading its
     # own field, and a name nobody declares (owner None) is untouched, so
     # both cost one dict-free `is None` comparison and nothing else.
-    # `_imp_fields` is None exactly when the name has no imported home. A None
-    # passed as a CALL ARGUMENT reaches the self-hosted compiled body as a
-    # non-None word (GIR stage 5c), so `_imp_fields is not None` was true for
-    # every plain module global and routed the read to the empty home
-    # (`__globals.`). The home/field strings are real strings, so they carry
-    # the same fact without the None test.
-    _has_imp_fields: bool = len(_imp_home) > 0 and len(_imp_field) > 0 and _imp_fields is not None
+    # The lookups are tested by truthiness: a miss is None here and a NULL
+    # pointer in the self-hosted body, which `is None` does not recognise.
     _read_mod = gen._current_module_ctx or "root"
     _read_types = gen._module_global_field_type(_read_mod, name)
-    if _read_types is None and _has_imp_fields:
-        _read_types = _imp_fields
+    if not _read_types and _imp_found:
+        _read_types = gen._module_global_field_type(_imp_home, _imp_field)
         _read_mod = _imp_home
-    elif _read_types is None and _imp_pending:
+    elif not _read_types and _imp_pending:
         # The owner is mid-compile in this closure (see `_imp_pending`),
         # so its triple does not exist yet. Phase 1.7's own conclusion for
         # the name IS the owner's conclusion — `_global_to_module` named
@@ -1443,17 +1463,17 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         _read_types = (gimple_ctypes.dispatch_table_global_ctype(name) or 'int64_t',
                        gen._global_var_types[name])
         _read_mod = _imp_home
-    elif _read_types is None:
+    elif not _read_types:
         _owner_s = _as_str(_global_owner_mod) if _global_owner_mod is not None else ''
         if _owner_s and _owner_s != _read_mod:
             _read_types = gen._module_global_field_type(_owner_s, name)
-            if _read_types is not None:
+            if _read_types:
                 _read_mod = _owner_s
     # `gtype: str` typed locals: a tuple element / table value is an erased word in the compiled compiler,
     # and `_actual_types[t] = gtype` below then stored a `Type` object (not text) that read back as garbage
     # ("Z\x03(") -- `x = r.xs[1]` at module level lost `x`'s struct type (`.` instead of `->`).
     gtype: str = ''
-    if _read_types is not None:
+    if _read_types:
         gtype = _elem_name(_read_types[1])
         c_decl_from_owner = _read_types[0]
     else:
@@ -1551,7 +1571,8 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # carried onto the global's NAME at the store. Without the copy a read of
     # the global mints a temp with no slot kinds, and the destructure / index /
     # spread of it treat a dict slot as a plain word.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged,
+                 gen._elem_tuple_slots):
         if name in _tbl:
             _tbl[t] = _tbl[name]
     # Same for the list element type of a boxed MojoList * global:
@@ -1727,7 +1748,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # dict, then every `aliased_encoding = _aliases.get(...)` receiver
     # load emitted a bare `int64_t t = MojoDict * field;`
     # -Wint-conversion error).
-    # `_imp_fields[0]` FIRST when there is one: for a name this module
+    # The imported home's field type FIRST when there is one: for a name this module
     # imported, this module's own overlay says nothing (and after
     # `_phase17_set_gtype`'s own-scope split, deliberately nothing) about
     # the field being loaded, so the owner's own triple is the only
@@ -1802,7 +1823,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # then formatted its ADDRESS (`_root_globals.4387891680`) for every
     # read of a module global.
     _field_name: str = ''
-    if _has_imp_fields or _imp_pending:
+    if _imp_found or _imp_pending:
         _field_name = gimple_ctypes._c_field_name(_imp_field)
     else:
         _field_name = gimple_ctypes._c_field_name(name)
@@ -2229,7 +2250,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # question to decide whether a comprehension target may reuse the C
     # variable that a bare read of that name would resolve to, and two
     # derivations of one rule is how they drift apart.
-    (_gwins, _imp_home, _imp_field, _imp_fields, _imp_pending,
+    (_gwins, _imp_home, _imp_field, _imp_found, _imp_pending,
      _global_owner_mod) = bare_global_read_plan(gen, name)
     if _gwins:
         # Record that THIS function has read `name` through the module-global
@@ -2239,7 +2260,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         # `_passed = _passed + 1`); a write-only local binding stays local.
         if not getattr(gen, '_in_toplevel_gen', False):
             gen._func_global_reads.add(_as_str(name))
-        return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_home, _imp_pending, name)
+        return _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_found, _imp_home, _imp_pending, name)
     ctype = gen._type_of(name)
     # membership + subscript, NOT `gen._c_names.get(name, name)` — on the
     # self-hosted path `_c_names` lowers boxed and the `.get` char* default
@@ -3095,7 +3116,9 @@ _STATIC_CTYPE_NAMES = {'double': 'float', '_Bool': 'bool',
                        # wrong. Literal/tuple shapes are named earlier, so
                        # those keep their exact names.
                        'int64_t': 'int', 'int': 'int',
-                       'MojoList *': 'list'}
+                       'MojoList *': 'list',
+                        'MojoTStrTemplate *': 'MojoTStrTemplate',
+                        'MojoTStrInterpolation *': 'MojoTStrInterpolation'}
 
 
 def _static_type_name(gen, arg) -> str:
@@ -3109,6 +3132,14 @@ def _static_type_name(gen, arg) -> str:
         return 'NoneType'
     if isinstance(arg, gimple_ctypes.StringLiteral):
         return 'bytes' if getattr(arg, 'is_bytes', False) else 'str'
+    if (isinstance(arg, gimple_ctypes.CallExpr)
+            and isinstance(arg.func, gimple_ctypes.IdentExpr)):
+        _fn = _as_str(arg.func.name)
+        _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+        if _fn == 'Interpolation' and _fn in _unres:
+            return 'MojoTStrInterpolation'
+        if _fn == 'Template' and _fn in _unres:
+            return 'MojoTStrTemplate'
     try:
         _t = _elem_name(gen._quick_type(arg))
     except Exception:
@@ -3137,6 +3168,14 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'NoneType'
     if isinstance(arg, gimple_ctypes.StringLiteral):
         return 'bytes' if getattr(arg, 'is_bytes', False) else 'str'
+    if (isinstance(arg, gimple_ctypes.CallExpr)
+            and isinstance(arg.func, gimple_ctypes.IdentExpr)):
+        _fn = _as_str(arg.func.name)
+        _unres = getattr(gen, '_unresolved_import_aliases', None) or ()
+        if _fn == 'Interpolation' and _fn in _unres:
+            return 'MojoTStrInterpolation'
+        if _fn == 'Template' and _fn in _unres:
+            return 'MojoTStrTemplate'
     try:
         _t = _elem_name(gen._quick_type(arg))
     except Exception:
@@ -3732,6 +3771,20 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         _rn = _lme_type_call_name(gen, node.obj.args[0])
         if _rn is not None:
             return _rn
+    # `string.templatelib.Interpolation.__match_args__`: the imported
+    # `Interpolation` name is not a compiled class, so its class attribute is
+    # supplied here as the fixed tuple CPython defines.
+    if (isinstance(node.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.obj.name) == 'Interpolation'
+            and _as_str(node.obj.name) in (getattr(gen, '_unresolved_import_aliases', ()) or ())
+            and _as_str(node.member) == '__match_args__'):
+        _t = gimple_ctypes.TupleExpr(elements=[
+            gimple_ctypes.StringLiteral('value'),
+            gimple_ctypes.StringLiteral('expression'),
+            gimple_ctypes.StringLiteral('conversion'),
+            gimple_ctypes.StringLiteral('format_spec'),
+        ])
+        return gen.lower_expr(_t)
     # `super(...).method` as a VALUE (not called at this site):
     # `superinit = super(ArgumentParser, self).__init__` in
     # Lib/argparse.py's ArgumentParser.__init__. Bind the resolved
@@ -4216,7 +4269,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # qualified half.
         _field_types = gen._module_global_field_type(_bound_mod, node.member) \
             if _bound_mod else None
-        if _field_types is None and _bound_mod:
+        if not _field_types and _bound_mod:
             # The owner is still MID-COMPILE further up this same call stack
             # (an import cycle), so its globals struct is not registered yet
             # and `_module_global_field_type` cannot answer. Read the field
@@ -4229,7 +4282,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 _gmh_pending_module_global_field_type)
             _field_types = _gmh_pending_module_global_field_type(
                 gen, _as_str(_bound_mod), _as_str(node.member))
-        if _field_types is not None:
+        if _field_types:
             c_decl_type, gtype = _field_types
             ctype = 'int64_t' if gtype in _BOXED_CONTAINER_CTYPES else gtype
             t = gen._new_temp(ctype)
@@ -9691,9 +9744,27 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _none_default = (isinstance(_other_node, gimple_ctypes.IdentExpr)
                      and _as_str(_other_node.name)
                      in getattr(gen, '_cur_none_default_params', ()))
+    _untyped_ref_both = False
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
+        # ...but an unannotated parameter the body uses as a REFERENCE keeps
+        # the NULL/0 convention (`param_none_box_names` excludes it, so the
+        # imported or specialized caller passes the bare 0 for None). Ask
+        # BOTH conventions -- the shared None box and the bare word 0 -- so a
+        # NULL/0 None and a boxed None both answer the test.
+        _ref_used = getattr(gen, '_cur_ref_used_params', None)
+        if _ref_used is None:
+            try:
+                _ref_used = ginf_mid.reference_used_untyped_params(
+                    getattr(gen, '_cur_func_body', None),
+                    gen._cur_untyped_params)
+            except Exception:
+                _ref_used = set()
+            gen._cur_ref_used_params = _ref_used
+        if _as_str(_other_node.name) in _ref_used:
+            gen._word_mark_refs_none(_other)
+            _untyped_ref_both = True
     # A local bound from a field read (`nargs = action.nargs` in
     # `_get_nargs_pattern`, `choices = action.choices` in `_check_value`):
     # the local's word is that read's word -- the shared None box when the
@@ -9918,8 +9989,9 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # compare-site fact (--the local-binding arm's, from a DIFFERENT binding
     # of the name--, would answer False for its bare 0).
     _both_conventions = (gimple_ctypes.TypeLattice.is_int_word(_other_t)
-                         and gen._word_is_refs_none(_other)
-                         and gen._word_is_maybe_none(_other))
+                         and ((gen._word_is_refs_none(_other)
+                               and gen._word_is_maybe_none(_other))
+                              or _untyped_ref_both))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions
@@ -10616,7 +10688,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # statically too: without the mark a later `res.append(x)` took the
         # plain int/str append and left the new slot undescribed, and
         # `nums = nums + [3]; nums.append([])` printed the nested list's
-        # ADDRESS (`containers/07`). `_RuntimeKinded` makes the repr/readers
+        # ADDRESS (`containers/07`). `_RUNTIME_KINDED_ROW` makes the repr/readers
         # ask the value's own row.
         #
         # The question is the shared fold predicate -- the same one the
@@ -12472,18 +12544,13 @@ def _lower_floordiv(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         ti = gen._cast('int64_t', f"{rv}")
         rv = ti
     t = gen._rt_call('int64_t', '__mojo_floordiv', [f"{lv}", f"{rv}"])
-    # `//` on two known integers is another integer, exactly as in the
-    # arithmetic tail — but this lowering is dispatched from `_lower_binary`
-    # BEFORE that tail, so it needs its own producer or `d[6000000000 // 2]`
-    # keeps crashing (SIGSEGV as a `strcmp` of address 1500000000, before this:
-    # RUNTIME_int64_key_above_2gb_dereferenced_as_pointer). The guard
-    # is on `lt`/`rt`, which the two pointer-coercion arms above deliberately
-    # leave UNCHANGED (they rebind only `lv`/`rv`, to fresh `(int64_t)` casts):
-    # a boxed pointer reaches here as a `char *`/`T *` operand whose address
-    # floor-divided is not an integer, and its coercion temp is in nobody's set
-    # anyway, so the pair of tests cannot both pass for one.
-    if gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_int_word(rt):
-        _mark_known_int(gen, [lv, rv], 'int64_t', t)
+    # `__mojo_floordiv` is a Python integer on integers, but it is NOT always
+    # a PLAIN int64: INT64_MIN // -1 answers 2**63 (a bigint box), and a
+    # boxed-bigint operand yields a boxed result. So this must NOT be marked
+    # KIND_INT (the "proven plain number" fact): that fact lets print skip the
+    # runtime discriminator and format the raw int64, which turns a bigint-box
+    # pointer into a garbage decimal. The discriminator (`mojo_str_word_fresh`
+    # / `mojo_cstr_or_int_str`) is the correct renderer for this result.
     return 'int64_t', t
 
 
@@ -13342,6 +13409,8 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             needle = xv
         elif gimple_ctypes.TypeLattice.ends_in_star(xt):
             needle = gen._cast('char *', f"{xv}")
+        elif gimple_ctypes.TypeLattice.is_word(xt):
+            needle = gen._call_expr('char *', 'mojo_needle_str', [('int64_t', gen._to_int64(xt, xv))])
         else:
             cv = gen._cast('char', f"{xv}")
             needle = gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
@@ -13766,11 +13835,6 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                        [('MojoList *', t),
                         ('const char *', gen._intern_string(_prefix_kinds))])
     _nested_invalid = False
-    # The per-slot tuple record's OWN invalidation flag (see the propagation
-    # arm below): `_nested_invalid` guards the JOINED element type, which a
-    # mixed tuple has none of; the per-slot record is the other question —
-    # one type PER SLOT, which mixing does not corrupt — so it gets its own.
-    _slots_invalid = False
     _boxes_beside = _number_boxes_beside_others(gen, lowered)
     for el, et, ev in lowered:
         if _boxes_beside and _append_kinded_slot(gen, t, el, _as_str(et), _as_str(ev)):
@@ -13861,32 +13925,14 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             # type, not behind it: `_nested_invalid` above guards the JOINED
             # type a mixed tuple's slots have none of, while the record IS
             # the per-slot answer — and a heterogeneous tuple list is exactly
-            # the shape that needs it. Gating the record on `_nested_invalid`
-            # left every keyed sort of one (`sorted(ts, key=lambda t: t[1])`
-            # over `[("a", 2.5), ("b", 0.5), ...]`) with no record at all:
-            # the lambda's slot read came back the slot's BOX and the key was
-            # appended by its ADDRESS, ordering the sort by the heap (min and
-            # max alike). Propagated only while every tuple element's record
-            # AGREES — the `_list_literal_tuple_slots` rule, one type per
-            # slot across the elements; a disagreement describes no single
-            # slot layout and gets no record, the same answer the joined type
-            # gives itself. The record is also the one `_build_sort_keys`
-            # binds to the key lambda's parameter, so a list built here feeds
-            # the slot-key path with no name in between.
-            if ev in gen._tuple_slot_types and not _slots_invalid:
-                _ev_slots = _as_list(gen._tuple_slot_types[ev])
-                if t not in gen._tuple_slot_types:
-                    gen._tuple_slot_types[t] = _ev_slots
-                else:
-                    _prev_slots = _as_list(gen._tuple_slot_types[t])
-                    _agree = len(_prev_slots) == len(_ev_slots)
-                    for _si in range(len(_ev_slots)):
-                        if _agree and not _str_eq(_as_str(_prev_slots[_si]),
-                                                  _as_str(_ev_slots[_si])):
-                            _agree = False
-                    if not _agree:
-                        _slots_invalid = True
-                        gen._tuple_slot_types.pop(t, None)
+            # the shape that needs it. It lives in `_elem_tuple_slots` (the
+            # list's ELEMENT-tuple record), NOT `_tuple_slot_types`, whose
+            # entries describe a tuple VALUE's OWN slots: putting a list's
+            # element-slot list there made `records[0]` read slot 0 of the
+            # tuple as the list's element (`mojo_list_get_str_checked` over
+            # a tuple handle). Agree-or-drop is the `note_elem_tuple_slots`
+            # rule, shared with append and comprehension builds.
+            ginf.note_elem_tuple_slots(gen, t, ev)
         # Propagate dict value type from appended dict elements to the
         # list temp, so subsequent list[0]["key"] knows the dict value
         # type (char * vs int64_t vs double) — see BUG-2026-044.
@@ -14985,6 +15031,14 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
         if (gimple_ctypes.TypeLattice.is_set(kt) or gimple_ctypes.TypeLattice.is_dict(kt) or gimple_ctypes.TypeLattice.is_list(kt)):
             kt, kv = gen._char_to_cstr(kt, kv, True, True)
             _kw_key = True
+        elif (gimple_ctypes.TypeLattice.is_tstr_template(kt)
+                or gimple_ctypes.TypeLattice.is_tstr_interpolation(kt)):
+            # Identity-keyed object (CPython: two Template objects with the
+            # same text are different keys), so it must NOT fall to
+            # `_repr_value` which renders the template's text and would
+            # collide distinct objects. Route through _char_to_cstr /
+            # mojo_dict_key_word to key by the pointer's identity.
+            kt, kv = gen._char_to_cstr(kt, kv, True, True)
         elif gimple_ctypes.TypeLattice.is_double(kt) or gimple_ctypes.TypeLattice.is_c_float(kt):
             # A float key is rendered by `mojo_double_key_str`, not `repr`:
             # an INTEGRAL float is the same key as its int (`1.0` == 1), so
@@ -15179,6 +15233,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             else:
                 _slot_ts.append(_as_str(_slt[1]))
         gen._tuple_slot_types[t] = _slot_ts
+        gen._own_slot_lists.append(_slot_ts)
         # Stage 5c: which slots hold a callable whose lifted body returns a
         # scalar beside None (a factory `return push, pop, size`). Carried to
         # the call site by the `_return_slot_tagged` twin of
@@ -15216,7 +15271,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             _emit_star_spread(gen, t, et, ev)
             continue
         if _boxes_beside and _append_kinded_slot(gen, t, _el, et, _as_str(ev)):
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15234,7 +15289,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, _el, ev, False):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15245,7 +15300,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             _nn = gen._call_expr('int64_t', 'mojo_box_none', [])
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', _nn)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15262,7 +15317,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                 and not _provably_int_word(gen, _el, ev)):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._struct_slot_kinds[t] = ginf._RUNTIME_KINDED_ROW
             gen._word_mark_slot_kinds(t)
             gen._word_mark_runtime_kinded(t)
             continue
@@ -15297,8 +15352,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # only in the `mojo_mark_as_tuple` at the end.
         if gimple_ctypes.TypeLattice.is_list(et) and ev in gen._elem_types:
             gen._nested_elem_types.setdefault(t, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[t] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, t, ev)
     # The ELEMENT REPR, exactly as `_lower_list_literal` records it and for
     # exactly the same reason: a tuple is the same MojoList with a marker, so a
     # tuple of structs printed `(4347419344,)` where CPython prints `(R<a>,)`.
@@ -15617,6 +15671,8 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # statement form, whose flag reads the ORIGINAL name).
             if _old_it_val in gen._tuple_slot_types:
                 gen._tuple_slot_types[it_val] = gen._tuple_slot_types[_old_it_val]
+            if _old_it_val in gen._elem_tuple_slots:
+                gen._elem_tuple_slots[it_val] = gen._elem_tuple_slots[_old_it_val]
             if _old_it_val in gen._generator_var_api:
                 gen._generator_var_api[it_val] = gen._generator_var_api[_old_it_val]
                 # Ownership follows the value onto the cast temp: the drain

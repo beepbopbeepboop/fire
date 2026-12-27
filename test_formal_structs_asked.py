@@ -59,6 +59,18 @@ PROGRAMS = {
         "p.py": R + "\ndef pair():\n    return R(1), R(9)\n"
                     "x, y = pair()\nprint(1 if x else 0, 1 if y else 0)\n",
     }, "p.py"),
+    # part21: names unpacked from a list — a display, a call answering one,
+    # or a nested group over one — keep the word's truth: the split walk
+    # reads a tuple's positions, and a list is an Items join with none.
+    "unpack_from_a_list": ({
+        "p.py": R + "\ndef pair():\n    return [R(1), R(9)]\n"
+                    "x, y = [R(1), R(9)]\n"
+                    "a, b = pair()\n"
+                    "(c, d), e = ([R(1), R(9)], R(2))\n"
+                    "print(1 if x else 0, 1 if y else 0, "
+                    "1 if a else 0, 1 if b else 0, "
+                    "1 if c else 0, 1 if d else 0, 1 if e else 0)\n",
+    }, "p.py"),
     # part3: nested tuple unpacking.
     "unpack_nested_tuple": ({
         "p.py": R + "\ndef three():\n    return (R(1), R(9)), R(2)\n"
@@ -102,6 +114,25 @@ PROGRAMS = {
                     "        v = 5\n    return 1 if v else 0\n"
                     "print(f(True), f(False))\n",
     }, "p.py"),
+    # A name holds a one-field struct on one path and a list on the other:
+    # the list's truth is its length (an empty list is false), not the
+    # struct's word and not the pointer's nonzero.
+    "name_struct_or_list": ({
+        "p.py": R + "\ndef f(k):\n    if k:\n        v = R(1)\n    else:\n"
+                    "        v = []\n    return 1 if v else 0\n"
+                    "print(f(1), f(0))\n",
+    }, "p.py"),
+    # Three-way: a struct, a word and a list on three paths. The list path
+    # must answer by the list's length (empty is false, non-empty is true).
+    "name_struct_word_or_list": ({
+        "p.py": R + "\ndef f(k):\n    if k == 1:\n        v = R(1)\n"
+                    "    elif k == 2:\n        v = 5\n    else:\n        v = []\n"
+                    "    return 1 if v else 0\n\n"
+                    "def g(k):\n    if k == 1:\n        v = R(1)\n"
+                    "    elif k == 2:\n        v = 5\n    else:\n        v = [1, 2]\n"
+                    "    return 1 if v else 0\n\n"
+                    "print(f(1), f(2), f(3))\nprint(g(1), g(2), g(3))\n",
+    }, "p.py"),
     # part7: a field holds a one-field struct in one place and a number in another.
     "field_struct_or_number": ({
         "p.py": R + "\nclass H:\n    def __init__(self, r):\n        self.r = r\n"
@@ -117,6 +148,21 @@ PROGRAMS = {
     "list_alias_object": ({
         "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
                     "    return [1 if x else 0 for x in xs]\nprint(f())\n",
+    }, "p.py"),
+    # part9: a chain of second names is the same list, and appends through
+    # every name share its one room and its element kinds.
+    "list_alias_chain_both_names": ({
+        "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    zs = ys\n"
+                    "    xs.append(R(9))\n    zs.append(R(1))\n"
+                    "    return [1 if x else 0 for x in xs]\nprint(f())\n",
+    }, "p.py"),
+    # The same aliased list read by an explicit `for`, not a comprehension: the
+    # per-element kind shadows must still follow the alias and the append.
+    "list_alias_object_loop": ({
+        "p.py": R + "\ndef f():\n    xs = [1]\n    ys = xs\n    ys.append(R(1))\n"
+                    "    out = []\n    for x in xs:\n"
+                    "        out.append(1 if x else 0)\n    return out\n"
+                    "print(f())\n",
     }, "p.py"),
     # part10: a copied library function's module dict with a tuple key.
     "copied_dict_tuple_key": ({
@@ -211,6 +257,15 @@ PROGRAMS = {
     # part19: a library's dict .update.
     "dict_update": ({
         "lib.py": "def go(d):\n    d.update({\"cd\": 5})\n    return len(d)\n",
+        "p.py": "from lib import go\n\nprint(go({\"ab\": 1}))\n",
+    }, "p.py"),
+    # part19 follow-up: the SELF-MERGE. `d.update(d)` is CPython's no-op, and
+    # its argument is a DIFFERENT NODE of the same name as the receiver — the
+    # receiver's dict-ness note does not carry to it, so the note walk covers a
+    # method call's ARGUMENTS too (`formal/dict_walks.py`). Without that, the
+    # very call the receiver guard admits is refused at its argument.
+    "dict_update_self_merge": ({
+        "lib.py": "def go(d):\n    d.update(d)\n    return len(d)\n",
         "p.py": "from lib import go\n\nprint(go({\"ab\": 1}))\n",
     }, "p.py"),
     # part20: a library's set .remove and .discard.

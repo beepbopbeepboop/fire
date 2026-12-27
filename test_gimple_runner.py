@@ -482,11 +482,87 @@ def test_gimple_diagnostic(name: str, mojo_src: str, expected_stderr: str,
                 pass
 
 
-def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, limit_mb: int,
+_EMPTY_PROGRAM = "def main():\n    print(0)\nmain()\n"
+_EMPTY_BASELINE_MB = None
+
+
+def _run_with_peak_rss(exe_path: str, cpu_s: float):
+    """Run one compiled binary and return (stdout bytes, its peak RSS in MB).
+
+    TWO children: a probe interpreter runs the binary so RUSAGE_CHILDREN
+    holds only this binary's peak. The binary is CPU-bounded by `cpu_s`.
+    The probe's own CPU limit must sit above it: an rlimit is inherited,
+    and a child's hard limit is clamped to its parent's, so an outer bound
+    at the default would silently cap a longer binary's bound.
+    """
+    probe = (
+        "import resource, sys\n"
+        "import os\n"
+        f"sys.path.insert(0, {HERE!r})\n"
+        "from exec_budget import run_captured\n"
+        f"r = run_captured([sys.argv[1]], text=False, cpu_s={cpu_s!r},\n"
+        "                 env=dict(os.environ, MallocScribble='1'))\n"
+        "sys.stdout.buffer.write(r.stdout)\n"
+        "sys.stderr.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\n"
+    )
+    r = _run_bounded([sys.executable, "-c", probe, exe_path], text=False,
+                     cpu_s=cpu_s + 60)
+    out = r.stdout
+    maxrss = int(r.stderr.decode().strip().splitlines()[-1])
+    rss_mb = maxrss / (1024 * 1024) if sys.platform == 'darwin' else maxrss / 1024
+    return out, rss_mb
+
+
+def _empty_program_baseline_mb() -> float:
+    """Peak RSS of a program that does nothing, measured through the same
+    probe on this host, once per process.
+
+    A compiled binary has a fixed footprint (runtime, libc, the MallocScribble
+    pages it touches) that is not a leak and differs by host: on this tree it
+    is ~3.3 MB, so an ABSOLUTE ceiling of 3 MB fails every row even when
+    nothing leaks. The memory rows therefore bound growth ABOVE this baseline.
+    """
+    global _EMPTY_BASELINE_MB
+    if _EMPTY_BASELINE_MB is None:
+        exe_path = compile_mojo_to_gimple_exe(_EMPTY_PROGRAM)
+        try:
+            out, rss_mb = _run_with_peak_rss(exe_path, RUN_CPU_BUDGET_S)
+        finally:
+            os.unlink(exe_path)
+        if out != b"0\n":
+            raise RuntimeError(f"empty baseline program printed {out!r}, want b'0\\n'")
+        _EMPTY_BASELINE_MB = rss_mb
+    return _EMPTY_BASELINE_MB
+
+
+def _bounded_memory_verdict(rss_mb: float, baseline_mb: float, limit_mb: float) -> bool:
+    """True when the program's peak RSS grew by at most `limit_mb` over the
+    empty-program baseline. This is the leak tripwire: a leak of L bytes per
+    iteration shows up as growth of about L * iterations, independent of the
+    host's fixed footprint."""
+    return rss_mb - baseline_mb <= limit_mb
+
+
+def test_bounded_memory_verdict_is_growth_over_baseline():
+    """Pins the verdict the memory rows depend on, on the numbers measured on
+    this host (2026-12-26): an empty program peaks at 3.33 MB, a leak-free
+    200 000-iteration loop at 3.37 MB, and the documented leak at this slope
+    (12.8 B x 200 000 = ~2.6 MB) on top of the baseline. An ABSOLUTE 3 MB
+    ceiling fails the first two; growth-over-baseline passes the first two
+    and fails the third."""
+    baseline = 3.33
+    assert _bounded_memory_verdict(3.37, baseline, 1), "clean run must pass"
+    assert _bounded_memory_verdict(baseline, baseline, 1), "fixed footprint is not growth"
+    assert not _bounded_memory_verdict(baseline + 2.56, baseline, 1), "a 2.6 MB leak must fail"
+    print("PASS  test_bounded_memory_verdict_is_growth_over_baseline")
+
+
+def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, limit_mb: float,
                                cpu_s: float = RUN_CPU_BUDGET_S):
-    """The program prints exactly `expected_stdout` AND its peak RSS stays
-    under `limit_mb`. A leak in a loop shows up as RSS proportional to the
-    iteration count while stdout stays correct, so neither
+    """The program prints exactly `expected_stdout` AND its peak RSS grows by
+    at most `limit_mb` over the empty-program baseline on this host
+    (`_empty_program_baseline_mb`). A leak in a loop shows up as RSS
+    proportional to the iteration count while stdout stays correct, so neither
     test_gimple_stdout nor an exit-code check can see it; size the loop so
     the leak, if present, is several times `limit_mb` (see doc/MEMORY.html
     section 8 for why one size proves nothing about a slope, and why this
@@ -496,33 +572,19 @@ def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, l
     global _PASS, _FAIL, _TIMEOUT
     exe_path = None
     try:
+        baseline_mb = _empty_program_baseline_mb()
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        # TWO children: a probe interpreter runs the binary so RUSAGE_CHILDREN
-        # holds only this binary's peak. The binary is CPU-bounded by `cpu_s`.
-        # The probe's own CPU limit must sit above it: an rlimit is inherited,
-        # and a child's hard limit is clamped to its parent's, so an outer
-        # bound at the default would silently cap a longer binary's bound.
-        probe = (
-            "import resource, sys\n"
-            "import os\n"
-            f"sys.path.insert(0, {HERE!r})\n"
-            "from exec_budget import run_captured\n"
-            f"r = run_captured([sys.argv[1]], text=False, cpu_s={cpu_s!r},\n"
-            "                 env=dict(os.environ, MallocScribble='1'))\n"
-            "sys.stdout.buffer.write(r.stdout)\n"
-            "sys.stderr.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\n"
-        )
-        r = _run_bounded([sys.executable, "-c", probe, exe_path], text=False,
-                         cpu_s=cpu_s + 60)
-        out = r.stdout.decode('utf-8', errors='replace')
-        maxrss = int(r.stderr.decode().strip().splitlines()[-1])
-        rss_mb = maxrss / (1024 * 1024) if sys.platform == 'darwin' else maxrss / 1024
-        if out == expected_stdout and rss_mb <= limit_mb:
-            print(f"PASS  {name}  (peak {rss_mb:.1f} MB <= {limit_mb})")
+        out_bytes, rss_mb = _run_with_peak_rss(exe_path, cpu_s)
+        out = out_bytes.decode('utf-8', errors='replace')
+        growth_mb = rss_mb - baseline_mb
+        if out == expected_stdout and _bounded_memory_verdict(rss_mb, baseline_mb, limit_mb):
+            print(f"PASS  {name}  (growth {growth_mb:.2f} MB over {baseline_mb:.2f} MB baseline "
+                  f"<= {limit_mb})")
             _PASS += 1
         else:
             print(f"FAIL  {name}: stdout {out!r} (want {expected_stdout!r}), "
-                  f"peak RSS {rss_mb:.1f} MB (limit {limit_mb})")
+                  f"peak RSS {rss_mb:.2f} MB = baseline {baseline_mb:.2f} + growth "
+                  f"{growth_mb:.2f} MB (limit {limit_mb} MB growth)")
             _FAIL += 1
     except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
@@ -8529,7 +8591,7 @@ def main():
     for i in range(200000):
         print(xs)
 main()
-""", "[1, 2, 3]\n" * 200000, 3)
+""", "[1, 2, 3]\n" * 200000, 1)
 
     # …and the FOUR SPELLINGS THAT DO NOT CONSUME AT THE CALL, which is where
     # the rest of this doc's leak was. `print` frees after its last
@@ -8547,8 +8609,10 @@ main()
     # `%r`-of-a-dict row leaked 122 B — the buffer, not a fixed overhead.
     # Each is its own row because they are four different consumers of one
     # table, and a fix that reached three of them would pass a single-row
-    # test. Ceilings are 3 MB against ~1.6 MB measured: ~1.9x headroom each
-    # way, and the loops are 200 000 so the slope has room to show.
+    # test. Ceilings are 1 MB of GROWTH over the empty-program baseline (see
+    # `test_gimple_bounded_memory`): the measured leak slope is 12.8 B x 200 000
+    # = ~2.6 MB, so 1 MB separates it from a clean run (~0.05 MB of noise),
+    # and the loops are 200 000 so the slope has room to show.
     test_gimple_bounded_memory("gimple_str_of_container_repr_is_released", """\
 def main():
     xs = [1, 2, 3]
@@ -8558,7 +8622,7 @@ def main():
         n = n + len(s)
     print(n)
 main()
-""", "1800000\n", 3)
+""", "1800000\n", 1)
     test_gimple_bounded_memory("gimple_repr_of_container_repr_is_released", """\
 def main():
     xs = [1, 2, 3]
@@ -8568,7 +8632,7 @@ def main():
         n = n + len(s)
     print(n)
 main()
-""", "1800000\n", 3)
+""", "1800000\n", 1)
     test_gimple_bounded_memory("gimple_fstring_interpolated_container_is_released", """\
 def main():
     xs = [1, 2, 3]
@@ -8578,7 +8642,7 @@ def main():
         n = n + len(s)
     print(n)
 main()
-""", "1800000\n", 3)
+""", "1800000\n", 1)
     # The MULTI-part spelling too: `f"a{xs}b{xs}"` interpolates the walker
     # TWICE and each copy is a separate allocation, so a fix that released
     # only the last one would still leak at half the rate and still be under
@@ -8592,7 +8656,7 @@ def main():
         n = n + len(s)
     print(n)
 main()
-""", "4000000\n", 3)
+""", "4000000\n", 1)
     test_gimple_bounded_memory("gimple_percent_s_of_container_repr_is_released", """\
 def main():
     xs = [1, 2, 3]
@@ -8602,7 +8666,7 @@ def main():
         n = n + len(s)
     print(n)
 main()
-""", "1800000\n", 3)
+""", "1800000\n", 1)
     # The dict-keyed `%` primitive, which is a DIFFERENT runtime helper from
     # the repr walkers (`mojo_str_format_dict`, not `_mojo_repr_dict`) and so
     # a second row rather than a variant of the one above: it was missing from
@@ -8626,7 +8690,7 @@ def main():
         n = n + len(s)
     print(n)
 main()
-""", "200000\n", 3)
+""", "200000\n", 1)
 
     # …and the three shapes that must NOT be freed, because a `free` of a
     # borrowed or literal buffer is a use-after-free / heap corruption rather
@@ -8644,7 +8708,7 @@ def main():
         n = n + len(str("ab")) + len("xy") + (5 % 2) + (i % 7)
     print(n)
 main()
-""", "1599994\n", 3)
+""", "1599994\n", 1)
 
     # The text of every walker above, printed ONCE, against CPython. Separate
     # from the memory case because the memory case would still pass if a repr
@@ -20634,46 +20698,56 @@ main()
 """)
 
 
-def test_dict_subclass_standalone_tests_are_invoked_by_the_driver():
-    """The three dict-subclass regression pins below are standalone module
-    functions, not `run_tests()` cases: the only thing that executes them is
-    the driver (`main()`'s late list or the `if __name__ == '__main__':`
-    block). A `def` that no driver calls is dead coverage, so pin the wiring
-    itself with an AST check rather than trusting a grep."""
+def test_standalone_tests_are_invoked_by_the_driver():
+    """Every zero-argument top-level `test_*` function is a standalone
+    regression pin, not a `run_tests()` case: the only thing that executes it
+    is the driver (`main()`'s late list, the `if __name__ == '__main__':`
+    block, or a function reachable from them). A `def` that nothing reachable
+    from the driver calls is dead coverage, so pin the wiring itself with an
+    AST reachability check rather than trusting a grep. Parameterized helpers
+    (e.g. `test_gimple_diagnostic(name, ...)`) are not standalone tests and are
+    excluded by the zero-argument filter."""
     import ast
-    pinned = (
-        'test_dict_subclass_missing_value_not_reread_as_zero',
-        'test_dict_subclass_bool_key_iteration_preserves_boolness',
-        'test_dict_subclass_missing_receives_bool_key_as_text',
-    )
     with open(os.path.abspath(__file__), encoding='utf-8') as f:
         tree = ast.parse(f.read(), filename=__file__)
-    defs = {n.name for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name in pinned}
-    missing = sorted(set(pinned) - defs)
-    assert not missing, f"missing standalone test definitions: {missing}"
+    funcs = {n.name: n for n in tree.body
+             if isinstance(n, ast.FunctionDef)}
+    standalone = sorted(
+        name for name, fn in funcs.items()
+        if name.startswith('test_')
+        and not (fn.args.posonlyargs or fn.args.args or fn.args.vararg
+                 or fn.args.kwonlyargs or fn.args.kwarg))
 
-    driver_refs = set()
+    def loaded_names(node):
+        return {n.id for n in ast.walk(node)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
 
-    def collect(statements):
-        for stmt in statements:
-            for node in ast.walk(stmt):
-                if (isinstance(node, ast.Name)
-                        and isinstance(node.ctx, ast.Load)):
-                    driver_refs.add(node.id)
-
+    reachable = set()
     for stmt in tree.body:
         if (isinstance(stmt, ast.If)
                 and isinstance(stmt.test, ast.Compare)
                 and any(isinstance(c, ast.Constant)
                         and c.value == '__main__' for c in stmt.test.comparators)):
-            collect(stmt.body)
+            reachable |= loaded_names(stmt)
         elif isinstance(stmt, ast.FunctionDef) and stmt.name == 'main':
-            collect(stmt.body)
-    unwired = sorted(set(pinned) - driver_refs)
+            reachable |= loaded_names(stmt)
+
+    visited = set()
+    changed = True
+    while changed:
+        changed = False
+        for name in list(reachable):
+            fn = funcs.get(name)
+            if fn is not None and name not in visited:
+                visited.add(name)
+                before = len(reachable)
+                reachable |= loaded_names(fn)
+                changed = changed or len(reachable) != before
+
+    unwired = sorted(set(standalone) - reachable)
     assert not unwired, (
-        f"dict-subclass standalone tests are defined but never invoked by the "
-        f"driver: {unwired}")
+        f"standalone zero-argument tests are defined but never invoked "
+        f"reachably from the driver: {unwired}")
 
 
 def test_list_subclass_container_backing_store():
@@ -20795,6 +20869,76 @@ def main():
 
 main()
 """)
+
+
+def test_list_subclass_in_list_typed_slot_reads_back_as_list():
+    """A list-subclass instance stored in a `list`-typed dict slot keeps its
+    struct pointer in the word the dict hands back. The codegen cast that
+    word to `MojoList *` and the list accessors read the struct's type tag as
+    the list header (SIGSEGV in `mojo_list_get_boxed`); the cast now unwraps
+    the instance to its hidden `_data` list (`mojo_listsub_word`). The program
+    below is CPython-checked: it prints the read-back instance's elements
+    (`2 int str`) and its `isinstance` answers, including the identity of the
+    unwrapped backing list through the runtime owner registry
+    (`isinstance(k, Kinded)` is True, while the plain-list control p is not a
+    Kinded). A plain list in the same slot is the control, so the unwrap is
+    shown to leave a real list word alone."""
+    test_gimple_matches_cpython("gimple_list_subclass_list_typed_slot_read", """\
+class Kinded(list):
+    pass
+
+class G:
+    def __init__(self):
+        self.rows: dict[str, list] = {}
+
+def main():
+    g = G()
+    g.rows['x'] = Kinded(['int', 'str'])
+    g.rows['y'] = [7, 8, 9]
+    k = g.rows.get('x')
+    print(len(k), k[0], k[1])
+    p = g.rows.get('y')
+    print(len(p), p[0], p[2])
+    print(p)
+    print(isinstance(k, Kinded))
+    print(isinstance(p, Kinded))
+    print(isinstance(k, list), isinstance(p, list))
+
+main()
+""", 'x.py')
+
+
+def test_dict_subclass_in_dict_typed_slot_reads_back_as_dict():
+    """A dict-subclass instance stored in a `dict`-typed dict slot keeps its
+    struct pointer in the word the outer dict hands back. The codegen cast that
+    word to `MojoDict *` and `mojo_dict_len` read the struct's type tag as the
+    dict header (`len` came back as an address, 4375798784). The subscript
+    already unwrapped through `_dictsub_unwrap`, so `k['a']` was right and only
+    `len` was wrong. The cast now unwraps the instance to its backing dict
+    (`mojo_dictsub_word`). The program below is CPython-checked: it prints
+    `1 5`. A plain dict in the same slot is the control, so the unwrap is shown
+    to leave a real dict word alone."""
+    test_gimple_matches_cpython("gimple_dict_subclass_dict_typed_slot_read", """\
+class Kd(dict):
+    pass
+
+class G:
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+
+def main():
+    g = G()
+    d = Kd()
+    d['a'] = 5
+    g.rows['x'] = d
+    g.rows['y'] = {'b': 7, 'c': 8}
+    k = g.rows.get('x')
+    print(len(k), k['a'])
+    p = g.rows.get('y')
+    print(len(p), p['c'])
+
+main()
+""", 'x.py')
 
 
 def test_star_unpack_of_generator_expression_in_call():
@@ -22327,6 +22471,24 @@ main()
 """)
 
 
+def test_gimple_range_bignum_for_loop_prints_digits():
+    """The loop variable of a bignum-bound `for` is a box word in the body.
+
+    The counter of a bignum range is an 'I' box (`mojo_box_int` /
+    `mojo_range_big_next`), and the body's `print(i)` used to take the plain
+    int64 spelling, printing the box's ADDRESS (2**100's limb vector read as a
+    word: 4355124160, 4355124304, ...). The loop variable is now a runtime-
+    kinded word for the body of a bignum-dispatch loop, so print renders the
+    digits, the same spelling `print(2 ** 100)` gets.
+    """
+    test_gimple_matches_cpython("gimple_range_bignum_for_loop_prints_digits", """\
+def main():
+    for i in range(2 ** 100, 2 ** 100 + 3):
+        print(i)
+main()
+""")
+
+
 def test_gimple_range_bignum_materialize_refuses_and_lazy_index_matches():
     """The whole part-3 acceptance in one CPython-diffed program: a bignum
     `range` indexes lazily (`r[0]`, `r[1]` answer like CPython) while the one
@@ -22873,6 +23035,10 @@ if __name__ == '__main__':
     except Exception as e:
         print(f"ERR: {e}")
     try:
+        test_list_subclass_in_list_typed_slot_reads_back_as_list()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
         test_dict_subclass_missing_value_not_reread_as_zero()
     except Exception as e:
         print(f"ERR: {e}")
@@ -22885,7 +23051,67 @@ if __name__ == '__main__':
     except Exception as e:
         print(f"ERR: {e}")
     try:
-        test_dict_subclass_standalone_tests_are_invoked_by_the_driver()
+        test_module_class_attr_call_value_regression()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_none_held_beside_an_unproven_binding_is_a_needle_by_value()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_init_zeroes_storage_before_setting_type_id()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_equality_by_value_for_integer_keys()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_for_loop_is_lazy()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_for_loop_prints_digits()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_fresh_string_is_not_leaked_per_element()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_fresh_single_value_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_field_dump_fresh_repr_field_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_str_and_repr_of_fresh_repr_not_leaked()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_struct_repr_mixed_return_shapes_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_bytes_set_element_repr_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_list_subclass_in_list_typed_slot_reads_back_as_list()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_dict_subclass_in_dict_typed_slot_reads_back_as_dict()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_standalone_tests_are_invoked_by_the_driver()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_bounded_memory_verdict_is_growth_over_baseline()
     except Exception as e:
         print(f"ERR: {e}")
     main()

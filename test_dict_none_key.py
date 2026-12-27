@@ -65,6 +65,41 @@ def main():
     print(b)
 main()
 ''',
+    # A None VALUE read out of a mixed dict (boxed) then used as a dict KEY
+    # via an object->str cast must hit the same None-key domain on store and
+    # on .get() / `in` / subscript. Regression for
+    # CODEGEN_dict_get_of_a_none_read_from_a_mixed_dict (the box pointer was
+    # treated as a garbage C-string key instead of the None-key sentinel).
+    "none_key_from_mixed_dict_read": r'''
+def as_str(e: object) -> str:
+    return e
+
+
+def add(table: dict, name) -> None:
+    k: str = as_str(name)
+    if k not in table:
+        table[k] = []
+    lst: list = table[k]
+    lst.append(1)
+
+
+def main():
+    pool: dict = {'a': 'x', 'b': None}
+    t: dict = {}
+    add(t, pool['a'])
+    add(t, pool['b'])
+    add(t, pool['b'])
+    print(len(t), len(t['x']), t.get(as_str(pool['b'])))
+    print(as_str(pool['b']) in t)
+    print(t[as_str(pool['b'])])
+    # cross-domain: stored via the as_str path, looked up via literal None
+    print(None in t)
+    print(t.get(None))
+    print(t[None])
+
+
+main()
+''',
 }
 
 

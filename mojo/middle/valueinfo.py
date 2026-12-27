@@ -84,10 +84,9 @@ FLAG_STRUCT_UNION = 128   # a word holding a RAW struct pointer of one of
                           # question asks the box's kind like MAYBE_NONE.
 FLAG_RUNTIME_KINDED = 256  # a container whose slot kinds are known only at
                           # run time: it carries its own kinds row (a list
-                          # built by `mojo_list_append_word`). The compiled
-                          # compiler cannot carry the `_RuntimeKinded` list
-                          # subclass tag (it lowers to a sentinel), so the
-                          # fact lives here, where it survives self-hosting.
+                          # built by `mojo_list_append_word`). The fact
+                          # lives on the value as well as in its
+                          # `_struct_slot_kinds` row.
 
 
 class ValueInfo:
@@ -391,6 +390,17 @@ class WordFacts:
         _rec.kind = KIND_BOX
         _rec.flags = _rec.flags | FLAG_BIND_BOX
 
+    # The READ side of the box without the BIND side: a word whose kind is a
+    # runtime fact (render by kind, arithmetic dispatches by kind) but whose
+    # NAME does not keep the box -- a bind stores the plain word via
+    # `mojo_box_word` rather than the box. `carry` already splits these two
+    # halves (it moves the kind, not FLAG_BIND_BOX); this writer records only
+    # the kind half, for a value a bind must NOT represent as a box (a free
+    # function in `_ret_boxed_word_funcs`, whose box would otherwise be
+    # unwrapped into its bare bits at the bind).
+    def mark_boxed_nobind(self, name: str) -> None:
+        _rec = self._info(name, True)
+        _rec.kind = KIND_BOX
     def mark_mixed_field(self, name: str) -> None:
         _rec = self._info(name, True)
         _rec.kind = KIND_BOX

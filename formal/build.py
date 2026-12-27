@@ -3239,7 +3239,7 @@ def compile_formal(source_path: str, output: str = None,
             proof += "\n\n" + _contract_section({source_path: source}, ordered)
         proof_path = os.path.splitext(output)[0] + "_proof.lean"
         if os.path.exists(proof_path):
-            os.chmod(proof_path, 0o644)  # u+w so overwrite works
+            os.chmod(proof_path, 0o645)  # u+w so overwrite works
         with open(proof_path, "w") as f:
             f.write(proof)
         os.chmod(proof_path, 0o444)  # a-w, same as formal's Makefile
@@ -3742,12 +3742,35 @@ def _formal_module_functions(source_path: str, link_dylibs: list = None,
     # the body is lowered here like any other function and the library carries a
     # `__init_offsets` section (Mach-O) or `.init_array` (ELF) entry pointing at
     # it.
+    # The functions this library imports, read the same way `compile_formal`
+    # reads them: `PATHS.settle` makes a copy of an imported function for a
+    # struct this file OWNS — it has to see the declaration to copy it, exactly
+    # as it does for a same-image function, or a call giving the struct to an
+    # imported callee is treated as a word parameter and `if x:` inside the
+    # library answers the word's truth instead of asking `T.__bool__`.
+    # `_prepare_functions` gets the same tables so the imported callee's own
+    # declaration is visible to the rest of the analysis, again as on the
+    # executable path (`extra_functions` / `extra_module_functions`).
+    def imported_definitions():
+        if not fmt_wants_macho(arch):
+            return {}, {}
+        from formal.imports import (imported_function_defs,
+                                    imported_module_function_defs)
+        return (imported_function_defs(source_path, stmts,
+                                       project_root=source_path),
+                imported_module_function_defs(source_path, stmts,
+                                              project_root=source_path))
+
+    imported_functions, imported_module_functions = imported_definitions()
     PATHS.settle(stmts, _unit_structs(stmts, extra_structs), source_path,
-                 skip_compare=_compared_by_field(stmts, extra_structs),
-                 library=True)
+                 imported_functions, imported_module_functions,
+                 _compared_by_field(stmts, extra_structs),
+                 library=True, reload=imported_definitions)
     functions, structs, symbols, slots = _prepare_functions(
         stmts, synthetic=False, extra_structs=extra_structs, as_dylib=True,
         source_path=source_path,
+        extra_functions=imported_functions,
+        extra_module_functions=imported_module_functions,
         link=(link_manifests or [],
               _linked_import_aliases(stmts, source_path, link_manifests)),
         left_out=left_out)
@@ -16286,13 +16309,33 @@ def _size_of_simd_dtype_replacement(node, fn):
 
 
 def _scalar_annotation(ann) -> str | None:
-    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
+    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`).
+
+    `Scalar[D]` IS `SIMD[D, 1]`, so a ONE-lane `SIMD` spells its element's
+    constructor too. A wider `SIMD[D, n]` is not a scalar and answers None:
+    its `.cast[.D]()` converts every lane, which is not the one conversion
+    `_lower_scalar_casts` rewrites, and claiming the wider vector is one BUILT
+    `SIMD[DType.uint8, 4]`'s `v.cast[.uint64]()` as `UInt64(v)` where the
+    method refusal belongs — the row
+    `a_cast_of_a_wider_vector_is_not_one_conversion` pins that refusal. An
+    element of a wider vector IS still a scalar; that question is asked in
+    `_scalar_type_of`'s subscript arm (a `SIMD[D, n]` name's `x[i]` is one
+    lane), not here."""
     base = M.annotation_base_name(ann)
-    if base in ("Scalar", "SIMD"):
+    if base == "Scalar":
         args = M._split_type_args(ann)
         name = args[0].strip().removeprefix("DType").lstrip(".") \
-            if args else ""
+            if len(args) == 1 else ""
         return _CAST_CONSTRUCTORS.get(name.lower()) if name else None
+    if base == "SIMD":
+        # One lane is `Scalar[D]`; anything wider declares lanes, which is
+        # exactly why `_SCALAR_ANNOTATIONS` above deliberately does not carry
+        # `SIMD`. The lane count is the second type argument, and only the
+        # literal `1` shows one lane.
+        info = _simd_annotation(ann)
+        if info is None or info[1] != "1":
+            return None
+        return _CAST_CONSTRUCTORS.get(info[0].lower())
     return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
 
 
@@ -20672,6 +20715,10 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
     M.lower_interpolated_literals(stmts)
+    M.lower_tstring_specs(stmts)
+    _mojo_source = str(source_path or "").endswith(".mojo")
+    if _mojo_source:
+        M.mark_mojo_rendered_tstrings(stmts)
     WL.lower(stmts, source_path)
     if str(source_path or "").endswith(".py"):
         TV.compose(stmts)
@@ -20696,6 +20743,9 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             _values = list(_defaults.values())
             M.fold_constant_interpolated_literals(_values)
             M.lower_interpolated_literals(_values)
+            M.lower_tstring_specs(_values)
+            if _mojo_source:
+                M.mark_mojo_rendered_tstrings(_values)
             M.refuse_interpolated_literals(_values)
     # `/` in Python source answers a float. Here because this is the last point
     # where the statements are still the source's own: a module-level value is
@@ -21395,8 +21445,13 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
             # see as one. A `.py` source is not handled (CPython's rule differs).
             # Refused candidates are left as they were, by design: refusing them
             # here would refuse programs that build today (see `formal/destructors.py`).
-            DS.insert_destructor_calls(fn.body, _destructible,
-                                       enabled=not _is_python_source)
+            # A `.py` source follows CPython's rule (a local lives until its
+            # frame ends), so its destructors are placed at frame end by a
+            # separate pass; a `.mojo` source uses Mojo's ASAP rule.
+            if _is_python_source:
+                DS.insert_destructor_calls_python(fn.body, _destructible)
+            else:
+                DS.insert_destructor_calls(fn.body, _destructible, enabled=True)
             # A `with` is CPython's context-manager PROTOCOL, and this path used to
             # lower its first line and drop the two calls that ARE it — the emitters
             # said so in their own docstrings, which is how `with
@@ -24474,6 +24529,19 @@ def _runtime_word_calls(ordered: list) -> list:
     saw_print = []
     saw_tstring = []
     saw_template_text_call = []
+    saw_plus_op = []
+    # The first half of the iterating-a-Template shape, recorded apart for
+    # the same reason: the LOOP is a `for` ForStmt and the iterable's
+    # provenance is a t-string literal somewhere in the program (bound, then
+    # iterated by name; or iterated directly). Asked together after the
+    # walk — see the arm at the end of this function.
+    saw_for = []
+    # The first half of the bare-field-read shape, recorded apart for the
+    # same reason: the READ is a `t.strings`/`.interpolations`/`.values`
+    # MemberExpr and the base's provenance is a t-string literal somewhere
+    # in the program (bound, then read by name). Asked together after the
+    # walk — see the arm at the end of this function.
+    saw_template_field = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -24532,6 +24600,30 @@ def _runtime_word_calls(ordered: list) -> list:
                         _e = abi.get(_h)
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
+        # `+` and `+=` on two Templates both emit `mojo_template_concat`;
+        # `+=` is an AugAssignStmt, a separate node from BinaryOp, so both
+        # spellings have to be seen here.
+        if isinstance(node, (F.BinaryOp, F.AugAssignStmt)) \
+                and getattr(node, "op", None) == "+":
+            saw_plus_op.append(True)
+        if isinstance(node, F.ForStmt):
+            # A `for` whose iterable turns out to be a Template emits the
+            # parts-list call at the emitter (no CallExpr in the source
+            # spells it), so the loop is the shape half of that conjunction.
+            saw_for.append(True)
+        if isinstance(node, F.MemberExpr) \
+                and node.member in M.TEMPLATE_LIST_FIELDS:
+            # A BARE Template field read (`t.strings`, `t.interpolations`,
+            # `t.values`) emits its runtime tuple-view call at the emitter
+            # (no CallExpr in the source spells it), so the field-read shape
+            # is the first half of that conjunction — recorded apart for the
+            # part8 arms' reason and asked together after the walk. The
+            # `t.strings[i]` SUBSCRIPTED shape carries the same MemberExpr
+            # node and needs no helper, so this is a superset by design (the
+            # docstring's direction): a program that only subscripts links
+            # one load command it never calls; missing a real one would
+            # dangle a symbol the audit refuses.
+            saw_template_field.append(True)
         if isinstance(node, F.TstringLiteral):
             saw_tstring.append(True)
             # A t-string BUILD invents these calls at emission (one
@@ -24600,6 +24692,57 @@ def _runtime_word_calls(ordered: list) -> list:
         # and refuses honestly at the bind audit until a reader with
         # provenance exists — named in the bug doc's Status.
         found.add(M.TSTRING_REPR_HELPER)
+    if saw_for and saw_tstring \
+            and abi.get(M.TSTRING_PARTS_HELPER) is not None \
+            and M.TSTRING_PARTS_HELPER not in local:
+        # Iterating a Template invents this call at emission too (both
+        # emitters' `_emit_for_list` hand the struct pointer to
+        # `mojo_template_parts_list` and walk the parts list it answers),
+        # and no CallExpr in the source spells it. Same conjunction and
+        # same superset direction as the repr helper's arm above: the scan
+        # has no kind map to ask whether THIS loop's iterable is the
+        # Template, so a program that iterates only lists beside a bound
+        # t-string links one load command it never calls; missing a real
+        # one would dangle a symbol the audit refuses. The `word` filter is
+        # not applied, for the TstringLiteral arm's reason: the emitter
+        # calls it over a pointer it placed in a register itself.
+        found.add(M.TSTRING_PARTS_HELPER)
+    if saw_print and saw_tstring \
+            and abi.get(M.TSTRING_PART_STR_HELPER) is not None \
+            and M.TSTRING_PART_STR_HELPER not in local:
+        # `print(<template part>)` invents this call at emission too (the
+        # `TemplatePartPrintOperand` arm hands the part word to
+        # `mojo_cstr_or_int_str`, the runtime's word spelling), and no
+        # CallExpr in the source spells it. A part word exists only in a
+        # program that prints and holds a t-string, so the repr helper's
+        # conjunction covers it, in the same superset direction.
+        found.add(M.TSTRING_PART_STR_HELPER)
+    if saw_template_field and saw_tstring:
+        # A BARE Template field read invents its tuple-view call at emission
+        # too (both emitters' `_emit_template_field` hand the struct pointer
+        # to `mojo_template_strings_list` / `_interpolations_list` /
+        # `_values_list` — CPython's three sequence fields as the runtime's
+        # tuple-marked `MojoList`s, the same helpers the compiled path
+        # calls), and no CallExpr in the source spells it. Same conjunction
+        # and same superset direction as the parts helper's arm above: the
+        # scan has no kind map to ask whether THIS read's base is the
+        # Template, and the subscripted shape carries the same MemberExpr
+        # node, so a program that only subscripts links load commands it
+        # never calls; missing a real one would dangle a symbol the audit
+        # refuses. All three are added together — the three fields share one
+        # lowering family and one refusal text, and splitting the conjunction
+        # per field would be three chances for it to drift. The `word`
+        # filter is not applied, for the TstringLiteral arm's reason: the
+        # emitter calls it over a pointer it placed in a register itself.
+        for _h in (M.TSTRING_STRINGS_LIST_HELPER,
+                   M.TSTRING_INTERPOLATIONS_LIST_HELPER,
+                   M.TSTRING_VALUES_LIST_HELPER):
+            if abi.get(_h) is not None and _h not in local:
+                found.add(_h)
+    if saw_tstring and saw_plus_op \
+            and abi.get(M.TSTRING_CONCAT_HELPER) is not None \
+            and M.TSTRING_CONCAT_HELPER not in local:
+        found.add(M.TSTRING_CONCAT_HELPER)
     return sorted(found)
 
 
@@ -24608,7 +24751,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1279 entry points, 637 of them word-shaped,
+    §3.1 for the word-shaped surface (1288 entry points, 645 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -27220,7 +27363,7 @@ def _prove_dylib_result(result: dict, code: bytes, info: dict, exports: list,
     proof = generate_dylib_proof(code, info, exports, specs)
     proof_path = os.path.splitext(output)[0] + "_proof.lean"
     if os.path.exists(proof_path):
-        os.chmod(proof_path, 0o644)
+        os.chmod(proof_path, 0o645)
     with open(proof_path, "w") as f:
         f.write(proof)
     os.chmod(proof_path, 0o444)

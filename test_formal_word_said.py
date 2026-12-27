@@ -40,6 +40,43 @@ PROGRAMS = {
                   "    return s + WORDS[0]\n",
         "p.py": "from lib import use\nprint(use(\"x\"), use(\"y\"))\n",
     }, "p.py"),
+    # A module variable rebound inside top-level control flow must be read as
+    # the module's final value (not the pre-rebound binding).
+    "library_text_module_var_rebound": ({
+        "lib.py": "WORDS = [\"a\"]\n\n\ndef use(s):\n"
+                  "    return s + WORDS[0]\n\n\n"
+                  "if True:\n    WORDS = [\"b\"]\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    "library_number_module_var_rebound": ({
+        "lib.py": "N = 1\n\n\ndef use(s):\n"
+                  "    return s + str(N) + \"!\"\n\n\n"
+                  "if True:\n    N = 2\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part2's mechanism, pinned beyond the one shape above: a string module
+    # variable, read beside the parameter.
+    "library_string_module_var": ({
+        "lib.py": "NAME = \"ab\"\n\n\ndef use(s):\n"
+                  "    return s + NAME + \"!\"\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part2's mechanism, pinned beyond the one shape above: two calls of two
+    # functions handed different kinds, so two copies are made and the one
+    # module variable both read is brought in once.
+    "library_module_var_two_kinds": ({
+        "lib.py": "WORDS = [\"a\"]\n\n\ndef use(s):\n"
+                  "    return s + WORDS[0]\n\n\n"
+                  "def show(xs):\n    return WORDS[0] + xs[0]\n",
+        "p.py": "from lib import use, show\nprint(use(\"x\"), show([\"q\"]))\n",
+    }, "p.py"),
+    # part2's mechanism, pinned beyond the one shape above: a dict and a bool
+    # module variable, read through a ternary the copy answers for itself.
+    "library_dict_bool_module_vars": ({
+        "lib.py": "D = {\"k\": \"v\"}\nFLAG = True\n\n\ndef use(s):\n"
+                  "    return s + D[\"k\"] if FLAG else s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"), use(\"y\"))\n",
+    }, "p.py"),
     # part3: a library function with an inner function.
     "library_text_inner_function": ({
         "lib.py": "def use(s):\n    def inner():\n        return \"z\"\n"
@@ -50,6 +87,27 @@ PROGRAMS = {
     "library_text_try": ({
         "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
                   "    except ValueError:\n        return s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part4's mechanism, pinned beyond the one shape above: a tuple of
+    # exception types, which the copy carries as text the same way.
+    "library_text_try_tuple": ({
+        "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
+                  "    except (ValueError, TypeError):\n        return s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part4's mechanism, pinned beyond the one shape above: a bare `except:`.
+    "library_text_try_bare": ({
+        "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
+                  "    except:\n        return s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part4's mechanism, pinned beyond the one shape above: a `finally` with
+    # an effect, whose line CPython writes before the caller's own.
+    "library_text_try_finally": ({
+        "lib.py": "def use(s):\n    try:\n        return s + \"!\"\n"
+                  "    except ValueError:\n        return s\n"
+                  "    finally:\n        print(\"f\")\n",
         "p.py": "from lib import use\nprint(use(\"x\"))\n",
     }, "p.py"),
     # part5: a decorated library function.
@@ -115,6 +173,34 @@ PROGRAMS = {
     "raise_message_container": ({
         "p.py": "print(1)\nraise ValueError([1, 2])\n",
     }, "p.py"),
+    # part15b: a nested container and a one-element tuple in a raise, on both
+    # architectures, rendered by the source rewrite of `shown_containers.py`.
+    "raise_message_nested_container": ({
+        "p.py": "print(1)\nraise ValueError([[1, 2], [3]])\n",
+    }, "p.py"),
+    "raise_message_tuple_container": ({
+        "p.py": "raise ValueError((7,))\n",
+    }, "p.py"),
+    # the dict's `key: value` pairs, with a bool element (CPython's `True`,
+    # not the word's 1).
+    "raise_message_dict_container": ({
+        "p.py": "raise ValueError({1: True, 2: False})\n",
+    }, "p.py"),
+    # a bool list held in a name: its elements must survive inference even
+    # though the value escapes into the exception.
+    "raise_message_bool_name_container": ({
+        "p.py": "print(1)\nflags = [True, False]\nraise ValueError(flags)\n",
+    }, "p.py"),
+    # an int list held in a name.
+    "raise_message_name_container": ({
+        "p.py": "print(1)\nxs = [1, 2]\nraise ValueError(xs)\n",
+    }, "p.py"),
+    # part15c: `print` of containers on stdout, nested and with a one-element
+    # tuple, through the source rewrite of `shown_containers.py` (a guard that
+    # the print path still renders them on both backends).
+    "print_container_stdout": ({
+        "p.py": "print([1, 2], (3,), [[True], []])\n",
+    }, "p.py"),
     # part16: a KeyError whose text needs an escape.
     "raise_key_needs_escape": ({
         "p.py": "d = {\"x\": 1}\nprint(d[\"x\"])\nprint(d[\"a\\nb\"])\n",
@@ -146,6 +232,18 @@ PROGRAMS = {
     # part22: an f-string value with a float field.
     "fstring_float_field_value": ({
         "p.py": "x = 1.5\ns = f\"{x}\"\nprint(s)\n",
+    }, "p.py"),
+    # part22's mechanism, pinned beyond the one shape above: a composed
+    # string value with a float field and literal pieces, so the field's
+    # text is one operand of a `+` rather than the whole value.
+    "fstring_float_field_concat_value": ({
+        "p.py": "x = 1.5\ns = f\"v={x}\"\nprint(s)\n",
+    }, "p.py"),
+    # part22's mechanism, pinned beyond the one shape above: a bare `str()`
+    # of a float held in a name and concatenated — the same value-position
+    # lowering the f-string field reaches, spelled without the f-string.
+    "str_float_value_concat": ({
+        "p.py": "x = -2.25\ns = str(x)\nprint(s + \"!\")\n",
     }, "p.py"),
 }
 

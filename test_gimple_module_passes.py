@@ -153,11 +153,15 @@ ROUND_2026_12_22 = [
 # own declarations (`_device_explicit`/`_emitted_closures`/`_emitted_env_allocs`
 # as sets, `_device_kinds` as a dict, the rest as lists); the C types were
 # checked against `fire.py --dump` (MojoSet*/MojoDict*/MojoList*).
+# 84340eaf1 added `_nvidia_ci_kernels`/`_device_exported` (the parent's own
+# `set` declarations, see the call site) and did not update the pin; updated
+# 2026-12-25.
 ROUND_2026_12_23 = [
     ('_gmp_emit_main_statement_loop',
      'self, stmts: list, _device_explicit: set[str], _device_fallbacks: list, '
      '_device_kinds: dict, _device_parts: list[str], _emitted_closures: set[str], '
-     '_emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list'),
+     '_emitted_env_allocs: set[str], func_parts: list[str], toplevel_stmts: list, '
+     '_nvidia_ci_kernels: set, _device_exported: set'),
 ]
 
 # 2026-12-23 (round 4): six nested defs lifted to module level — the four

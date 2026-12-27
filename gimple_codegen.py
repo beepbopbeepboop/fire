@@ -647,8 +647,8 @@ _SELFHOST_SIGS = {
     'WordFacts_is_tagged': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_may_be_box': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_boxed': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
-    'WordFacts_mark_boxed_container': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
-    'WordFacts_mark_dyn': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
+    'WordFacts_mark_boxed_nobind': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
+    'WordFacts_mark_boxed_container': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),    'WordFacts_mark_dyn': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_struct_union': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_int_word': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_slot_kinds': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
@@ -2136,7 +2136,14 @@ class GimpleGen:
         # and print ask the word's kind instead of comparing its address.
         # Module scope for the same reason as `_return_slot_types`.
         self._ret_boxed_word_funcs: set = set()
-        # Callee key -> per-slot C types its `-> tuple[...]` ANNOTATION
+        # Functions whose returned word carries the maybe-none FLAG (not a
+        # box/dyn kind): a method returning a field that may hold None, or a
+        # method forwarding an already maybe-none result. The method call site
+        # consults this and marks the result `maybe_none` (same as the boxed
+        # arm). The free-function channel does NOT consult it -- it applies the
+        # boxed+tagged+dyn triple to `_ret_boxed_word_funcs` only, so the free
+        # channel's behaviour stays frozen.
+        self._ret_maybe_none_flagged_word_funcs: set = set()        # Callee key -> per-slot C types its `-> tuple[...]` ANNOTATION
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
         self._return_ann_slot_types: dict[str, list] = {}
@@ -2145,6 +2152,12 @@ class GimpleGen:
         # funcs_shared.record_annotated_tuple_slots. Kept apart from
         # `_return_ann_slot_types` on purpose. Module scope, same reason.
         self._return_ann_row_slot_types: dict[str, list] = {}
+        # Callee keys annotated `-> int`: their results are numbers, never a
+        # class tag or pointer that a word renderer should guess at.
+        self._return_ann_int_keys: set = set()
+        # Slot-type records that describe a tuple literal itself, never its
+        # rows (emit_calls._slots_are_own). Compared by identity.
+        self._own_slot_lists: list = []
         # Fw-returning callee keys (free name or `Struct_method`): every return
         # in the callee's own body is fixed-width by construction, so a call
         # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
@@ -4715,6 +4728,9 @@ class GimpleGen:
         'mojo_float_of_word':        ('double',    ['int64_t']),
         'mojo_int_of_double':        ('int64_t',   ['double']),
         'mojo_box_word':             ('int64_t',   ['int64_t']),
+        'mojo_listsub_word':         ('int64_t',   ['int64_t']),
+        'mojo_dictsub_word':         ('int64_t',   ['int64_t']),
+        'mojo_listsub_isinst':       ('int',       ['int64_t', 'int64_t']),
         'mojo_truthy_word':          ('int',       ['int64_t']),
         'mojo_list_set_kinds':       ('void',      ['MojoList *', 'const char *']),
         'mojo_list_set_kinds_uniform': ('void',     ['MojoList *', 'char']),
@@ -5753,8 +5769,8 @@ class GimpleGen:
         return gmp._lower_bound_method_value(self, struct_name, method, self_type, self_val)
     def _lower_bound_method_call(self, fname_raw: str, node: CallExpr, stored_ctype: str='MojoBoundMethod *') -> tuple[str, str]:
         return gmp._lower_bound_method_call(self, fname_raw, node, stored_ctype)
-    def _lower_bound_method_call_value(self, bm: str, node: CallExpr, ret_type: str='int64_t') -> tuple[str, str]:
-        return gmp._lower_bound_method_call_value(self, bm, node, ret_type)
+    def _lower_bound_method_call_value(self, bm: str, node: CallExpr, ret_type: str='int64_t', _callee_name=None) -> tuple[str, str]:
+        return gmp._lower_bound_method_call_value(self, bm, node, ret_type, _callee_name)
     def _lower_maybe_bound_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
         return gmp._lower_maybe_bound_call(self, fname_raw, node)
     def _lower_builtin_method_value(self, ot: str, ov: str, method: str) -> tuple[str, str]:
@@ -5804,6 +5820,9 @@ class GimpleGen:
         _row_key = _gex_row.callee_ret_key(self, node)
         if _row_key is not None and _row_key in self._return_ann_row_slot_types:
             self._tuple_slot_types[_cv] = self._return_ann_row_slot_types[_row_key]
+        if _row_key is not None and _row_key in self._return_ann_int_keys \
+                and TypeLattice.is_int_word(_ct):
+            self._word_mark_int_word(_cv)
         # A call to a module function proven to return a brand-new container
         # (analysis_funcs / analyze_returns_fresh): its result is fresh for
         # whoever binds or consumes it. Not when the name is a local of this
@@ -7355,6 +7374,8 @@ class GimpleGen:
         return self._words.is_boxed_container(name)
     def _word_mark_boxed(self, name: str) -> None:
         self._words.mark_boxed(name)
+    def _word_mark_boxed_nobind(self, name: str) -> None:
+        self._words.mark_boxed_nobind(name)
     def _word_is_mixed_field(self, name: str) -> bool:
         return self._words.is_mixed_field(name)
     def _word_mark_mixed_field(self, name: str) -> None:
