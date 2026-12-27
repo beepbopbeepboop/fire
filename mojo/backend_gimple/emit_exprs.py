@@ -12544,18 +12544,13 @@ def _lower_floordiv(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         ti = gen._cast('int64_t', f"{rv}")
         rv = ti
     t = gen._rt_call('int64_t', '__mojo_floordiv', [f"{lv}", f"{rv}"])
-    # `//` on two known integers is another integer, exactly as in the
-    # arithmetic tail — but this lowering is dispatched from `_lower_binary`
-    # BEFORE that tail, so it needs its own producer or `d[6000000000 // 2]`
-    # keeps crashing (SIGSEGV as a `strcmp` of address 1500000000, before this:
-    # RUNTIME_int64_key_above_2gb_dereferenced_as_pointer). The guard
-    # is on `lt`/`rt`, which the two pointer-coercion arms above deliberately
-    # leave UNCHANGED (they rebind only `lv`/`rv`, to fresh `(int64_t)` casts):
-    # a boxed pointer reaches here as a `char *`/`T *` operand whose address
-    # floor-divided is not an integer, and its coercion temp is in nobody's set
-    # anyway, so the pair of tests cannot both pass for one.
-    if gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_int_word(rt):
-        _mark_known_int(gen, [lv, rv], 'int64_t', t)
+    # `__mojo_floordiv` is a Python integer on integers, but it is NOT always
+    # a PLAIN int64: INT64_MIN // -1 answers 2**63 (a bigint box), and a
+    # boxed-bigint operand yields a boxed result. So this must NOT be marked
+    # KIND_INT (the "proven plain number" fact): that fact lets print skip the
+    # runtime discriminator and format the raw int64, which turns a bigint-box
+    # pointer into a garbage decimal. The discriminator (`mojo_str_word_fresh`
+    # / `mojo_cstr_or_int_str`) is the correct renderer for this result.
     return 'int64_t', t
 
 

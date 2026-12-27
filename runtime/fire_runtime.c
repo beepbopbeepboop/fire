@@ -11392,6 +11392,14 @@ int mojo_truthy_cstr(char *s) {
        probe changes no str's answer. */
     int64_t w = (int64_t)(intptr_t)s;
     if (mojo_is_registered_bytes(w)) return mojo_bytes_truthy((MojoBytes *)(intptr_t)w);
+    /* A None word carried in a `char *` slot: a function inferred as
+     * returning `char *` (it returns strings) may also return None, which
+     * arrives here as the None box pointer (`mojo_word_str_view` leaves a
+     * None box unchanged so a None dict key stays spelled as None). Reading
+     * s[0] would probe the box struct's bytes and treat None as a non-empty
+     * string (truthy) — `return None` from a str-returning function then made
+     * `x or default` keep the None. */
+    if (mojo_word_is_none(w)) return 0;
     return s[0] != '\0';
 }
 
