@@ -390,6 +390,17 @@ class WordFacts:
         _rec.kind = KIND_BOX
         _rec.flags = _rec.flags | FLAG_BIND_BOX
 
+    # The READ side of the box without the BIND side: a word whose kind is a
+    # runtime fact (render by kind, arithmetic dispatches by kind) but whose
+    # NAME does not keep the box -- a bind stores the plain word via
+    # `mojo_box_word` rather than the box. `carry` already splits these two
+    # halves (it moves the kind, not FLAG_BIND_BOX); this writer records only
+    # the kind half, for a value a bind must NOT represent as a box (a free
+    # function in `_ret_boxed_word_funcs`, whose box would otherwise be
+    # unwrapped into its bare bits at the bind).
+    def mark_boxed_nobind(self, name: str) -> None:
+        _rec = self._info(name, True)
+        _rec.kind = KIND_BOX
     def mark_mixed_field(self, name: str) -> None:
         _rec = self._info(name, True)
         _rec.kind = KIND_BOX

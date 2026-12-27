@@ -330,6 +330,7 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     # today's word-dispatch body.
     _fw_var = False
     _int_var = False
+    _big_var = False
     _vcn = None
     if (isinstance(var, str)
             and _as_str(_loop_var_ctype) == 'int64_t'
@@ -373,6 +374,19 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
             # withdrawn at loop end, and the assignment carry discards it
             # on a non-integer store inside the body.
             _int_var = _clean and not gen._word_is_int_word(_vcn)
+            # Bignum mode (`not _plain_only`): the counter is a box word
+            # whenever a bound is a bignum (`mojo_box_int` / `mojo_range_big_
+            # next` hand back the 'I' box), so `var` holds a BOX address in
+            # the body, not an integer. Its name joins the shared unknown-
+            # kind set for the body, so `print(var)` / `str(var)` / f-strings
+            # render it by the runtime kind (`mojo_repr_word`) instead of as
+            # the decimal of the box's pointer. Scoped to the body and
+            # withdrawn at loop end, exactly like `_fw_var`.
+            _big_var = (not _plain_only) and _clean
+    _big_added = False
+    if _big_var and _as_str(var) not in gen._dyn_word_locals:
+        gen._dyn_word_locals.add(_as_str(var))
+        _big_added = True
     if _fw_var:
         gen._fw_locals.add(_as_str(var))
     if _int_var:
@@ -381,6 +395,8 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     gen._gen_loop_body(node.body)
     gen.loop_stack.pop()
     gen._loop_depth -= 1
+    if _big_added:
+        gen._dyn_word_locals.discard(_as_str(var))
     if _fw_var:
         gen._fw_locals.discard(_as_str(var))
     if _int_var:
@@ -3854,6 +3870,15 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     else:
         var_names = None
         _fl_ctype = _as_str(elem) if elem is not None else elem
+        # A name the pre-pass marked conflicting (for/str reuse, etc.) has no
+        # single C type; do not let a wrong element-type guess override the
+        # boxed word the pre-pass chose.
+        _fn = _as_str(getattr(gen, 'current_func_name', '') or '')
+        _conf = (getattr(gen, '_multi_kind_locals', None) or {}).get(_fn)
+        if (not share_var_with_sibling_arm and _conf
+                and _as_str(var) in _conf):
+            _fl_ctype = 'int64_t'
+            elem = 'int64_t'
         # Same rebind hazard `_gen_for_set` documents and fixes: a loop
         # TARGET is not a read of an existing name, so `_declare_var`'s
         # first-decl-wins default is wrong here -- `for x in [1, 2]:`

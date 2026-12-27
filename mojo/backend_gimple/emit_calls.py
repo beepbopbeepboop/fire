@@ -20592,7 +20592,16 @@ def _lnc_boxed_word_ret(gen, t: str) -> tuple[str, str] | None:
     # (`valueinfo.FLAG_STRUCT_UNION`). A bind must keep the WORD, exactly
     # as the method-call path does -- it never consulted this set, which
     # is why the same three arms as a METHOD kept the pointer.
-    gen._word_mark_boxed(t)
+    # The READ side only: the word's kind is a runtime fact (render by kind,
+    # arithmetic dispatches by kind, `is None` asks the box's kind), but the
+    # BIND side must NOT be set. `mark_boxed` sets FLAG_BIND_BOX, and a bind
+    # of a BIND-box word takes the unwrap path (`mojo_box_word`), which turns
+    # the shared None box into its bare 0 bits -- the conflation this whole
+    # channel exists to avoid (bugs/CODEGEN_free_func_none_result_unboxed_at_
+    # bind). `carry` already splits the two halves (it moves the kind, not
+    # FLAG_BIND_BOX); this writer records only the kind half, so the bind
+    # keeps the word instead of unwrapping it.
+    gen._word_mark_boxed_nobind(t)
     gen._word_mark_maybe_none(t)
     gen._word_mark_dyn(t)
     return None

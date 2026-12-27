@@ -1066,7 +1066,34 @@ UNIT_CHECKS = [
      lambda: _static_words(F.ListExpr(elements=[F.IntLiteral(value=1),
                                                F.IntLiteral(value=2)])),
      [2, 1, 2]),
+    # `_scalar_annotation` is what SHOWS a `.cast[.D]()` receiver is one
+    # scalar, and a wider vector is not: `SIMD[DType.uint8, 4]`'s
+    # `v.cast[.uint64]()` BUILT as `UInt64(v)` because the proof answered
+    # `UInt8` for the vector ITSELF — the element's type is not the
+    # vector's type. One lane IS `Scalar[D]` and stays the scalar its
+    # element spells; an element of a wider vector is a scalar too, but
+    # that is `_scalar_type_of`'s subscript arm (`x[i]` of a `SIMD[D, n]`
+    # name), not this table. The build these answer is
+    # `SCALAR_CAST_REFUSALS`' first row.
+    ("a_wider_vector_is_not_the_scalar_its_element_type_is",
+     lambda: _scalar_annotation_of("SIMD[DType.uint8, 4]"),
+     None),
+    ("a_one_lane_vector_is_the_scalar_its_element_type_is",
+     lambda: _scalar_annotation_of("SIMD[DType.uint8, 1]"),
+     "UInt8"),
+    ("a_scalar_declaration_is_the_scalar_it_spells",
+     lambda: _scalar_annotation_of("Scalar[DType.uint8]"),
+     "UInt8"),
+    ("a_plain_scalar_declaration_is_itself",
+     lambda: _scalar_annotation_of("UInt32"),
+     "UInt32"),
 ]
+
+
+def _scalar_annotation_of(annotation):
+    """What `formal.build._scalar_annotation` answers for a declaration."""
+    from formal.build import _scalar_annotation
+    return _scalar_annotation(annotation)
 
 
 def _missing_element_named(node):

@@ -813,6 +813,13 @@ def _lower_bound_method_value(gen, struct_name: str, method: str,
     t = gen._call_expr('MojoBoundMethod *', 'mojo_bound_method_new',
                          [('void *', fn_ptr), ('void *', self_void)])
     gen._bound_method_ret_types[t] = ret_type
+    # Record the callee's C symbol so a call through this bound-method
+    # VALUE can consult _ret_boxed_word_funcs (the maybe-None mark a
+    # `return` of a boxed-unknown word recorded) -- the same fact the
+    # named struct-method call path reads at its result site. Without
+    # this, `f = s.stored; v = f('a')` returned an unmarked word and
+    # `not v` tested the box pointer bits instead of the boxed None.
+    gen._func_value_names[t] = _as_str(mangled)
     return 'MojoBoundMethod *', t
 
 
@@ -1279,7 +1286,11 @@ def _lower_bound_method_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
         # f = m.truthy` in one function and `f()` in another printed `1` for
         # a `-> bool` method.
         ret_type = gen._global_callable_ret_types.get(fname_raw, 'int64_t')
-    return gen._lower_bound_method_call_value(bm, node, ret_type)
+    _callee_name = (getattr(gen, '_func_value_names', {}).get(fname_raw)
+                    or getattr(gen, '_func_value_names', {}).get(gen._cname(fname_raw))
+                    or getattr(gen, '_func_value_names', {}).get(bm_raw)
+                    or getattr(gen, '_func_value_names', {}).get(bm))
+    return gen._lower_bound_method_call_value(bm, node, ret_type, _callee_name)
 
 
 def _bound_call_args_partition(gen, node):
@@ -1432,7 +1443,7 @@ def _lower_maybe_bound_call(gen, fname_raw: str,
 
 
 def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
-                                    ret_type: str = 'int64_t') -> tuple[str, str]:
+                                    ret_type: str = 'int64_t', _callee_name=None) -> tuple[str, str]:
     """Emit a call through an already-lowered `MojoBoundMethod *` VALUE
     (`bm`), the value-based twin of _lower_bound_method_call (shared so
     an arbitrary callable VALUE — `make_adder2(100)(2)`'s inner call
@@ -1440,6 +1451,8 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
     helper). `mojo_bound_method_call_N` re-supplies `bm->self` as the
     lifted function's implicit first argument (the captured env / bound
     receiver)."""
+    if _callee_name is None:
+        _callee_name = getattr(gen, '_func_value_names', {}).get(bm)
     # Unpack `lower_expr`'s `tuple[str, str]` return DIRECTLY per arg,
     # not `for at, av in [<comprehension>]` — a nested unpack over a list
     # comprehension of tuple-returning calls boxes both slots on the
@@ -1470,6 +1483,8 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
                                [('MojoBoundMethod *', bm), ('void *', _kw)] +
                                [('int64_t', w) for w in widened[:8]])
         if gimple_ctypes.TypeLattice.is_int_word(ret_type):
+            if _callee_name and _as_str(_callee_name) in getattr(gen, '_ret_boxed_word_funcs', ()):
+                gen._word_mark_maybe_none(raw_t)
             return ret_type, raw_t
         if gimple_ctypes.TypeLattice.is_void(ret_type):
             return _mutator_none_value(gen)
@@ -1492,6 +1507,8 @@ def _lower_bound_method_call_value(gen, bm: str, node: gimple_ctypes.CallExpr,
     raw_t = gen._call_expr('int64_t', helper, [('MojoBoundMethod *', bm)] +
                              [('int64_t', w) for w in widened[:8]])
     if gimple_ctypes.TypeLattice.is_int_word(ret_type):
+        if _callee_name and _as_str(_callee_name) in getattr(gen, '_ret_boxed_word_funcs', ()):
+            gen._word_mark_maybe_none(raw_t)
         return ret_type, raw_t
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return _mutator_none_value(gen)
@@ -14750,6 +14767,38 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                  or _as_str(mangled) in getattr(gen, '_ret_refs_names', ())
                  or _as_str(mangled) in getattr(gen, '_imported_refs_ret_syms', ())):
         gen._word_mark_refs_none(t)
+    # A METHOD whose return slot is a word of unknown kind: its own body's
+    # return handler observed a BOX/DYN word there and recorded the function
+    # name in `_ret_boxed_word_funcs` (emit_stmts' ReturnStmt) -- the shape
+    # `def stored(self, k): return self.d.get(k)`, whose boxed get answers a
+    # miss (and a stored `None`) with the shared None BOX. The FREE-function
+    # call site consults that set (`emit_calls._lnc_boxed_word_ret`); the
+    # method call site did not, so `v = s.stored(k)` handed an UNMARKED word
+    # to the bind and `if not v` lowered to `v == 0`: the None box is a
+    # non-zero pointer, so the condition read truthy where CPython reads
+    # falsy (and `bool(v)` / `while v:` / `v is None` disagreed with it too,
+    # bugs/CODEGEN_not_on_unannotated_none_typed_as_int). The mark is
+    # MAYBE-NONE alone -- the narrow fact whose whole contract is "only the
+    # None question asks the box": the truthiness consumers (`_ensure_bool_cond`,
+    # the `not` arm, the `bool()` builtin) then answer through
+    # `mojo_truthy_word`, and `_lbt_boxed_none_compare` reads the box's kind.
+    # NOT the free channel's boxed+tagged triple: `mark_boxed` sets the
+    # BIND-side flag, and a bind of a BIND-box word takes the unwrap path
+    # (`mojo_box_word`), which turns the None box into its bare 0 bits --
+    # the very conflation this mark exists to avoid, for `is None` this time.
+    # The flag travels with the bind (`carry` moves FLAG_MAYBE_NONE) and
+    # through the module-global store/read hop (`_note_global_store_types` /
+    # `_lie_global_window`), so a local or global `v` keeps it to its
+    # consumers. Both the bare `Struct_method` key the return handler
+    # records and the qualified C symbol are asked, as the arms above are.
+    if gimple_ctypes.TypeLattice.is_word(ret_type) \
+            and ((_as_str(struct_name) + '_' + _as_str(method)
+                 in getattr(gen, '_ret_boxed_word_funcs', ())
+                 or _as_str(mangled) in getattr(gen, '_ret_boxed_word_funcs', ()))
+                or (_as_str(struct_name) + '_' + _as_str(method)
+                 in getattr(gen, '_ret_maybe_none_flagged_word_funcs', ())
+                 or _as_str(mangled) in getattr(gen, '_ret_maybe_none_flagged_word_funcs', ()))):
+        gen._word_mark_maybe_none(t)
     if _mret_api is not None:
         gen._generator_var_api[t] = _mret_api
         gen._actual_types[t] = 'MojoGenerator *'
