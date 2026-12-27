@@ -2593,6 +2593,146 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                 # is what lets a confident-scalar test (`q = n + 0`) tell a
                 # real int parameter from an unresolved name.
                 _var_put(gen, pname, 'int64_t')
+    # For-loop binding tracking (CODEGEN_word_typed_locals_lose_their_kind):
+    # a `for a in alts` binds `a` on each iteration, but the scan used to
+    # ignore that binding and only see later reassignments (e.g. `a =
+    # part.upper()`), so the local was typed as the reassignment alone
+    # (char *) and an object element arrived as text. Record the binding
+    # with the iterable's element type. When the element type is unknown
+    # (bare list, no type param) the element is a word of unknown kind; if
+    # the same name is also bound to a string OUTSIDE that for-loop, the
+    # two are incompatible (object vs string) and the name must be boxed
+    # rather than collapsed to char *.
+    _for_unknown_elem_loop: dict = {}  # name -> loop id() whose binding is unknown-elem
+    _for_scope_stack: list = []  # current enclosing for-loop id()s
+    _for_str_conflict: set = set()  # names that need boxing due to for-unknown+str
+
+    def _for_iter_elem_type(it) -> str:
+        """Best-effort element type of a for-loop iterable, or '' if unknown."""
+        if (isinstance(it, gimple_ctypes.CallExpr)
+                and isinstance(it.func, gimple_ctypes.IdentExpr)
+                and _as_str(it.func.name) == 'range'):
+            return 'int64_t'
+        if (isinstance(it, gimple_ctypes.CallExpr)
+                and isinstance(it.func, gimple_ctypes.IdentExpr)
+                and _as_str(it.func.name) in ('enumerate', 'zip', 'zip_longest', 'reversed')):
+            return ''
+        it_t = ''
+        try:
+            it_t = _as_str(gen._quick_type(it))
+        except Exception:
+            it_t = ''
+        if gimple_ctypes.TypeLattice.is_str(it_t) or gimple_ctypes.TypeLattice.is_cstr(it_t):
+            return 'char *'
+        if gimple_ctypes.TypeLattice.is_bytes(it_t):
+            return 'int64_t'
+        if gimple_ctypes.TypeLattice.is_dict(it_t):
+            # Dict iteration yields keys; key type may be known.
+            try:
+                if isinstance(it, gimple_ctypes.IdentExpr):
+                    _dk = gimple_ctypes._dict_key_elem(gen, _as_str(it.name))
+                    if _dk and not gimple_ctypes.TypeLattice.is_word(_as_str(_dk)):
+                        return _as_str(_dk)
+            except Exception:
+                pass
+            return ''
+        if gimple_ctypes.TypeLattice.is_list(it_t) or gimple_ctypes.TypeLattice.is_set(it_t):
+            try:
+                if isinstance(it, gimple_ctypes.IdentExpr):
+                    _en = _as_str(it.name)
+                    _et = gen._elem_of(_en)
+                    if _et and not gimple_ctypes.TypeLattice.is_word(_as_str(_et)):
+                        return _as_str(_et)
+                    _et2 = gen._elem_of(gen._cname(_en))
+                    if _et2 and not gimple_ctypes.TypeLattice.is_word(_as_str(_et2)):
+                        return _as_str(_et2)
+            except Exception:
+                pass
+            return ''  # unknown element
+        return ''
+
+    def _note_str_binding_for_name(vname: str):
+        # A string binding outside the for-loop that gave this name an
+        # unknown-element binding means the name holds an object in that
+        # loop and a string elsewhere: conflicting.
+        if vname in _for_unknown_elem_loop:
+            _bound_loop = _for_unknown_elem_loop[vname]
+            if _bound_loop not in _for_scope_stack:
+                _for_str_conflict.add(vname)
+
+    def _record_for_binding(node):
+        _fid = id(node)
+        targets = []
+        tgt = getattr(node, 'target', None)
+        if isinstance(tgt, gimple_ctypes.IdentExpr):
+            targets = [tgt]
+        elif isinstance(tgt, gimple_ctypes.TupleExpr):
+            targets = list(tgt.elements or [])
+        elif isinstance(tgt, str):
+            _ts = _as_str(tgt).strip()
+            # Parenthesized single name `(a)` is one binding; `(a,)` /
+            # `(a, b)` are tuple unpacks. The parser keeps the trailing
+            # comma on a 1-tuple, so "no comma inside" means simple name.
+            if _ts.startswith('(') and _ts.endswith(')'):
+                _inner = _ts[1:-1].strip()
+                if ',' in _inner:
+                    targets = []  # tuple unpack: skip (complex element typing)
+                else:
+                    if _inner:
+                        targets = [gimple_ctypes.IdentExpr(_inner)]
+            elif ',' in _ts:
+                targets = []  # tuple unpack
+            elif _ts:
+                targets = [gimple_ctypes.IdentExpr(_ts)]
+        if not targets:
+            return
+        _elem_t = ''
+        try:
+            _elem_t = _for_iter_elem_type(node.iterable)
+        except Exception:
+            _elem_t = ''
+        for _t in targets:
+            if not isinstance(_t, gimple_ctypes.IdentExpr):
+                continue
+            vname = _as_str(_t.name)
+            if not vname:
+                continue
+            if _elem_t:
+                if vname not in inferred:
+                    inferred[vname] = []
+                inferred[vname].append(_elem_t)
+                # string element is confident as string (not a scalar)
+                # numeric element is a confident scalar
+                if gimple_ctypes.TypeLattice.is_bool(_elem_t):
+                    if (vname not in gen.var_types
+                            and vname not in _nonbool_bindings):
+                        _var_put(gen, vname, '_Bool')
+                        _seeded_bools.add(vname)
+                elif (gimple_ctypes.TypeLattice.is_int(_elem_t)
+                        or gimple_ctypes.TypeLattice.is_float(_elem_t)):
+                    if gimple_ctypes.TypeLattice.is_int(_elem_t):
+                        confident_scalars.add(vname)
+                    elif gimple_ctypes.TypeLattice.is_float(_elem_t):
+                        pass
+                if (gimple_ctypes.TypeLattice.is_str(_elem_t)
+                        or gimple_ctypes.TypeLattice.is_cstr(_elem_t)):
+                    # a known-string element: note as string binding for conflict logic
+                    _note_str_binding_for_name(vname)
+            else:
+                # Unknown element type: record as word (int64_t). This is
+                # the safe generic type for an arbitrary object.
+                if vname not in inferred:
+                    inferred[vname] = []
+                inferred[vname].append('int64_t')
+                _for_unknown_elem_loop[vname] = _fid
+                # A string binding already present (from before this loop)
+                # means the name is reused across incompatible kinds.
+                for _prev in _as_list(inferred[vname]):
+                    _ps = _as_str(_prev)
+                    if gimple_ctypes.TypeLattice.is_cstr(_ps) or gimple_ctypes.TypeLattice.is_str(_ps):
+                        _for_str_conflict.add(vname)
+                        break
+
     def collect_assigned_types(nodes: list):
         """Recursively scan statements and collect types assigned to variables."""
         for node in nodes:
@@ -2665,6 +2805,9 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                         if vname not in inferred:
                             inferred[vname] = []
                         inferred[vname].append(vtype)
+                        if (gimple_ctypes.TypeLattice.is_cstr(vtype)
+                                or gimple_ctypes.TypeLattice.is_str(vtype)):
+                            _note_str_binding_for_name(vname)
                         # A BOOL local is the one scalar this scan must make
                         # visible to the statements AFTER its binding, because
                         # `int64_t` erases it with no recovery path (an int 1
@@ -2763,6 +2906,9 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                     _vt = _local_value_type(gen, _vd_node.value)
                 if _vt:
                     inferred.setdefault(vname, []).append(_vt)
+                    if (gimple_ctypes.TypeLattice.is_cstr(_vt)
+                            or gimple_ctypes.TypeLattice.is_str(_vt)):
+                        _note_str_binding_for_name(vname)
                 if _is_confident_scalar(gen, _vd_node.value):
                     confident_scalars.add(vname)
             elif isinstance(node, gimple_ctypes.MultiAssignStmt):
@@ -2785,6 +2931,9 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                         if vname not in inferred:
                             inferred[vname] = []
                         inferred[vname].append(vtype)
+                        if (gimple_ctypes.TypeLattice.is_cstr(vtype)
+                                or gimple_ctypes.TypeLattice.is_str(vtype)):
+                            _note_str_binding_for_name(vname)
                         if _ma_conf:
                             confident_scalars.add(vname)
             elif isinstance(node, gimple_ctypes.IfStmt):
@@ -2793,7 +2942,14 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                     collect_assigned_types(node.else_body)
                 for _elif in node.elifs:  # index, not unpack — tuple-boxing bug
                     collect_assigned_types(_elif[1])
-            elif isinstance(node, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt)):
+            elif isinstance(node, gimple_ctypes.ForStmt):
+                _record_for_binding(node)
+                _for_scope_stack.append(id(node))
+                collect_assigned_types(node.body)
+                if node.else_body:
+                    collect_assigned_types(node.else_body)
+                _for_scope_stack.pop()
+            elif isinstance(node, gimple_ctypes.WhileStmt):
                 collect_assigned_types(node.body)
                 if node.else_body:
                     collect_assigned_types(node.else_body)
@@ -3264,8 +3420,9 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                 _str_word_conflict = _has_int or _has_flt
             except Exception:
                 _str_word_conflict = False
+        _for_unknown_str_conflict = _as_str(vname) in _for_str_conflict
         if (len(_kinds) > 1 or _float_conflict or _int_conflict
-                or _str_word_conflict):
+                or _str_word_conflict or _for_unknown_str_conflict):
             conflicting.add(_as_str(vname))
     gen._multi_kind_locals[_as_str(getattr(func, 'name', ''))] = conflicting
     # The unpack targets, per function, for the container-vs-scalar contract:
