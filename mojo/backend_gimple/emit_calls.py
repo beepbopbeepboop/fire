@@ -22624,6 +22624,20 @@ def _list_slot_bytes(gen, list_val: str, idx64: str) -> tuple[str, str]:
         'MojoBytes *', f"(MojoBytes *)(uintptr_t){_bt}")
 
 
+def _slots_are_own(gen, ov) -> bool:
+    """`ov`'s recorded slot types describe `ov` itself (a tuple literal, or a
+    tuple a function returned), not the rows it holds, so an element taken out of it must not
+    inherit them: `lower(x)[0][0]` typed every item of the row list as a list."""
+    slots = gen._tuple_slot_types.get(ov)
+    for own in gen._return_slot_types.values():
+        if own is slots:
+            return True
+    for lit in gen._own_slot_lists:
+        if lit is slots:
+            return True
+    return False
+
+
 def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     """`x[i]` where `x` is a pointer to a struct: a tracked element type on a raw span reads one tracked element through the scaled-arithmetic helper, and every other pointer reads its element size by byte arithmetic.
 
@@ -22901,7 +22915,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         cast_t = gen._cast(elem, t)
         gen._actual_types[cast_t] = elem
         if gimple_ctypes.TypeLattice.is_list(elem):
-            if ov in gen._tuple_slot_types:
+            if ov in gen._tuple_slot_types and not _slots_are_own(gen, ov):
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
             if ov in gen._elem_tuple_slots:
@@ -23142,7 +23156,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 cast_t = gen._cast(_sct, t)
                 gen._actual_types[cast_t] = _sct
                 if gimple_ctypes.TypeLattice.is_list(_sct):
-                    if ov in gen._tuple_slot_types:
+                    if ov in gen._tuple_slot_types and not _slots_are_own(gen, ov):
                         gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                         gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
                     if ov in gen._nested_elem_types:

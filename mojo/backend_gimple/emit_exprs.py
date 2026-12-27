@@ -15196,6 +15196,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             else:
                 _slot_ts.append(_as_str(_slt[1]))
         gen._tuple_slot_types[t] = _slot_ts
+        gen._own_slot_lists.append(_slot_ts)
         # Stage 5c: which slots hold a callable whose lifted body returns a
         # scalar beside None (a factory `return push, pop, size`). Carried to
         # the call site by the `_return_slot_tagged` twin of

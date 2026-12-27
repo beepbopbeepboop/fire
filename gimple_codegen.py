@@ -2148,6 +2148,9 @@ class GimpleGen:
         # Callee keys annotated `-> int`: their results are numbers, never a
         # class tag or pointer that a word renderer should guess at.
         self._return_ann_int_keys: set = set()
+        # Slot-type records that describe a tuple literal itself, never its
+        # rows (emit_calls._slots_are_own). Compared by identity.
+        self._own_slot_lists: list = []
         # Fw-returning callee keys (free name or `Struct_method`): every return
         # in the callee's own body is fixed-width by construction, so a call
         # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
