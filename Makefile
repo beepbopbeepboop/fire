@@ -301,6 +301,10 @@ ratchet:
 ratchet-markers:
 	@test -n "$(FIRE_CI)" || { echo "usage: make ratchet-markers FIRE_CI=<SH>/work/.fire.build/fire.ci"; exit 2; }
 	@python3 tools/ratchet.py markers $(FIRE_CI) $(RATCHET_UPDATE)
+identity:
+	@tools/identity_round.sh $(if $(OUT),$(OUT),build/identity)
+ratchet-diffs:
+	@python3 tools/ratchet.py diffs
 ratchet-files:
 	@$(call memslot,ratchet-files,program) python3 tools/ratchet.py files $(if $(SH),$(SH),stage2) $(FILES) -j $(if $(JOBS),$(JOBS),2) --timeout 1800 $(RATCHET_UPDATE)
 

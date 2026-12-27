@@ -32027,6 +32027,7 @@ static int _class_derives(int64_t tag, int64_t want, int depth)
  * profile as the generic dispatch. */
 int mojo_struct_isinst(int64_t obj, int64_t want)
 {
+    obj = mojo_unbox_plain(obj);   /* a mixed-container slot boxes the instance */
     int64_t tag = mojo_read_type_tag_safe(obj);
     if (tag == want) return 1;
     if (!_class_find(tag)) return 0;

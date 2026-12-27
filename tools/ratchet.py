@@ -22,14 +22,21 @@ fails when something NOT on the list breaks, or something on it starts passing
         FILE: every module `fire.py` imports, every root source, and the small
         programs under tools/. Collects every failure in one pass.
 
+    python3 tools/ratchet.py diffs                   # make ratchet-diffs
+        Groups what the last `files` run left in build/ratchet_files into
+        distinct differences (by function and declaration), most widespread
+        first, each with the smallest file that shows it. No build, no run.
+
 The working loop: collect failures with `files` and `markers`, reduce each to a
 small program in ratchet_cases/, fix until `ratchet` is green, and only then
 self-build again (doc/SELFHOST_DIVERGENCE_WORKFLOW.md).
 """
 import argparse
 import ast
+import collections
 import concurrent.futures
 import difflib
+import filecmp
 import glob
 import os
 import re
@@ -251,6 +258,98 @@ def files(args):
     return verdict(failing, ran, KNOWN_FILES, args.update)
 
 
+# Temporaries, string-literal slots and block labels number sequentially, so one
+# extra one renames everything after it.
+_NUMBERED = re.compile(r'\b_t\d+\b|\b_slit_\d+\b|\bbb_\d+\b')
+_LOCAL_DECL = re.compile(r'^\s+[\w ]+[ *]+_t\d+;$')
+_HEAD = re.compile(r'\b(\w+) ?\(')
+
+
+def split_ci(path):
+    """(top-level lines, {function name: [body lines]}) of one generated file,
+    with `#line` directives, temporary declarations and numbering removed."""
+    tops, funcs, body, prev = [], {}, None, ''
+    with open(path, encoding='utf8', errors='replace') as f:
+        for raw in f:
+            line = raw.rstrip('\n')
+            if line.startswith('#line') or _LOCAL_DECL.match(line) or not line.strip():
+                continue
+            line = _NUMBERED.sub('N', line)
+            if body is None:
+                if line.endswith('{') and line != '{' and '(' in line and not line[0].isspace() \
+                        and line.startswith(('static ', 'int', 'char', 'void', '__GIMPLE', 'Mojo')):
+                    head = _HEAD.search(line)
+                    body = funcs.setdefault(head.group(1) if head else line, [line])
+                elif line == '{':
+                    head = _HEAD.search(prev)
+                    name = head.group(1) if head else prev
+                    if tops and tops[-1] == prev:
+                        tops.pop()
+                    body = funcs.setdefault(name, [prev])
+                else:
+                    tops.append(line)
+                    prev = line
+            elif line == '}':
+                body = None
+            else:
+                body.append(line)
+    return tops, funcs
+
+
+def first_hunk(a, b):
+    """The first lines at which two function bodies disagree."""
+    i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    return tuple(x.strip() for x in a[i:i + 3]), tuple(x.strip() for x in b[i:i + 3])
+
+
+# One key for a whole family of per-name declarations.
+_FUNCPTR = re.compile(r'_funcptr_\w+ = \(void \*\)\w+')
+
+
+def file_faults(ref, got):
+    """The distinct ways two generated files differ, as hashable keys."""
+    (at, af), (bt, bf) = split_ci(ref), split_ci(got)
+    out = []
+    ac, bc = collections.Counter(at), collections.Counter(bt)
+    for side, extra in (('only python', ac - bc), ('only self', bc - ac)):
+        out.extend({(side + ' declaration', _FUNCPTR.sub('_funcptr_X = X', line)) for line in extra})
+    for side, names in (('only python', af.keys() - bf.keys()), ('only self', bf.keys() - af.keys())):
+        out.extend((side + ' function', n) for n in names)
+    for n in af.keys() & bf.keys():
+        if af[n] != bf[n]:
+            out.append(('body', n, first_hunk(af[n], bf[n])))
+    if not out and (at != bt or list(af) != list(bf)):
+        out.append(('order only', 'top-level' if at != bt else 'functions'))
+    if not out:
+        out.append(('numbering only', ''))
+    return out
+
+
+def diffs(args):
+    """Group the differences the last `files` run left under build/ratchet_files."""
+    base = os.path.join(ROOT, 'build', 'ratchet_files')
+    where = collections.defaultdict(list)
+    for name in sorted(os.listdir(os.path.join(base, 'ref'))):
+        ci = os.path.splitext(name.split('__')[-1])[0] + '.ci'
+        ref, got = os.path.join(base, 'ref', name, ci), os.path.join(base, 'self', name, ci)
+        if not (os.path.exists(ref) and os.path.exists(got)) or filecmp.cmp(ref, got, False):
+            continue
+        for key in file_faults(ref, got):
+            where[key].append((os.path.getsize(ref), name.replace('__', '/')))
+    ranked = sorted(where.items(), key=lambda kv: (-len(kv[1]), min(kv[1])))
+    print('%d distinct differences' % len(ranked))
+    for key, hits in ranked[:args.top]:
+        print('%4d files  %s  [smallest: %s]' % (len(hits), key[0], min(hits)[1]))
+        if key[0] == 'body':
+            print('      in ' + key[1])
+            for tag, lines in zip(('py  ', 'self'), key[2]):
+                for line in lines:
+                    print('      %s %s' % (tag, line[:150]))
+        elif key[1]:
+            print('      ' + key[1][:150])
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -268,6 +367,9 @@ def main():
     p.add_argument('-j', '--jobs', type=int, default=4)
     p.add_argument('--timeout', type=int, default=600)
     p.set_defaults(fn=files)
+    p = sub.add_parser('diffs')
+    p.add_argument('--top', type=int, default=40)
+    p.set_defaults(fn=diffs)
     for p in sub.choices.values():
         p.add_argument('--update', action='store_true', help='record this run as the known list')
     args = ap.parse_args()

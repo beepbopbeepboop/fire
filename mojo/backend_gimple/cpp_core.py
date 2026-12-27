@@ -7798,12 +7798,12 @@ def _cpx_call_ident(gen, e) -> Ex:
             _body = f"int64_t {_mv} = (int64_t)({args[0].show()}); "
             _ai = 1
             while _ai < len(args):
-                _a = args[_ai].show()
+                _arg_text = args[_ai].show()
                 if fname == 'min':
                     _cmp = f"_c < {_mv}"
                 else:
                     _cmp = f"_c > {_mv}"
-                _body = _body + (f"{{ int64_t _c = (int64_t)({_a}); "
+                _body = _body + (f"{{ int64_t _c = (int64_t)({_arg_text}); "
                                  f"if ({_cmp}) {_mv} = _c; }} ")
                 _ai = _ai + 1
             _mmx = Ex('lambda')
