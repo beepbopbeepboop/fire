@@ -2009,6 +2009,102 @@ def _literal_display(node) -> bool:
     return False
 
 
+def _target_bound_names(target):
+    """Names an assignment, for, or with target binds at module scope."""
+    if isinstance(target, F.IdentExpr):
+        return {target.name}
+    if isinstance(target, (F.TupleExpr, F.ListExpr)):
+        out = set()
+        for e in target.elements:
+            out |= _target_bound_names(e)
+        return out
+    if type(target).__name__ == "StarredExpr":
+        value = getattr(target, "value", None)
+        return _target_bound_names(value) if value is not None else set()
+    if isinstance(target, str):
+        return {target}
+    return set()
+
+
+def _stmt_bound_names(node):
+    """Names `node` may bind in the current module scope, without descending
+    into nested FunctionDef/StructDef/LambdaExpr/Comprehension bodies. Used to
+    fail closed when a top-level control-flow statement may rebind a name this
+    scan tracks."""
+    if isinstance(node, list):
+        out = set()
+        for x in node:
+            out |= _stmt_bound_names(x)
+        return out
+    if not _is_node(node):
+        return set()
+    # Nested scopes: their bindings are local to them, not module rebinding.
+    if isinstance(node, (F.FunctionDef, F.StructDef, F.LambdaExpr,
+                         F.Comprehension)):
+        # A def/struct binds its own name in the enclosing scope.
+        if isinstance(node, (F.FunctionDef, F.StructDef)):
+            return {node.name}
+        return set()
+    out = set()
+    if isinstance(node, F.AssignStmt):
+        out |= _target_bound_names(node.target)
+    elif isinstance(node, F.AugAssignStmt):
+        out |= _target_bound_names(node.target)
+    elif isinstance(node, F.ForStmt):
+        out |= _target_bound_names(node.target)
+    elif isinstance(node, F.WithStmt):
+        for item in node.items:
+            alias = getattr(item, "alias", None)
+            if alias is not None:
+                out |= _target_bound_names(alias)
+    elif isinstance(node, F.VarDecl):
+        name = getattr(node, "name", None)
+        if name:
+            out.add(name)
+    elif isinstance(node, F.ImportStmt):
+        for mod, alias in (node.extra or [(node.module, node.alias)]):
+            bound = alias or (mod.split(".")[0] if mod else None)
+            if bound:
+                out.add(bound)
+    elif isinstance(node, F.FromImportStmt):
+        if not node.wildcard:
+            for name, alias in node.names:
+                bound = alias or name
+                if bound and bound != "*":
+                    out.add(bound)
+    # Walk children for nested control flow, but not into new scopes.
+    for f in M._node_field_names(node):
+        child = getattr(node, f)
+        if isinstance(child, list):
+            for x in child:
+                if _is_node(x):
+                    out |= _stmt_bound_names(x)
+        elif _is_node(child):
+            out |= _stmt_bound_names(child)
+    return out
+
+
+def _deterministic_branch(stmt):
+    """If `stmt` is control flow whose taken branch is statically known
+    (e.g. `if True:`), return that branch's statement list. Return None when
+    the branch cannot be determined, so callers fail closed."""
+    if isinstance(stmt, (F.IfStmt, F.ComptimeIfStmt)):
+        truth = _literal_truth(stmt.condition)
+        if truth is True:
+            return list(stmt.then_body)
+        if truth is False:
+            for cond, body in stmt.elifs:
+                t = _literal_truth(cond)
+                if t is True:
+                    return list(body)
+                if t is False:
+                    continue
+                return None
+            return list(stmt.else_body) if stmt.else_body else []
+        return None
+    return None
+
+
 class _Source:
     """What a Python file declares, for `_copied`."""
 
@@ -2023,22 +2119,7 @@ class _Source:
         #: `{name bound here: (path, name)}` for another Python file's function.
         self.imported = {}
         stated, stmts = set(), imports.fresh_statements(path)
-        for s in stmts:
-            if isinstance(s, (F.FunctionDef, F.StructDef)):
-                self.there[s.name] = s
-            elif isinstance(s, F.AssignStmt) \
-                    and isinstance(s.target, F.IdentExpr):
-                n = s.target.name
-                if n not in stated and isinstance(s.value, (
-                        F.IntLiteral, F.FloatLiteral)):
-                    self.constants[n] = s.value
-                else:
-                    self.constants.pop(n, None)
-                if n not in stated and _literal_display(s.value):
-                    self.texts[n] = s
-                else:
-                    self.texts.pop(n, None)
-                stated.add(n)
+        self._scan_top_level(stmts, stated)
         for n in _everything(list(self.there.values())):
             for x in n.names if isinstance(n, F.GlobalStmt) else ():
                 self.constants.pop(x, None)
@@ -2046,6 +2127,40 @@ class _Source:
         for bound, fn in imports.imported_function_defs(path, stmts).items():
             if getattr(fn, "_home_path", None):
                 self.imported[bound] = fn._home_path, fn.name
+
+    def _scan_top_level(self, stmts, stated):
+        for s in stmts:
+            self._scan_top_stmt(s, stated)
+
+    def _scan_top_stmt(self, s, stated):
+        if isinstance(s, (F.FunctionDef, F.StructDef)):
+            self.there[s.name] = s
+            return
+        if isinstance(s, F.AssignStmt) and isinstance(s.target, F.IdentExpr):
+            n = s.target.name
+            if isinstance(s.value, (F.IntLiteral, F.FloatLiteral)):
+                self.constants[n] = s.value
+            else:
+                self.constants.pop(n, None)
+            if _literal_display(s.value):
+                self.texts[n] = s
+            else:
+                self.texts.pop(n, None)
+            stated.add(n)
+            return
+        # Control flow: take a statically-known branch, else fail closed.
+        taken = _deterministic_branch(s)
+        if taken is not None:
+            for sub in taken:
+                self._scan_top_stmt(sub, stated)
+            return
+        # Unknown control flow / other statement: any name it may rebind makes
+        # a tracked binding untrustworthy (fail closed).
+        rebound = _stmt_bound_names(s)
+        if rebound:
+            for name in rebound:
+                self.constants.pop(name, None)
+                self.texts.pop(name, None)
 
 
 def _copy_name(path, name, told=""):
