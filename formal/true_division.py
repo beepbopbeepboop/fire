@@ -1985,12 +1985,41 @@ _COPIED_EARLY = _COPIED_CALLS | {"str", "ord", "chr", "sum", "any", "all",
                                  "reversed"}
 
 
+def _literal_display(node) -> bool:
+    """Whether `node` is a display of literals a copy can bring in as it is:
+    a string, a bool, `None`, a signed number, or a list, tuple, set or dict
+    of those, with no name for the copy to have to follow. A bare number is a
+    `_Source` constant's already, and an f-string is its own token until its
+    fields are nodes, so neither is one of these."""
+    if M.is_none_expr(node):
+        return True
+    if isinstance(node, F.StringLiteral):
+        return not M.is_interpolated_literal(node)
+    if isinstance(node, F.BoolLiteral):
+        return True
+    if isinstance(node, F.UnaryOp) and node.op in ("+", "-") \
+            and isinstance(node.operand, (F.IntLiteral, F.FloatLiteral)):
+        return True
+    if isinstance(node, (F.ListExpr, F.TupleExpr, F.SetExpr)):
+        return all(_literal_display(e) for e in node.elements)
+    if isinstance(node, F.DictExpr):
+        return not node.struct_fields and all(
+            _literal_display(k) and _literal_display(v)
+            for k, v in node.pairs)
+    return False
+
+
 class _Source:
     """What a Python file declares, for `_copied`."""
 
     def __init__(self, path):
         from formal import imports                     # lazy — cycle
         self.there, self.constants = {}, {}
+        #: `{name: statement}` for a module variable bound to a display of
+        #: literals (`_literal_display`) and never rebound: `_copied` brings
+        #: the statement in with a function that reads it, where a number is
+        #: inlined as a constant and anything else cannot be copied at all.
+        self.texts = {}
         #: `{name bound here: (path, name)}` for another Python file's function.
         self.imported = {}
         stated, stmts = set(), imports.fresh_statements(path)
@@ -2005,10 +2034,15 @@ class _Source:
                     self.constants[n] = s.value
                 else:
                     self.constants.pop(n, None)
+                if n not in stated and _literal_display(s.value):
+                    self.texts[n] = s
+                else:
+                    self.texts.pop(n, None)
                 stated.add(n)
         for n in _everything(list(self.there.values())):
             for x in n.names if isinstance(n, F.GlobalStmt) else ():
                 self.constants.pop(x, None)
+                self.texts.pop(x, None)
         for bound, fn in imports.imported_function_defs(path, stmts).items():
             if getattr(fn, "_home_path", None):
                 self.imported[bound] = fn._home_path, fn.name
@@ -2020,22 +2054,38 @@ def _copy_name(path, name, told=""):
     return f"_fire_from_{stem}_{name}{told}"
 
 
+def _declared_name(s):
+    """The name a declaration `s` binds where it is placed: a function's or
+    class's own, or the variable an assignment binds. None for any other
+    statement."""
+    if isinstance(s, (F.FunctionDef, F.StructDef)):
+        return s.name
+    if isinstance(s, F.AssignStmt) and isinstance(s.target, F.IdentExpr):
+        return s.target.name
+    return None
+
+
 def _copied(path, name, told=""):
     """`name` of the Python library at `path`, function or class, and what it
-    calls, as declarations this unit may hold. None if it reads anything else
-    of that unit."""
+    calls, as declarations this unit may hold — with the statements that bind
+    the module variables it reads. None if it reads anything else of that
+    unit."""
     files, out, todo = {}, {}, [(path, name)]
+    texted = {}
     while todo:
         at, n = todo.pop()
         if (at, n) in out:
             continue
         source = files.get(at) or files.setdefault(at, _Source(at))
         s = source.there.get(n)
-        needs = None if s is None else _needs(
+        found = None if s is None else _needs(
             s, source, _COPIED_EARLY if told else _COPIED_CALLS)
-        if needs is None:
+        if found is None:
             return None
+        needs, texts = found
         out[at, n] = s
+        for x in texts:
+            texted.setdefault((at, x), None)
         todo += [source.imported.get(x, (at, x)) for x in needs]
     for (at, _n), s in out.items():
         source = files[at]
@@ -2045,6 +2095,9 @@ def _copied(path, name, told=""):
                 return x
             if x.name in source.constants:
                 return copy.deepcopy(source.constants[x.name])
+            if (at, x.name) in texted:
+                x.name = _copy_name(at, x.name)
+                return x
             home = source.imported.get(x.name, (at, x.name))
             if home in out:
                 x.name = _copy_name(*home, told)
@@ -2069,7 +2122,15 @@ def _copied(path, name, told=""):
             TV.order_sets(texts)
             if any(M.is_interpolated_literal(n) for n in _everything(texts)):
                 return None                  # a name of its own to refuse
-    return list(out.values())
+    made = []
+    for at, x in texted:
+        stmt = files[at].texts[x]
+        stmt.target.name = _copy_name(at, x)
+        made.append(stmt)
+    if told and made:
+        from formal import text_values as TV             # lazy — cycle
+        TV.order_sets([s.value for s in made])
+    return made + list(out.values())
 
 
 def _field_nodes(nodes):
@@ -2090,9 +2151,11 @@ def _builtin_exception(name) -> bool:
 
 
 def _needs(s, source, calls=_COPIED_CALLS):
-    """The functions and classes the declaration `s` names, or None where it is
-    not one `_copied` can place."""
-    methods, needs = [s], []
+    """What the declaration `s` needs brought in with it — the functions and
+    classes it names (`needs`, declarations to follow) and the module
+    variables it reads (`texts`, statements to bring in) — or None where it
+    is not one `_copied` can place."""
+    methods, needs, texts = [s], [], []
     if isinstance(s, F.StructDef):
         methods = M.struct_methods(s)
         if s.bases or s.decorators or any(
@@ -2108,7 +2171,8 @@ def _needs(s, source, calls=_COPIED_CALLS):
             # f-string's fields: a module's name there cannot be followed.
             if isinstance(n, F.IdentExpr) and (n.name in source.there
                                                or n.name in source.imported
-                                               or n.name in source.constants):
+                                               or n.name in source.constants
+                                               or n.name in source.texts):
                 return None
         nodes = list(_everything([fn.body, fn.param_defaults])) + fields
         for n in nodes:
@@ -2140,10 +2204,16 @@ def _needs(s, source, calls=_COPIED_CALLS):
                 continue
             if n.name in source.there or n.name in source.imported:
                 needs.append(n.name)
+            elif n.name in source.texts and n.name not in calls \
+                    and not (n.name in raised and _builtin_exception(n.name)):
+                # A module variable of its own: its statement is brought in
+                # with the copy, and not a declaration to follow. One named
+                # as a call or a raise's class stays that builtin's.
+                texts.append(n.name)
             elif n.name not in source.constants and n.name not in calls \
                     and not (n.name in raised and _builtin_exception(n.name)):
                 return None
-    return needs
+    return needs, texts
 
 
 def _given_kind(held) -> str:
@@ -2250,12 +2320,12 @@ def _bring_in(unit, tried, early=False) -> bool:
         key = (path, name, told)
         if key not in tried:
             held = _copied(path, name, told)
-            have = {s.name for s in unit.stmts
-                    if isinstance(s, (F.FunctionDef, F.StructDef))}
+            have = {n for n in map(_declared_name, unit.stmts) if n}
             if held is not None and is_class and _leaves(unit, name):
                 held = None
             if held is not None:
-                unit.stmts += [s for s in held if s.name not in have]
+                unit.stmts += [s for s in held
+                               if _declared_name(s) not in have]
             tried[key] = None if held is None else _copy_name(
                 path, name, told)
         new = tried[key]
