@@ -3597,6 +3597,12 @@ def subscript_container_name(obj, kind) -> str:
     """
     if is_byte_blob_kind(kind):
         return "bytearray"
+    if is_template_list_kind(kind):
+        # A Template field tuple: CPython's own word for the shape (its
+        # out-of-range message is `tuple index out of range`), and not the
+        # blob's `list` — the tuple is the runtime's `MojoList`, tuple-marked
+        # by the field-read helpers.
+        return "tuple"
     if isinstance(obj, F.TupleExpr):
         return "tuple"
     return "list"

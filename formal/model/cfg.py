@@ -3060,6 +3060,104 @@ TEMPLATE_KIND = "template"
 # unknown words rather than guessing from the struct's bytes.
 TEMPLATE_PART_KIND = "template_part"
 
+# A TEMPLATE FIELD TUPLE, as a kind: the value a BARE `.strings`,
+# `.interpolations` or `.values` read of a PEP 750 t-string answers. CPython's
+# three sequence fields are tuples, and the runtime already spells them as
+# tuples — `mojo_template_strings_list` / `mojo_template_interpolations_list` /
+# `mojo_template_values_list` in `runtime/fire_runtime.c` each build a freshly
+# tuple-marked `MojoList` (the compiled path's spelling of the same reads, via
+# `mojo/backend_gimple/emit_exprs.py`) — so the formal emitters hand the
+# Template pointer to that helper and the word is the `MojoList *`. It is a
+# kind because the layout is NOT the frame blob's: a `MojoList` is
+# `{int64_t *data; int64_t len; int64_t cap; int64_t inl[2]; int32_t flags}`
+# (`runtime/fire_runtime.h`) — the COUNT is at offset 8 and the elements hang
+# off the `data` pointer at offset 0 — while every container walk on this path
+# reads a blob's count at offset 0 and its elements inline after it. Handed a
+# template tuple, the blob walk would read the `data` POINTER as a count (an
+# enormous one, so every bounds check passes) and then walk the struct's own
+# words as elements: plausible numbers nobody wrote, from a green build. The
+# same pair of lies `TEMPLATE_KIND`'s comment names, one level in.
+#
+# The ELEMENT kind rides in the kind's suffix, the `list:K` scheme's own shape
+# (`template_list_kind` writes it, `template_list_elem_kind` reads it, and
+# `subscript_element_kind` answers a subscript's kind from it): a strings
+# tuple's elements are `char *` (`STR_KIND`), an interpolations tuple's are
+# `MojoTStrInterpolation *` words (`TEMPLATE_INTERP_KIND`), a values tuple's
+# are the interpolations' value WORDS of no one kind (`TEMPLATE_VALUE_KIND` —
+# the compiled path records no element type for it either, "boxed words of
+# mixed kind"). The bare `TEMPLATE_LIST_KIND` with no suffix is the
+# representation claim alone.
+TEMPLATE_LIST_KIND = "template_list"
+
+# The element kinds a Template field tuple's subscript yields, and they are
+# kinds for the same reason the tuple's is: each one's substitute answers are
+# lies. An `MojoTStrInterpolation *` word is a struct ADDRESS — `%s` walks the
+# record's bytes as text and `%d` prints the address — so it is its own kind,
+# read only through the record's member loads (`.value`/`.expression`/
+# `.format_spec`/`.conversion`, the same offsets `_emit_template_field` uses
+# for `<T>.interpolations[i].<member>`) and the runtime's word spelling
+# (`print` of it is CPython's `Interpolation(...)` repr, via the same helper
+# `TEMPLATE_PART_KIND` routes through). A values-tuple element is the
+# interpolation's value WORD — the field's own word, boxed or not — so it
+# prints through the runtime's str() semantics (`mojo_cstr_or_int_str`: a
+# registered string as its text, any other word as its decimal), which is
+# CPython's `print` of the value for the kinds a t-string field commonly
+# holds; a double's bit pattern is the one word on this path whose decimal is
+# not its text, the same remainder every undeclared word carries.
+TEMPLATE_INTERP_KIND = "template_interp"
+TEMPLATE_VALUE_KIND = "template_value"
+
+#: The three members a BARE Template field read may name — the PEP 750
+#: sequence fields. `t.strings` is the literal chunks (count + 1 of them),
+#: `t.interpolations` the Interpolation records (count), `t.values` the
+#: interpolations' values (count). Named once here so the ValueKinds arm that
+#: classifies the reads, the emitters' lowering and the link-line scan cannot
+#: disagree about which three spellings are field tuples.
+TEMPLATE_LIST_FIELDS = ("strings", "interpolations", "values")
+
+
+def template_list_kind(field: str) -> str:
+    """The kind of the tuple a bare `<Template>.<field>` read answers.
+
+    The representation claim (`TEMPLATE_LIST_KIND`) plus the element kind the
+    field's own elements carry — the `list_kind` scheme read for this kind, so
+    `subscript_element_kind` answers `xs[i]` from it and nothing has to know
+    which field a name was bound from. `values` is the one field whose elements
+    are of no single kind (the interpolations' value words, mixed), and it
+    carries `TEMPLATE_VALUE_KIND` rather than the bare prefix: a subscript of
+    it must still PRINT (CPython prints the value; the runtime's str()
+    semantics spell it), and the bare prefix would leave the element unclaimed
+    — `print` of an unclaimed word refuses rather than rendering."""
+    if field == "strings":
+        return f"{TEMPLATE_LIST_KIND}:{STR_KIND}"
+    if field == "interpolations":
+        return f"{TEMPLATE_LIST_KIND}:{TEMPLATE_INTERP_KIND}"
+    return f"{TEMPLATE_LIST_KIND}:{TEMPLATE_VALUE_KIND}"
+
+
+def is_template_list_kind(kind) -> bool:
+    """True when `kind` names a Template field tuple (suffix or no suffix).
+
+    One predicate for every reader — `len`, the subscript walk, the print and
+    printf refusals, the operator gate — for the reason `is_list_kind` is: a
+    kind two of them spell differently is a program the other answers from the
+    tuple's address. Deliberately NOT a `LIST_PREFIX` kind: the blob walks gate
+    on `is_list_kind`, and a template tuple must stay out of every one of them
+    (its count is at offset 8, its elements off the `data` pointer)."""
+    return isinstance(kind, str) and (
+        kind == TEMPLATE_LIST_KIND
+        or kind.startswith(TEMPLATE_LIST_KIND + ":"))
+
+
+def template_list_elem_kind(kind):
+    """The element kind of a Template field tuple, or None.
+
+    The `list_elem_kind` twin for this kind's suffix scheme."""
+    if not is_template_list_kind(kind):
+        return None
+    return kind.split(":", 1)[1] if ":" in kind else None
+
+
 # A FRAME ADDRESS, as a kind rather than as prose.  It is the kind of a slot
 # whose agreed declared type is a struct of this module whose receiver is the
 # address of a frame of 8-byte slots (`struct_is_framed`), and it is a kind
@@ -4655,9 +4753,10 @@ LENGTH_DEPENDENT_METHODS = {
 STRING_LENGTH_SYMBOL = "strlen"
 STRING_COMPARE_SYMBOL = "strncmp"
 
-# How `len(x)` lowers, by the kind of `x`. The two that CAN be lowered are the
-# two representations that carry the count somewhere findable: a blob in a
-# field at offset 0, a string as a computation over its bytes. Everything else
+# How `len(x)` lowers, by the kind of `x`. The ones that CAN be lowered are
+# the representations that carry the count somewhere findable: a blob in a
+# field at offset 0, a string as a computation over its bytes, a Template
+# field tuple in its `len` field at offset 8. Everything else
 # is None, and None is a REFUSAL — see `len_refusal`.
 LEN_FROM_BLOB_FIELD = "blob_count_field"
 LEN_FROM_STRLEN = "strlen"
@@ -4668,6 +4767,15 @@ LEN_FROM_STRLEN = "strlen"
 # ones whose bytes are not, which is why `len_operand_lowering` below cannot
 # return it on the KIND alone — see `string_codepoint_verdict`.
 LEN_FROM_CODPOINT_FOLD = "codepoint_fold"
+# The FOURTH length lowering, and the one count that is not at offset 0: a
+# Template FIELD TUPLE is the runtime's `MojoList` (`{data; len; …}`), whose
+# count is the `len` field at offset 8 — reading offset 0 would take the
+# element array's ADDRESS for a count. The truthiness table reuses this name
+# the way it reuses the two above (`TRUTHY_FROM_BLOB_FIELD` IS
+# `LEN_FROM_BLOB_FIELD`): a tuple's truthiness IS its length, and an empty
+# `interpolations`/`values` tuple is falsy where the word itself (a heap
+# address) is always truthy.
+LEN_FROM_TEMPLATE_LIST_FIELD = "template_list_len_field"
 # The same three-way split for a POSITION rather than a length, and it is
 # `string_position_verdict`'s rather than this table's because the question has
 # two operands. See that function for why one of them is enough.
@@ -4752,6 +4860,13 @@ def len_operand_lowering(kind, expr=None) -> str | None:
         kind = length_kind(expr) or kind
     if kind == STR_KIND:
         return LEN_FROM_STRLEN
+    if is_template_list_kind(kind):
+        # A Template FIELD TUPLE counts off the runtime `MojoList`'s own `len`
+        # field at offset 8, not the blob's offset-0 count — the one row whose
+        # count is not at offset 0, and the reason it is its own lowering name
+        # rather than a widening of the blob row above (which would read the
+        # element array's ADDRESS as a length).
+        return LEN_FROM_TEMPLATE_LIST_FIELD
     if is_list_kind(kind) or lowers_to_counted_blob(expr):
         return LEN_FROM_BLOB_FIELD
     return None
