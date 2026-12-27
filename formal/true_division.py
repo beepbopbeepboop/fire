@@ -1976,7 +1976,7 @@ def _split_name(unit, scope, body, name) -> bool:
 #: before this one have not seen the copy.
 _COPIED_STMTS = (F.AssignStmt, F.AugAssignStmt, F.IfStmt, F.WhileStmt, F.ForStmt,
                  F.ReturnStmt, F.ExprStmt, F.PassStmt, F.BreakStmt,
-                 F.ContinueStmt, F.AssertStmt, F.RaiseStmt)
+                 F.ContinueStmt, F.AssertStmt, F.RaiseStmt, F.TryStmt)
 _COPIED_CALLS = frozenset({"print", "int", "float", "len", "range", "min", "max",
                            "abs", "bool"})
 #: And of what may be copied before the passes over containers and strings run.
@@ -2297,6 +2297,35 @@ def _needs(s, source, calls=_COPIED_CALLS):
                     n, _COPIED_STMTS) or isinstance(n, (
                         F.FunctionDef, F.StructDef, F.LambdaExpr, F.VarDecl)) \
                     or type(n).__name__.startswith(("Yield", "Await")):
+                return None
+        # A `try` a copy may carry, in the shapes only. A handler's
+        # `exc_type` is TEXT the rename loop below does not reach, so it may
+        # name a builtin exception class and nothing else: the one name that
+        # means the same thing in the copy as in the library. A user class, a
+        # dotted path or a computed type names a declaration the copy cannot
+        # carry, so the arm would match nothing it was written to match. A
+        # handler that binds (`except E as e`) is refused by name in the
+        # build's own walk (`formal/model/module.py`'s `unemitted_handler_arm`),
+        # so a copy holding one would refuse the caller's program; refusing it
+        # here keeps the copy path from adding that refusal. Both refusals are
+        # the fail-closed answer: no copy, and the caller's argument stays the
+        # word it was.
+        for n in nodes:
+            if not isinstance(n, F.ExceptHandler):
+                continue
+            t = n.exc_type
+            if isinstance(t, str):
+                held = (t,)
+            elif isinstance(t, list):
+                held = tuple(t)
+            elif t is None:
+                held = ()
+            else:
+                return None      # a computed type: an expression to vouch for
+            if not all(isinstance(x, str) and _builtin_exception(x)
+                       for x in held):
+                return None
+            if getattr(n, "name", None):
                 return None
         for n in nodes:
             t = getattr(n, "target", None)
