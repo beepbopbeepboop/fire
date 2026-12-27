@@ -21,6 +21,21 @@ Two layers, both required:
     compared with CPython (the same harness as
     test_codegen_imported_method_none_return.py).
 
+The per-file layer runs twice, because the runtime fix has a shape that the
+plain build order does not pin: `mojo_obj_getattr`'s class-table fallback for
+an instance read (the `_mojo_instance_class_attr` arm) must answer only AFTER
+every cross-TU dispatcher has declined, and must stay silent while a dispatcher
+iteration is in flight (`_mojo_attr_lookup_active`). A method found in the
+class table is a bare function pointer; only the owning unit's dispatcher
+hands back the BOUND method a call site needs, and a raw pointer called
+through `mojo_maybe_bound_call_0` reads its receiver from an unset register
+(the garbage `-486384357527779360` this job first reported). The second build
+links `mid` — the querying TU, which owns no structs — BEFORE `helper`, so
+mid's dispatcher is registered first and its fallthrough lands in
+`mojo_obj_getattr` mid-iteration: without the guard, that fallthrough answers
+the class table's raw pointer before helper's dispatcher gets its turn, and
+the program prints the garbage again regardless of the arm's position.
+
 Run: python3 tools/memslot.py --gb 8 --label dict-get-no-args -- \
          python3 test_dict_get_no_args.py
 """
@@ -108,13 +123,29 @@ def test_box_get_per_file_matches_cpython():
                      '3\n', td)
 
 
+def test_box_get_per_file_matches_cpython_with_the_querying_dispatcher_first():
+    """The guard's own shape: `mid` (the querying TU) links BEFORE `helper`
+    (the owner), so mid's dispatcher is registered first and its fallthrough
+    lands in `mojo_obj_getattr` while the dispatcher iteration is in flight.
+    Without the `_mojo_attr_lookup_active` guard, that fallthrough would
+    answer the class table's raw method pointer before helper's dispatcher
+    gets its turn to bind it, and the program would print the garbage
+    `-486384357527779360` again (measured with the guard stripped)."""
+    with tempfile.TemporaryDirectory() as td:
+        run_per_file('box-get-dispatcher-order',
+                     {'mid': MID, 'helper': HELPER, 'main': MAIN},
+                     '3\n', td)
+
+
 def main() -> int:
     test_zero_arg_dict_methods_are_not_dict_evidence()
     test_dict_only_calls_with_their_arguments_are_still_dict_evidence()
     test_box_get_per_file_matches_cpython()
+    test_box_get_per_file_matches_cpython_with_the_querying_dispatcher_first()
     print('PASS: a zero-argument .get()/.setdefault() is not dict evidence; '
           'dict-only calls with arguments still are; the Box.get program builds '
-          'per file and matches CPython')
+          'per file and matches CPython, with the querying TU\'s dispatcher '
+          'registered first as well as in the plain order')
     return 0
 
 
