@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-25 19:47:07: conflicts with master (last commit 2026-12-25, first unlanded commit 2026-12-25; 2 commit(s) ahead of master, 9 behind it; task started 2026-12-25 19:42:55)
   Branch: work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-27 03:56:27: conflicts with master (last commit 2026-12-27, first unlanded commit 2026-12-26; 3 commit(s) ahead of master, 30 behind it; task started 2026-12-27 02:53:58)
+  Branch: work/bug-formal-a-word-does-not-say-what-it-i-4
+  Conflicting files: bugs/OPEN_WORK.md
