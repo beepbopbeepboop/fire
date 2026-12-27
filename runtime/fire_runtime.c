@@ -26583,15 +26583,15 @@ char *mojo_dict_key_word(int64_t w)
    value arm deliberately does NOT release the result, because the callee may
    store it (see the call-site comment in emit_infra.py). */
 /* A word leaving a `-> str` function: a string box (kind 'p'/'s') hands back
- * its string and the None box hands back NULL; every other word is already the
- * pointer and is returned unchanged. Without the unwrap a `str`-typed value read
- * out of a mixed container was the box itself ("\x01...", its magic bytes). */
+ * its string; every other word is returned unchanged. Without the unwrap a
+ * `str`-typed value read out of a mixed container was the box itself ("\x01...",
+ * its magic bytes). The None box stays a box: that is how a `None` dict key is
+ * spelled (`_none_probe_key`), and a bare NULL is not a key. */
 char *mojo_word_str_view(int64_t v) {
     if (_box_spelled_by_kind(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         if (bx->kind == 'p' || bx->kind == 's')
             return (char *)(intptr_t)bx->bits;
-        if (bx->kind == 'n') return NULL;
     }
     return (char *)(intptr_t)v;
 }
