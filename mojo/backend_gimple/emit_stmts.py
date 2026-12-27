@@ -5642,6 +5642,13 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
             if not gen._block_scope_frames:
                 gen._function_ended = True
             return
+        # A word returned as `str` may be a string box (a value out of a mixed
+        # container, passed through `def _as_str(e: object) -> str`): hand the
+        # caller the string, not the box.
+        if (ret and gimple_ctypes.TypeLattice.is_cstr(_as_str(ret))
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))):
+            vtype, v = 'char *', gen._call_expr('char *', 'mojo_word_str_view',
+                                                [('int64_t', v)])
         if gimple_ctypes.TypeLattice.is_void(ret):
             gen._ret_void()
         elif ret and not gimple_ctypes.TypeLattice.is_void(ret) and vtype != ret:

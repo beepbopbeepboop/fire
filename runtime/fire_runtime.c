@@ -26582,6 +26582,20 @@ char *mojo_dict_key_word(int64_t w)
    the input address borrowed, the rest a fresh block — and the codegen's
    value arm deliberately does NOT release the result, because the callee may
    store it (see the call-site comment in emit_infra.py). */
+/* A word leaving a `-> str` function: a string box (kind 'p'/'s') hands back
+ * its string and the None box hands back NULL; every other word is already the
+ * pointer and is returned unchanged. Without the unwrap a `str`-typed value read
+ * out of a mixed container was the box itself ("\x01...", its magic bytes). */
+char *mojo_word_str_view(int64_t v) {
+    if (_box_spelled_by_kind(v)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)v;
+        if (bx->kind == 'p' || bx->kind == 's')
+            return (char *)(intptr_t)bx->bits;
+        if (bx->kind == 'n') return NULL;
+    }
+    return (char *)(intptr_t)v;
+}
+
 char *mojo_word_cstr_value(int64_t v) {
     if (_box_spelled_by_kind(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
