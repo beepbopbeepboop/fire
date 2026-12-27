@@ -26,3 +26,6 @@ Run the one quick test:
 `formal.first_build` on arm64 and x86_64, runs it, and compares stdout against
 CPython. It ends `formal structs asked: PASS=2 FAIL=0` and exits 0; today it
 fails with `printed '1 1' ... want CPython's '0 1'`.
+
+## Status
+- 2026-12-27: `_bind_target` now follows a call whose single return is a tuple display (`_call_return_tuple_elements`), so `x, y = pair()` binds each name to the corresponding returned struct. x86_64 now prints `0 1` (PASS). arm64 still SIGSEGVs at runtime (pre-existing on this host; needs separate investigation).
