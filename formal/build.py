@@ -16309,13 +16309,33 @@ def _size_of_simd_dtype_replacement(node, fn):
 
 
 def _scalar_annotation(ann) -> str | None:
-    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`)."""
+    """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`).
+
+    `Scalar[D]` IS `SIMD[D, 1]`, so a ONE-lane `SIMD` spells its element's
+    constructor too. A wider `SIMD[D, n]` is not a scalar and answers None:
+    its `.cast[.D]()` converts every lane, which is not the one conversion
+    `_lower_scalar_casts` rewrites, and claiming the wider vector is one BUILT
+    `SIMD[DType.uint8, 4]`'s `v.cast[.uint64]()` as `UInt64(v)` where the
+    method refusal belongs — the row
+    `a_cast_of_a_wider_vector_is_not_one_conversion` pins that refusal. An
+    element of a wider vector IS still a scalar; that question is asked in
+    `_scalar_type_of`'s subscript arm (a `SIMD[D, n]` name's `x[i]` is one
+    lane), not here."""
     base = M.annotation_base_name(ann)
-    if base in ("Scalar", "SIMD"):
+    if base == "Scalar":
         args = M._split_type_args(ann)
         name = args[0].strip().removeprefix("DType").lstrip(".") \
-            if args else ""
+            if len(args) == 1 else ""
         return _CAST_CONSTRUCTORS.get(name.lower()) if name else None
+    if base == "SIMD":
+        # One lane is `Scalar[D]`; anything wider declares lanes, which is
+        # exactly why `_SCALAR_ANNOTATIONS` above deliberately does not carry
+        # `SIMD`. The lane count is the second type argument, and only the
+        # literal `1` shows one lane.
+        info = _simd_annotation(ann)
+        if info is None or info[1] != "1":
+            return None
+        return _CAST_CONSTRUCTORS.get(info[0].lower())
     return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
 
 
