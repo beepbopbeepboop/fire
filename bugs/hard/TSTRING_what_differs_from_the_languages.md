@@ -1,4 +1,4 @@
-SPLIT: TSTRING_what_differs_from_the_languages-part1, TSTRING_what_differs_from_the_languages-part2, TSTRING_what_differs_from_the_languages-part3, TSTRING_what_differs_from_the_languages-part4, TSTRING_what_differs_from_the_languages-part5, TSTRING_what_differs_from_the_languages-part8, TSTRING_what_differs_from_the_languages-part9, TSTRING_what_differs_from_the_languages-part10, TSTRING_what_differs_from_the_languages-part11
+SPLIT: TSTRING_what_differs_from_the_languages-part1, TSTRING_what_differs_from_the_languages-part2, TSTRING_what_differs_from_the_languages-part3, TSTRING_what_differs_from_the_languages-part4, TSTRING_what_differs_from_the_languages-part5, TSTRING_what_differs_from_the_languages-part9, TSTRING_what_differs_from_the_languages-part10, TSTRING_what_differs_from_the_languages-part11
 # Template strings: what still differs
 
 The interpreter uses the host's `string.templatelib` classes, or its own of the
@@ -32,5 +32,13 @@ f-string is, as `mojo/middle/comptime.py` treats it already.
 
 ## The formal backend
 
-Refused by name: iterating a Template, a bare `.strings`, `.interpolations` or
-`.values`, `+`, and a field inside a format spec.
+Refused by name: a bare `.strings`, `.interpolations` or `.values`, `+`, and a
+field inside a format spec. Iterating a Template is no longer a generic blob
+walk (fixed 2026-12-26, was part8): `for part in t` emits the runtime's parts
+view — `mojo_template_parts_list`, CPython's `Template.__iter__`: each
+non-empty literal chunk and each Interpolation, in order — and walks it as a
+heap `MojoList` (`{data; len; …}`, not the frame blob's `[count][elements…]`),
+and each part prints through the runtime's word spelling
+(`mojo_cstr_or_int_str`: the chunk's bare text, the Interpolation's
+`Interpolation(...)` repr — the same helper the compiled path prints a dynamic
+word with).

@@ -1097,6 +1097,14 @@ class X86_64Codegen(X8664LastWords):
         # asked by `_is_template_conversion_value`. Reset per function.
         # arm64's twin carries the same table and the same readers.
         self._conversion_vars = set()
+        # Names bound by `for <name> in <Template>`: each holds one of the
+        # Template's PARTS per iteration — a literal chunk (a bare `char *`)
+        # or an `MojoTStrInterpolation *`, told apart only by the runtime's
+        # registries — so the name classifies as `TEMPLATE_PART_KIND` and
+        # `print` routes it through the runtime's word spelling
+        # (`TemplatePartPrintOperand`). arm64's twin carries the same table
+        # and the same readers. Reset per function.
+        self._template_part_vars = set()
         self._str_lit_vals: dict = {}   # per function: model.once_bound_string_literals
         # String-literal data, appended after all the code: (label, bytes).
         # `_str_intern` maps content to label so equal literals share one
@@ -2058,6 +2066,7 @@ class X86_64Codegen(X8664LastWords):
         self._blob_loop_stack = []
         self._fd_vars = set()
         self._conversion_vars = set()
+        self._template_part_vars = set()
         self._str_lit_vals = M.once_bound_string_literals(f)
         # `comptime NAME = value` bindings in scope, and the list-valued ones
         # kept as their AST. Reset per function, exactly like the tables above:
@@ -6205,6 +6214,19 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if isinstance(expr, F.IdentExpr) \
                 and expr.name in self._conversion_vars:
             return M.STR_KIND
+        # A name bound by `for <name> in <Template>` holds one of the
+        # Template's PARTS per iteration — a literal chunk or an
+        # Interpolation, told apart only by the runtime's registries — so
+        # it classifies as `TEMPLATE_PART_KIND`, and `print` routes it
+        # through the runtime's word spelling. Asked beside the conversion
+        # mark and ahead of every other name table, for the same reason:
+        # the mark is the only evidence the word came from a Template's
+        # iteration, and without this arm the name would fall to the
+        # "a word is an integer" default and print its address. arm64's
+        # twin carries the same arm.
+        if isinstance(expr, F.IdentExpr) \
+                and expr.name in self._template_part_vars:
+            return M.TEMPLATE_PART_KIND
         try:
             if isinstance(expr, F.SubscriptExpr):
                 try:
@@ -7017,6 +7039,24 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_expr(tp.expr)            # RAX = the Template pointer
         self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
         self._emit_extern_call(M.TSTRING_REPR_HELPER)
+
+    def _emit_template_part_print_operand(self, tp) -> None:
+        """The `TemplatePartPrintOperand` arm: the part word to its text.
+
+        `model.print_call_spelling` made the DECISION — a Template part
+        (one word `for <name> in <Template>` binds: a literal chunk or an
+        Interpolation) renders through the runtime's word spelling — and
+        this is the ARM half: evaluate the part word (RAX), move it to RDI
+        (SysV's one argument) and call `mojo_cstr_or_int_str`
+        (`M.TSTRING_PART_STR_HELPER`), so RAX comes back holding the
+        `char *` the printf's `%s` reads: the chunk's bare text, or the
+        Interpolation's `Interpolation(...)` repr — the runtime's registries
+        tell the two apart, and they are the only thing that can. arm64's
+        twin calls the same symbol over the same word for the same bytes.
+        """
+        self._emit_expr(tp.expr)            # RAX = the part word
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_extern_call(M.TSTRING_PART_STR_HELPER)
 
     def _emit_float_repr_helper(self) -> None:
         """Emit the `FLOAT_REPR_SYMBOL` helper, once, after the function bodies.
@@ -10661,12 +10701,28 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._for_blob_depth += 1
         try:
             it = stmt.iterable
+            # Iterating a Template is the one iterable this walk does not
+            # read as a frame blob: CPython's `Template.__iter__` yields the
+            # Template's PARTS — each non-empty literal chunk and each
+            # Interpolation, in order — and the runtime's parts view
+            # (`mojo_template_parts_list`, `M.TSTRING_PARTS_HELPER`) answers
+            # them as a heap `MojoList` whose layout is `{data; len; …}`,
+            # not the frame blob's `[count][elements…]`. The Template struct
+            # itself must NOT be walked as one: its offset 0 is the strings
+            # ARRAY POINTER, so the count test read an address and the walk
+            # printed struct words and died — the mis-lowering this arm
+            # replaces. arm64's twin carries the same arm and the same
+            # reasoning; `_is_template_base` is the one discriminator the
+            # Template lowerings all ask.
+            template_iter = self._is_template_base(it)
             if not isinstance(it, (F.IdentExpr, F.ListExpr, F.TupleExpr,
                                    F.SetExpr, F.DictExpr, F.StringLiteral,
                                    F.SubscriptExpr, F.SliceExpr,
                                    F.Comprehension, F.MemberExpr,
                                    F.TernaryExpr, F.UnaryOp, F.CallExpr,
-                                   F.BinaryOp, F.AwaitExpr, F.WalrusExpr)):
+                                   F.BinaryOp, F.AwaitExpr, F.WalrusExpr)) \
+                    and not (template_iter
+                             and isinstance(it, F.TstringLiteral)):
                 raise CodegenError(
                     f"unsupported for-loop iterable {type(it).__name__} on "
                     f"the formal x86-64 path")
@@ -10730,6 +10786,31 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             why = _for_target_refusal(ttree)
             if why is not None:
                 raise CodegenError(why)
+            if template_iter and not isinstance(ttree, str):
+                # A part is ONE WORD — a chunk's `char *` or an
+                # Interpolation pointer — and the unpack below reads an
+                # element as a `[count][e0…]` blob, so `for a, b in t`
+                # would dereference the word as an address. CPython unpacks
+                # each part (a chunk by its characters, an Interpolation
+                # with a TypeError), which is a runtime question about the
+                # part's own kind; this path answers neither, and a
+                # plausible wrong binding is worse than a named refusal.
+                # arm64's twin refuses the same shape with the same reason.
+                raise CodegenError(
+                    f"for-loop target must be a plain name when the "
+                    f"iterable is a Template (got {stmt.target!r}): each "
+                    f"part is one word, and a tuple target unpacks blobs")
+            # The part mark, set for a Template iteration and cleared for
+            # every other one: the target names above hold one PART per
+            # iteration, and a name rebound by a later non-Template loop is
+            # no longer a part variable (`_note_binding` clears the mark for
+            # an ordinary assignment, for the same reason). arm64's twin
+            # carries the same rule.
+            for _leaf in leaves:
+                if template_iter:
+                    self._template_part_vars.add(_leaf)
+                else:
+                    self._template_part_vars.discard(_leaf)
 
             self._while_counter += 1
             wid = self._while_counter
@@ -10745,6 +10826,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._container_ctx += 1
             try:
                 self._emit_expr(it)
+                if template_iter:
+                    # RAX = the Template pointer → RAX = the parts list
+                    # (`MojoList *`): CPython's `Template.__iter__` view,
+                    # the same runtime call the compiled path's for goes
+                    # over. SysV: RDI = the one argument, RAX = the answer.
+                    self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+                    self._emit_extern_call(M.TSTRING_PARTS_HELPER)
             finally:
                 self._container_ctx -= 1
             self._store_var(fb_name, Reg.RAX)
@@ -10763,7 +10851,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             try:
                 self.asm.label(start_label)
                 self._load_var(fb_name, Reg.R11)
-                self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 0))
+                if template_iter:
+                    # A heap `MojoList` (`runtime/fire_runtime.h`):
+                    # `{int64_t *data; int64_t len; …}` — the COUNT is at
+                    # offset 8, not 0, and offset 0 is the element array's
+                    # address (loaded below). Reading offset 0 as a count
+                    # would read that address. arm64's twin asks the same
+                    # question of the same struct.
+                    self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 8))
+                else:
+                    self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 0))
                 self._load_var(fi_name, Reg.RAX)
                 self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R10))
                 # R8, not R11: R11 holds the blob base, and the element
@@ -10791,10 +10888,27 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # and both ask `M.walk_stride` over the iterable's own element
                 # stride so they cannot answer differently about it.
                 stride = M.blob_elem_stride(self._expr_str_kind(it))
-                self._emit_elem_addr(Reg.R11, Reg.RAX, Reg.RDI,
-                                     header=M.BLOB_HEADER_BYTES,
-                                     scale=M.walk_shift(
-                                         self._is_dict_subscript(it), stride))
+                if template_iter:
+                    # The parts list's elements hang off its `data` pointer
+                    # (offset 0), not inline after a header: R10 = the array
+                    # address (its count is dead past the head test), and the
+                    # scale below applies over it with header 0. The parts
+                    # list holds WORDS (a chunk pointer or an Interpolation
+                    # pointer per slot), so the stride is the element stride —
+                    # the answer `blob_elem_stride` gives for any non-byte
+                    # kind, TEMPLATE_KIND included. arm64's twin loads the
+                    # same pointer into the same position.
+                    self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 0))
+                    self._emit_elem_addr(Reg.R10, Reg.RAX, Reg.RDI,
+                                         header=0,
+                                         scale=M.walk_shift(
+                                             self._is_dict_subscript(it),
+                                             stride))
+                else:
+                    self._emit_elem_addr(Reg.R11, Reg.RAX, Reg.RDI,
+                                         header=M.BLOB_HEADER_BYTES,
+                                         scale=M.walk_shift(
+                                             self._is_dict_subscript(it), stride))
                 self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RDI, 0))
                 if stride == M.BYTE_ELEM_STRIDE:
                     # A byte blob yields BYTES, and a byte is the integer
@@ -11791,6 +11905,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
         if isinstance(expr, M.TemplatePrintOperand):
             self._emit_template_print_operand(expr)
+            return
+        if isinstance(expr, M.TemplatePartPrintOperand):
+            self._emit_template_part_print_operand(expr)
             return
         if isinstance(expr, F.IntLiteral):
             self._emit_mov_imm(Reg.RAX, expr.value)
@@ -15707,6 +15824,14 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._conversion_vars.add(name)
         else:
             self._conversion_vars.discard(name)
+        # The PART mark, cleared by every ordinary binding: a name rebound
+        # here is no longer a Template part variable, whatever bound it
+        # before (`part = 5` after `for part in t` prints the integer 5, not
+        # a runtime word spelling). The for-in walk SETS the mark directly —
+        # a loop target never reaches `_note_binding` — and clears it for the
+        # same reason when the new iterable is not a Template. arm64's twin
+        # carries the same rule.
+        self._template_part_vars.discard(name)
         if M.is_dict_expr(value) or (
                 isinstance(value, F.IdentExpr)
                 and value.name in self._dict_vars):

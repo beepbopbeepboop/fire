@@ -3045,6 +3045,21 @@ LIST_PREFIX = "list"
 # deliberately does not override).
 TEMPLATE_KIND = "template"
 
+# A TEMPLATE PART, as a kind: the one word `for <name> in <Template>` binds
+# per iteration. CPython's `Template.__iter__` yields its parts — each
+# non-empty literal chunk and each `Interpolation`, in order — so the word is
+# a bare `char *` OR an `MojoTStrInterpolation *`, and NOTHING in the source
+# or in the word itself says which: only the runtime's registries tell them
+# apart (`mojo_is_registered_interp`). It is a kind because the two substitute
+# answers are both lies, the same pair `TEMPLATE_KIND`'s own comment names:
+# `%s` walking an Interpolation struct as text, or `%lld` printing a literal
+# chunk's address as a decimal. Classified as a part, `print` routes the word
+# through the runtime's own spelling (`mojo_cstr_or_int_str`: the chunk's bare
+# text, the Interpolation's `Interpolation(...)` repr — CPython's `print` of
+# each), and every other question a kind is asked falls to the row that owns
+# unknown words rather than guessing from the struct's bytes.
+TEMPLATE_PART_KIND = "template_part"
+
 # A FRAME ADDRESS, as a kind rather than as prose.  It is the kind of a slot
 # whose agreed declared type is a struct of this module whose receiver is the
 # address of a frame of 8-byte slots (`struct_is_framed`), and it is a kind

@@ -4214,6 +4214,26 @@ TSTRING_REPR_HELPER = "mojo_template_repr"
 # link-line scan (`formal/build.py::_runtime_word_calls`) and both
 # emitters cannot disagree about the symbol.
 TSTRING_CONCAT_HELPER = "mojo_template_concat"
+# The runtime entry point iterating a Template calls: CPython's
+# `Template.__iter__` yields the Template's PARTS — each non-empty literal
+# chunk and each Interpolation, in order — and `mojo_template_parts_list` is
+# that view as a heap `MojoList` (the same list view the compiled path's
+# `for` goes over, via `mojo/middle/loops_shared.py::template_items`). The
+# formal frame-blob walk cannot read the Template struct itself (offset 0 is
+# the strings ARRAY POINTER, not a count), so the emitter hands the struct
+# pointer to this helper and walks the list it answers. Named once here so
+# the link-line scan (`formal/build.py::_runtime_word_calls`) and both
+# emitters cannot disagree about the symbol.
+TSTRING_PARTS_HELPER = "mojo_template_parts_list"
+# The runtime entry point `print(<template part>)` calls: a part word is a
+# literal chunk (a bare `char *`) or an Interpolation pointer, and only the
+# runtime's registries tell them apart. `mojo_cstr_or_int_str` is that
+# discriminator with str() semantics — an Interpolation spelled by its
+# `Interpolation(...)` repr, a chunk by its bare text — which is CPython's
+# `print` of each part, and it is the same helper the compiled path prints a
+# dynamic word with. Named once here so the link-line scan and both emitters'
+# `TemplatePartPrintOperand` arms cannot disagree about the symbol.
+TSTRING_PART_STR_HELPER = "mojo_cstr_or_int_str"
 # The runtime entry points a `.mojo` t-string's rendered text calls: each
 # interpolation value is converted to a fresh `char *` by one of these (a
 # string value needs no helper — it is already `char *`). Named once here so

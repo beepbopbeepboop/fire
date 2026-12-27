@@ -4193,6 +4193,34 @@ class TemplatePrintOperand:
         self.expr = expr
 
 
+class TemplatePartPrintOperand:
+    """A `print` operand that is a Template PART, rendered by the runtime's
+    word spelling.
+
+    `TemplatePrintOperand`'s sibling for the value iteration yields: not the
+    Template itself but one word OF it — a literal chunk (a bare `char *`)
+    or an `MojoTStrInterpolation *`, in source order, exactly as CPython's
+    `Template.__iter__` yields them. The two are the same 64-bit word and
+    nothing in it says which it is, so the emitter's one arm for this marker
+    evaluates `expr` (the part word into the value register) and calls
+    `mojo_cstr_or_int_str` (`TSTRING_PART_STR_HELPER`), the runtime's own
+    discriminator with str() semantics: a registered Interpolation comes back
+    as its `Interpolation(...)` repr, a literal chunk as its bare text —
+    CPython's `print` of each, and the same helper the compiled path prints a
+    dynamic word with. The two substitute renderings (`%s` walking an
+    Interpolation struct as text, `%lld` printing a chunk's address as a
+    decimal) are both lies this arm exists to not tell.
+
+    Like its twin it needs no `index`/`position`: the helper answers per call
+    (a chunk's text is borrowed, an Interpolation's repr is a fresh block, as
+    every fresh repr on this path is), so there is no caller buffer to number
+    and no reservation in `_emit_print` to size.
+    """
+
+    def __init__(self, expr):
+        self.expr = expr
+
+
 
 
 # ── `bytes`: the one kind whose CPython rendering is a QUOTED, ESCAPED word ──
@@ -5329,6 +5357,18 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
             # runtime repr walk instead (`TemplatePrintOperand`): the
             # same helper the compiled path prints a Template with.
             parts.append(("value", "%s", TemplatePrintOperand(a)))
+            n_values += 1
+            continue
+        if kind == TEMPLATE_PART_KIND:
+            # One word OF a Template — what `for <name> in <Template>`
+            # binds: a literal chunk or an Interpolation, told apart only
+            # by the runtime's registries. Same pair of lies as the
+            # Template's own arm above, so it renders through the
+            # runtime's word spelling (`TemplatePartPrintOperand` →
+            # `mojo_cstr_or_int_str`): the chunk's bare text, the
+            # Interpolation's `Interpolation(...)` repr — CPython's
+            # `print` of each part.
+            parts.append(("value", "%s", TemplatePartPrintOperand(a)))
             n_values += 1
             continue
         if string_operand_is_string(kind):
