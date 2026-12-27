@@ -3139,6 +3139,10 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     #
     # A struct pointer counts as a kind: `Code *` vs `MojoList *` is the same
     # "no single C type" situation and the guard refuses it identically.
+    # A `MojoTStrTemplate *` handle is a kind too: a name bound to a t-string
+    # and then rebound to a number has no single C type, and the pointer-wins
+    # join would declare it `MojoTStrTemplate *`, so printing the number read
+    # it through `mojo_template_repr` and crashed.
     #
     # `len(set(...))`, and that is load-bearing: `inferred[vname]` is one entry
     # per ASSIGNMENT SITE, so a local assigned the SAME container kind three
@@ -3165,6 +3169,7 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         for _ik in _as_list(inferred[vname]):
             _iks = _as_str(_ik)
             if ((gimple_ctypes.TypeLattice.is_set(_iks) or gimple_ctypes.TypeLattice.is_dict(_iks) or gimple_ctypes.TypeLattice.is_list(_iks) or gimple_ctypes.TypeLattice.is_bytes(_iks))
+                    or gimple_ctypes.TypeLattice.is_tstr_template(_iks)
                     or gimple_exprtypes._is_known_struct_ptr_ctype(_iks, _known_structs)):
                 # Bytes is a container kind here: `bpayload` bound to
                 # `payload.encode(...)` (MojoBytes *) beside `bpayload =
