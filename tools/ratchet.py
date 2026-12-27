@@ -170,13 +170,17 @@ def import_closure(start):
     return seen
 
 
+DUMP_LIMIT_GB = 14
+
+
 def default_files():
     """The compiler's own modules, the root sources and the small programs."""
     out = {os.path.join(ROOT, rel) for rel in import_closure('fire.py')}
     for pat in ('*.mojo', 'tools/selfhost_programs/*.mojo', 'tools/pydiff_corpus/**/*.py',
                 'tools/ratchet_cases/*.py'):
         out.update(glob.glob(os.path.join(ROOT, pat), recursive=True))
-    return sorted(out)
+    # Smallest first: most results arrive early, the large modules last.
+    return sorted(out, key=lambda p: (os.path.getsize(p), p))
 
 
 def dump(argv, src, work):
@@ -186,7 +190,11 @@ def dump(argv, src, work):
         os.unlink(ci)
     env = dict(os.environ, MOJO_HOME=ROOT, PYTHONPATH=ROOT)
     try:
-        rc = subprocess.run(argv + ['--dump', src], cwd=work, env=env, capture_output=True,
+        # Each compile has its own ceiling: one oversized module is one FAILED
+        # line, not the end of the run.
+        rc = subprocess.run([sys.executable, os.path.join(HERE, 'memcap.py'), '--limit-gb',
+                             str(DUMP_LIMIT_GB), '--', *argv, '--dump', src],
+                            cwd=work, env=env, capture_output=True,
                             timeout=selfhost_probe.MAX_SECONDS).returncode
     except subprocess.TimeoutExpired:
         return 'timeout', None
