@@ -6252,8 +6252,10 @@ ctor_field_value=self._ctor_field_value_for(name),
                 and isinstance(value.func, F.IdentExpr) \
                 and value.func.name in ("str", "repr", "String") \
                 and len(value.args) == 1 and not value.kwargs \
-                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
-            # `s = str(t)`: the repr helper's fresh `char *` — text exactly
+                and self._expr_str_kind(value.args[0]) in (
+                    M.TEMPLATE_KIND, M.FLOAT_KIND):
+            # `s = str(t)` / `s = str(x)` over a float: the repr helper's
+            # fresh `char *` — text exactly
             # as a string method's answer is, so the name binds as a string
             # name and `%s`/`print`/string `==`/`len` take it as text. The
             # twin of the `_emit_call` intercept that lowers the call.
@@ -8437,15 +8439,17 @@ ctor_field_value=self._ctor_field_value_for(name),
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
                 and len(expr.args) == 1 and not expr.kwargs \
-                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
-            # `String(t)` over a Template: the repr helper's fresh `char *`
-            # (the `_emit_call` intercept's lowering), so the call's flow
-            # kind is text — without this arm `ValueKinds` answers the
-            # operand's TEMPLATE_KIND for the identity constructor and
-            # printf's `%s` scrutiny refuses the call by name before the
-            # intercept can lower it, while `str(t)`/`repr(t)` (whose
-            # kinds the model already fixes as text) build. Asked of the
-            # operand's kind, so every other operand is untouched.
+                and self._expr_str_kind(expr.args[0]) in (
+                    M.TEMPLATE_KIND, M.FLOAT_KIND):
+            # `String(t)` over a Template, `str(x)` over a float: the repr
+            # helper's fresh `char *` (the `_emit_call` intercepts'
+            # lowerings), so the call's flow kind is text — without this arm
+            # `ValueKinds` answers the operand's TEMPLATE_KIND / FLOAT_KIND
+            # for the identity constructor and printf's `%s` scrutiny refuses
+            # the call by name before the intercept can lower it, while
+            # `str(t)`/`repr(t)` (whose kinds the model already fixes as
+            # text) build. Asked of the operand's kind, so every other
+            # operand is untouched.
             return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
         # it classifies as a string (so `%s`, `print` and a string `==`
@@ -9445,6 +9449,35 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._float_repr_used = True
         self.asm.emit(encode_bl(0))
         self.asm.emit_label_rel(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
+    def _emit_float_text_operand(self, expr) -> None:
+        """`str(x)` over a double in VALUE position: the repr helper's text
+        over a `malloc`ed buffer, as the call's `char *`.
+
+        The print arm's buffer cannot serve here: `_emit_print` reserves its
+        64-byte slots for the duration of the `printf` call, and a composed
+        string value (`s = f"{x}"`) outlives the expression that made it —
+        the pointer has to stay valid until the program is done with it, so
+        the buffer is `malloc`ed for the program's life, the same bargain
+        `_emit_str_concat` strikes (`STRING_BUFFER_LIFETIME`).
+
+        [SP+0] holds the operand's bits across the `malloc`: the emitter's
+        float contract leaves the double's bit pattern in X0, and X0 is the
+        buffer once `malloc` answers, so the bits are spilled before it and
+        reloaded into X0 (with the buffer moved to X1, the helper's second
+        argument) before the `bl`. The helper answers with the buffer's
+        address, which is what the call's word is."""
+        _emit_sub_imm(self.asm, 31, 31, 16)
+        self._emit_expr(expr)                             # X0 = the bits
+        self.asm.emit(encode_str_xt_xn_imm(0, 31, 0))
+        self._emit_mov_imm("X0", 64)                      # malloc(64)
+        self._emit_extern_call("malloc")                  # X0 = the buffer
+        self.asm.emit(encode_mov_zr_xn(1, 0))             # X1 = the buffer
+        self.asm.emit(encode_ldr_xt_xn_imm(0, 31, 0))     # X0 = the bits
+        self._float_repr_used = True
+        self.asm.emit(encode_bl(0))
+        self.asm.emit_label_rel(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+        _emit_add_imm(self.asm, 31, 31, 16)
 
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in X0, or a stop."""
@@ -15189,6 +15222,24 @@ ctor_field_value=self._ctor_field_value_for(name),
                     and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
                 self._emit_template_print_operand(
                     M.TemplatePrintOperand(e.args[0]))
+                return
+            # The FLOAT twin of the same question, and a different lowering:
+            # `str(x)` over a double is the conversion this path CAN answer —
+            # the identity arm's refusal (`model.string_conversion_refusal`,
+            # measured: the bits walked as a pointer by the first `strlen`)
+            # stands for every other kind, but a float has the validated
+            # CPython spelling in the `FLOAT_REPR_SYMBOL` helper `print`
+            # already renders through. `_emit_float_text_operand` is that
+            # arm: the bits to the helper over a `malloc`ed buffer, whose
+            # address is the call's word — a value-position `char *` for the
+            # program's life (`STRING_BUFFER_LIFETIME`), not the print call's
+            # reserved slot, because the text outlives this expression.
+            # Asked on the operand kind, so every other operand keeps the
+            # identity arm below exactly as before.
+            if name in ("str", "repr", "String") and len(e.args) == 1 \
+                    and not e.kwargs \
+                    and self._expr_str_kind(e.args[0]) == M.FLOAT_KIND:
+                self._emit_float_text_operand(e.args[0])
                 return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(
