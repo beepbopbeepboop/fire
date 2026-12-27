@@ -40,6 +40,20 @@ PROGRAMS = {
                   "    return s + WORDS[0]\n",
         "p.py": "from lib import use\nprint(use(\"x\"), use(\"y\"))\n",
     }, "p.py"),
+    # A module variable rebound inside top-level control flow must be read as
+    # the module's final value (not the pre-rebound binding).
+    "library_text_module_var_rebound": ({
+        "lib.py": "WORDS = [\"a\"]\n\n\ndef use(s):\n"
+                  "    return s + WORDS[0]\n\n\n"
+                  "if True:\n    WORDS = [\"b\"]\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    "library_number_module_var_rebound": ({
+        "lib.py": "N = 1\n\n\ndef use(s):\n"
+                  "    return s + str(N) + \"!\"\n\n\n"
+                  "if True:\n    N = 2\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
     # part2's mechanism, pinned beyond the one shape above: a string module
     # variable, read beside the parameter.
     "library_string_module_var": ({
