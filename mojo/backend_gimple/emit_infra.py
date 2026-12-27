@@ -9056,6 +9056,13 @@ def is_box_word_expr(gen, el, ev, include_dyn: bool = True) -> bool:
     return False
 
 
+def _proven_plain_number(gen, v) -> bool:
+    """`v` is a number and nothing else, so it is spelled as one: the runtime's
+    word discriminator would print an int equal to a class tag as that class."""
+    return (gen._word_is_int_word(_as_str(v))
+            and not gen._word_may_be_box(_as_str(v)))
+
+
 def box_word_value(gen, value_node, vtype: str, v: str,
                    kind_word: bool = False) -> tuple:
     """The tagged-word spelling of one value, as `(v, vtype)` ready to store
@@ -11123,7 +11130,10 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # held in an int64_t, or a plain integer: str() via the runtime's
         # discriminator so kinds survive. For a plain integer it is the same
         # decimal string.
-        if gimple_ctypes.TypeLattice.is_int_word(et):
+        # A proven number that cannot be a box is spelled as one: the runtime
+        # discriminator would print an int equal to a class tag as that class.
+        if gimple_ctypes.TypeLattice.is_int_word(et) \
+                and not _proven_plain_number(gen, ev):
             # The result is a FRESH copy the caller owns (`mojo_str_word_fresh`
             # releases the conversion's own transient/borrowed result itself),
             # so it is registered as fresh: a consumer that reads it once
@@ -15815,7 +15825,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
                     gen._emit_label(bb_done)
                     resolved_parts.append(('char *', _res))
                     continue
-                _rv = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+                _rv = gen._call_expr('char *', ('mojo_str_from_int' if _proven_plain_number(gen, aval)
+                                              else 'mojo_cstr_or_int_str'),
                                      [('int64_t', aval)])
                 _cstr_held.append((aval, _rv))
                 resolved_parts.append(('char *', _rv))
@@ -16199,6 +16210,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 gen._rt_void(print_fn, [_none_t])
                 gen._goto(bb_done)
                 gen._emit_label(bb_done)
+            elif gimple_ctypes.TypeLattice.is_int_word(atype) \
+                    and _proven_plain_number(gen, aval):
+                rv = gen._call_expr('char *', 'mojo_str_from_int', [('int64_t', aval)])
+                gen._rt_void(print_fn, [f"{rv}"])
+                gen._emit_call('void', '', 'free', [('char *', rv)])
             elif gimple_ctypes.TypeLattice.is_int_word(atype):
                 # A word of unknown kind (e.g. boxed dict-slot value, or a string
                 # pointer held in an int64_t): render via the runtime's generic

@@ -1665,6 +1665,8 @@ def record_annotated_tuple_slots(gen, key: str, ann) -> None:
     `_return_slot_types` so the body-derived record, which every tuple
     unpack already reads, keeps meaning exactly what it meant."""
     a = _as_str(ann).strip() if ann is not None else ''
+    if a == 'int':
+        gen._return_ann_int_keys.add(key)
     slots = _annotated_tuple_slot_types(gen, a)
     if slots is not None:
         gen._return_ann_slot_types[key] = slots

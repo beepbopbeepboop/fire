@@ -1334,9 +1334,11 @@ class ModuleLoader:
 
                         # Extract return type
                         return_type = 'int'  # default
+                        int_annotated = False
                         if '->' in sig:
                             after_arrow = sig.split('->')[-1].split(':')[0].strip()
                             return_type = after_arrow if after_arrow else 'int'
+                            int_annotated = after_arrow == 'int'
 
                         # Extract parameters as list of (name, type) tuples
                         _MOJO_PARAM_MODS = {'var', 'owned', 'inout', 'borrowed', 'mut',
@@ -1493,6 +1495,7 @@ class ModuleLoader:
 
                         exports[name] = {
                             'return_type': return_type,
+                            'int_annotated': int_annotated,
                             'parameters': parameters,
                             'c_return_type': c_return_type,
                             'c_parameters': c_params,

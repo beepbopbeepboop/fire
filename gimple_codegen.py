@@ -2145,6 +2145,9 @@ class GimpleGen:
         # funcs_shared.record_annotated_tuple_slots. Kept apart from
         # `_return_ann_slot_types` on purpose. Module scope, same reason.
         self._return_ann_row_slot_types: dict[str, list] = {}
+        # Callee keys annotated `-> int`: their results are numbers, never a
+        # class tag or pointer that a word renderer should guess at.
+        self._return_ann_int_keys: set = set()
         # Fw-returning callee keys (free name or `Struct_method`): every return
         # in the callee's own body is fixed-width by construction, so a call
         # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
@@ -5807,6 +5810,9 @@ class GimpleGen:
         _row_key = _gex_row.callee_ret_key(self, node)
         if _row_key is not None and _row_key in self._return_ann_row_slot_types:
             self._tuple_slot_types[_cv] = self._return_ann_row_slot_types[_row_key]
+        if _row_key is not None and _row_key in self._return_ann_int_keys \
+                and TypeLattice.is_int_word(_ct):
+            self._word_mark_int_word(_cv)
         # A call to a module function proven to return a brand-new container
         # (analysis_funcs / analyze_returns_fresh): its result is fresh for
         # whoever binds or consumes it. Not when the name is a local of this

@@ -18415,6 +18415,8 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
         if _sn in hardcoded:
             continue
         sym_info = _as_dict(_imp_syms[_sn])
+        if sym_info.get('int_annotated'):
+            self._return_ann_int_keys.add(_sn)
         if sym_info.get('return_type') == 'unknown':
             continue
         # An imported module-level GLOBAL is not a function, and this pass used
