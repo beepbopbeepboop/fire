@@ -3854,6 +3854,15 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     else:
         var_names = None
         _fl_ctype = _as_str(elem) if elem is not None else elem
+        # A name the pre-pass marked conflicting (for/str reuse, etc.) has no
+        # single C type; do not let a wrong element-type guess override the
+        # boxed word the pre-pass chose.
+        _fn = _as_str(getattr(gen, 'current_func_name', '') or '')
+        _conf = (getattr(gen, '_multi_kind_locals', None) or {}).get(_fn)
+        if (not share_var_with_sibling_arm and _conf
+                and _as_str(var) in _conf):
+            _fl_ctype = 'int64_t'
+            elem = 'int64_t'
         # Same rebind hazard `_gen_for_set` documents and fixes: a loop
         # TARGET is not a read of an existing name, so `_declare_var`'s
         # first-decl-wins default is wrong here -- `for x in [1, 2]:`
