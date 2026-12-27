@@ -9837,8 +9837,15 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _sst_sb = None
         _struct_arm_decided = False
         _is_refs_sb = 0
+        _nrw_key_sb = 'i:' + _recv_name_sb
+        _nrw_map_sb: dict = _as_dict(getattr(gen, '_narrowed_exprs', None) or {})
         if _recv_name_sb == 'self':
             _sn_sb = _as_str(getattr(gen, '_current_struct_name', ''))
+        elif _nrw_key_sb in _nrw_map_sb:
+            # `isinstance(x, T) and x.f is not None`: the receiver's struct is
+            # the guarded one, while `var_types` still says it is an erased word.
+            _nrw_ct: str = _as_str(_nrw_map_sb[_nrw_key_sb][0])
+            _sn_sb = _as_str(gimple_exprtypes._struct_name_of(_nrw_ct))
         elif _recv_name_sb:
             # Presence test, not `.get()`: a miss (and, compiled, a hit read through
             # `.get`) is a boxed word there, so `ll.head` never found `ll`'s struct and
