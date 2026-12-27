@@ -2639,6 +2639,40 @@ def printf_arg_text_evidence(expr, vk, is_text=None, one_word_text=None,
         return ("a Template value (a PEP 750 t-string) — its one word is "
                 "the address of a `MojoTStrTemplate` struct, not a "
                 "`char *` for `%s` to walk")
+    # **A TEMPLATE FIELD TUPLE is the same shape one level in**, and it is
+    # asked beside the Template's own arm because the bare `.strings` /
+    # `.interpolations` / `.values` reads answer the runtime's `MojoList`
+    # (`{data; len; …}`): its one word is the address of that struct, whose
+    # first field is the element array's POINTER, so `%s` walking it dumps
+    # struct bytes until a zero byte happens by — the same heap-layout output
+    # the Template arm names. CPython's `%` of a tuple raises `TypeError`, so
+    # the refusal is the language's answer and not a missing lowering; the
+    # element reads (`xs[i]`) are the lowered ones.
+    if vk is not None and is_template_list_kind(vk.kind_of(arg)):
+        return ("a Template field tuple (the bare `.strings` / "
+                "`.interpolations` / `.values` read of a PEP 750 "
+                "t-string) — its one word is the address of the runtime's "
+                "`MojoList` tuple, not a `char *` for `%s` to walk")
+    # **An INTERPOLATION RECORD is the same shape again**, one word further
+    # in: `ys[0]` off an interpolations tuple is an `MojoTStrInterpolation *`,
+    # and `%s` walking it dumps the record's own words (its value, its
+    # expression pointer) as text. CPython raises `TypeError` for the same
+    # `%`. **The direct spelling is declined HERE on purpose**:
+    # `t.interpolations[0]` — the subscript OF the struct's array field, not
+    # of a tuple a name bound — is refused by the emitter's member arm in
+    # `template_member_refusal`'s words when its arguments are emitted, and a
+    # refusal here would replace that sentence with this one for the shape the
+    # pinned row names. The name-bound spelling (`ys[0]`) has no member arm
+    # behind it, so it is refused here.
+    if vk is not None and vk.kind_of(arg) == TEMPLATE_INTERP_KIND \
+            and not (isinstance(arg, F.SubscriptExpr)
+                     and isinstance(arg.obj, F.MemberExpr)
+                     and arg.obj.member == "interpolations"):
+        return ("an Interpolation record (an element of a Template's "
+                "`.interpolations` tuple) — its one word is the address of "
+                "a runtime struct, not a `char *` for `%s` to walk; read "
+                "its `.value` / `.expression` / `.format_spec` / "
+                "`.conversion` instead")
     if isinstance(arg, F.IdentExpr):
         if vk is not None and vk.own_shape_kind(arg.name) == INT_KIND:
             return ("a value this function bound to an integer on that "
@@ -3022,6 +3056,44 @@ def printf_container_conversion_refusal(callee: str, fmt_text, args: list,
                 f"emitted, because an address is not the number the source "
                 f"asked for: pass one of its interpolation values, or a "
                 f"literal chunk, instead"
+            )
+        if is_template_list_kind(kind):
+            # The same defect one level in: the bare field reads answer the
+            # runtime's `MojoList` tuple, whose word is ITS address, so a
+            # number conversion renders the tuple's address rather than any
+            # element. CPython's `%` of a tuple raises `TypeError` for the
+            # same conversions; the element reads are the lowered ones.
+            return (
+                f"the `%{conv}` conversion in {callee}'s format string reads "
+                f"`{spelled(args[j])}` as a number, and `{spelled(args[j])}` "
+                f"is a Template field tuple (a bare `.strings` / "
+                f"`.interpolations` / `.values` read of a PEP 750 t-string) "
+                f"— its one word is the address of the runtime's `MojoList` "
+                f"tuple, so the C library renders the heap address rather "
+                f"than a value. CPython raises `TypeError` for a number "
+                f"conversion of a tuple. Refused rather than emitted: read "
+                f"the count (`len({spelled(args[j])})`) or an element "
+                f"(`{spelled(args[j])}[0]`) instead"
+            )
+        if kind == TEMPLATE_INTERP_KIND and not (
+                isinstance(args[j], F.SubscriptExpr)
+                and isinstance(args[j].obj, F.MemberExpr)
+                and args[j].obj.member == "interpolations"):
+            # An Interpolation record's word is its struct's address, and the
+            # direct spelling is declined here for the same reason the `%s`
+            # arm declines it: the emitter's member arm refuses that shape in
+            # `template_member_refusal`'s words, and this would pre-empt the
+            # sentence the pinned row names. The name-bound spelling is
+            # refused here — read the record's `.value` instead.
+            return (
+                f"the `%{conv}` conversion in {callee}'s format string reads "
+                f"`{spelled(args[j])}` as a number, and `{spelled(args[j])}` "
+                f"is an Interpolation record (an element of a Template's "
+                f"`.interpolations` tuple) — its one word is the address of "
+                f"a runtime struct, so the C library renders the heap "
+                f"address rather than a value. CPython raises `TypeError` "
+                f"for a number conversion of an Interpolation. Read the "
+                f"record's `.value` instead"
             )
         if kind is None or not is_list_kind(kind):
             continue
@@ -4234,6 +4306,31 @@ TSTRING_PARTS_HELPER = "mojo_template_parts_list"
 # dynamic word with. Named once here so the link-line scan and both emitters'
 # `TemplatePartPrintOperand` arms cannot disagree about the symbol.
 TSTRING_PART_STR_HELPER = "mojo_cstr_or_int_str"
+# The runtime entry points a BARE Template field read calls: CPython's three
+# sequence fields are tuples, and each of these builds the field as a freshly
+# tuple-marked `MojoList` — the compiled path's spelling of the same reads
+# (`mojo/backend_gimple/emit_exprs.py` routes `.strings`/`.interpolations`/
+# `.values` through exactly these), so the formal lowering hands the Template
+# pointer to the helper and the word is the `MojoList *` the field-tuple kinds
+# (`TEMPLATE_LIST_KIND` and its element suffixes) describe. Named once here so
+# the link-line scan (`formal/build.py::_runtime_word_calls`), both emitters
+# and `template_list_kind`'s field spelling cannot disagree about the symbols.
+TSTRING_STRINGS_LIST_HELPER = "mojo_template_strings_list"
+TSTRING_INTERPOLATIONS_LIST_HELPER = "mojo_template_interpolations_list"
+TSTRING_VALUES_LIST_HELPER = "mojo_template_values_list"
+
+
+def template_list_helper(field: str) -> str:
+    """The runtime tuple-view helper a bare `<Template>.<field>` read calls.
+
+    The one map from the PEP 750 field name to its symbol, so the emitters'
+    arm and any future reader ask one table; a field outside
+    `TEMPLATE_LIST_FIELDS` has no tuple view and this answers None."""
+    return {
+        "strings": TSTRING_STRINGS_LIST_HELPER,
+        "interpolations": TSTRING_INTERPOLATIONS_LIST_HELPER,
+        "values": TSTRING_VALUES_LIST_HELPER,
+    }.get(field)
 # The runtime entry points a `.mojo` t-string's rendered text calls: each
 # interpolation value is converted to a fresh `char *` by one of these (a
 # string value needs no helper — it is already `char *`). Named once here so
@@ -4454,22 +4551,33 @@ def lower_tstring_specs(stmts) -> int:
 def template_member_refusal(expr) -> str:
     """Why `<template>.<member>` cannot be answered on this path, yet.
 
-    A Template value IS built here now (both emitters call the runtime
-    constructors), and the subscripted reads ARE lowered (`strings[i]`,
+    A Template value IS built here (both emitters call the runtime
+    constructors), the subscripted reads ARE lowered (`strings[i]`,
     `interpolations[i].value`/`.expression`/`.format_spec`, and
-    `.conversion` as its helper-spelled text), so this is not the old
-    "no Template exists" refusal: it is the narrower, honest remainder —
-    the BARE fields. The C struct's fields (`strings` array,
-    `interpolations` array, `count`) are heap arrays, while every
-    sequence this path reads — a list, a tuple, a string — is a frame
-    blob or a `char *`, so answering bare `.strings` needs a conversion
-    (array → blob, with a run-time count the frame cannot reserve for)
-    that has no lowering yet. Reading the struct as though a field were
-    a frame slot would answer with the array POINTER or the count word
-    dressed as the field, so it is refused by name instead.
+    `.conversion` as its helper-spelled text), and the BARE fields ARE
+    lowered too — `t.strings`, `t.interpolations` and `t.values` each answer
+    the runtime's own tuple view (`template_list_helper`), so this is not the
+    old "no Template exists" refusal and not the "no bare field" one either.
+    It is the remainder of shapes that still have no lowering, each of them
+    named rather than read:
+
+      * a subscript whose INDEX is not a literal — the element load spells
+        `8*i` as an immediate, so a run-time index has no address to compute
+        (the name-bound list form `xs[i]` DOES lower, over the tuple the
+        field read built);
+      * the BARE element of `interpolations` (`t.interpolations[i]`, the whole
+        read is the subscript and there is no member after it) — the word
+        would be an `MojoTStrInterpolation *` and every consumer of a bare
+        word (`%s`, `print`, arithmetic) would walk or print the record's
+        address; the member reads after it are the lowered forms;
+      * a member the interpolation record does not carry, and a member the
+        Template struct does not carry at all (`t.foo`): CPython raises
+        `AttributeError` for both, and reading the struct's first word as the
+        field would answer with the array POINTER or the count word dressed
+        as the field, so it is refused by name instead.
 
     `expr` is the whole read the emitters refused: usually a MemberExpr
-    (`t.interpolations`, `t.interpolations[0].conversion`), but a bare
+    (`t.interpolations[0].conversion`, a non-literal index), but a bare
     element (`t.interpolations[0]`, refused in `_emit_template_field` with
     no member read after the subscript) arrives as a SubscriptExpr, which
     has no `.member` — asking for it crashed the refusal itself with an
@@ -4490,17 +4598,61 @@ def template_member_refusal(expr) -> str:
         f"value (a PEP 750 t-string), and this path builds the Template "
         f"and lowers its subscripted reads (`strings[i]`, "
         f"`interpolations[i].value`, `.expression`, `.format_spec`, and "
-        f"`.conversion` as text) but has no lowering for the bare field "
-        f"itself: the runtime struct "
-        f"holds heap arrays (`strings`, `interpolations`) and a count, "
-        f"while every sequence read here is a frame blob with a "
-        f"compile-time reservation, so there is no blob to convert the "
-        f"array into without a run-time sizing this lowering does not "
-        f"have. Reading the struct's first word as the field would "
-        f"answer with an array address, so it is refused rather than "
-        f"read. What can be done with the Template today: bind it, pass "
-        f"it, test it (`if t:`, `t == t`), read its subscripted fields, "
-        f"and let the interpolation expressions evaluate")
+        f"`.conversion` as text) and its BARE fields as the runtime's "
+        f"tuple views (`t.strings`, `t.interpolations`, `t.values` each "
+        f"answer a freshly built `MojoList *`), but THIS read is one of "
+        f"the shapes that has no lowering: the subscript's index is not "
+        f"a literal (the element load spells `8*i` as an immediate), or "
+        f"the read is the bare element of `interpolations` (the word "
+        f"would be an interpolation record's address, and every consumer "
+        f"of a bare word would walk or print it), or `{field}` is a "
+        f"member neither the record nor the struct carries (CPython "
+        f"raises `AttributeError`). Reading the struct's first word as "
+        f"the field would answer with an array address, so it is refused "
+        f"rather than read. What can be done with the Template today: "
+        f"bind it, pass it, test it (`if t:`, `t == t`), read its "
+        f"subscripted fields, read its bare fields as tuples "
+        f"(`len(xs)`, `xs[i]`), and let the interpolation expressions "
+        f"evaluate")
+
+
+def template_list_refusal(expr, question: str) -> str:
+    """Why `<template-field-tuple> <question>` cannot be answered, yet.
+
+    The shared text for the operations a Template FIELD TUPLE does not have
+    a lowering over — the store/augmented/delete, the slice, the iteration
+    and the membership test — for the same reason `template_conversion_refusal`
+    is one text: the representation is ONE fact (the word is the address of
+    the runtime's `MojoList`, `{data; len; …}`, not the frame blob
+    `[count][elements…]` every container walk here reads), and a per-operation
+    private copy of it is two chances for the two architectures to say
+    different things about one value. `question` spells the operation asked
+    ("stored into", "sliced", "iterated", "membership-tested"), the way the
+    conversion refusal's `question` spells the comparison asked.
+
+    What the tuple CAN answer is named in the sentence — `len`, the element
+    read, the record member reads, `print` of an element — because a refusal
+    that does not say what works sends the reader after a construct that is
+    already there."""
+    return (
+        f"{spelled(expr)} is being {question}, and it is a Template field "
+        f"tuple (a bare `.strings`/`.interpolations`/`.values` read of a "
+        f"PEP 750 t-string): this path answers that read with the "
+        f"runtime's own tuple view — a heap `MojoList` (`{{data; len; …}}` "
+        f"in `runtime/fire_runtime.h`), not the frame blob "
+        f"`[count][elements…]` every container walk here reads — so "
+        f"there is no walk to lower this over. CPython's tuple answers "
+        f"the operation with a per-element walk (and a `TypeError` for "
+        f"a store or a delete — a tuple is immutable), and every one of "
+        f"those needs the element stride over a runtime tuple this "
+        f"lowering does not have. What this path CAN do with the tuple: "
+        f"`len(xs)` (its count), `xs[i]` for one element "
+        f"(bounds-checked), the interpolation record's member reads "
+        f"(`xs[i].value`, `.expression`, `.format_spec`, `.conversion`), "
+        f"and `print` of an element. Refused by name rather than "
+        f"answered from the tuple's address, which would be a number "
+        f"describing the layout rather than the program"
+    )
 
 
 def template_conversion_refusal(expr, question: str) -> str:
@@ -4558,11 +4710,15 @@ def template_subscript_refusal(expr) -> str:
         f"a blob-shaped subscript would read that pointer as a count "
         f"and index into the struct. Refused rather than read; the "
         f"parts of a Template are reached through its fields in the "
-        f"source language (`t.strings[i]`, "
+        f"source language — the subscripted reads (`t.strings[i]`, "
         f"`t.interpolations[i].value`/`.expression`/`.format_spec`/"
-        f"`.conversion`), which this path lowers for those members; "
-        f"the members it does not lower (a bare `.strings`) are "
-        f"refused by name there (`template_member_refusal`)")
+        f"`.conversion`) and the BARE fields (`t.strings`, "
+        f"`t.interpolations`, `t.values`, each answering the runtime's "
+        f"tuple view) — and this path lowers those; what it does not "
+        f"lower is refused by name there (`template_member_refusal`): "
+        f"the bare element of `interpolations`, a subscript whose index "
+        f"is not a literal, and a member neither the record nor the "
+        f"struct carries")
 
 
 def template_index_refusal(expr, field: str, index: int, limit: int) -> str:

@@ -2361,6 +2361,23 @@ class ValueKinds:
                     return declared
             return kind
         if isinstance(e, F.MemberExpr):
+            # A BARE Template FIELD read (`t.strings`, `t.interpolations`,
+            # `t.values`): the PEP 750 sequence fields, which the runtime
+            # answers as freshly built tuple-marked `MojoList`s (the compiled
+            # path's spelling of the same reads, `emit_exprs.py`'s
+            # `is_tstr_template` arm) and the formal emitters lower onto the
+            # same helpers. The gate is the BASE's kind — a name bound to a
+            # t-string, a `Template`-annotated parameter, a one-field
+            # holder's Template field — because `.strings` on any other
+            # value is an ordinary field read the arms below own; a
+            # `.mojo`-source t-string renders as TEXT (`STR_KIND`) and so
+            # never reaches this arm, which is the language answer the
+            # `tstring_mojo_*` rows pin. The element kind rides in the
+            # suffix (`template_list_kind`), so a subscript's kind comes
+            # out of `subscript_element_kind` with no second table.
+            if e.member in TEMPLATE_LIST_FIELDS \
+                    and self.kind_of(e.obj) == TEMPLATE_KIND:
+                return template_list_kind(e.member)
             # A FIELD READ. The declared type of the field is the better
             # answer than anything flow has: `h.x` is a load out of a frame
             # whose layout the declaration fixes, and a name flow happened to

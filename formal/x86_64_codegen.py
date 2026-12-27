@@ -4528,6 +4528,14 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
         elif how == M.TRUTHY_FROM_BLOB_FIELD:
             self.asm.emit(encode_mov_r64_rm64(reg, reg, 0))
+        elif how == M.TRUTHY_FROM_TEMPLATE_LIST_FIELD:
+            # A Template FIELD TUPLE's truthiness IS its length — the
+            # `MojoList`'s `len` field at offset 8, not the blob's offset 0
+            # (which is the element array's address). An empty
+            # `interpolations`/`values` tuple is falsy where the word itself
+            # — a heap address — is always truthy. arm64's twin makes the
+            # same load.
+            self.asm.emit(encode_mov_r64_rm64(reg, reg, 8))
 
     def _is_its_own_truthiness(self, expr) -> bool:
         """Whether testing `expr` for truth leaves its VALUE in the register.
@@ -5615,11 +5623,46 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         character), which renders and compares exactly as CPython renders
         that value, and the None-sensitive questions are refused for it by
         `_is_template_conversion_value`'s readers rather than by the kind.
-        `.value` is the boxed word and has no kind of its own here (the
-        value's type is the interpolated expression's, which the Template
-        does not carry), so it is answered as None and the ordinary integer
-        read decides, as it does for any other word. arm64's copy answers
-        the same shapes as `str` for the same reason."""
+        `.value` is the interpolation's value WORD, and it carries
+        `TEMPLATE_VALUE_KIND` — the kind the values tuple's elements carry,
+        because it IS the same word (`t.values[i]` is
+        `t.interpolations[i].value` per element): `print` of it is the
+        runtime's word spelling, CPython's `print` of the value, where the
+        old None answer reached `print` as the cannot-tell refusal rather
+        than as a number. A record member read (`ys[0].value`, off an
+        interpolations tuple) answers the same kind as the direct shape,
+        because it is the same load. arm64's copy answers the same shapes
+        for the same reason.
+
+        The BARE fields (`<T>.strings`, `<T>.interpolations`, `<T>.values`)
+        answer the runtime's tuple views, so they carry the field-tuple kind
+        (`M.template_list_kind`, the same string the ValueKinds arm answers
+        for the same shape — one spelling, two channels, because this one is
+        asked of the shapes the name tables do not hold). The gate is the
+        kind map's TEMPLATE_KIND answer for the base, the SAME gate the
+        ValueKinds arm asks, so a read is never lowered onto a helper whose
+        tuple no kind-table consumer can see (the printf evidence reads
+        `ValueKinds`): a base the construction doors establish but no
+        declaration or binding names keeps today's bare-read behaviour, which
+        is not this arm's to change."""
+        if isinstance(expr, F.MemberExpr) \
+                and expr.member in M.TEMPLATE_LIST_FIELDS \
+                and self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
+            return M.template_list_kind(expr.member)
+        # An Interpolation RECORD's member reads — `ys[0].value`,
+        # `ys[0].expression`, … off an interpolations tuple — answer the
+        # SAME kinds the direct `<T>.interpolations[i].<member>` shape
+        # answers below, because they are the same loads and the same
+        # words (the record member arm in the MemberExpr emission path
+        # lowers them at the record's own offsets). The gate is the base's
+        # kind, so a `.value` on any other word is untouched.
+        if isinstance(expr, F.MemberExpr) \
+                and self._expr_str_kind(expr.obj) == M.TEMPLATE_INTERP_KIND:
+            if expr.member == "value":
+                return M.TEMPLATE_VALUE_KIND
+            if expr.member in ("expression", "format_spec", "conversion"):
+                return M.STR_KIND
+            return None
         parts = self._template_field_parts(expr)
         if parts is None:
             return None
@@ -5630,6 +5673,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                                     "format_spec",
                                                     "conversion"):
             return M.STR_KIND
+        if field == "interpolations" and member == "value":
+            # The value word — the same word `t.values[i]` holds (the
+            # values tuple IS `interpolations[i].value` per element), so it
+            # carries the same kind: `print` of it is the runtime's word
+            # spelling, which is CPython's `print` of the value for the
+            # kinds a t-string field commonly holds. It was answered as
+            # None ("the ordinary integer read decides") while the bare
+            # reads it now joins were refused, and None reaches `print` as
+            # the cannot-tell refusal, not as a number.
+            return M.TEMPLATE_VALUE_KIND
         return None
 
     def _is_template_conversion_read(self, expr) -> bool:
@@ -5722,7 +5775,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
     def _emit_template_field(self, expr) -> bool:
         """Lower `<T>.strings[i]`, `<T>.interpolations[i].value`, `.expression`,
-        `.format_spec` and `.conversion`.
+        `.format_spec` and `.conversion`, and the BARE fields
+        `<T>.strings`/`<T>.interpolations`/`<T>.values`.
 
         Returns False when `expr` is not a Template array-field read at all.
         Every OTHER Template field read is refused by name here, with the
@@ -5736,6 +5790,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         and the same typing the compiled lowering routes this member
         through. The None-sensitive questions are refused for that text
         by their own readers (`_is_template_conversion_value`), not here.
+
+        The BARE fields are the runtime's tuple views, and they are the
+        first arm here: the base goes into RAX (moved to RDI, the one
+        argument the helper takes) and the call's `MojoList *` answer in
+        RAX IS the read's word — `mojo_template_strings_list` /
+        `mojo_template_interpolations_list` / `mojo_template_values_list`
+        (`M.template_list_helper`), the same helpers the compiled path calls
+        for the same three reads, each building a freshly tuple-marked list.
+        The tuple is NOT the frame blob: its count is the `len` field at
+        offset 8 and its elements hang off the `data` pointer at offset 0,
+        which is what the field-tuple kinds (`M.TEMPLATE_LIST_KIND` and its
+        element suffixes) tell every reader — `len` off offset 8, the
+        element walk off the `data` pointer — and what the container walks
+        refuse to guess at. The gate is the kind map's TEMPLATE_KIND answer
+        for the base, the SAME gate `_template_field_kind` and the
+        ValueKinds arm each ask, so a read is never lowered onto a helper
+        whose tuple no kind-table consumer can see.
 
         The load: the Template pointer (the base, emitted into RAX), then the
         array word at its offset, then the element at `8*i`, then the field.
@@ -5753,6 +5824,20 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         RUN TIME against the struct's own count word, and an out-of-range read
         says what it hit and exits 1 (the shape every out-of-range subscript
         has here), rather than reading the next word of the array."""
+        # The BARE field reads — the first arm, because they are the shape
+        # the struct-array loads below cannot serve: there is no index, and
+        # the answer is the runtime's tuple, not a word of the struct. The
+        # helper allocates and registers the list, so the readers above read
+        # it exactly as a heap list. SysV: RDI = the one argument, RAX = the
+        # answer. arm64's twin makes the same call over the same base.
+        if isinstance(expr, F.MemberExpr) \
+                and expr.member in M.TEMPLATE_LIST_FIELDS \
+                and self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
+            self._emit_expr(expr.obj)                 # RAX = the Template
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call(                   # RAX = the MojoList *
+                M.template_list_helper(expr.member))
+            return True
         parts = self._template_field_parts(expr)
         if parts is None:
             return False
@@ -6090,6 +6175,14 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # `len("  hi".lstrip())` returned 4 instead of 2.
             self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
             self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+            return
+        if how == M.LEN_FROM_TEMPLATE_LIST_FIELD:
+            # A Template FIELD TUPLE counts off the runtime `MojoList`'s own
+            # `len` field — offset 8, not the blob's offset 0: offset 0 is
+            # the element array's ADDRESS, and reading it as a count would
+            # answer with a heap address. arm64's twin makes the same load.
+            self._emit_expr(operand)          # RAX = the MojoList *
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RAX, 8))
             return
         self._emit_expr(operand)
         # RAX holds the blob address; the count is its first 8 bytes.
@@ -7573,6 +7666,19 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                or M.pointer_bounded_method(method)
                or M.string_identity_method(method))
         if how == "list_append":
+            if M.is_template_list_kind(recv_kind):
+                # A Template FIELD TUPLE has no `append` in CPython — a
+                # tuple is immutable, the attribute does not exist
+                # (AttributeError) — and the blob append below would store
+                # through the tuple's words as though offset 0 were a count
+                # (it is the element array's ADDRESS), corrupting the
+                # runtime's list. The set/dict methods' own guards and
+                # `clear`'s kind guard already keep their receivers out;
+                # `append`'s guard is capacity, which says nothing about
+                # THIS receiver, so it is asked here. arm64's twin carries
+                # the same guard.
+                raise CodegenError(M.template_list_refusal(
+                    obj, "appended to"))
             self._emit_list_append(e)
         elif how == "set_add":
             if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
@@ -9420,6 +9526,53 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # arm64's twin, in the same address computation both forms
             # (read/store/augmented) go through.
             raise CodegenError(M.template_subscript_refusal(e))
+        obj_kind = self._expr_str_kind(e.obj)
+        if M.is_template_list_kind(obj_kind):
+            # A Template FIELD TUPLE: the element walk is the runtime
+            # `MojoList`'s, not the frame blob's — the COUNT is the `len`
+            # field at offset 8 (offset 0 is the element array's ADDRESS,
+            # and a walk that read it would bounds-check against a heap
+            # address and then walk the struct's words as elements), and
+            # the elements hang off the `data` pointer. The blob walk below
+            # is unchanged for every other base; this arm is the tuple's own
+            # count/element reads and nothing else. arm64's twin emits the
+            # same walk over the same two offsets.
+            #
+            # A STORE (and the augmented form, which stores through the
+            # address computed here) is refused by name: CPython's tuple is
+            # immutable (`TypeError: 'tuple' object does not support item
+            # assignment`), and the runtime's tuple is freshly built by the
+            # field read — writing into it would corrupt the Template's own
+            # arrays, which the record reads borrow. The augmented and del
+            # statements ask this at their own level too (they reach the
+            # address without `for_store`), so the three forms cannot
+            # diverge.
+            if for_store:
+                raise CodegenError(M.template_list_refusal(e, "stored into"))
+            self._sub_width = 8
+            self._sub_signed = False
+            self._emit_expr(e.obj)                # RAX = the MojoList *
+            self._push_slot(Reg.RAX)              # base
+            self._emit_expr(e.index)
+            self._pop_slot(Reg.R11)               # R11 = base
+            self.asm.emit(encode_mov_r64_r64(Reg.R10, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.R10, 8))
+            # R11 = the tuple's `len` — offset 8, not the blob's offset 0.
+            self._emit_bounds_check(
+                Reg.RAX, Reg.R11,
+                M.subscript_out_of_range_message(
+                    M.spelled(e), M.subscript_container_name(e.obj, obj_kind)),
+                LW.out_of_range(e.obj, self._sequence(e.obj),
+                                for_store or self._storing_at)
+                if self.python_source else None)
+            # The elements hang off the `data` pointer (offset 0), not
+            # inline after a header: the same indirection `_emit_for_list`'s
+            # Template-iterable arm makes, and the word stride is the
+            # element stride (`walk_shift` of 8).
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.R10, 0))
+            self._emit_elem_addr(Reg.R11, Reg.RAX, Reg.RAX,
+                                 header=0, scale=M.walk_shift(False, 8))
+            return
         if self._is_template_conversion_value(e.obj):
             # arm64's twin of the conversion-subscript guard: a subscript
             # of the conversion text (direct or via a marked name) is a
@@ -10563,6 +10716,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     self._expr_str_kind(right)) is not None):
             self._emit_str_membership(left, right, invert=invert)
             return
+        if M.is_template_list_kind(self._expr_str_kind(right)):
+            # A Template FIELD TUPLE haystack: the blob scan below reads the
+            # haystack's count at offset 0 — for the runtime `MojoList` that
+            # is the element array's ADDRESS — and scans the struct's words
+            # as elements, so `5 in xs` would compare against a heap
+            # address's bytes. CPython answers membership per element; the
+            # scan has no stride over a runtime tuple, so this is refused by
+            # name with the shared text. arm64's twin carries the same guard.
+            raise CodegenError(M.template_list_refusal(
+                right, "membership-tested"))
         # A string haystack is answered above and a blob one is refused here.
         # A FRAME is neither, and the blob scan below would read its first
         # field as the count — see `model.frame_container_operand_refusal` for
@@ -10735,6 +10898,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._refuse_non_container_operand("a for-in iteration", it)
             self._refuse_frame_slot_element("a for-in iteration", it)
             self._refuse_string_iteration("a for-in iteration", it)
+            if M.is_template_list_kind(self._expr_str_kind(it)):
+                # A Template FIELD TUPLE is iterable in CPython (it IS a
+                # tuple), and the walk below would iterate it as a frame
+                # blob: the count at offset 0 is the element array's
+                # ADDRESS, so the loop would run count-of-words times over
+                # the struct. The parts view above (part8's arm) is the
+                # Template ITSELF; the field tuples have no walk yet, and a
+                # named refusal is the honest answer over a plausible wrong
+                # one. arm64's twin carries the same guard.
+                raise CodegenError(M.template_list_refusal(it, "iterated"))
             # The SHAPE, not the flattened names: a nested group is itself a
             # blob, and `_emit_for_unpack` has to unpack it as one. Passing
             # `_lbn_target_names` (leaves flattened) checked the OUTER blob's
@@ -12103,12 +12276,46 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # field as 0 — a wrong answer rather than a refusal.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
             if self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
-                # The arm64 twin's arm, at the same place: a Template's
-                # fields are heap arrays in a runtime struct, and this
-                # path's non-frame member reads answer 0 — for a Template
-                # field that 0 would be a plausible wrong answer instead
-                # of the refusal the value deserves.
+                # The arm64 twin's arm, at the same place: the BARE fields
+                # (`t.strings`, `t.interpolations`, `t.values`) and the
+                # subscripted reads are lowered by `_emit_template_field`,
+                # so what reaches here is a member the struct does not
+                # carry (`t.foo`, `t.count`) — CPython raises
+                # `AttributeError` for it, and this path's non-frame member
+                # reads answer 0, which for a Template field would be a
+                # plausible wrong answer instead of the refusal the value
+                # deserves.
                 raise CodegenError(M.template_member_refusal(expr))
+            if self._expr_str_kind(expr.obj) == M.TEMPLATE_INTERP_KIND:
+                # An Interpolation RECORD — `ys[0]` off an interpolations
+                # tuple, the one word the tuple's element kind names. The
+                # member reads are the record's own field loads, at the same
+                # offsets `_emit_template_field` uses for
+                # `<T>.interpolations[i].<member>` (the record the struct
+                # walk lands on is the record this word holds), and
+                # `.conversion` is the same helper-spelled text the direct
+                # shape answers. Any OTHER member is refused by name: CPython
+                # raises `AttributeError`, and the slot-key fall-through
+                # below would read the record's first word as the field.
+                # arm64's twin carries the same arm.
+                if expr.member not in ("value", "expression",
+                                       "format_spec", "conversion"):
+                    raise CodegenError(M.template_member_refusal(expr))
+                self._emit_expr(expr.obj)            # RAX = the record
+                if expr.member == "conversion":
+                    # RAX holds the record, and RDI is where the helper
+                    # takes its argument; its `char *` answer comes back in
+                    # RAX (the same call the direct shape makes).
+                    self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+                    self._emit_extern_call(M.TSTRING_CONVERSION_HELPER)
+                else:
+                    member_off = {
+                        "value": self._TSTR_IVALUE,
+                        "expression": self._TSTR_IEXPR,
+                        "format_spec": self._TSTR_ISPEC,
+                    }[expr.member]
+                    self._emit_tstr_word_load(Reg.RAX, member_off, Reg.RAX)
+                return
             if isinstance(expr.obj, F.IdentExpr) and expr.member == "length":
                 info = M.simd_bound_info(self._cur_fn, expr.obj)
                 if info is not None:
@@ -13837,6 +14044,15 @@ preference.
         one is how `q[0] += 5` and `q[0] = q[0] + 5` come to answer differently
         about the same source.
         """
+        if M.is_template_list_kind(self._expr_str_kind(stmt.target.obj)):
+            # An augmented store writes THROUGH the address, and a Template
+            # FIELD TUPLE is immutable in CPython (`TypeError` for item
+            # assignment) — the address arm refuses `for_store`, but this
+            # statement reaches the address without it and stores on its own,
+            # so it asks here. Same shared text as the store's refusal, and
+            # arm64's twin asks the same question at the same point.
+            raise CodegenError(M.template_list_refusal(
+                stmt.target, "augmented in place"))
         if M.subscript_float_element(self._cur_fn, stmt.target.obj,
                                      self._structs, self._functions):
             self._emit_float_subscript_aug(stmt, op)
@@ -13954,6 +14170,18 @@ preference.
         for target in stmt.targets:
             if isinstance(target, (F.IdentExpr, F.MemberExpr)):
                 continue
+            if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) \
+                    and M.is_template_list_kind(
+                        self._expr_str_kind(target.obj)):
+                # `del` from a Template FIELD TUPLE: CPython's tuple is
+                # immutable (a delete raises `TypeError`), and the
+                # shift-delete below walks a frame blob — count at offset 0,
+                # elements inline — while the tuple's count is at offset 8
+                # and its elements off the `data` pointer. Refused by name
+                # with the same text the store and the slice ask, and
+                # arm64's twin asks the same question at the same point.
+                raise CodegenError(M.template_list_refusal(
+                    target, "deleted from"))
             if isinstance(target, F.SubscriptExpr) and (
                     M.is_multi_index(target.index)
                     or M.is_mlir_template(target)):
@@ -14512,6 +14740,15 @@ preference.
         self._refuse_scalar_container_operand("a slice", obj)
         self._refuse_non_container_operand("a slice", obj)
         self._refuse_frame_slot_element("a slice", obj)
+        if M.is_template_list_kind(self._expr_str_kind(obj)):
+            # A Template FIELD TUPLE: the loop below reads the base's count
+            # from offset 0, which for the runtime `MojoList` is the element
+            # array's ADDRESS — the walk would start at the struct with a
+            # length taken from a pointer. CPython slices the tuple (a new
+            # tuple), and building one is a runtime-tuple construction this
+            # path does not have; refused by name with the shared text.
+            # arm64's twin carries the same guard.
+            raise CodegenError(M.template_list_refusal(obj, "sliced"))
         sreason = M.string_slice_refusal(
             self._expr_str_kind(obj), M.spelled(obj))
         if sreason is not None:
@@ -14802,6 +15039,15 @@ preference.
         # 1 from the capacity guard instead of walking the text.
         self._refuse_string_iteration("a comprehension iterable",
                                       gen.iterable)
+        if M.is_template_list_kind(self._expr_str_kind(gen.iterable)):
+            # The same walk reads the count at offset 0 — for the runtime
+            # `MojoList` that is the element array's ADDRESS — so the
+            # generator would loop over the struct's words. CPython iterates
+            # the tuple; this walk has no stride over it, and the for-in's
+            # own refusal is the shared text this asks too (arm64's twin
+            # carries the same guard).
+            raise CodegenError(M.template_list_refusal(
+                gen.iterable, "iterated"))
         # Under container context so a BinaryOp `+` iterable means concat —
         # `[x for x in a + b]` walks the concatenation. Bounded to this
         # expression because the context is ambient and a nested comprehension's
