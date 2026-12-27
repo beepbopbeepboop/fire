@@ -417,6 +417,13 @@ class LastWords:
         if M.subscript_container_name(obj, self._expr_str_kind(obj)) \
                 == "bytearray":
             return None
+        if M.is_template_list_kind(self._expr_str_kind(obj)):
+            # A Template field tuple: CPython's own emulated line for an
+            # out-of-range read of one is `IndexError: tuple index out of
+            # range` (measured), and `subscript_container_name` already says
+            # "tuple" for the formal diagnostic — the same word here, so the
+            # two lines cannot name different containers.
+            return "tuple"
         if isinstance(obj, F.TupleExpr) or getattr(obj, "name", None) \
                 in getattr(self, "_tuple_vars", ()):
             return "tuple"

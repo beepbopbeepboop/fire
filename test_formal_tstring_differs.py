@@ -8,6 +8,8 @@ Each formal part split from that doc names one case here:
     python3 test_formal_tstring_differs.py iterate_template
     python3 test_formal_tstring_differs.py iterate_list
     python3 test_formal_tstring_differs.py bare_fields
+    python3 test_formal_tstring_differs.py bare_fields_empty
+    python3 test_formal_tstring_differs.py bare_fields_records
     python3 test_formal_tstring_differs.py concat
     python3 test_formal_tstring_differs.py spec_field
     python3 test_formal_tstring_differs.py spec_field_runtime
@@ -67,6 +69,36 @@ PROGRAMS = {
                 "print(xs[0], xs[1])\n"
                 "print(ys[0].value)\n"
                 "print(vs[0])\n",
+    }, "p.py", None),
+    # The empty half of the same three fields: a t-string with no fields has
+    # one chunk and EMPTY interpolations/values tuples, so `len` answers 0,
+    # the tuples are falsy (CPython's `bool(())` is False, where the word
+    # itself — a heap address — is always truthy), and the strings tuple
+    # still reads. Pins the count-at-offset-8 read and the truthiness row
+    # together: a blob-shaped read would take the data pointer for a count.
+    "bare_fields_empty": ({
+        "p.py": "t = t\"abc\"\n"
+                "xs = t.strings\n"
+                "ys = t.interpolations\n"
+                "vs = t.values\n"
+                "print(len(xs), len(ys), len(vs))\n"
+                "print(1 if ys else 0, 1 if vs else 0, 1 if xs else 0)\n"
+                "print(xs[0])\n",
+    }, "p.py", None),
+    # The record members off a NAME-bound interpolations tuple, and the
+    # record/values prints: `ys[0].value`/`.expression`/`.format_spec` are
+    # the record's own field loads (the same offsets the direct
+    # `<T>.interpolations[i].<member>` shape uses), `print(ys[0])` is the
+    # runtime's registered-Interpolation repr (CPython's `print` of it), and
+    # negative indices wrap over the tuple's own count.
+    "bare_fields_records": ({
+        "p.py": "t = t\"a{1}b{2}c\"\n"
+                "ys = t.interpolations\n"
+                "vs = t.values\n"
+                "print(ys[0].value, ys[1].value)\n"
+                "print(ys[1].expression, ys[0].format_spec)\n"
+                "print(ys[0])\n"
+                "print(vs[-1])\n",
     }, "p.py", None),
     # Template + Template concatenates (the interpreter's MojoTemplate.__add__
     # and test_tstring_gimple's CPython-3.15 oracle both agree).

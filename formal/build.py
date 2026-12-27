@@ -24516,6 +24516,12 @@ def _runtime_word_calls(ordered: list) -> list:
     # iterated by name; or iterated directly). Asked together after the
     # walk — see the arm at the end of this function.
     saw_for = []
+    # The first half of the bare-field-read shape, recorded apart for the
+    # same reason: the READ is a `t.strings`/`.interpolations`/`.values`
+    # MemberExpr and the base's provenance is a t-string literal somewhere
+    # in the program (bound, then read by name). Asked together after the
+    # walk — see the arm at the end of this function.
+    saw_template_field = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -24585,6 +24591,19 @@ def _runtime_word_calls(ordered: list) -> list:
             # parts-list call at the emitter (no CallExpr in the source
             # spells it), so the loop is the shape half of that conjunction.
             saw_for.append(True)
+        if isinstance(node, F.MemberExpr) \
+                and node.member in M.TEMPLATE_LIST_FIELDS:
+            # A BARE Template field read (`t.strings`, `t.interpolations`,
+            # `t.values`) emits its runtime tuple-view call at the emitter
+            # (no CallExpr in the source spells it), so the field-read shape
+            # is the first half of that conjunction — recorded apart for the
+            # part8 arms' reason and asked together after the walk. The
+            # `t.strings[i]` SUBSCRIPTED shape carries the same MemberExpr
+            # node and needs no helper, so this is a superset by design (the
+            # docstring's direction): a program that only subscripts links
+            # one load command it never calls; missing a real one would
+            # dangle a symbol the audit refuses.
+            saw_template_field.append(True)
         if isinstance(node, F.TstringLiteral):
             saw_tstring.append(True)
             # A t-string BUILD invents these calls at emission (one
@@ -24678,6 +24697,28 @@ def _runtime_word_calls(ordered: list) -> list:
         # program that prints and holds a t-string, so the repr helper's
         # conjunction covers it, in the same superset direction.
         found.add(M.TSTRING_PART_STR_HELPER)
+    if saw_template_field and saw_tstring:
+        # A BARE Template field read invents its tuple-view call at emission
+        # too (both emitters' `_emit_template_field` hand the struct pointer
+        # to `mojo_template_strings_list` / `_interpolations_list` /
+        # `_values_list` — CPython's three sequence fields as the runtime's
+        # tuple-marked `MojoList`s, the same helpers the compiled path
+        # calls), and no CallExpr in the source spells it. Same conjunction
+        # and same superset direction as the parts helper's arm above: the
+        # scan has no kind map to ask whether THIS read's base is the
+        # Template, and the subscripted shape carries the same MemberExpr
+        # node, so a program that only subscripts links load commands it
+        # never calls; missing a real one would dangle a symbol the audit
+        # refuses. All three are added together — the three fields share one
+        # lowering family and one refusal text, and splitting the conjunction
+        # per field would be three chances for it to drift. The `word`
+        # filter is not applied, for the TstringLiteral arm's reason: the
+        # emitter calls it over a pointer it placed in a register itself.
+        for _h in (M.TSTRING_STRINGS_LIST_HELPER,
+                   M.TSTRING_INTERPOLATIONS_LIST_HELPER,
+                   M.TSTRING_VALUES_LIST_HELPER):
+            if abi.get(_h) is not None and _h not in local:
+                found.add(_h)
     if saw_tstring and saw_plus_op \
             and abi.get(M.TSTRING_CONCAT_HELPER) is not None \
             and M.TSTRING_CONCAT_HELPER not in local:

@@ -3004,6 +3004,46 @@ def string_binary_refusal(op: str, left_kind, right_kind,
             f"address and answer with a number describing the layout "
             f"rather than the program. Identity (`==`, `!=`, `is`) is "
             f"the one comparison a Template has, and it is lowered")
+    if is_template_list_kind(left_kind) or is_template_list_kind(right_kind):
+        # A Template FIELD TUPLE's word is the address of the runtime's
+        # `MojoList`, and CPython's tuple operators are per-element — so
+        # every operator here that is not IDENTITY would run on the tuple's
+        # address: `xs + ys` is blob concatenation over a count that is not
+        # at offset 0, `xs == ys` is two addresses (each field read builds a
+        # FRESH tuple, so it answers False where CPython compares elements
+        # and says True), `xs < 0` is a heap-layout comparison. The one
+        # exception is identity, which IS the word compare — `is`/`is not`
+        # ask whether two names hold the same tuple, and a fresh `MojoList`
+        # per read makes that False exactly as CPython's is does.
+        #
+        # `==`/`!=` against a NON-tuple keeps the container gate's own
+        # nuance: a tuple is never equal to a number or a string (nor to a
+        # frame blob), so CPython answers False and the address comparison
+        # answers the same False — `xs == 5` is a correct program this gate
+        # declines to spoil. Two TUPLES are the wrong-answer case (element-
+        # by-element and then a length check), and they are refused.
+        bare = _bare_operator(op, spelled_op)
+        if bare in ("is", "is not"):
+            return None
+        if bare in ("==", "!=") and not (
+                is_template_list_kind(left_kind)
+                and is_template_list_kind(right_kind)):
+            return None
+        return (
+            f"the operator `{spelled_op or op}` is refused when an operand "
+            f"is a Template field tuple (a bare `.strings` / "
+            f"`.interpolations` / `.values` read of a PEP 750 t-string). "
+            f"CPython's tuple answers this operator per element (and "
+            f"raises `TypeError` for the arithmetic and ordering shapes "
+            f"here), and on this path the tuple's one word is the address "
+            f"of the runtime's `MojoList` — the operator would run on that "
+            f"address and answer with a number describing the layout "
+            f"rather than the program. Identity (`is`, `is not`) IS the "
+            f"word compare and is lowered; `==`/`!=` against a number or "
+            f"a string is too (a tuple is never equal to either, and the "
+            f"address compare answers CPython's False). Compare or read "
+            f"the elements you mean (`xs[i]`, `ys[i]`), or the count "
+            f"(`len(xs)`), instead")
     if (left is not None and right is not None and fn is not None
             and untyped_callee is not None):
         word = string_compare_word_refusal(
@@ -3567,6 +3607,24 @@ def string_unary_refusal(op: str, kind, spelled_operand: str) -> str | None:
             f"address and return a number the source never wrote. "
             f"`not <template>` is not refused: it is the identity test, "
             f"and a Template is always truthy")
+    if is_template_list_kind(kind):
+        # The same row one level in: the bare field reads answer the
+        # runtime's `MojoList` tuple, and its word is the tuple's address —
+        # `{op!r}` of it is a number describing the layout, where CPython's
+        # tuple raises `TypeError` for the arithmetic unary ops. `not xs`
+        # is not here: it is the truthiness table's question, and the
+        # tuple's truthiness IS its length (`LEN_FROM_TEMPLATE_LIST_FIELD`),
+        # so an empty `interpolations`/`values` tuple answers False where
+        # the address would say truthy.
+        return (
+            f"unary {op!r} is refused on a Template field tuple (a bare "
+            f"`.strings` / `.interpolations` / `.values` read of a PEP 750 "
+            f"t-string). CPython's tuple defines no negation or complement "
+            f"(it raises `TypeError`), and on this path the tuple's word "
+            f"is the address of the runtime's `MojoList`, so {op!r} would "
+            f"return a number the source never wrote. `not <tuple>` is "
+            f"not refused: its truthiness is the tuple's length, so an "
+            f"empty tuple answers False")
     if not string_operand_is_string(kind):
         return None
     return (
@@ -3616,6 +3674,11 @@ def string_unary_refusal(op: str, kind, spelled_operand: str) -> str | None:
 # brought into agreement with the compiled one rather than a new decision.
 TRUTHY_FROM_STRLEN = LEN_FROM_STRLEN            # `char *`      → strlen(s)
 TRUTHY_FROM_BLOB_FIELD = LEN_FROM_BLOB_FIELD    # list/tuple    → its count
+# A Template FIELD TUPLE reuses its length lowering the same way: the tuple's
+# truthiness IS its `MojoList` `len` field (offset 8), and an empty
+# `interpolations`/`values` tuple is falsy where the word itself — a heap
+# address — is always truthy.
+TRUTHY_FROM_TEMPLATE_LIST_FIELD = LEN_FROM_TEMPLATE_LIST_FIELD
 TRUTHY_NONZERO = "nonzero"                     # int, frame address, anything
                                                 #   else: the word itself
 TRUTHY_FLOAT = "float-nonzero"                 # an IEEE double: `x != +0.0`

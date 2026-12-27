@@ -2224,6 +2224,18 @@ def _copied(path, name, told=""):
                     held[:] = [new(x) for x in held]
                 elif isinstance(held, F.IdentExpr):
                     setattr(n, f, new(held))
+            if isinstance(n, F.FunctionDef) and n.decorators:
+                renamed = []
+                for d in n.decorators:
+                    if isinstance(d, str) and d.isidentifier():
+                        home = source.imported.get(d, (at, d))
+                        if home in out:
+                            renamed.append(_copy_name(*home, told))
+                        else:
+                            renamed.append(d)
+                    else:
+                        renamed.append(d)
+                n.decorators = renamed
         s.name = _copy_name(at, s.name, told)
         if isinstance(s, F.FunctionDef):
             s._from_library = True
@@ -2277,8 +2289,13 @@ def _needs(s, source, calls=_COPIED_CALLS):
                 getattr(f, "value", None) is not None for f in s.fields):
             return None
     for fn in methods:
-        if fn.decorators:
-            return None
+        for d in fn.decorators:
+            if not isinstance(d, str) or not d.isidentifier():
+                return None
+            if d in source.there or d in source.imported:
+                needs.append(d)
+            else:
+                return None
         own = {p[0].lstrip("*") for p in fn.params} | {s.name}
         fields = list(_field_nodes([fn.body, fn.param_defaults]))
         for n in fields:
