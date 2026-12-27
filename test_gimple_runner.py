@@ -22471,6 +22471,24 @@ main()
 """)
 
 
+def test_gimple_range_bignum_for_loop_prints_digits():
+    """The loop variable of a bignum-bound `for` is a box word in the body.
+
+    The counter of a bignum range is an 'I' box (`mojo_box_int` /
+    `mojo_range_big_next`), and the body's `print(i)` used to take the plain
+    int64 spelling, printing the box's ADDRESS (2**100's limb vector read as a
+    word: 4355124160, 4355124304, ...). The loop variable is now a runtime-
+    kinded word for the body of a bignum-dispatch loop, so print renders the
+    digits, the same spelling `print(2 ** 100)` gets.
+    """
+    test_gimple_matches_cpython("gimple_range_bignum_for_loop_prints_digits", """\
+def main():
+    for i in range(2 ** 100, 2 ** 100 + 3):
+        print(i)
+main()
+""")
+
+
 def test_gimple_range_bignum_materialize_refuses_and_lazy_index_matches():
     """The whole part-3 acceptance in one CPython-diffed program: a bignum
     `range` indexes lazily (`r[0]`, `r[1]` answer like CPython) while the one
@@ -23050,6 +23068,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_gimple_range_bignum_for_loop_is_lazy()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_for_loop_prints_digits()
     except Exception as e:
         print(f"ERR: {e}")
     try:
