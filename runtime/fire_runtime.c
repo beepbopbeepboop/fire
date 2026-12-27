@@ -26732,6 +26732,9 @@ char *mojo_word_cstr_value(int64_t v) {
         if (bx->kind == 'p' || bx->kind == 's')
             return (char *)(intptr_t)bx->bits;
         if (bx->kind == 'd') return mojo_repr_float(mojo_double_from_bits(bx->bits));
+        /* None is NULL in a `char *`, as in `mojo_word_str_view`: spelled
+         * "None" the callee's `is None` answers False. */
+        if (bx->kind == 'n') return NULL;
         return mojo_repr_boxed(v);
     }
     if (mojo_boxed_is_str(v) || mojo_is_registered_bytes(v))

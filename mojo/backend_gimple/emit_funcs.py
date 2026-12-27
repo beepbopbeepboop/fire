@@ -496,7 +496,7 @@ def _gen_stmt_FromImportStmt(gen, node):
         if _mlmod_fi.can_resolve_module_path(node.module):
             try:
                 _fi_exports = _mlmod_fi.load_module(node.module)
-                _fi_path = _mlmod_fi._module_loader.resolve_module_path(node.module)
+                _fi_path = _mlmod_fi.resolve_module_path(node.module)
                 if _fi_path and os.path.exists(_fi_path):
                     _fi_qual = _mlmod_fi.module_name_for_path(_fi_path)
             except Exception:

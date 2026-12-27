@@ -1490,7 +1490,7 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
         path = None
         if _mlmod.can_resolve_module_path(mod):
             try:
-                path = _mlmod._module_loader.resolve_module_path(mod)
+                path = _mlmod.resolve_module_path(mod)
             except Exception:
                 path = None
         if not path or not os.path.exists(path):
