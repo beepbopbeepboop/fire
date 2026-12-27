@@ -3266,6 +3266,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         gen._track_pointer_actual_type(tname, dst, v, vtype,
                                        rhs_is_none=gen._is_none_literal(node.value),
                                        carry_elem=not _init_is_empty)
+        # A NULL pointer is the `None` a pointer-returning callee answers. In a
+        # box-holding word it has to be spelled as the None box: bare 0 is not
+        # None to `mojo_word_is_none`, so `if x is None` went on to use it.
+        if (gimple_ctypes.TypeLattice.is_word(dst)
+                and gimple_ctypes.TypeLattice.ends_in_star(_as_str(vtype))
+                and ginf.mixed_box_name(gen, tname)):
+            v = gen._call_expr('int64_t', 'mojo_box_none_if_null',
+                               [('int64_t', gen._to_int64(vtype, v))])
+            vtype = 'int64_t'
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
         # BUG-2026-035 residual D: the store hook. `_write_dest` (inside the
         # call above) just discarded this name's fw provenance — the store
