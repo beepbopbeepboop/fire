@@ -825,7 +825,8 @@ def test_every_declaration_is_seen():
     # `_double` (double in, char * out) is box-shaped by the live rule (a
     # double crosses as a box). Word 641 -> 643, box 642 -> 643, total
     # 1283 -> 1286. `--fix` wrote every quoted figure from the live scan.
-    for header, want in (('fire_runtime.h', 1166),   # --fix writes the live figure
+    # 1166 -> 1167 (2026-12-27, mojo_needle_str: the left operand of `in <str>`).
+    for header, want in (('fire_runtime.h', 1167),   # --fix writes the live figure
     # 1132 -> 1133 (2026-12-16, syncing the census after the bytes-enumerate
     # pair repr fix): ONE name, `mojo_repr_list_pairs_b` (`char *`, one
     # `MojoList *` parameter), the box-shaped sibling of the int/str/double

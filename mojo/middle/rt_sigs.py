@@ -1356,6 +1356,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_word_slice_step': ['int64_t', 'int64_t', 'int', 'int64_t', 'int', 'int64_t', 'int64_t'],
     'mojo_word_str_or_none': ['char *', 'int64_t'],
     'mojo_word_str_view': ['char *', 'int64_t'],
+    'mojo_needle_str': ['char *', 'int64_t'],
     'mojo_word_subscript': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_word_subscript_str': ['int64_t', 'int64_t', 'char *'],
     'mojo_word_type_name': ['char *', 'int64_t', 'char *'],

@@ -22282,6 +22282,13 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
 
 static int64_t _getattr_any_lookup(void *obj, char *attr, int *found);
 
+/* A CLASS attribute read through an instance whose static type is unknown
+ * (`gen.SKIP` where `gen` is an untyped parameter). */
+static int _mojo_instance_class_attr(void *obj, const char *attr, int64_t *out) {
+    int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
+    return tag > 0xffff && _class_lookup(tag, attr, out, 0);
+}
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _mw; if (_mojo_moduleobj_getattr(obj, attr, &_mw)) return _mw; }
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
@@ -22300,6 +22307,7 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
     { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
+    { int64_t _ca; if (_mojo_instance_class_attr(obj, attr, &_ca)) return _ca; }
     /* Cross-TU dispatchers: every compiled unit registers its own
      * tag-table dispatch (`mojo_register_getattr_dispatch`), but a
      * TU-local dispatch fallthrough lands HERE, not in
@@ -26690,6 +26698,14 @@ char *mojo_word_str_view(int64_t v) {
         if (bx->kind == 'n') return NULL;
     }
     return (char *)(intptr_t)v;
+}
+
+/* The left operand of `x in <str>` when `x` is a word of unknown kind. Python
+ * admits only a string there; the one other thing the codegen leaves in such a
+ * word is a character code, so anything past a byte is the string itself. */
+char *mojo_needle_str(int64_t v) {
+    if (v >= 0 && v < 256) return mojo_char_to_str((char)v);
+    return mojo_word_str_view(v);
 }
 
 char *mojo_word_cstr_value(int64_t v) {

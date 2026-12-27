@@ -13409,6 +13409,8 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             needle = xv
         elif gimple_ctypes.TypeLattice.ends_in_star(xt):
             needle = gen._cast('char *', f"{xv}")
+        elif gimple_ctypes.TypeLattice.is_word(xt):
+            needle = gen._call_expr('char *', 'mojo_needle_str', [('int64_t', gen._to_int64(xt, xv))])
         else:
             cv = gen._cast('char', f"{xv}")
             needle = gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])

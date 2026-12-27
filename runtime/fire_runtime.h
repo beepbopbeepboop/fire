@@ -3495,6 +3495,7 @@ const char *mojo_word_type_name(int64_t w, const char *fallback);
    case that motivated it. */
 char *mojo_word_cstr_value(int64_t v);
 char *mojo_word_str_view(int64_t v);
+char *mojo_needle_str(int64_t v);
 /* The SAME conversion for a caller that already knows `v` is an integer, so
    the runtime is not asked to guess: mojo_boxed_is_str is a range test and
    misclassifies every positive int64 in [2^31, 2^47) as a pointer, which is

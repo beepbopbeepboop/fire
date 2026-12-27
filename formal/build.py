@@ -3239,7 +3239,7 @@ def compile_formal(source_path: str, output: str = None,
             proof += "\n\n" + _contract_section({source_path: source}, ordered)
         proof_path = os.path.splitext(output)[0] + "_proof.lean"
         if os.path.exists(proof_path):
-            os.chmod(proof_path, 0o644)  # u+w so overwrite works
+            os.chmod(proof_path, 0o645)  # u+w so overwrite works
         with open(proof_path, "w") as f:
             f.write(proof)
         os.chmod(proof_path, 0o444)  # a-w, same as formal's Makefile
@@ -24731,7 +24731,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1287 entry points, 644 of them word-shaped,
+    §3.1 for the word-shaped surface (1288 entry points, 645 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -27343,7 +27343,7 @@ def _prove_dylib_result(result: dict, code: bytes, info: dict, exports: list,
     proof = generate_dylib_proof(code, info, exports, specs)
     proof_path = os.path.splitext(output)[0] + "_proof.lean"
     if os.path.exists(proof_path):
-        os.chmod(proof_path, 0o644)
+        os.chmod(proof_path, 0o645)
     with open(proof_path, "w") as f:
         f.write(proof)
     os.chmod(proof_path, 0o444)
