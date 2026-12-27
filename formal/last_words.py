@@ -257,10 +257,38 @@ class LastWords:
             return None
         return call
 
+    def _sole_return(self, name):
+        """The call of a class that the function `name` returns, when the
+        function takes nothing and does nothing but return that one call; None
+        otherwise. The class must be one the program or the builtins name, so
+        a function that returns a call of another function is not followed."""
+        fn = (getattr(self, "_functions", None) or {}).get(name)
+        if not isinstance(fn, F.FunctionDef) or fn.params or fn.decorators \
+                or getattr(fn, "is_generator", False) \
+                or getattr(fn, "is_async", False) or len(fn.body) != 1:
+            return None
+        stmt = fn.body[0]
+        if not isinstance(stmt, F.ReturnStmt) or not isinstance(
+                stmt.value, F.CallExpr) or not isinstance(
+                stmt.value.func, F.IdentExpr):
+            return None
+        cls = stmt.value.func.name
+        if cls not in (self._structs or {}) and not _is_exception_class(cls):
+            return None
+        return stmt.value
+
     def _line_of(self, value):
         """The last line for `raise value`: a text, `Words`, or None if it is
         not known here."""
         structs = self._structs or {}
+        if isinstance(value, F.CallExpr) and isinstance(value.func, F.IdentExpr) \
+                and not value.args and not value.kwargs \
+                and value.func.name not in structs \
+                and not _is_exception_class(value.func.name):
+            # `raise make()` with `make` a function: the line is the line of
+            # the instance it returns, when that is all the function does.
+            returned = self._sole_return(value.func.name)
+            return None if returned is None else self._line_of(returned)
         if isinstance(value, F.IdentExpr):
             name, args = value.name, []
             if name in structs and _own_init(name, structs):

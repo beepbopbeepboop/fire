@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2 land?
+# Land: should finished branch fix-proof-bug-formal-a-word-does-not-say-what-it-i-7 land?
 
-**Branch:** `work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2` (task `fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 14 behind it; task started 2026-12-26 03:29:44
-**Original work:** Branch work/bug-formal-a-word-does-not-say-what-it-i-4 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_a_word_does_not_say_what_it_is-part19.md at its ROOT CAUSE. Read the doc's S
-**Original claims:** bug:FORMAL_a_word_does_not_say_what_it_is-part19
+**Branch:** `work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-7` (task `fix-proof-bug-formal-a-word-does-not-say-what-it-i-7`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-7`, so dropping it loses nothing).
+**Age:** last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 7 behind it; task started 2026-12-26 17:26:29
+**Original work:** Branch work/bug-formal-a-word-does-not-say-what-it-i-7 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_a_word_does_not_say_what_it_is-part21.md at its ROOT CAUSE. Read the doc's S
+**Original claims:** bug:FORMAL_a_word_does_not_say_what_it_is-part21
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-26 04:03:44: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 14 behind it; task started 2026-12-26 03:29:44)
-  Branch: work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-4-2
+- 2026-12-26 17:27:30: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-26; 2 commit(s) ahead of master, 7 behind it; task started 2026-12-26 17:26:29)
+  Branch: work/fix-proof-bug-formal-a-word-does-not-say-what-it-i-7
   Conflicting files: bugs/OPEN_WORK.md

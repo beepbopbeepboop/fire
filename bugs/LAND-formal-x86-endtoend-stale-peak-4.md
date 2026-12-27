@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-land-formal-a-word-does-not-say-what-3-5 land?
+# Land: should finished branch bug-land-formal-x86-endtoend-stale-peak-4 land?
 
-**Branch:** `work/fix-proof-bug-land-formal-a-word-does-not-say-what-3-5` (task `fix-proof-bug-land-formal-a-word-does-not-say-what-3-5`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-a-word-does-not-say-what-3-5`, so dropping it loses nothing).
-**Age:** last commit 2026-12-26, first unlanded commit 2026-12-26; 5 commit(s) ahead of master, 21 behind it; task started 2026-12-26 05:17:13
-**Original work:** Branch work/bug-land-formal-a-word-does-not-say-what-3 (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-a-word-does-not-say-what-it-i-4-2.md at its ROOT CAUSE. Read the doc's 
-**Original claims:** bug:LAND-formal-a-word-does-not-say-what-it-i-4-2
+**Branch:** `work/bug-land-formal-x86-endtoend-stale-peak-4` (task `bug-land-formal-x86-endtoend-stale-peak-4`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-endtoend-stale-peak-4`, so dropping it loses nothing).
+**Age:** last commit 2026-12-26, first unlanded commit 2026-12-26; 1 commit(s) ahead of master, 8 behind it; task started 2026-12-26 16:45:14
+**Original work:** Fix the bug in bugs/LAND-formal-x86-endtoend-stale-peak-recor-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original claims:** bug:LAND-formal-x86-endtoend-stale-peak-recor-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-26 05:53:33: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-26; 5 commit(s) ahead of master, 21 behind it; task started 2026-12-26 05:17:13)
-  Branch: work/fix-proof-bug-land-formal-a-word-does-not-say-what-3-5
-  Conflicting files: bugs/LAND-formal-a-word-does-not-say-what-it-i-2.md, bugs/OPEN_WORK.md
+- 2026-12-26 17:36:18: conflicts with master (last commit 2026-12-26, first unlanded commit 2026-12-26; 1 commit(s) ahead of master, 8 behind it; task started 2026-12-26 16:45:14)
+  Branch: work/bug-land-formal-x86-endtoend-stale-peak-4
+  Conflicting files: bugs/OPEN_WORK.md
