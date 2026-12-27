@@ -1012,6 +1012,16 @@ dylib_exports: list = None, globals_base: int = None,
         # for the same reason: one fact, its own block in `_note_binding`,
         # asked by `_is_template_conversion_value`. Reset per function.
         self._conversion_vars = set()
+        # Names bound by `for <name> in <Template>`: each holds one of the
+        # Template's PARTS per iteration — a literal chunk (a bare `char *`)
+        # or an `MojoTStrInterpolation *`, told apart only by the runtime's
+        # registries — so the name classifies as `TEMPLATE_PART_KIND` and
+        # `print` routes it through the runtime's word spelling
+        # (`TemplatePartPrintOperand`). The conversion mark's shape, for the
+        # same reason: one fact, its own block, set by the for-in walk (a
+        # loop target never reaches `_note_binding`) and cleared by every
+        # ordinary rebinding. Reset per function.
+        self._template_part_vars = set()
         # `comptime NAME = value` bindings for the function being emitted:
         # name -> folded constant. These are compile-time constants, NOT
         # locals — nothing is stored, and every read materializes the value
@@ -2028,6 +2038,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._note_global_kinds(f)
         self._fd_vars = set()
         self._conversion_vars = set()
+        self._template_part_vars = set()
         self._comptime_vals = {}
         self._comptime_list_asts = {}
         self._str_lit_vals = M.once_bound_string_literals(f)
@@ -4529,16 +4540,34 @@ dylib_exports: list = None, globals_base: int = None,
         self._for_list_depth += 1
         try:
             it = stmt.iterable
+            # Iterating a Template is the one iterable this walk does not
+            # read as a frame blob: CPython's `Template.__iter__` yields the
+            # Template's PARTS — each non-empty literal chunk and each
+            # Interpolation, in order — and the runtime's parts view
+            # (`mojo_template_parts_list`, `M.TSTRING_PARTS_HELPER`) answers
+            # them as a heap `MojoList` whose layout is `{data; len; …}`,
+            # not the frame blob's `[count][elements…]`. The Template struct
+            # itself must NOT be walked as one: its offset 0 is the strings
+            # ARRAY POINTER, so the count test read an address and the walk
+            # printed struct words and died — the mis-lowering this arm
+            # replaces. `_is_template_base` is the one discriminator the
+            # Template lowerings all ask (kind map, t-string literal, or
+            # construction evidence), so iteration and the member reads /
+            # `print` cannot disagree about what a Template is.
+            template_iter = self._is_template_base(it)
             # Any expression that materializes a list/set/tuple blob (or a
             # string/byte view) is a legal iterable — `_emit_expr` under
             # container ctx produces the pointer `_emit_for_list` walks.
             # Previously a narrow allowlist rejected TernaryExpr /
-            # MemberExpr / CallExpr shapes that lower fine.
+            # MemberExpr / CallExpr shapes that lower fine. A Python-source
+            # t-string LITERAL is legal only as the Template it is: the
+            # parts-list call below is what makes it iterable here.
             iter_ok = isinstance(it, (
                 F.IdentExpr, F.ListExpr, F.TupleExpr, F.SetExpr,
                 F.DictExpr, F.StringLiteral, F.SubscriptExpr, F.SliceExpr,
                 F.Comprehension, F.MemberExpr, F.TernaryExpr, F.UnaryOp,
-                F.CallExpr, F.BinaryOp, F.AwaitExpr, F.WalrusExpr))
+                F.CallExpr, F.BinaryOp, F.AwaitExpr, F.WalrusExpr)) \
+                or (template_iter and isinstance(it, F.TstringLiteral))
             if not iter_ok:
                 raise CodegenError(
                     "formal arm64 path only supports `for x in range(...)` "
@@ -4565,6 +4594,29 @@ dylib_exports: list = None, globals_base: int = None,
                     f"for-loop target must be a plain name or tuple of "
                     f"plain names (got {stmt.target!r})")
             is_tuple_target = isinstance(ttree, list)
+            if template_iter and is_tuple_target:
+                # A part is ONE WORD — a chunk's `char *` or an
+                # Interpolation pointer — and the unpack below reads an
+                # element as a `[count][e0…]` blob, so `for a, b in t`
+                # would dereference the word as an address. CPython unpacks
+                # each part (a chunk by its characters, an Interpolation
+                # with a TypeError), which is a runtime question about the
+                # part's own kind; this path answers neither, and a
+                # plausible wrong binding is worse than a named refusal.
+                raise CodegenError(
+                    f"for-loop target must be a plain name when the "
+                    f"iterable is a Template (got {stmt.target!r}): each "
+                    f"part is one word, and a tuple target unpacks blobs")
+            # The part mark, set for a Template iteration and cleared for
+            # every other one: the target names below hold one PART per
+            # iteration, and a name rebound by a later non-Template loop is
+            # no longer a part variable (`_note_binding` clears the mark for
+            # an ordinary assignment, for the same reason).
+            for _leaf in leaves:
+                if template_iter:
+                    self._template_part_vars.add(_leaf)
+                else:
+                    self._template_part_vars.discard(_leaf)
 
             self._while_counter += 1
             wid = self._while_counter
@@ -4583,6 +4635,13 @@ dylib_exports: list = None, globals_base: int = None,
             self._container_ctx += 1
             try:
                 self._emit_expr(stmt.iterable)
+                if template_iter:
+                    # X0 = the Template pointer → X0 = the parts list
+                    # (`MojoList *`): CPython's `Template.__iter__` view,
+                    # the same runtime call the compiled path's for goes
+                    # over. The helper allocates and registers the list,
+                    # so the walk below reads it exactly as a heap list.
+                    self._emit_extern_call(M.TSTRING_PARTS_HELPER)
             finally:
                 self._container_ctx -= 1
             self._store_var(fb_name, 0)
@@ -4601,7 +4660,15 @@ dylib_exports: list = None, globals_base: int = None,
             try:
                 self.asm.label(start_label)
                 self._load_var(fb_name, 9)
-                self.asm.emit(encode_ldr_xt_xn_imm(1, 9, 0))
+                if template_iter:
+                    # A heap `MojoList` (`runtime/fire_runtime.h`):
+                    # `{int64_t *data; int64_t len; …}` — the COUNT is at
+                    # offset 8, not 0, and offset 0 is the element array's
+                    # address (loaded below). Reading offset 0 as a count
+                    # would read that address.
+                    self.asm.emit(encode_ldr_xt_xn_imm(1, 9, 8))
+                else:
+                    self.asm.emit(encode_ldr_xt_xn_imm(1, 9, 0))
                 if fi_reg is not None:
                     self.asm.emit(encode_cmp_xn_xm(fi_reg, 1))
                 else:
@@ -4611,8 +4678,19 @@ dylib_exports: list = None, globals_base: int = None,
                 self.asm.emit(encode_cbz_xn(0, 0))
                 self.asm.emit_label_rel(false_label, here_offset=-4)
 
-                self.asm.emit(encode_add_xd_xn_imm(
-                    2, 9, M.BLOB_HEADER_BYTES))
+                if template_iter:
+                    # The parts list's elements hang off its `data` pointer
+                    # (offset 0), not inline after a header: X2 = the array
+                    # address, and the stride step below scales the index
+                    # over it. The stride question under this asks the
+                    # iterable's own kind, and a Template's parts list holds
+                    # WORDS (a chunk pointer or an Interpolation pointer per
+                    # slot), which is the element stride — the same answer
+                    # `blob_elem_stride` gives for any non-byte kind.
+                    self.asm.emit(encode_ldr_xt_xn_imm(2, 9, 0))
+                else:
+                    self.asm.emit(encode_add_xd_xn_imm(
+                        2, 9, M.BLOB_HEADER_BYTES))
                 # `LSL #4` on a dict pair blob, `LSL #3` on a list blob, and
                 # NEITHER on a byte blob (whose elements are one byte apart, so
                 # the index is the offset): the x86-64 `_emit_for_list` comment is
@@ -4898,6 +4976,9 @@ dylib_exports: list = None, globals_base: int = None,
             return
         if isinstance(expr, M.TemplatePrintOperand):
             self._emit_template_print_operand(expr)
+            return
+        if isinstance(expr, M.TemplatePartPrintOperand):
+            self._emit_template_part_print_operand(expr)
             return
         if isinstance(expr, F.IntLiteral):
             self._emit_mov_imm("X0", expr.value)
@@ -6161,6 +6242,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._conversion_vars.add(name)
         else:
             self._conversion_vars.discard(name)
+        # The PART mark, cleared by every ordinary binding: a name rebound
+        # here is no longer a Template part variable, whatever bound it
+        # before (`part = 5` after `for part in t` prints the integer 5, not
+        # a runtime word spelling). The for-in walk SETS the mark directly —
+        # a loop target never reaches `_note_binding` — and clears it for the
+        # same reason when the new iterable is not a Template.
+        self._template_part_vars.discard(name)
         # `M.is_dict_expr` is the shared spelling of this rule (a dict
         # literal OR a dict comprehension); it used to be written out here
         # and in x86_64_codegen separately, and x86-64's copy was missing
@@ -8462,6 +8550,18 @@ ctor_field_value=self._ctor_field_value_for(name),
         if isinstance(expr, F.IdentExpr) \
                 and expr.name in self._conversion_vars:
             return M.STR_KIND
+        # A name bound by `for <name> in <Template>` holds one of the
+        # Template's PARTS per iteration — a literal chunk or an
+        # Interpolation, told apart only by the runtime's registries — so
+        # it classifies as `TEMPLATE_PART_KIND`, and `print` routes it
+        # through the runtime's word spelling. Asked beside the conversion
+        # mark and ahead of every other name table, for the same reason:
+        # the mark is the only evidence the word came from a Template's
+        # iteration, and without this arm the name would fall to the
+        # "a word is an integer" default and print its address.
+        if isinstance(expr, F.IdentExpr) \
+                and expr.name in self._template_part_vars:
+            return M.TEMPLATE_PART_KIND
         try:
             if isinstance(expr, F.SubscriptExpr):
                 try:
@@ -9514,6 +9614,23 @@ ctor_field_value=self._ctor_field_value_for(name),
         """
         self._emit_expr(tp.expr)            # X0 = the Template pointer
         self._emit_extern_call(M.TSTRING_REPR_HELPER)
+
+    def _emit_template_part_print_operand(self, tp) -> None:
+        """The `TemplatePartPrintOperand` arm: the part word to its text.
+
+        `model.print_call_spelling` made the DECISION — a Template part
+        (one word `for <name> in <Template>` binds: a literal chunk or an
+        Interpolation) renders through the runtime's word spelling — and
+        this is the ARM half: evaluate the part word into X0 (where the
+        helper takes its one argument) and call `mojo_cstr_or_int_str`
+        (`M.TSTRING_PART_STR_HELPER`), so X0 comes back holding the `char *`
+        the printf's `%s` reads: the chunk's bare text, or the
+        Interpolation's `Interpolation(...)` repr — the runtime's registries
+        tell the two apart, and they are the only thing that can. x86-64's
+        twin calls the same symbol over the same word for the same bytes.
+        """
+        self._emit_expr(tp.expr)            # X0 = the part word
+        self._emit_extern_call(M.TSTRING_PART_STR_HELPER)
 
     def _emit_debug_assert(self, e: F.CallExpr) -> None:
         """`debug_assert(cond, *messages)` — evaluate `cond`, and on falsy exit.
