@@ -26563,6 +26563,14 @@ char *mojo_dict_key_word(int64_t w)
         if (bx->kind == 'v') return _int_str_transient(bx->bits);
         if (bx->kind == 'b') return _bool_str_transient(bx->bits);
     }
+    /* A t-string Template/Interpolation is identity-keyed (CPython:
+     * `t"a" == t"a"` is False, so a dict key is the object, not its
+     * rendered text). Key by pointer identity, not by rendered text;
+     * the pointer's decimal is the same identity spelling an unknown
+     * pointer falls back to, and it is stable for the object's life. */
+    if (mojo_is_registered_interp(w)
+        || (w >= 65536 && _pr_has(&_reg_template, (uint64_t)w)))
+        return _int_str_transient(w);
     return mojo_cstr_or_int_str(w);
 }
 
