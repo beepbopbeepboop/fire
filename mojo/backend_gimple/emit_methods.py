@@ -1804,8 +1804,7 @@ def _lower_struct_module_call(gen, node, method_name):
         return raised
     if method_name == 'Struct':
         st, sv = gen.lower_expr(args[0])
-        if not gimple_ctypes.TypeLattice.is_cstr(st):
-            sv = gen._cast('char *', sv)
+        sv = _text_arg(gen, st, sv)
         t = gen._call_expr(rtype, 'mojo_struct_new', [('char *', sv)])
         # Remember a const-foldable format against the handle it produced, so
         # the INSTANCE methods can recover the same per-slot kinds the module
@@ -1819,8 +1818,7 @@ def _lower_struct_module_call(gen, node, method_name):
     fmt_node = args[0]
     fmt_codes = _struct_value_codes(gen._try_const_fold_str(fmt_node))
     ft, fv = gen.lower_expr(fmt_node)
-    if not gimple_ctypes.TypeLattice.is_cstr(ft):
-        fv = gen._cast('char *', fv)
+    fv = _text_arg(gen, ft, fv)
 
     if method_name == 'calcsize':
         return _RT['calcsize'], gen._call_expr(_RT['calcsize'], 'mojo_struct_calcsize', [('char *', fv)])
@@ -2261,6 +2259,19 @@ def _re_result_elem(subj_t):
     return 'MojoBytes *' if gimple_ctypes.TypeLattice.is_bytes(subj_t) else 'char *'
 
 
+def _text_arg(gen, ctype: str, val: str) -> str:
+    """`val` as the `char *` a runtime function reads TEXT through.
+
+    A word can hold the pointer itself or a string BOX (a mixed-type local, a
+    mixed-return function), and a bare cast of the box hands over its header
+    bytes: the compiled `re.sub` answered an empty string and `re.escape`
+    escaped `\\x01`. The view takes the string out of the box."""
+    if gimple_ctypes.TypeLattice.is_cstr(ctype):
+        return val
+    return gen._call_expr('char *', 'mojo_word_str_view',
+                          [('int64_t', gen._to_int64(ctype, val))])
+
+
 def _lower_re_dynamic_call(gen, node: gimple_ctypes.CallExpr, recv, method):
     """`obj.method(*args, **kw)` on a word of unknown kind: the run time decides
     whether it is a pattern / match (`mojo_re_call`)."""
@@ -2332,8 +2343,9 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
     `re.findall(p, s)` with a pattern known only at run time: a compiled pattern
     handle, or the match."""
     args = node.args
-    flags_expr = args[1] if method == 'compile' and len(args) > 1 else (
-        args[2] if method != 'compile' and len(args) > 2 else None)
+    # `split`'s third positional argument is maxsplit; its flags come after.
+    flags_at = 1 if method == 'compile' else (3 if method == 'split' else 2)
+    flags_expr = args[flags_at] if len(args) > flags_at else None
     # Lower pattern once, saving value and type
     if args:
         pat_t, pat_v = gen.lower_expr(args[0])
@@ -2349,7 +2361,7 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
         h = gen._call_expr('int64_t', 'mojo_re_compile_bytes',
                            [('MojoBytes *', pat_v), ('int64_t', fl)])
     else:
-        pat_s = gen._cast('char *', pat_word)
+        pat_s = _text_arg(gen, 'int64_t', pat_word)
         h = gen._call_expr('int64_t', 'mojo_re_compile', [('char *', pat_s), ('int64_t', fl)])
     gen._word_mark_dyn(h)
     if method == 'compile':
@@ -2358,14 +2370,17 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
         return 'int64_t', h
     sw_t, sw_v = gen.lower_expr(args[1])
     sw_word = gen._to_int64(sw_t, sw_v)
-    if method in ('findall', 'finditer'):
-        # Both return a LIST computed by the runtime: findall's elements are the
+    if method in ('findall', 'finditer', 'split'):
+        # All return a LIST computed by the runtime: findall's elements are the
         # matched texts, finditer's are match objects (words) -- the same shape
         # the dynamic-receiver path builds. finditer must be a list too, or a
         # `for m in re.finditer(...)` loop iterates over a non-list word and runs
         # zero times (the silent miscompile this lowering exists to prevent).
         lst = gen._call_expr('MojoList *', 'mojo_list_new', [])
         gen._void_call('mojo_list_append_int', [('MojoList *', lst), ('int64_t', sw_word)])
+        if method == 'split' and len(args) > 2:
+            ms = _re_word_arg(gen, args[2])
+            gen._void_call('mojo_list_append_int', [('MojoList *', lst), ('int64_t', ms)])
         kw = gen._new_val('MojoDict *', gen._container_null('MojoDict'))
         r = gen._call_expr('int64_t', 'mojo_re_call',
                            [('int64_t', h), ('char *', gen._intern_string(method)),
@@ -2380,11 +2395,11 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
                                [('int64_t', h), ('MojoBytes *', sw_v),
                                 ('int64_t', zero), ('int64_t', neg1), ('int64_t', md)])
         else:
-            s_s = gen._cast('char *', sw_word)
+            s_s = _text_arg(gen, 'int64_t', sw_word)
             r = gen._call_expr('int64_t', 'mojo_re_exec',
                                [('int64_t', h), ('char *', s_s), ('int64_t', zero),
                                 ('int64_t', neg1), ('int64_t', md)])
-    if method == 'findall':
+    if method in ('findall', 'split'):
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
         _elem_put(gen, lt, 'char *')
         return 'MojoList *', lt
@@ -3519,8 +3534,7 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
         _msg = gen._new_val('char *', gen._intern_string(''))
         if node.args:
             _mt, _mv = gen.lower_expr(node.args[0])
-            if not gimple_ctypes.TypeLattice.is_cstr(_mt):
-                _mv = gen._cast('char *', _mv)
+            _mv = _text_arg(gen, _mt, _mv)
             _msg = _mv
         for _a in node.args[1:]:
             # printf-style arguments have no interpolation in the shim; they
@@ -3533,8 +3547,7 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
         _lt, _lv = gen.lower_expr(node.args[0])
         _lvl = gen._to_int64(_lt, _lv)
         _mt, _mv = gen.lower_expr(node.args[1])
-        if not gimple_ctypes.TypeLattice.is_cstr(_mt):
-            _mv = gen._cast('char *', _mv)
+        _mv = _text_arg(gen, _mt, _mv)
         for _a in node.args[2:]:
             gen.lower_expr(_a)
         gen._rt_void('mojo_logging_emit', [_h, _lvl, _mv])
@@ -5070,17 +5083,10 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         # backend, e.g. _emit_stdlib_import_externs' qualified-symbol
         # rename and _find_generic_source's struct/generic scans).
         arg_type, arg_val = gen.lower_expr(node.args[0])
-        if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
-            # A boxed/opaque string field (`node.name`, a param the
-            # self-hosted backend erased to int64_t), or a string BOX out of a
-            # mixed-return function: the view unwraps the box, where a bare
-            # cast handed the box's header bytes to be escaped.
-            arg_val = gen._call_expr('char *', 'mojo_word_str_view',
-                                     [('int64_t', arg_val)])
-            arg_type = 'char *'
+        arg_type, arg_val = 'char *', _text_arg(gen, arg_type, arg_val)
         t = gen._call_expr('char *', 'mojo_re_escape', [(arg_type, arg_val)])
         return 'char *', t
-    if _canon_mod == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer') \
+    if _canon_mod == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer', 'split') \
             and not getattr(node, 'kwargs', None) and node.args:
         return _lower_re_module_call(gen, node, method_name)
     if _canon_mod == 're' and method_name == 'sub':
@@ -5088,10 +5094,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         if len(node.args) >= 3:
             cb_arg  = node.args[1]
             src_type, src_val = gen.lower_expr(node.args[2])
-            if not (gimple_ctypes.TypeLattice.is_voidp(src_type) or gimple_ctypes.TypeLattice.is_cstr(src_type)):
-                src_cast = gen._new_temp('char *')
-                gen._cast_into(src_cast, 'char *', f"{src_val}")
-                src_val = src_cast
+            src_val = _text_arg(gen, src_type, src_val)
             # A compile-time-foldable pattern (a literal, or a
             # concatenation/repetition of literals and already-folded
             # locals — see _try_const_fold_str) routes through this
@@ -5148,10 +5151,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                                   f"{env_t}", f"{src_val}"])
                 else:
                     repl_type, repl_val = gen.lower_expr(cb_arg)
-                    if not (gimple_ctypes.TypeLattice.is_voidp(repl_type) or gimple_ctypes.TypeLattice.is_cstr(repl_type)):
-                        repl_cast = gen._new_temp('char *')
-                        gen._cast_into(repl_cast, 'char *', f"{repl_val}")
-                        repl_val = repl_cast
+                    repl_val = _text_arg(gen, repl_type, repl_val)
                     gen._rt_into(t, 'mojo_regex_sub_str',
                                  [f"{prog_local}", f"{ranges_local}",
                                   f"{classinfo_local}", f'{info["root"]}',
@@ -5162,20 +5162,14 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             # pattern/src may arrive as int64_t string handles; mojo_re_sub_fn
             # takes char * (passing an int is a -Wint-conversion error on GCC 14+).
             # Extract casts to temps (GIMPLE requires SSA values in call args).
-            if not (gimple_ctypes.TypeLattice.is_voidp(pat_type) or gimple_ctypes.TypeLattice.is_cstr(pat_type)):
-                pat_cast = gen._new_temp('char *')
-                gen._cast_into(pat_cast, 'char *', f"{pat_val}")
-                pat_val = pat_cast
+            pat_val = _text_arg(gen, pat_type, pat_val)
             t = gen._new_temp('char *')
             if is_callback:
                 fn_ptr_t, env_t = gen._lower_re_sub_callback(cb_arg)
                 gen._rt_into(t, 'mojo_re_sub_fn', [f"{pat_val}", f"{fn_ptr_t}", f"{env_t}", f"{src_val}"])
             else:
                 repl_type, repl_val = gen.lower_expr(cb_arg)
-                if not (gimple_ctypes.TypeLattice.is_voidp(repl_type) or gimple_ctypes.TypeLattice.is_cstr(repl_type)):
-                    repl_cast = gen._new_temp('char *')
-                    gen._cast_into(repl_cast, 'char *', f"{repl_val}")
-                    repl_val = repl_cast
+                repl_val = _text_arg(gen, repl_type, repl_val)
                 gen._rt_into(t, 'mojo_re_sub_str', [f"{pat_val}", f"{repl_val}", f"{src_val}"])
             return 'char *', t
 
@@ -5210,8 +5204,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         # (elaborate.py's `for _src in (module_src, template_src)`). Passing the
         # box as `char *` is a gcc "makes pointer from integer" error, so convert
         # the representation explicitly.
-        if not gimple_ctypes.TypeLattice.is_cstr(arg_type):
-            arg_val = gen._cast('char *', arg_val)
+        arg_val = _text_arg(gen, arg_type, arg_val)
         t = gen._call_expr('char *', 'mojo_textwrap_dedent', [('char *', arg_val)])
         return 'char *', t
 
@@ -5231,11 +5224,9 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 'compiled backend: only CPython\'s default predicate is '
                 'implemented (runtime mojo_textwrap_indent)')
         arg_type, arg_val = gen.lower_expr(node.args[0])
-        if not gimple_ctypes.TypeLattice.is_cstr(arg_type):
-            arg_val = gen._cast('char *', arg_val)
+        arg_val = _text_arg(gen, arg_type, arg_val)
         pre_type, pre_val = gen.lower_expr(node.args[1])
-        if not gimple_ctypes.TypeLattice.is_cstr(pre_type):
-            pre_val = gen._cast('char *', pre_val)
+        pre_val = _text_arg(gen, pre_type, pre_val)
         t = gen._call_expr('char *', 'mojo_textwrap_indent',
                            [('char *', arg_val), ('char *', pre_val)])
         return 'char *', t
@@ -5252,8 +5243,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         if method_name == 'getLogger':
             if node.args:
                 _lg_at, _lg_av = gen.lower_expr(node.args[0])
-                if not gimple_ctypes.TypeLattice.is_cstr(_lg_at):
-                    _lg_av = gen._cast('char *', _lg_av)
+                _lg_av = _text_arg(gen, _lg_at, _lg_av)
             else:
                 _lg_av = gen._new_val('char *', gen._intern_string(''))
             _lg_t = gen._call_expr('int64_t', 'mojo_logging_get_logger',
@@ -5308,8 +5298,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 _lg_lvl_v = gen._to_int64(_lg_lt, _lg_lv)
             if len(node.args) > _lg_off:
                 _lg_mt, _lg_mv = gen.lower_expr(node.args[_lg_off])
-                if not gimple_ctypes.TypeLattice.is_cstr(_lg_mt):
-                    _lg_mv = gen._cast('char *', _lg_mv)
+                _lg_mv = _text_arg(gen, _lg_mt, _lg_mv)
                 _lg_msg = _lg_mv
             for _lg_a in node.args[_lg_off + 1:]:
                 gen.lower_expr(_lg_a)
@@ -5369,10 +5358,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
     # `mapnames = os.listdir(dir)` / `for mapname in mapnames:`.
     if module_name == 'os' and method_name == 'listdir' and len(node.args) == 1:
         arg_type, arg_val = gen.lower_expr(node.args[0])
-        if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
-            arg_cast = gen._new_temp('char *')
-            gen._cast_into(arg_cast, 'char *', f"{arg_val}")
-            arg_val = arg_cast
+        arg_val = _text_arg(gen, arg_type, arg_val)
         t = gen._call_expr('MojoList *', 'mojo_listdir', [('char *', arg_val)])
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
@@ -5384,10 +5370,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
     # not-a-registered-container fallback and silently ran zero times (mojo_unsupported_iter).
     if module_name == 'os' and method_name == 'scandir' and len(node.args) == 1:
         arg_type, arg_val = gen.lower_expr(node.args[0])
-        if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
-            arg_cast = gen._new_temp('char *')
-            gen._cast_into(arg_cast, 'char *', f"{arg_val}")
-            arg_val = arg_cast
+        arg_val = _text_arg(gen, arg_type, arg_val)
         t = gen._call_expr('MojoList *', 'mojo_os_scandir', [('char *', arg_val)])
         # The iterator returns a MojoList of DirEntry handles; we treat it as an
         # iterable that yields the handles. The `with` statement expects a context
@@ -5422,10 +5405,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             or (module_name == 'glob' and method_name in ('glob', 'iglob'))) \
             and len(node.args) == 1 and not node.kwargs:
         arg_type, arg_val = gen.lower_expr(node.args[0])
-        if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
-            arg_cast = gen._new_temp('char *')
-            gen._cast_into(arg_cast, 'char *', f"{arg_val}")
-            arg_val = arg_cast
+        arg_val = _text_arg(gen, arg_type, arg_val)
         _wsym = 'mojo_os_walk' if method_name == 'walk' else 'mojo_glob'
         t = gen._call_expr('MojoList *', _wsym, [('char *', arg_val)])
         if method_name == 'walk':
@@ -5481,10 +5461,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             src_type, src_val = gen.lower_expr(node.args[0])
             # Cast to char* if needed (legacy int-cast strings)
             # Extract casts to temps (GIMPLE requires SSA values in call args).
-            if not (gimple_ctypes.TypeLattice.is_voidp(src_type) or gimple_ctypes.TypeLattice.is_cstr(src_type)):
-                src_cast = gen._new_temp('char *')
-                gen._cast_into(src_cast, 'char *', f"{src_val}")
-                src_val = src_cast
+            src_val = _text_arg(gen, src_type, src_val)
             # do_imports/filename are almost always passed as KEYWORD args
             # at the real call site (`compile_to_gimple(src, do_imports=True,
             # filename=input_file)`, e.g. fire.py's own --dump handler) —
@@ -6359,10 +6336,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
         elif outer_member == 'isabs' and len(node.args) == 1:
             # os.path.isabs(p) → check if first char is '/'
             arg_type, arg_val = gen.lower_expr(node.args[0])
-            if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
-                arg_cast = gen._new_temp('char *')
-                gen._cast_into(arg_cast, 'char *', f"{arg_val}")
-                arg_val = arg_cast
+            arg_val = _text_arg(gen, arg_type, arg_val)
             t = gen._new_temp('int')
             # `p != 0 && *p == '/'` short-circuits (must not deref a
             # NULL p), so it CANNOT be a compact C `&&` expression —
@@ -7998,8 +7972,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             and len(node.args) == 1
             and not (getattr(node, 'kwargs', None) or [])):
         _ord_at, _ord_av = gen.lower_expr(node.args[0])
-        if not gimple_ctypes.TypeLattice.is_cstr(_ord_at):
-            _ord_av = gen._cast('char *', _ord_av)
+        _ord_av = _text_arg(gen, _ord_at, _ord_av)
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_str_first_codepoint', [('char *', _ord_av)])
 

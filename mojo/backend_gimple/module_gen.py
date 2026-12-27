@@ -18611,9 +18611,9 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 if safe != orig_name:
                     signature = gimple_ctypes._replace_first_ident(
                         signature, _as_str(orig_name), safe)
-                signature = re.sub(
-                    r'\b(inout|borrowed|owned|borrow|out|mut|ref|read|copy|var)\s+(?=\w)',
-                    '', signature)
+                signature = gimple_ctypes.drop_qualifier_words(
+                    signature, ['inout', 'borrowed', 'owned', 'borrow', 'out',
+                                'mut', 'ref', 'read', 'copy', 'var'])
                 for _ckw in ('default', 'register', 'auto', 'static', 'extern',
                              'volatile', 'inline'):
                     # `replace_word`, not `re.sub(r'\b' + _ckw + ...)`: a
@@ -18624,9 +18624,10 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 # (`mixed_field_names(struct, gen)`) is not a valid declarator.
                 # Only the trailing-name position is rewritten: `struct tm *`
                 # as a TYPE is followed by a name, never by `,` / `)`.
-                signature = re.sub(
-                    r'\b(struct|union|enum|typedef|switch|case|goto|sizeof|return|while|for|if|else|do|break|continue)\b(?=\s*[,)])',
-                    r'_kw_\1', signature)
+                for _ckw in ('struct', 'union', 'enum', 'typedef', 'switch', 'case',
+                             'goto', 'sizeof', 'return', 'while', 'for', 'if', 'else',
+                             'do', 'break', 'continue'):
+                    signature = gimple_ctypes.replace_word(signature, _ckw, f'_kw_{_ckw}', True)
                 # A `(void)` prototype is a statement about a function that
                 # takes NO arguments, and this one demonstrably does: the same
                 # translation unit already carries the defining modules own

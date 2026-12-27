@@ -25634,16 +25634,16 @@ int int_import_module(int importlib_obj, char *module_name) {
  * Uses POSIX regcomp/regexec for portability (no PCRE dependency).        */
 #include <regex.h>
 char *mojo_re_sub_fn(char *pattern, char *(*callback)(void *, char *), void *env, char *src) {
-    if (!pattern || !src) return src ? src : "";
+    if (!pattern || !src) return strdup(src ? src : "");
     regex_t re;
     /* Compile as extended regex (ERE); treat . as matching newlines via REG_NEWLINE off */
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return src;
+    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return strdup(src);
 
     size_t src_len = strlen(src);
     /* Result buffer: start with 4× source capacity, grow as needed */
     size_t out_cap = src_len * 4 + 64;
     char *out = (char *)malloc(out_cap);
-    if (!out) { regfree(&re); return src; }
+    if (!out) { regfree(&re); return strdup(src); }
     size_t out_len = 0;
 
     const char *pos = src;
@@ -26113,16 +26113,19 @@ char *mojo_re_escape(char *s) {
     return out;
 }
 
+/* Every return of the two `re.sub` entries is a string the caller owns and may
+ * free, so a pattern POSIX cannot compile answers a COPY of `src`: handing back
+ * `src` itself had `x = re.sub(p, r, x)` free the string it had just kept. */
 char *mojo_re_sub_str(char *pattern, char *repl, char *src) {
-    if (!pattern || !src) return src ? src : "";
+    if (!pattern || !src) return strdup(src ? src : "");
     if (!repl) repl = "";
     regex_t re;
-    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return src;
+    if (regcomp(&re, pattern, REG_EXTENDED) != 0) return strdup(src);
 
     size_t src_len = strlen(src);
     size_t out_cap = src_len * 4 + 64;
     char *out = (char *)malloc(out_cap);
-    if (!out) { regfree(&re); return src; }
+    if (!out) { regfree(&re); return strdup(src); }
     size_t out_len = 0;
     size_t rlen = strlen(repl);
 

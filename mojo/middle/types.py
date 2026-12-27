@@ -1875,6 +1875,30 @@ def replace_word(text: str, word: str, repl: str, before_close: bool = False) ->
     return ''.join(parts)
 
 
+def drop_qualifier_words(text: str, words: list) -> str:
+    """`re.sub(r'\\b(w1|w2|...)\\s+(?=\\w)', '', text)` without a run-time
+    regex: each of `words` that is followed by whitespace and then a word goes,
+    with that whitespace. The pattern's lookahead is beyond the compiled
+    compiler's regex engine, which left the text unchanged."""
+    for word in words:
+        w: str = word
+        n = len(text)
+        parts: list[str] = []
+        last = 0
+        for _st in word_starts(text, w):
+            st = int(_st)
+            j = st + len(w)
+            k = j
+            while k < n and _decl_scan_space(text[k]):
+                k += 1
+            if k > j and k < n and (text[k] == '_' or text[k].isalnum()):
+                parts.append(text[last:st])
+                last = k
+        parts.append(text[last:])
+        text = ''.join(parts)
+    return text
+
+
 def name_in_import_list(names_text: str, name: str) -> bool:
     """`re.search(rf'(?:^|[\\s,(]){re.escape(name)}(?:[\\s,)]|$)', names_text)`:
     `name` appears in an import's name list as a whole entry, delimited by
