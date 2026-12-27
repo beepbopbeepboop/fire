@@ -40,6 +40,29 @@ PROGRAMS = {
                   "    return s + WORDS[0]\n",
         "p.py": "from lib import use\nprint(use(\"x\"), use(\"y\"))\n",
     }, "p.py"),
+    # part2's mechanism, pinned beyond the one shape above: a string module
+    # variable, read beside the parameter.
+    "library_string_module_var": ({
+        "lib.py": "NAME = \"ab\"\n\n\ndef use(s):\n"
+                  "    return s + NAME + \"!\"\n",
+        "p.py": "from lib import use\nprint(use(\"x\"))\n",
+    }, "p.py"),
+    # part2's mechanism, pinned beyond the one shape above: two calls of two
+    # functions handed different kinds, so two copies are made and the one
+    # module variable both read is brought in once.
+    "library_module_var_two_kinds": ({
+        "lib.py": "WORDS = [\"a\"]\n\n\ndef use(s):\n"
+                  "    return s + WORDS[0]\n\n\n"
+                  "def show(xs):\n    return WORDS[0] + xs[0]\n",
+        "p.py": "from lib import use, show\nprint(use(\"x\"), show([\"q\"]))\n",
+    }, "p.py"),
+    # part2's mechanism, pinned beyond the one shape above: a dict and a bool
+    # module variable, read through a ternary the copy answers for itself.
+    "library_dict_bool_module_vars": ({
+        "lib.py": "D = {\"k\": \"v\"}\nFLAG = True\n\n\ndef use(s):\n"
+                  "    return s + D[\"k\"] if FLAG else s\n",
+        "p.py": "from lib import use\nprint(use(\"x\"), use(\"y\"))\n",
+    }, "p.py"),
     # part3: a library function with an inner function.
     "library_text_inner_function": ({
         "lib.py": "def use(s):\n    def inner():\n        return \"z\"\n"
