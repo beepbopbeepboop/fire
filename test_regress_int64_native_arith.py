@@ -809,10 +809,20 @@ def main():
      '42\n', [], ['mojo_add_words']),
     # SOUNDNESS: a bignum store from a DIFFERENT function (the
     # BUG-2026-018 bare-name shape) disqualifies the global module-wide —
-    # the reader's native add must not survive it, and the bignum answers
-    # exactly. The writer is defined FIRST; the scan's order-independence
-    # is what makes the reverse order equally sound (the reader-first
-    # spelling is `annotated_global_bignum_reader_first` below).
+    # the reader's native add must not survive it, so the reader's add stays
+    # dynamic (mojo_add_words, the must-have below). The store itself is a
+    # bare-name, WRITE-ONLY binding with no `global` declaration, so it binds
+    # a LOCAL and never reaches the globals struct (CPython / fire.py
+    # semantics: a first-binding write-only assign is a local, pinned by
+    # test_codegen_local_assign_writes_through.py); the global stays 0, so the
+    # reader answers 0 + 1 = 1 through the dynamic add. CPython itself raises
+    # UnboundLocalError on this shape (the reader assigns before it reads), so
+    # the bignum is never a printable answer here. The writer is defined FIRST;
+    # the scan's order-independence is what makes the reverse order equally
+    # sound. The reader-first spelling below declares `global`, so ITS store
+    # DOES land on the global and prints the bignum — the two cases differ
+    # exactly in the `global` declaration, not in the value's size
+    # (`annotated_global_bignum_reader_first`).
     ("annotated_global_bignum_other_fn", '''\
 var g_int: Int64 = 0
 
@@ -827,7 +837,7 @@ def main():
     poison()
     print(bump())
 ''',
-     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+     '1\n', ['mojo_add_words'], []),
     # SOUNDNESS, the declared-`global` spelling AND reader-first source
     # order: the scan sees the poison write before ANY body lowers, so
     # the earlier-written reader still goes through the helper.
