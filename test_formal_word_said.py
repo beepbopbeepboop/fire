@@ -122,6 +122,35 @@ PROGRAMS = {
                   "    def use(self, s):\n        return s + \"!\"\n",
         "p.py": "from lib import Box\nb = Box()\nprint(b.use(\"x\"))\n",
     }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: two classes whose
+    # methods share a name — a copy is keyed as its class names it, so one
+    # class's method never stands in for the other's.
+    "library_text_method_two_classes": ({
+        "lib.py": "class Box:\n    def use(self, s):\n        return s + \"!\"\n"
+                  "\n\nclass Cup:\n    def use(self, s):\n        return s + \"?\"\n",
+        "p.py": "from lib import Box, Cup\nb, c = Box(), Cup()\n"
+                "print(b.use(\"x\"), c.use(\"y\"))\n",
+    }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: the string arrives
+    # as a keyword, which names the parameter the receiver does not.
+    "library_text_method_keyword": ({
+        "lib.py": "class Box:\n    def use(self, s):\n        return s + \"!\"\n",
+        "p.py": "from lib import Box\nb = Box()\nprint(b.use(s=\"x\"))\n",
+    }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: a method that reads
+    # a module variable, part2's mechanism reached through a method.
+    "library_text_method_module_var": ({
+        "lib.py": "WORD = \"z\"\n\n\nclass Box:\n    def use(self, s):\n"
+                  "        return s + WORD\n",
+        "p.py": "from lib import Box\nb = Box()\nprint(b.use(\"x\"))\n",
+    }, "p.py"),
+    # part6's mechanism, pinned beyond the one shape above: a static method,
+    # whose first parameter is an ordinary one — the call hands it no receiver.
+    "library_text_static_method": ({
+        "lib.py": "class Box:\n    @staticmethod\n    def use(s):\n"
+                  "        return s + \"!\"\n",
+        "p.py": "from lib import Box\nb = Box()\nprint(b.use(\"x\"))\n",
+    }, "p.py"),
     # part7: `from m import *` brings no declarations in.
     "library_star_import": ({
         "lib.py": "def back(s):\n    return s\n",
