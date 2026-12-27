@@ -99,11 +99,10 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part8.md` | **unclaimed** | `a == b` of parameters that are lists in one call and numbers in another (part 8) |
 
-### `formal/text_values` — 3 documents, 1 claimed
+### `formal/text_values` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part20.md` | `bug-formal-a-word-does-not-say-what-it-i-6` | an f-string value with a conversion is refused (part 20) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part21.md` | **unclaimed** | an f-string value with a format spec is refused (part 21) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part22.md` | **unclaimed** | an f-string value with a float field is refused (part 22) |
 

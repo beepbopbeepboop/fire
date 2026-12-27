@@ -13,12 +13,14 @@ import re
 import fire_compiler as F
 
 from formal import model as M
+from formal.shown_containers import _REPR, _REPR_SOURCE
 
 _INT, _DIGIT, _CHAR = "_fire_say_int", "_fire_say_digit", "_fire_say_char"
 _TIMES, _ORDER = "_fire_say_times", "_fire_say_order"
 _CHR = "_fire_say_chr"
 
 _SOURCES = {
+    _REPR: _REPR_SOURCE,
     _INT: f'''\
 def {_INT}(n: Int) -> String:
     if n < 0:
@@ -112,24 +114,44 @@ def order_sets(stmts) -> None:
 
 
 def compose(stmts) -> None:
-    """Write each f-string that is a value as `"a" + str(x) + "b"`. One with a
-    conversion or a spec is left to the refusal."""
+    """Write each f-string that is a value as `"a" + str(x) + "b"`.
+
+    A field with a conversion of its own is `str(x)` for `!s` and `repr(x)` for
+    `!r`, which `Texts` lowers by the operand's kind (`formal/text_values.py`'s
+    `_says`). One with a format spec or an `!a` conversion is left to the
+    refusal."""
     nodes = list(M.iter_nodes(stmts))
-    if any(getattr(n, "name", None) in ("str", "__format__") for n in nodes
-           if isinstance(n, (F.FunctionDef, F.StructDef))):
+    if any(getattr(n, "name", None) in ("str", "repr", "__format__")
+           for n in nodes if isinstance(n, (F.FunctionDef, F.StructDef))):
         return
     for n in nodes:
         if not M.is_interpolated_literal(n) or n.is_bytes:
             continue
         pieces = M.interpolated_print_pieces(n)
-        if not pieces or any(
-                isinstance(p, F.CallExpr)
-                and getattr(p.func, "name", None) == M.FORMAT_FIELD_CALL
-                for p in pieces):
+        if not pieces:
             continue
         at = {"line": n.line, "col": n.col}
-        parts = [p if isinstance(p, F.StringLiteral) else F.CallExpr(
-            F.IdentExpr("str", **at), [p], [], **at) for p in pieces]
+        parts, ok = [], True
+        for p in pieces:
+            if isinstance(p, F.StringLiteral):
+                parts.append(p)
+                continue
+            if isinstance(p, F.CallExpr) and getattr(
+                    p.func, "name", None) == M.FORMAT_FIELD_CALL:
+                expr, spec_node, conv_node = p.args
+                spec = getattr(spec_node, "value", "") or ""
+                conv = getattr(conv_node, "value", "") or ""
+                if spec or conv not in ("r", "s"):
+                    ok = False
+                    break
+                named = "str" if conv == "s" else "repr"
+                parts.append(F.CallExpr(
+                    F.IdentExpr(named, **at), [expr], [], **at))
+                continue
+            parts.append(F.CallExpr(
+                F.IdentExpr("str", **at), [p], [], **at))
+        if not ok:
+            continue
         if not isinstance(parts[0], F.StringLiteral) and len(parts) > 1:
             parts.insert(0, F.StringLiteral("", **at))
         made = parts[0]
@@ -172,31 +194,42 @@ class Texts:
                     and self.of(node) == self.TD._C:
                 self._wrap(node, _CHAR)
 
-    def _says(self, node) -> None:
-        """`str(x)`."""
+    def _says(self, node, quote=False) -> None:
+        """`str(x)`, or `repr(x)` when `quote`."""
         from formal.text_items import _again
         x, TD = node.args[0], self.TD
         held = self.of(x)
+        at = {"line": node.line, "col": node.col}
         if held == TD._I:
-            node.func = F.IdentExpr(_INT, line=node.line, col=node.col)
+            node.func = F.IdentExpr(_INT, **at)
             self.used.add(_INT)
         elif held == TD._C:
-            node.func = F.IdentExpr(_CHAR, line=node.line, col=node.col)
+            if quote:
+                node.func = F.IdentExpr(_REPR, **at)
+                node.args[0] = F.CallExpr(
+                    F.IdentExpr(_CHAR, **at), [x], [], **at)
+                self.used.add(_REPR)
+            else:
+                node.func = F.IdentExpr(_CHAR, **at)
             self.used.add(_CHAR)
         elif held == TD._B:
             _become(node, F.TernaryExpr(
                 condition=x, then_val=F.StringLiteral("True"),
-                else_val=F.StringLiteral("False"), line=node.line,
-                col=node.col))
+                else_val=F.StringLiteral("False"), **at))
         elif held == TD._N and _again(x):
-            _become(node, F.StringLiteral("None", line=node.line,
-                                          col=node.col))
+            _become(node, F.StringLiteral("None", **at))
+        elif held == TD._S and quote:
+            node.func = F.IdentExpr(_REPR, **at)
+            self.used.add(_REPR)
         elif held == TD._S | TD._N and _again(x):
+            shown = copy.copy(x)
+            if quote:
+                shown = F.CallExpr(
+                    F.IdentExpr(_REPR, **at), [shown], [], **at)
+                self.used.add(_REPR)
             _become(node, F.TernaryExpr(
-                condition=F.BinaryOp("is", x, F.IdentExpr(
-                    "None", line=node.line, col=node.col), line=node.line,
-                    col=node.col), then_val=F.StringLiteral("None"),
-                else_val=copy.copy(x), line=node.line, col=node.col))
+                condition=F.BinaryOp("is", x, F.IdentExpr("None", **at), **at),
+                then_val=F.StringLiteral("None"), else_val=shown, **at))
         else:
             return
         self.done.add(id(node))
@@ -220,6 +253,10 @@ class Texts:
                 self.done.add(id(n))
             else:
                 self._says(n)
+            return
+        if name == "repr" and len(n.args) == 1 and not n.kwargs \
+                and "repr" not in self.own:
+            self._says(n, quote=True)
             return
         if isinstance(n.func, F.MemberExpr):
             if n.func.member not in M.CHARACTER_QUESTIONS:
@@ -406,7 +443,7 @@ def write(stmts, whole) -> bool:
     for _ in range(20):
         nodes = list(TD._everything(stmts))
         if not any(isinstance(n, F.StringLiteral) or isinstance(n, F.CallExpr)
-                   and getattr(n.func, "name", None) in ("str", "chr")
+                   and getattr(n.func, "name", None) in ("str", "chr", "repr")
                    for n in nodes):
             break
         texts = Texts(whole.unit(), nodes, TD)
