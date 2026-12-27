@@ -1249,6 +1249,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_str_to_float': ['double', 'MojoStr *'],
     'mojo_str_to_int': ['int64_t', 'MojoStr *'],
     'mojo_str_word': ['char *', 'void *'],
+    'mojo_str_declared_int': ['char *', 'int64_t'],
     'mojo_str_word_fresh': ['char *', 'int64_t'],
     'mojo_str_zfill': ['char *', 'char *', 'int64_t'],
     'mojo_stream_write': ['void', 'int64_t', 'char *'],

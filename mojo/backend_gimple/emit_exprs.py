@@ -410,7 +410,9 @@ def _lower_IntLiteral(gen, node) -> tuple[str, str]:
         except ValueError:
             pass
     if -0x80000000 <= value <= 0x7FFFFFFF:
-        _iv = str(value)
+        # `'%d'`, not `str(value)`: compiled, `str` of a word that equals a class
+        # tag spells the class, and this value is any int the user wrote.
+        _iv = '%d' % value
         # An integer literal is the ONE value whose type needs no inference:
         # it cannot be a pointer, at any magnitude. Recorded so a consumer
         # that would otherwise ask the runtime to guess can be told (see

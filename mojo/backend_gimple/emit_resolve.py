@@ -4068,6 +4068,8 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # kind the runtime reads off it. Without the box half `repr(self.x)` on a
     # mixed field holding an int box called the str helper on the box's
     # address (SIGSEGV, classes/21_str_and_repr).
+    if gimple_ctypes.TypeLattice.is_int_word(rat) and ginf._declared_int_word(gen, rav):
+        return gen._call_expr('char *', 'mojo_str_declared_int', [('int64_t', rav)])
     if gimple_ctypes.TypeLattice.is_int_word(rat) and gen._word_is_struct_union(rav):
         # A RAW struct pointer of one of several unrelated struct types (a call
         # to a function whose returns mix `Node *` / `Leaf *`): neither an

@@ -26864,6 +26864,17 @@ char *mojo_str_word_fresh(int64_t v)
     return d;
 }
 
+/* `str(v)` for a word the source declares `int`. Every number up to the
+ * largest class tag is spelled as a number, so an int that happens to equal a
+ * tag does not come out as `<class 'NAME'>`. A larger word may be a box or a
+ * pointer the annotation did not promise away, so it takes the generic path.
+ * Returns a fresh string the caller owns. */
+char *mojo_str_declared_int(int64_t v)
+{
+    if (v <= 0x7fffffffLL) return mojo_str_from_int(v);
+    return mojo_str_word_fresh(v);
+}
+
 /* `str(v)` for a REFS-ONLY word (stage 5c DECISION rule 1): the slot's
  * non-`None` values are all references, so the bare zero IS `None` (a live
  * reference is never NULL). A per-file compile can leave such a field at the
