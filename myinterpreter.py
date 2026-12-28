@@ -8717,8 +8717,8 @@ class Interpreter:
             # names (`compile_info`, `compile_offload`) under `std.sys.compile`.
             # Those names must NOT fall through to the catch-all std.* stub
             # (which would fabricate a 0-valued proxy and let invalid offload
-            # code run to a silent wrong result, as in bugs/GPU_offload_
-            # validation_modular.md category C). So the build-info namespace
+            # code run to a silent wrong result: the GPU offload validation
+            # bug's category C). So the build-info namespace
             # carries explicit refusers for the offload names while keeping the
             # real build-info values intact.
             if module_name in cache:
