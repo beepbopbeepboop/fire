@@ -3,11 +3,11 @@
 ## Principle
 Each focus doc is an umbrella. Work one bounded locus at a time, land partial progress with a dated Status entry, commit, run compile_stdlib.py (610/0) + targeted pins, then move on. No time-boxing; partial progress counts.
 
-## Current state (2026-12-24, linked_list Item 2 print/repr landed)
-- linked_list: Item 2 steps 1+2 done (plain structs print/repr via write_to through a memory-backed writer word; repr() now renders via write_repr_to/write_to too). Item 2 step 3 (FormatStruct builder) PARTIAL — simple args-form `FormatStruct(writer,"P").fields(self.x)` now lowers (prints `P(2)`); callback-form `fields(cb)` (LinkedList/Span) still open, SubscriptExpr callee not intercepted. Erased-Optional carrier requires full 6-step design (experiment reverted). Some[Hasher] feature-sized. Interpreter: Optional + LinkedList backed; repr(LinkedList(...)) now prints LinkedList(...).
-- stdlib closure: bpayload 3 code changes landed (self-field, any-struct field, param field reads seeded from container kind). Remaining: free-function field reads of a parameter. Tokenlist proper dispatch open. mock/headerregistry/yield-delegate open.
+## Current state (2026-12-28, partial fixes landed)
+- linked_list: Item 2 steps 1+2 done (plain structs print/repr via write_to through a memory-backed writer word; repr() now renders via write_repr_to/write_to too). Item 2 step 3 (FormatStruct builder) PARTIAL — simple args-form `FormatStruct(writer,"P").fields(self.x)` lowers (prints `P(2)`); callback-form `fields(cb)` now dispatches (simple no-capture callback works; captured UnsafePointer closure body now works, prints `Point(x=2, y=7)`); TypeNames params render as `Int` instead of `0`. Remaining: iterator `write_sequence_to` overload still unresolved (LinkedList repr prints `write_sequence_to: unavailable in compiled modeLinkedList[Int]()`). Erased-Optional carrier requires full 6-step design (experiment reverted). Some[Hasher] PARTIAL — concrete struct hasher works (prints `42`), default/erased path still runtime replication. Interpreter: Optional + LinkedList backed; repr(LinkedList(...)) now prints LinkedList(...); safe Pointer modeling partial (no real memory model).
+- stdlib closure: bpayload 3 code changes landed. Tokenlist polymorphic-param boxing causes silent miscompile (naive box reverted); name-collision `params` generator issue blocks email module. mock/headerregistry/yield-delegate/base_events: honest refusals (generator/async unsupported).
 - selfhost: externally blocked (ec65 cleared, _is_instance cleared, gb30 build running).
-- formal: fnv1a (demand synthesis), library export (5 items), PEP 750 (Template/Interpolation types).
+- formal: fnv1a bound-SIMD partial (to_bits/length/size_of/type_of); unbound monomorphization open. library export: GPU-fold done; struct-name-collision refusal reverted (stdlib same-basename); 5 items remain. PEP 750: audit says landed (proof-gen tstring 17 passed).
 - GATE docs: gate recovery, meta-level.
 
 ## Priority order (tractability)
