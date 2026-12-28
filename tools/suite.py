@@ -881,7 +881,7 @@ MEASURED_PEAK_GB = {
     'gimplerunner':                           (0.2, 'measured'),
     'interporacle':                           (0.1, 'measured'),
     'linkmode':                               (0.6, 'measured'),
-    'nonlocal':                               (0.4, 'measured'),
+    'nonlocal':                               (1.2, 'measured'),
     'refusal-taxonomy':                       (0.2, 'measured'),
     'runner':                                 (0.1, 'measured'),
     'runtimedylib':                           (0.4, 'measured'),
@@ -2782,8 +2782,7 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_nonlocal.py', 'myinterpreter.py',
                              'fire.py', 'fire_main.py', 'driver.py',
                              *RUNTIME_INPUTS],
-     desc='nonlocal: interpreter and compiled paths agree with CPython',
-     disabled='bugs/gate-nonlocal.md')
+     desc='nonlocal: interpreter and compiled paths agree with CPython')
 # The two COMPILE-AND-RUN suites over generated C. They were unregistered,
 # which is why the round-1 `yield from cls.<generator>` regression in
 # `test_gimple_generator_runner.py` never ran in the gate at all: a real
