@@ -5112,16 +5112,70 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             and not getattr(node, 'kwargs', None) and node.args:
         return _lower_re_module_call(gen, node, method_name)
     if _canon_mod == 're' and method_name == 'sub':
-        # re.sub(pattern, callback, src) → mojo_re_sub_fn(pattern, callback, env, src)
+        # re.sub(pattern, repl, src): repl is a replacement STRING here, or a
+        # CALLBACK — CPython calls a callback with the MATCH object.
         if len(node.args) >= 3:
             cb_arg  = node.args[1]
             src_type, src_val = gen.lower_expr(node.args[2])
+            if gen._re_sub_repl_is_callback(cb_arg):
+                # The callback form goes through the runtime's pattern-HANDLE
+                # path — `mojo_re_compile` + `mojo_re_call(pat, "sub", ...)`,
+                # the one `_re_sub` entry `pat.sub(cb, subj)` already takes:
+                # it builds a real MojoReMatch per match and calls the
+                # callback with it through `mojo_fnptr_call_1`, the one
+                # convention that fits a bare def (ONE parameter), a lifted
+                # lambda and a capturing bound method alike. The static-table
+                # (`mojo_regex_sub_fn`) and POSIX (`mojo_re_sub_fn`) callback
+                # arms this replaced passed the matched TEXT as a second
+                # argument — and a bare top-level def generates a ONE-parameter
+                # function, so the runtime's (env, matched) call landed the
+                # env word in the callback's parameter: `m.group(1)` raised
+                # `AttributeError: group` (and a capturing lambda's `m` was
+                # the matched text) — bugs/CODEGEN_selfhost_workarounds_hide_
+                # compiler_gaps item 1. The handle engine compiles the full
+                # Python `re` syntax (fire_re_engine.inc: lookaround, lazy
+                # quantifiers, \w/\s classes), a superset of what the
+                # compile-time folding and POSIX regcomp offered, so routing
+                # through it loses no pattern the old arms accepted.
+                pat_t, pat_v = gen.lower_expr(node.args[0])
+                if gimple_ctypes.TypeLattice.is_bytes(pat_t):
+                    h = gen._call_expr('int64_t', 'mojo_re_compile_bytes',
+                                       [('MojoBytes *', pat_v), ('int64_t', '0')])
+                else:
+                    pat_s = _text_arg(gen, pat_t, pat_v)
+                    h = gen._call_expr('int64_t', 'mojo_re_compile',
+                                       [('char *', pat_s), ('int64_t', '0')])
+                # The callback, the subject and any count ride as words — the
+                # same packing the dynamic-receiver path (`r.sub(cb, subj)`)
+                # uses, so `_re_sub` reads them exactly as it reads its own.
+                # The subject reuses the lowering above (one lowering per
+                # argument, no double-evaluated side effects).
+                lst = gen._call_expr('MojoList *', 'mojo_list_new', [])
+                cb_t, cb_v = gen.lower_expr(cb_arg)
+                for at, av in ((cb_t, cb_v), (src_type, src_val)) + tuple(
+                        gen.lower_expr(a) for a in node.args[3:]):
+                    w = _re_word_of(gen, at, av)
+                    gen._void_call('mojo_list_append_int',
+                                   [('MojoList *', lst), ('int64_t', w)])
+                kw = gen._new_val('MojoDict *', gen._container_null('MojoDict'))
+                r = gen._call_expr('int64_t', 'mojo_re_call',
+                                   [('int64_t', h),
+                                    ('char *', gen._intern_string('sub')),
+                                    ('MojoList *', lst), ('MojoDict *', kw)])
+                # The result kind follows the subject's static kind, exactly
+                # as `_lower_re_dynamic_call` types `sub`'s result.
+                if gimple_ctypes.TypeLattice.is_bytes(src_type):
+                    return 'MojoBytes *', gen._coerce_to_type('int64_t', 'MojoBytes *', r)
+                if gimple_ctypes.TypeLattice.is_word(src_type):
+                    gen._word_mark_dyn(r)
+                    return 'int64_t', r
+                return 'char *', gen._coerce_to_type('int64_t', 'char *', r)
             src_val = _text_arg(gen, src_type, src_val)
             # A compile-time-foldable pattern (a literal, or a
             # concatenation/repetition of literals and already-folded
             # locals — see _try_const_fold_str) routes through this
-            # codegen's own regex engine (mojo_regex_sub_fn) instead
-            # of mojo_re_sub_fn's POSIX regcomp/regexec: POSIX ERE
+            # codegen's own regex engine (mojo_regex_sub_str) instead
+            # of mojo_re_sub_str's POSIX regcomp/regexec: POSIX ERE
             # has no \s/\S/\d/\w shorthand classes and no non-greedy
             # quantifiers, so any such pattern makes regcomp() fail,
             # and mojo_re_sub_fn silently returns its input UNCHANGED
@@ -5142,7 +5196,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                     # Not every real regex feature is implemented by this
                     # codegen's own engine (e.g. lookahead `(?=...)`, used
                     # by gimple_codegen.py's own inout/borrowed/... keyword
-                    # pattern) — fall back to mojo_re_sub_fn (POSIX) below
+                    # pattern) — fall back to mojo_re_sub_str (POSIX) below
                     # rather than letting compile_pattern's exception
                     # propagate. That propagation previously blew up an
                     # ancestor module's entire compile partway through
@@ -5158,41 +5212,28 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                     # nothing to do with the one that actually failed.
                     info = None
                     gimple_ctypes._debug_note(f're.sub compile-time regex compile failed for {folded_pattern!r}', e)
-            is_callback = gen._re_sub_repl_is_callback(cb_arg)
             if info is not None:
                 prog_local = gen._new_val('const ReNode *', gimple_ctypes.regex_compile.table_ref(info['prog_var']))
                 ranges_local = gen._new_val('const ReRange *', gimple_ctypes.regex_compile.table_ref(info['ranges_var']))
                 classinfo_local = gen._new_val('const ReClassInfo *', gimple_ctypes.regex_compile.table_ref(info['classinfo_var']))
                 t = gen._new_temp('char *')
-                if is_callback:
-                    fn_ptr_t, env_t = gen._lower_re_sub_callback(cb_arg)
-                    gen._rt_into(t, 'mojo_regex_sub_fn',
-                                 [f"{prog_local}", f"{ranges_local}",
-                                  f"{classinfo_local}", f'{info["root"]}',
-                                  f'{info["ngroups"]}', f"{fn_ptr_t}",
-                                  f"{env_t}", f"{src_val}"])
-                else:
-                    repl_type, repl_val = gen.lower_expr(cb_arg)
-                    repl_val = _text_arg(gen, repl_type, repl_val)
-                    gen._rt_into(t, 'mojo_regex_sub_str',
-                                 [f"{prog_local}", f"{ranges_local}",
-                                  f"{classinfo_local}", f'{info["root"]}',
-                                  f'{info["ngroups"]}', f"{repl_val}",
-                                  f"{src_val}"])
+                repl_type, repl_val = gen.lower_expr(cb_arg)
+                repl_val = _text_arg(gen, repl_type, repl_val)
+                gen._rt_into(t, 'mojo_regex_sub_str',
+                             [f"{prog_local}", f"{ranges_local}",
+                              f"{classinfo_local}", f'{info["root"]}',
+                              f'{info["ngroups"]}', f"{repl_val}",
+                              f"{src_val}"])
                 return 'char *', t
             pat_type, pat_val = gen.lower_expr(node.args[0])
-            # pattern/src may arrive as int64_t string handles; mojo_re_sub_fn
+            # pattern/src may arrive as int64_t string handles; mojo_re_sub_str
             # takes char * (passing an int is a -Wint-conversion error on GCC 14+).
             # Extract casts to temps (GIMPLE requires SSA values in call args).
             pat_val = _text_arg(gen, pat_type, pat_val)
             t = gen._new_temp('char *')
-            if is_callback:
-                fn_ptr_t, env_t = gen._lower_re_sub_callback(cb_arg)
-                gen._rt_into(t, 'mojo_re_sub_fn', [f"{pat_val}", f"{fn_ptr_t}", f"{env_t}", f"{src_val}"])
-            else:
-                repl_type, repl_val = gen.lower_expr(cb_arg)
-                repl_val = _text_arg(gen, repl_type, repl_val)
-                gen._rt_into(t, 'mojo_re_sub_str', [f"{pat_val}", f"{repl_val}", f"{src_val}"])
+            repl_type, repl_val = gen.lower_expr(cb_arg)
+            repl_val = _text_arg(gen, repl_type, repl_val)
+            gen._rt_into(t, 'mojo_re_sub_str', [f"{pat_val}", f"{repl_val}", f"{src_val}"])
             return 'char *', t
 
     # shlex.join(iterable) — a *module-level* function (one arg: the

@@ -1895,6 +1895,7 @@ static _PtrReg _reg_builtin_type;
 static const char *_builtin_type_names[] = {
     "int", "str", "list", "tuple", "dict", "set", "bytes",
     "float", "bool", "NoneType", "type", "bytearray", "frozenset",
+    "module",
 };
 #define _N_BUILTIN_TYPES ((int)(sizeof _builtin_type_names / sizeof *_builtin_type_names))
 static MojoBuiltinType _builtin_type_blocks[_N_BUILTIN_TYPES];
@@ -1923,6 +1924,10 @@ static void _builtin_types_init(void)
         (uintptr_t)mojo_type,          /* type */
         0,                             /* bytearray: as bytes */
         0,                             /* frozenset: as bytes */
+        0,                             /* module: no builtin-name constructor
+                                         * (a module object is not callable);
+                                         * `type(os)` answers this handle, so
+                                         * it prints `<class 'module'>` */
     };
     for (int i = 0; i < _N_BUILTIN_TYPES; i++) {
         _builtin_type_blocks[i].magic = MOJO_BUILTIN_TYPE_MAGIC;
@@ -11312,6 +11317,40 @@ int mojo_is_module_object(int64_t w)
 {
     if ((uint64_t)w <= 65536) return 0;
     return _pr_has(&_reg_moduleobj, (uint64_t)w);
+}
+
+/* A module NAME read as a value: the registered handle — the same word
+ * `sys.modules[name]` holds — or 0 for a name no compiled module registered.
+ * The codegen's module marker used to be the word 0 unconditionally, so a
+ * module passed to a function arrived as the integer 0 (`type(v)` said
+ * `int`, `v is os` was true by the 0==0 accident); the handle is the object
+ * (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 2). */
+int64_t mojo_module_object(const char *name)
+{
+    if (!name) return 0;
+    _MojoModuleRec *r = _mojo_module_find(name);
+    if (!r || !r->handle) return 0;
+    return (int64_t)(intptr_t)r->handle;
+}
+
+/* A module handle's repr: CPython's `<module 'NAME'>` (the `(frozen)`/path
+ * qualifier is CPython's own import machinery's, which this runtime cannot
+ * know). A fresh heap string — the release protocol's plain-free arm
+ * (`mojo_cstr_or_int_release`) reclaims it: a handle is not a pool block,
+ * a box or a registered container. */
+char *mojo_module_repr(int64_t w)
+{
+    const char *mn = ((MojoModuleObj *)(intptr_t)w)->name;
+    if (!mn) mn = "";
+    size_t nl = strlen(mn);
+    char *out = (char *)malloc(nl + 16);
+    if (!out) return strdup("<module '?'>");
+    memcpy(out, "<module '", 9);
+    memcpy(out + 9, mn, nl);
+    out[9 + nl] = '\'';
+    out[10 + nl] = '>';
+    out[11 + nl] = 0;
+    return out;
 }
 
 static _MojoModuleRec *_mojo_module_rec_of(void *obj)
@@ -26612,6 +26651,10 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
     if (mojo_is_registered_set(w)) return _str_lit("set");
     if (mojo_is_registered_bytes(w)) return _str_lit("bytes");
     if (mojo_boxed_is_str(w)) return _str_lit("str");
+    /* A module handle names itself `module` (CPython: `type(os)` is
+     * `<class 'module'>`); without this arm the handle fell to the integer
+     * answer below and `type(v)` of a module VALUE said `int`. */
+    if (mojo_is_module_object(w)) return _str_lit("module");
     /* A struct instance (or an erased pointer this compile's tag table can
      * name) is the caller's answer; every other word is an integer. The
      * predicate is the same one `mojo_isinstance_p`'s int arm asks, so the
@@ -26629,6 +26672,9 @@ char *mojo_cstr_or_int_str(int64_t v) {
     { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     char *tstr = _tstr_word_repr(v);
     if (tstr) return tstr;
+    /* A module handle: `<module 'NAME'>`, the same fresh-block contract as
+     * the class word above (see `mojo_repr_word`'s arm). */
+    if (mojo_is_module_object(v)) return mojo_module_repr(v);
     /* A kind-'v' box is a real INTEGER VALUE in a tagged word: unbox it to its
        own decimal in the INT-key pool, so the DICT's canonical normalisation
        files it under the integer domain. Spelling it through
@@ -26691,6 +26737,11 @@ char *mojo_cstr_or_int_str(int64_t v) {
  * Ownership is `mojo_cstr_or_int_str`'s exactly — pool block, heap string or
  * borrowed pointer, released by `mojo_cstr_or_int_release(orig, s)` — because
  * `'v'`/`'b'` take the pool producers and every other kind is delegated. */
+/* The container-key predicate lives with the `_kw` dispatch below (its one
+ * consumer over there); declared here because `mojo_dict_key_word` — the
+ * word-key spelling's own entry — asks the same question first. */
+static int _kw_is_container_key(int64_t kw);
+
 char *mojo_dict_key_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
@@ -26699,6 +26750,15 @@ char *mojo_dict_key_word(int64_t w)
         if (bx->kind == 'v') return _int_str_transient(bx->bits);
         if (bx->kind == 'b') return _bool_str_transient(bx->bits);
     }
+    /* A container key gets the SAME content key the `_kw` twins build
+     * (`_kw_kind`'s container arm): one spelling for one logical key, whichever
+     * path stores or reads it. Through `mojo_cstr_or_int_str` a tuple used to
+     * come back as its repr TEXT, so a dict keyed through an untyped variable
+     * held a different key than the same tuple in a dict literal — two entries
+     * for one assignment (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps
+     * item 3). The content key is a fresh heap string; the release protocol
+     * frees it outright for a registered-list origin (`mojo_cstr_or_int_release`). */
+    if (_kw_is_container_key(w)) return mojo_dict_key_for(w);
     /* A t-string Template/Interpolation is identity-keyed (CPython:
      * `t"a" == t"a"` is False, so a dict key is the object, not its
      * rendered text). Key by pointer identity, not by rendered text;
@@ -27282,6 +27342,12 @@ static MojoList *_dict_key_object_copy(int64_t kw)
 static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_t kw)
 {
     if (!d || !ck) return;
+    /* Only a CONTAINER key carries an object to record: the `_KW_CONT` arm of
+     * `_kw_kind` also answers fresh TEXT keys for the other word kinds (a str
+     * box's payload, a None box's sentinel, a float/bytes box's spelling), and
+     * copying one of those words as a `MojoList` would read the box header as
+     * a list. Their readback is the key text, exactly the word-key path's. */
+    if (keykind == 0 && !mojo_is_registered_list(kw)) return;
     _DictSlot *sl = _dict_lookup_k(d, ck, keykind);
     if (!sl || !sl->key) return;
     /* A t-string identity key already carries its object in keyobj/keyid;
@@ -27372,12 +27438,27 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
  * that is the one place a boxed key's address could leak into the key domain.
  * Every `_kw` twin below follows this same shape on purpose: the bug was a
  * MISSING arm at every site, so adding the arm at one and not the others is
- * precisely the failure mode this shape makes visible. */
+ * precisely the failure mode this shape makes visible.
+ *
+ * `kwp` is IN-OUT: a kind whose key domain is a TEXT the word does not itself
+ * carry (the None box's static sentinel, a boxed container's inner handle) is
+ * normalized here, so the twins' `_KW_STR`/note arms — which read `kw` after
+ * the call — see the word the domain actually keys on. The dispatch used to
+ * cover only bare str / container / boxed-int, and the codegen's word-key arms
+ * rendered every OTHER kind through `mojo_dict_key_word` instead of coming
+ * here: a TUPLE held in an untyped variable was stored as its repr TEXT
+ * (bugs/CODEGEN_selfhost_workarounds_hide_compiler_gaps item 3), a different
+ * domain from the content key the same tuple gets in a dict literal, so one
+ * logical key was two entries and iteration yielded the text, not the tuple.
+ * Routing every kind through this one dispatch is what makes the two paths
+ * agree; the box arms below mirror `mojo_dict_key_word`'s kind-for-kind
+ * answer so no key changes domain by the routing. */
 #define _KW_STR 0
 #define _KW_INT 1
 #define _KW_CONT 2
-static int _kw_kind(int64_t kw, char **out, int64_t *iword)
+static int _kw_kind(int64_t *kwp, char **out, int64_t *iword)
 {
+    int64_t kw = *kwp;
     *out = NULL;
     *iword = kw;
     if (mojo_boxed_is_str(kw)) return _KW_STR;
@@ -27391,13 +27472,56 @@ static int _kw_kind(int64_t kw, char **out, int64_t *iword)
     if (mojo_is_boxed(kw)) {
         MojoBox *bx = (MojoBox *)(intptr_t)kw;
         if (bx->kind == 'v' || bx->kind == 'b') { *iword = bx->bits; return _KW_INT; }
+        /* The None box: the key domain is the sentinel's ADDRESS
+         * (`_key_is_none_box`), never a copy of its bytes — an ordinary user
+         * key spelled "\x01None" must stay in the str domain. The CONT arm
+         * frees `out`, so the static sentinel cannot travel through it; the
+         * STR arm borrows `kw`, which is where the normalization lands. */
+        if (bx->kind == 'n') { *kwp = (int64_t)(uintptr_t)_none_probe_key; return _KW_STR; }
+        /* A str box: the payload text IS the key (`mojo_dict_key_word`'s
+         * 'p' arm). A fresh copy, because the CONT arm frees `out` and the
+         * payload belongs to the box. */
+        if (bx->kind == 'p') {
+            *out = strdup(bx->bits ? (char *)(intptr_t)bx->bits : "");
+            return _KW_CONT;
+        }
+        /* A boxed container (what a kind-mixed read hands back for a list/tuple
+         * slot): unwrap to the handle and let the container dispatch above
+         * answer — a tuple gets its CONTENT key and the note arms record the
+         * object, a list still raises CPython's unhashable refusal. `*kwp`
+         * carries the inner word out so `_dict_note_key_object` copies the
+         * TUPLE, not the box. */
+        if (bx->kind == 'l') {
+            int64_t inner = bx->bits;
+            if (_kw_is_container_key(inner)) {
+                *kwp = inner;
+                *out = mojo_dict_key_for(inner);
+                return _KW_CONT;
+            }
+            *out = mojo_repr_boxed(kw);
+            return _KW_CONT;
+        }
+        /* Every other box ('d' float, 's' bytes, 'I' bigint, an 'i' token
+         * that is not a container, ...) spells by kind, exactly as
+         * `mojo_dict_key_word` -> `mojo_cstr_or_int_str` did: a fresh heap
+         * string the CONT arm frees. */
+        *out = mojo_repr_boxed(kw);
+        return _KW_CONT;
     }
+    /* A bare word that is neither str, container, nor integer: the same fresh
+     * text spellings `mojo_cstr_or_int_str` gives (its bytes/repr arms), so
+     * the key keeps the domain the word-key path keyed it in. A class handle
+     * and every other remaining word stay on the integer arm — the decimal is
+     * the identity spelling the store and the read both produce. */
+    if (mojo_is_registered_bytes(kw)) { *out = mojo_bytes_repr((MojoBytes *)(intptr_t)kw); return _KW_CONT; }
+    if (mojo_is_re_match(kw)) { *out = mojo_re_match_repr(kw); return _KW_CONT; }
+    if (mojo_is_lazy_range(kw)) { *out = mojo_range_repr((void *)(intptr_t)kw); return _KW_CONT; }
     return _KW_INT;
 }
 
 int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_int(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_int(d, ck);
@@ -27417,7 +27541,7 @@ int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
  * the char* spelling produces and nothing is formatted to get there. */
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_slot_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_slot_boxed(d, ck);
@@ -27430,7 +27554,7 @@ int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw)
 
 int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_boxed(d, ck);
@@ -27444,7 +27568,7 @@ int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
  * every `_kw` read (a str key, a content key, an integer word). */
 int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_int_or(d, (char *)(intptr_t)kw, dflt); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_int_or(d, ck, dflt);
@@ -27457,7 +27581,7 @@ int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
 
 int64_t mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_or_tagged(d, (char *)(intptr_t)kw, dflt); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_or_tagged(d, ck, dflt);
@@ -27470,7 +27594,7 @@ int64_t mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt)
 
 double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_double(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         double v = mojo_dict_get_double(d, ck);
@@ -27486,7 +27610,7 @@ double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_str(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         char *v = mojo_dict_get_str(d, ck);
@@ -27509,7 +27633,7 @@ char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
  * spelling, and the container arm frees the key it allocated. */
 int64_t mojo_dict_subscript_int_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_int(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_int(d, ck);
@@ -27523,7 +27647,7 @@ int64_t mojo_dict_subscript_int_kw(MojoDict *d, int64_t kw)
 
 int64_t mojo_dict_subscript_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_boxed(d, ck);
@@ -27537,7 +27661,7 @@ int64_t mojo_dict_subscript_boxed_kw(MojoDict *d, int64_t kw)
 
 double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_double(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         double v = mojo_dict_subscript_double(d, ck);
@@ -27553,7 +27677,7 @@ double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_str(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         char *v = mojo_dict_subscript_str(d, ck);
@@ -27580,7 +27704,7 @@ char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
  * subscript does, with the key's decimal spelling). */
 char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_repr_slot(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         char *r = mojo_dict_repr_slot(d, ck);
@@ -27594,7 +27718,7 @@ char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_str_slot(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         char *r = mojo_dict_str_slot(d, ck);
@@ -27609,7 +27733,7 @@ char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
 
 int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_subscript_tagged(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_tagged(d, ck);
@@ -27623,7 +27747,7 @@ int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
 
 void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_int(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_int(d, ck, v);
@@ -27636,7 +27760,7 @@ void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
 
 void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_double(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_double(d, ck, v);
@@ -27651,7 +27775,7 @@ void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
 
 void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_str(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_str(d, ck, v);
@@ -27682,7 +27806,7 @@ void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
  * too, on the setter side, for the same reason. */
 void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_bool(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_bool(d, ck, v);
@@ -27695,7 +27819,7 @@ void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
 
 void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_none(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_none(d, ck);
@@ -27712,7 +27836,7 @@ void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
  * the BOX's (so `d[1] = c.s` reads back the same boxed value). */
 void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_word(d, (char *)(intptr_t)kw, w); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_word(d, ck, w);
@@ -27727,7 +27851,7 @@ void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
 
 void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_struct(d, ck, v);
@@ -27740,7 +27864,7 @@ void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
 
 void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_other_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_other_struct(d, ck, v);
@@ -27753,7 +27877,7 @@ void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
 
 int mojo_dict_contains_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_contains(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         int hit = mojo_dict_contains(d, ck);
@@ -27765,7 +27889,7 @@ int mojo_dict_contains_kw(MojoDict *d, int64_t kw)
 
 int64_t mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_pop_int(d, (char *)(intptr_t)kw, dflt);
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_pop_int(d, ck, dflt);
@@ -27794,7 +27918,7 @@ char *mojo_dict_pop_str_kw(MojoDict *d, int64_t kw, char *dflt)
  * reports its decimal spelling, like the subscript twin. */
 void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_del_item(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_del_item(d, ck);
@@ -27815,7 +27939,7 @@ void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
  * pop-then-probe ordering cannot tell them apart. */
 double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     _DictSlot *sl;
     if (k == _KW_STR) sl = _dict_lookup_k(d, (char *)(intptr_t)kw, 0);
     else if (k == _KW_CONT) {
@@ -27840,7 +27964,7 @@ double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
 int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
     if (!d) return dflt;
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) {
         if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_int_kw(d, kw);
         mojo_dict_set_int_kw(d, kw, dflt);
@@ -27870,7 +27994,7 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
 {
     if (!d) return dflt;
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int64_t iw; int k = _kw_kind(&kw, &ck, &iw);
     if (k == _KW_STR) {
         if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_str_kw(d, kw);
         mojo_dict_set_str_kw(d, kw, dflt);
@@ -29396,6 +29520,10 @@ char *mojo_box_kind_name(int64_t w)
     if (mojo_is_registered_dict(w)) return (char *)_str_lit("dict");
     if (mojo_is_registered_set(w)) return (char *)_str_lit("set");
     if (mojo_is_registered_bytes(w)) return (char *)_str_lit("bytes");
+    /* A module handle names itself `module` — the same answer
+     * `mojo_type_of`'s builtin-handle arm gives, so `type(v).__name__`,
+     * `len(v)`'s TypeError text and `type(v)` cannot disagree. */
+    if (mojo_is_module_object(w)) return (char *)_str_lit("module");
     if (mojo_is_registered_list(w))
         return (char *)_str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
     if (mojo_boxed_is_str(w)) return (char *)_str_lit("str");
@@ -31251,6 +31379,10 @@ char *mojo_repr_word(int64_t v)
     { char *_tw = mojo_type_word_repr(v); if (_tw) return _tw; }
     char *tstr = _tstr_word_repr(v);
     if (tstr) return tstr;
+    /* A module handle spells `<module 'NAME'>` (str() and repr() are the
+     * same text for CPython's module objects too); without this arm it fell
+     * to the integer decimal at the bottom of the chain. */
+    if (mojo_is_module_object(v)) return mojo_module_repr(v);
     if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
@@ -32325,6 +32457,11 @@ int mojo_issubclass_rtclass(int64_t a, int64_t b)
  * cannot disagree about what the word is. */
 static int64_t _builtin_type_handle_of_word(int64_t w)
 {
+    /* A module handle's type is `module` (CPython: `type(os)` is
+     * `<class 'module'>`), asked BEFORE the struct-word shape test: the
+     * handle is pointer-shaped like any heap block. */
+    if (mojo_is_module_object(w))
+        return mojo_builtin_type_handle((char *)"module");
     if ((uint64_t)w >= 0x10000ULL && !((uint64_t)w & 7ULL)
             && _mojo_is_struct_word(w))
         return 0;

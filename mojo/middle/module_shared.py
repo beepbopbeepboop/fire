@@ -2046,9 +2046,14 @@ def _gmi_scan_func_body_for_self_attr(self, fname, body):
         elif isinstance(_fstmt, (WhileStmt, ForStmt, TryStmt)):
             _gmi_scan_func_body_for_self_attr(self, fname, _fstmt.body)
 
-def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
+def _gmi_collect_return_values(acc_rt: list, stmts2, acc_bare: list = None) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_
     comptime`'s docstring. Recursive; the accumulator list is threaded.
+
+    `acc_bare` (optional) receives one entry per BARE `return` — the arms
+    this collector otherwise skips, which return None. A caller that must
+    tell "every arm returns a value" from "some arm returns nothing" passes
+    it (the plain-int-callable proof in emit_calls does).
 
     A typed `isinstance` ladder over the statement kinds that carry nested statement lists, NOT
     `getattr(_st, 'body', None)`: the compiled compiler has no dynamic-attribute table for the AST
@@ -2061,6 +2066,8 @@ def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
             _rs: ReturnStmt = _st
             if _rs.value is not None:
                 acc_rt.append(_rs.value)
+            elif acc_bare is not None:
+                acc_bare.append(True)
         elif isinstance(_st, IfStmt) or isinstance(_st, ComptimeIfStmt):
             _is: IfStmt = _st
             _gmi_collect_return_values(acc_rt, _is.then_body)

@@ -2103,9 +2103,19 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # function-body import recorded only when that body runs is absent from
     # the closure's var_types; answer the marker value so member access and
     # module-qualified calls resolve (see CODEGEN_selfhost_link_two_unqualified_calls).
+    # Read AS A VALUE the marker is the module's registered handle — the word
+    # `sys.modules[M]` holds — not the integer 0 it used to be: member access
+    # and module-qualified calls resolve by NAME (module_receiver_ref /
+    # _callable_value_symbol) before any value matters, but a module PASSED
+    # as a value arrived as 0, so `type(v)` said `int` and `v is os` was true
+    # by the 0==0 accident (bugs/CODEGEN_selfhost_workarounds_hide_compiler_
+    # gaps item 2). A name no compiled module registered still answers 0 —
+    # the marker, unchanged.
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', '(int64_t)0', f'  /* module marker: {name} */')
+        _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
+        _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
+        t = gen._call_expr('int64_t', 'mojo_module_object',
+                           [('char *', gen._intern_string(_real or name))])
         return 'int64_t', t
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's

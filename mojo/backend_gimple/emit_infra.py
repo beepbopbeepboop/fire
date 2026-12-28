@@ -5271,6 +5271,24 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
         # saying `True`.
         if (gen._word_is_dyn(val)
                 or _as_str(val) in getattr(gen, '_dyn_word_locals', ())):
+            # A DICT KEY of unknown kind goes to the `_kw` twins as the raw
+            # WORD, exactly as the untracked-int64_t and container arms below
+            # do: `_kw_kind` decides the kind at run time (str, boxed str,
+            # None, container, boxed int, bytes, ...) and every kind lands in
+            # the SAME domain the static spellings use. Rendering it here with
+            # `mojo_dict_key_word` instead keyed a TUPLE held in an untyped
+            # variable by its repr TEXT — a different domain from the content
+            # key the same tuple gets through a dict literal or a `_kw` store,
+            # so one logical key was two entries and iteration yielded the
+            # text, not the tuple (bugs/CODEGEN_selfhost_workarounds_hide_
+            # compiler_gaps item 3; the runtime half is `_kw_kind`'s box arms).
+            # A key that is NOT transient keeps the string spelling: the
+            # placeholder protocol promises exactly one consuming call.
+            if word_ok and transient:
+                ipw = gen._cast('int64_t', val)
+                marker = gen._cast('char *', ipw)
+                gen._kw_key_src[marker] = val
+                return 'char *', marker
             _dk = gen._call_expr('char *',
                                  'mojo_dict_key_word' if word_ok
                                  else 'mojo_cstr_or_int_str',
@@ -5485,16 +5503,21 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
             # on LP64, and `_cast` is the one place a C representation change
             # is spelled.
             #
-            # `mojo_dict_key_word` (not `mojo_cstr_or_int_str`): this is a
-            # dict KEY, and the dict-key spelling must preserve object
-            # identity for identity-keyed pointers (a t-string Template's
-            # repr text would collide distinct objects). Same choice the
-            # dyn-word key path above makes.
-            word = gen._cast('int64_t', val)
-            key = gen._call_expr('char *', 'mojo_dict_key_word',
-                                 [('int64_t', word)])
-            gen._cstr_key_src[key] = word
-            return 'char *', key
+            # The raw WORD goes to the `_kw` twin, the same routing the
+            # container and dyn-word key arms use: a pointer-typed TUPLE key
+            # gets `mojo_dict_key_for`'s content key AND the keyobj note (the
+            # `mojo_dict_key_word` spelling gave the lookup its content key
+            # but nothing for iteration to render — the readback was the
+            # encoding's text, not the tuple); an identity-keyed pointer
+            # (a t-string Template) lands in the integer arm, where
+            # `_dict_set_ik` records the same keyobj the decimal-text path
+            # recorded, so distinct objects still never collide; a struct or
+            # erased pointer keys as the integer it is; a dict/set pointer gets
+            # CPython's unhashable refusal instead of an address decimal.
+            ipw = gen._cast('int64_t', val)
+            marker = gen._cast('char *', ipw)
+            gen._kw_key_src[marker] = ipw
+            return 'char *', marker
         return 'char *', gen._cast('char *', val)
     # A local declared `char *` by a LATER assignment but which earlier held
     # a known integer (see `_track_pointer_actual_type`'s carry): consult the
