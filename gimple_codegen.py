@@ -753,7 +753,9 @@ def _selfhost_syms() -> list:
     _out = []
     for _bare in _SELFHOST_SIGS:
         _ret, _params, _mod = _SELFHOST_SIGS[_bare]
-        _sym = f"{_mod}_{_bare}" if _mod else _bare
+        # `_as_str`: unannotated, the tuple slot was recorded as an int word and `sort()`
+        # ordered the table by the names' ADDRESSES in the self-built compiler.
+        _sym: str = _as_str(f"{_mod}_{_bare}" if _mod else _bare)
         _out.append((_sym, _ret, _params))
     _out.sort()
     return _out

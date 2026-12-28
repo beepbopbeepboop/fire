@@ -24001,6 +24001,11 @@ static int _mojo_sort_cmp_at(int64_t a, int64_t b, int kind, int depth)
         if (kx && kx[i]) k = kx[i];
         else if (ky && ky[i]) k = ky[i];
         else k = mojo_boxed_is_str(x->data[i]) ? MOJO_KIND_STR : MOJO_KIND_INT;
+        /* A string built from a word the compiler could not type is recorded
+         * 'i'; ordering two of them as integers is ordering by ADDRESS. */
+        if (k == MOJO_KIND_INT && mojo_boxed_is_str(x->data[i])
+            && mojo_boxed_is_str(y->data[i]))
+            k = MOJO_KIND_STR;
         int c = _mojo_sort_cmp_at(x->data[i], y->data[i], k, depth + 1);
         if (c) return c;
     }
