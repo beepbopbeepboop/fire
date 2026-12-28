@@ -65,9 +65,12 @@ class _Bound:
             fns = self.unit.types.get(id(node.func), self.TD._T)
             if all(isinstance(a, tuple) and a[0] == "fn" and a[1] in self.gave
                    for a in fns):
+                by_call = self.unit.of(node)
+                if by_call and by_call != self.TD._T:
+                    return by_call
                 if all(getattr(self.unit.defs.get(a[1]), "_from_library", False)
                        for a in fns):
-                    return self.unit.of(node)
+                    return by_call
                 return frozenset().union(*[self.gave[a[1]] for a in fns])
         return self.unit.of(node)
 
