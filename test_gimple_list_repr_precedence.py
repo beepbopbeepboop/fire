@@ -138,8 +138,8 @@ def _tuple_repr_temp(src):
 
 def test_tuple_none_literal_carries_runtime_kinded_mark():
     """(e) A tuple literal spelling out `None` is marked runtime-kinded on the
-    reference path, so the self-hosted compiler (whose `_RuntimeKinded`
-    isinstance answers False) still reaches the kinds branch through
+    reference path, so the self-hosted compiler (whose row
+    test answers False) still reaches the kinds branch through
     `_word_is_runtime_kinded` — the tuple twin of the list fix in
     emit_resolve.py. Before the fix the tuple temp carried only the
     slot-kinds row, so this was False."""
@@ -150,8 +150,7 @@ def test_tuple_none_literal_carries_runtime_kinded_mark():
 
 
 def test_tuple_none_literal_routes_to_kinds_helper_without_isinstance():
-    """(f) With the `_RuntimeKinded` isinstance answering False (the compiled
-    path), `_list_repr_fn` still picks `mojo_repr_list_kinds` for `(None,)`."""
+    """(f) With no row for the value, `_list_repr_fn` still picks `mojo_repr_list_kinds` for `(None,)`."""
     _c, gen, t = _tuple_repr_temp('print(repr((None,)))\n')
     blind = types.SimpleNamespace(
         _struct_slot_kinds={},
@@ -163,7 +162,7 @@ def test_tuple_none_literal_routes_to_kinds_helper_without_isinstance():
     )
     got = emit_infra._list_repr_fn(blind, t)
     assert got == 'mojo_repr_list_kinds', (
-        f"(f) (None,) routes to {got} once the isinstance tag is gone")
+        f"(f) (None,) routes to {got} once the row is gone")
 
 
 def test_returned_tuple_none_routes_to_kinds():

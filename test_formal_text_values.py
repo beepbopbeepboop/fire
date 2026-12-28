@@ -20,6 +20,9 @@ print(ask(3), ask(-4) + "x", len(str(100)))
 d = {str(1): 2}
 print("1" in d, d["1"])
 ''',
+    "repr_of_a_string_value": '''x = "ab"
+print(f"{x!r}", repr(x), f"{x!s}")
+''',
     "f_string_values": '''def ask(n):
     s = f"{n}"
     return s

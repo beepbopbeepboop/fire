@@ -95,9 +95,13 @@ def _base_of(name, structs):
                         "args", "__init__") for n in M.iter_nodes(m.body)):
                 return None
         name = str(s.bases[0])
+    return getattr(builtins, name) if _is_exception_class(name) else None
+
+
+def _is_exception_class(name) -> bool:
+    """Whether `name` is a builtin exception class."""
     cls = getattr(builtins, name, None)
-    return cls if isinstance(cls, type) \
-        and issubclass(cls, BaseException) else None
+    return isinstance(cls, type) and issubclass(cls, BaseException)
 
 
 def _own_init(name, structs) -> bool:
@@ -183,6 +187,39 @@ class LastWords:
             for k, v in held.items()]
         try:
             for e in words:
+                # A field read of a one-word struct is the struct's own word
+                # (`_rewrite_self_fields` collapses it in the main tree); the
+                # f-string's pieces were captured before that rewrite, so the
+                # MemberExpr has to be collapsed here too, or `_emit_expr`
+                # refuses it as a field access through a base it cannot
+                # classify. Both backends share this loop.
+                if isinstance(e, F.MemberExpr) and isinstance(e.obj, F.IdentExpr):
+                    cands = self._one_word_candidates.get(e.obj.name) or []
+                    for st in cands:
+                        if (M.struct_is_one_field(st)
+                                and M.struct_sole_field_name(st) == e.member):
+                            e = e.obj
+                            break
+                    else:
+                        # A local bound to a one-word struct's constructor
+                        # (`r = B()`): `_one_word_candidates` is seeded from the
+                        # frame analysis and may not name a bare constructor
+                        # binding, so fall back to the value-kinds table.
+                        cc = getattr(self._vkinds, "_ctor_calls", {}).get(
+                            e.obj.name if isinstance(e, F.MemberExpr) else "")
+                        if isinstance(cc, dict):
+                            for _site, val in cc.items():
+                                if not isinstance(val, tuple) or not val:
+                                    continue
+                                st = self._structs.get(val[0])
+                                if (st is not None
+                                        and M.struct_is_one_field(st)
+                                        and M.struct_sole_field_name(st)
+                                        == (e.member if isinstance(
+                                            e, F.MemberExpr) else None)):
+                                    if isinstance(e, F.MemberExpr):
+                                        e = e.obj
+                                    break
                 self._emit_expr(e)
                 self._push_word()
             return True
@@ -202,14 +239,66 @@ class LastWords:
         return value if name in (self._structs or {}) \
             and _own_init(name, self._structs) else None
 
+    def _held_construction(self, name):
+        """The call that made the instance `name` holds, or None.
+
+        The value-kinds scan keeps every binding of a local: one construction
+        site is recorded as `{site: (callee, call)}`, and anything else that
+        binds the name leaves a `None` tombstone. Only a single construction
+        with literal arguments is answered: its arguments are evaluated where
+        the construction is, and writing the line at the `raise` would read
+        them again, after the program may have changed them."""
+        sites = (getattr(getattr(self, "_vkinds", None), "_ctor_calls", None)
+                 or {}).get(name)
+        if not isinstance(sites, dict) or len(sites) != 1:
+            return None
+        _callee, call = next(iter(sites.values()))
+        if call.kwargs or any(_constant(a) is None for a in call.args):
+            return None
+        return call
+
+    def _sole_return(self, name):
+        """The call of a class that the function `name` returns, when the
+        function takes nothing and does nothing but return that one call; None
+        otherwise. The class must be one the program or the builtins name, so
+        a function that returns a call of another function is not followed."""
+        fn = (getattr(self, "_functions", None) or {}).get(name)
+        if not isinstance(fn, F.FunctionDef) or fn.params or fn.decorators \
+                or getattr(fn, "is_generator", False) \
+                or getattr(fn, "is_async", False) or len(fn.body) != 1:
+            return None
+        stmt = fn.body[0]
+        if not isinstance(stmt, F.ReturnStmt) or not isinstance(
+                stmt.value, F.CallExpr) or not isinstance(
+                stmt.value.func, F.IdentExpr):
+            return None
+        cls = stmt.value.func.name
+        if cls not in (self._structs or {}) and not _is_exception_class(cls):
+            return None
+        return stmt.value
+
     def _line_of(self, value):
         """The last line for `raise value`: a text, `Words`, or None if it is
         not known here."""
         structs = self._structs or {}
+        if isinstance(value, F.CallExpr) and isinstance(value.func, F.IdentExpr) \
+                and not value.args and not value.kwargs \
+                and value.func.name not in structs \
+                and not _is_exception_class(value.func.name):
+            # `raise make()` with `make` a function: the line is the line of
+            # the instance it returns, when that is all the function does.
+            returned = self._sole_return(value.func.name)
+            return None if returned is None else self._line_of(returned)
         if isinstance(value, F.IdentExpr):
             name, args = value.name, []
             if name in structs and _own_init(name, structs):
                 return None
+            if name not in structs and not _is_exception_class(name):
+                # `e = E("boom")` and then `raise e`: the name holds the
+                # instance its one construction made, and CPython's line is
+                # the line of that construction.
+                held = self._held_construction(name)
+                return None if held is None else self._line_of(held)
         elif isinstance(value, F.CallExpr) \
                 and isinstance(value.func, F.IdentExpr) \
                 and not value.kwargs and not any(
@@ -273,22 +362,26 @@ class LastWords:
 
     # The two that have the value in a register, at a check that stops.
     def _say_text(self, head, reg):
-        """`head` and the `repr` of the text in `reg`. One that needs an escape
-        in it is left out: what was said before is all there is."""
+        """`head` and the `repr` of the text in `reg`."""
         if not self.python_source:
             return
-        end, double = self._word_label("end"), self._word_label("double")
+        end = self._word_label("end")
+        double = self._word_label("double")
+        escaped = self._word_label("escaped")
         self._keep_word(reg)
         self._ask_kept("strpbrk", "\\\x7f" + "".join(map(chr, range(1, 32))))
-        self._jump_if_word(end)
+        self._jump_if_word(escaped)
         self._ask_kept("strpbrk", "'")
         self._jump_if_word(double)
         self._write_kept(head + "'%s'\n")
         self._jump(end)
         self.asm.label(double)
         self._ask_kept("strpbrk", '"')
-        self._jump_if_word(end)
+        self._jump_if_word(escaped)
         self._write_kept(head + '"%s"\n')
+        self._jump(end)
+        self.asm.label(escaped)
+        self._emit_say_text_escaped(head)
         self.asm.label(end)
 
     def _say_number(self, head, reg, tail=""):
@@ -324,6 +417,13 @@ class LastWords:
         if M.subscript_container_name(obj, self._expr_str_kind(obj)) \
                 == "bytearray":
             return None
+        if M.is_template_list_kind(self._expr_str_kind(obj)):
+            # A Template field tuple: CPython's own emulated line for an
+            # out-of-range read of one is `IndexError: tuple index out of
+            # range` (measured), and `subscript_container_name` already says
+            # "tuple" for the formal diagnostic — the same word here, so the
+            # two lines cannot name different containers.
+            return "tuple"
         if isinstance(obj, F.TupleExpr) or getattr(obj, "name", None) \
                 in getattr(self, "_tuple_vars", ()):
             return "tuple"
@@ -442,6 +542,125 @@ class Arm64LastWords(LastWords):
     def _jump(self, label):
         self._emit_b_to(label)
 
+    def _emit_say_text_escaped(self, head):
+        """Write `head` and the repr of the kept string, escaping as needed."""
+        a = self.asm
+        keep_single = self._word_label("esc_sq")
+        loop = self._word_label("esc_loop")
+        done = self._word_label("esc_done")
+        next_ch = self._word_label("esc_next")
+        is_backslash = self._word_label("esc_bs")
+        is_quote = self._word_label("esc_q")
+        is_nl = self._word_label("esc_nl")
+        is_tab = self._word_label("esc_tab")
+        is_cr = self._word_label("esc_cr")
+        is_ctrl = self._word_label("esc_ctrl")
+        emit_char = self._word_label("esc_ch")
+
+        # Quote choice: use " only when the string has ' and no ".
+        a.emit(A.encode_movz_xd_imm(21, ord("'")))
+        self._ask_kept("strpbrk", "'")
+        a.emit(A.encode_cbz_xn(0, 0))
+        a.emit_label_rel(keep_single, here_offset=-4)
+        self._ask_kept("strpbrk", '"')
+        a.emit(A.encode_cbnz_xn(0, 0))
+        a.emit_label_rel(keep_single, here_offset=-4)
+        a.emit(A.encode_movz_xd_imm(21, ord('"')))
+        a.label(keep_single)
+
+        def emit_lit(s):
+            def emit():
+                a.emit(A.encode_movz_xd_imm(0, 2))
+                self.asm.emit_adrp_add(1, self._intern_string(s))
+                self._emit_extern_call("dprintf", 2)
+            self._trap_calls(emit)
+
+        def emit_fmt(fmt, reg, is_char=False):
+            def emit():
+                a.emit(A.encode_movz_xd_imm(0, 2))
+                self.asm.emit_adrp_add(1, self._intern_string(fmt))
+                a.emit(A.encode_mov_zr_xn(2, reg))
+                self._emit_extern_call("dprintf", 3)
+            self._trap_calls(emit)
+
+        # Print head.
+        emit_lit(head)
+        # Print opening quote.
+        emit_fmt("%c", 21)
+
+        # Loop over bytes.
+        a.emit(A.encode_mov_zr_xn(20, 19))
+        a.label(loop)
+        a.emit(A.encode_ldrb_wd_wn(22, 20, 0))
+        a.emit(A.encode_cbz_xn(0, 22))
+        a.emit_label_rel(done, here_offset=-4)
+
+        # backslash
+        a.emit(A.encode_cmp_xn_imm(22, 92))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_backslash, here_offset=-4)
+        # quote char
+        a.emit(A.encode_cmp_xn_xm(22, 21))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_quote, here_offset=-4)
+        # newline
+        a.emit(A.encode_cmp_xn_imm(22, 10))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_nl, here_offset=-4)
+        # tab
+        a.emit(A.encode_cmp_xn_imm(22, 9))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_tab, here_offset=-4)
+        # carriage return
+        a.emit(A.encode_cmp_xn_imm(22, 13))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_cr, here_offset=-4)
+        # control char (< 0x20) or DEL (0x7f)
+        a.emit(A.encode_cmp_xn_imm(22, 0x20))
+        a.emit(A.encode_b_cond("cc", 0))
+        a.emit_label_rel(is_ctrl, here_offset=-4)
+        a.emit(A.encode_cmp_xn_imm(22, 0x7f))
+        a.emit(A.encode_b_cond("eq", 0))
+        a.emit_label_rel(is_ctrl, here_offset=-4)
+        # normal char
+        emit_fmt("%c", 22)
+        self._emit_b_to(next_ch)
+
+        a.label(is_backslash)
+        emit_lit("\\\\")
+        self._emit_b_to(next_ch)
+
+        a.label(is_quote)
+        # print backslash then quote char
+        emit_lit("\\")
+        emit_fmt("%c", 21)
+        self._emit_b_to(next_ch)
+
+        a.label(is_nl)
+        emit_lit("\\n")
+        self._emit_b_to(next_ch)
+
+        a.label(is_tab)
+        emit_lit("\\t")
+        self._emit_b_to(next_ch)
+
+        a.label(is_cr)
+        emit_lit("\\r")
+        self._emit_b_to(next_ch)
+
+        a.label(is_ctrl)
+        emit_fmt("\\x%02x", 22)
+        self._emit_b_to(next_ch)
+
+        a.label(next_ch)
+        a.emit(A.encode_add_xd_xn_imm(20, 20, 1))
+        self._emit_b_to(loop)
+
+        a.label(done)
+        # Print closing quote and newline.
+        emit_fmt("%c", 21)
+        emit_lit("\n")
+
 
 class X8664LastWords(LastWords):
     """The machine half for x86-64, with RBX for the word."""
@@ -525,3 +744,126 @@ class X8664LastWords(LastWords):
 
     def _jump(self, label):
         self._emit_jmp(label)
+
+    def _emit_say_text_escaped(self, head):
+        """Write `head` and the repr of the kept string, escaping as needed."""
+        a = self.asm
+        R = X.Reg
+        keep_single = self._word_label("esc_sq")
+        loop = self._word_label("esc_loop")
+        done = self._word_label("esc_done")
+        next_ch = self._word_label("esc_next")
+        is_backslash = self._word_label("esc_bs")
+        is_quote = self._word_label("esc_q")
+        is_nl = self._word_label("esc_nl")
+        is_tab = self._word_label("esc_tab")
+        is_cr = self._word_label("esc_cr")
+        is_ctrl = self._word_label("esc_ctrl")
+
+        # Quote choice: use " only when the string has ' and no ".
+        self._emit_mov_imm(R.R13, ord("'"))
+        self._ask_kept("strpbrk", "'")
+        a.emit(X.encode_test_r64_r64(R.RAX, R.RAX))
+        a.emit(X.encode_jcc_rel32(0x4, 0))  # je -> no single quote
+        a.emit_label_rel32(keep_single, -4)
+        self._ask_kept("strpbrk", '"')
+        a.emit(X.encode_test_r64_r64(R.RAX, R.RAX))
+        a.emit(X.encode_jcc_rel32(0x5, 0))  # jne -> has both
+        a.emit_label_rel32(keep_single, -4)
+        self._emit_mov_imm(R.R13, ord('"'))
+        a.label(keep_single)
+
+        def emit_lit(s):
+            def emit():
+                self._emit_mov_imm(R.RDI, 2)
+                self._load_text(R.RSI, s)
+                self._emit_mov_imm(R.RAX, 0)
+                self._emit_extern_call("dprintf")
+            self._trap_calls(emit)
+
+        def emit_fmt(fmt, reg):
+            def emit():
+                self._emit_mov_imm(R.RDI, 2)
+                self._load_text(R.RSI, fmt)
+                a.emit(X.encode_mov_r64_r64(R.RDX, reg))
+                self._emit_mov_imm(R.RAX, 0)
+                self._emit_extern_call("dprintf")
+            self._trap_calls(emit)
+
+        # Print head.
+        emit_lit(head)
+        # Print opening quote.
+        emit_fmt("%c", R.R13)
+
+        # Loop over bytes.
+        a.emit(X.encode_mov_r64_r64(R.R12, R.RBX))
+        a.label(loop)
+        a.emit(X.encode_movzx_r64_rm8(R.R14, R.R12, 0))
+        a.emit(X.encode_test_r64_r64(R.R14, R.R14))
+        a.emit(X.encode_jcc_rel32(0x4, 0))  # je -> done
+        a.emit_label_rel32(done, -4)
+
+        # backslash
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 92))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_backslash, -4)
+        # quote char
+        a.emit(X.encode_cmp_r64_r64(R.R14, R.R13))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_quote, -4)
+        # newline
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 10))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_nl, -4)
+        # tab
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 9))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_tab, -4)
+        # carriage return
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 13))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_cr, -4)
+        # control char (< 0x20) or DEL (0x7f)
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 0x20))
+        a.emit(X.encode_jcc_rel32(0x2, 0))  # jb
+        a.emit_label_rel32(is_ctrl, -4)
+        a.emit(X.encode_cmp_r64_imm32(R.R14, 0x7f))
+        a.emit(X.encode_jcc_rel32(0x4, 0))
+        a.emit_label_rel32(is_ctrl, -4)
+        # normal char
+        emit_fmt("%c", R.R14)
+        self._emit_jmp(next_ch)
+
+        a.label(is_backslash)
+        emit_lit("\\\\")
+        self._emit_jmp(next_ch)
+
+        a.label(is_quote)
+        emit_lit("\\")
+        emit_fmt("%c", R.R13)
+        self._emit_jmp(next_ch)
+
+        a.label(is_nl)
+        emit_lit("\\n")
+        self._emit_jmp(next_ch)
+
+        a.label(is_tab)
+        emit_lit("\\t")
+        self._emit_jmp(next_ch)
+
+        a.label(is_cr)
+        emit_lit("\\r")
+        self._emit_jmp(next_ch)
+
+        a.label(is_ctrl)
+        emit_fmt("\\x%02x", R.R14)
+        self._emit_jmp(next_ch)
+
+        a.label(next_ch)
+        a.emit(X.encode_add_r64_imm32(R.R12, 1))
+        self._emit_jmp(loop)
+
+        a.label(done)
+        # Print closing quote and newline.
+        emit_fmt("%c", R.R13)
+        emit_lit("\n")

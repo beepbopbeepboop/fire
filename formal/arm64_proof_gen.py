@@ -721,11 +721,19 @@ def _lean_string_lit(text: str) -> str:
 
 
 def _is_tstring(node) -> bool:
-    """Whether `node` is a t-string literal — the parser's `TstringLiteral`.
+    """Whether `node` is a PEP 750 Template t-string literal.
+
     The class is named once here, through the same predicate the emitters and
-    the pipeline refusal use (`formal.model.strings.is_tstring_literal`)."""
+    the pipeline refusal use (`formal.model.strings.is_tstring_literal`).
+    A `.mojo` source's t-string is the language's rendered TString text, not a
+    Template: `_prepare_functions` marks it `mojo_rendered`, and the Template
+    proof machinery below must not claim a `mojo_template_new` construction
+    for an image that emits rendered text instead. Such a literal falls
+    through to the ordinary value expression path, which refuses it (there is
+    no rendered-text/runtime-helper domain in the semantic model yet)."""
     from formal import model as M
-    return M.is_tstring_literal(node)
+    return M.is_tstring_literal(node) and not getattr(
+        node, "mojo_rendered", False)
 
 
 def _tstring_binding_target(st):
@@ -1110,7 +1118,8 @@ def _register_tstring_call_bases(fn, tc, scope, typed):
         if node_ is None:
             return None
         try:
-            if M.tstring_build_refusal(node_) is not None:
+            if M.tstring_build_refusal(node_) is not None \
+                    or M.tstring_has_spec_fields(node_):
                 return None
             _strs, interps = M.tstring_template_parts(node_)
             nodes = [M.tstring_expr_node(e, node_)
@@ -4512,6 +4521,15 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
             # reaching here means a caller bypassed the pipeline; the
             # refusal is the same one the emitters raise.
             raise NotImplementedError(refusal)
+        if M.tstring_has_spec_fields(node):
+            # The code generators evaluate a spec's nested fields to the
+            # substituted text before building the Interpolation; the proof
+            # model's `Template` term spells `format_spec` as a literal
+            # string, so modelling it here would state the raw `>{w}` spec.
+            raise NotImplementedError(
+                "model: a t-string format spec with a nested replacement "
+                "field is evaluated at run time by the code generators and "
+                "has no literal-string Template term in this proof model")
         strings, interps = M.tstring_template_parts(node)
         interp_parts = []
         for expr_text, spec, conv in interps:
@@ -6137,6 +6155,12 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
     if isinstance(e, String):
         return _str_addr_term(e, scope)
     if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        if getattr(e, "mojo_rendered", False):
+            raise NotImplementedError(
+                "model: a `.mojo` source's t-string renders TString text via "
+                "the runtime render helpers, and this semantic model has no "
+                "rendered-text composition domain; refusing rather than "
+                "stating a Template construction the image does not perform")
         # REFUSED in VALUE position, and that is still the honest answer:
         # a t-string's value is a Template (PEP 750), a heap object the
         # runtime constructors build, and a `UInt64` term cannot name it.
@@ -6980,6 +7004,13 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
     if isinstance(e, String):
         return _str_addr_term(e, scope)
     if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        if getattr(e, "mojo_rendered", False):
+            raise NotImplementedError(
+                "typed model: a `.mojo` source's t-string renders TString "
+                "text via the runtime render helpers, and this semantic model "
+                "has no rendered-text composition domain; refusing rather "
+                "than stating a Template construction the image does not "
+                "perform")
         # The typed twin of `_expr_go`'s refusal, and the arm whose
         # ABSENCE was a fabrication hole: without it a t-string fell
         # through every arm below to the trailing `(0 : UInt64)`, so a
@@ -8646,6 +8677,11 @@ def _expr_ast(e, scope=None) -> str:
         # refusal rather than a library edit.
         raise NotImplementedError(_ternary_ast_gap_message())
     if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        if getattr(e, "mojo_rendered", False):
+            raise NotImplementedError(
+                "eval_eq_mojo: a `.mojo` source's t-string renders TString "
+                "text; `MojoExpr` has no rendered-text form, so the bridge "
+                "is omitted for this function")
         # The bridge's half of `_expr_go`'s refusal: `MojoExpr` has no
         # Template constructor, and the trailing `MojoExpr.int 0` below
         # would state the bridge about a DIFFERENT program (one whose

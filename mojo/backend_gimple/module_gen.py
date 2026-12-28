@@ -3979,7 +3979,8 @@ def _emit_reflection_dispatch(self, parts):
                 if (_as_str(sn) + '_' + _mm_attr in _cm_names
                         or _mm_sym in _cm_names):
                     _mm_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
+                                f'mojo_class_handle ((int64_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL)')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
@@ -4004,7 +4005,8 @@ def _emit_reflection_dispatch(self, parts):
                 if (_as_str(sn) + '_' + _ia_attr in _cm_names_i
                         or _ia_sym in _cm_names_i):
                     _ia_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
+                                f'mojo_class_handle ((int64_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL)')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_ia_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
@@ -9615,7 +9617,10 @@ def _gmp_fnptr_default_word(_node, _boxed: bool, _kind: bool, _none_default: boo
                 return 'mojo_box_none ()'
             return '(int64_t)0'
         if _nm in _BUILTIN_EXC_PARENT:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
+            # The class HANDLE word, not the bare tag: a default that is a
+            # class value answers the same word the class name lowers to
+            # (the int-equal-to-class-tag printing bug).
+            return f'mojo_class_handle ((int64_t){_struct_type_id(_nm)}LL)'
         return None
     return None
 
@@ -9769,7 +9774,9 @@ def _gmp_method_sig_default_word(self, _node, _boxed: bool, _kind: bool,
     if isinstance(_node, IdentExpr):
         _nm = _as_str(getattr(_node, 'name', ''))
         if _nm in _struct_names:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
+            # The class HANDLE word, not the bare tag (a class default is a
+            # class value like any other).
+            return f'mojo_class_handle ((int64_t){_struct_type_id(_nm)}LL)'
     return _gmp_fnptr_default_word(_node, _boxed, _kind, _none_default)
 
 
@@ -10026,9 +10033,17 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     """
     _decs = []
     _sd = (getattr(self, '_struct_name_owner', None) or {}).get(_as_str(sn))
+    if _sd is None:
+        _sd = (getattr(self, '_imported_dataclass_defs', None) or {}).get(_as_str(sn))
     if _sd is not None:
         _decs = [ast_rewriter._decorator_name(_d)
                  for _d in (getattr(_sd, 'decorators', None) or [])]
+    # An imported @dataclass carries its decorator on the imported StructDef
+    # stored in `_imported_dataclass_defs` (its own `_struct_name_owner` entry
+    # is absent in the importing unit), so a struct found there is a dataclass
+    # by construction.
+    if 'dataclass' not in _decs and _as_str(sn) in (getattr(self, '_imported_dataclass_defs', None) or {}):
+        _decs = ['dataclass']
     if 'dataclass' not in _decs:
         for _attr in ('_struct_decorators', 'struct_decorators'):
             _dmap = getattr(self, _attr, None) or {}
@@ -10044,7 +10059,7 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     return 'dataclass' in _decs
 
 
-def _dc_field_names(self, sn: str) -> list:
+def _dc_class_field_names(self, sn: str) -> list:
     """The ordered dataclass field names of decorated struct `sn` -- the
     KEYS of the mapping CPython's `@dataclass` decorator installs as
     `Cls.__dataclass_fields__`.
@@ -10070,6 +10085,8 @@ def _dc_field_names(self, sn: str) -> list:
     _owners = getattr(self, '_struct_name_owner', None) or {}
     _sd = _owners.get(_as_str(sn))
     if _sd is None:
+        _sd = (getattr(self, '_imported_dataclass_defs', None) or {}).get(_as_str(sn))
+    if _sd is None:
         return out
     _bases = _as_list(getattr(_sd, 'bases', None))
     _own_start = 0
@@ -10080,7 +10097,7 @@ def _dc_field_names(self, sn: str) -> list:
             continue
         _own_start += len(_as_list(getattr(_bsd, 'fields', None)))
         if _struct_has_dataclass_decorator(self, _bn):
-            for _bf in _dc_field_names(self, _bn):
+            for _bf in _dc_class_field_names(self, _bn):
                 if _as_str(_bf) not in out:
                     out.append(_as_str(_bf))
     _fields = _as_list(getattr(_sd, 'fields', None))
@@ -10098,11 +10115,26 @@ def _dc_field_names(self, sn: str) -> list:
             continue
         if _fn in ('__mojo_type_id', '__mojo_present', '__dataclass_fields__'):
             continue
-        if not _as_str(_ann.get(_as_str(sn) + '.' + _fn)):
+        _has_ann = _as_str(_ann.get(_as_str(sn) + '.' + _fn))
+        if not _has_ann and _as_str(sn) in (getattr(self, '_imported_dataclass_defs', None) or {}):
+            # Imported dataclasses never got a `_field_annotations` entry in
+            # this unit, but their fields carry annotations on the imported
+            # StructDef; treat any non-pseudo field as annotated.
+            _has_ann = True
+        if not _has_ann:
             continue
         if _fn not in out:
             out.append(_fn)
     return out
+
+
+def _register_literal(text: str) -> str:
+    """The C statement that registers one bare class-attribute literal with the
+    runtime. A string read back out of the attribute travels as a word, and
+    `mojo_boxed_is_str` takes an unregistered __TEXT address for an integer
+    (identical literals merge within a translation unit, so this names the
+    object the initialiser stores)."""
+    return f'  mojo_str_register ((char *)"{_c_escape(text)}");'
 
 
 def _dc_dict_setters(self, sn: str, varname: str) -> str:
@@ -10117,7 +10149,7 @@ def _dc_dict_setters(self, sn: str, varname: str) -> str:
     misses `.name` on it -- a recorded residual; every measured consumer
     (Lib/_colorize.py's ThemeSection) iterates KEYS / takes len only."""
     _txt = ''
-    for _fn in _dc_field_names(self, sn):
+    for _fn in _dc_class_field_names(self, sn):
         _e = _c_escape(_as_str(_fn))
         _txt += f'mojo_dict_set_str({varname}, "{_e}", "{_e}"); '
     return _txt
@@ -10135,10 +10167,14 @@ def _dc_construct_setters(self, sn: str) -> str:
     _txt = ''
     _fmap = self.struct_field_types.get(_as_str(sn), {}) or {}
     _idx = 0
-    for _fn0 in _dc_field_names(self, sn):
+    for _fn0, _is_iv in _dc_ctor_slots(self, sn):
         _fn = _as_str(_fn0)
         _ft = _as_str(_fmap.get(_fn, 'int64_t'))
         _idx += 1
+        if _is_iv:
+            # An InitVar takes a positional slot but is not stored: its value
+            # goes to `__post_init__` (see `_dataclass_post_init_call`).
+            continue
         if re.match(r'^.+\[\d+\]$', _ft):
             continue
         _dst = f'_p->{_safe_field(_fn)}'
@@ -10156,14 +10192,16 @@ def _dc_construct_setters(self, sn: str) -> str:
     return _txt
 
 
-def _struct_method_call_decl(self, sn: str, method: str):
-    """`(def_sn, csym, proto, arg)` for the no-argument method `method` of
-    `sn` (own or inherited), or None when no such method exists.
+def _struct_method_target(self, sn: str, method: str):
+    """`(def_sn, csym, ret, arg_ctypes)` for the method `method` of `sn` (own or
+    inherited), or None when no such method exists. `arg_ctypes` are the C
+    types of the parameters AFTER `self`, in declaration order.
 
-    Used by the raw-C `_mojo_dc_construct_<S>` builder, which runs ahead of
-    `_emit_struct_method_prototypes` and therefore needs its own declaration
-    of any method symbol it calls. `arg` is `_p` (or a cast to the defining
-    base struct)."""
+    The types come from the same per-overload table the definition is emitted
+    from (`func_param_types`, which lists `self` first), so a declaration built
+    here cannot disagree with the definition it declares. When the table has no
+    entry yet, each parameter takes the definition's own fallback: its resolved
+    annotation, else the inferred call-site type, else `int64_t`."""
     _seen: list = []
     _todo: list = [sn]
     _def_sd = None
@@ -10204,23 +10242,150 @@ def _struct_method_call_decl(self, sn: str, method: str):
     _ret = _as_str(self.func_return_types.get(f"{_key}{_oid}")
                    or self.func_return_types.get(_key)
                    or self._resolve_type(getattr(_def_m, 'return_type', None)))
-    _proto = f"{_ret} {_csym} ({_def_sn} *);"
-    _arg = '_p' if _def_sn == _as_str(sn) else f"({_def_sn} *)_p"
+    _table = self.func_param_types.get(_csym)
+    if _table is None:
+        _table = self.func_param_types.get(_key)
+    _arg_ct: list = []
+    if _table is not None:
+        _arg_ct = [_as_str(_t) for _t in list(_table)[1:]]
+    else:
+        for _pname, _ptype in _def_m.params:
+            _pn = _as_str(_pname)
+            if _pn == 'self' or _pn.startswith('**'):
+                continue
+            if _pn.startswith('*'):
+                _arg_ct.append('MojoList *')
+            elif _ann_absent(_ptype) and hasattr(self, '_inferred_param_types'):
+                _arg_ct.append(_as_str(_ipt_get(self, _key, _pn)) or 'int64_t')
+            else:
+                _arg_ct.append(_as_str(self._resolve_type(_ptype)) or 'int64_t')
+    return _def_sn, _csym, _ret, _arg_ct
+
+
+def _struct_method_call_decl(self, sn: str, method: str, arg_exprs=()):
+    """`(def_sn, csym, proto, arg)` for the method `method` of `sn` (own or
+    inherited), or None when no such method exists.
+
+    Used by the raw-C `_mojo_dc_construct_<S>` builder, which runs ahead of
+    `_emit_struct_method_prototypes` and therefore needs its own declaration
+    of any method symbol it calls. `arg` is `_p` (or a cast to the defining
+    base struct), followed by `arg_exprs` (C expressions for the parameters
+    after `self`, in declaration order). The proto spells the same parameter
+    types as the definition (see `_struct_method_target`)."""
+    _t = _struct_method_target(self, sn, method)
+    if _t is None:
+        return None
+    _def_sn, _csym, _ret, _arg_ct = _t
+    _proto = f"{_ret} {_csym} ({_def_sn} *{''.join(', ' + _c for _c in _arg_ct)});"
+    _self = '_p' if _def_sn == _as_str(sn) else f"({_def_sn} *)_p"
+    _arg = ', '.join([_self] + [_as_str(_e) for _e in arg_exprs])
     return _def_sn, _csym, _proto, _arg
 
 
+def _dc_ctor_slots(self, sn: str) -> list:
+    """`[(name, is_initvar)]`: the positional constructor slots of the dataclass
+    `sn`, in CPython's `__init__` order.
+
+    Without `InitVar`s this is exactly the stored-field order of
+    `_dc_class_field_names`. With them, each InitVar pseudo-field sits at its
+    declaration position among the stored fields (the order `emit_calls`'
+    `_ctor_params` binds positional arguments by), so `D(3, 4)` binds `4` to
+    the parameter CPython binds it to, not to the next stored field."""
+    _stored = [_as_str(_f) for _f in _dc_class_field_names(self, sn)]
+    _sdef = funcs_shared.dataclass_def(self, sn)
+    _ivs = ast_rewriter.dataclass_initvars(_sdef) if _sdef is not None else []
+    if not _ivs:
+        return [(_f, False) for _f in _stored]
+    _iv_names = [_as_str(_n) for _n, _nd in _ivs]
+    _out: list = []
+    _seen: set = set()
+    for _fd in (_sdef.fields or []):
+        _pn = _as_str(ast_rewriter._field_decl_name(_fd))
+        if not _pn or _pn in _seen:
+            continue
+        if _pn in _iv_names:
+            _out.append((_pn, True))
+            _seen.add(_pn)
+        elif _pn in _stored:
+            _out.append((_pn, False))
+            _seen.add(_pn)
+    for _f in _stored:
+        if _f not in _seen:
+            _out.append((_f, False))
+            _seen.add(_f)
+    return _out
+
+
+def _dc_initvar_default_c(name: str, node, ctype: str) -> str:
+    """The C value of an `InitVar`'s declared default, for a constructor call that
+    omitted it. Only a number, bool or float literal (optionally negated) can be
+    spelled here: the raw constructor builder runs outside any statement lowering,
+    so anything else is refused rather than guessed."""
+    _neg = False
+    if isinstance(node, UnaryOp) and _as_str(node.op) == '-':
+        _neg = True
+        node = node.operand
+    if isinstance(node, BoolLiteral):
+        _txt = '1' if node.value else '0'
+    elif isinstance(node, IntLiteral) and abs(node.value) < (1 << 63):
+        _txt = str(node.value) + 'LL'
+    elif isinstance(node, FloatLiteral) and gimple_ctypes.TypeLattice.is_double(ctype):
+        _txt = _float_c_literal(node.value)
+    else:
+        raise NotImplementedError(
+            f"dataclass {name!r}: InitVar default is not a number/bool literal, "
+            f"so the raw constructor builder cannot pass it to __post_init__")
+    return f"(({ctype})({'-' if _neg else ''}{_txt}))"
+
+
 def _dataclass_post_init_call(self, sn: str) -> tuple[str, str]:
-    """Prototype and call for the dataclass `sn`'s `__post_init__(self)`, or
-    `('', '')` when it has none (or is in a library dylib, which skips the
-    call, see `funcs_shared.has_post_init`)."""
+    """Prototype and call for the dataclass `sn`'s `__post_init__`, or `('', '')`
+    when it has none (or is in a library dylib, which skips the call, see
+    `funcs_shared.has_post_init`).
+
+    The call passes one argument per `InitVar`, in declaration order (CPython's
+    `__post_init__` signature): the constructor's value for it when the caller
+    supplied one (by slot position or by keyword, read from the builder's
+    `_args`/`_kw`), else the declared default. The prototype and the call name the
+    same parameter types as the definition (`_struct_method_target`)."""
     import mojo.middle.funcs_shared as _gfs_dc
     if not _gfs_dc.has_post_init(self, sn):
         return '', ''
-    _mi = _struct_method_call_decl(self, sn, '__post_init__')
+    _sdef = _gfs_dc.dataclass_def(self, sn)
+    _ivs = ast_rewriter.dataclass_initvars(_sdef) if _sdef is not None else []
+    _slots = _dc_ctor_slots(self, sn)
+    _decls = ''
+    _iv_vars: list = []
+    for _k in range(len(_ivs)):
+        _ivn = _as_str(_ivs[_k][0])
+        _ivnode = _ivs[_k][1]
+        _t = _struct_method_target(self, sn, '__post_init__')
+        _ct = _as_str(_t[3][_k]) if _t is not None and _k < len(_t[3]) else 'int64_t'
+        _var = f"_iv{_k}"
+        _iv_vars.append(_var)
+        _e = _c_escape(_ivn)
+        _pos = None
+        for _si in range(len(_slots)):
+            if _slots[_si][1] and _slots[_si][0] == _ivn:
+                _pos = _si
+                break
+        _dflt = getattr(_ivnode, 'value', None)
+        _dv = '0' if _dflt is None else _dc_initvar_default_c(_ivn, _dflt, _ct)
+        _decls += f"  {_ct} {_var} = {_dv};\n"
+        if _pos is not None:
+            if gimple_ctypes.TypeLattice.is_double(_ct):
+                _gp = f"mojo_list_get_double(_args, {_pos})"
+                _gk = f'mojo_dict_get_double(_kw, "{_e}")'
+            else:
+                _gp = f"({_ct})(intptr_t)mojo_list_get_int(_args, {_pos})"
+                _gk = f'({_ct})(intptr_t)mojo_dict_get_int(_kw, "{_e}")'
+            _decls += (f"  if (_args && mojo_list_len(_args) > {_pos}) {_var} = {_gp};\n"
+                       f"  if (_kw && mojo_dict_contains(_kw, \"{_e}\")) {_var} = {_gk};\n")
+    _mi = _struct_method_call_decl(self, sn, '__post_init__', _iv_vars)
     if _mi is None:
         return '', ''
     _def_sn, _csym, _proto, _arg = _mi
-    return _proto, f"  {_csym} ({_arg});\n"
+    return _proto, f"{_decls}  {_csym} ({_arg});\n"
 
 
 def _dc_construct_defaults(self, sn: str) -> tuple[str, str]:
@@ -10235,9 +10400,9 @@ def _dc_construct_defaults(self, sn: str) -> tuple[str, str]:
     fmap = self.struct_field_types.get(sn, {}) or {}
     field_idx: dict = {}
     _idx = 0
-    for _fn0 in _dc_field_names(self, sn):
+    for _fn0, _is_iv in _dc_ctor_slots(self, sn):
         _fn = _as_str(_fn0)
-        if _fn not in field_idx:
+        if not _is_iv and _fn not in field_idx:
             field_idx[_fn] = _idx
         _idx += 1
     protos = []
@@ -10529,7 +10694,8 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
                           f"  _p->_data = (MojoDict *) _dd;\n")
         elif _is_list_sub:
             _dsub_init = ("  _dd = mojo_list_new ();\n"
-                          f"  _p->_data = (MojoList *) _dd;\n")
+                          f"  _p->_data = (MojoList *) _dd;\n"
+                          f"  mojo_register_listsub_owner ((int64_t)(intptr_t)_dd, (int64_t){_struct_type_id(sn)});\n")
         else:
             _dsub_init = ""
         # `_init_S` puts a block of `sizeof(S)` bytes into the state a fresh
@@ -10691,6 +10857,23 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
                     f"extern void mojo_register_dictsub_data (int64_t, void *);\n"
                     f"__attribute__((constructor)) static void _mojo_reg_dictsub_{sn} (void) "
                     f"{{ mojo_register_dictsub_data ((int64_t){_struct_type_id(sn)}, (void *)_mojo_dictsub_data_{sn}); }}")
+            # The list twin: a builtin-`list` subclass carries its elements in
+            # a hidden `_data` MojoList field. Register the getter by tag so
+            # the runtime can unwrap an opaque-word instance back to its
+            # backing list for len/subscript/iteration/membership -- see
+            # fire_runtime.c `mojo_register_listsub_data` / `_listsub_unwrap`.
+            # A struct that is both a dict and a list subclass has its one
+            # `_data` slot claimed by the dict block above (see
+            # `_gmp_register_list_subclass_backing_store`), so skip it here.
+            _lsc = getattr(self, '_list_subclass_structs', None)
+            if _lsc is not None and sn in _lsc and not _is_dict_sub:
+                parts.append(
+                    f"static MojoList * _mojo_listsub_data_{sn} (void *obj) "
+                    f"{{ return (({sn} *)obj)->_data; }}")
+                parts.append(
+                    f"extern void mojo_register_listsub_data (int64_t, void *);\n"
+                    f"__attribute__((constructor)) static void _mojo_reg_listsub_{sn} (void) "
+                    f"{{ mojo_register_listsub_data ((int64_t){_struct_type_id(sn)}, (void *)_mojo_listsub_data_{sn}); }}")
             parts.append('')
         # Construction through a class VALUE (`cls(**state)` in a
         # classmethod, `type(self)(...)` in `copy_with`): the callee word
@@ -11271,9 +11454,13 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 except Exception:
                     _home = None
                 if _home:
-                    # No member gate (see the docstring): a bare tag
-                    # literal references nothing, so any TU may answer it.
-                    _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
+                    # No member gate (see the docstring): the handle call
+                    # references nothing at compile time, so any TU may
+                    # answer it. The word is the class HANDLE, not the bare
+                    # tag: a class read through the module object is a class
+                    # value like any other.
+                    _get = f'mojo_class_handle ((int64_t)' \
+                           f'{_struct_type_id(_as_str(_home[1]))}LL)'
             if not _get and _tu_member:
                 _vhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _vhome:
@@ -11606,6 +11793,7 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                 for k, vv in _pairs)
                             if _all_str:
                                 for k, vv in _pairs:
+                                    _di.append(_register_literal(vv.value))
                                     _di.append(
                                         f'  mojo_dict_set_str ({mangled}, "{_c_escape(k.value)}", '
                                         f'"{_c_escape(vv.value)}");')
@@ -11619,8 +11807,10 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                     _sl = f'{mangled}__sl{_sig_tmp}'
                                     _di.append(f'  MojoList *{_pl} = mojo_list_new();')
                                     for _pe in vv.elements[1].elements:
+                                        _di.append(_register_literal(_pe.value))
                                         _di.append(f'  mojo_list_append_str ({_pl}, "{_c_escape(_pe.value)}");')
                                     _di.append(f'  MojoList *{_sl} = mojo_list_new();')
+                                    _di.append(_register_literal(vv.elements[0].value))
                                     _di.append(f'  mojo_list_append_str ({_sl}, "{_c_escape(vv.elements[0].value)}");')
                                     _di.append(f'  mojo_list_append_int ({_sl}, (int64_t){_pl});')
                                     _di.append(f'  mojo_dict_set_int ({mangled}, "{_c_escape(k.value)}", (int64_t){_sl});')
@@ -11634,6 +11824,7 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                                          else [])
                             for elt in _lst_elts:
                                 if isinstance(elt, StringLiteral):
+                                    _lit_init_lines.append(_register_literal(elt.value))
                                     _lit_init_lines.append(f'  mojo_list_append_str ({mangled}, "{_c_escape(elt.value)}");')
                                 elif isinstance(elt, IntLiteral):
                                     _lit_init_lines.append(f'  mojo_list_append_int ({mangled}, {_signed_int64_c_literal(elt.value)});')
@@ -11677,12 +11868,28 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
                             ctype = 'int64_t'
                             class_attr_inits.append(
                                 f'  {mangled} = {_signed_int64_c_literal(-v.operand.value)};')
+                        elif isinstance(v, FloatLiteral):
+                            # A float literal class attribute: a `double` global
+                            # seeded with the literal.
+                            ctype = 'double'
+                            class_attr_inits.append(
+                                f'  {mangled} = {_float_c_literal(v.value)};')
                         else:
                             # A reference to a module global is stored by the
                             # class statement's top-level store (see
                             # _module_class_attr_global_stores), typed as that
                             # global. Anything else is seeded by no one here.
-                            ctype = _module_class_attr_global_ctype(self, v) or 'int64_t'
+                            _ta = getattr(field, 'type_ann', None)
+                            _plain_float_attr = (
+                                isinstance(_ta, str)
+                                and not gimple_ctypes.is_boxed_number_ann(_ta)
+                                and '|' not in _ta
+                                and '[' not in _ta
+                                and _mojo_type(_ta) == 'double')
+                            if _plain_float_attr:
+                                ctype = 'double'
+                            else:
+                                ctype = _module_class_attr_global_ctype(self, v) or 'int64_t'
                         class_attr_decls.append(f"{ctype} {mangled};")
                         self._global_var_types[mangled] = ctype
                         # a float literal has no global of its own kind (it is read as a
@@ -15652,6 +15859,7 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     are pre-signature and either may be the first to see a function."""
     import mojo.middle.infra_infer as ginf
     self._param_box_names: dict[str, set] = {}
+    self._param_none_test_names: dict[str, set] = {}
     # A function-value parameter some call site binds to a kind-testing lambda
     # (`infra_infer.callback_kind_param_names`): the forwarding call inside the
     # callee must keep the tagged word instead of unboxing it (funcs/34).
@@ -15793,6 +16001,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
         self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
             self, _fs_pb) | ginf.param_default_int_tested_names(
             self, _fs_pb, _fk_pb)
+        self._param_none_test_names[_fk_pb] = ginf.param_none_test_names(
+            self, _fs_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, self._param_box_names.get(_fk_pb, set()))
         ginf.record_none_defaults(self, _fk_pb, _fs_pb,
@@ -15808,6 +16018,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._param_kind_names[_pbk] = ginf.param_kind_test_names(
                     self, _pm_pb) | ginf.param_default_int_tested_names(
                     self, _pm_pb, _pbk)
+                self._param_none_test_names[_pbk] = ginf.param_none_test_names(
+                    self, _pm_pb)
                 # The positional parameter names a CALL of this method binds
                 # (the receiver excluded), for `_box_param_call_args`. A method
                 # call has no `_func_param_names` row: that table is the free
@@ -15887,6 +16099,18 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 if isinstance(_imp_info, dict) else None
         except Exception:
             _imp_fn = None
+        if _imp_fn is None and isinstance(_imp_info, dict):
+            try:
+                _imp_mod = _imp_info.get('module')
+                _orig = _imp_info.get('original_name') or _imp_name
+                if _imp_mod:
+                    for _fs in (self._parsed_import(_imp_mod)[2] or []):
+                        if (isinstance(_fs, FunctionDef)
+                                and _as_str(_fs.name) == _as_str(_orig)):
+                            _imp_fn = _fs
+                            break
+            except Exception:
+                _imp_fn = None
         if _imp_fn is None:
             continue
         try:
@@ -15894,17 +16118,32 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self, _imp_fn, _as_str(_imp_name))
         except Exception:
             _imp_tested = set()
+        try:
+            _imp_none_tested = ginf.param_none_test_names(self, _imp_fn)
+        except Exception:
+            _imp_none_tested = set()
+        try:
+            _imp_none_box = ginf.param_none_box_names(self, _imp_fn)
+        except Exception:
+            _imp_none_box = set()
         _imp_boxed: set = funcs_shared.number_params(_imp_fn)
         for _it in _imp_tested:
             _imp_boxed.add(_as_str(_it))
-        if not _imp_boxed:
+        for _nt in _imp_none_tested:
+            _imp_boxed.add(_as_str(_nt))
+        if not _imp_boxed and not _imp_none_box:
             continue
-        self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
-            _imp_boxed)
-        self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
-            _imp_tested)
-        self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
-            ginf.param_tagged_defaults(_imp_fn, _imp_boxed))
+        if _imp_boxed:
+            self._param_box_names.setdefault(_as_str(_imp_name), set()).update(
+                _imp_boxed)
+            self._param_kind_names.setdefault(_as_str(_imp_name), set()).update(
+                _imp_tested)
+            self._param_box_defaults.setdefault(_as_str(_imp_name), {}).update(
+                ginf.param_tagged_defaults(_imp_fn, _imp_boxed))
+        self._param_none_test_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_none_tested)
+        self._param_none_test_names.setdefault(_as_str(_imp_name), set()).update(
+            _imp_none_box)
         # The slot alignment `_box_param_call_args` reads the parameter
         # NAME from: an imported bare name has no `_func_param_names` row
         # (the module-qualified symbol gets one in
@@ -18200,6 +18439,8 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
         if _sn in hardcoded:
             continue
         sym_info = _as_dict(_imp_syms[_sn])
+        if sym_info.get('int_annotated'):
+            self._return_ann_int_keys.add(_sn)
         if sym_info.get('return_type') == 'unknown':
             continue
         # An imported module-level GLOBAL is not a function, and this pass used
@@ -18381,9 +18622,9 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 if safe != orig_name:
                     signature = gimple_ctypes._replace_first_ident(
                         signature, _as_str(orig_name), safe)
-                signature = re.sub(
-                    r'\b(inout|borrowed|owned|borrow|out|mut|ref|read|copy|var)\s+(?=\w)',
-                    '', signature)
+                signature = gimple_ctypes.drop_qualifier_words(
+                    signature, ['inout', 'borrowed', 'owned', 'borrow', 'out',
+                                'mut', 'ref', 'read', 'copy', 'var'])
                 for _ckw in ('default', 'register', 'auto', 'static', 'extern',
                              'volatile', 'inline'):
                     # `replace_word`, not `re.sub(r'\b' + _ckw + ...)`: a
@@ -18394,9 +18635,10 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 # (`mixed_field_names(struct, gen)`) is not a valid declarator.
                 # Only the trailing-name position is rewritten: `struct tm *`
                 # as a TYPE is followed by a name, never by `,` / `)`.
-                signature = re.sub(
-                    r'\b(struct|union|enum|typedef|switch|case|goto|sizeof|return|while|for|if|else|do|break|continue)\b(?=\s*[,)])',
-                    r'_kw_\1', signature)
+                for _ckw in ('struct', 'union', 'enum', 'typedef', 'switch', 'case',
+                             'goto', 'sizeof', 'return', 'while', 'for', 'if', 'else',
+                             'do', 'break', 'continue'):
+                    signature = gimple_ctypes.replace_word(signature, _ckw, f'_kw_{_ckw}', True)
                 # A `(void)` prototype is a statement about a function that
                 # takes NO arguments, and this one demonstrably does: the same
                 # translation unit already carries the defining modules own
@@ -21671,6 +21913,13 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'parts': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            # Filled by the formal lowerer (`formal.model.strings.lower_tstring_specs`)
+            # before type analysis: the parsed interpolation expression nodes and the
+            # evaluated format-spec expression nodes (one per interpolation; the spec
+            # entry is None when the spec has no nested field). Lists of AST nodes,
+            # same shape as `parts`.
+            'expr_nodes': 'MojoList *',
+            'spec_exprs': 'MojoList *',
         }
         self.struct_field_types['ImagLiteral'] = {
             'value': 'double',
@@ -23994,6 +24243,13 @@ def _gmp_emit_type_name_table_decl(self, parts: list[str]) -> None:
         self._emitted_singletons.add('type_name_table')
         parts.append("static char * _mojo_type_name (int64_t tag)")
         parts.append("{")
+        # A class HANDLE (a static class's shared `mojo_class_handle`, a
+        # run-time class's `mojo_type_new`) answers its registered name:
+        # `type(x).__name__` reaches here with the handle `mojo_type_of`
+        # answers for an instance, and the tag chain below only knows the
+        # instances' header tags.
+        parts.append("  if (mojo_is_classobj (tag)) { int64_t _cnm = 0;")
+        parts.append("    if (mojo_classobj_lookup ((void *)(intptr_t)tag, \"__name__\", &_cnm)) return (char *)(intptr_t)_cnm; }")
         # dict not set: `sorted(<set>)` self-hosted is address order, so the
         # `_mojo_type_name` if-arm sequence reshuffled every --dump-full run.
         _type_name_set = {}
@@ -24620,7 +24876,7 @@ def _gscan_declare_global(self, global_decls: list, gname, value):
             _owner_mod = self.imported_symbols[value.obj.name].get('module')
             _owner_field = self._module_global_field_type(
                 _owner_mod, value.member)
-            if _owner_field is not None:
+            if _owner_field:
                 _oc_t = _owner_field[0]
             else:
                 _tbl_t = dispatch_table_global_ctype(value.member)
@@ -25163,6 +25419,14 @@ def _gmp_seed_constant_bindings_from_stmts(self, stmts: list) -> None:
                 continue
             _tlv = self._eval_const(_tls.value)
             if _tlv is not None:
+                # A mutable container is never a comptime constant binding:
+                # its elements change through subscript stores and mutating
+                # method calls that the seeding does not track, so folding it
+                # answers every read with the stale initial value (the
+                # `N = [0]` / `N[0] += 1` miscompile). Leave the reads on the
+                # dynamic path instead.
+                if isinstance(_tlv, (list, dict, set)):
+                    continue
                 self._comptime_vals[_tl_name] = _tlv
 
 

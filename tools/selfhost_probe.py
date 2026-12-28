@@ -101,6 +101,7 @@ def build(out_dir: str) -> int:
                 _real_run(['dsymutil', cmd[cmd.index('-o') + 1]], capture_output=True)
             return r
         fire.subprocess.run = _run_with_dsym
+    out_dir = os.path.abspath(out_dir)  # the build runs from the work directory
     os.makedirs(out_dir, exist_ok=True)
     with _build_workdir(out_dir) as td:
         cwd = os.getcwd()

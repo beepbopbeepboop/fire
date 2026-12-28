@@ -484,6 +484,7 @@ SHOWN_CHARACTER = "character"
 CHARACTER_QUESTIONS = frozenset({"isdigit", "isalpha", "isalnum", "isupper",
                                  "islower", "isspace"})
 SHOWN_BOOL_OR_NONE, SHOWN_TEXT_OR_NONE = "bool or None", "text or None"
+SHOWN_NUMBER_OR_NONE = "number or None"
 
 
 def note_holds(stmt, kind) -> None:
@@ -678,6 +679,36 @@ def set_add_receiver_refusal(dotted, shape):
             f"the same blob, and only a name bound to a set literal or set "
             f"comprehension is known to be one). Refused rather than storing "
             f"into whatever blob the word addresses.")
+
+
+def set_remove_receiver_refusal(dotted, shape):
+    """`dotted(...)` named `remove` on a receiver that is not known to be a set."""
+    return (f"{dotted}() is a method call on a value, and `remove` lowers only "
+            f"as `set.remove`, which drops a word from a SET blob; its receiver is {shape or 'a plain word'}, which "
+            f"this build cannot establish to be a set (a set and a list are "
+            f"the same blob, and only a name bound to a set literal or set "
+            f"comprehension is known to be one). Refused rather than mutating "
+            f"whatever blob the word addresses.")
+
+
+def set_discard_receiver_refusal(dotted, shape):
+    """`dotted(...)` named `discard` on a receiver that is not known to be a set."""
+    return (f"{dotted}() is a method call on a value, and `discard` lowers only "
+            f"as `set.discard`, which drops a word from a SET blob when present; its receiver is {shape or 'a plain word'}, which "
+            f"this build cannot establish to be a set (a set and a list are "
+            f"the same blob, and only a name bound to a set literal or set "
+            f"comprehension is known to be one). Refused rather than mutating "
+            f"whatever blob the word addresses.")
+
+
+def set_remove_missing_message(held: str, elem: str) -> str:
+    """Why a set.remove found no such element — the arm with nothing else to say."""
+    return (
+        f"KeyError: {elem} is not in {held}. Python raises `KeyError` for a "
+        f"set.remove that misses, and this path has no value to answer with, "
+        f"so it stops here. Use `discard` to drop an element that may be "
+        f"absent, or ask first — `if k in s:` — the way CPython's "
+        f"`set.remove` requires the element to be present")
 
 
 def set_element_is_container(el) -> bool:
@@ -3608,7 +3639,8 @@ C_DOUBLE_FUNCTIONS = {
     **{name: 1 for name in (
         "sqrt", "cbrt", "exp", "expm1", "log", "log2", "log10", "log1p",
         "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh",
-        "asinh", "acosh", "atanh", "exp2", "erf", "erfc")},
+        "asinh", "acosh", "atanh", "exp2", "erf", "erfc", "tgamma", "lgamma",
+        "trunc")},
     **{name: 2 for name in (
         "pow", "fmod", "atan2", "copysign", "nextafter", "remainder")},
     "fma": 3}

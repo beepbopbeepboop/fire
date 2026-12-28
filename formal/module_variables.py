@@ -252,6 +252,17 @@ def globals_of(nodes) -> list:
         if isinstance(node, F.GlobalStmt) for n in node.names))
 
 
+def module_variable_names(stmts) -> set:
+    """The names `stmts` binds as module variables.
+
+    A function, a class or an import is not one; a name bound at module level
+    or by a function's `global` declaration is, whatever it holds."""
+    from formal import paths as P                    # lazy — cycle
+    return {name for name, how in P.Carried.bindings(stmts).items()
+            if not isinstance(how, (F.FunctionDef, F.StructDef,
+                                    F.ImportStmt, tuple))}
+
+
 def _annotation(stmts, name):
     """What the module's own binding of `name` says it holds, for a kind a word
     does not show. A number needs none.

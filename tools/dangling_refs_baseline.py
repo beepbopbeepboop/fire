@@ -86,7 +86,7 @@ BASELINE = {
     'mojo/middle/stmts_shared.py': 1,
     'mojo/middle/types.py': 1,
     'monomorphize.py': 2,
-    'myinterpreter.py': 3,
+    'myinterpreter.py': 1,
     'ownership_destruct.py': 1,
     'recover/save.md': 110,
     'reflect.py': 1,

@@ -496,7 +496,7 @@ def _gen_stmt_FromImportStmt(gen, node):
         if _mlmod_fi.can_resolve_module_path(node.module):
             try:
                 _fi_exports = _mlmod_fi.load_module(node.module)
-                _fi_path = _mlmod_fi._module_loader.resolve_module_path(node.module)
+                _fi_path = _mlmod_fi.resolve_module_path(node.module)
                 if _fi_path and os.path.exists(_fi_path):
                     _fi_qual = _mlmod_fi.module_name_for_path(_fi_path)
             except Exception:
@@ -6257,6 +6257,23 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         _decl_fields = py_class_init_fields(sdef) or []
     if _py_home and ast_rewriter._struct_is_dataclass(sdef):
         gen._imported_dataclass_defs[local] = sdef
+        # Synthesize the dataclass's `__eq__` on the imported StructDef so the
+        # importer's method-signature/extern pass declares the definer's
+        # symbol (`<home>_D___eq__`) and `_struct_method_names` records
+        # `__eq__` for this struct -- the same fact the defining unit's
+        # `ast_rewriter.add_dataclass_eq_methods` establishes there. Without it
+        # the importer treats the imported class as having no `__eq__` and
+        # `==` falls back to pointer identity (False for two distinct instances).
+        # Respect `eq=False` and a user-defined `__eq__` (already in methods).
+        _dc_opts = ast_rewriter._dataclass_options(sdef) or {}
+        _dc_eq = _dc_opts.get('eq', True)
+        if _dc_eq and not any(_as_str(getattr(_m, 'name', '')) == '__eq__'
+                              for _m in (sdef.methods or [])):
+            _dc_fields = ast_rewriter._dc_field_names(sdef)
+            _dc_eq_method = ast_rewriter._dc_eq_method(
+                local, _dc_fields, getattr(sdef, 'line', 0) or 0)
+            sdef.methods = list(sdef.methods or []) + [_dc_eq_method]
+            gen._struct_method_names.setdefault(local, set()).add('__eq__')
         for _dd in dataclass_defaults(sdef):
             if _dd[1] == 'class':
                 # Its definer's allocator copies the value from the class attribute.
@@ -6264,6 +6281,8 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # `y: float = 2.5` in the class body is a field of the definer's struct as well.
         _decl_fields = []
         for _f0 in sdef.fields:
+            if ast_rewriter.is_initvar_field(_f0):
+                continue
             if isinstance(_f0, gimple_ctypes.VarDecl):
                 _decl_fields.append(_f0)
             elif (isinstance(_f0, gimple_ctypes.AssignStmt) and _f0.type_ann

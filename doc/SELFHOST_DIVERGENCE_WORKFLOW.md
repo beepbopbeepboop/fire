@@ -21,10 +21,12 @@ single defect. Cheapest first:
 |---|---|---|
 | small compiled-vs-CPython cases | `make ratchet` | about a minute each |
 | names read as constant 0 | `make ratchet-markers FIRE_CI=<SH>/work/.fire.build/fire.ci` | instant |
-| an existing binary over single files | `make ratchet-files SH=<SH>` | minutes, no rebuild |
+| every compiler source, one at a time, against an existing binary | `make ratchet-files [SH=<dir or binary>]` | minutes, no rebuild |
 | full self-build and corpus probe | "The loop" below | hours, once per batch |
 
 1. Collect every failure at once with `ratchet-files` and `ratchet-markers`.
+   Do not run `make bootstrap` while `ratchet-files` reports anything: bootstrap
+   confirms identity, it is not how differences are found.
 2. Reduce each cause to a small program in `tools/ratchet_cases/`.
 3. Fix until `make ratchet` passes. `UPDATE=1` (or `--update`) records progress;
    the known lists only shrink.

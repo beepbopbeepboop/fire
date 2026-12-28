@@ -3597,6 +3597,12 @@ def subscript_container_name(obj, kind) -> str:
     """
     if is_byte_blob_kind(kind):
         return "bytearray"
+    if is_template_list_kind(kind):
+        # A Template field tuple: CPython's own word for the shape (its
+        # out-of-range message is `tuple index out of range`), and not the
+        # blob's `list` — the tuple is the runtime's `MojoList`, tuple-marked
+        # by the field-read helpers.
+        return "tuple"
     if isinstance(obj, F.TupleExpr):
         return "tuple"
     return "list"
@@ -4613,6 +4619,39 @@ def is_pure_expression(e) -> bool:
                 and is_pure_expression(e.then_val)
                 and is_pure_expression(e.else_val))
     return False
+
+
+def simd_annotation_of_name(fn, node) -> str | None:
+    """The bound SIMD[...] annotation of `node` (a name) in `fn`, or None."""
+    if not isinstance(node, F.IdentExpr) or fn is None:
+        return None
+    name = node.name
+    for p in (getattr(fn, "params", None) or []):
+        if isinstance(p, (tuple, list)) and p and p[0] == name:
+            ann = p[1] if len(p) > 1 else None
+            return ann if isinstance(ann, str) and annotation_base_name(ann) == "SIMD" else None
+        if isinstance(p, (tuple, list)) and p and p[0] == "self":
+            # not it
+            pass
+    for st in (getattr(fn, "body", None) or []):
+        if isinstance(st, F.VarDecl) and st.name == name and isinstance(st.annotation, str):
+            return st.annotation if annotation_base_name(st.annotation) == "SIMD" else None
+    return None
+
+
+def simd_bound_info(fn, node) -> tuple[str, str] | None:
+    """(dtype, length) for a bound SIMD-typed name node, else None."""
+    ann = simd_annotation_of_name(fn, node)
+    if not isinstance(ann, str):
+        return None
+    args = _split_type_args(ann)
+    if len(args) < 2:
+        return None
+    dtype = args[0].strip().removeprefix("DType").lstrip(".")
+    length = args[1].strip()
+    if not dtype or not length or length in ("_", "..."):
+        return None
+    return (dtype, length)
 
 
 def extremum_call_is_a_select(name, nargs: int, nkwargs: int) -> bool:

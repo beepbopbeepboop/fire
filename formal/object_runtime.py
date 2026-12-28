@@ -1514,25 +1514,97 @@ def P_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
         m = m + 1
     return out
 
-def P_replace_slice(v: Int, start: Int, stop: Int, new: Int) -> Int:
+def P_replace_slice(v: Int, start: Int, stop: Int, by: Int, new: Int) -> Int:
     if P_find_special(v, 61) != UNBOUND:
-        return P_by(v, 61, 2, P_slice_object(start, stop, NONE), new)
+        return P_by(v, 61, 2, P_slice_object(start, stop, by), new)
     if P_kind(v) != 5:
         return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item assignment"), UNBOUND, _fire_num_word(""))
+    step: Int = 1
+    if by != NONE:
+        by = P_index_word(by)
+        if P_is_big(by):
+            by = P_int((1 - 2 * P_get(by, 1)) * 1125899906842624)
+        step = P_index_of(by)
+    if step == 0:
+        P_error("ValueError", "slice step cannot be zero")
     n: Int = P_get(v, 1)
     if P_kind(new) < 4 or P_kind(new) > 7 and P_kind(new) < 13:
         P_error("TypeError", "must assign iterable to extended slice")
     given: Int = P_seq_of(5, new)
-    i: Int = P_bound_of(start, n, 1, 0)
-    j: Int = P_bound_of(stop, n, 1, n)
-    if j < i:
-        j = i
-    out: Int = P_seq(5, n + P_get(given, 1))
-    P_extend_by(out, v, i)
-    P_extend_by(out, given, P_get(given, 1))
-    while j < n:
-        P_push(out, P_item(v, j))
-        j = j + 1
+    i: Int = 0
+    j: Int = n
+    if step < 0:
+        i = n - 1
+        j = -1
+    i = P_bound_of(start, n, step, i)
+    j = P_bound_of(stop, n, step, j)
+    out: Int = P_seq(5, n)
+    if step == 1:
+        if j < i:
+            j = i
+        P_extend_by(out, v, i)
+        P_extend_by(out, given, P_get(given, 1))
+        while j < n:
+            P_push(out, P_item(v, j))
+            j = j + 1
+    else:
+        count: Int = P_span(i, j, step)
+        if P_get(given, 1) != count:
+            P_wrong_place("ValueError", "attempt to assign sequence of size ", P_get(given, 1), " to extended slice of size ", count, "")
+        P_extend_by(out, v, n)
+        at: Int = i
+        g: Int = 0
+        while g < count:
+            P_store(P_get(out, 3), at, P_item(given, g))
+            at = at + step
+            g = g + 1
+    P_set(v, 1, P_get(out, 1))
+    P_set(v, 2, P_get(out, 2))
+    P_set(v, 3, P_get(out, 3))
+    return NONE
+
+def P_delete_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
+    if P_kind(v) >= 30:
+        return P_hashed_delete_slice(v, start, stop, by)
+    if P_find_special(v, 62) != UNBOUND:
+        return P_by(v, 62, 1, P_slice_object(start, stop, by), 0)
+    if P_kind(v) != 5:
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item deletion"), UNBOUND, _fire_num_word(""))
+    step: Int = 1
+    if by != NONE:
+        by = P_index_word(by)
+        if P_is_big(by):
+            by = P_int((1 - 2 * P_get(by, 1)) * 1125899906842624)
+        step = P_index_of(by)
+    if step == 0:
+        P_error("ValueError", "slice step cannot be zero")
+    n: Int = P_get(v, 1)
+    i: Int = 0
+    j: Int = n
+    if step < 0:
+        i = n - 1
+        j = -1
+    i = P_bound_of(start, n, step, i)
+    j = P_bound_of(stop, n, step, j)
+    count: Int = P_span(i, j, step)
+    if count == 0:
+        return NONE
+    out: Int = P_seq(5, n - count)
+    at: Int = i
+    if step < 0:
+        at = i + (count - 1) * step
+    skip: Int = count
+    k: Int = 0
+    while k < n:
+        if skip > 0 and k == at:
+            if step < 0:
+                at = at - step
+            else:
+                at = at + step
+            skip = skip - 1
+        else:
+            P_push(out, P_item(v, k))
+        k = k + 1
     P_set(v, 1, P_get(out, 1))
     P_set(v, 2, P_get(out, 2))
     P_set(v, 3, P_get(out, 3))
@@ -5084,6 +5156,12 @@ def P_hashed_delete_at(v: Int, at: Int) -> Int:
     P_dict_pop(v, at, UNBOUND)
     return NONE
 
+def P_hashed_delete_slice(v: Int, start: Int, stop: Int, by: Int) -> Int:
+    if P_kind(v) != 30:
+        return P_wrong(_fire_num_word("'"), v, _fire_num_word("' object does not support item deletion"), UNBOUND, _fire_num_word(""))
+    P_dict_pop(v, P_slice_object(start, stop, by), UNBOUND)
+    return NONE
+
 def P_hashed_show(v: Int, depth: Int) -> Int:
     if depth > 200:
         P_die("a container this deep, or one that holds itself, is not printed on this path")
@@ -6089,6 +6167,30 @@ def P_bytes_slice(v: Int, i: Int, count: Int, step: Int) -> Int:
         m = m + 1
     return out
 
+def P_bytes_splitlines(w: Int, keep: Int) -> Int:
+    n: Int = P_get(w, 1)
+    data: Int = P_get(w, 2)
+    out: Int = P_seq(5, 8)
+    i: Int = 0
+    j: Int = 0
+    while j < n:
+        c: Int = P_byte(data, j)
+        if c == 10 or c == 13:
+            end: Int = j + 1
+            if c == 13 and end < n and P_byte(data, end) == 10:
+                end = end + 1
+            if P_truth(keep):
+                P_push(out, P_bytes_slice(w, i, end - i, 1))
+            else:
+                P_push(out, P_bytes_slice(w, i, j - i, 1))
+            i = end
+            j = end
+        else:
+            j = j + 1
+    if j > i:
+        P_push(out, P_bytes_slice(w, i, j - i, 1))
+    return out
+
 def P_bytes_order(a: Int, b: Int) -> Int:
     n: Int = P_get(a, 1)
     m: Int = P_get(b, 1)
@@ -6436,6 +6538,36 @@ def P_math_pow(a: Int, b: Int) -> Int:
     if x == 0.0 and y < 0.0 and y - y == 0.0:
         P_error("ValueError", "math domain error")
     return P_math_two(x, y, external_call["pow", Float64](x, y))
+
+def P_math_gamma(w: Int) -> Int:
+    x: Float64 = P_double(P_real_number(w))
+    r: Float64 = external_call["tgamma", Float64](x)
+    if r != r and x == x:
+        t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+        t = P_cat(t, P_text(P_repr(P_float(x))))
+        P_raise(_fire_num_word("ValueError"), t)
+    if r - r != 0.0 and x - x == 0.0:
+        if x == 0.0:
+            t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+            t = P_cat(t, P_text(P_repr(P_float(x))))
+            P_raise(_fire_num_word("ValueError"), t)
+        P_error("OverflowError", "math range error")
+    return P_float(r)
+
+def P_math_lgamma(w: Int) -> Int:
+    x: Float64 = P_double(P_real_number(w))
+    r: Float64 = external_call["lgamma", Float64](x)
+    if r != r and x == x:
+        t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+        t = P_cat(t, P_text(P_repr(P_float(x))))
+        P_raise(_fire_num_word("ValueError"), t)
+    if r - r != 0.0 and x - x == 0.0:
+        if x <= 0.0 and x == external_call["trunc", Float64](x):
+            t: Int = _fire_num_word("expected a noninteger or positive integer, got ")
+            t = P_cat(t, P_text(P_repr(P_float(x))))
+            P_raise(_fire_num_word("ValueError"), t)
+        P_error("OverflowError", "math range error")
+    return P_float(r)
 
 def P_named_as(f: Int, like: Int) -> Int:
     k: Int = P_kind(like)

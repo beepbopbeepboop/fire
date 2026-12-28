@@ -32,7 +32,7 @@ number that disagrees is stale, not wrong; the name is the claim.
 ## 1. The thesis
 
 `fire.py` has two machine-code backends. The gimple backend emits C, links
-`runtime/fire_runtime.c` (1443 KB) plus the other runtime translation units, and
+`runtime/fire_runtime.c` (1468 KB) plus the other runtime translation units, and
 hands the result to a system linker. The formal backend emits Mach-O or ELF
 itself, links **libSystem, and — since phase 2 landed — the per-architecture
 runtime dylib when and only when the image names something in it**, and carries
@@ -93,10 +93,10 @@ not just `fire_runtime.h`:
 
 | | count | note |
 |---|---|---|
-| entry points across **14** headers | **1274** | `fire_runtime.h` 1153, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 12, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3, `fire_compiler_rt.h` 1; `fire_wd.h` scans to **zero** |
-| **word in, word out** | **632** | every parameter and the return value is one 64-bit word |
-| not word-shaped | **642** | a box crosses the boundary — in an argument, in the return, or both |
-So **632 of 1274 (49.6%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count was 13 rather than 12; `fire_compiler_rt.h` makes it 14.
+| entry points across **14** headers | **1289** | `fire_runtime.h` 1168, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 12, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3, `fire_compiler_rt.h` 1; `fire_wd.h` scans to **zero** |
+| **word in, word out** | **646** | every parameter and the return value is one 64-bit word |
+| not word-shaped | **643** | a box crosses the boundary — in an argument, in the return, or both |
+So **646 of 1289 (50.1%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count was 13 rather than 12; `fire_compiler_rt.h` makes it 14.
 
 **Every figure in that table is read out of the document by
 `test_formal_doc_truth.py`, in both directions**, because a census published in
@@ -279,7 +279,7 @@ bounded: arm64 against a scratch region (`_SCRATCH = ARM64_CONTAINER_BUDGET =
 131072`, declared in `formal/model.py` and read by
 `formal/arm64_codegen.py`; over-capacity raises in `_blob_cap`'s callers) and
 x86-64 against `_BLOB_BYTES = X86_64_CONTAINER_BUDGET = 16384` the same way.
-So the **642** non-word entry points of §2.2 are not merely unwired — they have
+So the **643** non-word entry points of §2.2 are not merely unwired — they have
 no representation.
 
 ### 3.3 The gimple premise — ESTABLISHED by phase 0, with one latent failure left
@@ -432,14 +432,14 @@ true.
 
 This is stated separately because it is the load-bearing consequence of decision 3.
 
-Under (c) alone, the formal target's containers stay frame blobs and the 642
+Under (c) alone, the formal target's containers stay frame blobs and the 643
 box-crossing entry points of §2.2 stay gimple-only, permanently. That is a real
 ceiling, and it is why (c) cannot be the destination.
 
 A slab allocator removes the ceiling. Once the formal target has a *proved* bump
 allocator, its `MojoList` can be a real pointer into a region rather than a stack
 blob; `doc/ABI.md`'s `List → MojoList *` becomes literally true on both backends;
-and the 642 become callable **incrementally, one entry point at a time, each with
+and the 643 become callable **incrementally, one entry point at a time, each with
 its own proof** — rather than in one change to the value model that would disturb
 a proof library which is currently **hole-free**: zero `sorry`, zero `axiom` and
 zero vacuous declarations across all five `lib/` modules, measured by
@@ -538,22 +538,22 @@ refused, and the refusal now names the *type* mismatch rather than a prefix.
 
 | | arm64 | x86_64 |
 |---|---|---|
-| word-shaped entry points (`runtime_abi`) | 632 | 632 |
-| …of which the runtime dylib actually **exports** | 522 | 522 |
-| …reachable with no heap handle the formal path cannot obtain | **444** | **444** |
+| word-shaped entry points (`runtime_abi`) | 646 | 646 |
+| …of which the runtime dylib actually **exports** | 564 | 565 |
+| …reachable with no heap handle the formal path cannot obtain | **482** | **482** |
 
-So the honest statement of the surface is **444 word-shaped calls are callable
+So the honest statement of the surface is **482 word-shaped calls are callable
 from a formal image today**, not the "0" this document published when the phase
-was written, and not the 632 of §2.2. The two gaps between the
-632 of the row above and 444 are
+was written, and not the 646 of §2.2. The two gaps between the
+646 of the row above and 482 are
 both deliberate and both named:
 
-- **78 of the 522** the library exports take a `void *` parameter the
+- **82 of the 564** the library exports take a `void *` parameter the
   frame-resident value model cannot obtain — a `MojoList *` or `MojoDict *` that
   only the heap could have produced. (One of them,
   `KGEN_CompilerRT_GetArgV`, takes the address of a two-word frame and is
   callable; the count is by signature.) That is phase 6's work, not a bug.
-- **110 of the 632** the dylib does not export at all, because
+- **82 of the 646** the dylib does not export at all, because
   `runtime_dylib` links `runtime_units(arch, None)` — the core runtime, the
   coroutine runtime and the async scheduler — and not the OPTIONAL units
   (sqlite 20, ncurses 18, ssl 13, zlib 6, metal 5, cuda 5 of their word-shaped
@@ -670,7 +670,7 @@ declared with a leading `__attribute__` the scanner used to drop — is scanned
 now, and the seven lazy-range declarations added six word-shaped entry
 points); the export table carries 496 of them; and 70 take a
 `void *` PARAMETER the frame cannot obtain, which leaves 426 reachable. The
-unexported gap is 79: the six optional units' 67 word-shaped names (sqlite 20,
+unexported gap is 80: the six optional units' 67 word-shaped names (sqlite 20,
 ncurses 18, ssl 13, zlib 6, metal 5, cuda 5) plus the twelve word-shaped
 `mojo_python_*` the dylib never links.
 
@@ -681,7 +681,7 @@ Re-measured 2026-12-12, for the `gate-formal-doc-truth` census repair:
 runtime, 2 removed from it — see the 1054 → 1080 rung in
 `test_runtime_header_scan.py`); the export table carries 505 of them; and
 71 take a `void *` PARAMETER the frame cannot obtain, which leaves 434
-reachable. The unexported gap is unchanged at 79: the same six optional
+reachable. The unexported gap is unchanged at 80: the same six optional
 units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
 word row from the header scan; the exported/reachable rows are read from
 the built dylib, as before.
@@ -697,10 +697,26 @@ parameter (`mojo_register_module_global`, `mojo_register_struct_alloc`,
 `mojo_register_dc_construct`); see the 1080 -> 1101 rung in
 `test_runtime_header_scan.py`); the export table carries 520 of them; and
 76 take a `void *` PARAMETER the frame cannot obtain, which leaves 444
-reachable. The unexported gap is unchanged at 79: the same six optional
+reachable. The unexported gap is unchanged at 80: the same six optional
 units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
 word row from the header scan; the exported/reachable rows are read from
 the built dylib, as before.
+
+Re-measured 2026-12-26, for the `formal-runtime-link` census repair:
+**645 / 564 / 482**
+(identically on both architectures, per `test_formal_runtime_link.py`'s
+report lines). The word row had already reached 643, but the export rows
+had been left at 522 / 444: the dylib exports 565 of the 645 word-shaped
+entry points, 82 of those take a `void *` PARAMETER the frame cannot
+obtain, and 482 are reachable. The unexported gap is 80, the same six
+optional units' 67 plus the twelve word-shaped `mojo_python_*`; the
+`void *`-handle set moved 76 -> 82. The eleven exports the dylib carries
+outside `runtime_abi()` that `test_formal_runtime_link.py` did not yet
+classify are internal-only and are listed with their classes there:
+the five `_thread` lock and three `_contextvars` bound-method targets,
+the runtime-internal `mojo_exc_class_name` helper, and the two dead
+a20n427 sig-registry helpers superseded by
+`mojo_bound_method_is_vararg` / `_has_sig` + `mojo_bound_method_call_kw`.
 *Removes:* `gimple_runtime_refusal`'s over-broad claim. No proof content yet —
 and that last clause is the honest boundary: a call that *builds, links and
 runs* is not a call a *proof* can yet follow, which is phase 3.
@@ -886,16 +902,16 @@ and made the optional units link on the gimple path ([1]: a program calling
 **The step that was still missing then has since landed, so the "0" this
 paragraph used to publish is wrong.** The formal path is now opted into the
 dylib: a formal image that names a word-shaped runtime entry point carries the
-per-architecture library on its link line, and the measured surface is **444
+per-architecture library on its link line, and the measured surface is **482
 callable entry points, identically on both architectures** (§6 phase 2 has the
-three-row table and where the other 155 go). `test_formal_runtime_link.py` is
+three-row table and where the other 161 go). `test_formal_runtime_link.py` is
 what measures it, and it goes further than "is not refused": it builds, links
 and **runs** the image on both architectures and checks the answer, because a
 refusal replaced by an image that builds and computes the wrong number is the
 failure this whole programme is about.
 
 **The one thing that has NOT moved is the honest boundary between "callable"
-and "provable".** 444 calls build and run; none of them is yet a call a *proof*
+and "provable".** 482 calls build and run; none of them is yet a call a *proof*
 can follow, because `arm64_step`'s `BL` still has no callee (§3.1, phase 3). A
 number that conflated the two would be the more comfortable one and the less
 true one.
@@ -1366,8 +1382,8 @@ site. **Trap:** proving it for a concrete `n` and generalising by hand.
 **[3] per-export contracts.** Phase 4 proper. `export_result_spec` is an
 obligation and `dylib_export_contract_of_spec` is proved, so a caller's theorem
 now consumes a contract instead of asserting one — but no real *spec* exists
-yet for any actual export. **632 of 1274** entry points are word-in/word-out
-(§2.2) and **444** of them are callable from a formal image today (§6 phase 2),
+yet for any actual export. **646 of 1289** entry points are word-in/word-out
+(§2.2) and **482** of them are callable from a formal image today (§6 phase 2),
 so there is a callable surface with no contracts on it, which is the state phase
 4 exists to end. Start with the
 exports a caller can actually reach today.

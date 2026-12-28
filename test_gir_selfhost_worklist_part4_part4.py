@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Every `_RuntimeKinded` row carries the WordFacts runtime-kinded flag.
+"""Every `_RUNTIME_KINDED_ROW` row carries the WordFacts runtime-kinded flag.
 
-The `_RuntimeKinded` list-subclass tag does not survive self-hosting: the
-compiled compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so an
-`isinstance(row, _RuntimeKinded)` answers False there. The flag
+The `_RUNTIME_KINDED_ROW` list-subclass tag does not survive self-hosting: the
+compiled compiler lowers `_RUNTIME_KINDED_ROW([...])` to a sentinel 0, so an
+`isinstance(row, _RUNTIME_KINDED_ROW)` answers False there. The flag
 (`gen._word_mark_runtime_kinded`, read by `gen._word_is_runtime_kinded`) is the
 one form that survives, so:
 
-(a) SOURCE AUDIT: no open-coded `gen._struct_slot_kinds[X] = _RuntimeKinded(...)`
+(a) SOURCE AUDIT: no open-coded `gen._struct_slot_kinds[X] = _RUNTIME_KINDED_ROW`
     writer in `emit_calls.py`, `emit_methods.py` or the `_lower_binary_tail`
     concat arms of `emit_exprs.py` lacks its flag -- there are none left to
     lack one: every former pair now routes through
@@ -26,7 +26,7 @@ one form that survives, so:
 
 (b) READER CONTRACT: with a hand-built gen whose `_struct_slot_kinds` value is
     the compiled sentinel 0 and whose runtime-kinded flag is set, the in-scope
-    readers give the answer a live `_RuntimeKinded` row gets on the reference
+    readers give the answer a live `_RUNTIME_KINDED_ROW` row gets on the reference
     path: `_list_repr_fn` answers `mojo_repr_list_kinds`,
     `fold_kinds_may_mix` answers True (it used to call `len(set(0))` and crash
     when the flag was the only signal), and `_struct_slot_kind_bytes` answers
@@ -54,20 +54,18 @@ HELPER = 'mark_runtime_kinded_container'
 # emit_calls.py, in source order: `_ch` (itertools.chain), `_res`
 # (fnmatch.filter), `res` (the mixed-word element append), `t` (a
 # runtime-kinded return) and the three `_slice_slot_kinds` leaves (`t`).
-CALLS_HELPER_NAMES = ['_ch', '_res', 'res', 't', 't', 't', 't']
+CALLS_HELPER_NAMES = ['_ch', '_res', 'res', 'res', 't', 't', 't', 't']
 
 
-def _is_runtime_kinded_ctor(node):
-    """`_RuntimeKinded(...)` or `ginf._RuntimeKinded(...)`."""
-    if not isinstance(node, ast.Call):
-        return False
-    f = node.func
-    name = f.id if isinstance(f, ast.Name) else getattr(f, 'attr', None)
-    return name == '_RuntimeKinded'
+def _is_runtime_kinded_row(node):
+    """`_RUNTIME_KINDED_ROW` or `ginf._RUNTIME_KINDED_ROW`."""
+    if isinstance(node, ast.Name):
+        return node.id == '_RUNTIME_KINDED_ROW'
+    return isinstance(node, ast.Attribute) and node.attr == '_RUNTIME_KINDED_ROW'
 
 
 def _writer_key(stmt):
-    """The NAME `X` of `gen._struct_slot_kinds[X] = _RuntimeKinded(...)`, else None."""
+    """The NAME `X` of `gen._struct_slot_kinds[X] = _RUNTIME_KINDED_ROW`, else None."""
     if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
         return None
     tgt = stmt.targets[0]
@@ -76,7 +74,7 @@ def _writer_key(stmt):
             and tgt.value.attr == '_struct_slot_kinds'
             and isinstance(tgt.slice, ast.Name)):
         return None
-    if not _is_runtime_kinded_ctor(stmt.value):
+    if not _is_runtime_kinded_row(stmt.value):
         return None
     return tgt.slice.id
 
@@ -148,7 +146,7 @@ def _function_tree(tree, name):
 
 
 def test_every_runtime_kinded_writer_is_paired():
-    """(a) the source audit: no in-scope `_RuntimeKinded` row lacks its flag,
+    """(a) the source audit: no in-scope `_RUNTIME_KINDED_ROW` row lacks its flag,
     and `emit_calls.py` writes the tag only through the helper."""
     problems, writers, helpers = [], 0, 0
     for fname in WHOLE_FILES:
@@ -161,7 +159,7 @@ def test_every_runtime_kinded_writer_is_paired():
             # a new writer or a missing helper call means the conversion (or a
             # later edit) regressed.
             assert not sites, (
-                f"{fname}: open-coded _RuntimeKinded writers remain: {sites}")
+                f"{fname}: open-coded _RUNTIME_KINDED_ROW writers remain: {sites}")
             assert [name for _ln, name in hcalls] == CALLS_HELPER_NAMES, (
                 f"{fname}: expected {HELPER} calls on {CALLS_HELPER_NAMES}, "
                 f"saw {hcalls}")
@@ -198,12 +196,12 @@ def test_every_runtime_kinded_writer_is_paired():
     # moves a writer from the first column to the second, so the sum only drops
     # if the scan itself has stopped seeing sites.
     assert writers + helpers >= 10, f"audit saw only {writers} writers + {helpers} helper calls"
-    assert not problems, "unpaired _RuntimeKinded writers:\n  " + "\n  ".join(problems)
+    assert not problems, "unpaired _RUNTIME_KINDED_ROW writers:\n  " + "\n  ".join(problems)
 
 
 def test_open_coded_writers_route_through_helper():
     """The open-coded pairs in emit_infra.py / emit_methods.py are the helper's
-    job now: the only `_RuntimeKinded(...)` constructor left in those two files
+    job now: the only `_RUNTIME_KINDED_ROW` constructor left in those two files
     is the helper's own body, and the three sites that used to open-code it
     call `mark_runtime_kinded_container` instead. The scan must stay alive while
     doing it, so the helper calls are counted, not inferred from a lowered floor."""
@@ -211,14 +209,15 @@ def test_open_coded_writers_route_through_helper():
     for fname in ('emit_infra.py', 'emit_methods.py'):
         with open(os.path.join(BACKEND, fname)) as fh:
             tree = ast.parse(fh.read(), filename=fname)
-        ctor_sites += sum(1 for n in ast.walk(tree) if _is_runtime_kinded_ctor(n))
+        ctor_sites += sum(1 for n in ast.walk(tree)
+                          if _writer_key(n) is not None)
         helper_calls += len(_helper_calls(tree))
-    assert ctor_sites == 1, f"expected only the helper's constructor, saw {ctor_sites}"
+    assert ctor_sites == 1, f"expected only the helper's writer, saw {ctor_sites}"
     assert helper_calls == 3, f"expected 3 helper call sites, saw {helper_calls}"
 
 
 def _compiled_gen(name, flagged):
-    """A gen as the compiled compiler presents a `_RuntimeKinded` row: the
+    """A gen as the compiled compiler presents a `_RUNTIME_KINDED_ROW` row: the
     value is the sentinel 0, and the WordFacts flag is the only truth."""
     return types.SimpleNamespace(
         _struct_slot_kinds={name: 0},

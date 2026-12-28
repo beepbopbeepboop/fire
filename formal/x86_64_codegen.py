@@ -824,6 +824,17 @@ class X86_64Codegen(X8664LastWords):
         # None means "not computed"; the same one-table-per-compile shape as
         # `_returnless`.
         self._text_measured = None
+        # Lazily filled by `_emit_function` with `model.dict_update_room`'s
+        # `(incoming, room)` tables for the whole image: the pairs each dict
+        # literal must reserve beyond its own census because a call site hands
+        # it to a function that updates the parameter it lands in, and the room
+        # each function's `update` arm may insert with per (function,
+        # parameter). One walk over every body, so once per compile like
+        # `_returnless` — and the same model function on both backends, so the
+        # two architectures reserve and check the same numbers (arm64's twin
+        # comment says the same, and the two have to keep agreeing).
+        self._update_room_tables = None
+        self._update_room: dict = {}
         self._handed_back: dict = {}
         # Whether this unit is a `.py` file; `formal.build._make_codegen` says.
         self.python_source = False
@@ -1044,6 +1055,11 @@ class X86_64Codegen(X8664LastWords):
         # list here — but asked by a different question: a tuple is
         # IMMUTABLE, so a subscript store into one is refused.
         self._tuple_vars = set()
+        # Names bound to a RANGE.  A range materialises as a [count][ints]
+        # blob like a list of ints, so nothing but this table tells
+        # `r = range(3)` from a mutable list — and `del` on a range is a
+        # TypeError in CPython (a range is immutable), not a list deletion.
+        self._range_vars = set()
         # Names bound to a list/tuple/set blob. This is what makes `a + b`
         # on two LOCALS a concatenation: without it, two bare idents are
         # indistinguishable from two integers, and the operator silently
@@ -1081,6 +1097,14 @@ class X86_64Codegen(X8664LastWords):
         # asked by `_is_template_conversion_value`. Reset per function.
         # arm64's twin carries the same table and the same readers.
         self._conversion_vars = set()
+        # Names bound by `for <name> in <Template>`: each holds one of the
+        # Template's PARTS per iteration — a literal chunk (a bare `char *`)
+        # or an `MojoTStrInterpolation *`, told apart only by the runtime's
+        # registries — so the name classifies as `TEMPLATE_PART_KIND` and
+        # `print` routes it through the runtime's word spelling
+        # (`TemplatePartPrintOperand`). arm64's twin carries the same table
+        # and the same readers. Reset per function.
+        self._template_part_vars = set()
         self._str_lit_vals: dict = {}   # per function: model.once_bound_string_literals
         # String-literal data, appended after all the code: (label, bytes).
         # `_str_intern` maps content to label so equal literals share one
@@ -2029,6 +2053,7 @@ class X86_64Codegen(X8664LastWords):
         self._dict_vars = set()
         self._set_vars = set()
         self._tuple_vars = set()
+        self._range_vars = set()
         # …seeded with the module globals this function mentions, because the
         # literal that says what they hold is in the MODULE's statement list and
         # `_note_binding` only ever sees this function's. Seeded BEFORE the body
@@ -2041,6 +2066,7 @@ class X86_64Codegen(X8664LastWords):
         self._blob_loop_stack = []
         self._fd_vars = set()
         self._conversion_vars = set()
+        self._template_part_vars = set()
         self._str_lit_vals = M.once_bound_string_literals(f)
         # `comptime NAME = value` bindings in scope, and the list-valued ones
         # kept as their AST. Reset per function, exactly like the tables above:
@@ -2056,14 +2082,29 @@ class X86_64Codegen(X8664LastWords):
         # list literal needs for `append`. Whole-function properties, so they
         # are computed once here rather than guessed at each use site.
         self._vkinds = self._scan_value_kinds(f)
+        # A parameter that call sites pass a set to is a set — but it has no
+        # binding in the body, so `_note_binding` never marks it.
+        self._seed_set_like_params(f)
         # The same whole-function property as `_vkinds`, for the same reason:
         # `{name: DictExpr}` for the locals whose only binding is a dict
         # literal, so a `**d` spread is un-spread exactly like a literal.
         self._spread_mappings = self._vkinds.dict_inits()
         self._list_caps, self._list_caps_by_name = self._scan_list_caps(
             f, self._vkinds)
+        # The `update` room census, once per compile (see `__init__`): what
+        # each dict literal of the image must reserve beyond its own census
+        # because a call site hands it to a function that updates the
+        # parameter it lands in. `dict_store_capacity` adds it to the
+        # reservation `_emit_dict` reads, so an insert the store census never
+        # saw still has room, and the run-time check in each arm is the net
+        # for the executions a site-count cannot bound.
+        if self._update_room_tables is None:
+            self._update_room_tables = M.dict_update_room(
+                self._functions.values())
+        self._update_room = self._update_room_tables[1]
         self._dict_caps, self._dict_caps_by_name = M.dict_store_capacity(
-            f, M.dict_store_sites(f))
+            f, M.dict_store_sites(f),
+            incoming=self._update_room_tables[0])
 
         # Prologue: establish the frame pointer, reserve the frame, spill the
         # callee-saved registers this function borrows into the frame's tail
@@ -4252,6 +4293,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         # both backends ask it; the measurements that make it necessary — `a +=
         # [3]` was 0 on arm64 and a SIGSEGV here, `a *= 3` a SIGSEGV on both —
         # are in that function's docstring.
+        if op == "+" and self._expr_str_kind(stmt.target) == M.TEMPLATE_KIND \
+                and self._expr_str_kind(stmt.value) == M.TEMPLATE_KIND:
+            self._emit_binop(F.BinaryOp(op=op, left=stmt.target,
+                                        right=stmt.value))
+            self._store_var(name, Reg.RAX)
+            return
         if M.aug_assign_operands_are_blobs(
                 self._expr_str_kind(stmt.target),
                 self._expr_str_kind(stmt.value)):
@@ -4481,6 +4528,14 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
         elif how == M.TRUTHY_FROM_BLOB_FIELD:
             self.asm.emit(encode_mov_r64_rm64(reg, reg, 0))
+        elif how == M.TRUTHY_FROM_TEMPLATE_LIST_FIELD:
+            # A Template FIELD TUPLE's truthiness IS its length — the
+            # `MojoList`'s `len` field at offset 8, not the blob's offset 0
+            # (which is the element array's address). An empty
+            # `interpolations`/`values` tuple is falsy where the word itself
+            # — a heap address — is always truthy. arm64's twin makes the
+            # same load.
+            self.asm.emit(encode_mov_r64_rm64(reg, reg, 8))
 
     def _is_its_own_truthiness(self, expr) -> bool:
         """Whether testing `expr` for truth leaves its VALUE in the register.
@@ -5225,6 +5280,75 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.R11, M.BLOB_HEADER_BYTES + stride * i))
         self._emit_blob_base(offset, Reg.RAX)
 
+    def _emit_str_concat_stack(self) -> None:
+        """Concat left=[RSP+16], right=[RSP+0] (pushed slots) -> RAX.
+
+        Consumes both slots. Same malloc+strcpy+strcat as `_emit_str_concat`.
+        """
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 0))  # right
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._push_slot(Reg.RAX)  # len_right
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 2 * _SLOT))  # left
+        self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
+        self._pop_slot(Reg.RDI)  # len_right
+        self.asm.emit(encode_add_r64_r64(Reg.RDI, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm32(Reg.RDI, 1))
+        self._emit_extern_call("malloc")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))  # dest
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, _SLOT))  # left
+        self._emit_extern_call("strcpy")
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))  # dest
+        self._pop_slot(Reg.RSI)  # right
+        self._emit_extern_call("strcat")
+        self._pop_slot(Reg.R11)  # left
+
+    def _emit_tstring_stringify(self, node) -> None:
+        """Render one t-string interpolation value as a C string in RAX."""
+        kind = self._expr_str_kind(node)
+        if kind == M.STR_KIND:
+            self._emit_expr(node)
+            return
+        if kind == M.FLOAT_KIND:
+            self._emit_expr(node)
+            # double bit pattern in RAX; SysV passes double args in XMM0.
+            self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
+            self._emit_extern_call(M.TSTRING_RENDER_DOUBLE_HELPER)
+            return
+        self._emit_expr(node)
+        if isinstance(node, F.BoolLiteral):
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call(M.TSTRING_RENDER_BOOL_HELPER)
+        else:
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call(M.TSTRING_RENDER_INT_HELPER)
+
+    def _emit_tstring_rendered(self, expr) -> None:
+        """A Mojo-source t-string rendered as its TString text (a string).
+
+        Mojo's `t"..."` renders to the interpolated string text (not a PEP 750
+        Template object — that is the Python-source case). Concatenate the
+        literal parts with the rendered form of each interpolation value.
+        """
+        strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        # Accumulator string in RAX.
+        self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+        self.asm.emit_label_rip(self._intern_string(strings[0] if strings else ""),
+                                here_offset=-4)
+        for i, (_expr_text, _spec, _conv) in enumerate(interpolations):
+            # acc = concat(acc, rendered(value))
+            self._push_slot(Reg.RAX)  # left = acc
+            self._emit_tstring_stringify(expr_nodes[i])
+            self._push_slot(Reg.RAX)  # right = rendered
+            self._emit_str_concat_stack()
+            # acc = concat(acc, next literal)
+            self._push_slot(Reg.RAX)  # left = acc
+            next_lit = strings[i + 1] if i + 1 < len(strings) else ""
+            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+            self.asm.emit_label_rip(self._intern_string(next_lit), here_offset=-4)
+            self._push_slot(Reg.RAX)  # right = literal
+            self._emit_str_concat_stack()
+
     def _emit_tstring(self, expr) -> None:
         """A t-string literal → a real Template, built by the runtime.
 
@@ -5249,6 +5373,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if refusal is not None:
             raise CodegenError(refusal)
         strings, interpolations = M.tstring_template_parts(expr)
+        expr_nodes = M.tstring_expr_nodes(expr)
+        spec_nodes = M.tstring_spec_nodes(expr)
         count = len(interpolations)
         strs_off = self._reserve_blob(8 * (len(strings) + count),
                                       "the arrays of a t-string literal")
@@ -5266,11 +5392,26 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_blob_base(strs_off, Reg.R11)
             self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.R10))
         for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-            _lea_text(Reg.RSI, expr_text)
-            self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
-            _lea_text(Reg.RCX, spec)
+            self._emit_expr(expr_nodes[i])
+            spec_node = spec_nodes[i]
+            if spec_node is None:
+                self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+                _lea_text(Reg.RSI, expr_text)
+                self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
+                _lea_text(Reg.RCX, spec)
+            else:
+                # A spec with nested fields is a runtime expression (`">" +
+                # str(w)`); evaluating it clobbers RAX, which holds the field
+                # VALUE. Keep it in a 16-byte stack slot across the spec's
+                # emission (the _SLOT rule keeps RSP 16-byte aligned at CALLs),
+                # then place value/expression/conversion/spec in
+                # RDI/RSI/RDX/RCX for the constructor.
+                self._push_slot(Reg.RAX)
+                self._emit_expr(spec_node)
+                self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.RAX))
+                _lea_text(Reg.RSI, expr_text)
+                self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
+                self._pop_slot(Reg.RDI)
             self._emit_extern_call("mojo_interpolation_new")
             self._emit_blob_base(interps_off, Reg.R11)
             self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.RAX))
@@ -5336,7 +5477,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
         if isinstance(expr, F.TstringLiteral):
-            return True
+            # A Mojo-source t-string renders as a string, not a Template.
+            return bool(self.python_source)
         if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
             return True
         return self._template_base_by_construction(expr)
@@ -5481,11 +5623,46 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         character), which renders and compares exactly as CPython renders
         that value, and the None-sensitive questions are refused for it by
         `_is_template_conversion_value`'s readers rather than by the kind.
-        `.value` is the boxed word and has no kind of its own here (the
-        value's type is the interpolated expression's, which the Template
-        does not carry), so it is answered as None and the ordinary integer
-        read decides, as it does for any other word. arm64's copy answers
-        the same shapes as `str` for the same reason."""
+        `.value` is the interpolation's value WORD, and it carries
+        `TEMPLATE_VALUE_KIND` — the kind the values tuple's elements carry,
+        because it IS the same word (`t.values[i]` is
+        `t.interpolations[i].value` per element): `print` of it is the
+        runtime's word spelling, CPython's `print` of the value, where the
+        old None answer reached `print` as the cannot-tell refusal rather
+        than as a number. A record member read (`ys[0].value`, off an
+        interpolations tuple) answers the same kind as the direct shape,
+        because it is the same load. arm64's copy answers the same shapes
+        for the same reason.
+
+        The BARE fields (`<T>.strings`, `<T>.interpolations`, `<T>.values`)
+        answer the runtime's tuple views, so they carry the field-tuple kind
+        (`M.template_list_kind`, the same string the ValueKinds arm answers
+        for the same shape — one spelling, two channels, because this one is
+        asked of the shapes the name tables do not hold). The gate is the
+        kind map's TEMPLATE_KIND answer for the base, the SAME gate the
+        ValueKinds arm asks, so a read is never lowered onto a helper whose
+        tuple no kind-table consumer can see (the printf evidence reads
+        `ValueKinds`): a base the construction doors establish but no
+        declaration or binding names keeps today's bare-read behaviour, which
+        is not this arm's to change."""
+        if isinstance(expr, F.MemberExpr) \
+                and expr.member in M.TEMPLATE_LIST_FIELDS \
+                and self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
+            return M.template_list_kind(expr.member)
+        # An Interpolation RECORD's member reads — `ys[0].value`,
+        # `ys[0].expression`, … off an interpolations tuple — answer the
+        # SAME kinds the direct `<T>.interpolations[i].<member>` shape
+        # answers below, because they are the same loads and the same
+        # words (the record member arm in the MemberExpr emission path
+        # lowers them at the record's own offsets). The gate is the base's
+        # kind, so a `.value` on any other word is untouched.
+        if isinstance(expr, F.MemberExpr) \
+                and self._expr_str_kind(expr.obj) == M.TEMPLATE_INTERP_KIND:
+            if expr.member == "value":
+                return M.TEMPLATE_VALUE_KIND
+            if expr.member in ("expression", "format_spec", "conversion"):
+                return M.STR_KIND
+            return None
         parts = self._template_field_parts(expr)
         if parts is None:
             return None
@@ -5496,6 +5673,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                                     "format_spec",
                                                     "conversion"):
             return M.STR_KIND
+        if field == "interpolations" and member == "value":
+            # The value word — the same word `t.values[i]` holds (the
+            # values tuple IS `interpolations[i].value` per element), so it
+            # carries the same kind: `print` of it is the runtime's word
+            # spelling, which is CPython's `print` of the value for the
+            # kinds a t-string field commonly holds. It was answered as
+            # None ("the ordinary integer read decides") while the bare
+            # reads it now joins were refused, and None reaches `print` as
+            # the cannot-tell refusal, not as a number.
+            return M.TEMPLATE_VALUE_KIND
         return None
 
     def _is_template_conversion_read(self, expr) -> bool:
@@ -5588,7 +5775,8 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
     def _emit_template_field(self, expr) -> bool:
         """Lower `<T>.strings[i]`, `<T>.interpolations[i].value`, `.expression`,
-        `.format_spec` and `.conversion`.
+        `.format_spec` and `.conversion`, and the BARE fields
+        `<T>.strings`/`<T>.interpolations`/`<T>.values`.
 
         Returns False when `expr` is not a Template array-field read at all.
         Every OTHER Template field read is refused by name here, with the
@@ -5602,6 +5790,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         and the same typing the compiled lowering routes this member
         through. The None-sensitive questions are refused for that text
         by their own readers (`_is_template_conversion_value`), not here.
+
+        The BARE fields are the runtime's tuple views, and they are the
+        first arm here: the base goes into RAX (moved to RDI, the one
+        argument the helper takes) and the call's `MojoList *` answer in
+        RAX IS the read's word — `mojo_template_strings_list` /
+        `mojo_template_interpolations_list` / `mojo_template_values_list`
+        (`M.template_list_helper`), the same helpers the compiled path calls
+        for the same three reads, each building a freshly tuple-marked list.
+        The tuple is NOT the frame blob: its count is the `len` field at
+        offset 8 and its elements hang off the `data` pointer at offset 0,
+        which is what the field-tuple kinds (`M.TEMPLATE_LIST_KIND` and its
+        element suffixes) tell every reader — `len` off offset 8, the
+        element walk off the `data` pointer — and what the container walks
+        refuse to guess at. The gate is the kind map's TEMPLATE_KIND answer
+        for the base, the SAME gate `_template_field_kind` and the
+        ValueKinds arm each ask, so a read is never lowered onto a helper
+        whose tuple no kind-table consumer can see.
 
         The load: the Template pointer (the base, emitted into RAX), then the
         array word at its offset, then the element at `8*i`, then the field.
@@ -5619,6 +5824,20 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         RUN TIME against the struct's own count word, and an out-of-range read
         says what it hit and exits 1 (the shape every out-of-range subscript
         has here), rather than reading the next word of the array."""
+        # The BARE field reads — the first arm, because they are the shape
+        # the struct-array loads below cannot serve: there is no index, and
+        # the answer is the runtime's tuple, not a word of the struct. The
+        # helper allocates and registers the list, so the readers above read
+        # it exactly as a heap list. SysV: RDI = the one argument, RAX = the
+        # answer. arm64's twin makes the same call over the same base.
+        if isinstance(expr, F.MemberExpr) \
+                and expr.member in M.TEMPLATE_LIST_FIELDS \
+                and self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
+            self._emit_expr(expr.obj)                 # RAX = the Template
+            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+            self._emit_extern_call(                   # RAX = the MojoList *
+                M.template_list_helper(expr.member))
+            return True
         parts = self._template_field_parts(expr)
         if parts is None:
             return False
@@ -5957,6 +6176,14 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
             self._emit_extern_call(M.STRING_LENGTH_SYMBOL)
             return
+        if how == M.LEN_FROM_TEMPLATE_LIST_FIELD:
+            # A Template FIELD TUPLE counts off the runtime `MojoList`'s own
+            # `len` field — offset 8, not the blob's offset 0: offset 0 is
+            # the element array's ADDRESS, and reading it as a count would
+            # answer with a heap address. arm64's twin makes the same load.
+            self._emit_expr(operand)          # RAX = the MojoList *
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RAX, 8))
+            return
         self._emit_expr(operand)
         # RAX holds the blob address; the count is its first 8 bytes.
         self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RAX, 0))
@@ -6043,6 +6270,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
+        # A Mojo-source t-string is the language's rendered TString TEXT (a
+        # string), not a PEP 750 Template. The source decides; a Python-source
+        # t-string keeps TEMPLATE_KIND (from the model / template field reads).
+        if isinstance(expr, F.TstringLiteral) and not self.python_source:
+            return M.STR_KIND
         # A Template's `strings[i]` and `.expression` are `char *` words; asked
         # first, because the shapes are Template-rooted and no name table holds
         # them (`_template_field_kind`), exactly as arm64's twin does.
@@ -6055,10 +6287,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 and isinstance(expr.func, F.IdentExpr) \
                 and expr.func.name in ("str", "repr", "String") \
                 and len(expr.args) == 1 and not expr.kwargs \
-                and self._expr_str_kind(expr.args[0]) == M.TEMPLATE_KIND:
-            # arm64's twin arm: `String(t)` over a Template yields the repr
-            # helper's `char *`, so its flow kind is text; without it the
-            # operand's TEMPLATE_KIND reaches printf's `%s` scrutiny and
+                and self._expr_str_kind(expr.args[0]) in (
+                    M.TEMPLATE_KIND, M.FLOAT_KIND):
+            # arm64's twin arm: `String(t)` over a Template and `str(x)` over
+            # a float yield the repr helper's `char *`, so their flow kind is
+            # text; without it the operand's TEMPLATE_KIND / FLOAT_KIND
+            # reaches printf's `%s` scrutiny and
             # the call is refused before the intercept can lower it.
             return M.STR_KIND
         # A name bound to a `.conversion` read holds that read's text:
@@ -6073,6 +6307,19 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if isinstance(expr, F.IdentExpr) \
                 and expr.name in self._conversion_vars:
             return M.STR_KIND
+        # A name bound by `for <name> in <Template>` holds one of the
+        # Template's PARTS per iteration — a literal chunk or an
+        # Interpolation, told apart only by the runtime's registries — so
+        # it classifies as `TEMPLATE_PART_KIND`, and `print` routes it
+        # through the runtime's word spelling. Asked beside the conversion
+        # mark and ahead of every other name table, for the same reason:
+        # the mark is the only evidence the word came from a Template's
+        # iteration, and without this arm the name would fall to the
+        # "a word is an integer" default and print its address. arm64's
+        # twin carries the same arm.
+        if isinstance(expr, F.IdentExpr) \
+                and expr.name in self._template_part_vars:
+            return M.TEMPLATE_PART_KIND
         try:
             if isinstance(expr, F.SubscriptExpr):
                 try:
@@ -6830,6 +7077,28 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_call_rel32(0))
         self.asm.emit_label_rel32(M.FLOAT_REPR_SYMBOL, here_offset=-4)
 
+    def _emit_float_text_operand(self, expr) -> None:
+        """`str(x)` over a double in VALUE position: the repr helper's text
+        over a `malloc`ed buffer, as the call's `char *`.
+
+        SysV: RDI=bits, RSI=buffer; returns RAX=buffer (out). arm64's twin
+        strikes the same bargain and for the same reason: the print arm's
+        reserved slots live for the `printf` call, and a composed string
+        value outlives the expression that made it, so the buffer is
+        `malloc`ed for the program's life (`STRING_BUFFER_LIFETIME`, the same
+        as `_emit_str_concat`'s). The bits are spilled to a 16-byte slot
+        (`_push_slot`, which keeps RSP 16-byte aligned) across the `malloc`,
+        then RDI takes them back and RSI the buffer for the `bl`."""
+        self._emit_expr(expr)                             # RAX = the bits
+        self._push_slot(Reg.RAX)
+        self._emit_mov_imm(Reg.RDI, 64)                   # malloc(64)
+        self._emit_extern_call("malloc")                  # RAX = the buffer
+        self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))   # RSI = buffer
+        self._pop_slot(Reg.RDI)                           # RDI = the bits
+        self._float_repr_used = True
+        self.asm.emit(encode_call_rel32(0))
+        self.asm.emit_label_rel32(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
     def _emit_guarded_print_operand(self, guarded) -> None:
         """`model.GuardedPrintOperand`: the value in RAX, or a stop."""
         self._emit_expr(guarded.expr)
@@ -6863,6 +7132,24 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._emit_expr(tp.expr)            # RAX = the Template pointer
         self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
         self._emit_extern_call(M.TSTRING_REPR_HELPER)
+
+    def _emit_template_part_print_operand(self, tp) -> None:
+        """The `TemplatePartPrintOperand` arm: the part word to its text.
+
+        `model.print_call_spelling` made the DECISION — a Template part
+        (one word `for <name> in <Template>` binds: a literal chunk or an
+        Interpolation) renders through the runtime's word spelling — and
+        this is the ARM half: evaluate the part word (RAX), move it to RDI
+        (SysV's one argument) and call `mojo_cstr_or_int_str`
+        (`M.TSTRING_PART_STR_HELPER`), so RAX comes back holding the
+        `char *` the printf's `%s` reads: the chunk's bare text, or the
+        Interpolation's `Interpolation(...)` repr — the runtime's registries
+        tell the two apart, and they are the only thing that can. arm64's
+        twin calls the same symbol over the same word for the same bytes.
+        """
+        self._emit_expr(tp.expr)            # RAX = the part word
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_extern_call(M.TSTRING_PART_STR_HELPER)
 
     def _emit_float_repr_helper(self) -> None:
         """Emit the `FLOAT_REPR_SYMBOL` helper, once, after the function bodies.
@@ -7357,6 +7644,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 self._emit_expr(F.StringLiteral(payload))
                 return
             accept = payload
+        if method == "to_bits" and not e.args and not e.kwargs:
+            if M.simd_bound_info(self._cur_fn, obj) is not None:
+                # to_bits() on an integer SIMD is the identity (same bit
+                # pattern); the formal value model represents the vector as its
+                # value on this path.
+                self._emit_expr(obj)
+                return
         reason = M.value_method_refusal(
             method, recv_kind, _dotted(e.func),
             receiver_is_fd=self._expr_is_fd(obj),
@@ -7372,12 +7666,47 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                or M.pointer_bounded_method(method)
                or M.string_identity_method(method))
         if how == "list_append":
+            if M.is_template_list_kind(recv_kind):
+                # A Template FIELD TUPLE has no `append` in CPython — a
+                # tuple is immutable, the attribute does not exist
+                # (AttributeError) — and the blob append below would store
+                # through the tuple's words as though offset 0 were a count
+                # (it is the element array's ADDRESS), corrupting the
+                # runtime's list. The set/dict methods' own guards and
+                # `clear`'s kind guard already keep their receivers out;
+                # `append`'s guard is capacity, which says nothing about
+                # THIS receiver, so it is asked here. arm64's twin carries
+                # the same guard.
+                raise CodegenError(M.template_list_refusal(
+                    obj, "appended to"))
             self._emit_list_append(e)
         elif how == "set_add":
-            if not self._expr_is_set_like(obj):
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
                 raise CodegenError(M.set_add_receiver_refusal(
                     _dotted(e.func), M.receiver_shape(obj)))
             self._emit_list_append(e, distinct=True)
+        elif how == "set_remove":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_remove_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=False)
+        elif how == "set_discard":
+            if not self._expr_is_set_like(obj) and not self._set_like_param_fallback(obj):
+                raise CodegenError(M.set_discard_receiver_refusal(
+                    _dotted(e.func), M.receiver_shape(obj)))
+            self._emit_set_remove(e, discard=True)
+        elif how == "dict_update":
+            # The guard is DICT-NESS, not a kind: a dict and a list are the
+            # same pair-blob word, so `_is_dict_subscript`'s precedence (the
+            # flow-sensitive `_dict_vars`, the dict shapes, then
+            # `ValueKinds.is_dict_value`'s evidence) is the only thing that
+            # says which one a word is — the same shape of guard as `set_add`'s,
+            # and the arm itself (`_emit_dict_update`) asks it.
+            self._emit_dict_update(e)
+        elif how == "dict_pop":
+            self._emit_dict_pop(e)
+        elif how == "dict_setdefault":
+            self._emit_dict_setdefault(e)
         elif how == "list_clear":
             self._emit_list_clear(e)
         elif how == "file_write":
@@ -8222,6 +8551,86 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
         self.asm.emit(encode_mov_r64_imm64(Reg.RAX, 0))       # count = 0
         self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.RAX))
+
+    def _emit_set_remove(self, e, *, discard: bool = False) -> None:
+        """`s.remove(x)` / `s.discard(x)` — find the element and shift-delete it.
+
+        The x86-64 twin of arm64's `_emit_set_remove`: a linear scan with the
+        same word/text comparison `_emit_set_contains` uses, then a left shift
+        of the tail by one 8-byte slot and a count decrement.  Missing element:
+        `discard` is a no-op; `remove` stops with a KeyError diagnostic, as
+        CPython does.  Returns 0, this model's `None`.
+        """
+        name = "discard" if discard else "remove"
+        args = list(e.args)
+        if len(args) != 1:
+            raise CodegenError(
+                f"set.{name}() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        recv = e.func.obj
+        self._require_set_word_element(args[0], recv)
+        base_name = recv.name if isinstance(recv, F.IdentExpr) else "<set>"
+        self._push_slot(Reg.RAX)                      # scratch
+        self._emit_expr(recv)                         # RAX = base
+        self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
+        self._push_slot(Reg.R11)                      # base
+        self._emit_expr(args[0])                      # RAX = needle
+        self._push_slot(Reg.RAX)                      # [rsp] = needle
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))    # needle
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))   # base
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.R11, 0))    # count
+        self._emit_mov_imm(Reg.RDX, 0)                              # i = 0
+        self._while_counter += 1
+        sid = self._while_counter
+        fn = self.func_name
+        loop = f"{fn}_srm{sid}"
+        miss = f"{fn}_srm{sid}_miss"
+        found = f"{fn}_srm{sid}_found"
+        shift = f"{fn}_srm{sid}_shift"
+        shd = f"{fn}_srm{sid}_shd"
+        end = f"{fn}_srm{sid}_end"
+        text = self._key_is_compared_by_text(recv, args[0])
+        self.asm.label(loop)
+        self.asm.emit(encode_cmp_r64_r64(Reg.RDX, Reg.RCX))
+        self._emit_jcc(COND_AE, miss)                 # i >= count -> miss
+        self._emit_elem_addr(Reg.R11, Reg.RDX, Reg.R9, 8, 3)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))      # elem
+        if text:
+            self._emit_same_text(Reg.R9, Reg.R10, found)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.R10))
+            self._emit_jcc(COND_E, found)
+        self.asm.emit(encode_add_r64_imm8(Reg.RDX, 1))
+        self._emit_jmp(loop)
+        self.asm.label(found)
+        # j = i + 1; shift [j, count) -> [j-1, count-1)
+        self.asm.emit(encode_mov_r64_r64(Reg.R8, Reg.RDX))
+        self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
+        self.asm.label(shift)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R8, Reg.RCX))
+        self._emit_jcc(COND_AE, shd)
+        self._emit_elem_addr(Reg.R11, Reg.R8, Reg.R9, 8, 3)        # &elem[j]
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))     # tmp = elem[j]
+        self.asm.emit(encode_sub_r64_imm8(Reg.R9, 8))              # &elem[j-1]
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RAX))     # elem[j-1] = tmp
+        self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
+        self._emit_jmp(shift)
+        self.asm.label(shd)
+        self.asm.emit(encode_sub_r64_imm8(Reg.RCX, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R11, 0, Reg.RCX))    # count--
+        # pop needle, base, scratch
+        self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+        self._emit_jmp(end)
+        self.asm.label(miss)
+        if discard:
+            self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+        else:
+            self.asm.emit(encode_add_r64_imm32(Reg.RSP, _SLOT * 3))
+            self._emit_stop_diagnostic(M.set_remove_missing_message(
+                base_name, M.spelled(args[0])))
+            self._emit_call_exit(1)
+        self.asm.label(end)
+        self._emit_mov_imm(Reg.RAX, 0)                              # None
 
     def _emit_list_append(self, e, *, distinct: bool = False) -> None:
         """`xs.append(v)` — store v at the blob's count and bump the count.
@@ -9117,6 +9526,53 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             # arm64's twin, in the same address computation both forms
             # (read/store/augmented) go through.
             raise CodegenError(M.template_subscript_refusal(e))
+        obj_kind = self._expr_str_kind(e.obj)
+        if M.is_template_list_kind(obj_kind):
+            # A Template FIELD TUPLE: the element walk is the runtime
+            # `MojoList`'s, not the frame blob's — the COUNT is the `len`
+            # field at offset 8 (offset 0 is the element array's ADDRESS,
+            # and a walk that read it would bounds-check against a heap
+            # address and then walk the struct's words as elements), and
+            # the elements hang off the `data` pointer. The blob walk below
+            # is unchanged for every other base; this arm is the tuple's own
+            # count/element reads and nothing else. arm64's twin emits the
+            # same walk over the same two offsets.
+            #
+            # A STORE (and the augmented form, which stores through the
+            # address computed here) is refused by name: CPython's tuple is
+            # immutable (`TypeError: 'tuple' object does not support item
+            # assignment`), and the runtime's tuple is freshly built by the
+            # field read — writing into it would corrupt the Template's own
+            # arrays, which the record reads borrow. The augmented and del
+            # statements ask this at their own level too (they reach the
+            # address without `for_store`), so the three forms cannot
+            # diverge.
+            if for_store:
+                raise CodegenError(M.template_list_refusal(e, "stored into"))
+            self._sub_width = 8
+            self._sub_signed = False
+            self._emit_expr(e.obj)                # RAX = the MojoList *
+            self._push_slot(Reg.RAX)              # base
+            self._emit_expr(e.index)
+            self._pop_slot(Reg.R11)               # R11 = base
+            self.asm.emit(encode_mov_r64_r64(Reg.R10, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.R10, 8))
+            # R11 = the tuple's `len` — offset 8, not the blob's offset 0.
+            self._emit_bounds_check(
+                Reg.RAX, Reg.R11,
+                M.subscript_out_of_range_message(
+                    M.spelled(e), M.subscript_container_name(e.obj, obj_kind)),
+                LW.out_of_range(e.obj, self._sequence(e.obj),
+                                for_store or self._storing_at)
+                if self.python_source else None)
+            # The elements hang off the `data` pointer (offset 0), not
+            # inline after a header: the same indirection `_emit_for_list`'s
+            # Template-iterable arm makes, and the word stride is the
+            # element stride (`walk_shift` of 8).
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.R10, 0))
+            self._emit_elem_addr(Reg.R11, Reg.RAX, Reg.RAX,
+                                 header=0, scale=M.walk_shift(False, 8))
+            return
         if self._is_template_conversion_value(e.obj):
             # arm64's twin of the conversion-subscript guard: a subscript
             # of the conversion text (direct or via a marked name) is a
@@ -10260,6 +10716,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     self._expr_str_kind(right)) is not None):
             self._emit_str_membership(left, right, invert=invert)
             return
+        if M.is_template_list_kind(self._expr_str_kind(right)):
+            # A Template FIELD TUPLE haystack: the blob scan below reads the
+            # haystack's count at offset 0 — for the runtime `MojoList` that
+            # is the element array's ADDRESS — and scans the struct's words
+            # as elements, so `5 in xs` would compare against a heap
+            # address's bytes. CPython answers membership per element; the
+            # scan has no stride over a runtime tuple, so this is refused by
+            # name with the shared text. arm64's twin carries the same guard.
+            raise CodegenError(M.template_list_refusal(
+                right, "membership-tested"))
         # A string haystack is answered above and a blob one is refused here.
         # A FRAME is neither, and the blob scan below would read its first
         # field as the count — see `model.frame_container_operand_refusal` for
@@ -10398,12 +10864,28 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self._for_blob_depth += 1
         try:
             it = stmt.iterable
+            # Iterating a Template is the one iterable this walk does not
+            # read as a frame blob: CPython's `Template.__iter__` yields the
+            # Template's PARTS — each non-empty literal chunk and each
+            # Interpolation, in order — and the runtime's parts view
+            # (`mojo_template_parts_list`, `M.TSTRING_PARTS_HELPER`) answers
+            # them as a heap `MojoList` whose layout is `{data; len; …}`,
+            # not the frame blob's `[count][elements…]`. The Template struct
+            # itself must NOT be walked as one: its offset 0 is the strings
+            # ARRAY POINTER, so the count test read an address and the walk
+            # printed struct words and died — the mis-lowering this arm
+            # replaces. arm64's twin carries the same arm and the same
+            # reasoning; `_is_template_base` is the one discriminator the
+            # Template lowerings all ask.
+            template_iter = self._is_template_base(it)
             if not isinstance(it, (F.IdentExpr, F.ListExpr, F.TupleExpr,
                                    F.SetExpr, F.DictExpr, F.StringLiteral,
                                    F.SubscriptExpr, F.SliceExpr,
                                    F.Comprehension, F.MemberExpr,
                                    F.TernaryExpr, F.UnaryOp, F.CallExpr,
-                                   F.BinaryOp, F.AwaitExpr, F.WalrusExpr)):
+                                   F.BinaryOp, F.AwaitExpr, F.WalrusExpr)) \
+                    and not (template_iter
+                             and isinstance(it, F.TstringLiteral)):
                 raise CodegenError(
                     f"unsupported for-loop iterable {type(it).__name__} on "
                     f"the formal x86-64 path")
@@ -10416,6 +10898,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._refuse_non_container_operand("a for-in iteration", it)
             self._refuse_frame_slot_element("a for-in iteration", it)
             self._refuse_string_iteration("a for-in iteration", it)
+            if M.is_template_list_kind(self._expr_str_kind(it)):
+                # A Template FIELD TUPLE is iterable in CPython (it IS a
+                # tuple), and the walk below would iterate it as a frame
+                # blob: the count at offset 0 is the element array's
+                # ADDRESS, so the loop would run count-of-words times over
+                # the struct. The parts view above (part8's arm) is the
+                # Template ITSELF; the field tuples have no walk yet, and a
+                # named refusal is the honest answer over a plausible wrong
+                # one. arm64's twin carries the same guard.
+                raise CodegenError(M.template_list_refusal(it, "iterated"))
             # The SHAPE, not the flattened names: a nested group is itself a
             # blob, and `_emit_for_unpack` has to unpack it as one. Passing
             # `_lbn_target_names` (leaves flattened) checked the OUTER blob's
@@ -10467,6 +10959,31 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             why = _for_target_refusal(ttree)
             if why is not None:
                 raise CodegenError(why)
+            if template_iter and not isinstance(ttree, str):
+                # A part is ONE WORD — a chunk's `char *` or an
+                # Interpolation pointer — and the unpack below reads an
+                # element as a `[count][e0…]` blob, so `for a, b in t`
+                # would dereference the word as an address. CPython unpacks
+                # each part (a chunk by its characters, an Interpolation
+                # with a TypeError), which is a runtime question about the
+                # part's own kind; this path answers neither, and a
+                # plausible wrong binding is worse than a named refusal.
+                # arm64's twin refuses the same shape with the same reason.
+                raise CodegenError(
+                    f"for-loop target must be a plain name when the "
+                    f"iterable is a Template (got {stmt.target!r}): each "
+                    f"part is one word, and a tuple target unpacks blobs")
+            # The part mark, set for a Template iteration and cleared for
+            # every other one: the target names above hold one PART per
+            # iteration, and a name rebound by a later non-Template loop is
+            # no longer a part variable (`_note_binding` clears the mark for
+            # an ordinary assignment, for the same reason). arm64's twin
+            # carries the same rule.
+            for _leaf in leaves:
+                if template_iter:
+                    self._template_part_vars.add(_leaf)
+                else:
+                    self._template_part_vars.discard(_leaf)
 
             self._while_counter += 1
             wid = self._while_counter
@@ -10482,6 +10999,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._container_ctx += 1
             try:
                 self._emit_expr(it)
+                if template_iter:
+                    # RAX = the Template pointer → RAX = the parts list
+                    # (`MojoList *`): CPython's `Template.__iter__` view,
+                    # the same runtime call the compiled path's for goes
+                    # over. SysV: RDI = the one argument, RAX = the answer.
+                    self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+                    self._emit_extern_call(M.TSTRING_PARTS_HELPER)
             finally:
                 self._container_ctx -= 1
             self._store_var(fb_name, Reg.RAX)
@@ -10500,7 +11024,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             try:
                 self.asm.label(start_label)
                 self._load_var(fb_name, Reg.R11)
-                self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 0))
+                if template_iter:
+                    # A heap `MojoList` (`runtime/fire_runtime.h`):
+                    # `{int64_t *data; int64_t len; …}` — the COUNT is at
+                    # offset 8, not 0, and offset 0 is the element array's
+                    # address (loaded below). Reading offset 0 as a count
+                    # would read that address. arm64's twin asks the same
+                    # question of the same struct.
+                    self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 8))
+                else:
+                    self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 0))
                 self._load_var(fi_name, Reg.RAX)
                 self.asm.emit(encode_cmp_r64_r64(Reg.RAX, Reg.R10))
                 # R8, not R11: R11 holds the blob base, and the element
@@ -10528,10 +11061,27 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # and both ask `M.walk_stride` over the iterable's own element
                 # stride so they cannot answer differently about it.
                 stride = M.blob_elem_stride(self._expr_str_kind(it))
-                self._emit_elem_addr(Reg.R11, Reg.RAX, Reg.RDI,
-                                     header=M.BLOB_HEADER_BYTES,
-                                     scale=M.walk_shift(
-                                         self._is_dict_subscript(it), stride))
+                if template_iter:
+                    # The parts list's elements hang off its `data` pointer
+                    # (offset 0), not inline after a header: R10 = the array
+                    # address (its count is dead past the head test), and the
+                    # scale below applies over it with header 0. The parts
+                    # list holds WORDS (a chunk pointer or an Interpolation
+                    # pointer per slot), so the stride is the element stride —
+                    # the answer `blob_elem_stride` gives for any non-byte
+                    # kind, TEMPLATE_KIND included. arm64's twin loads the
+                    # same pointer into the same position.
+                    self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.R11, 0))
+                    self._emit_elem_addr(Reg.R10, Reg.RAX, Reg.RDI,
+                                         header=0,
+                                         scale=M.walk_shift(
+                                             self._is_dict_subscript(it),
+                                             stride))
+                else:
+                    self._emit_elem_addr(Reg.R11, Reg.RAX, Reg.RDI,
+                                         header=M.BLOB_HEADER_BYTES,
+                                         scale=M.walk_shift(
+                                             self._is_dict_subscript(it), stride))
                 self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RDI, 0))
                 if stride == M.BYTE_ELEM_STRIDE:
                     # A byte blob yields BYTES, and a byte is the integer
@@ -10905,6 +11455,410 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self._emit_call_exit(1)
         self.asm.label(end_label)
 
+    def _emit_dict_pop(self, e: F.CallExpr) -> None:
+        """`d.pop(k, default)` — remove k and return its value, or return default."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_pop_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_pop_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "pop"))
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dpop{wid}_loop"
+        hit_label = f"{fn}_dpop{wid}_hit"
+        miss_label = f"{fn}_dpop{wid}_miss"
+        shift_label = f"{fn}_dpop{wid}_shift"
+        shift_done = f"{fn}_dpop{wid}_sdone"
+        done_label = f"{fn}_dpop{wid}_done"
+
+        # slots: [RSP+0]=base, [RSP+16]=key, [RSP+32]=default
+        self._emit_expr(default_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(key_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)
+        self._push_slot(Reg.RAX)
+        # RSI = base, R10 = count, R11 = i
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        # candidate key at base + 8 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))  # needle
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(hit_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.pop(...)`",
+                "REMOVES a pair"))
+            self._emit_call_exit(1)
+        # return value = value slot at base + 16 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+        # stash return value in default slot
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 32, Reg.RAX))
+        # shift: j = i+1; while j < count: copy pair j -> j-1
+        self.asm.emit(encode_mov_r64_r64(Reg.RCX, Reg.R11))
+        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))   # j = i+1
+        self.asm.label(shift_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.RCX, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, shift_done)
+        # src key/value at base+8+16*j / base+16+16*j
+        self._emit_elem_addr(Reg.RSI, Reg.RCX, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 8))
+        # dst index = j-1
+        self.asm.emit(encode_mov_r64_r64(Reg.RDX, Reg.RCX))
+        self.asm.emit(encode_sub_r64_imm8(Reg.RDX, 1))
+        self._emit_elem_addr(Reg.RSI, Reg.RDX, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RDI))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.RAX))
+        self.asm.emit(encode_add_r64_imm8(Reg.RCX, 1))
+        self._emit_jmp(shift_label)
+        self.asm.label(shift_done)
+        # decrement count
+        self.asm.emit(encode_sub_r64_imm8(Reg.R10, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+        # return stashed value
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))
+        self._emit_jmp(done_label)
+
+        self.asm.label(miss_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))  # default
+        self.asm.label(done_label)
+        for _ in range(3):
+            self._pop_slot(Reg.R11)
+
+    def _emit_dict_setdefault(self, e: F.CallExpr) -> None:
+        """`d.setdefault(k, default)` — return existing value or insert default."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 2:
+            raise CodegenError(
+                f"{dotted}() takes exactly two arguments (key, default) on this path "
+                f"(got {len(args)})")
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_setdefault_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_setdefault_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_method_container_key_refusal(dotted, "setdefault"))
+        name = recv.name
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        key_expr, default_expr = args[0], args[1]
+        text = self._key_is_compared_by_text(recv, key_expr)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dsd{wid}_loop"
+        hit_label = f"{fn}_dsd{wid}_hit"
+        miss_label = f"{fn}_dsd{wid}_miss"
+        oob_label = f"{fn}_dsd{wid}_oob"
+        done_label = f"{fn}_dsd{wid}_done"
+
+        # slots: [RSP+0]=base, [RSP+16]=key, [RSP+32]=default
+        self._emit_expr(default_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(key_expr)
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)
+        self._push_slot(Reg.RAX)
+        # RSI = base, R10 = count, R11 = i
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(loop_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.RSP, 16))
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(hit_label)
+        # return existing value
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.R9, 0))
+        self._emit_jmp(done_label)
+
+        self.asm.label(miss_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.setdefault(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_call_exit(1)
+        if cap == 0:
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(M.dict_setdefault_no_room_message(name))
+            self._emit_call_exit(1)
+        else:
+            self.asm.emit(encode_cmp_r64_imm32(Reg.R10, cap))
+            self._emit_setcc_bool(Reg.R8, "setae")
+            self._emit_jcc_bool(Reg.R8, COND_NE, oob_label)
+            # insert at end: base + 8 + 16*count
+            self._emit_elem_addr(Reg.RSI, Reg.R10, Reg.R9, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))  # key
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 32))  # default
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.R11))
+            self.asm.emit(encode_add_r64_imm32(Reg.R10, 1))
+            self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 32))  # return default
+            self._emit_jmp(done_label)
+            self.asm.label(oob_label)
+            for _ in range(3):
+                self._pop_slot(Reg.RAX)
+            self._emit_stop_diagnostic(
+                M.dict_store_overflow_message(name, cap))
+            self._emit_call_exit(1)
+
+        self.asm.label(done_label)
+        for _ in range(3):
+            self._pop_slot(Reg.R11)
+
+    def _emit_dict_update(self, e: F.CallExpr) -> None:
+        """`d.update(o)` — merge o's pairs into d, one pair at a time.
+
+        The x86-64 twin of `ARM64Codegen._emit_dict_update`, and it answers
+        the same questions with the same model readers: the dict store's two
+        arms applied to every pair of the argument (a held key takes the
+        argument's value, a missing key is INSERTED at the count with the
+        store's capacity bargain), the scan `_emit_dict_lookup_addr`'s with
+        the same `_emit_same_text`/word-compare decision, the room
+        `_dict_caps_by_name` for a local dict or `dict_update_room`'s C for a
+        dict this function receives. The two architectures must not diverge
+        here — a merge that inserts on one machine and stops (or corrupts) on
+        the other is the failure mode this pair exists to prevent — which is
+        why every decision below is a model function both ask.
+
+        The argument's blob is walked at RUN time (its count word, then pairs
+        at the 16-byte stride), so the argument must be a dict this build can
+        establish (`_is_dict_subscript`'s precedence on it, as on the
+        receiver); the receiver must be a NAME, because the room is keyed by
+        the name the blob was reserved under.
+
+        Stack across the merge loop (four 16-byte SLOTS, so RSP stays aligned
+        for the diagnostic's `write` call — the same bargain
+        `_emit_stop_diagnostic`'s docstring states):
+          [RSP+0]  pair index i,   [RSP+16] the argument's count,
+          [RSP+32] the receiver's base, [RSP+48] the argument's base.
+        RSI holds the receiver's base and RDI the argument's key across each
+        scan, exactly as `_emit_dict_lookup_addr` does; everything else the
+        scan touches is reloaded from the slots. RAX exits holding 0, which
+        is this model's `None`: `update` returns None."""
+        recv = e.func.obj
+        args = list(e.args or [])
+        dotted = _dotted(e.func)
+        if len(args) != 1:
+            raise CodegenError(
+                f"dict.update() takes exactly one argument on this path "
+                f"(got {len(args)})")
+        arg = args[0]
+        if not isinstance(recv, F.IdentExpr):
+            raise CodegenError(M.dict_update_receiver_shape_refusal(
+                dotted, M.receiver_shape(recv)))
+        # DICT-NESS on both halves, asked through the emitter's one precedence
+        # (`_is_dict_subscript` — arm64's twin comment says the same, and the
+        # two have to keep agreeing): the dict literal/comprehension shapes,
+        # the flow-sensitive `_dict_vars`, then `ValueKinds.is_dict_value` —
+        # the note the unit inference puts on the receiver, an annotation, a
+        # binding, every call site agreeing.
+        if not self._is_dict_subscript(recv):
+            raise CodegenError(M.dict_update_receiver_refusal(
+                dotted, M.receiver_shape(recv)))
+        if not self._is_dict_subscript(arg):
+            raise CodegenError(M.dict_update_arg_refusal(
+                dotted, M.spelled(arg)))
+        if M.dict_scan_keys_are_containers(self._vkinds, recv):
+            raise CodegenError(M.dict_update_container_key_refusal(dotted))
+        name = recv.name
+        # The room: a local dict's own census first, and the call-site minimum
+        # for a dict this function receives. 0 is "not established", and the
+        # miss arm says so.
+        cap = self._dict_caps_by_name.get(name)
+        if cap is None:
+            cap = self._update_room.get((self._cur_fn.name, name), 0)
+        # One compare for the whole argument: TEXT only where every pair's key
+        # is established a string against this receiver (`key_comparison`'s own
+        # rule, per key), and the word otherwise — arm64's decision, per key,
+        # with the same readers.
+        if isinstance(arg, F.DictExpr):
+            static = [(k, v) for k, v in (arg.pairs or ())
+                      if not (isinstance(k, F.UnaryOp)
+                              and k.op in ("**", "*")) and v is not None]
+            text = all(self._key_is_compared_by_text(recv, k)
+                       for k, _v in static)
+        else:
+            text = self._key_is_compared_by_text(recv, arg)
+        self._while_counter += 1
+        wid = self._while_counter
+        fn = self.func_name
+        loop_label = f"{fn}_dup{wid}_loop"
+        scan_label = f"{fn}_dup{wid}_scan"
+        hit_label = f"{fn}_dup{wid}_hit"
+        miss_label = f"{fn}_dup{wid}_miss"
+        oob_label = f"{fn}_dup{wid}_oob"
+        next_label = f"{fn}_dup{wid}_next"
+        done_label = f"{fn}_dup{wid}_done"
+
+        # The argument's blob, then the receiver's: both in slots before the
+        # loop so the scan's own registers cannot reach them. The final
+        # layout, from the four pushes: [RSP+0] = i, [RSP+16] = nA,
+        # [RSP+32] = R, [RSP+48] = A.
+        self._emit_expr(arg)                              # RAX = A
+        self._push_slot(Reg.RAX)
+        self._emit_expr(recv)                             # RAX = R
+        self._push_slot(Reg.RAX)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 16))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.R10, 0))
+        self._push_slot(Reg.R11)                          # nA
+        self._emit_mov_imm(Reg.RAX, 0)                    # i = 0
+        self._push_slot(Reg.RAX)
+
+        self.asm.label(loop_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 16))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))
+        self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.R11))
+        self._emit_setcc_bool(Reg.R8, "setae")            # R8 = i >= nA
+        self._emit_jcc_bool(Reg.R8, COND_NE, done_label)
+        # k = [A + 8 + 16*i] — the argument's pair, its key the scan's needle.
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+        self._emit_elem_addr(Reg.RCX, Reg.R10, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RDI, Reg.R9, 0))
+        # The scan: RSI = R, R10 = the receiver's count, R11 = the scan index,
+        # R9 = the candidate, RDI = the needle — `_emit_dict_lookup_addr`'s
+        # own registers, so `_emit_same_text`'s save/restore covers them.
+        self.asm.emit(encode_mov_r64_rm64(Reg.RSI, Reg.RSP, 32))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSI, 0))
+        self._emit_mov_imm(Reg.R11, 0)
+        self.asm.label(scan_label)
+        self.asm.emit(encode_cmp_r64_r64(Reg.R11, Reg.R10))
+        self._emit_setcc_bool(Reg.R8, "setae")            # R8 = scan i >= count
+        self._emit_jcc_bool(Reg.R8, COND_NE, miss_label)
+        # key at R + 8 + 16*i
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=8, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.R9, Reg.R9, 0))
+        if text:
+            self._emit_same_text(Reg.R9, Reg.RDI, hit_label)
+        else:
+            self.asm.emit(encode_cmp_r64_r64(Reg.R9, Reg.RDI))
+            self._emit_setcc_bool(Reg.R8, "sete")
+            self._emit_jcc_bool(Reg.R8, COND_NE, hit_label)
+        self.asm.emit(encode_add_r64_imm8(Reg.R11, 1))
+        self._emit_jmp(scan_label)
+
+        self.asm.label(hit_label)
+        # RSI = R and R11 = the matched pair's index (`_emit_same_text`
+        # restores every register it touched), so R9 = the value slot is
+        # arithmetic on them; the value comes from the argument's pair i,
+        # recomputed from the slots because the scan owns R10/R11.
+        self._emit_elem_addr(Reg.RSI, Reg.R11, Reg.R9, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+        self.asm.emit(encode_mov_r64_rm64(Reg.R10, Reg.RSP, 0))
+        self._emit_elem_addr(Reg.RCX, Reg.R10, Reg.RAX, header=16, scale=4)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RAX, 0))
+        self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.RCX))
+        self._emit_jmp(next_label)
+
+        self.asm.label(miss_label)
+        if self._for_blob_depth > 0 and not M.is_apart(e):
+            # The store arm's rule, for the method that does the same insert:
+            # a miss under a walk over the receiver's own blob changes its
+            # size, and CPython raises there. Emitted while the depth is known
+            # and read at run time only on the arm that inserts.
+            self._emit_stop_diagnostic(M.dict_walk_mutation_message(
+                "`d.update(...)`",
+                "INSERTS a pair that was not there"))
+            self._emit_call_exit(1)
+        if cap == 0:
+            # No call site establishes room behind this blob: the miss is a
+            # stop that NAMES that, and the overwrites above are untouched.
+            self._emit_stop_diagnostic(M.dict_update_no_room_message(name))
+            self._emit_call_exit(1)
+        else:
+            # THE INSERT, the store arm's bargain: the count is checked
+            # against the room before the pair is written at it, so an update
+            # in a loop stops loudly instead of writing past the blob.
+            self.asm.emit(encode_cmp_r64_imm32(Reg.R10, cap))
+            self._emit_setcc_bool(Reg.R8, "setae")        # R8 = count >= cap
+            self._emit_jcc_bool(Reg.R8, COND_NE, oob_label)
+            # RSI = R, R10 = the count; the pair lands at R + 8 + 16*count.
+            self._emit_elem_addr(Reg.RSI, Reg.R10, Reg.R9, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+            self._emit_elem_addr(Reg.RCX, Reg.R11, Reg.RAX, header=8, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RAX, 0))
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 0, Reg.R11))
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RSP, 0))
+            self.asm.emit(encode_mov_r64_rm64(Reg.RCX, Reg.RSP, 48))
+            self._emit_elem_addr(Reg.RCX, Reg.R11, Reg.RAX,
+                                 header=16, scale=4)
+            self.asm.emit(encode_mov_r64_rm64(Reg.R11, Reg.RAX, 0))
+            self.asm.emit(encode_mov_rm64_r64(Reg.R9, 8, Reg.R11))
+            self.asm.emit(encode_add_r64_imm32(Reg.R10, 1))
+            self.asm.emit(encode_mov_rm64_r64(Reg.RSI, 0, Reg.R10))
+            self._emit_jmp(next_label)
+            self.asm.label(oob_label)
+            self._emit_stop_diagnostic(
+                M.dict_update_overflow_message(name, cap))
+            self._emit_call_exit(1)
+
+        self.asm.label(next_label)
+        self.asm.emit(encode_mov_r64_rm64(Reg.RAX, Reg.RSP, 0))
+        self.asm.emit(encode_add_r64_imm8(Reg.RAX, 1))
+        self.asm.emit(encode_mov_rm64_r64(Reg.RSP, 0, Reg.RAX))
+        self._emit_jmp(loop_label)
+
+        self.asm.label(done_label)
+        for _ in range(4):
+            self._pop_slot(Reg.RAX)
+        self._emit_mov_imm(Reg.RAX, 0)                    # RAX = 0, the None
+
     def _emit_for_unpack(self, targets: list, blob_reg: Reg, tag: str,
                          stride: int = 0) -> None:
         """Bind a tuple target's elements from the blob pointer in `blob_reg`.
@@ -11125,6 +12079,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         if isinstance(expr, M.TemplatePrintOperand):
             self._emit_template_print_operand(expr)
             return
+        if isinstance(expr, M.TemplatePartPrintOperand):
+            self._emit_template_part_print_operand(expr)
+            return
         if isinstance(expr, F.IntLiteral):
             self._emit_mov_imm(Reg.RAX, expr.value)
             return
@@ -11187,7 +12144,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
+            # A `.mojo` t-string is the language's rendered TString text (a
+            # string), not a PEP 750 Template object; a `.py` t-string builds a
+            # Template. The source language decides which.
+            if not self.python_source:
+                self._emit_tstring_rendered(expr)
+            else:
+                self._emit_tstring(expr)
             return
 
         # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]
@@ -11313,12 +12276,56 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # field as 0 — a wrong answer rather than a refusal.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
             if self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
-                # The arm64 twin's arm, at the same place: a Template's
-                # fields are heap arrays in a runtime struct, and this
-                # path's non-frame member reads answer 0 — for a Template
-                # field that 0 would be a plausible wrong answer instead
-                # of the refusal the value deserves.
+                # The arm64 twin's arm, at the same place: the BARE fields
+                # (`t.strings`, `t.interpolations`, `t.values`) and the
+                # subscripted reads are lowered by `_emit_template_field`,
+                # so what reaches here is a member the struct does not
+                # carry (`t.foo`, `t.count`) — CPython raises
+                # `AttributeError` for it, and this path's non-frame member
+                # reads answer 0, which for a Template field would be a
+                # plausible wrong answer instead of the refusal the value
+                # deserves.
                 raise CodegenError(M.template_member_refusal(expr))
+            if self._expr_str_kind(expr.obj) == M.TEMPLATE_INTERP_KIND:
+                # An Interpolation RECORD — `ys[0]` off an interpolations
+                # tuple, the one word the tuple's element kind names. The
+                # member reads are the record's own field loads, at the same
+                # offsets `_emit_template_field` uses for
+                # `<T>.interpolations[i].<member>` (the record the struct
+                # walk lands on is the record this word holds), and
+                # `.conversion` is the same helper-spelled text the direct
+                # shape answers. Any OTHER member is refused by name: CPython
+                # raises `AttributeError`, and the slot-key fall-through
+                # below would read the record's first word as the field.
+                # arm64's twin carries the same arm.
+                if expr.member not in ("value", "expression",
+                                       "format_spec", "conversion"):
+                    raise CodegenError(M.template_member_refusal(expr))
+                self._emit_expr(expr.obj)            # RAX = the record
+                if expr.member == "conversion":
+                    # RAX holds the record, and RDI is where the helper
+                    # takes its argument; its `char *` answer comes back in
+                    # RAX (the same call the direct shape makes).
+                    self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+                    self._emit_extern_call(M.TSTRING_CONVERSION_HELPER)
+                else:
+                    member_off = {
+                        "value": self._TSTR_IVALUE,
+                        "expression": self._TSTR_IEXPR,
+                        "format_spec": self._TSTR_ISPEC,
+                    }[expr.member]
+                    self._emit_tstr_word_load(Reg.RAX, member_off, Reg.RAX)
+                return
+            if isinstance(expr.obj, F.IdentExpr) and expr.member == "length":
+                info = M.simd_bound_info(self._cur_fn, expr.obj)
+                if info is not None:
+                    try:
+                        n = int(info[1])
+                    except Exception:
+                        n = None
+                    if n is not None:
+                        self._emit_mov_imm(Reg.RAX, n)
+                        return
             # A receiver FIELD of a by-reference struct is real memory:
             # `mov rax, [holder + 8*slot]`. Anything else has no object model
             # here — evaluate the base for its side effects, read the field as
@@ -11566,6 +12573,16 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             right_is_set=self._expr_is_set_like(e.right))
         if reason is not None:
             raise CodegenError(reason)
+        # `+` on two Templates is LOWERED onto `mojo_template_concat`.
+        if (op == "+" and self._expr_str_kind(e.left) == M.TEMPLATE_KIND
+                and self._expr_str_kind(e.right) == M.TEMPLATE_KIND):
+            self._emit_expr(e.left)
+            self._push_slot(Reg.RAX)          # save left
+            self._emit_expr(e.right)
+            self.asm.emit(encode_mov_r64_r64(Reg.RSI, Reg.RAX))  # right -> RSI
+            self._pop_slot(Reg.RDI)           # left -> RDI
+            self._emit_extern_call(M.TSTRING_CONCAT_HELPER)
+            return
         # `+` on two strings is LOWERED onto the runtime string buffer —
         # the gate above answers None for exactly this shape
         # (`model.string_concat_refusal`), and asking it here, after the
@@ -13027,6 +14044,15 @@ preference.
         one is how `q[0] += 5` and `q[0] = q[0] + 5` come to answer differently
         about the same source.
         """
+        if M.is_template_list_kind(self._expr_str_kind(stmt.target.obj)):
+            # An augmented store writes THROUGH the address, and a Template
+            # FIELD TUPLE is immutable in CPython (`TypeError` for item
+            # assignment) — the address arm refuses `for_store`, but this
+            # statement reaches the address without it and stores on its own,
+            # so it asks here. Same shared text as the store's refusal, and
+            # arm64's twin asks the same question at the same point.
+            raise CodegenError(M.template_list_refusal(
+                stmt.target, "augmented in place"))
         if M.subscript_float_element(self._cur_fn, stmt.target.obj,
                                      self._structs, self._functions):
             self._emit_float_subscript_aug(stmt, op)
@@ -13144,6 +14170,18 @@ preference.
         for target in stmt.targets:
             if isinstance(target, (F.IdentExpr, F.MemberExpr)):
                 continue
+            if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) \
+                    and M.is_template_list_kind(
+                        self._expr_str_kind(target.obj)):
+                # `del` from a Template FIELD TUPLE: CPython's tuple is
+                # immutable (a delete raises `TypeError`), and the
+                # shift-delete below walks a frame blob — count at offset 0,
+                # elements inline — while the tuple's count is at offset 8
+                # and its elements off the `data` pointer. Refused by name
+                # with the same text the store and the slice ask, and
+                # arm64's twin asks the same question at the same point.
+                raise CodegenError(M.template_list_refusal(
+                    target, "deleted from"))
             if isinstance(target, F.SubscriptExpr) and (
                     M.is_multi_index(target.index)
                     or M.is_mlir_template(target)):
@@ -13188,11 +14226,16 @@ preference.
                     0 if M.is_apart(target) else self._for_blob_depth)
                 if walk is not None:
                     raise CodegenError(walk)
+            _del_obj = getattr(target, "obj", None)
             why = M.del_refusal(
                 target,
                 self._is_string_subscript(target.obj)
                 if isinstance(target, F.SubscriptExpr) else False,
-                self._del_base_is_pointer(target))
+                self._del_base_is_pointer(target),
+                self._expr_is_tuple_like(_del_obj)
+                if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) else False,
+                self._expr_is_range_like(_del_obj)
+                if isinstance(target, (F.SubscriptExpr, F.SliceExpr)) else False)
             if why is not None:
                 raise CodegenError(why)
             if isinstance(target, F.SliceExpr):
@@ -13697,6 +14740,15 @@ preference.
         self._refuse_scalar_container_operand("a slice", obj)
         self._refuse_non_container_operand("a slice", obj)
         self._refuse_frame_slot_element("a slice", obj)
+        if M.is_template_list_kind(self._expr_str_kind(obj)):
+            # A Template FIELD TUPLE: the loop below reads the base's count
+            # from offset 0, which for the runtime `MojoList` is the element
+            # array's ADDRESS — the walk would start at the struct with a
+            # length taken from a pointer. CPython slices the tuple (a new
+            # tuple), and building one is a runtime-tuple construction this
+            # path does not have; refused by name with the shared text.
+            # arm64's twin carries the same guard.
+            raise CodegenError(M.template_list_refusal(obj, "sliced"))
         sreason = M.string_slice_refusal(
             self._expr_str_kind(obj), M.spelled(obj))
         if sreason is not None:
@@ -13987,6 +15039,15 @@ preference.
         # 1 from the capacity guard instead of walking the text.
         self._refuse_string_iteration("a comprehension iterable",
                                       gen.iterable)
+        if M.is_template_list_kind(self._expr_str_kind(gen.iterable)):
+            # The same walk reads the count at offset 0 — for the runtime
+            # `MojoList` that is the element array's ADDRESS — so the
+            # generator would loop over the struct's words. CPython iterates
+            # the tuple; this walk has no stride over it, and the for-in's
+            # own refusal is the shared text this asks too (arm64's twin
+            # carries the same guard).
+            raise CodegenError(M.template_list_refusal(
+                gen.iterable, "iterated"))
         # Under container context so a BinaryOp `+` iterable means concat —
         # `[x for x in a + b]` walks the concatenation. Bounded to this
         # expression because the context is ambient and a nested comprehension's
@@ -14949,41 +16010,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             # why an unbounded loop is not made into a build failure.
             trips = trips_by_id.get(id(node), 1) or 1
             appends[recv.name] = appends.get(recv.name, 0) + trips
-        by_node: dict = {}
-        by_name: dict = {}
-        for name, count in appends.items():
-            # A list the function appends to must also BE a list: if the name
-            # is bound to something else anywhere, the capacity would be a
-            # promise about the wrong blob, so the entry is dropped and the
-            # append site refuses instead.
-            if not M.is_list_kind(vkinds.name_kind(name)):
-                continue
-            literals = M.blob_nodes_bound_to(fn, name)
-            if not literals:
-                continue
-            # `blob_reserved_slots`, not `len(lit.elements)`: a literal with a
-            # `*` operand builds its blob by appending and occupies the cap it
-            # reserved, so counting the `*` as ONE element made
-            # `xs = [*a]; xs.append(3)` overflow the guard with `a` of length 2.
-            # It is also the reader that answers for a CONSTRUCTOR node
-            # (`bytearray()` occupies 0 slots and `bytearray(3)` occupies 3),
-            # which is what makes a constructor-built blob appendable. One
-            # rule, in the model, read by both backends.
-            base = min(M.blob_reserved_slots(lit) for lit in literals)
-            want = base + count
-            for literal in literals:
-                prev = by_node.get(id(literal))
-                by_node[id(literal)] = want if prev is None else min(prev, want)
-            by_name[name] = (base, count)
-        for node in M.iter_nodes(getattr(fn, "body", None) or []):
-            room = M.dict_room(node)
-            if room and isinstance(node, F.ListExpr):
-                by_node[id(node)] = max(room, by_node.get(id(node), 0))
-            elif room and isinstance(node, F.IdentExpr) \
-                    and node.name in by_name:
-                base, count = by_name[node.name]
-                by_name[node.name] = base, max(count, room - base)
-        return by_node, by_name
+        # A list the function appends to must also BE a list: if the name is
+        # bound to something else anywhere, the capacity would be a promise
+        # about the wrong blob, so the entry is dropped and the append site
+        # refuses instead. The alias-aware reservation itself is shared with
+        # arm64 in the model so both backends agree on it.
+        return M.list_append_capacities(
+            fn, appends, lambda name: M.is_list_kind(vkinds.name_kind(name)))
 
     def _note_global_kinds(self, fn) -> None:
         """Mark the module globals `fn` mentions, from their SLOTS.
@@ -15037,6 +16070,14 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._conversion_vars.add(name)
         else:
             self._conversion_vars.discard(name)
+        # The PART mark, cleared by every ordinary binding: a name rebound
+        # here is no longer a Template part variable, whatever bound it
+        # before (`part = 5` after `for part in t` prints the integer 5, not
+        # a runtime word spelling). The for-in walk SETS the mark directly —
+        # a loop target never reaches `_note_binding` — and clears it for the
+        # same reason when the new iterable is not a Template. arm64's twin
+        # carries the same rule.
+        self._template_part_vars.discard(name)
         if M.is_dict_expr(value) or (
                 isinstance(value, F.IdentExpr)
                 and value.name in self._dict_vars):
@@ -15084,8 +16125,10 @@ ctor_field_value=self._ctor_field_value_for(name),
                 and isinstance(value.func, F.IdentExpr) \
                 and value.func.name in ("str", "repr", "String") \
                 and len(value.args) == 1 and not value.kwargs \
-                and self._expr_str_kind(value.args[0]) == M.TEMPLATE_KIND:
-            # arm64's twin arm: `s = str(t)` binds the repr helper's fresh
+                and self._expr_str_kind(value.args[0]) in (
+                    M.TEMPLATE_KIND, M.FLOAT_KIND):
+            # arm64's twin arm: `s = str(t)` / `s = str(x)` over a float binds
+            # the repr helper's fresh
             # `char *` as a string name, mirroring the `_emit_call`
             # intercept that lowers the call.
             self._string_vars.add(name)
@@ -15113,6 +16156,87 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._tuple_vars.add(name)
         else:
             self._tuple_vars.discard(name)
+        # And RANGE-NESS.  A range materialises as a [count][ints] blob like a
+        # list of ints, so only this table distinguishes `r = range(3)` from a
+        # mutable list; `del` on a range is a TypeError in CPython.
+        if self._expr_is_range_like(value):
+            self._range_vars.add(name)
+        else:
+            self._range_vars.discard(name)
+
+    def _seed_set_like_params(self, fn) -> None:
+        """Mark params that call sites pass a set to as set-like.
+
+        A parameter has no binding in the body, so `_note_binding` never marks
+        it; but when a visible call site passes a set literal / set
+        comprehension for a position, the parameter is a set.  Conservative:
+        any clearly-non-set container arg at that position opts out.
+        """
+        params = list(getattr(fn, "params", None) or [])
+        if not params:
+            return
+        fn_name = getattr(fn, "name", None)
+        if not fn_name:
+            return
+        candidates = {}
+        for i, p in enumerate(params):
+            name = p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+            if isinstance(name, str) and name not in self._set_vars:
+                candidates[i] = name
+        if not candidates:
+            return
+        saw = {i: False for i in candidates}
+        bad = set()
+        for other in (self._functions or {}).values():
+            for node in M.iter_nodes(getattr(other, "body", None) or []):
+                if not isinstance(node, F.CallExpr):
+                    continue
+                func = node.func
+                if isinstance(func, F.IdentExpr):
+                    callee = func.name
+                else:
+                    continue
+                if callee != fn_name:
+                    continue
+                for i, name in list(candidates.items()):
+                    if i in bad or i >= len(node.args):
+                        continue
+                    arg = node.args[i]
+                    if M.is_set_expr(arg):
+                        saw[i] = True
+                    elif isinstance(arg, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+                        bad.add(i)
+                    elif isinstance(arg, F.Comprehension) and getattr(arg, "kind", "list") != "set":
+                        bad.add(i)
+        for i, name in candidates.items():
+            if saw[i] and i not in bad:
+                self._set_vars.add(name)
+
+    def _set_like_param_fallback(self, e) -> bool:
+        """Conservative fallback: a list-kind param with no local list/tuple
+        binding may be a set passed from another module (cross-module call
+        sites are not visible to `_seed_set_like_params`)."""
+        if not isinstance(e, F.IdentExpr):
+            return False
+        fn = self._cur_fn
+        if fn is None:
+            return False
+        params = {p[0] if isinstance(p, tuple) else getattr(p, "name", p)
+                  for p in getattr(fn, "params", [])}
+        if e.name not in params:
+            return False
+        if e.name in self._tuple_vars:
+            return False
+        if not M.is_list_kind(self._vkinds.name_kind(e.name)):
+            return False
+        for node in M.iter_nodes(getattr(fn, "body", None) or []):
+            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)):
+                tgt = getattr(node, "target", None)
+                if isinstance(tgt, F.IdentExpr) and tgt.name == e.name:
+                    val = getattr(node, "value", None)
+                    if isinstance(val, (F.ListExpr, F.TupleExpr)):
+                        return False
+        return True
 
     def _expr_is_set_like(self, e) -> bool:
         """True when `e` is a set literal, a set comprehension, or a NAME this
@@ -15173,6 +16297,21 @@ ctor_field_value=self._ctor_field_value_for(name),
                     and self._expr_is_tuple_like(e.right))
         if isinstance(e, F.SliceExpr):
             return self._expr_is_tuple_like(e.obj)
+        return False
+
+    def _expr_is_range_like(self, e) -> bool:
+        """True when `e` is a range() call or a NAME this function has bound
+        to one.
+
+        The flow-sensitive half of `model.is_range_expr`, beside
+        `_tuple_vars`: a range materialises as a [count][ints] blob like a
+        list of ints, so only this table distinguishes `r = range(3)` from a
+        mutable list.  `del` on a range is a TypeError in CPython.
+        """
+        if M.is_range_expr(e):
+            return True
+        if isinstance(e, F.IdentExpr):
+            return e.name in self._range_vars
         return False
 
     def _refuse_tuple_store(self, target) -> None:
@@ -15729,6 +16868,19 @@ ctor_field_value=self._ctor_field_value_for(name),
                     and self._expr_str_kind(e.args[0]) == M.TEMPLATE_KIND:
                 self._emit_template_print_operand(
                     M.TemplatePrintOperand(e.args[0]))
+                return
+            # arm64's FLOAT twin of the same question: `str(x)` over a double
+            # is the conversion this path CAN answer — the identity arm's
+            # refusal stands for every other kind, but a float has the
+            # validated CPython spelling in the `FLOAT_REPR_SYMBOL` helper
+            # `print` already renders through. `_emit_float_text_operand` is
+            # that arm: the bits to the helper over a `malloc`ed buffer,
+            # whose address is the call's word. Asked on the operand kind, so
+            # every other operand keeps its existing arm on both backends.
+            if name in ("str", "repr", "String") and len(e.args) == 1 \
+                    and not e.kwargs \
+                    and self._expr_str_kind(e.args[0]) == M.FLOAT_KIND:
+                self._emit_float_text_operand(e.args[0])
                 return
             nargs = len(e.args) + len(e.kwargs or [])
             if not M.type_constructor_prefers_local_struct(

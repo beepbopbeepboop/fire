@@ -252,6 +252,14 @@ print(d == e, d != e, d == {"a": 1})
 assert [1, 2] == [1, 2]
 print([i * 2 for i in range(3)] == [0, 2, 4])
 ''',
+    # equal_dicts' shape with a number call beside the list ones: the lists are
+    # compared by their elements in the copy made for them, and the numbers by
+    # their words in the function the number calls keep
+    # (formal/true_division.py's copies_for_kinds).
+    "list_equality_mixed_kinds": '''def f(a, b):
+    return a == b
+print(f([1], [1]), f([1], [2]), f(1, 1), f(1, 2))
+''',
     "a_range_to_a_choice": '''xs = [5, 6, 7]
 a = [1, 2]
 n = (len(xs) if len(xs) < len(a) else len(a))

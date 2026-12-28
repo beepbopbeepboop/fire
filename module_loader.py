@@ -837,6 +837,15 @@ class _ReflectTable(ctypes.Structure):
 from stdlib_path import (_STDLIB_CHECKOUTS, _find_stdlib_path,  # noqa: F401  (re-export)
                          _is_stdlib_root)
 STDLIB_PATH = _find_stdlib_path()
+
+
+# Everything below that is found relative to the compiler's own tree (the test
+# modules, the host shims) must not depend on the directory a self-hosted binary
+# is run from: there `HERE` above is the CWD. Reassigned here, after
+# `compiler_source_dir` and `BUILD_SOURCE_DIR` exist.
+if __file__ == '<bootstrap>':
+    HERE = compiler_source_dir(__file__)
+
 TEST_PATH = os.path.join(HERE, 'runtime')  # For test modules
 
 # Canonical stdlib module names the CHECKED-OUT stdlib does not carry as
@@ -1334,9 +1343,11 @@ class ModuleLoader:
 
                         # Extract return type
                         return_type = 'int'  # default
+                        int_annotated = False
                         if '->' in sig:
                             after_arrow = sig.split('->')[-1].split(':')[0].strip()
                             return_type = after_arrow if after_arrow else 'int'
+                            int_annotated = after_arrow == 'int'
 
                         # Extract parameters as list of (name, type) tuples
                         _MOJO_PARAM_MODS = {'var', 'owned', 'inout', 'borrowed', 'mut',
@@ -1493,6 +1504,7 @@ class ModuleLoader:
 
                         exports[name] = {
                             'return_type': return_type,
+                            'int_annotated': int_annotated,
                             'parameters': parameters,
                             'c_return_type': c_return_type,
                             'c_parameters': c_params,
@@ -2120,6 +2132,14 @@ def can_resolve_module_path(module_name: str) -> bool:
     this instead of relying on try/except around `load_module`/
     `resolve_module_path`."""
     return _module_loader.can_resolve_module_path(module_name)
+
+
+def resolve_module_path(module_name: str) -> str:
+    """Module-level wrapper for ModuleLoader.resolve_module_path. Compiler
+    modules call this, not `module_loader._module_loader.<method>`: the
+    self-hosted binary read that sibling global as 0 and raised
+    AttributeError."""
+    return _module_loader.resolve_module_path(module_name)
 
 
 def load_module(module_name: str) -> dict:

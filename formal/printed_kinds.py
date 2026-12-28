@@ -65,6 +65,9 @@ class _Bound:
             fns = self.unit.types.get(id(node.func), self.TD._T)
             if all(isinstance(a, tuple) and a[0] == "fn" and a[1] in self.gave
                    for a in fns):
+                if all(getattr(self.unit.defs.get(a[1]), "_from_library", False)
+                       for a in fns):
+                    return self.unit.of(node)
                 return frozenset().union(*[self.gave[a[1]] for a in fns])
         return self.unit.of(node)
 
@@ -238,6 +241,18 @@ def note(stmts, whole) -> None:
             M.note_shown(node, M.SHOWN_NONE)
         elif held == TD._B | TD._N:
             M.note_shown(node, M.SHOWN_BOOL_OR_NONE)
+        elif held == TD._I | TD._N:
+            M.note_shown(node, M.SHOWN_NUMBER_OR_NONE)
         elif TD.STR in held and held <= TD._S | TD._N:
             M.note_shown(node, M.SHOWN_TEXT if held == TD._S
                          else M.SHOWN_TEXT_OR_NONE)
+        elif TD.BYTES in held and held <= TD._S | TD._N | TD._BY:
+            # A `bytes` is the text its word is, and prints as the `str` of
+            # the same characters. CPython spells one that is not a literal
+            # `b'...'`, which a runtime value has no spelling to; the bare
+            # text is what this path wrote for it before the inference told
+            # a `bytes` from a `str` per value, and the literals and the
+            # names their bindings resolve keep their spelling (`is_bytes`
+            # in the print lowering, asked before any of these notes).
+            M.note_shown(node, M.SHOWN_TEXT_OR_NONE
+                         if TD.NONE in held else M.SHOWN_TEXT)

@@ -2500,7 +2500,7 @@ COMPILER_RT_PREFIX = "KGEN_CompilerRT_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1274 entry
+# a list that rots, and the shape answers the same question for all 1289 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2682,7 +2682,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1274 entry points for that reason looks
+    scalar — and a rule that refuses all 1289 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -4193,6 +4193,47 @@ class TemplatePrintOperand:
         self.expr = expr
 
 
+class TemplatePartPrintOperand:
+    """A `print` operand that is a Template PART, rendered by the runtime's
+    word spelling.
+
+    `TemplatePrintOperand`'s sibling for the value iteration yields: not the
+    Template itself but one word OF it — a literal chunk (a bare `char *`)
+    or an `MojoTStrInterpolation *`, in source order, exactly as CPython's
+    `Template.__iter__` yields them. The two are the same 64-bit word and
+    nothing in it says which it is, so the emitter's one arm for this marker
+    evaluates `expr` (the part word into the value register) and calls
+    `mojo_cstr_or_int_str` (`TSTRING_PART_STR_HELPER`), the runtime's own
+    discriminator with str() semantics: a registered Interpolation comes back
+    as its `Interpolation(...)` repr, a literal chunk as its bare text —
+    CPython's `print` of each, and the same helper the compiled path prints a
+    dynamic word with. The two substitute renderings (`%s` walking an
+    Interpolation struct as text, `%lld` printing a chunk's address as a
+    decimal) are both lies this arm exists to not tell.
+
+    The marker carries the two ELEMENT words of a Template's field tuples too
+    (`TEMPLATE_INTERP_KIND` — an `MojoTStrInterpolation *` off an
+    interpolations tuple — and `TEMPLATE_VALUE_KIND` — an interpolation's
+    value word off a values tuple), for the one reason they are the same
+    arm: the helper IS the runtime's word spelling, and both words are words
+    of a Template's parts. A record comes back as its registered
+    `Interpolation(...)` repr (CPython's `print` of it); a value word as its
+    str() semantics — a registered string as its text, any other word as its
+    decimal, which is CPython's `print` of the value for the kinds a t-string
+    field commonly holds. The marker's name predates that second reader and
+    keeps it: one arm, one helper, one spelling — the consolidation
+    `CLAUDE.md` asks for rather than a twin class.
+
+    Like its twin it needs no `index`/`position`: the helper answers per call
+    (a chunk's text is borrowed, an Interpolation's repr is a fresh block, as
+    every fresh repr on this path is), so there is no caller buffer to number
+    and no reservation in `_emit_print` to size.
+    """
+
+    def __init__(self, expr):
+        self.expr = expr
+
+
 
 
 # ── `bytes`: the one kind whose CPython rendering is a QUOTED, ESCAPED word ──
@@ -5282,6 +5323,16 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                     f"`is None` first.\n")))))
             n_values += 1
             continue
+        if shown == SHOWN_NUMBER_OR_NONE:
+            # Every word but 0 is the number itself; 0 is None or the number
+            # zero, and this image holds both the same way.
+            parts.append(("value", "%lld", GuardedPrintOperand(a, (0,), (
+                f"print({spelled(a)}): the value is None or 0, and this "
+                f"formal image holds both as the same word. CPython prints "
+                f"them differently, so it stops here. Test it with `is None` "
+                f"first.\n"))))
+            n_values += 1
+            continue
         # A `bytes`, which is `STR_KIND` and would print its bare text through
         # the arm below. Asked here, after the bool arm and before the kind
         # switch, for the same reason that arm is where it is: the kind answers
@@ -5321,6 +5372,43 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
             parts.append(("value", "%s", TemplatePrintOperand(a)))
             n_values += 1
             continue
+        if kind == TEMPLATE_PART_KIND:
+            # One word OF a Template — what `for <name> in <Template>`
+            # binds: a literal chunk or an Interpolation, told apart only
+            # by the runtime's registries. Same pair of lies as the
+            # Template's own arm above, so it renders through the
+            # runtime's word spelling (`TemplatePartPrintOperand` →
+            # `mojo_cstr_or_int_str`): the chunk's bare text, the
+            # Interpolation's `Interpolation(...)` repr — CPython's
+            # `print` of each part.
+            parts.append(("value", "%s", TemplatePartPrintOperand(a)))
+            n_values += 1
+            continue
+        if kind in (TEMPLATE_INTERP_KIND, TEMPLATE_VALUE_KIND):
+            # One word OF a Template's FIELD TUPLE — the same story as the
+            # part arm above and the same helper: an Interpolation record
+            # (`ys[0]` off an interpolations tuple) renders through its
+            # registered `Interpolation(...)` repr, and a values-tuple
+            # element (the interpolation's value word) through the
+            # runtime's str() semantics — a registered string as its text,
+            # any other word as its decimal — which is CPython's `print` of
+            # the value. The two substitute renderings are the same pair of
+            # lies the part arm exists to not tell: `%s` walking the
+            # record's struct as text, `%lld` printing a value word that is
+            # a string's address as a decimal.
+            parts.append(("value", "%s", TemplatePartPrintOperand(a)))
+            n_values += 1
+            continue
+        if is_template_list_kind(kind):
+            # The tuple ITSELF: CPython writes its repr (`('n=', '')` for
+            # `t.strings`), and this path has no render loop over the
+            # runtime's `MojoList` — the container plan below walks frame
+            # blobs, `[count][elements…]`, and a template tuple's count is
+            # at offset 8 with its elements off the `data` pointer. Refused
+            # by name rather than walked as a blob (which would read the
+            # element array's address as a count) or printed as a word
+            # (its address as a decimal).
+            raise CodegenError(template_list_print_refusal(backend, a))
         if string_operand_is_string(kind):
             parts.append(("value", "%s", a))
             n_values += 1
@@ -5466,6 +5554,41 @@ def bytes_literal_of(e):
     if isinstance(e, F.StringLiteral) and getattr(e, "is_bytes", False):
         return e
     return None
+
+
+def template_list_print_refusal(backend: str, e) -> str:
+    """Why `print` of a Template FIELD TUPLE is refused rather than rendered.
+
+    CPython writes the tuple's repr — `('n=', '')` for `t.strings`,
+    `(Interpolation(...),)` for `t.interpolations`, `(5,)` for `t.values` —
+    and this path has no render loop over the runtime's `MojoList`: the
+    container plan's walk reads a frame blob's count at offset 0 and its
+    elements inline after it, while a template tuple's count is the `len`
+    field at offset 8 and its elements hang off the `data` pointer at offset
+    0. The two substitute renderings are both lies: the blob walk would read
+    the element array's ADDRESS as a count and walk the struct's words as
+    elements, and the word default (`%s`/`%lld`) would print the tuple's
+    address as text or as a decimal. So it is refused by name, and the doors
+    that DO answer are named: `print(t)` renders the Template's own repr,
+    and the tuple is readable element by element (`len(xs)`, `xs[i]`, the
+    record member reads) — each of which is CPython's answer on this path.
+    """
+    return (
+        f"print() of {spelled(e)} is refused on the formal {backend} path: "
+        f"it is a Template field tuple (a bare `.strings` / "
+        f"`.interpolations` / `.values` read of a PEP 750 t-string), and "
+        f"CPython writes the tuple's repr — `('n=', '')` for `t.strings` — "
+        f"which needs a render loop over the runtime's `MojoList` "
+        f"(`{{data; len; …}}`), not the frame blob `[count][elements…]` "
+        f"this path's container walk reads. The tuple's count is at offset "
+        f"8 and its elements off the `data` pointer, so the blob walk would "
+        f"read the element array's address as a count. What this path CAN "
+        f"do: `print(t)` renders the Template's own repr; the tuple is "
+        f"readable element by element — `len({spelled(e)})`, "
+        f"{spelled(e)}[i], and an interpolation record's member reads "
+        f"(`.value`, `.expression`, `.format_spec`, `.conversion`) — each "
+        f"of which is CPython's answer here"
+    )
 
 
 def is_container_kind(kind) -> bool:
@@ -5644,6 +5767,15 @@ def subscript_element_kind(base_kind):
     is the integer. Measured on both architectures: `printf("%d %d", b[0],
     b[1])` over `bytearray(2)` with `b[0] = 65` prints `65 0`.
     """
+    if is_template_list_kind(base_kind):
+        # A Template FIELD TUPLE's element is the suffix's kind, read by the
+        # tuple's own reader: a strings tuple yields a `char *` (a WHOLE
+        # string, not a byte — the `string_operand_is_string` row above does
+        # not see this kind, and must not: `xs[0]` is text to print, where
+        # `s[0]` of a `char *` is the integer of one byte), an interpolations
+        # tuple yields an Interpolation record word, a values tuple yields
+        # the interpolation's value word.
+        return template_list_elem_kind(base_kind)
     if string_operand_is_string(base_kind):
         return INT_KIND
     if is_byte_blob_kind(base_kind):
@@ -5969,9 +6101,12 @@ def _kind_of_nested_elements(elems, resolve=None) -> str | None:
         k = _pair_value_kind(el)
         if k is None and resolve is not None and isinstance(el, F.IdentExpr):
             k = resolve(el.name)
-        if k is not None:
-            kinds.add(k)
-    kinds.discard(None)
+        if k is None:
+            # One element says nothing, so no single element kind is stated
+            # for the container: the earlier elements' kinds are not evidence
+            # about the word this one wrote.
+            return None
+        kinds.add(k)
     if not kinds:
         return None
     return kinds.pop() if len(kinds) == 1 else None
@@ -6119,6 +6254,13 @@ def _kind_of_simple(e) -> str | None:
         # question (`%s`, `len`, `+`, a method receiver) would answer
         # from the struct's bytes. `TEMPLATE_KIND` is what makes each of
         # those rows name the value instead.
+        #
+        # A `.mojo` source t-string is the language's rendered TString
+        # TEXT, not a PEP 750 Template object (the `.py` case is). The
+        # source language is the marker's answer; the Template kind is
+        # only for the Python-source Template value.
+        if getattr(e, "mojo_rendered", False):
+            return STR_KIND
         return TEMPLATE_KIND
     if isinstance(e, F.StringLiteral):
         return STR_KIND

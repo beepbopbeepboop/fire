@@ -6,6 +6,300 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-25 partial (4th): scalar `__hash__(hasher)` honors concrete struct hasher with scalar `update` (custom-hasher repro)
+
+**Reproducer (minimal, compiled wrong before):** `/tmp/test_custom_hasher_scalar.mojo`
+```mojo
+struct MySumHasher:
+    var total: Int
+    fn __init__(out self): self.total = 0
+    fn update(mut self, value: Int): self.total = self.total + value
+    fn finish(var self) -> Int: return self.total
+
+fn main():
+    var h = MySumHasher()
+    var x: Int = 42
+    x.__hash__(h)
+    print(h.finish())
+```
+Expected: `42`. Compiled before fix: printed `0` (custom hasher ignored).
+`fire.py run` (interpreter): `TypeError: expected 0 arguments, got 1` for this
+manual `scalar.__hash__(hasher)` shape (interpreter mismatch; not changed).
+
+**Root cause:** `mojo/backend_gimple/emit_methods.py` (scalar `__hash__` 1-arg
+intercept, ~2988-3030) hardcoded AHasher runtime replication
+(`mojo_hasher_update_int/double/float/bytes`) and cast the hasher arg to the
+`int64_t` runtime-hasher word regardless of the hasher's actual type. So a
+concrete custom hasher struct was misinterpreted as a runtime AHasher heap word
+(its state never updated); `finish()` read the untouched custom struct field.
+This is the same "runtime replication, not true Some[Hasher] monomorphization"
+limitation recorded for Decision B.
+
+**Landed (minimal safe partial):** when the lowered hasher arg is a concrete
+struct pointer type with a scalar-compatible `update(self, value)` method
+(int/float/cstr second param), emit a direct call to that `update` instead of
+the runtime replication. Default/erased path unchanged: when the hasher is the
+`int64_t` runtime word (`mojo_hasher_new` / `Some[Hasher]` erased to word), the
+existing AHasher replication remains.
+
+**Verified:** reproducer now compiles+runs => `42`. `compile_stdlib.py -j8`:
+PASSED 610 / FAILED 0 (0 unexpected). `build_stdlib_dylib.py`: built
+`build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0. Targeted pins:
+`test_linked_list_hash_values.py` PASS (oracle, matches real Mojo bit-for-bit),
+`test_linked_list_hash_step1.py` PASS. `test_linked_list_hash_equality.py`
+fails in this worktree under `fire.py run` interpreter with
+`TypeError: unhashable type: '_MojoLinkedListValue'` (interpreter path; not
+touched by this codegen change).
+
+**Remaining (true Some[Hasher] monomorphization still open):** this does NOT
+honor a custom hasher passed as erased `Some[Hasher]` (param still lowered to
+`int64_t` dynamic-dispatch word; see `feed(mut a: Some[Accum])` lowering) and
+does NOT dispatch the real Hasher trait protocol (`_update_with_simd(SIMD[...])`
+/ `update(Span[UInt8, _])`) — only scalar-compatible `update(value)`. Full fix
+needs the documented plan: (1) give `Some[Trait]` params a concrete type when
+call site supplies one (middle/`exprtypes.py`+`types.py`), (2) lower scalar
+`__hash__` to `<hasher>._update_with_simd/update` on monomorphized hasher
+struct (replace runtime-replication arm in `emit_methods.py`), (3) resolve
+hasher `update` through normal method table (`emit_resolve.py`), (4) materialize
+`AHasher[key: SIMD[uint64,4](0)]` (SIMD value-param) through existing generic
+instantiation — still unmeasured — and keep default path correct. Item 2
+(`Some[Writer]`) reuses step 1.
+
+### 2026-12-25 partial (this session): iterator-form `write_sequence_to` still not usable; param-struct-path discovery fixed
+
+- Reproduced current repro on this tree after a fresh dylib build:
+  `/tmp/ll_repr3.mojo` (`repr(LinkedList[Int](1,2,3))`) built+ran and printed `0`
+  (exit 0). No `write_sequence_to: unavailable in compiled mode` string was
+  present in the rebuilt binary or dylib; the observed failure mode is now a
+  wrong/empty repr result rather than the explicit stub message recorded above.
+- Minimal isolated repro (`from std.format._utils import write_sequence_to`,
+  iterator overload, 2-arg call with a capturing closure) initially printed
+  `_SequenceWriter: unavailable in compiled modeNone`, confirming the
+  iterator-form generic *was* selected/instantiated but its body could not
+  resolve `_SequenceWriter` (same-module generic struct, constructor used
+  without explicit brackets) inside the instantiation context.
+- Fix landed in `mojo/backend_gimple/emit_resolve.py::_param_struct_paths`:
+  also discover bare generic-struct constructor/name uses (`Name(`) in the
+  template body, and fall back to checking the callee's own `module_src` via
+  `source_declares` when the declaring module name cannot be resolved. This
+  makes same-module generic structs like `_SequenceWriter` discoverable for
+  generic instantiations.
+- After this fix (fresh CAS), the minimal repro no longer emits the
+  `_SequenceWriter: unavailable in compiled mode` stub; instead it prints an
+  empty/`None` result (`[]` in the wrapped probe). Manual elaboration
+  (`elaborate.Elaborator.elaborate_generic_call(..., ['String'], arg_count=2)`)
+  shows the iterator overload instantiates as
+  `write_sequence_to_1_W_6_String` with params
+  `['char *', 'int64_t', 'int64_t', 'int64_t', 'int64_t']` (callable/trait
+  element_fn and StaticString defaults erased to `int64_t`), which explains the
+  unusable runtime behavior. The indexed overload
+  (`write_sequence_to[3](s, element)`) also builds but returns a broken/`None`
+  result in a small repro, so the remaining blocker is generic instantiation of
+  `write_sequence_to` callable params (not just `_SequenceWriter` discovery).
+- Required checks (this session): `python3 compile_stdlib.py -j8` -> PASSED 610
+  / FAILED 0 (0 unexpected). `python3 build_stdlib_dylib.py` -> built
+  `build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0.
+- Next step: make iterator-form `write_sequence_to` instantiation preserve a
+  callable element_fn (and/or lower this call shape safely) so the LinkedList
+  `_write_self_to` path actually writes elements; then re-verify
+  `LinkedList[Int](1, 2, 3)` repr.
+
+### 2026-12-25 partial: FormatStruct.params renders `TypeNames[...]()` type names (TypeNames/`0` symptom)
+
+`mojo/backend_gimple/emit_methods.py` (`FormatStruct.params()` handler): when a
+`params(...)` arg is a `TypeNames[...]()` constructor call, emit the
+compile-time type parameter names directly as a string literal instead of
+lowering/stringifying the zero-field `TypeNames` value (which rendered as `0`
+because `TypeNames.write_to` compiles to an empty no-op and the zero-field struct
+lowers to an int word).
+
+Evidence (repro unchanged):
+`python3 fire.py build /tmp/ll_repr3.mojo -o /tmp/ll_repr3_bin2 && timeout 5 /tmp/ll_repr3_bin2`
+now prints `write_sequence_to: unavailable in compiled modeLinkedList[Int]()`
+(was `...LinkedList[0]()`). The type name is correct; elements/brackets are
+still missing because the iterator-form `write_sequence_to(writer, element_fn)`
+generic overload remains unresolved/uninstantiated (weak stub still called).
+The `write_sequence_to` iterator overload resolution/instantiation and the
+`TypeNames.write_to` body (size-param overload) remain open.
+
+Checks run (codegen change): `python3 compile_stdlib.py -j8` -> PASSED 610 /
+FAILED 0 (0 unexpected). `python3 build_stdlib_dylib.py` -> built
+`build/libmojostdlib.arm64.dylib` (254 modules + runtime), rc0.
+
+### 2026-12-25 partial (5th): iterator write_sequence_to diagnosed (no fix landed)
+
+**Repro (both still failing, verified this session):**
+- `/tmp/ws_repro.mojo` (direct iterator overload, String writer): builds, prints
+  `None` (expected `[0, 1, 2]`). `s` is unchanged after call (`before:` repro).
+- `/tmp/ll_repr3.mojo` (`repr(LinkedList[Int](1,2,3))`): builds, prints
+  `write_sequence_to: unavailable in compiled modeLinkedList[Int]()`.
+
+**Root cause (ws_repro, confirmed):** the inferred generic instantiation is
+`write_sequence_to_1_W_5_Int64` (`nm` shows it). The String local `s` is typed
+as `int64_t` in var_types (String is an int64_t word handle per module_gen
+`('String', 'int64_t String(...)')`), so
+`_inferred_arg_mojo_type`/`elaborate.infer_type_args` binds `W=Int64`.
+The instantiated body then dispatches `writer.write_string(...)` on an Int64
+word and cannot mutate the actual String handle -> no output, `print(s)` shows
+`None` (empty String prints as `None` in this compiled mode). A small
+emit_resolve.py probe (fallback to var_types/_actual_types + prefer `String`
+over Int64 when provable) does not trigger because the type is erased to
+`int64_t` before inference; left as harmless/narrow plumbing only.
+
+**Root cause (ll_repr3, confirmed symptom):** only the weak stub
+`_write_sequence_to` is present (`nm`), so the iterator overload was not
+instantiated inside `LinkedList._write_self_to` (generic struct method
+instantiation context). Manual probe confirms the elaborator CAN instantiate it:
+`elaborate.Elaborate().elaborate_generic_call_inferred(src, 'write_sequence_to',
+['int64_t','int64_t'], origin_module='std.format._utils')` returns
+`write_sequence_to_1_W_5_Int64`. Therefore the failure is in the real compiler
+call path (likely _elaborate_generic_call returning None in that instantiation
+context / generic not registered in _imported_generics/_sibling_generic_paths,
+or elaboration exception swallowed). Not fixed.
+
+**Next step:** (1) for ll_repr3, instrument/trace why `_elaborate_generic_call`
+returns None for `write_sequence_to(writer, iterate)` inside instantiated
+`_write_self_to` (check _imported_generics/sibling_generic_paths, then catch
+the swallowed exception). (2) for the Int64-writer instantiation, make writer
+method dispatch work on word-typed writer handles (String/Some[Writer]) so the
+instantiated body actually writes; alternatively preserve concrete writer type
+through inference. (3) re-test ll_repr3 expecting `LinkedList[Int](1, 2, 3)`.
+
+### 2026-12-25 plan (no code landed): erased-Optional carrier 6-step unit -- concrete touchpoints
+
+No code changes landed (and none attempted). The 2026-12-24 note in this doc is
+confirmed by reading the code: removing `Optional`/`OptionalReg` from
+`ERASED_WORD_STRUCTS` alone is not a safe partial -- it flips every
+`NEVER_MATERIALIZED_STRUCTS` gate at once while the method/print/alias paths
+still assume the erased-word representation. The 6 steps must land as one
+verified unit.
+
+**Correction to the existing 6-step sketch (step 2):** the real stdlib layout is
+NOT `{_has_value: _Bool, value: T}`. `std/collections/optional.mojo` defines
+`Optional[T]` as `var _value: Self._type` where
+`comptime _type = Variant[_NoneType, Self.T]` (with niche optimization /
+`DevicePassable` / `EnumLike` / trait conformance). "Materialize Optional[T]"
+therefore means letting the compiler compile the REAL Optional struct/Variant
+layout like any other generic struct, not inventing a fake layout. This is why
+the blast radius is unbounded: materialization must satisfy the real Optional
+methods and the Variant/niche machinery the stdlib Optional is built on.
+
+**Exact touchpoints per step (read, not changed):**
+
+- Step 1 (remove Optional/OptionalReg from erased set):
+  - `mojo/middle/types.py:1305` `ERASED_WORD_STRUCTS = frozenset(('Optional','OptionalReg','Pointer','UnsafePointer'))`
+    -> drop Optional/OptionalReg (keep Pointer/UnsafePointer). This also changes
+    `NEVER_MATERIALIZED_STRUCTS` at `:1327` (union) and every gate that reads it.
+  - `mojo/backend_gimple/module_gen.py:33360` util decl
+    `('Optional', 'int64_t Optional(...);')` becomes invalid once Optional is a
+    real struct (must be removed/reworked with the util table).
+- Step 2 (materialize real Optional[T]):
+  - `mojo/backend_gimple/emit_resolve.py:6206` `_materialize_generic_struct_mentions`
+    declines `NEVER_MATERIALIZED_STRUCTS` bases; removing Optional from the set
+    lets it through, but the real Optional generic body (Variant, niche, trait
+    impls) must then compile. This is the likely source of the 2026-12-24
+    stdlib-compile break (`cannot synthesize move constructor because field
+    '_inner' has non-movable and non-implicitly-copyable type` in
+    `test_optional.mojo` / `test_device_passable.mojo`).
+  - `mojo/backend_gimple/elab_intu.py`: many erased-Optional assumptions (e.g.
+    bounds-tuple `Optional(remaining)` modeled as raw payload word at ~2940-3020,
+    alias materialization gates at ~3641-3665/3691-3700/3874/3925-3950/4039/4303-4335,
+    NULL-word-0 alias sites). Every `Optional`-specific erased path must be
+    audited against the real struct layout.
+- Step 3 (retire NULL-word-0 alias sites in elab_intu):
+  - `elab_intu.py` sites that build/assume erased Optional/Pointer zero words for
+    `Optional[Pointer[...]]` / `Pointer[...]` aliases (see ~3863-3874, ~3925-3950,
+    ~4039, ~4303-4335). Once Optional is a real struct, "empty Optional" is a
+    default-constructed struct, not word 0.
+- Step 4 (retype `.value()`/`.unsafe_value()`/`or_else`/`take` in emit_methods):
+  - `mojo/backend_gimple/emit_methods.py:8832-8875` non-struct-pointer `.value()`
+    identity for `Optional[Pointer[T]]` (erased-pointer fast path) and the
+    generic raw-pointer method gate.
+  - `emit_methods.py:9185-9245` struct-pointer receiver identity for
+    `value/unsafe_value/take_pointee/unsafe_take_pointee` when no method exists
+    (the erased `Optional[Pointer[S,o]]`-as-`S*` unwrap). This is the hottest
+    semantic coupling: with a real Optional struct, these become real method
+    calls / field reads, not pointer identity.
+  - `emit_methods.py:2914-2945` `unsafe_take` consume-zero + tagged-Optional
+    side-band clear (`_is_some` field) for field receivers.
+  - `emit_methods.py:4153/12570` tagged-Optional side-band / Optional-parameter
+    positional-slot handling.
+  - Also audit `emit_funcs.py` (`_solver_erased_word` ~5975) and any codegen path
+    that treats Optional as a word.
+- Step 5 (print/repr: `None` when empty, else value):
+  - `mojo/backend_gimple/emit_resolve.py` print/repr paths (see `_mojo_repr_*`
+    / print formatting around Optional-word handling); currently an empty erased
+    Optional prints as `0` because the word is 0. With a real struct, printing
+    must consult the real Optional representation (or a dedicated Optional repr
+    hook) rather than the word.
+  - Pin to update: `test_linked_list_pop_values.py` (currently expects the empty
+    `maybe_pop()` to print `0`, with a comment documenting erased-Optional
+    semantics). Step 6 flips that to `None`.
+- Step 6 (tests/verification, only as part of the same landing):
+  - Update `test_linked_list_pop_values.py` expected empty-`maybe_pop()` output to
+    real-Mojo `None` (and remove/update its "erased Optional word (0)" comment).
+  - The doc references `test_erased_word_structs_not_materialized` -- no such
+    test file exists in this worktree (`ls test_*erased*word*` empty); confirm
+    the intended pin name/location before inverting it.
+  - Run `python3 compile_stdlib.py -j8` and `python3 build_stdlib_dylib.py` and
+    targeted Optional/linked-list quick tests. Full gate/bootstrap are owner-run.
+
+**Safe landing sequence (recommended):** do NOT flip step 1 globally first.
+Instead (a) prototype materialization of Optional[T] behind a narrow path while
+keeping Pointer/UnsafePointer erased and while Optional is still in the erased
+set for existing paths; (b) make the real Optional struct compile in isolation
+(resolve the move-ctor/Variant/niche blocker the 2026-12-24 note hit); (c) only
+then switch the method/print/alias consumers (steps 3-5) and flip the set
+(step 1) together; (d) update pins (step 6) and run stdlib compile+dylib+quick
+tests. Because (a)-(c) change representation, they are not individually
+semantics-preserving; the "unit" is (c)+(1)+(3)+(4)+(5)+(6) landing together
+with (b) proven first. If (b) cannot be made to compile, the carrier change is
+blocked on Variant/niche/move-ctor support for Optional's real layout.
+
+**Status:** no code landed; plan only. Evidence gathered by reading
+`mojo/middle/types.py`, `mojo/backend_gimple/{emit_methods,emit_resolve,elab_intu,module_gen,emit_funcs}.py`,
+`std/collections/optional.mojo` (stdlib), and `test_linked_list_pop_values.py`.
+
+### 2026-12-24 diagnosis (no code fix landed): repr end-to-end blockers isolated
+
+Repro (unchanged): `python3 fire.py build /tmp/ll_repr3.mojo -o /tmp/ll_repr3_bin && /tmp/ll_repr3_bin`
+with `LinkedList[Int](1,2,3)` prints
+`write_sequence_to: unavailable in compiled modeLinkedList[0]()` (wrong).
+
+Evidence (disassembly / symbols of `/tmp/ll_repr3_bin`, arm64):
+
+- `write_sequence_to` exists ONLY as a weak stub:
+  `_write_sequence_to` is `mojo_print("write_sequence_to: unavailable in compiled mode"); return 0`.
+  So the real iterator overload was never instantiated/emitted.
+- `_LinkedList_11_ElementType_3_Int__write_self_to` IS compiled and calls that stub
+  (end of the function calls the stub symbol). The nested closure
+  `_write_self_to_iterate` IS compiled and its funcptr is taken. The callback
+  invocation path runs; it dies at the `write_sequence_to(writer, iterate)` call.
+- `_TypeNames_...['Int']_write_to` IS compiled but its body is an empty no-op
+  (stores args, returns; no writes). Source needs a nested parametric closure
+  `elements[i: Int](mut w: Some[Writer])` plus
+  `write_sequence_to[size=Self.Ts.length](writer, elements, open="", close="")`,
+  which the codegen does not lower; the broken empty body means the type param
+  contributes no text. The `0` in `LinkedList[0]()` comes from that param being
+  rendered as an integer `0` through the variadic-pack write path (separate from
+  the empty write_to body; a direct `t.write_to(s)` leaves `s` corrupted to
+  `None` / later `len` fails with "object of type 'int' has no len()").
+- The size-param overload of `write_sequence_to` is also mis-resolved in
+  compiled single-TU: `write_sequence_to[size=3](s, el, open="[", close="]")`
+  mangled to the `*Ts` variadic-pack overload (`write_sequence_to_8__x002ATs...`)
+  and crashed at runtime (recursive `mojo_mark_as_tuple` / SIGSEGV). A direct
+  2-arg iterator-form call resolves to the unmangled unknown stub (no
+  instantiation). Both point to overload selection/instantiation failure for the
+  generic free function (3 overloads in `std.format._utils`; the callable-trait
+  / comptime-param shapes are not matched).
+
+Most tractable blocker (assessment): make the iterator-form
+`write_sequence_to(writer, element_fn)` resolve+instantiate (or add a narrow
+lowering) so `_write_self_to` can actually emit elements. Secondary: make
+`TypeNames[*Ts].write_to` emit the compile-time type names (or lower the
+size-param `write_sequence_to`) so params render as `Int` not `0`. Neither fix
+landed in this session (no code changes).
+
 ### 2026-12-24 partial (3rd): FormatStruct `.fields(cb)` callback invocation (mechanism) wired
 
 `mojo/backend_gimple/emit_methods.py` (tracked FormatStruct handle, `fields`
@@ -1249,3 +1543,7 @@ Remaining: LinkedList's actual `write_repr_to` still needs end-to-end
 verification (it also uses TypeNames/parametric callback and may hit other
 lowering gaps); SubscriptExpr callee `FormatStruct[T](...)` not intercepted;
 no regression pin added.
+
+### 2026-12-25 partial (5th): bare generic-struct path resolves _SequenceWriter but iterator write_sequence_to still wrong
+- `emit_resolve._param_struct_paths` now also resolves bare same-module generic struct constructor names (e.g. `_SequenceWriter(...)`) when decl lookup misses but callee module source declares the struct.
+- Minimal repro (`write_sequence_to` with local closure iterator) now builds and no longer prints the `_SequenceWriter: unavailable in compiled mode` stub; runtime output is `None` (elements still not written). So instantiation/resolution improved but iterator write_sequence_to semantics remain incorrect.

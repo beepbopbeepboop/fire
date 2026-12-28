@@ -1428,13 +1428,13 @@ def _cpp_global_assign_lines(gen, s, name, indent: str) -> list:
         found = gen._module_global_field_type(mod_key, name)
     except Exception:
         found = None
-    if found is None:
+    if not found:
         try:
             found = gen._module_global_field_type(
                 gimple_ctypes._c_field_name(str(mod_key)), name)
         except Exception:
             found = None
-    if found is not None:
+    if found:
         ftype = found[0]
     # A float field stores the value directly: routing it through the
     # `(intptr_t)` leg below would convert it to an integer, losing the
@@ -2612,7 +2612,7 @@ def _cpp_module_global_field(gen, marker, name):
         return _bm_ctype, f'({_bm_ctype}){_bm_val}'
     found = gen._module_global_field_type(bound, name)
     key = bound
-    if found is None:
+    if not found:
         # `_module_globals` is keyed by the SANITIZED module name the mirror
         # struct is emitted under (`_<key>_globals`), which is what the .cpp
         # preamble looks up; the ordinary path passes the dotted name
@@ -2622,7 +2622,7 @@ def _cpp_module_global_field(gen, marker, name):
         # always the one the preamble declared.
         key = gimple_ctypes._c_field_name(str(bound))
         found = gen._module_global_field_type(key, name)
-    if found is None:
+    if not found:
         return None
     c_decl_type, gtype = found
     gtype = 'int64_t' if (gimple_ctypes.TypeLattice.is_set(gtype) or gimple_ctypes.TypeLattice.is_dict(gtype) or gimple_ctypes.TypeLattice.is_list(gtype)) else gtype
@@ -6272,13 +6272,14 @@ def _cpx_call_member(gen, e) -> Ex:
         args = [gen._cpp_expr(a) for a in e.args]
         _first_arg = 0
         if _is_classmethod:
-            # `Cls.cm(args)`: the `cls` receiver word is the class's
-            # type tag (or the 0 placeholder for a struct with no
-            # registered base, mirroring emit_exprs' class-as-value
-            # arm); the caller's arguments bind AFTER it, exactly as
-            # the cls-branch above prepends its `cls` local.
+            # `Cls.cm(args)`: the `cls` receiver word is the class's shared
+            # class handle (or the 0 placeholder for a struct with no
+            # registered base, mirroring emit_exprs' class-as-value arm);
+            # the caller's arguments bind AFTER it, exactly as the
+            # cls-branch above prepends its `cls` local.
             if _cls_struct in gen._struct_bases:
-                _recv = f"(int64_t){gimple_exprtypes._struct_type_id(_cls_struct)}LL"
+                _recv = (f"(int64_t)mojo_class_handle((int64_t)"
+                         f"{gimple_exprtypes._struct_type_id(_cls_struct)}LL)")
             else:
                 _recv = "(int64_t)0"
         elif _cls_mangled not in gen._static_methods:
@@ -7798,12 +7799,12 @@ def _cpx_call_ident(gen, e) -> Ex:
             _body = f"int64_t {_mv} = (int64_t)({args[0].show()}); "
             _ai = 1
             while _ai < len(args):
-                _a = args[_ai].show()
+                _arg_text = args[_ai].show()
                 if fname == 'min':
                     _cmp = f"_c < {_mv}"
                 else:
                     _cmp = f"_c > {_mv}"
-                _body = _body + (f"{{ int64_t _c = (int64_t)({_a}); "
+                _body = _body + (f"{{ int64_t _c = (int64_t)({_arg_text}); "
                                  f"if ({_cmp}) {_mv} = _c; }} ")
                 _ai = _ai + 1
             _mmx = Ex('lambda')

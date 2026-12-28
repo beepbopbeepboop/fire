@@ -1452,10 +1452,10 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
-                     # 2026-12-24 registration: 11 stale proof-record
-                     # fingerprints (wide_expr, wide_recv, list_literal_index,
-                     # bigbody_proof) plus the bigbody table/policy trio.
-                     'formal-lean-proof-memory-ceiling': 14,
+                     # 2026-12-25: bigbody_proof re-measured (911c5a60d) and
+                     # wide_expr fresh; wide_recv and list_literal_index re-staled
+                     # under emitter churn (6 of 28, the marker in suite.py).
+                     'formal-lean-proof-memory-ceiling': 6,
                      # 2026-12-11: the second bootstrap's `use` phase; every module of
                      # the 93-module closure diverges until the stage-A binary can dump.
                      'bootstrap-dylib-use': 93,
@@ -3175,7 +3175,7 @@ def test_a_disabled_test_is_registered_but_never_runs():
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
-        'linked-list-copycounter-element', 'linked-list-iteration',
+        'linked-list-iteration',
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
         'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
         'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
@@ -3407,7 +3407,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
         'formal-os', 'formal-receiver-position', 'formal-sweep-truth',
         'formal-time', 'gimple', 'gimplegenerators', 'gimplerunner',
         'import-class-name-collision', 'int64-native-arith',
-        'linked-list-copycounter-element', 'linked-list-iteration',
+        'linked-list-iteration',
         'linked-list-link-mode-builds', 'linked-list-reversed', 'linkmode',
         'module-globals-compiled', 'nonlocal', 'rthdrscan', 'runtimedylib',
         'sqliteruntime', 'stdlib-dylib', 'stdlib-syntax', 'suite-self-test',
@@ -4839,6 +4839,11 @@ UNREGISTERED = {
     # told not to touch tools/suite.py; it is a 0.0 s table pin and wants a
     # bucket (beside gates-bootstrap-not-off / gates-coro-jobs-not-off).
     'test_gates_gimple_jobs_not_off.py': _STANDALONE_TEST_REASON,
+    # Per-bug wiring pin for the linked-list-copycounter-element re-enable
+    # (part3): the job's disabled= marker is gone and it is a live check job.
+    # Not registered in tools/suite.py per the session task; the end-to-end
+    # job it guards is registered and runs.
+    'test_gate_linked_list_copycounter_element.py': _STANDALONE_TEST_REASON,
     # The c0182fd365 pin that a scratch probe is not a bootstrap job (0.0 s of
     # `git` calls plus suite.tracked_mojo_files). Declared for the same reason:
     # the review round that added it was told not to register in tools/suite.py.

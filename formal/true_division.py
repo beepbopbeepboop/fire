@@ -9,6 +9,11 @@ assignments, parameters, returns, fields and containers.
 So this is ONE inference over the whole unit, made here, and one rewrite of the
 AST both backends compile, made from it in `formal/number_rewrite.py`:
 
+  * a name that is an `int` on one path and `None` on another holds a tagged
+    word too, with no float anywhere: `None` is the word 0, so a stored `0`
+    would otherwise answer `x is None` as `None` would. The same word
+    (`formal/number_words.py`) tells the two apart;
+
   * `int / int` becomes a call to `_fire_int_truediv`, which gives the correctly
     rounded quotient. Converting both operands first is right only while both
     are exact, up to 2**53; past it the helper divides in integers. Two literals
@@ -40,6 +45,7 @@ A `.mojo` unit is not touched. Its `Int` is `Scalar[DType.int]`, whose
 4 there and the host modules rely on that.
 """
 
+import builtins
 import copy
 
 import fire_compiler as F
@@ -57,8 +63,14 @@ INT, FLOAT, STR, NONE, TOP = "int", "float", "str", "none", "top"
 BOOL = "bool"
 #: One character of a string, whose word is the byte it is.
 CHARACTER = "character"
-_I, _FL, _S, _N, _T, _B, _C = (frozenset({a}) for a in (
-    INT, FLOAT, STR, NONE, TOP, BOOL, CHARACTER))
+#: A `bytes`, whose word is a `str`'s and whose elements are integers. The
+#: atom that tells the two apart per value: the inference used to answer the
+#: question from whether the whole unit named `bytes` anywhere, and one
+#: literal far away turned every character of a string into the integer its
+#: word is.
+BYTES = "bytes"
+_I, _FL, _S, _N, _T, _B, _C, _BY = (frozenset({a}) for a in (
+    INT, FLOAT, STR, NONE, TOP, BOOL, CHARACTER, BYTES))
 _EMPTY = frozenset()
 
 _INT_ANN = frozenset(
@@ -66,8 +78,6 @@ _INT_ANN = frozenset(
     if signed is not None and n not in ("Float64", "Float32")
 ) | {"int", "Int", "bool", "Bool"}
 _ARITH = ("+", "-", "*", "/")
-_BYTES_NAMES = frozenset({"bytes", "bytearray", "memoryview", "encode",
-                          "read", "readline", "recv", "to_bytes"})
 _BOOL_ANN = frozenset({"bool", "Bool"})
 _COMPARE = ("==", "!=", "<", "<=", ">", ">=", "is", "is not", "in", "not in")
 #: The comparison that says the same with its operands exchanged.
@@ -128,11 +138,19 @@ def scalars(types):
                      if not (isinstance(a, tuple) and a[0] == "par"))
 
 
+def _tagged_none(types) -> bool:
+    """Whether `types` is `None` beside an int-like word, so the two need a
+    word that says which (`formal/number_words.py`). A pointer beside `None`
+    does not: the null pointer is the only zero an address can be."""
+    types = scalars(types)
+    return NONE in types and bool(types - _N) and types - _N <= _I
+
+
 def rep(types) -> str:
     """Which kind of word holds a value of `types`: `formal/number_rewrite.py`."""
     types = scalars(types)
     if FLOAT not in types:
-        return RAW
+        return TAGGED if _tagged_none(types) else RAW
     return DOUBLE if types == _FL else TAGGED
 
 
@@ -141,8 +159,9 @@ def _is_node(x) -> bool:
 
 
 def _words(types) -> str:
-    names = {INT: "an int", FLOAT: "a float", STR: "a str", NONE: "None"}
-    out = [names[a] for a in (INT, FLOAT, STR, NONE) if a in types]
+    names = {INT: "an int", FLOAT: "a float", STR: "a str", NONE: "None",
+             BYTES: "a bytes"}
+    out = [names[a] for a in (INT, FLOAT, STR, NONE, BYTES) if a in types]
     if any(isinstance(a, tuple) for a in types):
         out.append("an object")
     if TOP in types:
@@ -213,22 +232,38 @@ class _Watched(dict):
         return super().__getitem__(key)
 
 
-def _has_bytes(*parts) -> bool:
-    """Whether any of this code names or writes a `bytes`."""
-    for part in parts:
-        for n in _everything(list(part)):
-            if isinstance(n, F.StringLiteral) and n.is_bytes:
-                return True
-            named = getattr(n, "member", None) if isinstance(
-                n, F.MemberExpr) else getattr(n, "name", None) if isinstance(
-                n, F.IdentExpr) else None
-            if named in _BYTES_NAMES:
-                return True
-            if isinstance(n, F.FunctionDef) and any(
-                    "bytes" in str(t) or "bytearray" in str(t)
-                    for t in [n.return_type, *(p[1] for p in n.params)]):
-                return True
-    return False
+def _literal_truth(node):
+    """Whether CPython takes a literal expression as true; None if it is not
+    one this reads."""
+    if node is None:
+        return None
+    if M.is_none_expr(node):
+        return False
+    if isinstance(node, F.BoolLiteral):
+        return bool(node.value)
+    if isinstance(node, F.IntLiteral):
+        try:
+            return int(node.value) != 0
+        except (TypeError, ValueError):
+            return None
+    if isinstance(node, F.FloatLiteral):
+        try:
+            return float(node.value) != 0.0
+        except (TypeError, ValueError):
+            return None
+    if isinstance(node, F.StringLiteral):
+        return bool(node.value)
+    if isinstance(node, F.UnaryOp) and node.op == "not":
+        inner = _literal_truth(node.operand)
+        return None if inner is None else not inner
+    if isinstance(node, F.UnaryOp) and node.op in ("+", "-"):
+        inner = _literal_truth(node.operand)
+        if inner is None or isinstance(node.operand, F.StringLiteral) \
+                or isinstance(node.operand, F.BoolLiteral):
+            return None
+        return inner
+    value = M.fold_literal_expr(node)
+    return None if value is None else bool(value)
 
 
 class _Unit:
@@ -241,14 +276,14 @@ class _Unit:
         self.stmts, self.library = stmts, library
         #: Ask another unit about each container, and not only those with a
         #: float in them, and tell a bool and a character of a string from the
-        #: integers their words are. Where the unit has `bytes` too, a string
-        #: may be one, whose elements are integers.
+        #: integers their words are. A `bytes` is told from a `str` per value,
+        #: by its own atom: a byte of a `bytes` is an integer, and
+        #: `_subscript` and `_elements` answer that from the receiver's atom,
+        #: so a character of a string is one here even where the unit has
+        #: `bytes` too.
         self.every = every
         self.truth = _B if every else _I
-        self.character = _S if not every else _I if _has_bytes(
-            stmts, (imported or {}).values(), *(
-                held.values() for held in (module_functions or {}).values())) \
-            else _C
+        self.character = _S if not every else _C
         #: False for a `.mojo` unit, whose own `/` divides integers as integers.
         self.python = python
         #: Each opened parameter also carries an atom of its own, so that what
@@ -277,6 +312,9 @@ class _Unit:
         self.reached: dict = {}
         self.foreign: dict = {}
         self.foreign_floats: set = set()        # fields and methods, by name
+        #: A call into a rewritten unit answers `None` or an int, whose word
+        #: says which.
+        self.foreign_none = False
         for st in foreign_structs or ():
             self.foreign[st.name] = st
             self.foreign_floats.update(_float_members(st))
@@ -528,6 +566,8 @@ class _Unit:
         for a in types:
             if a == STR:
                 out |= self.character
+            elif a == BYTES:
+                out |= _I
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 self._whole(a[1])
@@ -577,6 +617,8 @@ class _Unit:
             return _T
         if text in ("str", "String"):
             return _S
+        if text in ("bytes", "Bytes"):
+            return _BY
         if text == "None":
             return _N
         if text in self.structs:
@@ -898,6 +940,21 @@ class _Unit:
             self._block(s.body, scope)
             self._block(s.else_body, scope)
             self._block(s.finally_body, scope)
+        elif isinstance(s, F.RaiseStmt):
+            # The value of a `raise` (its exception constructor's arguments)
+            # is not a value that escapes for its element kinds: a container
+            # held in a name passed to it (`raise ValueError(xs)`) keeps the
+            # element kinds its inference already found, so `shown_containers`
+            # can still rewrite it.  Escaping is suspended for the whole value.
+            prev = getattr(self, "_escape_suspended", False)
+            self._escape_suspended = True
+            try:
+                if s.value is not None:
+                    self.eval(s.value, scope)
+                if getattr(s, "cause", None) is not None:
+                    self.eval(s.cause, scope)
+            finally:
+                self._escape_suspended = prev
         else:
             self._children(s, scope)
 
@@ -947,7 +1004,7 @@ class _Unit:
         if isinstance(node, F.FloatLiteral):
             return _FL
         if isinstance(node, F.StringLiteral):
-            return _S
+            return _BY if getattr(node, "is_bytes", False) else _S
         if M.is_none_expr(node):
             return _N
         if isinstance(node, F.IdentExpr):
@@ -1031,7 +1088,7 @@ class _Unit:
                          for a in types)
 
     def _copy(self, node, types):
-        out = frozenset(a for a in types if a in (STR, TOP))
+        out = frozenset(a for a in types if a in (STR, BYTES, TOP))
         if any(isinstance(a, tuple) for a in types):
             out |= self._joined(node, types, "copy")
         return out
@@ -1119,6 +1176,8 @@ class _Unit:
             if a == STR:
                 out |= _S if isinstance(node.index, F.SliceExpr) \
                     else self.character
+            elif a == BYTES:
+                out |= _BY if isinstance(node.index, F.SliceExpr) else _I
             elif isinstance(a, tuple) and a[0] == "box":
                 box = self.boxes[a[1]]
                 if isinstance(node.index, F.SliceExpr):
@@ -1252,6 +1311,10 @@ class _Unit:
                          or op == "*" and b in (INT, BOOL)) \
                 or a in (INT, BOOL) and b == STR and op == "*":
             return _S
+        if a == BYTES and (op == "%" or op == "+" and b == BYTES
+                           or op == "*" and b in (INT, BOOL)) \
+                or a in (INT, BOOL) and b == BYTES and op == "*":
+            return _BY
         return _T
 
     # ── calls ──
@@ -1280,17 +1343,26 @@ class _Unit:
         else:
             return self._builtin(node, f.name, args, kwargs)
         self.site = id(node)
-        out = self._reach(held, args, kwargs, spread)
+        out = self._reach(held, args, kwargs, spread, node)
         self.site = None
         return out
 
-    def _reach(self, held, args, kwargs, spread):
+    def _reach(self, held, args, kwargs, spread, node=None):
         out = _EMPTY
         for a in held:
             kind = a[0] if isinstance(a, tuple) else None
             if kind == "fn":
                 self._apply(a[1], args, kwargs, spread)
-                out |= self.slot((a[1], "return"))
+                fn = self.defs[a[1]]
+                if node is not None \
+                        and getattr(fn, "_from_library", False):
+                    given, actual = self._given_at_call(
+                        fn, args, kwargs, node)
+                    handed = self._handed_back(fn, given, actual)
+                    out |= self.slot((a[1], "return")) if handed is None \
+                        else handed
+                else:
+                    out |= self.slot((a[1], "return"))
             elif kind == "cls":
                 self._construct(a[1], args, kwargs, spread)
                 out |= frozenset({("obj", a[1])})
@@ -1350,6 +1422,8 @@ class _Unit:
 
     def _escape(self, values):
         """Values handed to code this unit cannot see."""
+        if getattr(self, "_escape_suspended", False):
+            return
         for types in values:
             fresh = types - self.escaped
             self.escaped |= fresh
@@ -1382,21 +1456,41 @@ class _Unit:
         held, pars = abi.result(fn, self.every)
         types = self.bring(held, (abi.path, fn._home_name))
         names = [p[0].lstrip("*") for p in fn.params]
-        if self.every and TOP in held and pars:
-            given = self._handed_back(fn, dict(
-                [*zip(names[abi.is_method(fn):], args), *kwargs]))
-            types = types if given is None else given
+        if self.every:
+            given, actual = self._given_at_call(
+                fn, args, kwargs, node, abi.is_method(fn))
+            answer = self._handed_back(fn, given, actual)
+            types = types if answer is None else answer
         if any(("attr", n) in pars for n in self.either_fields) \
                 or any(FLOAT in v or self.holds_floats(v) for n, v in
                [*zip(names[abi.is_method(fn):], args), *kwargs] if n in pars):
             # An integer to that unit, and a float to CPython.
             self.either.add(id(node))
             types |= _FL
+        if abi.strict and _tagged_none(types):
+            self.foreign_none = True
         return self._stated(types)
 
-    def _handed_back(self, fn, given):
+    def _given_at_call(self, fn, args, kwargs, node, skip=0):
+        """`(types_by_parameter, argument_expression_by_parameter)` at a call."""
+        names = [p[0].lstrip("*") for p in fn.params or []]
+        given = dict([*zip(names[skip:], args), *kwargs])
+        actual = {}
+        for name, arg in zip(names[skip:], getattr(node, "args", None) or ()):
+            if isinstance(arg, F.UnaryOp) and arg.op in ("*", "**"):
+                break
+            actual[name] = arg
+        actual.update((k, v) for k, v in getattr(node, "kwargs", None) or ()
+                      if isinstance(k, str) and not k.startswith("*"))
+        return given, actual
+
+    def _handed_back(self, fn, given, actual=None):
         """What `fn` answers when all it returns are parameters as they came in
-        and literals, for the arguments `given`; None when it is not so."""
+        and literals, for the arguments `given`; None when it is not so.
+
+        `actual` is each parameter's argument expression at the call, so a
+        branch one literal argument decides (`a if b else 4` called with `0`)
+        is the branch it takes, and not both."""
         nodes = list(M.iter_nodes(fn.body))
         bound = set()
         for n in nodes:
@@ -1407,10 +1501,13 @@ class _Unit:
                 isinstance(n, (F.FunctionDef, F.MultiAssignStmt))
                 for n in nodes):
             return None
+        actual = actual or {}
         while todo:
             n = todo.pop()
             if isinstance(n, F.TernaryExpr):
-                todo += [n.then_val, n.else_val]
+                chosen = self._branch(n.condition, actual, bound)
+                todo += [n.then_val, n.else_val] if chosen is None \
+                    else [n.then_val if chosen else n.else_val]
             elif isinstance(n, F.IdentExpr) and n.name in given \
                     and n.name not in bound:
                 out |= given[n.name]
@@ -1419,12 +1516,19 @@ class _Unit:
             elif isinstance(n, F.IntLiteral):
                 out |= _I
             elif isinstance(n, F.StringLiteral):
-                out |= _S
+                out |= _BY if getattr(n, "is_bytes", False) else _S
             elif n is None or M.is_none_expr(n):
                 out |= _N
             else:
                 return None
         return out
+
+    def _branch(self, condition, actual, bound):
+        """A ternary's condition when this call's literal arguments decide it."""
+        if isinstance(condition, F.IdentExpr) and condition.name in actual \
+                and condition.name not in bound:
+            condition = actual[condition.name]
+        return _literal_truth(condition)
 
     def _foreign_object(self, name, args, kwargs):
         self._escape(args + [v for _k, v in kwargs])
@@ -1492,9 +1596,16 @@ class _Unit:
                 out |= self._box_method(node, a, name, args)
             elif a == STR:
                 self._escape([v for v in values if v & _T])
-                out |= (_I if name in _STR_TO_NUMBER else self.truth
-                        if name in _STR_TO_INT else self._made(
-                    node, _S) if name in _STR_TO_BOX else _S)
+                out |= _BY if name == "encode" else (
+                    _I if name in _STR_TO_NUMBER else self.truth
+                    if name in _STR_TO_INT else self._made(
+                        node, _S) if name in _STR_TO_BOX else _S)
+            elif a == BYTES:
+                self._escape([v for v in values if v & _T])
+                out |= _S if name == "decode" else (
+                    _I if name in _STR_TO_NUMBER else self.truth
+                    if name in _STR_TO_INT else self._made(
+                        node, _BY) if name in _STR_TO_BOX else _BY)
             elif a == FLOAT and name == "is_integer":
                 out |= self.truth
             elif kind == "ext":
@@ -1683,10 +1794,26 @@ def _everything(node):
             yield from _everything(getattr(node, name))
 
 
+def _has_none_compare(stmts) -> bool:
+    """Whether the unit compares a value with `None`, the one operation whose
+    answer a raw word 0 cannot tell from the integer 0 for `int | None`."""
+    return any(
+        isinstance(n, F.BinaryOp) and n.op in ("is", "is not", "==", "!=")
+        and (M.is_none_expr(n.left) or M.is_none_expr(n.right))
+        for n in _everything(stmts))
+
+
 def _converts(unit, stmts) -> bool:
     """Whether the unit makes a float this path did not use to make: an integer
-    `/`, a mixed operation, or a call to another unit that answers one."""
+    `/`, a mixed operation, or a call to another unit that answers one; or a
+    value that is `None` or an int, whose word has to say which."""
     if unit.foreign_float:
+        return True
+    if unit.python and (_has_none_compare(stmts) or unit.foreign_none) and (
+            any(_tagged_none(t) for t in unit.types.values())
+            or any(_tagged_none(t) for t in unit.vars.values())
+            or any(_tagged_none(b.elem) or _tagged_none(b.key)
+                   for b in unit.boxes.values())):
         return True
     for n in _everything(stmts):
         if unit.python and isinstance(n, (F.IdentExpr, F.CallExpr)) \
@@ -1849,7 +1976,7 @@ def _split_name(unit, scope, body, name) -> bool:
 #: before this one have not seen the copy.
 _COPIED_STMTS = (F.AssignStmt, F.AugAssignStmt, F.IfStmt, F.WhileStmt, F.ForStmt,
                  F.ReturnStmt, F.ExprStmt, F.PassStmt, F.BreakStmt,
-                 F.ContinueStmt, F.AssertStmt)
+                 F.ContinueStmt, F.AssertStmt, F.RaiseStmt, F.TryStmt)
 _COPIED_CALLS = frozenset({"print", "int", "float", "len", "range", "min", "max",
                            "abs", "bool"})
 #: And of what may be copied before the passes over containers and strings run.
@@ -1858,57 +1985,232 @@ _COPIED_EARLY = _COPIED_CALLS | {"str", "ord", "chr", "sum", "any", "all",
                                  "reversed"}
 
 
+def _literal_display(node) -> bool:
+    """Whether `node` is a display of literals a copy can bring in as it is:
+    a string, a bool, `None`, a signed number, or a list, tuple, set or dict
+    of those, with no name for the copy to have to follow. A bare number is a
+    `_Source` constant's already, and an f-string is its own token until its
+    fields are nodes, so neither is one of these."""
+    if M.is_none_expr(node):
+        return True
+    if isinstance(node, F.StringLiteral):
+        return not M.is_interpolated_literal(node)
+    if isinstance(node, F.BoolLiteral):
+        return True
+    if isinstance(node, F.UnaryOp) and node.op in ("+", "-") \
+            and isinstance(node.operand, (F.IntLiteral, F.FloatLiteral)):
+        return True
+    if isinstance(node, (F.ListExpr, F.TupleExpr, F.SetExpr)):
+        return all(_literal_display(e) for e in node.elements)
+    if isinstance(node, F.DictExpr):
+        return not node.struct_fields and all(
+            _literal_display(k) and _literal_display(v)
+            for k, v in node.pairs)
+    return False
+
+
+def _target_bound_names(target):
+    """Names an assignment, for, or with target binds at module scope."""
+    if isinstance(target, F.IdentExpr):
+        return {target.name}
+    if isinstance(target, (F.TupleExpr, F.ListExpr)):
+        out = set()
+        for e in target.elements:
+            out |= _target_bound_names(e)
+        return out
+    if type(target).__name__ == "StarredExpr":
+        value = getattr(target, "value", None)
+        return _target_bound_names(value) if value is not None else set()
+    if isinstance(target, str):
+        return {target}
+    return set()
+
+
+def _stmt_bound_names(node):
+    """Names `node` may bind in the current module scope, without descending
+    into nested FunctionDef/StructDef/LambdaExpr/Comprehension bodies. Used to
+    fail closed when a top-level control-flow statement may rebind a name this
+    scan tracks."""
+    if isinstance(node, list):
+        out = set()
+        for x in node:
+            out |= _stmt_bound_names(x)
+        return out
+    if not _is_node(node):
+        return set()
+    # Nested scopes: their bindings are local to them, not module rebinding.
+    if isinstance(node, (F.FunctionDef, F.StructDef, F.LambdaExpr,
+                         F.Comprehension)):
+        # A def/struct binds its own name in the enclosing scope.
+        if isinstance(node, (F.FunctionDef, F.StructDef)):
+            return {node.name}
+        return set()
+    out = set()
+    if isinstance(node, F.AssignStmt):
+        out |= _target_bound_names(node.target)
+    elif isinstance(node, F.AugAssignStmt):
+        out |= _target_bound_names(node.target)
+    elif isinstance(node, F.ForStmt):
+        out |= _target_bound_names(node.target)
+    elif isinstance(node, F.WithStmt):
+        for item in node.items:
+            alias = getattr(item, "alias", None)
+            if alias is not None:
+                out |= _target_bound_names(alias)
+    elif isinstance(node, F.VarDecl):
+        name = getattr(node, "name", None)
+        if name:
+            out.add(name)
+    elif isinstance(node, F.ImportStmt):
+        for mod, alias in (node.extra or [(node.module, node.alias)]):
+            bound = alias or (mod.split(".")[0] if mod else None)
+            if bound:
+                out.add(bound)
+    elif isinstance(node, F.FromImportStmt):
+        if not node.wildcard:
+            for name, alias in node.names:
+                bound = alias or name
+                if bound and bound != "*":
+                    out.add(bound)
+    # Walk children for nested control flow, but not into new scopes.
+    for f in M._node_field_names(node):
+        child = getattr(node, f)
+        if isinstance(child, list):
+            for x in child:
+                if _is_node(x):
+                    out |= _stmt_bound_names(x)
+        elif _is_node(child):
+            out |= _stmt_bound_names(child)
+    return out
+
+
+def _deterministic_branch(stmt):
+    """If `stmt` is control flow whose taken branch is statically known
+    (e.g. `if True:`), return that branch's statement list. Return None when
+    the branch cannot be determined, so callers fail closed."""
+    if isinstance(stmt, (F.IfStmt, F.ComptimeIfStmt)):
+        truth = _literal_truth(stmt.condition)
+        if truth is True:
+            return list(stmt.then_body)
+        if truth is False:
+            for cond, body in stmt.elifs:
+                t = _literal_truth(cond)
+                if t is True:
+                    return list(body)
+                if t is False:
+                    continue
+                return None
+            return list(stmt.else_body) if stmt.else_body else []
+        return None
+    return None
+
+
 class _Source:
     """What a Python file declares, for `_copied`."""
 
     def __init__(self, path):
         from formal import imports                     # lazy — cycle
         self.there, self.constants = {}, {}
+        #: `{name: statement}` for a module variable bound to a display of
+        #: literals (`_literal_display`) and never rebound: `_copied` brings
+        #: the statement in with a function that reads it, where a number is
+        #: inlined as a constant and anything else cannot be copied at all.
+        self.texts = {}
         #: `{name bound here: (path, name)}` for another Python file's function.
         self.imported = {}
         stated, stmts = set(), imports.fresh_statements(path)
-        for s in stmts:
-            if isinstance(s, (F.FunctionDef, F.StructDef)):
-                self.there[s.name] = s
-            elif isinstance(s, F.AssignStmt) \
-                    and isinstance(s.target, F.IdentExpr):
-                n = s.target.name
-                if n not in stated and isinstance(s.value, (
-                        F.IntLiteral, F.FloatLiteral)):
-                    self.constants[n] = s.value
-                else:
-                    self.constants.pop(n, None)
-                stated.add(n)
+        self._scan_top_level(stmts, stated)
         for n in _everything(list(self.there.values())):
             for x in n.names if isinstance(n, F.GlobalStmt) else ():
                 self.constants.pop(x, None)
+                self.texts.pop(x, None)
         for bound, fn in imports.imported_function_defs(path, stmts).items():
             if getattr(fn, "_home_path", None):
                 self.imported[bound] = fn._home_path, fn.name
+
+    def _scan_top_level(self, stmts, stated):
+        for s in stmts:
+            self._scan_top_stmt(s, stated)
+
+    def _scan_top_stmt(self, s, stated):
+        if isinstance(s, (F.FunctionDef, F.StructDef)):
+            self.there[s.name] = s
+            return
+        if isinstance(s, F.AssignStmt) and isinstance(s.target, F.IdentExpr):
+            n = s.target.name
+            if isinstance(s.value, (F.IntLiteral, F.FloatLiteral)):
+                self.constants[n] = s.value
+            else:
+                self.constants.pop(n, None)
+            if _literal_display(s.value):
+                self.texts[n] = s
+            else:
+                self.texts.pop(n, None)
+            stated.add(n)
+            return
+        # Control flow: take a statically-known branch, else fail closed.
+        taken = _deterministic_branch(s)
+        if taken is not None:
+            for sub in taken:
+                self._scan_top_stmt(sub, stated)
+            return
+        # Unknown control flow / other statement: any name it may rebind makes
+        # a tracked binding untrustworthy (fail closed).
+        rebound = _stmt_bound_names(s)
+        if rebound:
+            for name in rebound:
+                self.constants.pop(name, None)
+                self.texts.pop(name, None)
 
 
 def _copy_name(path, name, told=""):
     stem = "".join(c if c.isalnum() else "_"
                    for c in path.rsplit("/", 1)[-1][:-3])
-    return f"_fire_from_{stem}_{name}{told}"
+    # A method's key names its class too (`Box.use`); the copy is one name.
+    safe = "".join(c if c.isalnum() else "_" for c in name)
+    return f"_fire_from_{stem}_{safe}{told}"
+
+
+def _declared_name(s):
+    """The name a declaration `s` binds where it is placed: a function's or
+    class's own, or the variable an assignment binds. None for any other
+    statement."""
+    if isinstance(s, (F.FunctionDef, F.StructDef)):
+        return s.name
+    if isinstance(s, F.AssignStmt) and isinstance(s.target, F.IdentExpr):
+        return s.target.name
+    return None
 
 
 def _copied(path, name, told=""):
     """`name` of the Python library at `path`, function or class, and what it
-    calls, as declarations this unit may hold. None if it reads anything else
-    of that unit."""
+    calls, as declarations this unit may hold — with the statements that bind
+    the module variables it reads. None if it reads anything else of that
+    unit."""
     files, out, todo = {}, {}, [(path, name)]
+    texted = {}
     while todo:
         at, n = todo.pop()
         if (at, n) in out:
             continue
         source = files.get(at) or files.setdefault(at, _Source(at))
         s = source.there.get(n)
-        needs = None if s is None else _needs(
+        if s is None and "." in n:
+            # A method, keyed as its class names it: `Box.use` is the method
+            # `use` of the class `Box`.
+            cls, member = n.split(".", 1)
+            st = source.there.get(cls)
+            if st is not None:
+                s = next((m for m in M.struct_methods(st)
+                          if m.name == member), None)
+        found = None if s is None else _needs(
             s, source, _COPIED_EARLY if told else _COPIED_CALLS)
-        if needs is None:
+        if found is None:
             return None
+        needs, texts = found
         out[at, n] = s
+        for x in texts:
+            texted.setdefault((at, x), None)
         todo += [source.imported.get(x, (at, x)) for x in needs]
     for (at, _n), s in out.items():
         source = files[at]
@@ -1918,6 +2220,9 @@ def _copied(path, name, told=""):
                 return x
             if x.name in source.constants:
                 return copy.deepcopy(source.constants[x.name])
+            if (at, x.name) in texted:
+                x.name = _copy_name(at, x.name)
+                return x
             home = source.imported.get(x.name, (at, x.name))
             if home in out:
                 x.name = _copy_name(*home, told)
@@ -1929,7 +2234,24 @@ def _copied(path, name, told=""):
                     held[:] = [new(x) for x in held]
                 elif isinstance(held, F.IdentExpr):
                     setattr(n, f, new(held))
-        s.name = _copy_name(at, s.name, told)
+            if isinstance(n, F.FunctionDef) and n.decorators:
+                renamed = []
+                for d in n.decorators:
+                    if isinstance(d, str) and d.isidentifier():
+                        home = source.imported.get(d, (at, d))
+                        if home in out:
+                            renamed.append(_copy_name(*home, told))
+                        else:
+                            renamed.append(d)
+                    else:
+                        renamed.append(d)
+                n.decorators = renamed
+        # The copy takes the name it was looked up by: a method's key names
+        # its class too (`Box.use`), and two classes' same-named methods are
+        # two copies.
+        s.name = _copy_name(at, _n, told)
+        if isinstance(s, F.FunctionDef):
+            s._from_library = True
         texts = list(s.body) if isinstance(s, F.FunctionDef) else [
             m.body for m in M.struct_methods(s)]
         M.fold_constant_interpolated_literals(texts)
@@ -1940,23 +2262,70 @@ def _copied(path, name, told=""):
             TV.order_sets(texts)
             if any(M.is_interpolated_literal(n) for n in _everything(texts)):
                 return None                  # a name of its own to refuse
-    return list(out.values())
+    made = []
+    for at, x in texted:
+        stmt = files[at].texts[x]
+        stmt.target.name = _copy_name(at, x)
+        made.append(stmt)
+    if told and made:
+        from formal import text_values as TV             # lazy — cycle
+        TV.order_sets([s.value for s in made])
+    return made + list(out.values())
+
+
+def _field_nodes(nodes):
+    """The expressions that the f-strings in `nodes` read. `_everything` does not
+    reach them: an f-string is its text until `lower_interpolated_literals` makes
+    its fields nodes, and a copy is made before that."""
+    for n in _everything(nodes):
+        if M.is_interpolated_literal(n):
+            for piece in M.interpolated_print_pieces(n) or ():
+                yield from _everything(piece)
+
+
+def _builtin_exception(name) -> bool:
+    """Whether `name` is one of Python's exception classes, which a `raise` in
+    a copied body names and which needs no declaration of its own."""
+    cls = getattr(builtins, name, None)
+    return isinstance(cls, type) and issubclass(cls, BaseException)
 
 
 def _needs(s, source, calls=_COPIED_CALLS):
-    """The functions and classes the declaration `s` names, or None where it is
-    not one `_copied` can place."""
-    methods, needs = [s], []
+    """What the declaration `s` needs brought in with it — the functions and
+    classes it names (`needs`, declarations to follow) and the module
+    variables it reads (`texts`, statements to bring in) — or None where it
+    is not one `_copied` can place."""
+    methods, needs, texts = [s], [], []
     if isinstance(s, F.StructDef):
         methods = M.struct_methods(s)
         if s.bases or s.decorators or any(
                 getattr(f, "value", None) is not None for f in s.fields):
             return None
     for fn in methods:
-        if fn.decorators:
-            return None
+        for d in fn.decorators:
+            if not isinstance(d, str) or not d.isidentifier():
+                return None
+            if d in source.there or d in source.imported:
+                needs.append(d)
+            elif d == "staticmethod":
+                # A hint that selects how a method binds its receiver, and the
+                # copy is a function of this unit's own with no receiver to
+                # bind: the hint rides along inert (`COMPILE_TIME_DECORATOR_NAMES`
+                # is why no executor applies it and no refusal stands).
+                continue
+            else:
+                return None
         own = {p[0].lstrip("*") for p in fn.params} | {s.name}
-        nodes = list(_everything([fn.body, fn.param_defaults]))
+        fields = list(_field_nodes([fn.body, fn.param_defaults]))
+        for n in fields:
+            # The copy renames the names it reads, and not those inside an
+            # f-string's fields: a module's name there cannot be followed.
+            if isinstance(n, F.IdentExpr) and (n.name in source.there
+                                               or n.name in source.imported
+                                               or n.name in source.constants
+                                               or n.name in source.texts):
+                return None
+        nodes = list(_everything([fn.body, fn.param_defaults])) + fields
         for n in nodes:
             if isinstance(n, F.IdentExpr) or isinstance(n, F.WalrusExpr):
                 continue
@@ -1964,6 +2333,35 @@ def _needs(s, source, calls=_COPIED_CALLS):
                     n, _COPIED_STMTS) or isinstance(n, (
                         F.FunctionDef, F.StructDef, F.LambdaExpr, F.VarDecl)) \
                     or type(n).__name__.startswith(("Yield", "Await")):
+                return None
+        # A `try` a copy may carry, in the shapes only. A handler's
+        # `exc_type` is TEXT the rename loop below does not reach, so it may
+        # name a builtin exception class and nothing else: the one name that
+        # means the same thing in the copy as in the library. A user class, a
+        # dotted path or a computed type names a declaration the copy cannot
+        # carry, so the arm would match nothing it was written to match. A
+        # handler that binds (`except E as e`) is refused by name in the
+        # build's own walk (`formal/model/module.py`'s `unemitted_handler_arm`),
+        # so a copy holding one would refuse the caller's program; refusing it
+        # here keeps the copy path from adding that refusal. Both refusals are
+        # the fail-closed answer: no copy, and the caller's argument stays the
+        # word it was.
+        for n in nodes:
+            if not isinstance(n, F.ExceptHandler):
+                continue
+            t = n.exc_type
+            if isinstance(t, str):
+                held = (t,)
+            elif isinstance(t, list):
+                held = tuple(t)
+            elif t is None:
+                held = ()
+            else:
+                return None      # a computed type: an expression to vouch for
+            if not all(isinstance(x, str) and _builtin_exception(x)
+                       for x in held):
+                return None
+            if getattr(n, "name", None):
                 return None
         for n in nodes:
             t = getattr(n, "target", None)
@@ -1974,21 +2372,62 @@ def _needs(s, source, calls=_COPIED_CALLS):
                            if isinstance(e, F.IdentExpr))
             elif isinstance(t, str):
                 own.update(F.for_target_names(t))
+        # The exception classes this body raises: the only builtin names
+        # that a copy may name without a declaration of its own.
+        raised = {v.name for v in (
+            r.value.func if isinstance(r.value, F.CallExpr) else r.value
+            for r in nodes if isinstance(r, F.RaiseStmt))
+            if isinstance(v, F.IdentExpr)}
         for n in nodes:
             if not isinstance(n, F.IdentExpr) or n.name in own \
-                    or n.name in ("None", "True", "False"):
+                    or n.name in ("None", "True", "False", M.FORMAT_FIELD_CALL):
                 continue
             if n.name in source.there or n.name in source.imported:
                 needs.append(n.name)
-            elif n.name not in source.constants and n.name not in calls:
+            elif n.name in source.texts and n.name not in calls \
+                    and not (n.name in raised and _builtin_exception(n.name)):
+                # A module variable of its own: its statement is brought in
+                # with the copy, and not a declaration to follow. One named
+                # as a call or a raise's class stays that builtin's.
+                texts.append(n.name)
+            elif n.name not in source.constants and n.name not in calls \
+                    and not (n.name in raised and _builtin_exception(n.name)):
                 return None
-    return needs
+    return needs, texts
 
 
-def _strings_given(unit, call, scope) -> str:
-    """Which parameters `call` hands a string to, as the end of a name, where
-    the function is another Python unit's, declares none of them and reads one.
-    "" for any other call."""
+def _given_kind(held) -> str:
+    """One digit for what a caller hands an untyped parameter: a string (`1`),
+    a container (`2`), or anything else (`0`, which is not copied for)."""
+    if held - _N and held - _N <= _S | _C | _BY:
+        return "1"
+    if any(isinstance(a, tuple) and a[0] == "box" for a in held):
+        return "2"
+    return "0"
+
+
+def _classmethod(fn) -> bool:
+    """Whether another unit's `fn` is a `classmethod` of its class: a copy
+    made for a call `obj.m(...)` would take the object for the class, so
+    `_bring_in` refuses it rather than copy it."""
+    return _abi_of(fn).is_method(fn) and any(
+        "classmethod" in str(d) for d in getattr(fn, "decorators", ()))
+
+
+def _bound_method(fn) -> bool:
+    """Whether a call `obj.m(...)` reaches another unit's method `fn` with the
+    receiver implicit: a method of its class that is neither a `staticmethod`,
+    whose first parameter is an ordinary one, nor a `classmethod`."""
+    return _abi_of(fn).is_method(fn) and not any(
+        kind in str(d) for d in getattr(fn, "decorators", ())
+        for kind in ("staticmethod", "classmethod"))
+
+
+def _typed_given(unit, call, scope) -> str:
+    """Which parameters `call` hands a string or a container to, as the end of a
+    name, where the function is another Python unit's, declares none of them and
+    reads one. A method's receiver is not one of the call's arguments, so its
+    parameter is skipped. "" for any other call."""
     fn = unit.callee(call, scope)
     if not isinstance(fn, F.FunctionDef) or fn.name == "__init__" \
             or getattr(fn, "_home_path", None) is None or any(
@@ -1996,23 +2435,26 @@ def _strings_given(unit, call, scope) -> str:
                 for a in call.args):
         return ""
     shape = M.function_param_shape(fn)
-    given = [*zip(shape.fixed, call.args),
+    given = [*zip(shape.fixed[1 if _bound_method(fn) else 0:], call.args),
              *((p, v) for k, v in call.kwargs for p in shape.fixed
                if p[0] == k)]
-    names = {name for (name, ann), v in given if ann is None
-             and unit.of(v) - _N and unit.of(v) - _N <= _S | _C}
+    kinds = {name: _given_kind(unit.of(v)) for (name, ann), v in given
+             if ann is None}
+    names = {name for name, kind in kinds.items() if kind != "0"}
     if not any(isinstance(n, F.IdentExpr) and n.name in names
-               for n in _everything(fn.body)):
+               for n in [*_everything(fn.body), *_field_nodes(fn.body)]):
         return ""
-    return "_text_" + "".join(str(int(name in names))
-                              for name, _ann in shape.fixed)
+    return "_given_" + "".join(kinds.get(name, "0")
+                               for name, _ann in shape.fixed)
 
 
 def bring_texts_in(whole) -> None:
-    """A library's `def f(a, b): return a + b` adds two words. A call that hands
-    it strings is made to a copy of it here, where they are known to be some."""
+    """A library's `def f(a, b): return a + b` adds two words, and its
+    `a == b` compares them. A call that hands it strings or containers — to a
+    function, or to a class's method — is made to a copy of it here, where
+    their kinds are known."""
     tried = {}
-    while whole.python and whole.foreign():
+    while whole.python and (whole.foreign() or whole.foreign_structs):
         if not _bring_in(whole.unit(), tried, early=True):
             return
         whole.again()
@@ -2022,7 +2464,7 @@ def _bring_in(unit, tried, early=False) -> bool:
     """A library takes integers, so a call that hands one of its functions a
     float is made to a copy of that function here, where it is read as any other
     of this unit. The same for a class one is constructed with. `early`: a
-    string, and functions alone."""
+    string or a container, and functions alone."""
     wanted = []
     for scope in [unit.module, *unit.scopes.values()]:
         if isinstance(scope.node, F.LambdaExpr):
@@ -2032,11 +2474,10 @@ def _bring_in(unit, tried, early=False) -> bool:
             holder = None
             if early:
                 told = isinstance(n, F.CallExpr) \
-                    and _strings_given(unit, n, scope)
+                    and _typed_given(unit, n, scope)
                 if told:
                     fn = unit.callee(n, scope)
-                    if not MV.is_accessor(fn.name) \
-                            and not _abi_of(fn).is_method(fn):
+                    if not MV.is_accessor(fn.name) and not _classmethod(fn):
                         wanted.append((n, fn, fn._home_path, False, told))
                     else:
                         M.give_way()    # it takes the address for a number
@@ -2073,16 +2514,16 @@ def _bring_in(unit, tried, early=False) -> bool:
             wanted.append((n, fn, path, st is not None, ""))
     changed, placed = False, set()
     for call, fn, path, is_class, told in wanted:
-        name = fn.name
+        name = fn._home_name if _abi_of(fn).is_method(fn) else fn.name
         key = (path, name, told)
         if key not in tried:
             held = _copied(path, name, told)
-            have = {s.name for s in unit.stmts
-                    if isinstance(s, (F.FunctionDef, F.StructDef))}
+            have = {n for n in map(_declared_name, unit.stmts) if n}
             if held is not None and is_class and _leaves(unit, name):
                 held = None
             if held is not None:
-                unit.stmts += [s for s in held if s.name not in have]
+                unit.stmts += [s for s in held
+                               if _declared_name(s) not in have]
             tried[key] = None if held is None else _copy_name(
                 path, name, told)
         new = tried[key]
@@ -2093,6 +2534,10 @@ def _bring_in(unit, tried, early=False) -> bool:
         changed = True
         placed.add(key)
         if not is_class:
+            if _bound_method(fn):
+                # The receiver the call leaves implicit becomes the copy's
+                # first argument.
+                call.args = [call.func.obj, *call.args]
             call.func = _at(call, F.IdentExpr, name=new)
             continue
         for n in _everything(unit.stmts):
@@ -2102,6 +2547,157 @@ def _bring_in(unit, tried, early=False) -> bool:
                     and n.func.member == name
                     and isinstance(n.func.obj, F.IdentExpr)):
                 n.func = _at(n, F.IdentExpr, name=new)
+    return changed
+
+
+#: The container shapes a copy of this unit's own function is made for, as
+#: `unit.shapes` names them: the shapes `formal/spelled_out.py`'s `==`
+#: compares by their elements.
+_KIND_SHAPES = ("list", "tuple", "set", "dict")
+
+
+def copies_for_kinds(whole) -> None:
+    """A unit's own `def f(a, b): return a == b`, called with lists in one
+    place and numbers in another, compares the lists by their addresses: one
+    body is compiled for the kinds every call joins, and the join — a container
+    here and a number there — is no kind, so `formal/spelled_out.py` leaves
+    the `==` on the words. A call that hands a container to a parameter
+    another call hands a number is made to a copy of the function here, one
+    per container shape, where the kinds are known: the copy's parameters are
+    the container alone, so its `==` is the elements' (`formal/spelled_out.py`
+    makes it of them), and the calls that hand numbers keep the original, whose
+    `==` is the words'. The same shape `formal/paths.py` settles for the
+    structs a name holds, for the containers a parameter is given.
+
+    A copy is made only where every read of the parameter in the body is an
+    operand of a `==` or `!=` — the one operation both kinds compile, the
+    container's by its elements and the number's by its word — and where the
+    name is nowhere a value but the func of a direct call of this unit's own
+    plain function. Anything else is left as it was: a word, as it was before."""
+    if not whole.python or whole.library:
+        return
+    counter = [0]
+    for _ in range(8):               # a copy's calls may make another mixed
+        if not _copy_round(whole, counter):
+            return
+        whole.again()
+
+
+def _copy_round(whole, counter) -> bool:
+    """One round over the unit's own functions; whether a copy was made."""
+    unit = whole.unit()
+    changed = False
+    for name in sorted(unit.functions):
+        fn = unit.defs.get(unit.functions[name])
+        if not isinstance(fn, F.FunctionDef) \
+                or getattr(fn, "_kind_copy", None) is not None \
+                or hasattr(fn, "made_for") \
+                or name in unit.imported or getattr(fn, "decorators", None):
+            continue
+        shape = M.function_param_shape(fn)
+        if shape.vararg or shape.kwarg:
+            continue
+        calls, free = _calls_and_uses(unit, name)
+        mixed = _mixed_params(unit, fn, shape, calls)
+        if not mixed or free or not _only_compared(fn, mixed) \
+                or not _no_inner_scopes(fn):
+            continue
+        changed |= _copy_for_shapes(unit, fn, name, mixed, calls, counter)
+    return changed
+
+
+def _calls_and_uses(unit, name):
+    """`(calls, free)` — the direct calls of `name` written as its bare name,
+    and whether the name is read anywhere but as a call's func. A name that is
+    a value somewhere has callers nothing lists, and a copy would leave them
+    on the original."""
+    calls, refs = [], 0
+    for n in _everything(unit.stmts):
+        if isinstance(n, F.IdentExpr) and n.name == name:
+            refs += 1
+        elif isinstance(n, F.CallExpr) and isinstance(
+                n.func, F.IdentExpr) and n.func.name == name:
+            calls.append(n)
+    return calls, refs != len(calls)
+
+
+def _no_inner_scopes(fn) -> bool:
+    """Whether the body holds no nested `def` or lambda: a copy is lifted with
+    its own closures, and the lift is another build's work to agree on."""
+    return not any(isinstance(n, (F.FunctionDef, F.LambdaExpr))
+                   for n in _everything(fn.body))
+
+
+def _mixed_params(unit, fn, shape, calls) -> dict:
+    """The unannotated parameters of `fn` that some call hands a container and
+    another a number: `{name: index}`."""
+    out = {}
+    for index, (name, ann) in enumerate(shape.fixed):
+        if ann is not None:
+            continue
+        kinds = [_given_shape(unit, call, index, name, fn) for call in calls]
+        if any(k is not None for k in kinds) and any(
+                k is None for k in kinds):
+            out[name] = index
+    return out
+
+
+def _given_shape(unit, call, index, name, fn):
+    """The container shape `call` hands `fn`'s parameter `name`, or None where
+    it hands a number, a kind nothing here says, or nothing written there."""
+    if any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+           for a in call.args) \
+            or any(k is None or str(k).startswith("*")
+                   for k, _v in call.kwargs or ()):
+        return None
+    arg = call.args[index] if index < len(call.args) else next(
+        (v for k, v in call.kwargs or () if k == name), None)
+    if arg is None:
+        return None
+    held = unit.of(arg)
+    boxes = [a for a in held if isinstance(a, tuple) and a[0] == "box"]
+    if len(boxes) == 1 and len(held) == 1:
+        shape = unit.shapes.get(boxes[0][1])
+        return shape if shape in _KIND_SHAPES else None
+    return None
+
+
+def _only_compared(fn, mixed) -> bool:
+    """Whether every read of a mixed parameter in the body is an operand of a
+    `==` or `!=`: the operation both kinds compile, the container's by its
+    elements and the number's by its word."""
+    operands = set()
+    for n in _everything(fn.body):
+        if isinstance(n, F.BinaryOp) and n.op in ("==", "!="):
+            operands.add(id(n.left))
+            operands.add(id(n.right))
+    return all(id(n) in operands for n in _everything(fn.body)
+               if isinstance(n, F.IdentExpr) and n.name in mixed)
+
+
+def _copy_for_shapes(unit, fn, name, mixed, calls, counter) -> bool:
+    """One copy per container shape every mixed parameter is given together,
+    and the calls of that shape made to it. The calls a shape is not every one
+    of — a number, a second shape, an argument this build cannot read — keep
+    the original, whose `==` is the words' and is right for them: a number
+    compares by its word, and a container beside a number compares False by
+    its word as CPython answers it."""
+    groups = {}
+    for call in calls:
+        shapes = {_given_shape(unit, call, i, n, fn)
+                  for n, i in mixed.items()}
+        if len(shapes) == 1 and None not in shapes:
+            groups.setdefault(shapes.pop(), []).append(call)
+    changed = False
+    for shape, group in sorted(groups.items()):
+        out = M.copy_nodes([fn])[0]
+        counter[0] += 1
+        out.name = f"_fire_{name}_for_{shape}_{counter[0]}"
+        out._kind_copy = (name, shape)
+        unit.stmts.append(out)
+        for call in group:
+            call.func = _at(call, F.IdentExpr, name=out.name)
+        changed = True
     return changed
 
 
@@ -2342,9 +2938,11 @@ def lower(stmts, source_path=None, library=False, imported=None, modules=(),
         for fn in held.values()]
     if not python and not _newly_floats(foreign, foreign_structs):
         return
-    if not _has_float(stmts) and not any(
-            _abi_of(fn).floats or "Float64" in str(fn.return_type)
-            for fn in foreign) \
+    if not _has_float(stmts) and not (python and _has_none_compare(stmts)) \
+            and not any(
+                _abi_of(fn).floats or "Float64" in str(fn.return_type)
+                or (_abi_of(fn).strict and _abi_of(fn).tags_none)
+                for fn in foreign) \
             and not any(_float_members(st) for st in foreign_structs or ()):
         return
     unit, strict = _analysed(stmts, library, imported, modules,
@@ -2405,6 +3003,7 @@ class _Abi:
 
     def __init__(self, path=None, stmts=None):
         self.path, self.strict, self.floats = path, False, False
+        self.tags_none = False
         self.unit = None
         self.fields: dict = {}
         self.shown: set = set()
@@ -2436,6 +3035,9 @@ class _Abi:
                        for k, held in unit.vars.items()
                        if k[0] == "attr" and (FLOAT in held
                                               or unit.holds_floats(held))}
+        self.tags_none = any(_tagged_none(t) for t, _p in
+                             self._results.values()) or any(
+            _tagged_none(t) for t in self.fields.values())
         for s in unit.stmts:
             maker = _Unit._maker(s) if isinstance(s, F.StructDef) else None
             for k, held in unit.vars.items() if maker is not None else ():
@@ -2562,16 +3164,17 @@ class _Abi:
 
 def answer(fn):
     """What a call of another Python unit's `fn` answers, where every call
-    answers one kind of value and `fn` declares none: `STR` (or None, which is
-    the word 0), `BOOL`, `NONE`, or `("box", whether it is a dict, what a loop
-    over it binds, whether each place is known by itself)`."""
+    answers one kind of value and `fn` declares none: `STR` (a `bytes` too,
+    which the model classifies as text and whose word is the same, or None,
+    which is the word 0), `BOOL`, `NONE`, or `("box", whether it is a dict,
+    what a loop over it binds, whether each place is known by itself)`."""
     if fn is None or getattr(fn, "return_type", None) \
             or not getattr(fn, "_home_name", None) \
             or getattr(fn, "is_generator", False) \
             or getattr(fn, "is_async", False) or fn.decorators:
         return None
     held = _abi_of(fn).result(fn, every=True)[0]
-    if STR in held and held <= _S | _N:
+    if held and held <= _S | _N | _BY and (STR in held or BYTES in held):
         return STR
     boxes = [a for a in held if isinstance(a, tuple) and a[0] == "box"]
     if boxes and len(boxes) == len(held) \

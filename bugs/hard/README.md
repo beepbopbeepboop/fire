@@ -26,13 +26,11 @@ deleted in the same commit, as for any bug.
 (part1, part2 and part3 rows removed: all closed - part2-part4-part1 a20n439 ccde47e27, part2-part4-part2 a20n438 51467edc4, part3 a20n443 0fc68eebc)
 | `GIR_selfhost_worklist-part2-part4-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2-part2-part2-part3.md` | see doc | workers |
-| `gate-linked-list-reversed.md` | see doc | workers |
 | `gate-runtimedylib.md` | see doc | workers |
 | `CODEGEN_dataclass_defaults_remainder.md` | see doc | workers |
 | `CODEGEN_slot_float_or_none.md` | see doc | workers |
-| `gate-linked-list-copycounter-element.md` | see doc | workers |
 | `gate-import-class-name-collision.md` | see doc | workers |
 | `FORMAL_a_structs_method_is_not_asked.md` | see doc | workers |
 | `FORMAL_a_word_does_not_say_what_it_is.md` | see doc | workers |
-| `FORMAL_x86_endtoend_stale_peak_records_other_stems.md` | see doc | workers |
+(FORMAL_x86_endtoend_stale_peak_records_other_stems row removed: closed - bigbody_proof re-measured with 911c5a60d; the wide_recv and list_literal_index staleness is carried by their part2/part3 docs)
 | `TSTRING_what_differs_from_the_languages.md` | see doc | workers |

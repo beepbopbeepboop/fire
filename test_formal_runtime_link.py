@@ -795,6 +795,20 @@ def test_link_line_is_the_dylibs_exports():
             'int64_t_as_unsafe_any_origin', 'note_list_literal', 'scan_expr',
             # data symbols, declared as variables
             'mojo_csv_reader_w', 'mojo_open_w',
+            # bound-method targets of `_thread` locks and
+            # `_contextvars.ContextVar`: internal-only (fire_runtime.h's
+            # lock comment says so explicitly), reached only through
+            # `_mojo_builtin_method_attr`, never directly from generated C
+            'mojo_contextvar_get', 'mojo_contextvar_reset',
+            'mojo_contextvar_set', 'mojo_lock_acquire', 'mojo_lock_enter',
+            'mojo_lock_exit', 'mojo_lock_locked', 'mojo_lock_release',
+            # runtime-internal helper used only inside fire_runtime.c (the
+            # public exception-name twin is mojo_exc_type_name)
+            'mojo_exc_class_name',
+            # dead leftovers of the a20n427 sig-registry bound-call path,
+            # superseded by mojo_bound_method_is_vararg / _has_sig +
+            # mojo_bound_method_call_kw before it was declared in a header
+            'mojo_bound_method_call_packed', 'mojo_sig_is_vararg',
         ])
         check(sorted(extra) == expected_extra,
               f'{arch}: the set of names the dylib exports outside '
@@ -815,40 +829,57 @@ def test_link_line_is_the_dylibs_exports():
               f'can spell one')
         # Every word-shaped entry point the library really provides is offered,
         # which is the number the phase-2 payoff is measured in.
-        word = {n for n, e in M.runtime_abi().items() if e['word']}
-        linked = word & set(amap)
+        word, linked, handles = _phase2_counts(amap)
         check(linked >= {'mojo_strlen', 'mojo_print', 'mojo_c_getenv'},
               f'{arch}: the everyday word surface is on the link line',
               str(sorted(word - linked)[:5]))
-        handles = [n for n in sorted(linked)
-                   if any(M._parse_ctype(p, is_param=True) == ('void', 1)
-                          for p in (M._split_params(M.runtime_abi_entry(n)['params']) or []))]
         report(f"{arch}: {len(word)} word-shaped, {len(linked)} of them exported "
                f"by the runtime library, {len(linked) - len(handles)} of those "
                f"reachable without a heap handle ({len(handles)} need one the "
                f"path cannot obtain)")
 
-        # …and the two library-dependent halves of that triple are what
-        # FORMAL.md §6 phase 2 PUBLISHES, so they are checked against the
-        # document rather than only printed. They live here rather than in
-        # `test_formal_doc_truth.py` because that file is import-and-compare and
-        # must not compile six translation units to answer them; `report` alone
-        # was not enough, because a printed figure nobody reads is how §6's
-        # "0 of the word-shaped calls are callable" survived a whole phase.
-        published = _published_phase2_surface()
-        check(published is not None,
-              'FORMAL.md §6 phase 2 still publishes the callable-surface figure')
-        if published:
-            check(len(word) == published['word'],
-                  f"{arch}: {len(word)} word-shaped entry points in "
-                  f"`runtime_abi()`, FORMAL.md §6 phase 2 publishes "
-                  f"{published['word']}")
-            check(len(linked) == published['exported'],
-                  f"{arch}: {len(linked)} word-shaped entry points exported, "
-                  f"FORMAL.md §6 phase 2 publishes {published['exported']}")
-            check(len(linked) - len(handles) == published['reachable'],
-                  f"{arch}: {len(linked) - len(handles)} reachable with no heap "
-                  f"handle, FORMAL.md §6 phase 2 publishes {published['reachable']}")
+
+def _phase2_counts(amap):
+    """`(word, linked, handles)` of the runtime ABI intersected with `amap`."""
+    word = {n for n, e in M.runtime_abi().items() if e['word']}
+    linked = word & set(amap)
+    handles = [n for n in sorted(linked)
+               if any(M._parse_ctype(p, is_param=True) == ('void', 1)
+                      for p in (M._split_params(M.runtime_abi_entry(n)['params']) or []))]
+    return word, linked, handles
+
+
+def test_phase2_published_surface_matches_the_dylib():
+    """FORMAL.md §6 phase 2's measured rows agree with the built dylib.
+
+    The two library-dependent halves of the word/exported/reachable triple are
+    what §6 phase 2 PUBLISHES, so they are checked against the document rather
+    than only printed. They live here rather than in `test_formal_doc_truth.py`
+    because that file is import-and-compare and must not compile six
+    translation units to answer them; `report` alone was not enough, because a
+    printed figure nobody reads is how §6's "0 of the word-shaped calls are
+    callable" survived a whole phase.
+    """
+    from build_stdlib_dylib import runtime_dylib
+    published = _published_phase2_surface()
+    check(published is not None,
+          'FORMAL.md §6 phase 2 still publishes the callable-surface figure')
+    if not published:
+        return
+    for arch in ('arm64', 'x86_64'):
+        runtime_dylib(arch=arch)
+        amap = B.runtime_library(arch, 'macho')["map"]
+        word, linked, handles = _phase2_counts(amap)
+        check(len(word) == published['word'],
+              f"{arch}: {len(word)} word-shaped entry points in "
+              f"`runtime_abi()`, FORMAL.md §6 phase 2 publishes "
+              f"{published['word']}")
+        check(len(linked) == published['exported'],
+              f"{arch}: {len(linked)} word-shaped entry points exported, "
+              f"FORMAL.md §6 phase 2 publishes {published['exported']}")
+        check(len(linked) - len(handles) == published['reachable'],
+              f"{arch}: {len(linked) - len(handles)} reachable with no heap "
+              f"handle, FORMAL.md §6 phase 2 publishes {published['reachable']}")
 
 
 def _published_phase2_surface():
@@ -1533,6 +1564,7 @@ def main():
     test_optional_runtime_unit_dylib_builds()
     test_elf_runtime_library_offered_in_the_host_container()
     test_link_line_is_the_dylibs_exports()
+    test_phase2_published_surface_matches_the_dylib()
     test_manifest_round_trips()
     test_a_cold_runtime_build_leaves_no_staging_directory()
     test_a_cold_stdlib_build_leaves_no_work_directory()

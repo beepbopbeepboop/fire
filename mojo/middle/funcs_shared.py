@@ -1490,7 +1490,7 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
         path = None
         if _mlmod.can_resolve_module_path(mod):
             try:
-                path = _mlmod._module_loader.resolve_module_path(mod)
+                path = _mlmod.resolve_module_path(mod)
             except Exception:
                 path = None
         if not path or not os.path.exists(path):
@@ -1665,6 +1665,8 @@ def record_annotated_tuple_slots(gen, key: str, ann) -> None:
     `_return_slot_types` so the body-derived record, which every tuple
     unpack already reads, keeps meaning exactly what it meant."""
     a = _as_str(ann).strip() if ann is not None else ''
+    if a == 'int':
+        gen._return_ann_int_keys.add(key)
     slots = _annotated_tuple_slot_types(gen, a)
     if slots is not None:
         gen._return_ann_slot_types[key] = slots
@@ -1856,8 +1858,12 @@ def register_imported_symbol(gen, name: str, info: dict,
             import mojo.middle.infra_infer as _ginf
             _int_tested = _ginf.param_default_int_tested_names(
                 gen, _fn_node, _sk)
+            _none_tested = _ginf.param_none_test_names(gen, _fn_node)
+            _none_box = _ginf.param_none_box_names(gen, _fn_node)
         except Exception:
             _int_tested = set()
+            _none_tested = set()
+            _none_box = set()
         # A parameter that holds ints and floats receives a float as its box, as in the
         # definer's own calls; an int stays the plain word, so it is not a kind test's.
         _numbers: set = number_params(_fn_node)
@@ -1878,7 +1884,40 @@ def register_imported_symbol(gen, name: str, info: dict,
             if _dbt is not None:
                 _as_dict(_dbt).setdefault(_sk, {}).update(
                     _ginf.param_tagged_defaults(_fn_node, _int_tested))
-            # The `_func_param_names` slot alignment for an imported bare
+        # Imported callee parameters that TEST against None (`param_none_test_names`):
+        # the definer holds them as the tagged word so `v is None` tells None apart
+        # from 0. The importer must box a None (and other) argument the same way.
+        # Preserve the reference-word exception: `param_none_test_names` already
+        # excludes parameters used as a reference (attribute/subscript/for).
+        if _none_tested:
+            _nbt2 = getattr(gen, '_param_box_names', None)
+            if _nbt2 is not None:
+                _as_dict(_nbt2).setdefault(_sk, set()).update(_none_tested)
+            _ntt2 = getattr(gen, '_param_none_test_names', None)
+            if _ntt2 is not None:
+                _as_dict(_ntt2).setdefault(_sk, set()).update(_none_tested)
+            _dbt2 = getattr(gen, '_param_box_defaults', None)
+            if _dbt2 is not None:
+                _as_dict(_dbt2).setdefault(_sk, {}).update(
+                    _ginf.param_tagged_defaults(_fn_node, _none_tested))
+            try:
+                _ginf.record_none_defaults(gen, _sk, _fn_node,
+                                          _ginf.param_tagged_defaults(
+                                              _fn_node, _none_tested))
+            except Exception:
+                pass
+        # Every unannotated non-reference parameter also takes a literal None
+        # as the shared None BOX (param_none_box_names): the body prints or
+        # consumes the word even when it never tests `is None`, and unboxing
+        # the literal to the bare 0 erased None (`show_pair(None, 0)` printed
+        # `0` for the None argument). These names only join the None-box table
+        # (`_param_none_test_names`), not the full boxed set, so non-None
+        # arguments keep the word they already had.
+        if _none_box:
+            _ntt3 = getattr(gen, '_param_none_test_names', None)
+            if _ntt3 is not None:
+                _as_dict(_ntt3).setdefault(_sk, set()).update(_none_box)
+        # The `_func_param_names` slot alignment for an imported bare
             # name is recorded by module_gen's `_gmh_record_param_box_names`
             # sweep (this registration can run before that table exists on
             # this gen); the module-qualified symbol's row is written by

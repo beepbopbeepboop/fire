@@ -182,18 +182,59 @@ class D:
 
 def show_none(v):
     print(v is None)
+
+def is_none_list(v: list):
+    print(v is None)
 '''
     main = '''\
-from helper import D, show_none
+from helper import D, show_none, is_none_list
 d = D(1)
 v = d.y
 show_none(v)
 show_none(0)
 show_none(None)
+show_none(False)
+show_none("x")
+is_none_list(None)
+is_none_list([1])
 '''
     check_per_file('imported_function_none_argument',
                    {'helper': helper, 'main': main},
-                   'True\nFalse\nTrue\n')
+                   'True\nFalse\nTrue\nFalse\nFalse\nTrue\nFalse\n')
+
+
+# --------------------------------------- case 6b (imported None parameter shapes)
+
+def case_imported_reference_param_none() -> None:
+    helper = '''\
+def index_or_none(v):
+    if v is None:
+        return -1
+    return v[0]
+'''
+    main = '''\
+from helper import index_or_none
+print(index_or_none(None))
+print(index_or_none([7]))
+'''
+    check_per_file('imported_reference_param_none',
+                   {'helper': helper, 'main': main}, '-1\n7\n')
+
+
+def case_imported_printed_param_none() -> None:
+    helper = '''\
+def show_pair(a, b):
+    print(a is None)
+    print(b)
+'''
+    main = '''\
+from helper import show_pair
+show_pair(None, 0)
+show_pair(0, None)
+'''
+    check_per_file('imported_printed_param_none',
+                   {'helper': helper, 'main': main},
+                   'True\n0\nFalse\nNone\n')
 
 
 # ----------------------------------------------------------------- case 7 (row 12)
@@ -248,6 +289,8 @@ CASES = {
     'imported_dataclass_module_alias_ctor': case_imported_dataclass_module_alias_ctor,
     'imported_dataclass_repr_eq': case_imported_dataclass_repr_eq,
     'imported_function_none_argument': case_imported_function_none_argument,
+    'imported_reference_param_none': case_imported_reference_param_none,
+    'imported_printed_param_none': case_imported_printed_param_none,
     'global_list_augassign_read': case_global_list_augassign_read,
     'post_init_with_initvar': case_post_init_with_initvar,
 }

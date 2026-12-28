@@ -3239,6 +3239,7 @@ def _cast(gen, ctype: str, val: str) -> str:
     could say one type and declare another).  Do not spell a cast as text
     inside `gen._new_val(...)` (GIR stage 2)."""
     ctype = gimple_ctypes._elem_name(ctype)
+    val = _subclass_word_for_container(gen, ctype, val)
     val = _ptr_cast_widen(gen, ctype, val)
     _vs: str = _as_str(val)
     if gimple_ctypes.TypeLattice.is_double(ctype) and _is_number_word(gen, _vs):
@@ -3248,10 +3249,41 @@ def _cast(gen, ctype: str, val: str) -> str:
     return gen._new_val(ctype, '(' + ctype + ')' + _vs)
 
 
+def _subclass_word_for_container(gen, ctype: str, val: str) -> str:
+    """`val`, unwrapped through the runtime's subclass-word entry point when a
+    WORD is about to be cast to `MojoList *` or `MojoDict *`.
+
+    A `list`- or `dict`-typed slot can hold a subclass instance: `g.rows['x'] =
+    Kinded([...])` with `rows: dict[str, list]` (or `Kd()` with `rows:
+    dict[str, dict]`) stores the instance's struct pointer, and the outer dict
+    read hands it back as an int64 word. Cast straight to the container type
+    the accessors read the instance's type tag as the container header (a
+    SIGSEGV in `mojo_list_get_boxed`; `len` returned an address for a dict).
+    `mojo_listsub_word` / `mojo_dictsub_word` answer the instance's backing
+    container for such a word and the word unchanged for everything else, so a
+    real container word is untouched.
+
+    Both casts into a container go through here (`_cast`, `_cast_into`), the
+    same as the pointer-width widening above."""
+    if gimple_ctypes.TypeLattice.is_list(ctype):
+        unwrap = 'mojo_listsub_word'
+    elif gimple_ctypes.TypeLattice.is_dict(ctype):
+        unwrap = 'mojo_dictsub_word'
+    else:
+        return val
+    src = gimple_ctypes._elem_name(gen.var_types.get(_as_str(val)))
+    if not isinstance(src, str) or not gimple_ctypes.TypeLattice.is_word(src):
+        return val
+    _sw = gen._new_temp('int64_t')
+    gen._rt_into(_sw, unwrap, [_as_str(val)])
+    return _sw
+
+
 def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     """`dst = (ctype) val;` into an existing temp, which must be declared
     `ctype`."""
     _ct = gimple_ctypes._elem_name(ctype)
+    val = _subclass_word_for_container(gen, _ct, val)
     val = _ptr_cast_widen(gen, _ct, val)
     if gimple_ctypes.TypeLattice.is_double(_ct) and _is_number_word(gen, _as_str(val)):
         gen._rt_into(_as_str(dst), 'mojo_box_double', [_as_str(val)])
@@ -5484,10 +5516,10 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
             except Exception:
                 continue
     out: dict = {}
-    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
-        base = _m.group(1)
-        if base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
-            continue
+
+    def _add_base(base: str) -> None:
+        if not base or base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+            return
         src = None
         # The callee module's own file first (a struct declared beside the
         # generic), then its own `from M import Base` hops, then the PRELUDE
@@ -5500,11 +5532,26 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
                 src = _module_declares_generic_struct(gen, _m2, base)
                 if src:
                     break
+        if not src and module_src and gimple_ctypes.source_declares(module_src, ['struct'], base, '['):
+            # decl name could not be resolved, but the callee's own source
+            # file is known (the function is being instantiated from it).
+            src = source
         if not src and base in _PRELUDE_STRUCT_MODULES:
             src = _module_declares_generic_struct(
                 gen, _PRELUDE_STRUCT_MODULES[base], base)
         if src:
             out[base] = src
+
+    # Type-parameterized mentions (`Span[T]`, `Optional[...]`) in the template.
+    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
+        _add_base(_m.group(1))
+    # Bare constructor/struct-name uses in the body (`_SequenceWriter(...)`,
+    # `SomeStruct(...)`) where the generic struct is declared in the same
+    # module as the callee but is not mentioned with brackets in this
+    # template. Only resolves names that are actually generic structs in the
+    # callee's own module/imports, so ordinary type names are ignored.
+    for _m in re.finditer(r'\b([A-Z_]\w*)\s*\(', tmpl):
+        _add_base(_m.group(1))
     return out
 
 
@@ -7304,6 +7351,8 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # print. Same keying as the single-clause tuple branch below.
         if _iv_raw in gen._tuple_slot_types:
             gen._tuple_slot_types[res] = gen._tuple_slot_types[_iv_raw]
+        if _iv_raw in gen._elem_tuple_slots:
+            gen._elem_tuple_slots[res] = gen._elem_tuple_slots[_iv_raw]
         return
 
     if _inner is not None and node.kind == 'set':
@@ -7449,8 +7498,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
                 # `_elem_types[res]` above stays 'MojoList *' (what res
                 # CONTAINS); `_nested_elem_types` says what those hold.
                 gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, res, ev)
         elif (gimple_ctypes.TypeLattice.is_word(et) and ev in gen._elem_types
                 and not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, ev))):
             # A BOXED tuple element: a call annotated `-> tuple[str, str]`
@@ -7464,8 +7512,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # where the reference prints `(int64_t)tokens;`).
             _elem_put(gen, res, 'MojoList *')
             gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
-            if ev in gen._tuple_slot_types:
-                gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
+            ginf.note_elem_tuple_slots(gen, res, ev)
     elif node.kind == 'set':
         # Index the 2-tuple, NOT `et, ev = gen.lower_expr(...)`: the
         # unpack boxes `et` on the self-hosted path, so `et == 'char *'`

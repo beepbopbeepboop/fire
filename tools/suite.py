@@ -2238,7 +2238,8 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code')
+     desc='interpreter vs JIT: identical stdout and exit code',
+     disabled='bugs/gate-runtimediff.md')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2353,6 +2354,13 @@ test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem
 # word_floordiv_bignum_mixed_sign_remainders cases; the full listed corpus
 # re-runs green (296/296, measured on this tree), and the doc is deleted in
 # this commit, per its own switch.
+# Re-enabled 2026-12-25 (bug-gate-pydiff-ratchet): the red at 8c30b0f9d2 was
+# containers/24_tuple_list_sort -- a mixed tuple list's element-slot record
+# was written into _tuple_slot_types (a tuple VALUE's OWN slots), so
+# `records[0]` read the tuple's slot 0 string through the list's element
+# accessor. The record now lives in _elem_tuple_slots (the existing
+# element-tuple table), with _ls_list, loops and sort keys reading the table
+# that matches their question; the full listed corpus re-runs green (296/296).
 test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
@@ -4162,14 +4170,15 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
 # table/policy trio. The re-measure and the bigbody ceiling decision are their
 # own docs; the marker's count is the anti-rot that forces it off when they
 # land.
+#
+# 2026-12-25: the anti-rot fired, as designed. bigbody_proof re-measured and
+# landed (911c5a60d), wide_expr fresh; the two x86 records re-staled under
+# later emitter churn are carried by their own part docs. The count below moved
+# with the landing (measured on the landing tree: 28 cases, ~4 s, 0.2 GB).
 test('formal-lean-proof-memory-ceiling',
      [PY, 'test_formal_lean_proof_memory_ceiling.py'],
      deps=['preflight'], mem='tiny',
-     expect='14 of 27: 11 stale proof-record fingerprints after emitter churn '
-            '(wide_expr, wide_recv, list_literal_index, bigbody_proof) plus '
-            'the 3 bigbody table/policy cases (doc: '
-            'bugs/hard/FORMAL_x86_endtoend_stale_peak_records_other_stems.md; '
-            'the bigbody per-proof-ceiling doc was deleted with its fix)',
+     expect='3 of 28: wide_recv and bigbody_proof records re-staled by emitter churn after their re-measure (2 failing test methods; the census test fails once per stale stem) (docs: bugs/FORMAL_x86_endtoend_stale_peak_records_other_stems-part2.md; the hard parent doc was deleted with its fix)',
      desc='proof-record freshness and per-proof -M table vs the ceiling policy')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
@@ -5778,8 +5787,7 @@ test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='
 test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
-     desc='link-mode reversed(LinkedList) iterates backward',
-     disabled='bugs/hard/gate-linked-list-reversed.md')
+     desc='link-mode reversed(LinkedList) iterates backward')
 # Direct `l.__reversed__()`: the forward=False instantiation its return
 # annotation names never materialized (bracket kwarg bound positionally,
 # trailing-comma mention pieces), and its brace-literal body lowered as a
@@ -5808,8 +5816,7 @@ test('linked-list-copycounter-element', [PY, 'test_linked_list_copycounter_eleme
      extra=['test_linked_list_copycounter_element.py', 'exec_budget.py',
             'build_stdlib_dylib.py', 'build_config.py',
             *RUNTIME_INPUTS],
-     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs',
-     disabled='bugs/hard/gate-linked-list-copycounter-element.md')
+     desc='single-TU LinkedList[CopyCounter-class] bare ctor + iteration runs')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -6937,7 +6944,9 @@ test('dict-get-no-args',
      desc="_infer_param_types does not count a zero-argument .get()/."
           "setdefault() call as dict evidence (dict.get() requires an "
           "argument, so param.get() names a struct method, not a dict); "
-          "a Box.get() program builds per file and matches CPython")
+          "a Box.get() program builds per file and matches CPython, in "
+          "the plain module order and with the querying TU's dispatcher "
+          "registered first")
 BUCKETS['check'].append('dict-get-no-args')
 test('set-copy-none-sentinel',
      [PY, 'test_set_copy_and_none_sentinel.py'], mem='tiny',

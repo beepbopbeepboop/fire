@@ -4176,3 +4176,33 @@ tree per smoke above). The proof-model-side gaps (nested-statement
 bindings, typed/nested-binding breadth beyond measured cases,
 provenance-less Template arrivals, conversion sentinel boundaries,
 ELF container) remain open as documented.
+
+### 2026-12-26: `.mojo` t-strings now render TString text; this Template model is `.py`-source only
+
+The language semantics decision (the review of the part3 render fix, deleted
+with this fix, and the parent `bugs/hard/TSTRING_what_differs_from_the_languages.md`
+"Mojo source" section) has landed: a `.mojo` source's t-string is the language's rendered TString
+text, not a PEP 750 Template, while a `.py` source's t-string keeps building a
+Template. The rounds above that describe `.mojo` sources as Template builds
+are superseded for that source language.
+
+What changed:
+- `formal/build.py::_prepare_functions` marks `.mojo` t-strings
+  (`model/strings.py::mark_mojo_rendered_tstrings`); `model/builtins.py`
+  classifies them `STR_KIND`, and both codegens emit a string concatenation
+  through `runtime/fire_runtime.c`'s `mojo_tstring_render_part_{int,bool,double}`
+  helpers (`_emit_tstring_rendered`).
+- `model/strings.py::tstring_runtime_helpers` puts those render helpers on the
+  formal image link line (`formal/build.py::_runtime_word_calls`), so
+  `fire.py build --formal` and `formal.first_build` both link.
+- The proof generator's `_is_tstring` excludes `mojo_rendered` literals, and
+  `_expr_go`/`_expr_go_t`/`_expr_ast` refuse a rendered t-string by name rather
+  than claiming a `mojo_template_new` construction the image does not perform
+  (this UInt64 model has no rendered-text composition domain yet). The
+  Template plan/readback/chain machinery above therefore applies to `.py`
+  Template values only; the Template proof rows in
+  `test_formal_call_proof_gen.py` write `.py` sources, and a sibling row pins
+  the `.mojo` refusal.
+- Registered `tstring_*` rows in `test_formal_run.py` pin Python Template
+  semantics via `.py` sources (`case_source_suffix`); the new
+  `tstring_mojo_*` rows pin rendered `.mojo` text on both architectures.

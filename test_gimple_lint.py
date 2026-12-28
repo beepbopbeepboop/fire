@@ -335,7 +335,7 @@ def test_rt_sigs() -> None:
     check(rt_call.copy_needs_cast('int', '_Bool'), 'copy: _Bool into int is cast')
     check(not rt_call.copy_needs_cast('_Bool', 'int'), 'copy: nothing is cast to _Bool')
     check(rt_call.copy_needs_cast('MojoList *', 'int64_t'), 'copy: a word into a pointer is cast')
-    check(not rt_call.copy_needs_cast('MojoList *', 'MojoDict *'), 'copy: container kinds are not a cast')
+    check(rt_call.copy_needs_cast('MojoList *', 'MojoDict *'), 'copy: different pointer spellings need a cast')
     check(not rt_call.arg_needs_word_cast('MojoDict *', 'MojoList *'), 'two pointer kinds are not a word cast')
     check(not rt_call.arg_needs_repr_cast('uint64_t', 'int64_t'), 'same width, other sign: no cast')
     check(not rt_call.arg_needs_repr_cast('char *', 'int64_t'), 'pointers are not this rule\'s')
