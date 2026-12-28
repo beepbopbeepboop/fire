@@ -10052,7 +10052,7 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     return 'dataclass' in _decs
 
 
-def _dc_field_names(self, sn: str) -> list:
+def _dc_class_field_names(self, sn: str) -> list:
     """The ordered dataclass field names of decorated struct `sn` -- the
     KEYS of the mapping CPython's `@dataclass` decorator installs as
     `Cls.__dataclass_fields__`.
@@ -10090,7 +10090,7 @@ def _dc_field_names(self, sn: str) -> list:
             continue
         _own_start += len(_as_list(getattr(_bsd, 'fields', None)))
         if _struct_has_dataclass_decorator(self, _bn):
-            for _bf in _dc_field_names(self, _bn):
+            for _bf in _dc_class_field_names(self, _bn):
                 if _as_str(_bf) not in out:
                     out.append(_as_str(_bf))
     _fields = _as_list(getattr(_sd, 'fields', None))
@@ -10142,7 +10142,7 @@ def _dc_dict_setters(self, sn: str, varname: str) -> str:
     misses `.name` on it -- a recorded residual; every measured consumer
     (Lib/_colorize.py's ThemeSection) iterates KEYS / takes len only."""
     _txt = ''
-    for _fn in _dc_field_names(self, sn):
+    for _fn in _dc_class_field_names(self, sn):
         _e = _c_escape(_as_str(_fn))
         _txt += f'mojo_dict_set_str({varname}, "{_e}", "{_e}"); '
     return _txt
@@ -10280,11 +10280,11 @@ def _dc_ctor_slots(self, sn: str) -> list:
     `sn`, in CPython's `__init__` order.
 
     Without `InitVar`s this is exactly the stored-field order of
-    `_dc_field_names`. With them, each InitVar pseudo-field sits at its
+    `_dc_class_field_names`. With them, each InitVar pseudo-field sits at its
     declaration position among the stored fields (the order `emit_calls`'
     `_ctor_params` binds positional arguments by), so `D(3, 4)` binds `4` to
     the parameter CPython binds it to, not to the next stored field."""
-    _stored = [_as_str(_f) for _f in _dc_field_names(self, sn)]
+    _stored = [_as_str(_f) for _f in _dc_class_field_names(self, sn)]
     _sdef = funcs_shared.dataclass_def(self, sn)
     _ivs = ast_rewriter.dataclass_initvars(_sdef) if _sdef is not None else []
     if not _ivs:
