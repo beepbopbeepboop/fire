@@ -1,0 +1,44 @@
+"""`d.get(k, "text")` over a dict of objects, passed on to a tagged parameter.
+
+The result was typed `char *`, so the stored object went on inside a str box:
+isinstance saw through it, and the field read printed the box as text. The
+self-built compiler died on `xs[i]` of a list element this way."""
+class Ty:
+    def __init__(self, name: str):
+        self.name: str = name
+
+
+class Gen:
+    def __init__(self):
+        self.tab: dict[str, Ty] = {}
+
+
+def put(gen, key, value):
+    if value is None:
+        gen.tab.pop(key, None)
+        return
+    if isinstance(value, Ty):
+        gen.tab[key] = value
+        return
+    if isinstance(value, str):
+        gen.tab[key] = Ty(value)
+
+
+def inherit(gen, dst, src):
+    put(gen, dst, gen.tab.get(src, "int64_t"))
+
+
+def main():
+    g = Gen()
+    g.tab["a"] = Ty("list")
+    inherit(g, "b", "a")
+    inherit(g, "c", "zz")
+    put(g, "a", None)
+    put(g, "d", "set")
+    put(g, "e", Ty("x"))
+    v = g.tab["b"]
+    print(v.name)
+    print(g.tab["c"].name)
+
+
+main()

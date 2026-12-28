@@ -319,6 +319,21 @@ def _elem_put(gen, name: str, value) -> None:
     gen._elem_types[name] = value
 
 
+def _elem_inherit(gen, dst: str, src: str) -> None:
+    """`dst` takes `src`'s recorded element type, or the word default.
+
+    Two writes, never `gen._elem_types.get(src, 'int64_t')`: that expression
+    joins a `Type` value with a `str` default, and the self-hosted compiler
+    answers the join as text, so the stored `Type` comes back inside a `str`
+    box. `isinstance` sees through the box, the box is stored, and the next
+    `.name` read on it raises.
+    """
+    if src in gen._elem_types:
+        _elem_put(gen, dst, gen._elem_types[src])
+        return
+    _elem_put(gen, dst, gir_types.type_named('int64_t'))
+
+
 import mojo.ir.build as _ir_build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype

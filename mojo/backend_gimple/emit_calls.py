@@ -36,7 +36,7 @@ import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put, _var_spelling, _struct_import_alias, _struct_c_rename
+from mojo.middle.types import _elem_name, _elem_put, _elem_inherit, _var_spelling, _struct_import_alias, _struct_c_rename
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -23197,7 +23197,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                         _elem_put(gen, cast_t, gen._nested_elem_types[ov])
                         _elem_put(gen, t, gen._nested_elem_types[ov])
                     else:
-                        _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
+                        _elem_inherit(gen, t, ov)
                         if (gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, t))
                                 and ov in gen._elem_types):
                             _elem_put(gen, cast_t, gen._elem_types[ov])
@@ -23304,7 +23304,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 _elem_put(gen, cast_t, gen._nested_elem_types[ov])
                 _elem_put(gen, t, gen._nested_elem_types[ov])
             else:
-                _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
+                _elem_inherit(gen, t, ov)
                 if (gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, t))
                         and ov in gen._elem_types):
                     _elem_put(gen, cast_t, gen._elem_types[ov])
