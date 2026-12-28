@@ -2361,6 +2361,8 @@ class GimpleGen:
         # writer for BOTH the module-scope (`_register_sym`) and the
         # function-scoped (`_gen_stmt_FromImportStmt`) spelling.
         self._struct_import_aliases: dict[str, str] = {}
+        # `getattr(o, n, None)` result temps: `is None` asks for the box and the bare 0.
+        self._none_either_words: set = set()
         # A class declared inside a function body is hoisted to module scope; one
         # whose bare name collided is renamed and recorded here, keyed by
         # `_pair_key(enclosing function, bare name)` (`_gmi_hoist_nested_structs`).

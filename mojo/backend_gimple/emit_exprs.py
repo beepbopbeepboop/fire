@@ -10084,8 +10084,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
                          and ((gen._word_is_refs_none(_other)
                                and gen._word_is_maybe_none(_other))
                               or _untyped_ref_both
-                              or _as_str(_other) in (getattr(gen, '_none_either_words', None)
-                                                     or ())))
+                              or _as_str(_other) in gen._none_either_words))
     if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
             or gimple_ctypes.TypeLattice.is_cstr(_other_t)
             or _both_conventions

@@ -4692,8 +4692,6 @@ def _is_none_default(node) -> bool:
 def _note_none_either_way(gen, word: str) -> None:
     """`getattr(o, n, None)`: the word's None is the shared box (the default, or a stored
     box) or the bare 0 (a reference field), so `is None` has to ask both."""
-    if getattr(gen, '_none_either_words', None) is None:
-        gen._none_either_words = set()
     gen._none_either_words.add(_as_str(word))
 
 
