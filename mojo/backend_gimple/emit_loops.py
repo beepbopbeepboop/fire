@@ -1083,7 +1083,15 @@ def _boxed_list_ptr(gen, lst_type: str, lst_val: str) -> str | None:
     return lp
 
 
-_STR_METHOD_NAMES = frozenset(dir(str))
+# Written out: `dir(str)` is empty in the self-built compiler, which then took every
+# `line.strip()` loop for a loop over records and dropped its open-file arm.
+_STR_METHOD_NAMES = frozenset((
+    'capitalize', 'casefold', 'center', 'count', 'encode', 'endswith', 'expandtabs', 'find',
+    'format', 'format_map', 'index', 'isalnum', 'isalpha', 'isascii', 'isdecimal', 'isdigit',
+    'isidentifier', 'islower', 'isnumeric', 'isprintable', 'isspace', 'istitle', 'isupper',
+    'join', 'ljust', 'lower', 'lstrip', 'maketrans', 'partition', 'removeprefix', 'removesuffix',
+    'replace', 'rfind', 'rindex', 'rjust', 'rpartition', 'rsplit', 'rstrip', 'split',
+    'splitlines', 'startswith', 'strip', 'swapcase', 'title', 'translate', 'upper', 'zfill'))
 
 
 def _loop_var_used_as_object(body, var) -> bool:
@@ -4906,7 +4914,10 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # empty dict leaves the pre-loop value readable (`_gen_for_list` rule).
     if is_tuple:
         for _vn, _cn, _ct in zip(var_names, _slot_cnames, _slot_ctypes):
-            _vn0 = starred_slot_name(_vn) if _vn == var_names[star_idx] else _vn
+            # `_as_str`: the zip hands `_vn` over as an untyped word, and a `str`
+            # parameter renders such a word as a decimal. A slot with no star comes
+            # back unchanged, so every slot goes through.
+            _vn0 = starred_slot_name(_as_str(_vn))
             if _vn0 not in _gfd_pre_vars:
                 if _ct == 'MojoList *':
                     gen._copy(_cn, gen._rt_call('MojoList *', 'mojo_list_new', []))

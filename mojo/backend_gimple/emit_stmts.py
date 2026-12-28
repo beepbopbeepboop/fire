@@ -10199,7 +10199,9 @@ def _with_emit_exits(gen, _ex_ts, _ex_vs, _ex_sns, _ex_gbases, _ex_gvs, _on_exc=
         sn = _as_str(_ex_sns[_xi])
         _gbase = _ex_gbases[_xi]
         _gval = _ex_gvs[_xi]
-        if _gbase is not None:
+        # Truth, not `is not None`: the self-built compiler reads this slot's None as a
+        # box, and called `_resume`/`_destroy` on an ordinary context manager.
+        if _gbase:
             _gbase = _as_str(_gbase)
             _gval = _as_str(_gval)
             # Generator context manager: the final resume() runs the

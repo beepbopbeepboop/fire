@@ -2088,9 +2088,11 @@ def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
             _ws: WithStmt = _st
             _gmi_collect_return_values(acc_rt, _ws.body)
 
-def callee_may_return_none_box(gen, name: str) -> bool:
-    """Is `name` a function of ANOTHER module, with a return annotation, whose body says
-    `return None`?
+def imported_callee_none_return(gen, name: str) -> int:
+    """How the `return None` of `name`, a function of ANOTHER module, can arrive in a word:
+    0 it has none, 1 it is the shared None box (the function has a return annotation), 2 it
+    is the box or the bare 0 (no annotation: which one is the definer's inference, which this
+    unit does not run, so a caller has to ask both).
 
     In a word-typed return slot (`-> tuple`) that `None` is the shared None box, not 0.
     For a function of the module being compiled the return emitter records the fact
@@ -2098,15 +2100,15 @@ def callee_may_return_none_box(gen, name: str) -> bool:
     elsewhere, so the call site has to ask its parsed body. Without it `f() is None`
     compared the box's address with 0 and answered False."""
     if name in gen.var_types or name in getattr(gen, '_local_top_level_func_names', ()):
-        return False
+        return 0
     # `imported_symbols` covers both spellings of the call: a `from m import f` entry is
     # keyed by `f`, an `alias.f` one by the C symbol (with the definition under `fn_node`).
     _syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
     if name not in _syms:
-        return False
+        return 0
     _entry: dict = _as_dict(_syms[name])
     if 'module' not in _entry:
-        return False
+        return 0
     _def_name: str = name
     if 'fn_node' in _entry and _entry['fn_node']:
         _node: FunctionDef = _entry['fn_node']
@@ -2114,21 +2116,20 @@ def callee_may_return_none_box(gen, name: str) -> bool:
     try:
         _stmts = gen._parsed_import(_as_str(_entry['module']))[2] or []
     except Exception:
-        return False
+        return 0
     for _st in _stmts:
         if isinstance(_st, FunctionDef) and _as_str(_st.name) == _def_name:
             _fn: FunctionDef = _st
-            if _ann_absent(_fn.return_type):
-                return False
+            _how: int = 2 if _ann_absent(_fn.return_type) else 1
             _arms: list = []
             _gmi_collect_return_values(_arms, _fn.body)
             for _arm in _arms:
                 if isinstance(_arm, NoneLiteral):
-                    return True
+                    return _how
                 if isinstance(_arm, IdentExpr) and _as_str(_arm.name) == 'None':
-                    return True
-            return False
-    return False
+                    return _how
+            return 0
+    return 0
 
 def _gmi_scan_try_imports(self, _phase17_mod, stmt_list: list):
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_

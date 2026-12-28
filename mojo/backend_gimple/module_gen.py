@@ -6234,7 +6234,10 @@ def _gmi_record_class_value_aliases(self, stmts) -> None:
                 continue
             if isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr):
                 c = _class_of(getattr(st, 'value', None))
-                if c is not None:
+                # Truth, not `is not None`: the self-built compiler's `None` here is a
+                # box, which would be recorded as the class of every local assigned
+                # at the top level of a function.
+                if c:
                     aliases.setdefault(_as_str(st.target.name), c)
             for attr in ('body', 'orelse', 'then_body', 'else_body'):
                 v = getattr(st, attr, None)

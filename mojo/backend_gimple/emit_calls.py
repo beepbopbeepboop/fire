@@ -64,7 +64,7 @@ from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from mojo.middle.module_shared import callee_may_return_none_box
+from mojo.middle.module_shared import imported_callee_none_return
 from fire_compiler import _as_dict, _as_set, _as_funcdef_node
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
@@ -4629,6 +4629,8 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # The default, or the field's `None`, can be a boxed None: a
                 # non-zero word that `!= 0` would call true.
                 gen._word_mark_dyn(t)
+                if _is_none_default(node.args[2]):
+                    _note_none_either_way(gen, t)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:
@@ -4667,6 +4669,8 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # An untyped attribute read: a word of unknown kind (see
             # `_dyn_word_vals`), exactly like `obj.<untyped member>`.
             gen._word_mark_dyn(_gres)
+            if _is_none_default(node.args[2]):
+                _note_none_either_way(gen, _gres)
             return 'int64_t', _gres
         # `raw` is the dispatch's own int64_t word; in a `char *` result it
         # is either a borrowed string pointer (a hit) or 0 (the miss, which
@@ -4676,6 +4680,19 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _gw = gen._call_expr('int64_t', '_mojo_dispatch_getattr', pairs)
     gen._word_mark_dyn(_gw)   # see the identical note above
     return 'int64_t', _gw
+
+
+def _is_none_default(node) -> bool:
+    """Is the third argument of a `getattr` the literal `None`?"""
+    if isinstance(node, gimple_ctypes.NoneLiteral):
+        return True
+    return isinstance(node, gimple_ctypes.IdentExpr) and _as_str(node.name) == 'None'
+
+
+def _note_none_either_way(gen, word: str) -> None:
+    """`getattr(o, n, None)`: the word's None is the shared box (the default, or a stored
+    box) or the bare 0 (a reference field), so `is None` has to ask both."""
+    gen._none_either_words.add(_as_str(word))
 
 
 def _lc_sum(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -21566,10 +21583,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # pointer, which is neither an integer nor a box. `append` and
         # `repr` must dispatch on the object's own type tag.
         gen._word_mark_struct_union(t)
-    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
-            and callee_may_return_none_box(gen, _as_str(fname_raw))):
+    if gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str):
         # Only the `is None` question asks the box; the word is otherwise unchanged.
-        gen._word_mark_maybe_none(t)
+        _none_how: int = imported_callee_none_return(gen, _as_str(fname_raw))
+        if _none_how != 0:
+            gen._word_mark_maybe_none(t)
+        if _none_how == 2:
+            gen._word_mark_refs_none(t)
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
             and callee_return_slot_unknown(gen, _as_str(fname_raw))):
         # A callee of another module whose return slot this compile cannot
