@@ -1,6 +1,7 @@
-"""`d.get(k, "text")` over a dict of objects, passed on to a tagged parameter.
+"""An object read through a `str`-typed place, passed on to a tagged parameter.
 
-The result was typed `char *`, so the stored object went on inside a str box:
+`d.get(k, "text")` over a dict of objects is typed `char *`, so the stored
+object went on inside a str box:
 isinstance saw through it, and the field read printed the box as text. The
 self-built compiler died on `xs[i]` of a list element this way."""
 class Ty:

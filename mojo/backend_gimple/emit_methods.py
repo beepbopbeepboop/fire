@@ -9838,16 +9838,7 @@ def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
         # when a side needs it is what makes BOTH disagreeing rows right:
         # `d.get("a", "y")` prints `1` and `d.get("z", "y")` prints `y`.
         _dflt_scalar = (gimple_ctypes.TypeLattice.is_bool(default_ty) or gimple_ctypes.TypeLattice.is_cstr(default_ty) or gimple_ctypes.TypeLattice.is_double(default_ty)) or gimple_ctypes.TypeLattice.is_int_word(default_ty)
-        # An OBJECT value domain beside a str default is neither side's C
-        # type: typed `char *`, a stored object is boxed as a str by the next
-        # tagged use, so its fields are then read off the box. Keep the word.
-        _obj_or_str = (gimple_ctypes.TypeLattice.is_cstr(default_ty)
-                       and not gimple_ctypes.TypeLattice.is_cstr(val_type)
-                       and gimple_ctypes.TypeLattice.is_pointer(val_type)
-                       and gimple_exprtypes._struct_name_of(val_type) in gen.struct_field_types)
-        if _obj_or_str:
-            result_type = 'int64_t'
-        elif not _container_vt and (gimple_ctypes.TypeLattice.is_cstr(val_type) or gimple_ctypes.TypeLattice.is_cstr(default_ty)):
+        if not _container_vt and (gimple_ctypes.TypeLattice.is_cstr(val_type) or gimple_ctypes.TypeLattice.is_cstr(default_ty)):
             result_type = 'char *'
         elif not _container_vt and not (gimple_ctypes.TypeLattice.is_bool(result_type) or gimple_ctypes.TypeLattice.is_cstr(result_type) or gimple_ctypes.TypeLattice.is_double(result_type)):
             result_type = (val_type if gen._dict_val_is_known(ov)

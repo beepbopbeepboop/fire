@@ -3926,6 +3926,11 @@ int64_t mojo_box_from_str(char *s)
      * takes when it is returned beside other kinds (`return selected` where `selected`
      * is None), and a 'p' box around NULL is read as a string by every consumer. */
     if (s == NULL) return mojo_box_none();
+    /* An object held in a `str`-typed place (`d.get(k, "")` or `d[k]` over a
+     * dict of objects, a `-> str` helper answering one) stays itself: boxed as
+     * a str, `isinstance` still saw through to its class, but its fields were
+     * then read off the box. */
+    if (mojo_is_struct_instance((int64_t)(intptr_t)s)) return (int64_t)(intptr_t)s;
     MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
     if (!bx) return (int64_t)(intptr_t)s;
     bx->magic = MOJO_BOX_MAGIC;
