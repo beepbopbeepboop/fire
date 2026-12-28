@@ -18433,11 +18433,9 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     # binder's slot indices do not include, so the caller hands its
     # non-self slice directly. Same alignment contract as the lookup.
     _ptypes_raw = ptypes_override
-    if _ptypes_raw is None:
+    if not _ptypes_raw:
         _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
-    if _ptypes_raw is None:
-        return None
-    if len(_ptypes_raw) == 0:
+    if not _ptypes_raw:
         return None
     _ptypes: list = []
     for _pp in _ptypes_raw:
