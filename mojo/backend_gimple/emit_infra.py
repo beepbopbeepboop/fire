@@ -2125,19 +2125,10 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             # will see the macro already defined and skip itself.
             #
             # ONLY for genuine `std`/`std.*` modules, NOT a bare test-path
-            # sibling (`from test_helper import ...`). `can_resolve_module_path`
-            # accepts both (stdlib, or a module under TEST_PATH =
-            # `os.path.join(HERE, 'runtime')`), but `HERE` is
-            # `dirname(abspath(__file__))` — the SCRIPT's dir for the python3
-            # reference vs the process CWD for the self-hosted binary. So a
-            # `stage2`-CWD build has TEST_PATH=`stage2/runtime`, `can_resolve`
-            # is False for `test_helper`, and this block was skipped natively
-            # while the python3 reference (TEST_PATH=repo/runtime) emitted it —
-            # a real stage1-vs-stage2 `make bootstrap` divergence
-            # (example_imports.mojo). The block is REDUNDANT for such a
-            # sibling anyway: `_register_sym`'s own `/* from <mod> */` extern
-            # (emitted for every resolved FromImportStmt) already declares the
-            # same symbol. Restricting to `std` makes both paths agree; the
+            # sibling (`from test_helper import ...`). The block is REDUNDANT
+            # for such a sibling: `_register_sym`'s own `/* from <mod> */`
+            # extern (emitted for every resolved FromImportStmt) already
+            # declares the same symbol. The
             # `_own_imported_func_home`/`func_return_types` bookkeeping above
             # still runs for every module.
             if mod == 'std' or mod.startswith('std.'):
