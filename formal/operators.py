@@ -502,8 +502,11 @@ class Scope:
     def _bind_target(self, target, value):
         if isinstance(target, F.IdentExpr):
             self._add(target.name, value)
-        elif self.unit.python and unpacks(target, value):
-            for elem, item in zip(target.elements, value.elements):
+        elif self.unit.python and (unpacks(target, value)
+                or _call_return_tuple_elements(self.unit, target, value) is not None):
+            _elems = (value.elements if unpacks(target, value)
+                      else _call_return_tuple_elements(self.unit, target, value))
+            for elem, item in zip(target.elements, _elems):
                 self._add(elem.name, ("soft", self, item))
         elif self.unit.python and isinstance(target, (*_TUPLES, *_LISTS)) \
                 and _target_paths(target) is not None:
@@ -909,6 +912,25 @@ def unpacks(target, value) -> bool:
         and all(isinstance(t, F.IdentExpr) for t in target.elements) \
         and not any(isinstance(v, F.UnaryOp) and v.op == "*"
                     for v in value.elements)
+
+
+def _call_return_tuple_elements(unit, target, value):
+    if not (isinstance(target, _TUPLES) and isinstance(value, F.CallExpr)
+            and isinstance(value.func, F.IdentExpr)):
+        return None
+    if not all(isinstance(t, F.IdentExpr) for t in target.elements):
+        return None
+    fn = getattr(unit, "functions", {}).get(value.func.name)
+    if fn is None:
+        return None
+    returns = [st for st in (getattr(fn, "body", None) or [])
+               if isinstance(st, F.ReturnStmt)]
+    if len(returns) != 1:
+        return None
+    rv = returns[0].value
+    if not isinstance(rv, _TUPLES) or len(rv.elements) != len(target.elements):
+        return None
+    return list(rv.elements)
 
 
 def as_list(node):
