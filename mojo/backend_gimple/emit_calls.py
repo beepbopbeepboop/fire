@@ -4629,6 +4629,8 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # The default, or the field's `None`, can be a boxed None: a
                 # non-zero word that `!= 0` would call true.
                 gen._word_mark_dyn(t)
+                if _is_none_default(node.args[2]):
+                    _note_none_either_way(gen, t)
             return _boxed_ft, t
     pairs = [gen.lower_expr(a) for a in node.args[:2]]
     if len(node.args) >= 3:
@@ -4667,6 +4669,8 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # An untyped attribute read: a word of unknown kind (see
             # `_dyn_word_vals`), exactly like `obj.<untyped member>`.
             gen._word_mark_dyn(_gres)
+            if _is_none_default(node.args[2]):
+                _note_none_either_way(gen, _gres)
             return 'int64_t', _gres
         # `raw` is the dispatch's own int64_t word; in a `char *` result it
         # is either a borrowed string pointer (a hit) or 0 (the miss, which
@@ -4676,6 +4680,21 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _gw = gen._call_expr('int64_t', '_mojo_dispatch_getattr', pairs)
     gen._word_mark_dyn(_gw)   # see the identical note above
     return 'int64_t', _gw
+
+
+def _is_none_default(node) -> bool:
+    """Is the third argument of a `getattr` the literal `None`?"""
+    if isinstance(node, gimple_ctypes.NoneLiteral):
+        return True
+    return isinstance(node, gimple_ctypes.IdentExpr) and _as_str(node.name) == 'None'
+
+
+def _note_none_either_way(gen, word: str) -> None:
+    """`getattr(o, n, None)`: the word's None is the shared box (the default, or a stored
+    box) or the bare 0 (a reference field), so `is None` has to ask both."""
+    if getattr(gen, '_none_either_words', None) is None:
+        gen._none_either_words = set()
+    gen._none_either_words.add(_as_str(word))
 
 
 def _lc_sum(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
