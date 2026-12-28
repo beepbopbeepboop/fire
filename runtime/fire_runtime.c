@@ -18873,13 +18873,13 @@ int mojo_hasattr(int obj, char *attr) {
 }
 
 int mojo_word_container_hasattr(int64_t w, char *attr) {
-    /* Item 3 of CODEGEN_compiled_gaps_found_by_identity_work: hasattr(name, attr)
-       on a word of unknown kind (e.g. an element of a mixed list) used to
-       answer False because the static container-method shortcut only fired
-       when the object's C type was already a container pointer. Ask the
-       runtime whether `w` is a container kind and whether `attr` is one of
-       the builtin container methods. Returns 1 (yes), 0 (container, no),
-       or -1 (not a container -- caller falls through to the struct dispatch). */
+    /* hasattr(name, attr) on a word of unknown kind (e.g. an element of a
+       mixed list) used to answer False because the static container-method
+       shortcut only fired when the object's C type was already a container
+       pointer. Ask the runtime whether `w` is a container kind and whether
+       `attr` is one of the builtin container methods. Returns 1 (yes), 0
+       (container, no), or -1 (not a container -- caller falls through to the
+       struct dispatch). */
     if (attr == NULL) return -1;
     int is_container = 0;
     if (mojo_is_boxed(w)) {

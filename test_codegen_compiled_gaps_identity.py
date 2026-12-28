@@ -1,5 +1,6 @@
-"""Regression: compiled-path gaps for words of unknown kind (items 3,4,7 of
-bugs/CODEGEN_compiled_gaps_found_by_identity_work.md)."""
+"""Regression: compiled-path gaps for words of unknown kind and mixed-kind
+list comprehension iteration (hasattr/isinstance/dict-slot on unknown-kind
+words, and mixed float/str comprehension over a kinded list)."""
 import sys, test_gimple_runner as R
 
 CASES = {
@@ -31,6 +32,10 @@ def run():
     classify(cseen)
 
 run()
+""",
+    'mixed_float_str_comprehension': """\
+xs = [1.5, 'one', 'two']
+print([x for x in xs])
 """,
 }
 

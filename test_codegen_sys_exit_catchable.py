@@ -1,5 +1,5 @@
 """Regression: sys.exit() must raise catchable SystemExit so except/finally run
-(item 6 of bugs/CODEGEN_compiled_gaps_found_by_identity_work.md)."""
+(carrying the exit code, matching CPython)."""
 import sys, test_gimple_runner as R
 
 CASES = {
