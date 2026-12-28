@@ -15738,13 +15738,20 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # enumerate(params))` declared every coroutine start function
             # `(void)`.
             _inner_it_val = gen._materialize_as_list(_inner_it_type, _inner_it_val)
-        # This arm parks no remainder (see the zip arm's note), but `_gen_compr_append` READS
-        # `gen._compr_pending_inner` for every element it appends. Nothing before this point
-        # may have assigned it, and a `getattr(gen, '_compr_pending_inner', None)` MISS is a
-        # truthy box in the compiled compiler: `_inner is not None` then held, the element was
-        # replaced by a `mojo_list_extend` of an unknown-expr `NoneType` (min_ptr_print
-        # `[(i, c) for i, c in enumerate("hi")]`). Assign the absent value explicitly.
-        gen._compr_pending_inner = None
+        # Park the remaining clauses exactly as the zip/generic path does, so a
+        # chained comprehension whose first clause is enumerate (`[... for i, x
+        # in enumerate(xs) for y in x.ys]`) nests through `_gen_compr_append`
+        # instead of dropping its second clause. The zip arm already parks;
+        # this enumerate arm used to hardcode None and silently drop the rest.
+        # `_gen_compr_append` READS `gen._compr_pending_inner` for every element
+        # it appends, so the absent-remainder case must still assign None
+        # explicitly (a `getattr` miss is a truthy box in the compiled compiler).
+        if len(node.generators) > 1:
+            gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                kind=node.kind, element=node.element, value=node.value,
+                generators=list(node.generators[1:]))
+        else:
+            gen._compr_pending_inner = None
         gen._compr_enumerate_loop(node, gen0, res, res_type, _inner_it_val, _start_val)
         gen._compr_pending_inner = None
         return res_type, res
@@ -15829,7 +15836,17 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             and itc.has_cursor(gen, gen._cname(gen0.iterable.name))):
         _cur = itc.cursor_for(gen, gen._cname(gen0.iterable.name))
     if _cur is not None:
+        # Park remaining clauses like the other multi-generator paths, so a
+        # chained comprehension whose first clause walks a resumable iterator
+        # does not drop its later clauses.
+        if len(node.generators) > 1:
+            gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                kind=node.kind, element=node.element, value=node.value,
+                generators=list(node.generators[1:]))
+        else:
+            gen._compr_pending_inner = None
         gen._compr_cursor_loop(node, gen0, res, res_type, _cur)
+        gen._compr_pending_inner = None
         return res_type, res
 
     it_type = ''
