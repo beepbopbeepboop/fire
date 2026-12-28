@@ -702,12 +702,15 @@ def _folded_const_default_pair(gen, node, cxx: bool):
         return None
     if isinstance(_v, bool):
         return ('_Bool', '1' if _v else '0')
-    if isinstance(_v, int):
-        return ('int', str(_v))
-    if isinstance(_v, float):
-        return ('double', _float_c_literal(_v))
+    # `str` and `float` before `int`: compiled, `_v` is a bare word and
+    # `isinstance(word, int)` is answered True without asking the run time, so
+    # a str constant was spelled into the C as its own text.
     if isinstance(_v, str):
         return _str_default_pair(gen, _v, cxx)
+    if isinstance(_v, float):
+        return ('double', _float_c_literal(_v))
+    if isinstance(_v, int):
+        return ('int', str(_v))
     return None
 
 

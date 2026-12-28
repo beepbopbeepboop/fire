@@ -7898,11 +7898,14 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # the call would reach an undefined symbol. Refuse then. An elaborated
         # instantiation keeps elaborating its module's sibling generics
         # (`_sibling_generic_paths`): that is its own instance chain.
-        res = gen._elaborate_generic_call(node)
-        if res is not None:
+        # Its own local, tested for truth: compiled, the reused `res` holds a
+        # boxed word, a declined call's NULL was stored as the integer 0, and
+        # `is not None` then answered True ("not enough values to unpack").
+        _elab_res = gen._elaborate_generic_call(node)
+        if _elab_res:
             if not getattr(gen, '_is_elaborated_instantiation', False):
                 _refuse_in_process_bracket_call(gen, node)
-            return res
+            return _elab_res
     # Bracket call to a nested async function/closure with its OWN
     # comptime bracket parameter(s), e.g. test_asyncrt.mojo's
     # `test_asyncrt_add[1](rhs)` (`test_asyncrt_add` is a sibling
