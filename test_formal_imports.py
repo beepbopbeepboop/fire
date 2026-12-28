@@ -6210,6 +6210,42 @@ def test_every_run_is_cpu_bounded(tmpdir, _shared):
             f"compile budgets by name")
 
 
+def test_a_bare_builtin_print_beside_a_stdlib_import_is_the_builtin(tmpdir, _shared):
+    """`print(w >> 32)` next to `from std.hashlib._fnv1a import Fnv1a` must
+    lower as the builtin `print`, not as an instantiation of `std.io`'s
+    `print[*Ts]`.
+
+    `std/io/io.mojo` is in the import's re-export closure, so its template
+    `print` was in the set of names a bare call could be demanded against
+    whether or not this file ever imported `print`. The demand
+    `print[UInt64]` was then published, and the link audit refused the build
+    for a symbol `print_2_Ts_24__x0028UInt64_x002C_x0029` that nothing
+    provides. A bare name reaches an imported template only when the file
+    imports that name (`formal/monomorph.py::imported_bare_names`).
+
+    The oracle is CPython's own arithmetic: `Fnv1a()` with no data finishes to
+    the FNV-1a offset basis, and `>> 32` of it is the expected output.
+    """
+    root = os.path.join(tmpdir, "bare_print_beside_stdlib_import")
+    os.makedirs(root)
+    write_tree(root, {"prog.mojo": (
+        "from std.hashlib._fnv1a import Fnv1a\n"
+        "\n"
+        "def show(w: UInt64):\n"
+        "    print(w >> 32)\n"
+        "\n"
+        "def main():\n"
+        "    var h = Fnv1a()\n"
+        "    show(h.finish())\n")})
+    fresh_cas()
+    _result, out = build(root, "prog.aout")
+    code, text = run(out)
+    check(code == 0, f"program returned {code}; output: {text!r}")
+    expected = str(0xCBF29CE484222325 >> 32)
+    check(text.strip() == expected,
+          f"printed {text.strip()!r}, expected {expected!r}")
+
+
 TESTS = [
     ("a float from a Python library is read as one",
      test_a_float_from_a_python_library_is_read_as_one),
@@ -6422,6 +6458,8 @@ TESTS = [
      test_the_wall_instrument_reads_the_sweep_column_with_its_own_peel),
     ("every run of a child is CPU-bounded, not a wall clock",
      test_every_run_is_cpu_bounded),
+    ("a bare builtin print beside a stdlib import is the builtin",
+     test_a_bare_builtin_print_beside_a_stdlib_import_is_the_builtin),
 ]
 
 

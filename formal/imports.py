@@ -2966,9 +2966,17 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
     out = {}
     bare_out = {}
     words = _words_of(consumer_src)
+    # The names this file IMPORTS, which are the only imported templates a
+    # BARE call in it can mean. A module of the closure that the file never
+    # imported declares templates a bare call must not reach: `print(x)` is the
+    # builtin unless `print` is imported, and demanding `std.io`'s `print[UInt64]`
+    # for it published an instantiation nothing provides. `None` = a star import
+    # binds names this table cannot enumerate, so nothing is narrowed.
+    bare_imports = MM.imported_bare_names(consumer_src)
     for p, names in templates.items():
         own_here = (own_templates
                     if os.path.abspath(p) == os.path.abspath(module_path) else ())
+        is_own = os.path.abspath(p) == os.path.abspath(module_path)
         if visited is not None:
             if (p, False) in visited or (p, bool(own_here)) in visited:
                 continue
@@ -2980,6 +2988,11 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         if (words.isdisjoint(names)
                 and words.isdisjoint(MM.variadic_arities(module_src))):
             continue
+
+        def bare_visible(n, _own=is_own):
+            return _own or bare_imports is None or n in bare_imports
+
+        bare_names = [n for n in names if bare_visible(n)]
         bare_here: dict = {}
         got = MM.demands_from_calls(found, names, own=own_here)
         value_names = {n for n in names
@@ -2998,9 +3011,10 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         # the source text (`formal/monomorph.py::_declaration_facts`), so the
         # per-module parse this block used to do is the ONE parse every reader of
         # that module shares — see the measurement beside that helper.
+        bare_arities = {n: k for n, k in MM.variadic_arities(module_src).items()
+                        if bare_visible(n)}
         for name, args in MM.variadic_demands(
-                consumer_src, MM.variadic_arities(module_src),
-                skip=own_here).items():
+                consumer_src, bare_arities, skip=own_here).items():
             got.setdefault(name, [])
             for a in args:
                 if a not in got[name]:
@@ -3008,7 +3022,7 @@ def _instantiation_demands_with_provenance(module_path: str, consumer_src: str,
         # Also try inferred bare calls
         try:
             res = MM.inferred_demands_for(
-                    consumer_src, module_src, names,
+                    consumer_src, module_src, bare_names,
                     own=own_here)
             for name, args in res.items():
                 got.setdefault(name, [])
