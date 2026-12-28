@@ -2161,6 +2161,7 @@ def _uncompiled_module_marker(gen, node) -> str:
     if not isinstance(obj, gimple_ctypes.IdentExpr):
         return ''
     name = _as_str(obj.name)
+    method = _as_str(getattr(fn, 'member', '') or '')
     if name not in getattr(gen, '_module_alias_names', ()):
         return ''
     # A module this compiler answers at COMPILE TIME (`re`: see
@@ -2206,8 +2207,9 @@ def _uncompiled_module_marker(gen, node) -> str:
     if cache is None:
         cache = {}
         gen._uncompiled_marker_cache = cache
-    if name in cache:
-        return cache[name]
+    _ckey = name + '\x00' + method
+    if _ckey in cache:
+        return cache[_ckey]
     _info = (gen.imported_symbols or {}).get(name)
     _mod = _as_str(_info.get('module') or '') if isinstance(_info, dict) else ''
     # The check above asks about the NAME the call is spelled with, which for
@@ -2221,7 +2223,7 @@ def _uncompiled_module_marker(gen, node) -> str:
     if _mod and _mod in (getattr(gen, '_compiled_modules', None) or ()):
         _src_path = gen._submodule_source_path(_mod)
         if not (_src_path and _src_path.endswith('.mojo')):
-            cache[name] = ''
+            cache[_ckey] = ''
             return ''
     _resolvable = True
     if _mod:
@@ -2230,8 +2232,16 @@ def _uncompiled_module_marker(gen, node) -> str:
             _resolvable = _mlmod_marker.can_resolve_module_path(_mod)
         except Exception:
             _resolvable = True      # cannot ask -> assume the module is fine
-    cache[name] = '' if _resolvable else (_mod or name)
-    return cache[name]
+    if _resolvable and method:
+        _src_path = None
+        try:
+            _src_path = gen._submodule_source_path(_mod or name)
+        except Exception:
+            _src_path = None
+        if _src_path and os.path.isfile(_src_path) and not _mojo_declares(_src_path, method):
+            _resolvable = False
+    cache[_ckey] = '' if _resolvable else (_mod or name)
+    return cache[_ckey]
 
 
 def _is_callable_field_name(gen, member: str) -> bool:
@@ -5924,7 +5934,8 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 _mgc_def_count == 1
                 and not gimple_ctypes.source_declares(_mgc_def_src, ['fn', 'def'], _mgc_def_name, '[')
                 and not gimple_ctypes.source_declares(_mgc_def_src, ['struct'], _mgc_def_name, '[(:'))
-            if _mgc_is_plain_fn or method_name in (getattr(gen, '_generator_api', None) or {}) or method_name in (getattr(gen, '_imported_generator_bindings', None) or {}):
+            _mgc_module_compiled = _mgc_sub_ref in (getattr(gen, '_compiled_modules', None) or ())
+            if _mgc_module_compiled and (_mgc_is_plain_fn or method_name in (getattr(gen, '_generator_api', None) or {}) or method_name in (getattr(gen, '_imported_generator_bindings', None) or {})):
                 # Re-dispatch as a BARE-name call through `_lower_call`
                 # (exactly `_selfhost_sibling_member_kind`'s own
                 # pattern above) rather than hand-rolling `_call_expr`

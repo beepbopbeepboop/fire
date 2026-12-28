@@ -3,7 +3,7 @@
 Found 2026-12-27 while making the self-built compiler's `--dump` match. Each was
 avoided in the compiler's source or left alone; user programs can still hit them.
 
-## Status 2026-12-28: items 1-5,8 fixed; items 6,7,9 open
+## Status 2026-12-28: items 1-5,8,9 fixed; items 6,7 open
 
 Items 1-5 were fixed on branch `work/bug-mid-codegen-selfhost-workarounds-hid`
 (commits `31c0be691` items 1/2/3/5, `f6353710c` item 4) and landed on master in
@@ -92,14 +92,18 @@ assumption all five items were the whole doc; master had since grown items
    a lookahead pattern, a lookbehind pattern, a runtime-concatenated pattern and
    a counted runtime-pattern callback all match CPython; pinned by
    `test_re_sub_callback_runtime_pattern.py` (passes).
-9. **OPEN.** `shutil.rmtree` is "module not compiled" in the self-built
-   compiler. In the normal (python-driven) compile path the symptom is a link
-   error instead: `import shutil; shutil.rmtree(...)` compiles to a direct
-   extern call to `shutil_rmtree_*` but the symbol is never emitted/linked
-   (`Undefined symbols: _shutil_rmtree_*`). `runtime/dylib_members/shutil.py`
-   provides only `get_terminal_size`, so `rmtree` is absent from the resolved
-   module source; the compiler still emits a direct call rather than the
-   "module not compiled" stub / a clear missing-declaration diagnostic.
+9. **FIXED (this branch).** `shutil.rmtree` now raises the documented
+   `module 'shutil' is not compiled into this binary` marker instead of a
+   link error. ROOT CAUSE: in `_lmc_name_receiver` (mgc branch) a member that
+   is a plain function in the resolved source was treated as compilable
+   regardless of whether its module is actually compiled into this binary;
+   shutil resolved to the host Lib file (which declares `rmtree`) even though
+   only the surgical shim is linked, so `rmtree` was emitted as an extern
+   symbol nobody defines. The plain-function branch is now gated on the
+   module being in `_compiled_modules`, so undeclared-in-compiled-module
+   members fall through to the `mojo_module_not_compiled` stub. Pinned by
+   `test_shutil_rmtree_not_compiled.py` (links and raises the marker; was a
+   link error before).
 
 Next step: items 6, 7, 9 one at a time (ratchet case first where the shape is
 known), then the remainders filed above.
