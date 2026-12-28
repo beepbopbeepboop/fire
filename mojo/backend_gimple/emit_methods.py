@@ -2114,10 +2114,17 @@ def module_member_libc(module: str, member: str):
 
 
 def _mojo_declares(path: str, name: str) -> bool:
-    """True when the Mojo source at `path` has a top-level declaration of
-    `name` (`def`/`fn`/`struct`/`trait`/`enum`/`alias`/`comptime`/`var`/`let`).
-    Best-effort: a read failure is "not declared" (the caller then reports the
-    missing declaration, which is the safer direction for a diagnostic)."""
+    """True when the Mojo source at `path` declares or re-exports `name`.
+
+    A name is declared by a top-level `def`/`fn`/`struct`/`trait`/`enum`/
+    `alias`/`comptime`/`var`/`let`, or re-exported by a `from ... import`
+    (the `__init__.mojo` package surface is a re-export list, not a set of
+    `def`s, so a declaration-only check falsely rejects every name a
+    package exposes — e.g. `std.math.exp`, which is re-exported from
+    `math.mojo` by `math/__init__.mojo`).
+
+    Best-effort: a read failure is "not declared" (the caller then reports
+    the missing declaration, which is the safer direction for a diagnostic)."""
     import re as _re
     try:
         with open(path, 'r') as _f:
@@ -2126,7 +2133,17 @@ def _mojo_declares(path: str, name: str) -> bool:
         return False
     _pat = _re.compile(r'^\s*(?:def|fn|struct|trait|enum|alias|comptime|var|let)\s+'
                        + _re.escape(name) + r'\b', _re.M)
-    return _pat.search(_txt) is not None
+    if _pat.search(_txt) is not None:
+        return True
+    # Re-export: `from .mod import name` / `from .mod import (..., name, ...)`.
+    # The multiline form puts the name on its own line inside the parens.
+    _imp = _re.compile(r'^\s*from\s+\S+\s+import\b.*\b' + _re.escape(name) + r'\b', _re.M)
+    if _imp.search(_txt) is not None:
+        return True
+    _imp_item = _re.compile(r'^\s+' + _re.escape(name) + r'\s*,?\s*(?:#.*)?$', _re.M)
+    if _imp_item.search(_txt) is not None:
+        return True
+    return False
 
 
 def _uncompiled_module_marker(gen, node) -> str:

@@ -101,7 +101,21 @@ def test_print_frees_stepped_string_slice_temp():
 
 
 def test_print_frees_str_conversion_temp():
+    # A literal int is a proven-plain number: _stringify_value spells it via
+    # mojo_str_from_int (not the word-fresh discriminator path). The fresh
+    # decimal temp is still owned by the print and must be freed once, after.
     c = _compile("def main():\n    print(str(12))\n")
+    lines = _lines(c)
+    temp = _printed_producer_temp(lines, "mojo_str_from_int")
+    _assert_freed_after_print(lines, temp)
+
+
+def test_print_frees_str_word_fresh_temp():
+    # An int-typed parameter is an int-word that is NOT proven plain at the
+    # print site, so _stringify_value routes it through mojo_str_word_fresh
+    # (the discriminator path). Pin that this producer's temp is also freed
+    # exactly once after the print.
+    c = _compile("def f(x: int):\n    print(str(x))\ndef main():\n    f(12)\n")
     lines = _lines(c)
     temp = _printed_producer_temp(lines, "mojo_str_word_fresh")
     _assert_freed_after_print(lines, temp)
@@ -151,11 +165,37 @@ def test_print_frees_list_literal_temp():
 def test_print_frees_only_after_the_last_argument():
     # Multi-argument print: the separator prints between arguments read the
     # PREVIOUS argument's buffer, so no argument temp may be freed until
-    # every argument (and separator) has been printed.
+    # every argument (and separator) has been printed.  The middle argument
+    # is a literal-int str() conversion, which the proven-plain gate spells
+    # via mojo_str_from_int.
     c = _compile(
         'def main():\n'
         '    s = "abcdef"\n'
         '    print(s[1:4], str(12), s[::-1])\n')
+    lines = _lines(c)
+    temps = [
+        _printed_producer_temp(lines, "mojo_cstr_slice_cp"),
+        _printed_producer_temp(lines, "mojo_str_from_int"),
+        _printed_producer_temp(lines, "mojo_cstr_slice_step"),
+    ]
+    last_print = max(_print_index(lines, t) for t in temps)
+    for temp in temps:
+        frees = _free_indices(lines, temp)
+        assert len(frees) == 1 and frees[0] > last_print, (
+            "free (%s) at %s must come after the last argument print at "
+            "line %d:\n%s" % (temp, frees, last_print, "\n".join(lines)))
+
+
+def test_print_frees_only_after_the_last_argument_word_fresh():
+    # Same multi-argument ordering property, but with a str() conversion that
+    # takes the word-fresh (unproven-plain int word) producer rather than the
+    # literal-int mojo_str_from_int producer.
+    c = _compile(
+        'def f(x: int):\n'
+        '    s = "abcdef"\n'
+        '    print(s[1:4], str(x), s[::-1])\n'
+        'def main():\n'
+        '    f(12)\n')
     lines = _lines(c)
     temps = [
         _printed_producer_temp(lines, "mojo_cstr_slice_cp"),
@@ -196,19 +236,17 @@ def test_print_does_not_free_a_named_temp():
         % (slice_temp, "\n".join(lines)))
 
 
-def test_print_int_and_literal_free_nothing():
-    # `print(12)`: the pooled transient is released with
-    # mojo_cstr_or_int_release and never free()d.
+def test_print_int_literal_frees_fresh_temp_and_literal_never_freed():
+    # `print(12)`: a literal int is a proven-plain number, so the print path
+    # spells it via mojo_str_from_int (a fresh decimal temp). That temp is
+    # owned by the print and must be freed exactly once, after it — the same
+    # property as print(str(12)), reached via the direct-int print path rather
+    # than an explicit str() conversion.
     # `print("literal")`: a pooled string literal is never freed.
     c = _compile('def main():\n    print(12)\n    print("literal")\n')
     lines = _lines(c)
-    (temp,) = _producer_temps(lines, "mojo_cstr_or_int_str")
-    assert any("mojo_cstr_or_int_release" in line and temp in line
-               for line in lines), (
-        "print(12) lost its mojo_cstr_or_int_release:\n%s" % "\n".join(lines))
-    assert _free_indices(lines, temp) == [], (
-        "print(12)'s pooled transient %s was free()d:\n%s"
-        % (temp, "\n".join(lines)))
+    temp = _printed_producer_temp(lines, "mojo_str_from_int")
+    _assert_freed_after_print(lines, temp)
     # The literal reaches mojo_print through a temp loaded from the pool;
     # that temp must never be freed.
     lit_prints = [line for line in lines if "mojo_print (_slit" in line]
@@ -227,10 +265,12 @@ if __name__ == "__main__":
     test_print_frees_string_slice_temp()
     test_print_frees_stepped_string_slice_temp()
     test_print_frees_str_conversion_temp()
+    test_print_frees_str_word_fresh_temp()
     test_print_frees_fstring_final_temp()
     test_print_frees_replace_temp()
     test_print_frees_list_literal_temp()
     test_print_frees_only_after_the_last_argument()
+    test_print_frees_only_after_the_last_argument_word_fresh()
     test_print_does_not_free_a_named_temp()
-    test_print_int_and_literal_free_nothing()
+    test_print_int_literal_frees_fresh_temp_and_literal_never_freed()
     print("PASS")

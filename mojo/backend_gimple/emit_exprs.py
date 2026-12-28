@@ -2097,6 +2097,39 @@ def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]
     return 'int64_t', t
 
 
+def _lie_module_alias_as_value(gen, name: str) -> tuple[str, str]:
+    """A module namespace alias read as a value: answer the module registered handle (mojo_module_object), mapping a user-facing import name to the stdlib tree registered spelling when the resolved source lives there.
+
+    One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
+    _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
+    _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
+    _lookup = _real or name
+    # Stdlib modules register under their path-derived internal spelling
+    # (e.g. `os` -> `std_os___init__`), so a bare `mojo_module_object("os")`
+    # misses and answers 0. Map the user-facing import name to that registered
+    # spelling when the resolved source lives under the Mojo stdlib tree.
+    # Non-stdlib modules register under their dotted import name, so leave
+    # those (and any unresolvable name) untouched.
+    try:
+        import module_loader as _ml
+        _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
+        if _sp:
+            _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
+            _rel = _lookup.replace('.', os.sep)
+            for _cand in (os.path.join(_std_root, _rel + '.mojo'),
+                          os.path.join(_std_root, _rel, '__init__.mojo'),
+                          os.path.join(_std_root, _rel + '.py'),
+                          os.path.join(_std_root, _rel, '__init__.py')):
+                if os.path.exists(_cand):
+                    _lookup = _ml.module_name_for_path(_cand)
+                    break
+    except Exception:
+        pass
+    t = gen._call_expr('int64_t', 'mojo_module_object',
+                       [('char *', gen._intern_string(_lookup))])
+    return 'int64_t', t
+
+
 def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `node: IdentExpr` (not the bare-boxed-int64 default): once self-hosted,
     # an unannotated `node` compiled to `int64_t`, so `node.name` went
@@ -2185,33 +2218,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # registered still answers 0 —
     # the marker, unchanged.
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
-        _info = (getattr(gen, 'imported_symbols', None) or {}).get(name) or {}
-        _real = _as_str(_info.get('module')) if isinstance(_info, dict) and _info else ''
-        _lookup = _real or name
-        # Stdlib modules register under their path-derived internal spelling
-        # (e.g. `os` -> `std_os___init__`), so a bare `mojo_module_object("os")`
-        # misses and answers 0. Map the user-facing import name to that registered
-        # spelling when the resolved source lives under the Mojo stdlib tree.
-        # Non-stdlib modules register under their dotted import name, so leave
-        # those (and any unresolvable name) untouched.
-        try:
-            import module_loader as _ml
-            _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
-            if _sp:
-                _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
-                _rel = _lookup.replace('.', os.sep)
-                for _cand in (os.path.join(_std_root, _rel + '.mojo'),
-                              os.path.join(_std_root, _rel, '__init__.mojo'),
-                              os.path.join(_std_root, _rel + '.py'),
-                              os.path.join(_std_root, _rel, '__init__.py')):
-                    if os.path.exists(_cand):
-                        _lookup = _ml.module_name_for_path(_cand)
-                        break
-        except Exception:
-            pass
-        t = gen._call_expr('int64_t', 'mojo_module_object',
-                           [('char *', gen._intern_string(_lookup))])
-        return 'int64_t', t
+        return _lie_module_alias_as_value(gen, name)
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
     # own synthesized accessor, instead of falling through to the
@@ -15738,13 +15745,20 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # enumerate(params))` declared every coroutine start function
             # `(void)`.
             _inner_it_val = gen._materialize_as_list(_inner_it_type, _inner_it_val)
-        # This arm parks no remainder (see the zip arm's note), but `_gen_compr_append` READS
-        # `gen._compr_pending_inner` for every element it appends. Nothing before this point
-        # may have assigned it, and a `getattr(gen, '_compr_pending_inner', None)` MISS is a
-        # truthy box in the compiled compiler: `_inner is not None` then held, the element was
-        # replaced by a `mojo_list_extend` of an unknown-expr `NoneType` (min_ptr_print
-        # `[(i, c) for i, c in enumerate("hi")]`). Assign the absent value explicitly.
-        gen._compr_pending_inner = None
+        # Park the remaining clauses exactly as the zip/generic path does, so a
+        # chained comprehension whose first clause is enumerate (`[... for i, x
+        # in enumerate(xs) for y in x.ys]`) nests through `_gen_compr_append`
+        # instead of dropping its second clause. The zip arm already parks;
+        # this enumerate arm used to hardcode None and silently drop the rest.
+        # `_gen_compr_append` READS `gen._compr_pending_inner` for every element
+        # it appends, so the absent-remainder case must still assign None
+        # explicitly (a `getattr` miss is a truthy box in the compiled compiler).
+        if len(node.generators) > 1:
+            gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                kind=node.kind, element=node.element, value=node.value,
+                generators=list(node.generators[1:]))
+        else:
+            gen._compr_pending_inner = None
         gen._compr_enumerate_loop(node, gen0, res, res_type, _inner_it_val, _start_val)
         gen._compr_pending_inner = None
         return res_type, res
@@ -15829,7 +15843,17 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             and itc.has_cursor(gen, gen._cname(gen0.iterable.name))):
         _cur = itc.cursor_for(gen, gen._cname(gen0.iterable.name))
     if _cur is not None:
+        # Park remaining clauses like the other multi-generator paths, so a
+        # chained comprehension whose first clause walks a resumable iterator
+        # does not drop its later clauses.
+        if len(node.generators) > 1:
+            gen._compr_pending_inner = gimple_ctypes.Comprehension(
+                kind=node.kind, element=node.element, value=node.value,
+                generators=list(node.generators[1:]))
+        else:
+            gen._compr_pending_inner = None
         gen._compr_cursor_loop(node, gen0, res, res_type, _cur)
+        gen._compr_pending_inner = None
         return res_type, res
 
     it_type = ''

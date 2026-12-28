@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-test-print-frees-fresh-temp-sta land?
+# Land: should finished branch bug-gate-pydiff-ratchet land?
 
-**Branch:** `work/bug-land-test-print-frees-fresh-temp-sta` (task `bug-land-test-print-frees-fresh-temp-sta`; its tip is also saved as `refs/archive/work/bug-land-test-print-frees-fresh-temp-sta`, so dropping it loses nothing).
-**Age:** last commit 2026-12-28, first unlanded commit 2026-12-28; 1 commit(s) ahead of master, 12 behind it; task started 2026-12-28 06:46:43
-**Original work:** Fix the bug in bugs/LAND-test-print-frees-fresh-temp-stale-pr.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
-**Original claims:** bug:LAND-test-print-frees-fresh-temp-stale-pr
+**Branch:** `work/bug-gate-pydiff-ratchet` (task `bug-gate-pydiff-ratchet`; its tip is also saved as `refs/archive/work/bug-gate-pydiff-ratchet`, so dropping it loses nothing).
+**Age:** last commit 2026-12-28, first unlanded commit 2026-12-28; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-28 07:49:54
+**Original work:** Fix the bug in bugs/gate-pydiff-ratchet.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests
+**Original claims:** bug:gate-pydiff-ratchet, gate:pydiff-ratchet
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-28 07:26:50: conflicts with master (last commit 2026-12-28, first unlanded commit 2026-12-28; 1 commit(s) ahead of master, 12 behind it; task started 2026-12-28 06:46:43)
-  Branch: work/bug-land-test-print-frees-fresh-temp-sta
-  Conflicting files: bugs/mid/CODEGEN_selfhost_workarounds_hide_compiler_gaps.md
+- 2026-12-28 08:42:53: conflicts with master (last commit 2026-12-28, first unlanded commit 2026-12-28; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-28 07:49:54)
+  Branch: work/bug-gate-pydiff-ratchet
+  Conflicting files: mojo/backend_gimple/emit_exprs.py
