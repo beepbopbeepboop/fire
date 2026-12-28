@@ -15960,6 +15960,17 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
                 return mojo_set_contains_none((MojoSet *)(intptr_t)container);
             return 0;
         }
+        /* A kind-'i' box is an `id()` token, which is its own integer
+         * (`mojo_box_word` keeps it): a container of ids holds the BOX word,
+         * so ask for that first and only then for the value inside. */
+        if (nbx->kind == 'i') {
+            if (mojo_is_registered_list(container)
+                && mojo_list_contains_int((MojoList *)(intptr_t)container, needle))
+                return 1;
+            if (mojo_is_registered_set(container)
+                && mojo_set_contains_int((MojoSet *)(intptr_t)container, needle))
+                return 1;
+        }
         needle = nbx->bits;
     }
     if (mojo_boxed_is_str(needle))
