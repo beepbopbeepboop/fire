@@ -1083,6 +1083,7 @@ def test_every_job_over_the_debt_line_says_why():
 MEASURED_COLD_PASS_S = {
     'linkmode': 3298.6,
     'pydiff-ratchet': 2966.2,
+    'gimplerunner': 1233.0,
 }
 
 

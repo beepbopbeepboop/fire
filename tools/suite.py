@@ -2826,7 +2826,7 @@ test('gimplerunner', [PY, 'test_gimple_runner.py'], cache=True, mem='tiny',
                              'exec_budget.py',      # imported: must be in the key
                              *RUNTIME_INPUTS, 'gimple_codegen.py'],
      desc='compile-and-execute: plain programs, structs, closures, stdlib calls',
-     disabled='bugs/gate-gimplerunner.md')
+     timeout=7200)
 test('gimplegenerators', [PY, 'test_gimple_generator_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_generator_runner.py',
                              'exec_budget.py',      # imported: must be in the key
