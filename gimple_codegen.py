@@ -2449,7 +2449,6 @@ class GimpleGen:
         # provenance for the read fallback's pointer-range window — see
         # the `_comptime_str_names` check in emit_exprs's comptime read).
         self._comptime_str_names: set = set()
-        self._cb_statics: dict = {}
         self._cpp_reraise_stack: list = []
         # `dict[str, dict[str, str]]`, not bare `dict`: struct name ->
         # {attr name -> mangled C global}. A bare `dict` annotation gives
@@ -6554,8 +6553,6 @@ class GimpleGen:
         return glo._try_const_fold_str(self, expr)
     def _re_sub_repl_is_callback(self, cb_arg) -> bool:
         return glo._re_sub_repl_is_callback(self, cb_arg)
-    def _lower_re_sub_callback(self, cb_arg) -> tuple[str, str]:
-        return glo._lower_re_sub_callback(self, cb_arg)
     def _gen_for_regex_iter(self, node: ForStmt, pattern: str) -> None:
         return glo._gen_for_regex_iter(self, node, pattern)
     def _gen_for_iter(self, node: ForStmt):

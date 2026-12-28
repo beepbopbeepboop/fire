@@ -18389,7 +18389,10 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                 pn = _lp2_params[i][0]
                 pt = _lp2_params[i][1]
                 if ci.is_re_sub_callback and i == 0:
-                    ptypes_list.append('char *')
+                    # The match-handle WORD, matching the definition's
+                    # forcing in emit_loops (the callback's `m.group(...)`
+                    # dispatches on it dynamically).
+                    ptypes_list.append('int64_t')
                 elif pn in ci.inferred_params:
                     ptypes_list.append(ci.inferred_params[pn])
                 else:
@@ -18416,9 +18419,6 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                     _rec_sigs[_as_str(ci.lifted_name)] = (ret, list(ptypes_list))
             ptypes = ', '.join(ptypes_list) if ptypes_list else 'void'
             parts.append(f"{ret} {ci.lifted_name} ({ptypes});")
-            if ci.is_re_sub_callback:
-                static_name = f"_mojo_cb_{ci.lifted_name}"
-                parts.append(f"static void * {static_name} = (void *){ci.lifted_name};")
 
 
 # The substrings that mark `ret_type` text as already a C type (or a system

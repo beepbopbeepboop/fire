@@ -5305,6 +5305,24 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
         # saying `True`.
         if (gen._word_is_dyn(val)
                 or _as_str(val) in getattr(gen, '_dyn_word_locals', ())):
+            # A DICT KEY of unknown kind goes to the `_kw` twins as the raw
+            # WORD, exactly as the untracked-int64_t and container arms below
+            # do: `_kw_kind` decides the kind at run time (str, boxed str,
+            # None, container, boxed int, bytes, ...) and every kind lands in
+            # the SAME domain the static spellings use. Rendering it here with
+            # `mojo_dict_key_word` instead keyed a TUPLE held in an untyped
+            # variable by its repr TEXT — a different domain from the content
+            # key the same tuple gets through a dict literal or a `_kw` store,
+            # so one logical key was two entries and iteration yielded the
+            # text, not the tuple (the tuple-dict-key gap of the self-host
+            # dump-match work; the runtime half is `_kw_kind`'s box arms).
+            # A key that is NOT transient keeps the string spelling: the
+            # placeholder protocol promises exactly one consuming call.
+            if word_ok and transient:
+                ipw = gen._cast('int64_t', val)
+                marker = gen._cast('char *', ipw)
+                gen._kw_key_src[marker] = val
+                return 'char *', marker
             _dk = gen._call_expr('char *',
                                  'mojo_dict_key_word' if word_ok
                                  else 'mojo_cstr_or_int_str',
@@ -5519,16 +5537,21 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
             # on LP64, and `_cast` is the one place a C representation change
             # is spelled.
             #
-            # `mojo_dict_key_word` (not `mojo_cstr_or_int_str`): this is a
-            # dict KEY, and the dict-key spelling must preserve object
-            # identity for identity-keyed pointers (a t-string Template's
-            # repr text would collide distinct objects). Same choice the
-            # dyn-word key path above makes.
-            word = gen._cast('int64_t', val)
-            key = gen._call_expr('char *', 'mojo_dict_key_word',
-                                 [('int64_t', word)])
-            gen._cstr_key_src[key] = word
-            return 'char *', key
+            # The raw WORD goes to the `_kw` twin, the same routing the
+            # container and dyn-word key arms use: a pointer-typed TUPLE key
+            # gets `mojo_dict_key_for`'s content key AND the keyobj note (the
+            # `mojo_dict_key_word` spelling gave the lookup its content key
+            # but nothing for iteration to render — the readback was the
+            # encoding's text, not the tuple); an identity-keyed pointer
+            # (a t-string Template) lands in the integer arm, where
+            # `_dict_set_ik` records the same keyobj the decimal-text path
+            # recorded, so distinct objects still never collide; a struct or
+            # erased pointer keys as the integer it is; a dict/set pointer gets
+            # CPython's unhashable refusal instead of an address decimal.
+            ipw = gen._cast('int64_t', val)
+            marker = gen._cast('char *', ipw)
+            gen._kw_key_src[marker] = ipw
+            return 'char *', marker
         return 'char *', gen._cast('char *', val)
     # A local declared `char *` by a LATER assignment but which earlier held
     # a known integer (see `_track_pointer_actual_type`'s carry): consult the
@@ -14193,6 +14216,13 @@ def _repr_boxed_container(gen, value: str):
     decimal the numeric path would have produced, so this helper is a strict
     improvement for every input, never a worse answer than the code it
     replaces.
+
+    Ownership: the result is a string the CALLER owns on EVERY arm — the repr
+    walkers allocate, `mojo_repr_boxed` strdups on every arm, and the str arm
+    copies through `mojo_str_own` — which is what the fresh marking the dict
+    arm's `_rt_into` gives `_res` states. A consumer that frees it once it has
+    read it is therefore always right, and one that does not free leaks exactly
+    what the allocating arms always leaked.
     """
     _res = gen._new_temp('char *')
     # `_ensure_local`, not `_new_val`: this helper's whole subject is a value
@@ -14236,7 +14266,21 @@ def _repr_boxed_container(gen, value: str):
     gen._cond_goto(ibs, bb_str, bb_not_str)
     gen._emit_label(bb_str)
     _sp2 = gen._coerce_to_type('int64_t', 'char *', _it64)
-    gen._copy(_res, _sp2)
+    # An OWNED copy (`mojo_str_own`: a malloc'd copy the caller may free, NULL
+    # reads as ""), NOT the payload itself. Every other arm of this dispatch
+    # writes a string the caller owns — the repr walkers malloc, `mojo_repr_boxed`
+    # strdups on every arm — and `_res` is noted fresh for that reason, so a
+    # consumer that frees it once read (`+`'s cat, an f-string, a reassignment)
+    # would free a BORROWED pointer on this arm: the payload of a registered
+    # literal or a live heap string, and `free` of either aborts with
+    # POINTER_BEING_FREED_WAS_NOT_ALLOCATED. Real: `str(pc)` on a `pc=None`-
+    # default parameter whose call sites disagree (one a string), concatenated
+    # — `("cxx " if cxx else "c ") + str(pc)` called across a module boundary
+    # with `pc="int64_t"` (the str-dispatch crash the self-host dump-match
+    # work's compiled-path gaps filed; ~25 single-module guesses missed it
+    # because the cross-module call is what makes the parameter box-holding).
+    # The temp's contract is now uniform: every arm owns.
+    gen._rt_into(_res, 'mojo_str_own', [_sp2])
     gen._goto(bb_after)
     gen._emit_label(bb_not_str)
     # Every other word: a float/bool/None box renders by its own kind, a bare
@@ -15831,9 +15875,10 @@ def _gen_print(gen, args: list, kwargs: list = None):
                     and _as_str(_arg_node.name) in mixed_value_locals(gen)):
                 # A name rebound between a container and a scalar: its word
                 # changes kind with each store, so repr by runtime kind (the
-                # same discrimination `_stringify` uses). The str arm of
-                # `_repr_boxed_container` borrows the value; every other arm
-                # allocates, so release conditionally after the print.
+                # same discrimination `_stringify` uses). Every arm of
+                # `_repr_boxed_container` allocates its result (the str arm
+                # copies through `mojo_str_own`), so release it after the
+                # print — unconditionally, as the other owned reprs are.
                 _word = aval
                 aval = _repr_boxed_container(gen, _word)
                 atype = 'char *'
@@ -16344,19 +16389,14 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 gen._rt_void('free', [t])
         if not _rt_spread_idx and i < len(parts) - 1:
             _print_sep()
-    # `_repr_boxed_container` borrows a boxed str but allocates every other
-    # repr; free only the allocated arms (the runtime discriminator is the
-    # same one the helper used).
+    # `_repr_boxed_container` owns its result on EVERY arm now (its str arm
+    # copies through `mojo_str_own` instead of borrowing the payload), so the
+    # free is unconditional — the runtime `mojo_boxed_is_str` discriminator it
+    # used to re-check existed only for the borrowed arm, and skipping the free
+    # now would leak the copy that arm allocates.
     for _ob_i in range(len(_owned_boxed_reprs)):
-        _obw = _owned_boxed_reprs[_ob_i][0]
         _obr = _owned_boxed_reprs[_ob_i][1]
-        _obis = gen._call_expr('int', 'mojo_boxed_is_str', [('int64_t', _obw)])
-        _ob_free = gen._new_bb()
-        _ob_done = gen._new_bb()
-        gen._cond_goto(_obis, _ob_done, _ob_free)
-        gen._emit_label(_ob_free)
         gen._rt_void('free', [_obr])
-        gen._emit_label(_ob_done)
     # Index-walk, not a two-element for-target unpack: that boxes both slots
     # on the self-hosted path (`_lower_fnptr_call_value`'s own comment gives
     # the rule for the same shape).
