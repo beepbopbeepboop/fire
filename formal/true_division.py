@@ -2550,6 +2550,157 @@ def _bring_in(unit, tried, early=False) -> bool:
     return changed
 
 
+#: The container shapes a copy of this unit's own function is made for, as
+#: `unit.shapes` names them: the shapes `formal/spelled_out.py`'s `==`
+#: compares by their elements.
+_KIND_SHAPES = ("list", "tuple", "set", "dict")
+
+
+def copies_for_kinds(whole) -> None:
+    """A unit's own `def f(a, b): return a == b`, called with lists in one
+    place and numbers in another, compares the lists by their addresses: one
+    body is compiled for the kinds every call joins, and the join — a container
+    here and a number there — is no kind, so `formal/spelled_out.py` leaves
+    the `==` on the words. A call that hands a container to a parameter
+    another call hands a number is made to a copy of the function here, one
+    per container shape, where the kinds are known: the copy's parameters are
+    the container alone, so its `==` is the elements' (`formal/spelled_out.py`
+    makes it of them), and the calls that hand numbers keep the original, whose
+    `==` is the words'. The same shape `formal/paths.py` settles for the
+    structs a name holds, for the containers a parameter is given.
+
+    A copy is made only where every read of the parameter in the body is an
+    operand of a `==` or `!=` — the one operation both kinds compile, the
+    container's by its elements and the number's by its word — and where the
+    name is nowhere a value but the func of a direct call of this unit's own
+    plain function. Anything else is left as it was: a word, as it was before."""
+    if not whole.python or whole.library:
+        return
+    counter = [0]
+    for _ in range(8):               # a copy's calls may make another mixed
+        if not _copy_round(whole, counter):
+            return
+        whole.again()
+
+
+def _copy_round(whole, counter) -> bool:
+    """One round over the unit's own functions; whether a copy was made."""
+    unit = whole.unit()
+    changed = False
+    for name in sorted(unit.functions):
+        fn = unit.defs.get(unit.functions[name])
+        if not isinstance(fn, F.FunctionDef) \
+                or getattr(fn, "_kind_copy", None) is not None \
+                or hasattr(fn, "made_for") \
+                or name in unit.imported or getattr(fn, "decorators", None):
+            continue
+        shape = M.function_param_shape(fn)
+        if shape.vararg or shape.kwarg:
+            continue
+        calls, free = _calls_and_uses(unit, name)
+        mixed = _mixed_params(unit, fn, shape, calls)
+        if not mixed or free or not _only_compared(fn, mixed) \
+                or not _no_inner_scopes(fn):
+            continue
+        changed |= _copy_for_shapes(unit, fn, name, mixed, calls, counter)
+    return changed
+
+
+def _calls_and_uses(unit, name):
+    """`(calls, free)` — the direct calls of `name` written as its bare name,
+    and whether the name is read anywhere but as a call's func. A name that is
+    a value somewhere has callers nothing lists, and a copy would leave them
+    on the original."""
+    calls, refs = [], 0
+    for n in _everything(unit.stmts):
+        if isinstance(n, F.IdentExpr) and n.name == name:
+            refs += 1
+        elif isinstance(n, F.CallExpr) and isinstance(
+                n.func, F.IdentExpr) and n.func.name == name:
+            calls.append(n)
+    return calls, refs != len(calls)
+
+
+def _no_inner_scopes(fn) -> bool:
+    """Whether the body holds no nested `def` or lambda: a copy is lifted with
+    its own closures, and the lift is another build's work to agree on."""
+    return not any(isinstance(n, (F.FunctionDef, F.LambdaExpr))
+                   for n in _everything(fn.body))
+
+
+def _mixed_params(unit, fn, shape, calls) -> dict:
+    """The unannotated parameters of `fn` that some call hands a container and
+    another a number: `{name: index}`."""
+    out = {}
+    for index, (name, ann) in enumerate(shape.fixed):
+        if ann is not None:
+            continue
+        kinds = [_given_shape(unit, call, index, name, fn) for call in calls]
+        if any(k is not None for k in kinds) and any(
+                k is None for k in kinds):
+            out[name] = index
+    return out
+
+
+def _given_shape(unit, call, index, name, fn):
+    """The container shape `call` hands `fn`'s parameter `name`, or None where
+    it hands a number, a kind nothing here says, or nothing written there."""
+    if any(isinstance(a, F.UnaryOp) and a.op in ("*", "**")
+           for a in call.args) \
+            or any(k is None or str(k).startswith("*")
+                   for k, _v in call.kwargs or ()):
+        return None
+    arg = call.args[index] if index < len(call.args) else next(
+        (v for k, v in call.kwargs or () if k == name), None)
+    if arg is None:
+        return None
+    held = unit.of(arg)
+    boxes = [a for a in held if isinstance(a, tuple) and a[0] == "box"]
+    if len(boxes) == 1 and len(held) == 1:
+        shape = unit.shapes.get(boxes[0][1])
+        return shape if shape in _KIND_SHAPES else None
+    return None
+
+
+def _only_compared(fn, mixed) -> bool:
+    """Whether every read of a mixed parameter in the body is an operand of a
+    `==` or `!=`: the operation both kinds compile, the container's by its
+    elements and the number's by its word."""
+    operands = set()
+    for n in _everything(fn.body):
+        if isinstance(n, F.BinaryOp) and n.op in ("==", "!="):
+            operands.add(id(n.left))
+            operands.add(id(n.right))
+    return all(id(n) in operands for n in _everything(fn.body)
+               if isinstance(n, F.IdentExpr) and n.name in mixed)
+
+
+def _copy_for_shapes(unit, fn, name, mixed, calls, counter) -> bool:
+    """One copy per container shape every mixed parameter is given together,
+    and the calls of that shape made to it. The calls a shape is not every one
+    of — a number, a second shape, an argument this build cannot read — keep
+    the original, whose `==` is the words' and is right for them: a number
+    compares by its word, and a container beside a number compares False by
+    its word as CPython answers it."""
+    groups = {}
+    for call in calls:
+        shapes = {_given_shape(unit, call, i, n, fn)
+                  for n, i in mixed.items()}
+        if len(shapes) == 1 and None not in shapes:
+            groups.setdefault(shapes.pop(), []).append(call)
+    changed = False
+    for shape, group in sorted(groups.items()):
+        out = M.copy_nodes([fn])[0]
+        counter[0] += 1
+        out.name = f"_fire_{name}_for_{shape}_{counter[0]}"
+        out._kind_copy = (name, shape)
+        unit.stmts.append(out)
+        for call in group:
+            call.func = _at(call, F.IdentExpr, name=out.name)
+        changed = True
+    return changed
+
+
 def _leaves(unit, name) -> bool:
     """Whether an object of the other unit's class `name` is handed to, or comes
     from, code outside this one, or is named here in any way but its
