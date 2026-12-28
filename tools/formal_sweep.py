@@ -2308,6 +2308,7 @@ SKIP_FILES = {
     "test_bootstrap_stage2_dumps_t_print.py", "test_bootstrap_validate_source_list_regress.py",
     "test_bootstrap_corpus_scratch_mojo.py", "test_bootstrap_hotspots.py",
     "ownership_check.py", "ownership_destruct.py", "reflect.py",
+    "host_python.py",
     "mlir.py", "regex_compile.py", "unknown_decl_check.py", "module_spec_gen.py", "version.py",
 }
 # NOTE: "stdlib" is deliberately NOT pruned by name, and that is load-bearing

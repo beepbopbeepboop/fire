@@ -342,7 +342,8 @@ BOOTSTRAP_INPUTS = MOJO_FILES + PY_FILES
 # they belong in every cached check's key. This is now the only copy of the
 # list the Makefile called GIMPLE_SOURCES.
 GIMPLE_SOURCES = (
-    ['gimple_codegen.py', 'ownership_check.py', 'ownership_destruct.py']
+    ['gimple_codegen.py', 'ownership_check.py', 'ownership_destruct.py',
+     'host_python.py']
     + sorted(os.path.relpath(p, REPO)
              for p in glob.glob(os.path.join(REPO, 'mojo', 'middle', '*.py')))
     + sorted(os.path.relpath(p, REPO)
