@@ -9300,6 +9300,15 @@ def _lbt_identity(gen, op: str, lt: str, lv: str, rt: str, rv: str,
         lv = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', lv)])
     if gimple_ctypes.TypeLattice.is_word(rt) and gen._word_may_be_box(rv):
         rv = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', rv)])
+    # `word is None` where nothing is known about the word: it may still be the
+    # shared None box (a method of a class this unit never imports, returning
+    # `None` through `int | None`), while the None side here is the bare 0.
+    # Only the None box is rewritten, so every other word compares as before.
+    if left_node is not None and right_node is not None:
+        if _is_none_literal(right_node) and gimple_ctypes.TypeLattice.is_int_word(lt):
+            lv = gen._call_expr('int64_t', 'mojo_none_box_to_null', [('int64_t', lv)])
+        elif _is_none_literal(left_node) and gimple_ctypes.TypeLattice.is_int_word(rt):
+            rv = gen._call_expr('int64_t', 'mojo_none_box_to_null', [('int64_t', rv)])
     t = gen._new_temp('_Bool')
     if '*' in lt or '*' in rt:
         p1 = gen._new_temp('int64_t')
@@ -14800,6 +14809,8 @@ def _number_boxes_beside_others(gen, lowered) -> bool:
     """Does a list/tuple literal hold a number word (an int or a float's box) beside a value
     whose kind is known and is not int: a float, a bool, None or a string? No static kinds
     row describes such a literal, so each slot is appended with its own kind."""
+    if _box_word_beside_str(gen, lowered):
+        return True
     if not gen._number_words:
         return False
     has_box = False
@@ -14817,11 +14828,33 @@ def _number_boxes_beside_others(gen, lowered) -> bool:
     return has_box and has_other
 
 
+def _box_word_beside_str(gen, lowered) -> bool:
+    """A box-holding word (a `str | None` local) beside a string. A static kinds row would say
+    'i' for the word and overwrite the kind the runtime recorded for it, so as a dict key
+    `(name, method)` never matched; each slot is appended with its own kind instead."""
+    has_box = False
+    has_str = False
+    for el, et, ev in lowered:
+        if _is_star_spread(el):
+            return False
+        if (gimple_ctypes.TypeLattice.is_word(et)
+                and ginf.is_box_word_expr(gen, el, _as_str(ev), False)):
+            has_box = True
+        elif gimple_ctypes.TypeLattice.is_cstr(et):
+            has_str = True
+        else:
+            return False
+    return has_box and has_str
+
+
 def _append_kinded_slot(gen, t: str, el, et: str, ev: str) -> bool:
     """Append `ev` to the literal `t` under its kind; False for an int or a number word, which
     the ordinary appends handle."""
     kind = _list_literal_slot_kind(gen, el, et)
     lst = ('MojoList *', t)
+    if (gimple_ctypes.TypeLattice.is_word(et)
+            and ginf.is_box_word_expr(gen, el, ev, False)):
+        return False
     if kind == 'd':
         gen._emit_call('void', '', 'mojo_list_append_double_kinded',
                        [lst, ('double', gen._ensure_local('double', ev)), ('char', "'i'")])
