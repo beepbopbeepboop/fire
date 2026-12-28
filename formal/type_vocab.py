@@ -388,6 +388,38 @@ def uses_typed_model(fn: F.FunctionDef, call_types: dict = None) -> bool:
         != DEFAULT_INT_TYPE
 
 
+def callee_return_types(functions, declaration_of) -> dict:
+    """`{callee name: IntType}` for every call a unit's functions can make.
+
+    Both backends' `call_types` table. A function this unit DEFINES is answered
+    by its own declared `-> T`, as it always was. A callee it IMPORTS is not in
+    `functions`, so the table had no entry for it and `infer_expr` gave every
+    such call the signed default: `print(fin(1))` chose `%lld` and
+    `fin(1) >> 32` chose `ASR` for a `UInt64` the library declares, because the
+    declaration lived in the library and nothing carried it across.
+
+    `declaration_of(name)` is the caller's `M.callee_declaration`, reached
+    through the same export lookup the call binds through, so the declaration
+    read here is the one the call's arguments are bound against. A name with
+    no declaration, or whose declaration says nothing about its return, keeps
+    the default it always had.
+    """
+    table = {g.name: resolve(parse_type_name(g.return_type) or DEFAULT_INT_TYPE)
+             for g in functions}
+    imported = set()
+    for fn in functions:
+        for n in M.iter_nodes(fn):
+            if isinstance(n, F.CallExpr) and isinstance(n.func, F.IdentExpr) \
+                    and n.func.name not in table:
+                imported.add(n.func.name)
+    for name in sorted(imported):
+        decl = declaration_of(name)
+        ann = getattr(decl, "return_type", None) if decl is not None else None
+        if ann:
+            table[name] = resolve(parse_type_name(ann) or DEFAULT_INT_TYPE)
+    return table
+
+
 def function_var_types(fn: F.FunctionDef, call_types: dict = None) -> dict:
     """Type of every variable in a function: parameters first, then locals in
     first-assignment order (matching the codegen register allocation)."""
