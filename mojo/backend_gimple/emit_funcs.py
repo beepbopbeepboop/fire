@@ -6273,6 +6273,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
             _dc_eq_method = ast_rewriter._dc_eq_method(
                 local, _dc_fields, getattr(sdef, 'line', 0) or 0)
             sdef.methods = list(sdef.methods or []) + [_dc_eq_method]
+            gimple_exprtypes._walk_ast_invalidate(sdef)
             gen._struct_method_names.setdefault(local, set()).add('__eq__')
         for _dd in dataclass_defaults(sdef):
             if _dd[1] == 'class':
