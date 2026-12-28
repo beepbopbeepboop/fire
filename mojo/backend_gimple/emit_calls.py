@@ -64,7 +64,7 @@ from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from mojo.middle.module_shared import callee_may_return_none_box
+from mojo.middle.module_shared import imported_callee_none_return
 from fire_compiler import _as_dict, _as_set, _as_funcdef_node
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
@@ -21566,10 +21566,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # pointer, which is neither an integer nor a box. `append` and
         # `repr` must dispatch on the object's own type tag.
         gen._word_mark_struct_union(t)
-    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
-            and callee_may_return_none_box(gen, _as_str(fname_raw))):
+    if gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str):
         # Only the `is None` question asks the box; the word is otherwise unchanged.
-        gen._word_mark_maybe_none(t)
+        _none_how: int = imported_callee_none_return(gen, _as_str(fname_raw))
+        if _none_how != 0:
+            gen._word_mark_maybe_none(t)
+        if _none_how == 2:
+            gen._word_mark_refs_none(t)
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
             and callee_return_slot_unknown(gen, _as_str(fname_raw))):
         # A callee of another module whose return slot this compile cannot
