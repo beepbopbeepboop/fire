@@ -68,8 +68,9 @@ assumption all five items were the whole doc; master had since grown items
    `test_mixed_word_str_arm_owned.py` reproduces both crash shapes (exit 134
    before the fix) and pins the release contract. Sibling spellings filed:
    the str()-of-forwarded-None identity fold (fixed 2026-12-28,
-   `test_str_of_forwarded_none.py`; its `+` sibling is
-   `bugs/CODEGEN_str_concat_of_none_silently_empty.md`),
+   `test_str_of_forwarded_none.py`; its `+` sibling, `s + '!'` on a forwarded
+   None silently concatenating `""` instead of raising TypeError, fixed
+   2026-12-28, `test_str_concat_forwarded_none_raises.py`),
    `bugs/TEST_print_frees_fresh_temp_stale_producer.md`.
 5. **FIXED for named callees, with two named remainders.** A call result whose
    callee is proven plain-int (`_callee_returns_plain_int`) is marked
