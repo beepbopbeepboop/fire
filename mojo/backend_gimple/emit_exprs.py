@@ -2112,7 +2112,9 @@ def _lie_module_alias_as_value(gen, name: str) -> tuple[str, str]:
     # those (and any unresolvable name) untouched.
     try:
         import module_loader as _ml
-        _sp = _as_str(getattr(_ml, 'STDLIB_PATH', '')).rstrip('/')
+        # A direct attribute read: compiled, `getattr(module, 'NAME', d)`
+        # answers the default, so the self-built compiler skipped the mapping.
+        _sp = _as_str(_ml.STDLIB_PATH).rstrip('/')
         if _sp:
             _std_root = os.path.join(_sp, 'std') if os.path.isdir(os.path.join(_sp, 'std')) else _sp
             _rel = _lookup.replace('.', os.sep)

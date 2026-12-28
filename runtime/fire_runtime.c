@@ -27663,8 +27663,12 @@ static int _kw_kind(int64_t *kwp, char **out, int64_t *iword)
          * bytes arm below and the typed bytes-key path. Normalize to the
          * inner MojoBytes* so the twins store/note the object, not the box. */
         if (bx->kind == 's') { *kwp = bx->bits; return _KW_BYTES; }
-        /* Every other box ('d' float, 'I' bigint, an 'i' token that is not a
-         * container, ...) spells by kind, exactly as `mojo_dict_key_word` ->
+        /* An `id()` token is an integer whose identity is its own word. Spelled
+         * by kind it would be the repr of the OBJECT, so two equal objects
+         * would share one key and a mutated one would lose its entry. */
+        if (bx->kind == 'i') return _KW_INT;
+        /* Every other box ('d' float, 'I' bigint, ...) spells by kind,
+         * exactly as `mojo_dict_key_word` ->
          * `mojo_cstr_or_int_str` did: a fresh heap string the CONT arm frees. */
         *out = mojo_repr_boxed(kw);
         return _KW_CONT;
