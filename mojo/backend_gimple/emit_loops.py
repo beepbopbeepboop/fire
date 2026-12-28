@@ -1403,7 +1403,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # `.split()`/`.keys()` result): nothing else can reference the iterable, so
     # it is freed when the loop statement ends. Claimed HERE, before any code
     # below emits a call on it.
-    gen._claim_loop_iterable_temp(_int_recv if _int_mode == 'keys' else node.iterable, it_val, it_type)
+    gen._claim_loop_iterable_temp(_int_recv if _int_mode == 'keys' else node.iterable, it_val, it_type, var)
 
     # Check if this is an int64_t-stored pointer (from method call returning pointer)
     it_type = gen._get_actual_type(it_type, it_val)
@@ -2908,7 +2908,7 @@ def _gen_for_zip(gen, node):
     # is rolled back together with its scope registration by the
     # transactional zip attempt in `_gen_stmt_ForStmt`.
     for _ci in range(len(args)):
-        ginf.claim_loop_iterable_temp(gen, args[_ci], seq_ptrs[_ci], 'MojoList *')
+        ginf.claim_loop_iterable_temp(gen, args[_ci], seq_ptrs[_ci], 'MojoList *', node.target)
 
     # Declare each target by its OWN slot's element type BEFORE the loop
     # (mirrors _gen_for_zip_longest / _gen_for_enumerate ordering).
@@ -3333,7 +3333,7 @@ def _gen_for_enumerate(gen, node):
     # own its iterable. Placed after the generator arm, which frees its own
     # operand (`destroy_after`), and the bytes-iterator arm above, which
     # consumes a struct pointer no list free applies to.
-    ginf.claim_loop_iterable_temp(gen, lst_arg, lst_val, lst_type)
+    ginf.claim_loop_iterable_temp(gen, lst_arg, lst_val, lst_type, node.target)
 
     if gimple_ctypes.TypeLattice.is_cstr(lst_type):
         _gen_for_enumerate_str(gen, node, lst_val, start_val)

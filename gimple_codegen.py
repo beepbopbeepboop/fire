@@ -6998,8 +6998,8 @@ class GimpleGen:
         return ginf.is_fresh_container_operand(self, node, val)
     def _free_fresh_container(self, val: str, ctype: str) -> None:
         return ginf.free_fresh_container(self, val, ctype)
-    def _claim_loop_iterable_temp(self, node, val: str, ctype: str) -> None:
-        return ginf.claim_loop_iterable_temp(self, node, val, ctype)
+    def _claim_loop_iterable_temp(self, node, val: str, ctype: str, target) -> None:
+        return ginf.claim_loop_iterable_temp(self, node, val, ctype, target)
     def _gen_loop_body(self, body: list) -> None:
         return ginf.gen_loop_body(self, body)
     def _emit_str_cat(self, lv: str, rv: str, free_left: bool=False, free_right: bool=False) -> str:
