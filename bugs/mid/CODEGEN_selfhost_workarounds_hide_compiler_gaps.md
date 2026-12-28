@@ -49,8 +49,11 @@ assumption all five items were the whole doc; master had since grown items
    that still spell through it, and `_dict_note_key_object` only copies a
    registered-list word. The elab_intu workaround's premise ("an untyped `key`
    is stored as its repr text") is no longer true; its ratchet case still
-   passes. See `bugs/CODEGEN_bytes_dict_key_word_domain.md` for the bytes-key
-   domain fault found while fixing this.
+   passes. A bytes-key domain fault was found while fixing this (a bytes word
+   key stored through an untyped variable landed in the str domain as its
+   repr text, so a bytes-literal read probing keykind 1 missed it); fixed by
+   routing bytes words to the keykind-1 bytes domain in `_kw_kind` and the
+   `_kw` twins.
 4. **FIXED.** The real program was recovered from the dump-match session's
    subagent transcript and the machine's `prog-2026-12-*.ips` crash reports:
    a cross-module call (`kmb.pair(0, 1, pc="int64_t")` over a re-exported name

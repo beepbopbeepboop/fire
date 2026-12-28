@@ -13720,6 +13720,26 @@ int64_t mojo_dict_slot_boxed_bytes(MojoDict *d, MojoBytes *key)
     return _dict_slot_boxed(sl);
 }
 
+char *mojo_dict_str_slot_bytes(MojoDict *d, MojoBytes *key)
+{
+    _DictSlot *sl = _dict_lookup_bytes(d, key);
+    if (!sl) return mojo_str_from_int(0);
+    if (sl->kind == 2) return strdup((char *)(intptr_t)sl->val);
+    return mojo_dict_slot_repr(sl->val, sl->kind);
+}
+
+int64_t mojo_dict_get_bytes_int_or(MojoDict *d, MojoBytes *key, int64_t dflt)
+{
+    _DictSlot *sl = _dict_lookup_bytes(d, key);
+    return sl ? sl->val : dflt;
+}
+
+int64_t mojo_dict_get_bytes_or_tagged(MojoDict *d, MojoBytes *key, int64_t dflt)
+{
+    _DictSlot *sl = _dict_lookup_bytes(d, key);
+    return sl ? _dict_slot_tagged(sl) : dflt;
+}
+
 /* The bytes-key subscript: same contract as the str-key family above (a bare
  * `d[b'k']` raises the catchable KeyError; `d.get(b'k')` keeps the sentinel).
  * `mojo_bytes_cstr_key` is the same NUL-terminated copy the lookup probes
@@ -13744,6 +13764,12 @@ double mojo_dict_subscript_bytes_double(MojoDict *d, MojoBytes *key)
 int64_t mojo_dict_subscript_bytes_boxed(MojoDict *d, MojoBytes *key)
 { return _dict_slot_boxed(_dict_subscr_slot_bytes(d, key)); }
 
+int64_t mojo_dict_subscript_bytes_int(MojoDict *d, MojoBytes *key)
+{ return _dict_subscr_slot_bytes(d, key)->val; }
+
+int64_t mojo_dict_subscript_bytes_tagged(MojoDict *d, MojoBytes *key)
+{ return _dict_slot_tagged(_dict_subscr_slot_bytes(d, key)); }
+
 int mojo_dict_contains_bytes(MojoDict *d, MojoBytes *key)
 {
     return _dict_lookup_bytes(d, key) != NULL;
@@ -13754,6 +13780,14 @@ int64_t mojo_dict_setdefault_bytes_int(MojoDict *d, MojoBytes *key, int64_t dflt
     if (!d) return dflt;
     if (mojo_dict_contains_bytes(d, key)) return mojo_dict_get_bytes_int(d, key);
     mojo_dict_set_bytes_int(d, key, dflt);
+    return dflt;
+}
+
+char *mojo_dict_setdefault_bytes_str(MojoDict *d, MojoBytes *key, char *dflt)
+{
+    if (!d) return dflt;
+    if (mojo_dict_contains_bytes(d, key)) return mojo_dict_get_bytes_str(d, key);
+    mojo_dict_set_bytes_str(d, key, dflt);
     return dflt;
 }
 
@@ -26772,6 +26806,11 @@ char *mojo_dict_key_word(int64_t w)
         if (bx->kind == 'n') return _none_probe_key;
         if (bx->kind == 'v') return _int_str_transient(bx->bits);
         if (bx->kind == 'b') return _bool_str_transient(bx->bits);
+        /* A boxed bytes key: the content bytes, the same spelling the
+         * keykind-1 domain stores (mojo_bytes_cstr_key) — NOT the repr text
+         * mojo_cstr_or_int_str would return. This agrees with _kw_kind's
+         * _KW_BYTES arm, which routes the word to the keykind-1 domain. */
+        if (bx->kind == 's') return mojo_bytes_cstr_key((MojoBytes *)(intptr_t)bx->bits);
     }
     /* A container key gets the SAME content key the `_kw` twins build
      * (`_kw_kind`'s container arm): one spelling for one logical key, whichever
@@ -26790,6 +26829,8 @@ char *mojo_dict_key_word(int64_t w)
     if (mojo_is_registered_interp(w)
         || (w >= 65536 && _pr_has(&_reg_template, (uint64_t)w)))
         return _int_str_transient(w);
+    /* A bare bytes key: content bytes (keykind-1 spelling), not repr text. */
+    if (mojo_is_registered_bytes(w)) return mojo_bytes_cstr_key((MojoBytes *)(intptr_t)w);
     return mojo_cstr_or_int_str(w);
 }
 
@@ -27479,6 +27520,7 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
 #define _KW_STR 0
 #define _KW_INT 1
 #define _KW_CONT 2
+#define _KW_BYTES 3
 static int _kw_kind(int64_t *kwp, char **out, int64_t *iword)
 {
     int64_t kw = *kwp;
@@ -27524,19 +27566,26 @@ static int _kw_kind(int64_t *kwp, char **out, int64_t *iword)
             *out = mojo_repr_boxed(kw);
             return _KW_CONT;
         }
-        /* Every other box ('d' float, 's' bytes, 'I' bigint, an 'i' token
-         * that is not a container, ...) spells by kind, exactly as
-         * `mojo_dict_key_word` -> `mojo_cstr_or_int_str` did: a fresh heap
-         * string the CONT arm frees. */
+        /* A boxed bytes: keykind-1 bytes-object domain, same as the bare
+         * bytes arm below and the typed bytes-key path. Normalize to the
+         * inner MojoBytes* so the twins store/note the object, not the box. */
+        if (bx->kind == 's') { *kwp = bx->bits; return _KW_BYTES; }
+        /* Every other box ('d' float, 'I' bigint, an 'i' token that is not a
+         * container, ...) spells by kind, exactly as `mojo_dict_key_word` ->
+         * `mojo_cstr_or_int_str` did: a fresh heap string the CONT arm frees. */
         *out = mojo_repr_boxed(kw);
         return _KW_CONT;
     }
-    /* A bare word that is neither str, container, nor integer: the same fresh
-     * text spellings `mojo_cstr_or_int_str` gives (its bytes/repr arms), so
-     * the key keeps the domain the word-key path keyed it in. A class handle
-     * and every other remaining word stay on the integer arm — the decimal is
-     * the identity spelling the store and the read both produce. */
-    if (mojo_is_registered_bytes(kw)) { *out = mojo_bytes_repr((MojoBytes *)(intptr_t)kw); return _KW_CONT; }
+    /* A bare word that is neither str, container, nor integer. Bytes keys join
+     * the keykind-1 bytes-object domain (the same one the typed
+     * `mojo_dict_set_bytes_*` path uses) — NOT the repr text the old CONT
+     * spelling produced, which landed in the str domain so a bytes-literal
+     * read (probing keykind 1) missed it. The other kinds keep their text
+     * spellings (`mojo_cstr_or_int_str`'s repr arms) so the key stays in the
+     * domain the word-key path keyed it in. A class handle and every other
+     * remaining word stay on the integer arm — the decimal is the identity
+     * spelling the store and the read both produce. */
+    if (mojo_is_registered_bytes(kw)) { return _KW_BYTES; }
     if (mojo_is_re_match(kw)) { *out = mojo_re_match_repr(kw); return _KW_CONT; }
     if (mojo_is_lazy_range(kw)) { *out = mojo_range_repr((void *)(intptr_t)kw); return _KW_CONT; }
     return _KW_INT;
@@ -27551,6 +27600,7 @@ int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_get_bytes_int(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? sl->val : 0;
 }
@@ -27571,6 +27621,7 @@ int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_slot_boxed_bytes(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     return _dict_slot_boxed(sl);
 }
@@ -27584,6 +27635,7 @@ int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_get_boxed_bytes(d, (MojoBytes *)(intptr_t)kw); }
     return _dict_slot_boxed_or_none(_dict_lookup_ik(d, iw));
 }
 
@@ -27598,6 +27650,7 @@ int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_get_bytes_int_or(d, (MojoBytes *)(intptr_t)kw, dflt); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? sl->val : dflt;
 }
@@ -27611,6 +27664,7 @@ int64_t mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_get_bytes_or_tagged(d, (MojoBytes *)(intptr_t)kw, dflt); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? _dict_slot_tagged(sl) : dflt;
 }
@@ -27624,6 +27678,7 @@ double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_get_bytes_double(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return 0.0;
     double v;
@@ -27640,6 +27695,7 @@ char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_get_bytes_str(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? (char *)(uintptr_t)sl->val : NULL;
 }
@@ -27663,6 +27719,7 @@ int64_t mojo_dict_subscript_int_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_subscript_bytes_int(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) mojo_raise_key_error_int(iw);
     return sl->val;
@@ -27677,6 +27734,7 @@ int64_t mojo_dict_subscript_boxed_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_subscript_bytes_boxed(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) mojo_raise_key_error_int(iw);
     return _dict_slot_boxed(sl);
@@ -27691,6 +27749,7 @@ double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_subscript_bytes_double(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) mojo_raise_key_error_int(iw);
     double v;
@@ -27707,6 +27766,7 @@ char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) { return mojo_dict_subscript_bytes_str(d, (MojoBytes *)(intptr_t)kw); }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) mojo_raise_key_error_int(iw);
     return (char *)(uintptr_t)sl->val;
@@ -27734,6 +27794,7 @@ char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return r;
     }
+    if (k == _KW_BYTES) return mojo_dict_repr_slot_bytes(d, (MojoBytes *)(intptr_t)kw);
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return mojo_str_from_int(0);
     return mojo_dict_slot_repr(sl->val, sl->kind);
@@ -27748,6 +27809,7 @@ char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return r;
     }
+    if (k == _KW_BYTES) return mojo_dict_str_slot_bytes(d, (MojoBytes *)(intptr_t)kw);
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return mojo_str_from_int(0);
     if (sl->kind == 2) return strdup((char *)(intptr_t)sl->val);
@@ -27763,6 +27825,7 @@ int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) return mojo_dict_subscript_bytes_tagged(d, (MojoBytes *)(intptr_t)kw);
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) mojo_raise_key_error_int(iw);
     return _dict_slot_tagged(sl);
@@ -27778,6 +27841,7 @@ void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_int(d, (MojoBytes *)(intptr_t)kw, v); return; }
     _dict_set_ik(d, iw, v, 0, _kw_is_bool_box(kw));
 }
 
@@ -27791,6 +27855,7 @@ void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_double(d, (MojoBytes *)(intptr_t)kw, v); return; }
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
     _dict_set_ik(d, iw, bits, 1, _kw_is_bool_box(kw));
@@ -27806,6 +27871,7 @@ void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_str(d, (MojoBytes *)(intptr_t)kw, v); return; }
     _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 2, _kw_is_bool_box(kw));
 }
 
@@ -27837,6 +27903,7 @@ void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_bool(d, (MojoBytes *)(intptr_t)kw, (int)v); return; }
     _dict_set_ik(d, iw, v, 3, _kw_is_bool_box(kw));
 }
 
@@ -27850,6 +27917,7 @@ void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_none(d, (MojoBytes *)(intptr_t)kw); return; }
     _dict_set_ik(d, iw, 0, 4, _kw_is_bool_box(kw));
 }
 
@@ -27867,6 +27935,7 @@ void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_word(d, (MojoBytes *)(intptr_t)kw, w); return; }
     int64_t v;
     int64_t kind = _dict_box_slot_kind(w, &v);
     _dict_set_ik(d, iw, v, kind, _kw_is_bool_box(kw));
@@ -27882,6 +27951,7 @@ void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_struct(d, (MojoBytes *)(intptr_t)kw, v); return; }
     _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 5, _kw_is_bool_box(kw));
 }
 
@@ -27895,6 +27965,7 @@ void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_set_bytes_other_struct(d, (MojoBytes *)(intptr_t)kw, v); return; }
     _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 6, _kw_is_bool_box(kw));
 }
 
@@ -27907,6 +27978,7 @@ int mojo_dict_contains_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return hit;
     }
+    if (k == _KW_BYTES) return mojo_dict_contains_bytes(d, (MojoBytes *)(intptr_t)kw);
     return _dict_lookup_ik(d, iw) != NULL;
 }
 
@@ -27919,6 +27991,7 @@ int64_t mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) return mojo_dict_pop_bytes_int(d, (MojoBytes *)(intptr_t)kw, dflt);
     if (!d) return dflt;
     _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return dflt;
@@ -27948,6 +28021,7 @@ void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return;
     }
+    if (k == _KW_BYTES) { mojo_dict_del_item_bytes(d, (MojoBytes *)(intptr_t)kw); return; }
     if (!d) { mojo_raise_key_error_int(iw); return; }
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
@@ -27969,6 +28043,7 @@ double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
         sl = _dict_lookup_k(d, ck, 0);
         mojo_dict_key_free(ck);
     }
+    else if (k == _KW_BYTES) sl = _dict_lookup_bytes(d, (MojoBytes *)(intptr_t)kw);
     else sl = _dict_lookup_ik(d, iw);
     if (!sl) return dflt;
     double v;
@@ -28009,6 +28084,9 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
         mojo_dict_key_free(ck);
         return v;
     }
+    if (k == _KW_BYTES) {
+        return mojo_dict_setdefault_bytes_int(d, (MojoBytes *)(intptr_t)kw, dflt);
+    }
     if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_int_kw(d, kw);
     mojo_dict_set_int_kw(d, kw, dflt);
     return dflt;
@@ -28029,6 +28107,9 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
         else { mojo_dict_set_str(d, ck, dflt); _dict_note_key_object(d, ck, 0, kw); v = dflt; }
         mojo_dict_key_free(ck);
         return v;
+    }
+    if (k == _KW_BYTES) {
+        return mojo_dict_setdefault_bytes_str(d, (MojoBytes *)(intptr_t)kw, dflt);
     }
     if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_str_kw(d, kw);
     mojo_dict_set_str_kw(d, kw, dflt);
