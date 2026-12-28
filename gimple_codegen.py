@@ -4976,6 +4976,7 @@ class GimpleGen:
         'mojo_set_clear':        ('void',      ['MojoSet *']),
         'mojo_set_contains_int': ('int',       ['MojoSet *', 'int64_t']),
         'mojo_hasattr':          ('int',        ['int', 'char *']),
+        'mojo_word_container_hasattr': ('int', ['int64_t', 'char *']),
         'mojo_obj_getattr':      ('int64_t',   ['void *', 'char *']),
         'mojo_unsupported_iter': ('void',      ['char *']),
         'mojo_regex_search':     ('int', ['const ReNode *', 'const ReRange *', 'const ReClassInfo *',

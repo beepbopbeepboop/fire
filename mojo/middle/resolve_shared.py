@@ -1831,8 +1831,13 @@ def _infer_list_elem_type(gen, elements: list) -> str:
     # winning when it is not the common type. `void *` was tried here and is
     # wrong: appending a scalar element to a `void *` slot needs a cast the
     # list builder does not emit, which is its own `-Wint-conversion` error.
+    #
+    # The same applies when `char *` wins over a non-pointer (double, int,
+    # _Bool): `[1.5, 'one', 'two']` joined to `char *` by the pointer-wins
+    # rule in join(), which then read the double's bits as a char pointer and
+    # segfaulted. Any non-uniform mix means the literal is heterogeneous.
     if gimple_ctypes.TypeLattice.is_cstr(_joined) and any(
-            _t and gimple_ctypes.TypeLattice.ends_in_star(_t) and not gimple_ctypes.TypeLattice.is_cstr(_t) for _t in types):
+            not gimple_ctypes.TypeLattice.is_cstr(_t) for _t in types):
         return 'int64_t'
     # A literal of NOTHING BUT Python bools is a `_Bool` list, which
     # `_list_repr_fn` routes to `mojo_repr_list_bools` (that helper exists for

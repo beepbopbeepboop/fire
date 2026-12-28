@@ -15893,6 +15893,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
                 _elem_put(gen, it_val, gen._elem_types[_old_it_val])
             if _old_it_val in gen._nested_elem_types:
                 gen._nested_elem_types[it_val] = gen._nested_elem_types[_old_it_val]
+            ginf.carry_slot_kinds(gen, it_val, _old_it_val)
             # ...and the per-slot tuple types: a list of tuple literals
             # records them on the RHS temp, the assign carries them onto
             # the variable name, and WITHOUT this hop the cast temp loses

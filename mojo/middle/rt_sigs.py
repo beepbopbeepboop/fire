@@ -642,6 +642,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_globals_overflow_merge': ['void', 'MojoDict *', 'MojoDict *'],
     'mojo_half_to_bits': ['int64_t', '__fp16'],
     'mojo_hasattr': ['int', 'int', 'char *'],
+    'mojo_word_container_hasattr': ['int', 'int64_t', 'char *'],
     'mojo_hash': ['int64_t', 'int64_t'],
     'mojo_hash_str': ['int64_t', 'char *'],
     'mojo_hasher_finish': ['int64_t', 'int64_t'],
