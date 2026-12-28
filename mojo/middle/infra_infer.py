@@ -1396,9 +1396,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
     # the int64_t default already produced for every classmethod `cls` that
     # did not happen to call a string-named method — so this pins the one
     # shape that could disagree instead of inventing a new type.
+    # Element by element: compiled, `list(<untyped list>) == [<str>]` is False.
+    _decos = getattr(func, 'decorators', None) or []
     _is_classmethod = (
         owner_struct is not None
-        and list(getattr(func, 'decorators', None) or []) == ['classmethod'])
+        and len(_decos) == 1 and _as_str(_decos[0]) == 'classmethod')
     # For each parameter without a type annotation, infer from usage
     for pname, ptype in func.params:
         if _ann_absent(ptype):
