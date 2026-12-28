@@ -518,8 +518,11 @@ def _re_sub_repl_is_callback(gen, cb_arg) -> bool:
 
     Every LambdaExpr is a callable, capturing or not: a non-capturing one
     lifts to a bare top-level C function, a capturing one to a
-    MojoBoundMethod whose (fn, env) _lower_re_sub_callback unpacks. Neither
-    is a replacement string, so neither may fall to the else branch."""
+    MojoBoundMethod. Neither is a replacement string, so neither may fall
+    to the else branch. The callback rides to the runtime as its VALUE
+    word (the same packing `r.sub(cb, subj)` uses); `mojo_fnptr_call_1`
+    invokes a bare fnptr, a bound method and a vararg wrap alike with the
+    single match-handle argument."""
     if isinstance(cb_arg, gimple_ctypes.LambdaExpr):
         return True
     if not isinstance(cb_arg, gimple_ctypes.IdentExpr):
@@ -529,75 +532,6 @@ def _re_sub_repl_is_callback(gen, cb_arg) -> bool:
     if cb_arg.name in gen.var_types or cb_arg.name in gen._global_var_types:
         return False
     return True
-
-
-def _lower_re_sub_callback(gen, cb_arg) -> tuple[str, str]:
-    """Resolve a re.sub(pattern, CALLBACK, src) callback argument to a
-    (fn_ptr_temp, env_temp) pair of void* values, shared by both the
-    POSIX-backed mojo_re_sub_fn path and the regex-engine-backed
-    mojo_regex_sub_fn path (identical callback ABI: char *(*)(void *, char *)).
-
-    For LambdaExpr:
-    - If the lambda captures enclosing locals (detected by lower_expr adding it to
-      gen._closure_vals), its value is a MojoBoundMethod whose fn takes the env as
-      its leading argument (the mojo_bound_method_call_N convention). That is the
-      regex callback ABI exactly, so the callback gets (bm->fn, bm->self).
-    - If the lambda is non-capturing, lower_expr returns a bare function pointer,
-      which the callback path uses with env=0.
-    """
-    if isinstance(cb_arg, gimple_ctypes.IdentExpr) and cb_arg.name in gen._closure_envs:
-        # _closure_envs maps inner_name → env_var (NOT lifted_name)
-        # Get the actual lifted function name from _all_closures
-        _outer_cls = getattr(gen, '_all_closures', {}).get(gen.current_func_name, {})
-        _ci_cb = _outer_cls.get(cb_arg.name)
-        lifted_name = _ci_cb.lifted_name if _ci_cb else cb_arg.name
-        env_var = gen._closure_envs.get(cb_arg.name, '') or '0'
-        # GIMPLE: &func_name is not allowed; the callback param is void*,
-        # so we store the env and use a static C non-GIMPLE pointer to
-        # the function (valid from file scope) instead.
-        fn_ptr_t = gen._new_temp('void *')
-        static_name = f"_mojo_cb_{lifted_name}"
-        gen._cb_statics[static_name] = lifted_name
-        gen._copy(f"{fn_ptr_t}", static_name)
-        env_t = gen._new_temp('void *')
-        if env_var != '0':
-            gen._cast_into(env_t, 'void *', f"{env_var}")
-        else:
-            build.assign(gen, f'{env_t}', f'(void *)0')
-        return fn_ptr_t, env_t
-    # Fallback: treat callback as a simple function pointer.
-    #
-    # Route the conversion through `_coerce_to_type`, never a hand-written
-    # `(void *){cb_val}`: a bare top-level `def` lowers to the file-scope
-    # `static void * _funcptr_<fn>` (see calls_shared._callable_value_symbol),
-    # and a C-style cast whose operand is that GLOBAL DECL is not a legal
-    # raw-GIMPLE operand — gcc reports "invalid operand in unary operation"
-    # for `_t6 = (void *)_funcptr_repl_9f63a2;` inside a `__GIMPLE` body (the
-    # `.ci` parse `fire.py build` uses), while the bare assignment
-    # `_t6 = _funcptr_repl_9f63a2;` is accepted. `_coerce_to_type` already
-    # owns this rule (same `void *` is a plain copy, any other type is
-    # materialised into a register temp before the cast), so the fix is to
-    # use it rather than to spell a second answer here.
-    if isinstance(cb_arg, gimple_ctypes.LambdaExpr):
-        # Lower the lambda; after lowering, we can check whether it produced
-        # a bound method (capturing) or a bare function pointer (non-capturing)
-        # by looking in gen._closure_vals: the capturing path adds its result
-        # to _closure_vals, the non-capturing path does not.
-        cb_type, cb_val = gen.lower_expr(cb_arg)
-        if cb_val in gen._closure_vals:
-            fn_ptr_t = gen._call_expr('void *', 'mojo_bound_method_fn',
-                                      [('void *', cb_val)])
-            env_t = gen._call_expr('void *', 'mojo_bound_method_self',
-                                   [('void *', cb_val)])
-            return fn_ptr_t, env_t
-        fn_ptr_t = gen._cast('void *', cb_val)
-        env_t = gen._new_val('void *', '(void *)0')
-        return fn_ptr_t, env_t
-    # Fallback: treat callback as a simple function pointer.
-    cb_type, cb_val = gen.lower_expr(cb_arg)
-    fn_ptr_t = gen._new_val('void *', gen._coerce_to_type(cb_type, 'void *', cb_val))
-    env_t = gen._new_val('void *', '(void *)0')
-    return fn_ptr_t, env_t
 
 
 
@@ -5635,10 +5569,18 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         if cap_name not in gen.var_types:
             _var_put(gen, cap_name, cap_type)
 
-    # re.sub callbacks: force match param to char * and return type to char *
+    # re.sub callbacks: the match parameter is a WORD — the runtime's `_re_sub`
+    # calls the callback with a real MojoReMatch handle (`mojo_fnptr_call_1`),
+    # and the body's `m.group(...)` dispatches on it dynamically. It used to be
+    # forced to `char *` for the old static-table/POSIX ABI that passed the
+    # matched TEXT as the second argument; with a one-parameter lifted function
+    # that call landed the env word in the parameter and `m.group(1)` raised
+    # `AttributeError` (the re.sub-callback gap of the self-host dump-match
+    # work). The RETURN stays `char *`: the replacement the callback hands
+    # back is text, which is what `_re_sub` appends.
     if ci.is_re_sub_callback and node.params:
         match_param = node.params[0][0]
-        _var_put(gen, match_param, 'char *')
+        _var_put(gen, match_param, 'int64_t')
 
     if node.return_type:
         ret_type = gen._resolve_type(node.return_type)
@@ -5693,8 +5635,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
             param_strs.append(f"{ctype} {bare}")
             continue
         if ci.is_re_sub_callback and i == 0:
-            # First (match) param is always char * for re.sub callbacks
-            ctype = 'char *'
+            # First (match) param is the match-handle WORD for re.sub
+            # callbacks (see the `_var_put` forcing above).
+            ctype = 'int64_t'
         elif pname in _lambda_capture_types:
             # Same ci.captures-sourced type used to seed var_types
             # above (and to build the forward declaration in

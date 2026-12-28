@@ -881,6 +881,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_module_global_try_get': ['int64_t', 'char *', 'char *'],
     'mojo_module_global_try_set': ['int64_t', 'char *', 'char *', 'int64_t'],
     'mojo_module_not_compiled': ['void', 'char *', 'char *'],
+    'mojo_module_object': ['int64_t', 'char *'],
     'mojo_mul_word': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_ncurses_addstr': ['void', 'void *', 'char *'],
     'mojo_ncurses_attroff': ['void', 'void *', 'int64_t'],
