@@ -2148,6 +2148,22 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _none_tis = []
             for _ri, _rhs in enumerate(node.value.elements):
                 if gen._is_none_literal(_rhs):
+                    # A slot declared with a pointer type has its own None
+                    # (the null pointer). The box cast to `char *` is a
+                    # non-NULL string of garbage.
+                    _tg = targets[_ri]
+                    if isinstance(_tg, gimple_ctypes.IdentExpr):
+                        # Not declared yet: the type `_assign_target` would
+                        # declare it with is the inferred one.
+                        _tn = _as_str(_tg.name)
+                        _dt = gen.var_types.get(_tn)
+                        if _dt is None:
+                            _dt = gen._inferred_var_types.get(
+                                gen.current_func_name, {}).get(_tn)
+                        _dtn = '' if _dt is None else _as_str(_elem_name(_dt))
+                        if _dtn.endswith('*'):
+                            _pairs.append((_dtn, gen._cast(_dtn, '0')))
+                            continue
                     # `x, y, z = (0, "", None)`: the None slot binds the
                     # shared None BOX — the same value a single `z = None`
                     # does — so `z is None` asks the box's kind and `print(z)`
