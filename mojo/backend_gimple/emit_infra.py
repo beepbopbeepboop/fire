@@ -5349,6 +5349,18 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
             # single byte, so `name in self.var_types` looked up the low
             # byte of the pointer as the key and ALWAYS missed.
             ip = gen._cast('int64_t', val)
+            if (word_ok and transient
+                    and not gimple_ctypes.TypeLattice.is_cstr(actual)
+                    and not gimple_ctypes.TypeLattice.is_str(actual)):
+                # A dict KEY that is a boxed NON-string pointer (a tuple from
+                # a `-> tuple` call held in an untyped local). Cast to
+                # `char *` it was keyed by the bytes of the container's own
+                # header -- its data address -- so equal tuples missed and an
+                # unrelated one could hit, depending on ASLR. Hand the word to
+                # the `_kw` twin, which keys a container by content.
+                marker = gen._cast('char *', ip)
+                gen._kw_key_src[marker] = ip
+                return 'char *', marker
             return 'char *', gen._cast('char *', ip)
         # No tracked boxed-pointer origin: this is a genuine numeric Int
         # dict key (e.g. `Dict[Int, V]`'s `d[k] = v` / `k in d` / `d[k]`)
