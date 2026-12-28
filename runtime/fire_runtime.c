@@ -3491,7 +3491,12 @@ static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind)
         r->nboxes = l->len;
     }
     if (idx < 0 || idx >= l->len) return l->data[idx];
-    if (!r->boxes[idx]) {
+    /* A cached box describes the slot it was made from. A store of the same
+     * kind (`out[i] = "new"` over a str slot), a sort or a reverse changes the
+     * word under it without touching the row, so a box that no longer matches
+     * is replaced; the old one stays valid for whoever already holds it. */
+    MojoBox *_old = (MojoBox *)r->boxes[idx];
+    if (!_old || _old->bits != l->data[idx] || _old->kind != kind) {
         MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
         if (!bx) return l->data[idx];
         bx->magic = MOJO_BOX_MAGIC;
