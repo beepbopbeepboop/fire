@@ -11756,6 +11756,9 @@ static void _split_whitespace_into(MojoList *out, char *s) {
  * real whitespace-split flags, breaking exec of the child process. */
 MojoList *mojo_str_split(char *s, char *sep) {
     MojoList *l = mojo_list_new();
+    /* A str can travel boxed (a `getattr` with a default answers one): split
+     * the string it holds, not the box cell. */
+    s = mojo_word_str_view((int64_t)(intptr_t)s);
     if (!s) return l;
     if (!sep || !*sep) {
         _split_whitespace_into(l, s);
