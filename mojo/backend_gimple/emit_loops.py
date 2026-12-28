@@ -4363,18 +4363,21 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             gen._word_mark_boxed(cvar)
             gen._actual_types.pop(_as_str(cvar), None)
             gen._actual_types.pop(_as_str(var), None)
-            if share_var_with_sibling_arm or _tagged_read:
+            if share_var_with_sibling_arm:
                 # The dispatch arm of a loop over a word of unknown type: a
                 # slot may be a float box or a bare int, and arithmetic on the
                 # target must pick the int or the double answer by the box's
                 # kind at run time (`_tagged_arith_select`). Without the tag a
                 # boxed target is read as a double, so `x + 1` over `[10, 20]`
-                # printed 11.0. A tagged read from a kind-mixed list is the
-                # same shape: the element may be a kind-'v' int-0 box, a
-                # kind-'n' None box, a bare int, a str, etc., so the name
-                # must be treated as a tagged word (for `is None`, arithmetic,
-                # and repr) rather than as a plain word.
+                # printed 11.0.
                 gen._word_mark_tagged(cvar)
+            elif _tagged_read:
+                # A kind-mixed list's element may be a kind-'v' int-0 box, so
+                # `is None` must ask the box's kind. NOT the tagged mark: a
+                # tagged word's methods are lowered as list methods, and this
+                # element may be a dict (`for t in (d1, d2): t.pop(k, None)`
+                # raised "object is not a list").
+                gen._word_mark_maybe_none(cvar)
             build.assign(gen, f'{cvar}', f'(int64_t) {elem64}')
         elif gimple_ctypes.TypeLattice.is_double(suf):
             gen._rt_into(cvar, 'mojo_list_get_double', [f"{list_ptr}", idx_t])
