@@ -70,8 +70,11 @@ assumption all five items were the whole doc; master had since grown items
    the str()-of-forwarded-None identity fold (fixed 2026-12-28,
    `test_str_of_forwarded_none.py`; its `+` sibling, `s + '!'` on a forwarded
    None silently concatenating `""` instead of raising TypeError, fixed
-   2026-12-28, `test_str_concat_forwarded_none_raises.py`),
-   `bugs/TEST_print_frees_fresh_temp_stale_producer.md`.
+   2026-12-28, `test_str_concat_forwarded_none_raises.py`).
+   The literal-int stale-producer pin in `test_print_frees_fresh_temp.py`
+   (proven-plain `str()`/`print(int)` now emits `mojo_str_from_int`; the
+   unproven-word path still emits `mojo_str_word_fresh`) was fixed by
+   pinning both producers (2026-12-28).
 5. **FIXED for named callees, with two named remainders.** A call result whose
    callee is proven plain-int (`_callee_returns_plain_int`) is marked
    `int_word`, the existing fold answers, and the mark travels to the local
