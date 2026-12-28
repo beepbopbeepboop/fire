@@ -3491,9 +3491,14 @@ def demands_from_calls(found: dict, templates, own=()) -> dict:
     `found` comes from `all_instantiation_calls` over the same source, so the two
     halves of one consumer cannot disagree about what it wrote.
     """
+    from formal import simd_vectors as SV         # lazy — cycle
     wanted = {n for n in (templates or ()) if n} - {n for n in (own or ()) if n}
-    return {n: [a for a in found.get(n, ())] for n in sorted(wanted)
-            if found.get(n)}
+    # An integer `SIMD[DType.x, n]` is a vector VALUE this path lowers to its
+    # lanes, not an instantiation of std's `struct SIMD`.
+    out = {n: [a for a in found.get(n, ())
+               if not (n == "SIMD" and SV.is_vector_arguments(a))]
+           for n in sorted(wanted) if found.get(n)}
+    return {n: a for n, a in out.items() if a}
 
 
 def demands(consumer_src: str, templates, own=()) -> dict:
@@ -4038,6 +4043,7 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
     """Rewrite every USE of a generic template to the mangled instantiation, in
     place: `Base[Args](…)` and `Base.<attr>` alike."""
     from formal import model as M                  # lazy — cycle
+    from formal import simd_vectors as SV          # lazy — cycle
     from formal.build import _names_bound_in       # lazy — cycle
     uniq = _unique_instantiation(demap)
     by_base = instantiations_by_base(demap)
@@ -4112,6 +4118,8 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
                 n += 1
                 continue
             if not isinstance(node, F.CallExpr):
+                continue
+            if SV.is_vector_ctor(node):
                 continue
             base = _callee_base(node)
             if base is not None:

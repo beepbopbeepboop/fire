@@ -56,6 +56,7 @@ from formal import outgrows as OG
 from formal import python_objects as PO
 from formal import uncompiled as UC
 from formal import kept_blocks as KB
+from formal import simd_vectors as SV
 from formal import key_text as KT
 from formal import printed_kinds as PK
 from formal import dict_walks as DW
@@ -16164,9 +16165,6 @@ def _lower_scalar_casts(functions: list, structs_by_name: dict = None) -> int:
             continue
         count = [0]
         def _replace(node):
-            r = _size_of_simd_dtype_replacement(node, fn)
-            if r is not None:
-                return r
             r = _scalar_cast_replacement(node, fn, fields)
             if r is not None:
                 return r
@@ -16279,35 +16277,6 @@ def _type_of_ctor_replacement(node, fn, fields: dict):
         args=[node.args[0]], kwargs=[], line=node.line, col=node.col)
 
 
-_DTYPE_SIZES = {
-    "bool": 1, "int8": 1, "uint8": 1, "int16": 2, "uint16": 2,
-    "int32": 4, "uint32": 4, "float32": 4, "int64": 8, "uint64": 8,
-    "float64": 8, "int": 8, "uint": 8, "float16": 2, "bfloat16": 2,
-}
-
-
-def _size_of_simd_dtype_replacement(node, fn):
-    """Fold `size_of[value.dtype]()` when value is a bound SIMD name."""
-    if not isinstance(node, F.CallExpr) or node.args or node.kwargs:
-        return None
-    f = node.func
-    if not isinstance(f, F.SubscriptExpr):
-        return None
-    if not (isinstance(f.obj, F.IdentExpr) and f.obj.name == "size_of"):
-        return None
-    idx = f.index
-    if not (isinstance(idx, F.MemberExpr) and idx.member == "dtype"
-            and isinstance(idx.obj, F.IdentExpr)):
-        return None
-    info = M.simd_bound_info(fn, idx.obj)
-    if info is None:
-        return None
-    size = _DTYPE_SIZES.get(info[0].lower())
-    if size is None:
-        return None
-    return F.IntLiteral(value=size, line=node.line, col=node.col)
-
-
 def _scalar_annotation(ann) -> str | None:
     """The scalar a declaration spells (`UInt32`, `Scalar[DType.uint32]`).
 
@@ -16332,51 +16301,12 @@ def _scalar_annotation(ann) -> str | None:
         # exactly why `_SCALAR_ANNOTATIONS` above deliberately does not carry
         # `SIMD`. The lane count is the second type argument, and only the
         # literal `1` shows one lane.
-        info = _simd_annotation(ann)
-        if info is None or info[1] != "1":
+        args = M._split_type_args(ann)
+        if len(args) != 2 or args[1].strip() != "1":
             return None
-        return _CAST_CONSTRUCTORS.get(info[0].lower())
+        name = args[0].strip().removeprefix("DType").lstrip(".")
+        return _CAST_CONSTRUCTORS.get(name.lower())
     return _SCALAR_ANNOTATIONS.get(base) if ann.strip() == base else None
-
-
-def _simd_annotation(ann) -> tuple[str, str] | None:
-    """(dtype_name, length) for a bound `SIMD[...]` annotation, else None."""
-    if not isinstance(ann, str):
-        return None
-    if M.annotation_base_name(ann) != "SIMD":
-        return None
-    args = M._split_type_args(ann)
-    if len(args) < 2:
-        return None
-    dtype = args[0].strip().removeprefix("DType").lstrip(".")
-    length = args[1].strip()
-    if not dtype or not length or length in ("_", "..."):
-        return None
-    return (dtype, length)
-
-
-def _simd_binding_annotation(fn, name: str, seen=()) -> str | None:
-    """SIMD annotation for `name` when it is bound from `x.to_bits()`/identity.
-
-    Handles the fnv1a pattern: `bits = value.to_bits()` where `value` is a
-    bound SIMD. `to_bits()` on an integer vector is the identity (same bits),
-    so the result carries the same SIMD type.
-    """
-    if name in seen:
-        return None
-    values = _only_plain_bindings(fn, name)
-    anns = set()
-    for v in values or ():
-        if not isinstance(v, F.CallExpr) or v.kwargs or len(v.args) != 0:
-            continue
-        if not isinstance(v.func, F.MemberExpr) or v.func.member != "to_bits":
-            continue
-        recv = v.func.obj
-        if isinstance(recv, F.IdentExpr):
-            ann = _declared_annotations(fn).get(recv.name)
-            if _simd_annotation(ann):
-                anns.add(ann)
-    return anns.pop() if len(anns) == 1 else None
 
 
 def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
@@ -16404,12 +16334,7 @@ def _scalar_type_of(fn, e, fields: dict, seen=()) -> str | None:
             return None
         ann = _declared_annotations(fn).get(e.obj.name)
         if not isinstance(ann, str):
-            # bits = value.to_bits() where value: SIMD[D, n] — the to_bits()
-            # of an integer SIMD is the identity (same bits), so bits[i] has
-            # the same element scalar type as value.
-            ann = _simd_binding_annotation(fn, e.obj.name, seen)
-            if not isinstance(ann, str):
-                return None
+            return None
         base = M.annotation_base_name(ann)
         if base == 'SIMD':
             args = M._split_type_args(ann)
@@ -20755,6 +20680,12 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         SF.lower(stmts, _function_locals)
     # An operation on a struct is its method's, and has to be that call first: a
     # `/` between two objects is no division of numbers.
+    # Integer `SIMD[D, n]` values become tuples of their lanes, and a
+    # `SIMD[_, _]` template one instantiation per calling shape. Early, so
+    # every pass below sees only tuples and ordinary functions.
+    extra_structs, simd_lifted = SV.lower(
+        stmts, extra_structs,
+        lambda fn, e: _scalar_type_of(fn, e, {}))
     OPS.lower(stmts, _unit_structs(stmts, extra_structs), source_path,
               extra_functions, extra_module_functions,
               _compared_by_field(stmts, extra_structs), as_dylib)
@@ -21037,7 +20968,8 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _lower_scalar_casts(
         functions + [m for st in stmts if isinstance(st, F.StructDef)
                      for m in (getattr(st, "methods", None) or [])
-                     if isinstance(m, F.FunctionDef)], structs_by_name)
+                     if isinstance(m, F.FunctionDef)] + simd_lifted,
+        structs_by_name)
     # …and the EXCEPTION KIND TABLE, published here because `structs_by_name` is
     # the first point this unit's own class NAMES are complete: the table is
     # `CPYTHON_EXCEPTION_BASES` plus what this unit declares, numbered by sorted
@@ -21169,7 +21101,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     _hoist_value_type_construction_operands(
         functions, structs_by_name, dc_equality)
     method_owners = M.method_owner_names(structs)
-    functions = functions + _struct_methods(stmts)
+    functions = functions + _struct_methods(stmts) + simd_lifted
     # THE REPRESENTATION TABLE, derived ONCE for the module.
     #
     # `struct_is_framed` is not a cheap predicate: it counts the struct's
