@@ -157,6 +157,18 @@ PROGRAMS = {
         "p.py": "from lib import *\n"
                 "print(back(\"x\"), back(3), back(True), back(None))\n",
     }, "p.py"),
+    # part7's mechanism, pinned beyond the one shape above: `from lib import *`
+    # binds a function the starred module ITSELF re-exports from another module
+    # (`lib` imports `back` from `other`). `imported_function_defs` must walk the
+    # starred module's own imports via `_module_function_defs` and report `back`
+    # keyed by its own name; before the star-import block, `back("x")` printed
+    # an address instead of `x`.
+    "star_import_re_exported": ({
+        "other.py": "def back(s):\n    return s\n",
+        "lib.py": "from other import back\n",
+        "p.py": "from lib import *\n"
+                "print(back(\"x\"), back(3), back(True), back(None))\n",
+    }, "p.py"),
     # part8: `a == b` of parameters that are lists in one call and numbers in
     # another.
     "list_equality_kinds": ({

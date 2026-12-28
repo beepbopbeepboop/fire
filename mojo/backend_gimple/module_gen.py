@@ -3980,7 +3980,8 @@ def _emit_reflection_dispatch(self, parts):
                 if (_as_str(sn) + '_' + _mm_attr in _cm_names
                         or _mm_sym in _cm_names):
                     _mm_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
+                                f'mojo_class_handle ((int64_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL)')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
@@ -4005,7 +4006,8 @@ def _emit_reflection_dispatch(self, parts):
                 if (_as_str(sn) + '_' + _ia_attr in _cm_names_i
                         or _ia_sym in _cm_names_i):
                     _ia_recv = (f'(void *)(intptr_t)'
-                                f'{_struct_type_id(_as_str(sn))}LL')
+                                f'mojo_class_handle ((int64_t)'
+                                f'{_struct_type_id(_as_str(sn))}LL)')
                 get_lines.append(
                     f'  if (strcmp(attr, "{_ia_attr}") == 0) '
                     f'return (int64_t)(intptr_t)mojo_bound_method_new ('
@@ -9616,7 +9618,10 @@ def _gmp_fnptr_default_word(_node, _boxed: bool, _kind: bool, _none_default: boo
                 return 'mojo_box_none ()'
             return '(int64_t)0'
         if _nm in _BUILTIN_EXC_PARENT:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
+            # The class HANDLE word, not the bare tag: a default that is a
+            # class value answers the same word the class name lowers to
+            # (the int-equal-to-class-tag printing bug).
+            return f'mojo_class_handle ((int64_t){_struct_type_id(_nm)}LL)'
         return None
     return None
 
@@ -9770,7 +9775,9 @@ def _gmp_method_sig_default_word(self, _node, _boxed: bool, _kind: bool,
     if isinstance(_node, IdentExpr):
         _nm = _as_str(getattr(_node, 'name', ''))
         if _nm in _struct_names:
-            return f'(int64_t){_struct_type_id(_nm)}LL'
+            # The class HANDLE word, not the bare tag (a class default is a
+            # class value like any other).
+            return f'mojo_class_handle ((int64_t){_struct_type_id(_nm)}LL)'
     return _gmp_fnptr_default_word(_node, _boxed, _kind, _none_default)
 
 
@@ -11448,9 +11455,13 @@ def _gmp_from_import_accessor_extras(gen, stmts, own_names, tu_mod):
                 except Exception:
                     _home = None
                 if _home:
-                    # No member gate (see the docstring): a bare tag
-                    # literal references nothing, so any TU may answer it.
-                    _get = f'(int64_t){_struct_type_id(_as_str(_home[1]))}LL'
+                    # No member gate (see the docstring): the handle call
+                    # references nothing at compile time, so any TU may
+                    # answer it. The word is the class HANDLE, not the bare
+                    # tag: a class read through the module object is a class
+                    # value like any other.
+                    _get = f'mojo_class_handle ((int64_t)' \
+                           f'{_struct_type_id(_as_str(_home[1]))}LL)'
             if not _get and _tu_member:
                 _vhome = _gmp_home_module_defines_var(gen, _mod, _orig, 0, [])
                 if _vhome:
@@ -24235,6 +24246,13 @@ def _gmp_emit_type_name_table_decl(self, parts: list[str]) -> None:
         self._emitted_singletons.add('type_name_table')
         parts.append("static char * _mojo_type_name (int64_t tag)")
         parts.append("{")
+        # A class HANDLE (a static class's shared `mojo_class_handle`, a
+        # run-time class's `mojo_type_new`) answers its registered name:
+        # `type(x).__name__` reaches here with the handle `mojo_type_of`
+        # answers for an instance, and the tag chain below only knows the
+        # instances' header tags.
+        parts.append("  if (mojo_is_classobj (tag)) { int64_t _cnm = 0;")
+        parts.append("    if (mojo_classobj_lookup ((void *)(intptr_t)tag, \"__name__\", &_cnm)) return (char *)(intptr_t)_cnm; }")
         # dict not set: `sorted(<set>)` self-hosted is address order, so the
         # `_mojo_type_name` if-arm sequence reshuffled every --dump-full run.
         _type_name_set = {}

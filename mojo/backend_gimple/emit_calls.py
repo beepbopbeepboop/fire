@@ -9917,8 +9917,9 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         # A builtin exception class: the object may be an exception text block
         # (its class tag lives in the header) or a struct exception instance.
         # Ask the runtime, which knows the exception hierarchy (KeyError is a
-        # LookupError) and answers safely for any other value.
-        cw = gen._new_val('int64_t', f"{gimple_exprtypes._struct_type_id(type_name)}LL")
+        # LookupError) and answers safely for any other value. The class word
+        # is the shared HANDLE (a class value is never a bare tag).
+        cw = ginf.class_handle_word(gen, type_name)
         r = gen._call_expr('int', 'mojo_isinstance_word', [
             ('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw), ('int', '0')])
         return gen._cast('_Bool', r)
@@ -9984,7 +9985,9 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
             # class derived from a builtin is carried as one). The runtime
             # answers through the header's class tag and returns 0 for any
             # ordinary string; never read the pointer as a struct address.
-            cw = gen._new_val('int64_t', f'{target_id}LL')
+            # The class word is the shared HANDLE (a class value is never a
+            # bare tag).
+            cw = ginf.class_handle_word(gen, type_name)
             r = gen._call_expr('int', 'mojo_isinstance_word', [
                 ('int64_t', gen._to_int64(obj_type, obj_val)), ('int64_t', cw), ('int', '0')])
             return gen._cast('_Bool', r)
@@ -10502,14 +10505,14 @@ def _issubclass_refuse_known_nonclass(gen, node, ctype: str) -> None:
 def _issubclass_word(gen, node, name: str) -> str:
     """The `int64_t` class WORD for one `issubclass` operand.
 
-    A class-named operand is its type tag (`_struct_type_id`, the number every
-    allocation site stamps and the runtime class table files it under);
-    anything else is lowered as an ordinary expression and its static type is
-    checked first (see `_issubclass_refuse_known_nonclass`).
+    A class-named operand is its shared class handle (`mojo_class_handle` of
+    its `_struct_type_id` tag -- the number every allocation site stamps and
+    the runtime class table files it under); anything else is lowered as an
+    ordinary expression and its static type is checked first (see
+    `_issubclass_refuse_known_nonclass`).
     """
     if name != '':
-        return gen._new_val('int64_t',
-                            f'{gimple_exprtypes._struct_type_id(name)}LL')
+        return ginf.class_handle_word(gen, name)
     at, av = gen.lower_expr(node)
     _issubclass_refuse_known_nonclass(gen, node, at)
     return gen._to_int64(at, av)

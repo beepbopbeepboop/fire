@@ -124,8 +124,11 @@ crashes nothing), a `double` element fetches `mojo_list_get_double`
 with no coercion, a `float` element fetches the same double slot and
 coerces down to `float`, a `char *` element fetches
 `mojo_list_get_str`, and every other element fetches
-`mojo_list_get_int` as an `int64_t` word (coerced when the declared
-element type is narrower).
+`mojo_list_get_int_fast_lenient` as an `int64_t` word (coerced when
+the declared element type is narrower). The `_fast_lenient` accessor
+is the deliberate loop-internal twin of `mojo_list_get_int` (00775d970c):
+identical semantics but inlinable, so a loop-controlled element load
+does not pay a registry-probing call per element.
 
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
@@ -734,24 +737,27 @@ def main() -> int:
            [('lifted_handler',
              (('int64_t', '(int64_t)0'),
               ('char *', 'mojo_list_get_str(recv_val,(int64_t)0)')))]))
-    # Every other element fetches the int word as `int64_t`; a narrower
-    # declared element coerces from it.
+    # Every other element fetches the int word as `int64_t` via the
+    # lenient inlinable loop-internal twin (00775d970c: same semantics as
+    # mojo_list_get_int, but the load stays in-TU so a loop-controlled
+    # element read does not pay a registry-probing call per element);
+    # a narrower declared element coerces from it.
     check("consume_elements('MojoList *', 'int64_t') fetches int",
           lambda: _consume_result('MojoList *', 'int64_t'),
           (_ZERO,
-           [_LEN_CALL, ('int64_t', 'mojo_list_get_int',
+           [_LEN_CALL, ('int64_t', 'mojo_list_get_int_fast_lenient',
                         ('recv_val', '(int64_t)0'))],
            [],
            [('lifted_handler',
              (('int64_t', '(int64_t)0'),
-              ('int64_t', 'mojo_list_get_int(recv_val,(int64_t)0)')))]))
+              ('int64_t', 'mojo_list_get_int_fast_lenient(recv_val,(int64_t)0)')))]))
     check("consume_elements('MojoList *', 'int') fetches int, coerces",
           lambda: _consume_result('MojoList *', 'int'),
           (_ZERO,
-           [_LEN_CALL, ('int64_t', 'mojo_list_get_int',
+           [_LEN_CALL, ('int64_t', 'mojo_list_get_int_fast_lenient',
                         ('recv_val', '(int64_t)0'))],
            [('int64_t', 'int',
-             'mojo_list_get_int(recv_val,(int64_t)0)', 'elt_tmp')],
+             'mojo_list_get_int_fast_lenient(recv_val,(int64_t)0)', 'elt_tmp')],
            [('lifted_handler',
              (('int64_t', '(int64_t)0'), ('int', 'elt_tmp')))]))
     # A closure-captured handler shifts the element parameter one slot

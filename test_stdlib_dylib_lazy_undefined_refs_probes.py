@@ -2448,6 +2448,147 @@ def test_p21_bound_method_kwargs_bind_by_name_through_registry():
             'A', 'B', 'defc', '7', 'C2', '9', 'X', 'Y', 'P', 'Q'], r.stdout
 
 
+# part 22 (the dylib-client/definer symbol divergence — a link-mode client
+# hashing a different overload suffix than the definer's exported symbol):
+# the DYLIB-CLIENT half of p2's contract, in the client's OWN compile shape.
+# p2/p6/p7 compare the definer's compile against a caller compiled the same
+# way; this bug's caller is a link-mode client (`fire.py build`'s
+# `compile_linked`), whose gen carries the whole-closure type solver that
+# the definer's `compile_module_to_c` module compile never has (only
+# `_run_pipeline` builds one). The solver's S4 adoption typed
+# `Lib/_py_warnings.py`'s unannotated `filterwarnings` parameters from the
+# CLIENT's own call-site evidence (`'ignore'` -> `char * action`), so the
+# client named `_py_warnings_filterwarnings_32e796` against the dylib's
+# `..._37cfd8` (`int64_t action`) — `Undefined symbols` at link for every
+# link-mode client calling `warnings.filterwarnings`. The importer-side
+# signature snapshot (`_home_signature_ctypes`) now gates that adoption off
+# for a definer this TU does not inline-compile: the compile that emitted
+# the symbol had no solver to adopt with, so the snapshot must mirror it.
+#
+# The two compiles run in SEPARATE processes because the real dylib build
+# is one: the definer's compile publishes its committed signature to the
+# process-wide `_PUBLISHED_DEF_PTS` registry, and a same-process client
+# would answer from that tier (`_definer_committed_pts`) instead of the
+# gated snapshot path under test — measured to re-converge the two sides
+# even with the gate off, which would make this probe pass for the wrong
+# reason.
+_P22_FAMILY = r'_py_warnings_filterwarnings_\w+'
+
+_P22_DEFINER = (
+    "import re, sys\n"
+    "sys.path.insert(0, %r)\n"
+    "import build_stdlib_dylib as b\n"
+    "p = b._cpython_lib_module_path('_py_warnings')\n"
+    "c = b.compile_module_to_c(open(p).read(), p, '_py_warnings', linkable=False)\n"
+    "print('\\n'.join(sorted(set(re.findall(r'%s', c)))))\n" % (HERE, _P22_FAMILY)
+)
+
+_P22_CLIENT_SRC = ("import warnings\n"
+                   "\n"
+                   "\n"
+                   "def main():\n"
+                   "    warnings.filterwarnings('ignore', category=DeprecationWarning)\n"
+                   "    print('dw-ok')\n")
+
+_P22_CLIENT = (
+    "import os, re, sys, tempfile\n"
+    "sys.path.insert(0, %r)\n"
+    "import gimple_codegen\n"
+    "src = %r\n"
+    "with tempfile.TemporaryDirectory(prefix='p22_') as wd:\n"
+    "    p = os.path.join(wd, 'client.py')\n"
+    "    with open(p, 'w') as f:\n"
+    "        f.write(src)\n"
+    "    code, _d, _o, _c, _x = gimple_codegen.compile_linked(src, filename=p)\n"
+    "print('\\n'.join(sorted(set(re.findall(r'%s', code)))))\n"
+    % (HERE, _P22_CLIENT_SRC, _P22_FAMILY)
+)
+
+
+def test_p22_dylib_client_names_the_definers_symbol():
+    import subprocess
+    if not b._cpython_lib_module_path('_py_warnings'):
+        return  # a host Lib without the warnings family: nothing to pin here
+    d = subprocess.run([sys.executable, '-c', _P22_DEFINER], cwd=HERE,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=900)
+    assert d.returncode == 0, 'p22 definer compile failed:\n' + d.stdout[-3000:]
+    def_syms = {l.strip() for l in d.stdout.splitlines() if l.strip()}
+    assert len(def_syms) == 1, (
+        'the definer module compile emits an unexpected filterwarnings '
+        'symbol set: ' + repr(sorted(def_syms)))
+    c = subprocess.run([sys.executable, '-c', _P22_CLIENT], cwd=HERE,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, timeout=900)
+    assert c.returncode == 0, 'p22 client compile failed:\n' + c.stdout[-3000:]
+    ref_syms = {l.strip() for l in c.stdout.splitlines() if l.strip()}
+    assert ref_syms, (
+        'probe is stale: the link-mode client no longer names filterwarnings:\n'
+        + c.stdout[-2000:])
+    missing = sorted(ref_syms - def_syms)
+    assert not missing, (
+        'the link-mode client references %s but the definer module compile '
+        'emits only %s — the dylib would not resolve the client (undefined '
+        'symbol at link)' % (', '.join(sorted(ref_syms)),
+                             ', '.join(sorted(def_syms))))
+
+
+# part 22b (the guard half of the same fix): the S4 snapshot gate must stay
+# OPEN for a definer this TU inline-compiles — a link-mode `_link_inline_
+# modules` sibling (no dylib behind it), whose definition is emitted in THIS
+# translation unit on THIS gen's solver, so the client reference and the
+# definition adopt the same answer and must name one symbol. If the gate
+# ever narrowed to `do_imports` alone, these three shapes would diverge
+# (the reference would hash the un-adopted list against an adopted
+# definition) — this pins that they do not. All three compile in-process:
+# the definition and the reference are both in the one emitted C.
+_P22B_MOD = 'def g(x):\n    return x\n'
+
+_P22B_SHAPES = (
+    ('bare', 'import m22\n'
+             '\n'
+             '\n'
+             'def main():\n'
+             "    print(m22.g('hello'))\n"),
+    ('from', 'from m22 import g\n'
+             '\n'
+             '\n'
+             'def main():\n'
+             "    print(g('hello'))\n"),
+    ('from_alias', 'from m22 import g as gg\n'
+                   '\n'
+                   '\n'
+                   'def main():\n'
+                   "    print(gg('hello'))\n"),
+)
+
+
+def test_p22_link_inline_definer_suffix_agrees():
+    import tempfile
+    import gimple_codegen
+    family = r'\bm22_g_\w+'
+    for tag, client in _P22B_SHAPES:
+        with tempfile.TemporaryDirectory(prefix='p22b_') as td:
+            with open(os.path.join(td, 'm22.py'), 'w') as f:
+                f.write(_P22B_MOD)
+            hpath = os.path.join(td, 'h22.py')
+            with open(hpath, 'w') as f:
+                f.write(client)
+            code, _d, _o, _c, _x = gimple_codegen.compile_linked(
+                open(hpath).read(), filename=hpath)
+        def_syms = {s for s in _defs(code) if re.fullmatch(family, s)}
+        ref_syms = set(re.findall(family, code))
+        assert def_syms, ('p22b %s: the inline sibling emitted no m22.g '
+                          'definition — the probe shape is stale' % tag)
+        assert ref_syms, ('p22b %s: the client references no m22.g symbol' % tag)
+        missing = sorted(ref_syms - def_syms)
+        assert not missing, (
+            'p22b %s: the link-mode client references %s but the inline '
+            'definition is %s — the S4 snapshot gate closed for an '
+            'inline-compiled definer' % (tag, ', '.join(sorted(ref_syms)),
+                                         ', '.join(sorted(def_syms))))
+
+
 if __name__ == '__main__':
     part = sys.argv[1] if len(sys.argv) > 1 else ''
     prefix = 'test_%s_' % part if part else 'test_'

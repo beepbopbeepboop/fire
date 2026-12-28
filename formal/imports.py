@@ -3995,6 +3995,18 @@ def imported_function_defs(source_path: str, stmts: list,
         found = _function_def(path, original, project_root)
         if found is not None:
             out.setdefault(bound, found)
+    # A star import (`from lib import *`) leaves nothing in `_from_import_bindings`
+    # (its `names` list is empty), so its declared callee's functions must be read
+    # from the starred module itself, the same way a named import does.
+    for module in star_imported_modules(stmts):
+        path = resolve_module_path(module, relative_to=source_path,
+                                   project_root=project_root)
+        if not path:
+            continue
+        for name, fn in _module_function_defs(path, project_root).items():
+            if name in defined or name in out:
+                continue
+            out[name] = fn
     return out
 
 

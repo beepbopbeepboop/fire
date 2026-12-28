@@ -4299,6 +4299,14 @@ class GimpleGen:
         self._tsolve_param_path: str = ''
         # S4: the class whose method `_signature_ctypes` is typing ('' for a free function).
         self._tsolve_param_struct: str = ''
+        # S4: set while an importer-side signature snapshot resolves an EXTERNAL definer (one
+        # this TU does not inline-compile — `_definer_in_this_tu`): the compile that emitted
+        # that definer's symbol had no solver, so the snapshot must not adopt this gen's
+        # solver's call-site-evidence refinement either. Fixed the dylib-client/definer symbol
+        # divergence (a link-mode client hashing a different overload suffix than the definer's
+        # exported symbol — `warnings.filterwarnings`' `char *` vs `int64_t` `action`).
+        # See `_solver_param_adoption`.
+        self._tsolve_snapshot_gate: bool = False
         # Whether `_tsolve` holds a solution: an untyped None is erased word 0 in the
         # self-hosted binary, so `_tsolve is None` cannot be trusted there.
         self._tsolve_on: bool = False
@@ -4596,6 +4604,7 @@ class GimpleGen:
         'mojo_class_getattr_default': ('int64_t', ['int64_t', 'char *', 'int64_t']),
         'mojo_class_delattr':  ('void', ['int64_t', 'char *']),
         'mojo_type_new':       ('int64_t', ['char *']),
+        'mojo_class_handle':   ('int64_t', ['int64_t']),
         'mojo_word_is_type_value': ('int', ['int64_t']),
         'mojo_try_type_create3': ('int', ['int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t *']),
         'mojo_class_mark_type_subclass': ('void', ['int64_t']),
@@ -4909,7 +4918,6 @@ class GimpleGen:
         'mojo_int_str_transient': ('char *',   ['int64_t']),
         'mojo_cstr_or_int_release': ('void',   ['int64_t', 'char *']),
         'mojo_str_word_fresh':   ('char *',    ['int64_t']),
-        'mojo_str_declared_int': ('char *',    ['int64_t']),
         'mojo_word_str_or_none': ('char *',    ['int64_t']),
         'mojo_str_spread_list':  ('char *',    ['MojoList *', 'const char *']),
         'mojo_dict_new':         ('MojoDict *', []),

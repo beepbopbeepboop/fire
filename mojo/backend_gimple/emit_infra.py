@@ -9079,26 +9079,30 @@ def is_box_word_expr(gen, el, ev, include_dyn: bool = True) -> bool:
 
 
 def _proven_plain_number(gen, v) -> bool:
-    """`v` is a number and nothing else, so it is spelled as one: the runtime's
-    word discriminator would print an int equal to a class tag as that class."""
+    """`v` is a number and nothing else, so it is spelled as one without the
+    runtime's kind discrimination: a word proven to be an int (marked, not
+    merely unmarked-maybe-box) has no box, container, string or class-handle
+    reading to check for, and the decimal IS the answer."""
     return (gen._word_is_int_word(_as_str(v))
             and not gen._word_may_be_box(_as_str(v)))
 
 
-_DECLARED_INT_SPELLINGS: dict[str, bool] = {'int': True, 'Int': True}
+def class_handle_word(gen, name: str) -> str:
+    """The CLASS HANDLE word of a static class `name`: `mojo_class_handle` of
+    its `_struct_type_id` tag.
 
-
-def _declared_int_word(gen, v: str) -> bool:
-    """`v` is a parameter whose annotation as written is `int` / `Int`.
-
-    Weaker than `_proven_plain_number`: an annotation does not rule out a box
-    or a pointer arriving in the word, so the renderer is still a runtime one
-    (`mojo_str_declared_int`), which only declines to read a small number as a
-    class tag."""
-    _n: str = _as_str(v)
-    if _n not in gen._cur_param_decl_ann:
-        return False
-    return _as_str(gen._cur_param_decl_ann[_n]) in _DECLARED_INT_SPELLINGS
+    THE representation of a class value: a registered heap handle, one per tag,
+    shared by every lowering that hands the class out (a bare name, an import
+    alias, `type(x)`'s answer for an instance, `x.__class__`, a classmethod's
+    `cls`). A class word is never a bare integer, so an integer that happens to
+    equal a registered tag cannot be read as the class by any word renderer or
+    predicate -- the collision the int-equal-to-class-tag printing bug
+    described, closed at the representation instead of per call site. The tag
+    literal stays visible in the emitted C as the call's argument (the tag is
+    still the class table's key and the instances' header word)."""
+    _tv = gen._new_val('int64_t',
+                       f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(name))}LL')
+    return gen._rt_call('int64_t', 'mojo_class_handle', [f"{_tv}"])
 
 
 def box_word_value(gen, value_node, vtype: str, v: str,
@@ -11178,12 +11182,8 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # held in an int64_t, or a plain integer: str() via the runtime's
         # discriminator so kinds survive. For a plain integer it is the same
         # decimal string.
-        # A proven number that cannot be a box is spelled as one: the runtime
-        # discriminator would print an int equal to a class tag as that class.
-        if gimple_ctypes.TypeLattice.is_int_word(et) and _declared_int_word(gen, ev):
-            _sd = gen._call_expr('char *', 'mojo_str_declared_int', [('int64_t', nv)])
-            gen._note_fresh_result(_sd)
-            return _sd
+        # A proven number that cannot be a box is spelled as one: the decimal
+        # IS the answer, with no kind to discriminate.
         if gimple_ctypes.TypeLattice.is_int_word(et) \
                 and not _proven_plain_number(gen, ev):
             # The result is a FRESH copy the caller owns (`mojo_str_word_fresh`
@@ -15880,8 +15880,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 _rfn: str = 'mojo_cstr_or_int_str'
                 if _proven_plain_number(gen, aval):
                     _rfn = 'mojo_str_from_int'
-                elif _declared_int_word(gen, aval):
-                    _rfn = 'mojo_str_declared_int'
                 _rv = gen._call_expr('char *', _rfn, [('int64_t', aval)])
                 _cstr_held.append((aval, _rv))
                 resolved_parts.append(('char *', _rv))
@@ -15889,10 +15887,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
             if (_pi < len(part_nodes) and _is_may_hold_str_param(gen, part_nodes[_pi])) or gen._word_is_dyn(aval) \
                     or (_pi < len(part_nodes) and isinstance(part_nodes[_pi], IdentExpr)
                         and _as_str(part_nodes[_pi].name) in gen._dyn_word_locals):
-                _dfn: str = 'mojo_cstr_or_int_str'
-                if _declared_int_word(gen, aval):
-                    _dfn = 'mojo_str_declared_int'
-                _rv = gen._call_expr('char *', _dfn, [('int64_t', aval)])
+                _rv = gen._call_expr('char *', 'mojo_cstr_or_int_str', [('int64_t', aval)])
                 # CONVERT, do not print. This branch used to emit
                 # `print_fn` here and `continue` WITHOUT appending to
                 # `resolved_parts`, so a print with a second argument came
@@ -16270,11 +16265,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
             elif gimple_ctypes.TypeLattice.is_int_word(atype) \
                     and _proven_plain_number(gen, aval):
                 rv = gen._call_expr('char *', 'mojo_str_from_int', [('int64_t', aval)])
-                gen._rt_void(print_fn, [f"{rv}"])
-                gen._emit_call('void', '', 'free', [('char *', rv)])
-            elif gimple_ctypes.TypeLattice.is_int_word(atype) \
-                    and _declared_int_word(gen, aval):
-                rv = gen._call_expr('char *', 'mojo_str_declared_int', [('int64_t', aval)])
                 gen._rt_void(print_fn, [f"{rv}"])
                 gen._emit_call('void', '', 'free', [('char *', rv)])
             elif gimple_ctypes.TypeLattice.is_int_word(atype):

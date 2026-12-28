@@ -1988,17 +1988,17 @@ def _lie_builtin_value_map_fastpath(gen, name: str) -> tuple[str, str]:
 
 
 def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]:
-    """`name` a struct-field-known or imported class used as a value: an imported class answers its tag word, other class refs the zero placeholder.
+    """`name` a struct-field-known or imported class used as a value: an imported class answers its shared class handle, other class refs the zero placeholder.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
     # An IMPORTED class (`from datetime import date`) is a real
-    # runtime class value — its tag word, exactly as the
+    # runtime class value — its `mojo_class_handle` word, exactly as the
     # `_struct_bases` arm in `_lower_IdentExpr` answers for a class this TU
     # published bases for. The placeholder below answered 0 for
     # every struct-field-known name, so `date.today()` dispatched
     # on the null word and raised AttributeError (a20n467);
     # external-TU classes publish field types without bases, so
-    # they reached this arm instead of the tag arm in the caller. The
+    # they reached this arm instead of the handle arm in the caller. The
     # placeholder stays for the builtin TYPE names (DType &c.),
     # which are not runtime classes a call site dispatches on.
     # The alias-membership disjunct (a20n467 follow-up): a Lib
@@ -2008,13 +2008,11 @@ def _lie_class_as_value(gen, _class_as_value: str, name: str) -> tuple[str, str]
     # home-hop fallback but rightly never published into
     # `struct_field_types` (publication is in-unit-only), so the
     # field-types disjunct alone still missed it and every read
-    # lowered to the undeclared-name placeholder 0. The tag word
-    # is a pure function of the class name, so the cross-TU
+    # lowered to the undeclared-name placeholder 0. The tag is
+    # a pure function of the class name, so the cross-TU
     # dispatch answers against the home TU regardless.
     if name in gen._struct_import_aliases:
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(_class_as_value))}LL', f'  /* imported class {_class_as_value} as value */')
-        return 'int64_t', t
+        return 'int64_t', ginf.class_handle_word(gen, _as_str(_class_as_value))
     # int64_t, not int: this placeholder commonly flows into a (void *)
     # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
     # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
@@ -2140,28 +2138,28 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `A` used as a value and the class-value lowering below is this map.
     _class_as_value = _struct_import_alias(gen, _as_str(name))
     if _class_as_value in gen._struct_bases and name not in gen.var_types and name not in gen._global_var_types:
-        # A static class named as a VALUE is its type tag -- the word the run-time class table
-        # files it under (`type('C', (A, B), ns)` / `bases = (A, B)` hand it to
-        # `mojo_type_add_base`; CODEGEN_enum_runtime_class_creation stage 3). Not the
-        # zero placeholder below, which every class would share.
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_class_as_value)}LL', f'  /* class {_class_as_value} as value */')
-        return 'int64_t', t
+        # A static class named as a VALUE is its shared class HANDLE
+        # (`mojo_class_handle` of its type tag -- the word the run-time class
+        # table files it under (`type('C', (A, B), ns)` / `bases = (A, B)`
+        # hand it to `mojo_type_add_base`; CODEGEN_enum_runtime_class_creation
+        # stage 3)). Not the bare tag it used to be: a class value is a
+        # registered handle, so an integer equal to the tag cannot be read as
+        # the class (the int-equal-to-class-tag printing bug). Not
+        # the zero placeholder below, which every class would share.
+        return 'int64_t', ginf.class_handle_word(gen, _class_as_value)
     # A builtin EXCEPTION class used as a value (`category=DeprecationWarning`,
-    # `chk(Warning)`, a `filterwarnings` default): the same `_struct_type_id`
-    # tag word the arm above gives a declared class. The runtime files every
-    # builtin exception in its class table under this tag (with its CPython
-    # parent edges), which is what makes `isinstance(c, type)` and
-    # `issubclass(c, Warning)` answer for the word — the placeholder 0 below
+    # `chk(Warning)`, a `filterwarnings` default): the same class handle the
+    # arm above gives a declared class, over its `_struct_type_id` tag. The
+    # runtime files every builtin exception in its class table under this tag
+    # (with its CPython parent edges), which is what makes `isinstance(c, type)`
+    # and `issubclass(c, Warning)` answer for the word — the placeholder 0 below
     # made `_py_warnings.filterwarnings`' validation raise for every compiled
     # call. Gates mirror the arms around this one: a local binding shadows,
     # and a module global this module owns (`bare_global_read_plan` wins)
     # shadows the builtin; a sibling module's same-named global does not.
     if (name in gen._KNOWN_EXCEPTION_NAMES and name not in gen.var_types
             and not bare_global_read_plan(gen, name)[0]):
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_as_str(name))}LL', f'  /* builtin exception class {name} as value */')
-        return 'int64_t', t
+        return 'int64_t', ginf.class_handle_word(gen, _as_str(name))
     if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES
             or name in gen._struct_import_aliases)
             and name not in gen.var_types and name not in gen._global_var_types):
@@ -2195,9 +2193,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
             and name not in gen.var_types
             and not bare_global_read_plan(gen, name)[0]):
         if name == 'object':
-            t = gen._new_temp('int64_t')
-            build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(name)}LL', '  /* class object as value */')
-            return 'int64_t', t
+            return 'int64_t', ginf.class_handle_word(gen, name)
         _bl = gen._new_val('char *', gen._intern_string(_as_str(name)))
         return 'int64_t', _as_str(gen._rt_call('int64_t', 'mojo_builtin_type_handle', [f"{_bl}"]))
     # C function name used as a value (e.g. tokenize, MojoParser passed to
@@ -4808,37 +4804,30 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                          and module_member_is_struct(gen, module_name, node.member)))):
             # A REAL class value now: `Token = lx.Token`, and the
             # `_KIND = _info.KIND` at the top of c_parser/match.py. The class
-            # object is its type tag, exactly the value a local class name
-            # lowers to (see `_lower_IdentExpr`'s class-as-value branch), so
-            # attribute reads resolve through the run-time class table and the
-            # alias recorded for this assignment (`_gmi_record_class_value_
-            # aliases`) lets `_KIND.is_type_decl(...)` reach the classmethod.
+            # object is its shared class handle, exactly the value a local
+            # class name lowers to (see `_lower_IdentExpr`'s class-as-value
+            # branch), so attribute reads resolve through the run-time class
+            # table and the alias recorded for this assignment
+            # (`_gmi_record_class_value_aliases`) lets
+            # `_KIND.is_type_decl(...)` reach the classmethod.
             if node.member in gen.struct_field_types:
                 gmp._note_module_alias_struct_home(gen, module_name, node.member)
-                t = gen._new_temp('int64_t')
-                build.assign(gen, f'{t}',
-                             f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
-                             f'  /* class {module_name}.{node.member} as value */')
-                return 'int64_t', t
+                return 'int64_t', ginf.class_handle_word(gen, _as_str(node.member))
             # Verified by the outer gate's second disjunct
             # (`module_member_is_struct` — the home walk FOUND the
             # class in the module behind this alias) but not in this
             # TU's `struct_field_types`, because its home module is
             # not inlined here (`datetime.date`, defined in
             # `_pydatetime` — a20n467). It is still a real class, so
-            # it takes the same tag word as the branch above: the tag
-            # is a pure function of the class name and the cross-TU
-            # dispatch answers against the home TU. The stub 0 this
-            # branch used to emit made `datetime.date.today()`
+            # it takes the same handle word as the branch above: the
+            # tag is a pure function of the class name and the
+            # cross-TU dispatch answers against the home TU. The stub 0
+            # this branch used to emit made `datetime.date.today()`
             # dispatch on the null word and raise AttributeError.
             if (module_name in getattr(gen, '_module_alias_names', ())
                     and module_member_is_struct(gen, module_name, node.member)):
                 gmp._note_module_alias_struct_home(gen, module_name, node.member)
-                t = gen._new_temp('int64_t')
-                build.assign(gen, f'{t}',
-                             f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
-                             f'  /* class {module_name}.{node.member} as value */')
-                return 'int64_t', t
+                return 'int64_t', ginf.class_handle_word(gen, _as_str(node.member))
             t = gen._new_temp('int')
             build.assign(gen, f'{t}', f'0', f'  /* class value {module_name}.{node.member} — UNRESOLVED, class-as-value not modeled */')
             return 'int', t
@@ -5273,7 +5262,13 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         else:
             addr = gen._cast('int64_t', f"{ov}")
         tag = gen._call_expr('int64_t', 'mojo_read_type_tag', [('int64_t', addr)])
-        return 'int64_t', tag
+        # The class HANDLE of the tag, not the bare tag: `__class__` is a
+        # class VALUE, and the word a class name lowers to is its shared
+        # handle, so `x.__class__ == A` / `print(x.__class__)` agree with
+        # the class-as-value spelling (the int-equal-to-class-tag printing
+        # bug). A non-struct word's garbage tag reads as 0 and
+        # `mojo_class_handle(0)` answers 0, the sentinel above.
+        return 'int64_t', gen._rt_call('int64_t', 'mojo_class_handle', [f"{tag}"])
 
     op = '->' if '*' in _as_str(ot) else '.'
     struct_name = gimple_exprtypes._struct_name_of(ot)
@@ -5317,18 +5312,15 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             'MojoDict *', '_mojo_dispatch_asdict', [(ot, ov)])
     # A nested class of this struct (`self._Section` where
     # `class _Section` is declared in the class body): the class VALUE
-    # is its type tag, exactly what a bare class name lowers to. Without
-    # this arm the read fell through to the phantom presence-checked
-    # FIELD the self-reads mint created for the name and raised
-    # AttributeError on the never-set slot (the mint now skips nested
-    # names; the hoisted struct is registered like any module struct).
+    # is its shared class handle, exactly what a bare class name lowers
+    # to. Without this arm the read fell through to the phantom
+    # presence-checked FIELD the self-reads mint created for the name
+    # and raised AttributeError on the never-set slot (the mint now
+    # skips nested names; the hoisted struct is registered like any
+    # module struct).
     if (getattr(gen, '_nested_struct_parent', None) or {}).get(node.member) == struct_name:
         gen._struct_allocs_needed.add(_as_str(node.member))
-        t = gen._new_temp('int64_t')
-        build.assign(gen, f'{t}',
-                     f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
-                     f'  /* nested class {struct_name}.{node.member} as value */')
-        return 'int64_t', t
+        return 'int64_t', ginf.class_handle_word(gen, _as_str(node.member))
     # Span/StringSlice's `mut` bracket-parameter isn't a real field of the
     # erased fat-pointer struct (see struct_field_types['Span'] and
     # _param_ctype's _span_mut_params bookkeeping) — resolve it from the

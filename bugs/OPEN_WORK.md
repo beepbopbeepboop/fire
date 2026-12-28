@@ -53,12 +53,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/focus/FORMAL_library_export_remainders.md` | **unclaimed** | Formal module libraries: what is left of the export refusals |
 | `bugs/hard/FORMAL_a_structs_method_is_not_asked.md` | **unclaimed** | a struct's method that nothing asks |
 
-### `formal/imports` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part7.md` | **unclaimed** | `from m import *` brings no declarations in (part 7) |
-
 ### `formal/key_text` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |

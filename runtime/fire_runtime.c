@@ -5994,6 +5994,11 @@ MojoVarargFn *mojo_vararg_fn_new(void *fn, void *self, int64_t n_fixed, int64_t 
  * (the `_reg_struct_tag` note lands only on first allocation). */
 int mojo_is_callable_word(int64_t v) {
     if (v <= 0) return 0;
+    /* A class HANDLE (a static class's shared `mojo_class_handle`, a run-time
+     * class's `mojo_type_new`): the class itself, and classes are callable
+     * (construction through the dc-builder / alloc-by-tag registries
+     * `mojo_classobj_call` and `mojo_dyn_call` route to). */
+    if (mojo_is_classobj(v)) return 1;
     /* Tag registries first, before the small-value guard below: a
      * program-mode class tag is a small sequential int (67 in the pin),
      * and `mojo_dyn_call` already treats tag-range words as classes, so
@@ -6467,6 +6472,11 @@ static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 
 int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 {
+    /* A class HANDLE (`cls` in a classmethod, `type(obj)`, a class value a
+     * dict stored): unwrap to its tag so the construction arms below see the
+     * same word a bare tag spelling always gave them. A handle is not a code
+     * address, and the dispatch past these arms would call it as one. */
+    if (mojo_is_classobj(fn)) fn = mojo_classobj_tag(fn);
     /* A compiled class VALUE called through a variable: the word is the
      * bare type tag (`cls` in a classmethod, `type(obj)`), never a
      * function pointer. Tags are small (< 2^31); code addresses on this
@@ -26880,17 +26890,6 @@ char *mojo_str_word_fresh(int64_t v)
     return d;
 }
 
-/* `str(v)` for a word the source declares `int`. Every number up to the
- * largest class tag is spelled as a number, so an int that happens to equal a
- * tag does not come out as `<class 'NAME'>`. A larger word may be a box or a
- * pointer the annotation did not promise away, so it takes the generic path.
- * Returns a fresh string the caller owns. */
-char *mojo_str_declared_int(int64_t v)
-{
-    if (v <= 0x7fffffffLL) return mojo_str_from_int(v);
-    return mojo_str_word_fresh(v);
-}
-
 /* `str(v)` for a REFS-ONLY word (stage 5c DECISION rule 1): the slot's
  * non-`None` values are all references, so the bare zero IS `None` (a live
  * reference is never NULL). A per-file compile can leave such a field at the
@@ -29501,6 +29500,18 @@ void mojo_fnptr_defaults_register(void *fp, int64_t n_total, int64_t *words, int
 
 int64_t mojo_fnptr_call_padded(void *fp, int64_t n, int64_t *args)
 {
+    /* A tag-range word is a class tag or a small integer, never a code
+     * address on this platform (tags are < 2^31; code addresses are not).
+     * Every caller that can legitimately hold a class word dispatches
+     * construction before reaching here (the fnptr helpers' classobj /
+     * dc-tag / tag-construct arms, `mojo_dyn_call`'s unwrap), so a
+     * tag-range word at this point is an integer called as a function --
+     * CPython's TypeError, not a jump to the tag address (a SIGBUS at the
+     * word). */
+    if (fp && (uintptr_t)fp < (1ULL << 31)) {
+        mojo_raise_type_error((char *)"'int' object is not callable");
+        return 0;
+    }
     _FnDefaults *e = 0;
     if (fp && _fp_defaults_tab) {
         _FnDefaults *s = _fp_defaults_slot(fp, _fp_defaults_cap, _fp_defaults_tab);
@@ -31607,7 +31618,9 @@ typedef struct MojoClassRec {
     int type_subclass;          /* created with a `type` base: calling it with
                                    (name, bases, ns) CREATES a class (it is a
                                    metaclass), it does not make an instance */
-    int64_t handle;             /* the class handle `mojo_type_new` made for this tag, 0 = a static class */
+    int64_t handle;             /* the class handle for this tag: `mojo_type_new`'s for a
+                                   run-time class, `mojo_class_handle`'s shared one for a
+                                   static class (0 until one is asked for) */
     MojoDict *attrs;
     struct MojoClassRec *next;
 } MojoClassRec;
@@ -31688,7 +31701,7 @@ void mojo_class_register(int64_t tag, int64_t base_tag, char *name)
 }
 void mojo_class_setattr(int64_t tag, char *name, int64_t word)
 {
-    mojo_dict_set_int(_class_get(tag)->attrs, name, word);
+    mojo_dict_set_int(_class_get(mojo_classobj_tag(tag))->attrs, name, word);
 }
 /* ── Builtin exception classes in the class table ──────────────────────
  * A builtin exception name read as a VALUE lowers to its `_struct_type_id`
@@ -31863,12 +31876,12 @@ static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
 }
 int mojo_class_hasattr(int64_t tag, char *name)
 {
-    int64_t w; return _class_lookup(tag, name, &w, 0);
+    int64_t w; return _class_lookup(mojo_classobj_tag(tag), name, &w, 0);
 }
 int64_t mojo_class_getattr(int64_t tag, char *name)
 {
     int64_t w;
-    if (_class_lookup(tag, name, &w, 0)) return w;
+    if (_class_lookup(mojo_classobj_tag(tag), name, &w, 0)) return w;
     mojo_raise_attribute_error(name);
     return 0;
 }
@@ -31881,14 +31894,14 @@ int64_t mojo_class_getattr(int64_t tag, char *name)
  * `ast_rewriter._desugar_one_enum` binds `K.__members__ = K__members` as a
  * class attribute after the member globals, so the class table (which every
  * module's class-attribute reader feeds and `mojo_class_register` files by
- * tag) has it here. A word that is not a registered class tag, or a class
+ * tag) has it here. A word that is not a class (handle or tag), or a class
  * with no such attribute, answers 0 — the callers treat that as "not a class"
  * and fall through to their other arms, so this is a probe, not a claim. */
 MojoList *mojo_class_members(int64_t w)
 {
     int64_t m = 0;
     if (w <= 0) return 0;
-    if (!_class_lookup(w, "__members__", &m, 0)) return 0;
+    if (!_class_lookup(mojo_classobj_tag(w), "__members__", &m, 0)) return 0;
     if (!mojo_is_registered_list(m)) return 0;
     return (MojoList *)(intptr_t)m;
 }
@@ -31896,17 +31909,17 @@ MojoList *mojo_class_members(int64_t w)
 int64_t mojo_class_getattr_default(int64_t tag, char *name, int64_t dflt)
 {
     int64_t w;
-    return _class_lookup(tag, name, &w, 0) ? w : dflt;
+    return _class_lookup(mojo_classobj_tag(tag), name, &w, 0) ? w : dflt;
 }
 void mojo_class_delattr(int64_t tag, char *name)
 {
-    MojoClassRec *c = _class_find(tag);
+    MojoClassRec *c = _class_find(mojo_classobj_tag(tag));
     if (!c || !mojo_dict_contains(c->attrs, name)) { mojo_raise_attribute_error(name); return; }
     (void)mojo_dict_pop_int(c->attrs, name, 0);
 }
 
-/* Run-time class OBJECTS: what the 3-argument `type(name, bases, namespace)` returns. A static
- * class is its type tag; a class made at run time is a small heap handle whose first word is
+/* Run-time class OBJECTS: what the 3-argument `type(name, bases, namespace)` returns. A
+ * class made at run time is a small heap handle whose first word is
  * `MOJO_CLASSOBJ_MAGIC` (the slot `mojo_read_type_tag_safe` reads), followed by the tag its
  * class-table entry is filed under. `Foo.x`, `Foo.x = v`, `getattr(Foo, ..)` on the handle
  * reach the class table through `mojo_classobj_getattr / mojo_classobj_setattr`. */
@@ -31928,27 +31941,50 @@ int64_t mojo_type_new(char *name)
     _class_get(tag)->handle = (int64_t)(intptr_t)o;
     return (int64_t)(intptr_t)o;
 }
-/* CPython's `<class 'NAME'>` text for a CLASS WORD: a builtin type handle, a
- * run-time class-object handle (`Foo = type(...)`), or a static class's type
- * tag from the class table (including the builtin exception/object classes).
- * A fresh block the caller owns, or NULL when `w` is not a class word. The
- * one renderer every word/int spelling asks, so a class word inside a list,
- * as a dict key/value, or on its own cannot print as its integer tag. */
+/* THE class value of a STATIC class: a shared, registered handle for its type
+ * tag, the boxed representation a class-as-value lowerings hand out (the same
+ * discipline `None` is boxed under). A class word is a heap handle or a
+ * builtin-type handle and NEVER a bare integer, so an integer that happens to
+ * equal a registered tag cannot be read as the class anywhere a word is asked
+ * what it is (the int-equal-to-class-tag printing bug): the tag
+ * stays the class table's internal key and the instances' header word, and
+ * only this handle answers "the class itself". One handle per tag, created on
+ * first ask and cached in the record; the builtin exception/object classes are
+ * ensured first so the handle always lands on a NAMED record (the repr and
+ * `__name__` read the name). A tag outside the static range (0, a pointer, a
+ * run-time class's bit-62 tag) answers 0 -- those words are not static class
+ * values and keep whatever meaning they already had. */
+int64_t mojo_class_handle(int64_t tag)
+{
+    if (tag <= 0 || (uint64_t)tag > 0x7fffffffULL) return 0;
+    _ensure_builtin_exc_classes();
+    MojoClassRec *c = _class_get(tag);
+    if (c->handle) return c->handle;
+    MojoClassObj *o = (MojoClassObj *)malloc(sizeof *o);
+    if (!o) return 0;
+    o->magic = MOJO_CLASSOBJ_MAGIC; o->tag = tag;
+    _pr_add(&_reg_classobj, (uint64_t)(uintptr_t)o);
+    c->handle = (int64_t)(intptr_t)o;
+    return c->handle;
+}
+/* CPython's `<class 'NAME'>` text for a CLASS WORD: a builtin type handle or
+ * a class handle (`mojo_type_new`'s for a run-time class, `mojo_class_handle`'s
+ * shared one for a static class -- including the builtin exception/object
+ * classes). A fresh block the caller owns, or NULL when `w` is not a class
+ * word. The one renderer every word/int spelling asks, so a class word inside
+ * a list, as a dict key/value, or on its own cannot print as its integer tag.
+ * A BARE integer word is never a class word: before the boxed static-class
+ * handle, this read any word up to 0x7fffffff as a potential tag and printed
+ * an int equal to one as `<class 'NAME'>` -- the collision the handle removes
+ * at the representation, not per call site. */
 char *mojo_type_word_repr(int64_t w)
 {
     if (mojo_is_builtin_type(w)) return mojo_builtin_type_repr(w);
-    int64_t tag;
     if (mojo_is_classobj(w)) {
-        tag = ((MojoClassObj *)(intptr_t)w)->tag;
-    } else {
-        /* Static class tags are 31-bit `_struct_type_id` hashes; a larger
-         * word (a pointer, a large integer) cannot name a class record. */
-        if ((uint64_t)w > 0x7fffffffULL) return 0;
-        _ensure_builtin_exc_classes();
-        tag = w;
+        MojoClassRec *c = _class_find(((MojoClassObj *)(intptr_t)w)->tag);
+        return (c && c->name) ? _class_type_repr(c->name) : 0;
     }
-    MojoClassRec *c = _class_find(tag);
-    return (c && c->name) ? _class_type_repr(c->name) : 0;
+    return 0;
 }
 /* A registry, not a magic-number read: `mojo_fnptr_call_N` asks this of EVERY dynamically
  * called word, and a plain function pointer's first bytes are code, which must never be able
@@ -32017,6 +32053,31 @@ int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64
     if (n == 3 && _class_is_type_subclass(ctag, 0)) {
         int64_t created;
         if (mojo_try_type_create3(a0, a1, a2, cls, &created)) return created;
+    }
+    /* A STATIC compiled class called as `Cls(...)`: a real struct instance,
+       constructed through the same dataclass-builder / alloc-by-tag
+       registries the fnptr helpers route bare tag words through
+       (`mojo_fp_is_dc_tag` / `mojo_fp_is_tag_construct` -- a handle is not
+       tag-range, so a static class value reaches here instead of those
+       arms). Without this the call fell to the instobj path below and
+       built a dynamic-attribute object where CPython builds the class's
+       own instance. A run-time class (`type(...)`) registers no
+       construction, so it keeps the instobj path. */
+    if (mojo_dc_construct_registered(ctag))
+        return mojo_dc_construct_words(ctag, n, a0, a1, a2, a3, a4, a5, a6, 0, 0);
+    if (mojo_tag_construct_registered(ctag))
+        return mojo_tag_construct_words(ctag, n, a0, a1, a2, a3, a4, a5, a6, 0, 0);
+    /* A STATIC class handle with no construction registration: this compile
+       has no alloc function for it (program mode seeds the alloc-by-tag
+       registry only from direct constructions -- the recorded residual in
+       test_gimple's construct_through_class_tag_word), and the instobj path
+       below would hand the class's compiled `__init__` a 16-byte block as a
+       struct instance -- the field stores would write past it. Raise instead
+       of corrupting; a run-time class (`type(...)`, a bit-62 tag) keeps the
+       instobj path. */
+    if ((uint64_t)ctag <= 0x7fffffffULL) {
+        mojo_raise_type_error((char *)"a class called through a value must be constructed directly somewhere in this compile");
+        return 0;
     }
     MojoInstObj *o = (MojoInstObj *)malloc(sizeof *o);
     o->magic = MOJO_INSTOBJ_MAGIC; o->tag = ctag;
@@ -32119,19 +32180,18 @@ int mojo_isinstance_rtclass(int64_t obj, int64_t cls)
     return _class_derives(((MojoInstObj *)(intptr_t)obj)->tag, mojo_classobj_tag(cls), 0);
 }
 /* `isinstance(x, type)`: every class is one — a class made at run time
- * (a class-object handle), a builtin type (`int`, `str`, ...: the
- * registered builtin-type handles, whose words are constructor addresses),
- * or a static class's type tag filed in the class table (which includes
- * the builtin exception classes, ensured above). Anything else — an
- * instance pointer, a plain integer, a container — is not a class: the
- * tags are 31-bit values or carry bit 62, so no heap pointer or function
- * address in the table's population can read as one. */
+ * (a class-object handle), a static class (`mojo_class_handle`'s shared
+ * handle), or a builtin type (`int`, `str`, ...: the registered builtin-type
+ * handles, whose words are constructor addresses). Anything else — an
+ * instance pointer, a plain integer, a container — is not a class. A bare
+ * integer word is never a class word: before static classes were boxed,
+ * this read any word up to 0x7fffffff as a class-table tag and answered 1
+ * for an int equal to one. */
 int mojo_isinstance_type(int64_t w)
 {
     if (mojo_is_classobj(w)) return 1;
     if (mojo_is_builtin_type(w)) return 1;
-    _ensure_builtin_exc_classes();
-    return _class_find(w) != 0;
+    return 0;
 }
 /* `isinstance(obj, T)` for a builtin type `T`, by its name. The numbers are
  * the codegen's `_TYPE_IDS`. */
@@ -32176,8 +32236,10 @@ static int _isinstance_word(int64_t obj, int64_t cls)
     }
     if (mojo_is_builtin_type(cls)) return _isinstance_builtin(obj, _builtin_type_name_of(cls));
     _ensure_builtin_exc_classes();
-    if (cls == _builtin_exc_class_tag("object")) return 1;
-    if (mojo_is_classobj(cls) || _class_find(cls)) {
+    /* `object` answers 1 for every word, however its handle travelled (a
+     * bare tag from an internal producer, a `mojo_class_handle` value). */
+    if (mojo_classobj_tag(cls) == _builtin_exc_class_tag("object")) return 1;
+    if (mojo_is_classobj(cls)) {
         int64_t etag = mojo_exc_text_type(obj);
         if (etag) {
             const char *ename = mojo_exc_class_name(etag);
@@ -32225,32 +32287,32 @@ int mojo_isinstance_word(int64_t obj, int64_t cls, int found)
     }
     return _isinstance_word(obj, cls);
 }
-/* 1 when `w` names a class: a run-time class handle, or a static class's type
- * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind
- * `issubclass(<word>, object)`, which is True for exactly those words. */
+/* 1 when `w` names a class: a class handle — `mojo_type_new`'s for a run-time
+ * class, `mojo_class_handle`'s shared one for a static class (the word
+ * `_lower_IdentExpr` lowers a class name to). The query behind
+ * `issubclass(<word>, object)`, which is True for exactly those words. A bare
+ * integer word is never a class: the boxed static handle removed the old
+ * reading of any word equal to a class-table tag as the class itself. */
 int mojo_is_classword(int64_t w)
 {
-    if (mojo_is_classobj(w)) return 1;
-    _ensure_builtin_exc_classes();
-    return _class_find(w) != 0;
+    return mojo_is_classobj(w);
 }
 /* `issubclass(a, b)` over the run-time class table. Both operands are class
- * words: a class handle from `mojo_type_new`, or a static class's type tag.
- * A word that is neither (an integer, a string, a container) is not a class
- * and answers 0 -- which is what the compiler's own guard
- * `isinstance(value, type) and issubclass(value, BaseException)` needs, since
- * that guard has already established the word is a class. `object` is the top
- * of every hierarchy and is answered by the lowering, not here. The
- * derivation walk is `_class_derives`, the same one `isinstance` uses. */
+ * HANDLES (a class made at run time, or a static class's shared
+ * `mojo_class_handle`). A word that is not one (an integer, a string, a
+ * container, a bare tag) is not a class and answers 0 -- which is what the
+ * compiler's own guard `isinstance(value, type) and issubclass(value,
+ * BaseException)` needs, since that guard has already established the word
+ * is a class. `object` is the top of every hierarchy and is answered by the
+ * lowering, not here. The derivation walk is `_class_derives`, the same one
+ * `isinstance` uses. */
 int mojo_issubclass_rtclass(int64_t a, int64_t b)
 {
     int64_t atag, btag;
     _ensure_builtin_exc_classes();
     if (mojo_is_classobj(a)) atag = ((MojoClassObj *)(intptr_t)a)->tag;
-    else if (_class_find(a)) atag = a;
     else return 0;
     if (mojo_is_classobj(b)) btag = ((MojoClassObj *)(intptr_t)b)->tag;
-    else if (_class_find(b)) btag = b;
     else return 0;
     return _class_derives(atag, btag, 0);
 }
@@ -32271,14 +32333,15 @@ static int64_t _builtin_type_handle_of_word(int64_t w)
 /* `type(x)` for a word that may be a run-time class or an instance of one: a class is an
  * instance of its metaclass (plain `type` when it has none), an instance's type is its class;
  * a word of builtin kind answers its builtin type handle (so `print(type(x))` spells
- * `<class 'int'>` and `type(x) == type(y)` compares by identity); anything else is the
- * struct tag `type(x)` has always been. */
+ * `<class 'int'>` and `type(x) == type(y)` compares by identity); a struct instance answers
+ * its class's shared `mojo_class_handle` -- the same word the class name lowers to, so
+ * `type(a) == A` and `print(type(a))` agree with the class-as-value spelling. */
 int64_t mojo_type_of(int64_t w)
 {
     int64_t etag = mojo_exc_text_type(w);
     if (etag) {
         const char *ename = mojo_exc_class_name(etag);
-        if (ename) return _builtin_exc_class_tag(ename);
+        if (ename) return mojo_class_handle(_builtin_exc_class_tag(ename));
     }
     if (mojo_is_classobj(w)) {
         MojoClassRec *c = _class_find(((MojoClassObj *)(intptr_t)w)->tag);
@@ -32289,16 +32352,25 @@ int64_t mojo_type_of(int64_t w)
         MojoClassRec *c = _class_find(((MojoInstObj *)(intptr_t)w)->tag);
         if (c && c->handle) return c->handle;
     }
-    /* A static class word is an instance of `type` (or its recorded
-     * metaclass): `type(object)` and `type(SomeClass)` answer `<class 'type'>`
-     * rather than being read as a plain int word below. */
+    /* A bare static-class TAG word (an internal producer's, never a user
+     * value since class values are handles now) is an instance of `type` (or
+     * its recorded metaclass): `type(object)` answers `<class 'type'>` rather
+     * than being read as a plain int word below. Kept as the stray-tag answer;
+     * it is also why an int equal to a tag still cannot reach the dereferencing
+     * kind read below. */
     _ensure_builtin_exc_classes();
     if (_class_find(w)) return (int64_t)(intptr_t)mojo_type;
     {
         int64_t _bh = _builtin_type_handle_of_word(w);
         if (_bh) return _bh;
     }
-    return mojo_read_type_tag_safe(w);
+    /* A struct instance: its class, as the shared handle (0 for a word whose
+     * leading tag read is not a struct's -- the old bare-tag answer printed
+     * as an integer there too). */
+    {
+        int64_t _t = mojo_read_type_tag_safe(w);
+        return _t ? mojo_class_handle(_t) : 0;
+    }
 }
 /* 1 and *out set when `obj` is an instance whose class (or a base) has `attr` */
 int mojo_instobj_class_lookup(void *obj, char *attr, int64_t *out)
