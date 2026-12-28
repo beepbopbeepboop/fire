@@ -18840,6 +18840,26 @@ static int _mojo_cstr_ptr_ok(char *p) {
 
 char *mojo_str_cat(char *a, char *b) {
     /* Concatenate two C strings */
+    /* A NULL operand is a forwarded None (mojo_word_cstr_value returns NULL
+     * for a None box). Python's `+` is not defined for None and a str, so
+     * raise the same TypeError CPython does instead of silently treating
+     * NULL as the empty string (the old behaviour, which made `s + '!'`
+     * print just `!` when `s` was a forwarded None). The non-NULL but
+     * otherwise invalid-pointer case below is still treated as empty: that
+     * is the defensive self-host recovery the original comment describes,
+     * and it is not a None. */
+    if (a == NULL && b == NULL) {
+        mojo_raise_type_error((char *)"unsupported operand type(s) for +: 'NoneType' and 'NoneType'");
+        return NULL;
+    }
+    if (a == NULL) {
+        mojo_raise_type_error((char *)"unsupported operand type(s) for +: 'NoneType' and 'str'");
+        return NULL;
+    }
+    if (b == NULL) {
+        mojo_raise_type_error((char *)"can only concatenate str (not \"NoneType\") to str");
+        return NULL;
+    }
     if (!_mojo_cstr_ptr_ok(a)) a = "";
     if (!_mojo_cstr_ptr_ok(b)) b = "";
 
