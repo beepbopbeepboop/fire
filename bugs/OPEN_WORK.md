@@ -96,7 +96,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_a_word_does_not_say_what_it_is-part24.md` | **unclaimed** | `a == b` reached through a function of the same unit still compares lists by address (part 24) |
 | `bugs/FORMAL_a_word_does_not_say_what_it_is-part3.md` | **unclaimed** | a library function with an inner function reads a string parameter as a number (part 3) |
 
 ### `unclassified` — 1 document, 0 claimed
