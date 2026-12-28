@@ -36,10 +36,9 @@ assumption all five items were the whole doc; master had since grown items
    holds — instead of the marker 0; `type(v)` answers `module` (a builtin-type
    handle, so `str(type(v))` is `<class 'module'>`) and the repr is
    `<module 'NAME'>`. REMAINERS, both measured:
-   * **stdlib user-facing names are still 0.** `import os` resolves to the
-     dylib's `std/os/__init__.mojo`, which registers under its INTERNAL name
-     (`std_os___init__`), so `mojo_module_object("os")` misses. See
-     `bugs/CODEGEN_stdlib_module_name_as_value_is_zero.md`.
+   * **stdlib user-facing names now resolve.** `import os` registered under
+     its internal name (`std_os___init__`); the marker arm maps the
+     user-facing name to that spelling, so `mojo_module_object("os")` hits.
    * A module's repr lacks CPython's ` from '<source path>'` qualifier (the
      compiled runtime tracks no source paths). Cosmetic.
 3. **FIXED.** The dyn-word and pointer-typed dict-key arms hand the raw word to
