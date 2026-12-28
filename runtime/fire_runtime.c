@@ -17991,6 +17991,16 @@ char *mojo_repr_str_or_none(char *s) {
     return mojo_repr_str(s);
 }
 
+/* str() of a statically `char *` value (f-string, `%s`, `str()`): the
+ * identity for a real string, and "None" for NULL, which is how a None
+ * forwarded into a `char *` slot arrives (mojo_word_cstr_value answers NULL
+ * for the None box). Without this, str(s) concatenated as "" for that NULL.
+ * The "None" is a static literal, borrowed like the string it stands in for,
+ * so the caller's ownership is unchanged. */
+char *mojo_cstr_str_or_none(char *s) {
+    return s ? s : (char *)"None";
+}
+
 /* Python str(True)/str(False) → "True"/"False", not "1"/"0". str()/f-string
  * lowering routes a statically-_Bool value here instead of the int path. */
 char *mojo_bool_to_str(int b) {

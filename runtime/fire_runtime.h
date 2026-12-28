@@ -3307,6 +3307,10 @@ char *mojo_str_word(void *obj);
 char *mojo_repr_int(int64_t obj);
 char *mojo_repr_str(char *s);
 char *mojo_repr_str_or_none(char *s);
+/* str() of a statically `char *` value that may be None: NULL is "None",
+ * anything else is the string itself (borrowed, as the identity fold it
+ * replaces). See fire_runtime.c. */
+char *mojo_cstr_str_or_none(char *s);
 /* CPython `ascii()` of an already-repr()-rendered string: non-ASCII code
    points escaped, ASCII bytes copied through. See fire_runtime.c. */
 char *mojo_ascii_escape(char *s);
